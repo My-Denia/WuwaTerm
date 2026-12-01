@@ -565,16 +565,21 @@ reject_kb_destination_sidecars() {
 
 # Pure-stdlib source_commit parity check inside an existing container image
 # (used when an older published image such as v0.17.0 lacks --require-source-commit).
+# Opens terms.db with mode=ro (no immutable=1) so uncheckpointed WAL commits are visible,
+# and opens knowledge.db with mode=ro&immutable=1 (sidecars are already rejected).
 verify_kb_source_parity_via_service() {
     kb_parity_service=$1
     compose run --rm -T --no-deps --entrypoint python "$kb_parity_service" -c '
 import pathlib, re, sqlite3, sys
 pat = re.compile(r"^[0-9a-f]{40}$")
-def read_commit(p, table, label):
+def read_commit(p, table, label, immutable):
     path = pathlib.Path(p)
     if not path.is_file():
         raise RuntimeError(f"{label} does not exist: {p}")
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    if immutable:
+        uri += "&immutable=1"
+    conn = sqlite3.connect(uri, uri=True)
     try:
         conn.execute("PRAGMA query_only = ON;")
         row = conn.execute(f"SELECT value FROM {table} WHERE key = ?", ("source_commit",)).fetchone()
@@ -585,8 +590,8 @@ def read_commit(p, table, label):
         raise RuntimeError(f"{label} source_commit is invalid: {val!r}")
     return val
 try:
-    tc = read_commit(sys.argv[1], "metadata", "terms.db")
-    kc = read_commit(sys.argv[2], "kb_metadata", "knowledge.db")
+    tc = read_commit(sys.argv[1], "metadata", "terms.db", False)
+    kc = read_commit(sys.argv[2], "kb_metadata", "knowledge.db", True)
 except Exception as exc:
     print(f"knowledge source_commit check failed: {exc}", file=sys.stderr)
     raise SystemExit(1)
@@ -598,6 +603,7 @@ if tc != kc:
 
 # Pre-build terms.db source_commit vs builder pinned commit check inside an
 # older builder image (such as v0.17.0) that lacks --check-terms-source.
+# Opens terms.db with mode=ro (no immutable=1) so uncheckpointed WAL commits are visible.
 # Exits 0 on match, 3 on source mismatch, 1 on missing/invalid metadata or error.
 check_terms_source_via_builder_inline() {
     compose run --rm -T --no-deps --entrypoint python wuwaterm-builder -c '
@@ -612,7 +618,7 @@ try:
     path = pathlib.Path(sys.argv[1])
     if not path.is_file():
         raise RuntimeError(f"terms database does not exist: {path}")
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:
         conn.execute("PRAGMA query_only = ON;")
         row = conn.execute("SELECT value FROM metadata WHERE key = ?", ("source_commit",)).fetchone()
@@ -628,6 +634,29 @@ if val != pinned:
     print(f"terms source check failed: terms.db={val[:12]}, pinned={pinned[:12]} (profile={profile.name})", file=sys.stderr)
     raise SystemExit(3)
 ' /app/data/terms.db
+}
+
+# Fallback existing-KB verification via wuwaterm-builder, enforcing source_commit
+# parity on both current and legacy (v0.17.0) builder images.
+verify_existing_kb_via_builder() {
+    ensure_builder_image
+    builder_verify_rc=0
+    compose run --rm -T --no-deps --entrypoint python wuwaterm-builder \
+        scripts/verify_knowledge_db.py "/app/$kb_relpath" \
+        --terms-db /app/data/terms.db --require-source-commit \
+        || builder_verify_rc=$?
+    if [ "$builder_verify_rc" -eq 0 ]; then
+        return 0
+    fi
+    if [ "$builder_verify_rc" -eq 2 ]; then
+        compose run --rm \
+            -e WUWATERM_DB_PATH=/app/data/terms.db \
+            -e "WUWATERM_KNOWLEDGE_DB_PATH=/app/$kb_relpath" \
+            wuwaterm-builder verify-kb \
+            && verify_kb_source_parity_via_service wuwaterm-builder
+        return $?
+    fi
+    return 1
 }
 
 build_data() {
@@ -681,12 +710,7 @@ build_data() {
                 ensure_builder_image
             else
                 printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
-                ensure_builder_image
-                if compose run --rm \
-                    -e WUWATERM_DB_PATH=/app/data/terms.db \
-                    -e "WUWATERM_KNOWLEDGE_DB_PATH=/app/$kb_relpath" \
-                    wuwaterm-builder verify-kb \
-                    && verify_kb_source_parity_via_service wuwaterm-builder; then
+                if verify_existing_kb_via_builder; then
                     printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
                     return 0
                 fi
@@ -694,11 +718,7 @@ build_data() {
             fi
         else
             printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
-            ensure_builder_image
-            if compose run --rm \
-                -e WUWATERM_DB_PATH=/app/data/terms.db \
-                -e "WUWATERM_KNOWLEDGE_DB_PATH=/app/$kb_relpath" \
-                wuwaterm-builder verify-kb; then
+            if verify_existing_kb_via_builder; then
                 printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
                 return 0
             fi

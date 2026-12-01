@@ -202,11 +202,11 @@ What it does, in this order:
    If API-image verification fails with exit `2` (an older published image such
    as `v0.17.0` that lacks `--require-source-commit`), `setup.sh` runs
    `verify_knowledge_db.py` without that flag inside `wuwaterm-api` and then
-   verifies read-only inside the same container that both `terms.db` and the
+   verifies read-only using the same API image that both `terms.db` and the
    companion KB carry matching valid 40-character hex `source_commit` values
    before keeping the file (still without pulling `wuwaterm-builder`); any
-   other verification failure falls back to `wuwaterm-builder verify-kb` before
-   deciding to rebuild. Before downloading upstream data or building a new
+   other verification failure falls back to `wuwaterm-builder` verification
+   (also enforcing `source_commit` parity) before deciding to rebuild. Before downloading upstream data or building a new
    `knowledge.db`, `setup.sh` checks that `data/terms.db`'s `source_commit`
    matches the builder's pinned commit
    (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`,
