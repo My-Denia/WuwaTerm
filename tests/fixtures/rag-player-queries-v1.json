@@ -1,0 +1,2124 @@
+{
+  "schema_version": "1.0",
+  "dataset": "rag-player-queries-v1",
+  "label": "独立编写的模拟玩家表达",
+  "wutheringdata_commit": "9218d612ad815e398e064e577e42aaf878899968",
+  "cases": [
+    {
+      "id": "ns-01",
+      "category": "nickname_slang",
+      "query": "岸宝带奇幻变奏循环够用吗，还是必须抽专武星序？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1505",
+        "weapon:21050036",
+        "weapon:21050024"
+      ],
+      "relevance": {
+        "resonator:1505": 3,
+        "weapon:21050036": 3,
+        "weapon:21050024": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "玩家俗称「岸宝」指守岸人（resonator:1505），「星序」简称专卫星序协响（weapon:21050036），同时提及四星武器奇幻变奏（weapon:21050024）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-02",
+      "category": "nickname_slang",
+      "query": "小龙女零加一打高难够用吗，岁稔比常驻长刃提升大多少？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1304",
+        "weapon:21010026"
+      ],
+      "relevance": {
+        "resonator:1304": 3,
+        "weapon:21010026": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「小龙女」为今汐（resonator:1304）常见俗称，「岁稔」为专武时和岁稔（weapon:21010026）简称。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-03",
+      "category": "nickname_slang",
+      "query": "牢卡现在还能拿出来当导电主C练吗，合轴手感听说挺吃操作。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1301",
+        "element:3"
+      ],
+      "relevance": {
+        "resonator:1301": 3,
+        "element:3": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「牢卡」为卡卡罗（resonator:1301）社区俗称，并涉及导电属性（element:3）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-04",
+      "category": "nickname_slang",
+      "query": "新手池歪到维神直接拉满就行，首位塞个龟龟还能白嫖减伤。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1503",
+        "monster:340000020",
+        "echo_skill:280003"
+      ],
+      "relevance": {
+        "resonator:1503": 3,
+        "monster:340000020": 2,
+        "echo_skill:280003": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「维神」指维里奈（resonator:1503），「龟龟」指鸣钟之龟（monster:340000020）及其护盾减伤声骸技能（echo_skill:280003）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-05",
+      "category": "nickname_slang",
+      "query": "二小姐刷凌冽套的时候，三费声骸选冷凝还是攻击划算？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1107",
+        "sonata_fetter:105",
+        "sonata_fetter:102",
+        "element:1"
+      ],
+      "relevance": {
+        "resonator:1107": 3,
+        "sonata_fetter:105": 2,
+        "sonata_fetter:102": 1,
+        "element:1": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「二小姐」为莫塔里二小姐珂莱塔（resonator:1107）俗称，「凌冽套」简称凌冽决断之心（sonata_fetter:105/102），并提到冷凝属性（element:1）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-06",
+      "category": "nickname_slang",
+      "query": "离姐带老摩托起手动作太拖沓了，换梦魇摩托之后轮切顺畅多了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1205",
+        "monster:330000020",
+        "monster:330000190"
+      ],
+      "relevance": {
+        "resonator:1205": 3,
+        "monster:330000020": 2,
+        "monster:330000190": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「离姐」指长离（resonator:1205），「老摩托」与「梦魇摩托」分别指燎照之骑（monster:330000020）与梦魇·燎照之骑（monster:330000190）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-07",
+      "category": "nickname_slang",
+      "query": "大卡走风蚀体系是不是很依赖夏空挂层，单走体验差多少？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1409",
+        "resonator:1407",
+        "term:850009",
+        "role_tag:24"
+      ],
+      "relevance": {
+        "resonator:1409": 3,
+        "resonator:1407": 2,
+        "term:850009": 2,
+        "role_tag:24": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「大卡」指卡提希娅（resonator:1409），句中同时提到夏空（resonator:1407）和风蚀效应（term:850009 / role_tag:24）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-08",
+      "category": "nickname_slang",
+      "query": "船长共鸣效率堆到二百五，浪涛套的全属性增伤才能吃满吧？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1206",
+        "sonata_fetter:145",
+        "sonata_fetter:142"
+      ],
+      "relevance": {
+        "resonator:1206": 3,
+        "sonata_fetter:145": 3,
+        "sonata_fetter:142": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「船长」指布兰特（resonator:1206），「浪涛套」简称无惧浪涛之勇（sonata_fetter:145 为五件套 250% 阈值效果，142 为两件套）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-09",
+      "category": "nickname_slang",
+      "query": "掣傀这把音感仪太保值了，雷妈不下场的时候借给别的法器位照样强。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21050016",
+        "resonator:1302"
+      ],
+      "relevance": {
+        "weapon:21050016": 3,
+        "resonator:1302": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「掣傀」简称掣傀之手（weapon:21050016），「雷妈」为吟霖（resonator:1302）玩家俗称。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-10",
+      "category": "nickname_slang",
+      "query": "开荒没限定主C的话，拉暗主配常驻千古打日常完全够用了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1604",
+        "resonator:1605",
+        "weapon:21020015"
+      ],
+      "relevance": {
+        "resonator:1604": 3,
+        "resonator:1605": 3,
+        "weapon:21020015": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「暗主」指漂泊者·湮灭（男女双可用实体 resonator:1604/1605），「千古」简称常驻五星迅刀千古洑流（weapon:21020015）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-11",
+      "category": "nickname_slang",
+      "query": "Is SK fine running Fallacy with Rejuv Glow if I skip her signature rectifier?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1505",
+        "monster:330000070",
+        "echo_skill:280013",
+        "sonata_fetter:14",
+        "sonata_fetter:13"
+      ],
+      "relevance": {
+        "resonator:1505": 3,
+        "monster:330000070": 2,
+        "echo_skill:280013": 2,
+        "sonata_fetter:14": 2,
+        "sonata_fetter:13": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「SK」为 Shorekeeper（resonator:1505）简称，「Fallacy」指 Fallacy of No Return（monster:330000070 / echo_skill:280013），「Rejuv Glow」指 Rejuvenating Glow（sonata_fetter:14/13）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-12",
+      "category": "nickname_slang",
+      "query": "Does XLY still clear endgame comfortably on Void Thunder or should I refarm?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1305",
+        "sonata_fetter:6",
+        "sonata_fetter:5"
+      ],
+      "relevance": {
+        "resonator:1305": 3,
+        "sonata_fetter:6": 2,
+        "sonata_fetter:5": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「XLY」为 Xiangli Yao（resonator:1305）常见英文缩写，搭配声骸套装 Void Thunder（sonata_fetter:6/5）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-13",
+      "category": "nickname_slang",
+      "query": "Lost my fifty-fifty to Calculator again, is he worth raising with Lustrous Razor?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1301",
+        "weapon:21010015"
+      ],
+      "relevance": {
+        "resonator:1301": 3,
+        "weapon:21010015": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Calculator」是英文社区对 Calcharo（resonator:1301）的经典谐音外号，并提及武器 Lustrous Razor（weapon:21010015）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-14",
+      "category": "nickname_slang",
+      "query": "Hand EoG to HRover first because the crit rate and energy regen smooth out the rotation.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21020015",
+        "resonator:1604",
+        "resonator:1605"
+      ],
+      "relevance": {
+        "weapon:21020015": 3,
+        "resonator:1604": 3,
+        "resonator:1605": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「EoG」为 Emerald of Genesis（weapon:21020015）缩写，「HRover」为 Rover: Havoc（resonator:1604/1605）简称。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-15",
+      "category": "nickname_slang",
+      "query": "Pulling SM is great value since Encore and Zhezhi can borrow it whenever Yinlin sits out.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21050016",
+        "resonator:1203",
+        "resonator:1105",
+        "resonator:1302"
+      ],
+      "relevance": {
+        "weapon:21050016": 3,
+        "resonator:1203": 2,
+        "resonator:1105": 2,
+        "resonator:1302": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「SM」为 Stringmaster（weapon:21050016）简称，句中同时提到 Encore（resonator:1203）、Zhezhi（resonator:1105）和 Yinlin（resonator:1302）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-16",
+      "category": "nickname_slang",
+      "query": "Peeb shreds bosses once you stack Frazzle on an Eternal Radiance setup.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1506",
+        "term:850008",
+        "role_tag:28",
+        "sonata_fetter:115",
+        "sonata_fetter:112"
+      ],
+      "relevance": {
+        "resonator:1506": 3,
+        "term:850008": 2,
+        "role_tag:28": 2,
+        "sonata_fetter:115": 2,
+        "sonata_fetter:112": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Peeb」为 Phoebe（resonator:1506）社区爱称，「Frazzle」简称 Spectro Frazzle（term:850008 / role_tag:28），并提及 Eternal Radiance（sonata_fetter:115/112）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-17",
+      "category": "nickname_slang",
+      "query": "Put Mort on Static and Moonlit so he funnels heavy attack buffs straight into Jiyan.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1204",
+        "weapon:21030015",
+        "sonata_fetter:16",
+        "sonata_fetter:15",
+        "resonator:1404"
+      ],
+      "relevance": {
+        "resonator:1204": 3,
+        "weapon:21030015": 2,
+        "sonata_fetter:16": 2,
+        "sonata_fetter:15": 1,
+        "resonator:1404": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Mort」「Static」「Moonlit」分别简称 Mortefi（resonator:1204）、Static Mist（weapon:21030015）、Moonlit Clouds（sonata_fetter:16/15），配合 Jiyan（resonator:1404）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-18",
+      "category": "nickname_slang",
+      "query": "Should my sub-DPS hold Heron while the healer runs Bell Turtle for damage reduction?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "monster:330000030",
+        "echo_skill:280010",
+        "monster:340000020",
+        "echo_skill:280003"
+      ],
+      "relevance": {
+        "monster:330000030": 3,
+        "echo_skill:280010": 2,
+        "monster:340000020": 3,
+        "echo_skill:280003": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Heron」简称 Impermanence Heron（monster:330000030 / echo_skill:280010），「Bell Turtle」俗称 Bell-Borne Geochelone（monster:340000020 / echo_skill:280003）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-19",
+      "category": "nickname_slang",
+      "query": "Where do the high-cost TDs cluster around Mt. Firm besides the dragon weekly boss?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "term:850081",
+        "area:14"
+      ],
+      "relevance": {
+        "term:850081": 3,
+        "area:14": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「TD」为 Tacet Discord（term:850081）通用缩写，「Mt. Firm」简称 Mt. Firmament（area:14）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ns-20",
+      "category": "nickname_slang",
+      "query": "Players usually call her Carte in base form and Fleur once she switches stances.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1409",
+        "monster:340000120"
+      ],
+      "relevance": {
+        "resonator:1409": 3,
+        "monster:340000120": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Carte」与「Fleur」分别为 Cartethyia（resonator:1409）与 Fleurdelys（monster:340000120）英文简称。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-01",
+      "category": "code_switched",
+      "query": "把 Shorekeeper 的 Stellar Symphony 换成 Variation 会差多少协奏循环？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1505",
+        "weapon:21050036",
+        "weapon:21050024"
+      ],
+      "relevance": {
+        "resonator:1505": 3,
+        "weapon:21050036": 3,
+        "weapon:21050024": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "中英混写提及 Shorekeeper（resonator:1505）、Stellar Symphony（weapon:21050036）与 Variation（weapon:21050024）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-02",
+      "category": "code_switched",
+      "query": "Jinhsi 走完乘霄山剧情后带的 Jué 声骸技能，对共鸣技能增伤很关键。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1304",
+        "area:14",
+        "monster:340000090",
+        "echo_skill:280012"
+      ],
+      "relevance": {
+        "resonator:1304": 3,
+        "area:14": 2,
+        "monster:340000090": 3,
+        "echo_skill:280012": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写涉及 Jinhsi（resonator:1304）、乘霄山（area:14）、角（monster:340000090）及其声骸技能（echo_skill:280012）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-03",
+      "category": "code_switched",
+      "query": "Carlotta 拿 The Last Dance 凑齐 Frosty Resolve 五件套，共鸣技能爆发太高了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1107",
+        "weapon:21030016",
+        "sonata_fetter:105",
+        "sonata_fetter:102"
+      ],
+      "relevance": {
+        "resonator:1107": 3,
+        "weapon:21030016": 3,
+        "sonata_fetter:105": 2,
+        "sonata_fetter:102": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写涉及 Carlotta（resonator:1107）、The Last Dance（weapon:21030016）和 Frosty Resolve（sonata_fetter:105/102）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-04",
+      "category": "code_switched",
+      "query": "问一下 Camellya 带 Red Spring 跟常驻 Emerald of Genesis 输出差多少？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1603",
+        "weapon:21020026",
+        "weapon:21020015"
+      ],
+      "relevance": {
+        "resonator:1603": 3,
+        "weapon:21020026": 3,
+        "weapon:21020015": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写对比 Camellya（resonator:1603）的两把五星迅刀 Red Spring（weapon:21020026）与 Emerald of Genesis（weapon:21020015）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-05",
+      "category": "code_switched",
+      "query": "我给 Sanhua 凑了一套 Moonlit Clouds，速切拐普攻伤害加深特别顺手。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1102",
+        "sonata_fetter:16",
+        "sonata_fetter:15",
+        "role_tag:20"
+      ],
+      "relevance": {
+        "resonator:1102": 3,
+        "sonata_fetter:16": 3,
+        "sonata_fetter:15": 1,
+        "role_tag:20": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写提及 Sanhua（resonator:1102）、Moonlit Clouds（sonata_fetter:16/15）以及普攻伤害加深标签（role_tag:20）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-06",
+      "category": "code_switched",
+      "query": "Changli 拿 Blazing Brilliance 走 Molten Rift 套装，双C合轴比单核流畅很多。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1205",
+        "weapon:21020016",
+        "sonata_fetter:4",
+        "sonata_fetter:3"
+      ],
+      "relevance": {
+        "resonator:1205": 3,
+        "weapon:21020016": 3,
+        "sonata_fetter:4": 2,
+        "sonata_fetter:3": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写涉及 Changli（resonator:1205）、Blazing Brilliance（weapon:21020016）和 Molten Rift（sonata_fetter:4/3）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-07",
+      "category": "code_switched",
+      "query": "Zani 在 Averardo Vault 当防卫科雇员的支线，台词全是想准时下班。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1507",
+        "area:17",
+        "area:1701"
+      ],
+      "relevance": {
+        "resonator:1507": 3,
+        "area:17": 3,
+        "area:1701": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写提及 Zani（resonator:1507）与 Averardo Vault（area:17 / area:1701）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-08",
+      "category": "code_switched",
+      "query": "去 Ragunna City 逛了一圈，Montelli Quarter 和 Order of the Deep 风格差好多。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:16",
+        "area:1691",
+        "area:1694",
+        "term:850099"
+      ],
+      "relevance": {
+        "area:16": 3,
+        "area:1691": 3,
+        "area:1694": 3,
+        "term:850099": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写提及 Ragunna City（area:16）及其子区域 Montelli Quarter（area:1691）、Order of the Deep（area:1694 / term:850099）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-09",
+      "category": "code_switched",
+      "query": "Roccia 在 Troupe of Fools 管道具箱，实战里带牵引聚怪打小怪很省心。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1606",
+        "term:850108",
+        "role_tag:8"
+      ],
+      "relevance": {
+        "resonator:1606": 3,
+        "term:850108": 3,
+        "role_tag:8": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写涉及 Roccia（resonator:1606）、Troupe of Fools（term:850108）及牵引标签（role_tag:8）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-10",
+      "category": "code_switched",
+      "query": "Phrolova 拿 Lethean Elegy 进湮灭队，再拉 Cantarella 打副C很契合。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1608",
+        "weapon:21050066",
+        "resonator:1607",
+        "element:6"
+      ],
+      "relevance": {
+        "resonator:1608": 3,
+        "weapon:21050066": 3,
+        "resonator:1607": 2,
+        "element:6": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "混写涉及 Phrolova（resonator:1608）、Lethean Elegy（weapon:21050066）、Cantarella（resonator:1607）及湮灭属性（element:6）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-11",
+      "category": "code_switched",
+      "query": "Can I run 掣傀之手 on 吟霖 as an off-field sub-DPS in my Electro team?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21050016",
+        "resonator:1302",
+        "element:3"
+      ],
+      "relevance": {
+        "weapon:21050016": 3,
+        "resonator:1302": 3,
+        "element:3": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写提及掣傀之手（weapon:21050016）、吟霖（resonator:1302）与导电属性（element:3）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-12",
+      "category": "code_switched",
+      "query": "Is 苍鳞千嶂 still a noticeable upgrade over standard broadblades for 忌炎?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21010016",
+        "resonator:1404"
+      ],
+      "relevance": {
+        "weapon:21010016": 3,
+        "resonator:1404": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写涉及苍鳞千嶂（weapon:21010016）和忌炎（resonator:1404）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-13",
+      "category": "code_switched",
+      "query": "Been farming 无妄者 in 北落野 all week and still no decent Havoc Echo drop.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "monster:340000070",
+        "area:9",
+        "element:6",
+        "term:850082"
+      ],
+      "relevance": {
+        "monster:340000070": 3,
+        "area:9": 3,
+        "element:6": 1,
+        "term:850082": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写提及无妄者（monster:340000070）、北落野（area:9）、Havoc（element:6）与 Echo（term:850082）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-14",
+      "category": "code_switched",
+      "query": "Which rectifier works best on 菲比 if I missed 和光回唱 during her banner?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1506",
+        "weapon:21050046"
+      ],
+      "relevance": {
+        "resonator:1506": 3,
+        "weapon:21050046": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写涉及菲比（resonator:1506）与其专武和光回唱（weapon:21050046）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-15",
+      "category": "code_switched",
+      "query": "Try pairing 折枝 with 高天共奏之曲 so her coordinated attacks boost the active carry.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1105",
+        "sonata_fetter:135",
+        "sonata_fetter:132",
+        "role_tag:9"
+      ],
+      "relevance": {
+        "resonator:1105": 3,
+        "sonata_fetter:135": 3,
+        "sonata_fetter:132": 1,
+        "role_tag:9": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写涉及折枝（resonator:1105）、高天共奏之曲（sonata_fetter:135/132）及协同攻击（role_tag:9）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-16",
+      "category": "code_switched",
+      "query": "Exploring 黑海岸群岛 and 泰缇斯之底 is easily my favorite part of the story.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:11",
+        "area:15"
+      ],
+      "relevance": {
+        "area:11": 3,
+        "area:15": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写提及黑海岸群岛（area:11）与泰缇斯之底（area:15）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-17",
+      "category": "code_switched",
+      "query": "Does 炽霞 make good use of 停驻之烟, or should I craft a four-star pistol instead?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1202",
+        "weapon:21030015"
+      ],
+      "relevance": {
+        "resonator:1202": 3,
+        "weapon:21030015": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写提及炽霞（resonator:1202）与常驻五星佩枪停驻之烟（weapon:21030015）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-18",
+      "category": "code_switched",
+      "query": "Running 丹瑾 with 沉日劫明 for solo boss clears really rewards tight dodge counters.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1602",
+        "sonata_fetter:12",
+        "sonata_fetter:11"
+      ],
+      "relevance": {
+        "resonator:1602": 3,
+        "sonata_fetter:12": 3,
+        "sonata_fetter:11": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写涉及丹瑾（resonator:1602）与沉日劫明套装（sonata_fetter:12/11）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-19",
+      "category": "code_switched",
+      "query": "How much Energy Regen should 布兰特 stack when equipping 无惧浪涛之勇?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1206",
+        "sonata_fetter:145",
+        "sonata_fetter:142"
+      ],
+      "relevance": {
+        "resonator:1206": 3,
+        "sonata_fetter:145": 3,
+        "sonata_fetter:142": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写涉及布兰特（resonator:1206）与无惧浪涛之勇（sonata_fetter:145/142）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "cs-20",
+      "category": "code_switched",
+      "query": "Just reached 怨鸟泽 and got knocked out twice by 哀声鸷 before learning its aerial combo.",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:10",
+        "monster:330000060"
+      ],
+      "relevance": {
+        "area:10": 3,
+        "monster:330000060": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "英中混写涉及怨鸟泽（area:10）与该区域首领哀声鸷（monster:330000060）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-01",
+      "category": "indirect_description",
+      "query": "那个在今州担任令尹、靠共鸣技能打衍射爆发的长刃女角色叫什么名字？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1304",
+        "term:850118",
+        "element:5"
+      ],
+      "relevance": {
+        "resonator:1304": 3,
+        "term:850118": 1,
+        "element:5": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "不直呼其名，通过「今州令尹、衍射、长刃、共鸣技能爆发」指向今汐（resonator:1304）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-02",
+      "category": "indirect_description",
+      "query": "黑海岸里守护星域、能给全队回血并附加伤害加深的衍射音感仪辅助是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1505",
+        "term:850023",
+        "country:900",
+        "term:850109"
+      ],
+      "relevance": {
+        "resonator:1505": 3,
+        "term:850023": 1,
+        "country:900": 1,
+        "term:850109": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「黑海岸守护者、星域、治疗、伤害加深、衍射音感仪」间接描述守岸人（resonator:1505）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-03",
+      "category": "indirect_description",
+      "query": "莫塔里家族里明面做艺术投资、暗地帮家族处理麻烦的冷凝佩枪小姐是哪位？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1107",
+        "term:850101",
+        "element:1"
+      ],
+      "relevance": {
+        "resonator:1107": 3,
+        "term:850101": 1,
+        "element:1": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "依据设定「莫塔里家族艺术投资人、暗中处理家族麻烦、冷凝佩枪」指向珂莱塔（resonator:1107）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-04",
+      "category": "indirect_description",
+      "query": "埃弗拉德金库防卫科那位年年拿最佳员工、总想准时下班的衍射臂铠女职员是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1507",
+        "area:17"
+      ],
+      "relevance": {
+        "resonator:1507": 3,
+        "area:17": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「埃弗拉德金库防卫科、最佳员工、想准时下班、衍射臂铠」间接描述赞妮（resonator:1507）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-05",
+      "category": "indirect_description",
+      "query": "隐海修会里那位虔诚友善、主打光噪效应输出的衍射音感仪少女教士叫什么？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1506",
+        "term:850099",
+        "term:850008"
+      ],
+      "relevance": {
+        "resonator:1506": 3,
+        "term:850099": 1,
+        "term:850008": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「隐海修会教士、光噪效应、衍射音感仪」间接描述菲比（resonator:1506）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-06",
+      "category": "indirect_description",
+      "query": "统领瑝珑夜归军、能把风场凝成青龙横扫战场的长刃将军叫啥名字？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1404",
+        "term:850086",
+        "country:1"
+      ],
+      "relevance": {
+        "resonator:1404": 3,
+        "term:850086": 1,
+        "country:1": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「瑝珑夜归军领军者、风场化青龙、长刃」间接指向忌炎（resonator:1404）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-07",
+      "category": "indirect_description",
+      "query": "靠接稿卖画谋生、说话很腼腆、能把画中事物幻化出来打协同攻击的冷凝角色是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1105",
+        "role_tag:9",
+        "element:1"
+      ],
+      "relevance": {
+        "resonator:1105": 3,
+        "role_tag:9": 1,
+        "element:1": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「委托画师、内向、笔下万物幻化、冷凝协同攻击」间接描述折枝（resonator:1105）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-08",
+      "category": "indirect_description",
+      "query": "黑海岸里带着一黑一白两只羊咩玩偶、喜欢童话和糖果的热熔小女孩是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1203",
+        "element:2",
+        "country:900",
+        "term:850109"
+      ],
+      "relevance": {
+        "resonator:1203": 3,
+        "element:2": 1,
+        "country:900": 1,
+        "term:850109": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「黑白羊咩玩偶、黑海岸客卿、童话糖果、热熔」间接描述安可（resonator:1203）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-09",
+      "category": "indirect_description",
+      "query": "黎那汐塔愚人剧团里洒脱浪漫、舞台上戴面具表演的热熔迅刀团长叫什么？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1206",
+        "term:850108",
+        "country:3"
+      ],
+      "relevance": {
+        "resonator:1206": 3,
+        "term:850108": 1,
+        "country:3": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「黎那汐塔愚人剧团团长、热熔迅刀」间接描述布兰特（resonator:1206）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-10",
+      "category": "indirect_description",
+      "query": "长按声骸技能能一直骑着火焰摩托往前冲、同时加普攻和热熔伤害的声骸叫啥？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "echo_skill:280002",
+        "monster:330000020"
+      ],
+      "relevance": {
+        "echo_skill:280002": 3,
+        "monster:330000020": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "描述燎照之骑（monster:330000020）的长按骑行与热熔/普攻加成声骸技能（echo_skill:280002）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-11",
+      "category": "indirect_description",
+      "query": "Who is the Taoist martial artist of Fengyiquan who channels ambient Chi into a purification field?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1405",
+        "skill:1001901",
+        "skill:1001903"
+      ],
+      "relevance": {
+        "resonator:1405": 3,
+        "skill:1001901": 2,
+        "skill:1001903": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "通过风仪拳（skill:1001901）与涤净力场（skill:1001903）等道家武学特征间接指向鉴心（resonator:1405）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-12",
+      "category": "indirect_description",
+      "query": "Who is the blind lone swordsman who formerly served as a senior agent in Mingting before being framed?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1411",
+        "term:260009"
+      ],
+      "relevance": {
+        "resonator:1411": 3,
+        "term:260009": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「前明庭镇抚司千户、双目失明、蒙冤下狱的独行剑客」间接指向仇远（resonator:1411）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-13",
+      "category": "indirect_description",
+      "query": "Which Resonator serves as the current head of the Fisalia family and is known for poison and illusions?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1607",
+        "term:850094"
+      ],
+      "relevance": {
+        "resonator:1607": 3,
+        "term:850094": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「翡萨烈现任家主、毒药、幻梦」间接指向坎特蕾拉（resonator:1607）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-14",
+      "category": "indirect_description",
+      "query": "Which 5-star rectifier boosts ATK after Resonance Skill hits and grants extra ATK while off-field?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21050016",
+        "weapon_reson:21050016"
+      ],
+      "relevance": {
+        "weapon:21050016": 3,
+        "weapon_reson:21050016": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以共鸣技能叠攻击且后台额外加攻的五星音感仪效果指向掣傀之手（weapon:21050016）及被动密电增幅（weapon_reson:21050016）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-15",
+      "category": "indirect_description",
+      "query": "Which Sonata set unlocks an All-Attribute DMG bonus once the wearer reaches 250% Energy Regen?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:145",
+        "sonata_fetter:142"
+      ],
+      "relevance": {
+        "sonata_fetter:145": 3,
+        "sonata_fetter:142": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "通过「共鸣效率达到250%提升全属性伤害」这一五件套机制指向无惧浪涛之勇（sonata_fetter:145/142）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-16",
+      "category": "indirect_description",
+      "query": "What is the giant turtle Echo that raises a protective shield reducing damage taken and boosting damage dealt?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "monster:340000020",
+        "echo_skill:280003"
+      ],
+      "relevance": {
+        "monster:340000020": 3,
+        "echo_skill:280003": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以巨龟、减伤增伤护盾声骸技能间接指向鸣钟之龟（monster:340000020 / echo_skill:280003）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-17",
+      "category": "indirect_description",
+      "query": "What do people on Solaris-3 call the ongoing catastrophic wave disasters that reshaped civilization?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "term:850075",
+        "term:850079"
+      ],
+      "relevance": {
+        "term:850075": 3,
+        "term:850079": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「索拉里斯上持续不断、重塑文明的灾变态势」间接指向悲鸣（term:850075）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-18",
+      "category": "indirect_description",
+      "query": "Who is the young botany expert who heals allies with Spectro plant abilities?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1503",
+        "element:5"
+      ],
+      "relevance": {
+        "resonator:1503": 3,
+        "element:5": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「植物学育种员、衍射治疗能力」间接指向维里奈（resonator:1503）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-19",
+      "category": "indirect_description",
+      "query": "Which wandering Aero knight in Rinascita was formerly called the Blessed Maiden and Fleurdelys?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1409",
+        "country:3",
+        "monster:340000120"
+      ],
+      "relevance": {
+        "resonator:1409": 3,
+        "country:3": 1,
+        "monster:340000120": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「黎那汐塔流浪气动骑士、曾被唤作圣女与芙露德莉斯」间接指向卡提希娅（resonator:1409）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "id-20",
+      "category": "indirect_description",
+      "query": "What is the special mark appearing on a Resonator's skin or across the ground of a Tacet Field?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "term:850072",
+        "term:850078"
+      ],
+      "relevance": {
+        "term:850072": 3,
+        "term:850078": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "以「共鸣者肤表或无音区地面留下的刻痕」间接描述声痕（term:850072），并关联无音区（term:850078）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-01",
+      "category": "homograph_common_word",
+      "query": "今晚懒得开火做饭，点一份日式炸鸡排咖喱当晚饭算了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:5050"
+      ],
+      "answerable": false,
+      "rationale": "日常饮食语境中的「咖喱」不是角色实体咖喱（resonator:5050 / Currie），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-02",
+      "category": "homograph_common_word",
+      "query": "炖排骨汤的时候加两片白芷和一颗八角，香味马上就出来了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:1103",
+        "monster:340000090"
+      ],
+      "answerable": false,
+      "rationale": "烹饪香料语境中的「白芷」与「角」并非角色白芷（resonator:1103）或首领角（monster:340000090），禁止误触发。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-03",
+      "category": "homograph_common_word",
+      "query": "菜市场刚上市的头茬香椿特别嫩，买了一把回家炒鸡蛋。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:1603",
+        "resonator:5038",
+        "resonator:5041"
+      ],
+      "answerable": false,
+      "rationale": "蔬菜语境中的「椿」不是角色椿（resonator:1603/5038/5041），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-04",
+      "category": "homograph_common_word",
+      "query": "演唱会散场后全场观众都在喊安可，乐队只好返场多唱了两首。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:1203"
+      ],
+      "answerable": false,
+      "rationale": "演出返场语境中的「安可」不是角色安可（resonator:1203），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-05",
+      "category": "homograph_common_word",
+      "query": "这个快递等得我望穿秋水，物流单号三天都没刷新过。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:1403"
+      ],
+      "answerable": false,
+      "rationale": "成语「望穿秋水」属于日常表达，不是角色秋水（resonator:1403），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-06",
+      "category": "homograph_common_word",
+      "query": "下午请假去银行办张借记卡顺便换点日元，大厅排队排了一小时。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850135"
+      ],
+      "answerable": false,
+      "rationale": "日常金融语境中的「银行」不是库内术语银行（term:850135），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-07",
+      "category": "homograph_common_word",
+      "query": "刚拍的晚霞照片有点糊，拉长焦变焦的时候手稍微抖了一下。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:110902",
+        "term:110904"
+      ],
+      "answerable": false,
+      "rationale": "日常摄影语境中的「照片」「变焦」不是技能术语照片（term:110902）和变焦（term:110904），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-08",
+      "category": "homograph_common_word",
+      "query": "昨晚看的话剧剧本写得像一出荒诞的悲喜剧，谢幕时掌声不断。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850153",
+        "weapon:21040026"
+      ],
+      "answerable": false,
+      "rationale": "戏剧语境中的「剧本」「悲喜剧」不是游戏术语剧本（term:850153）或武器悲喜剧（weapon:21040026），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-09",
+      "category": "homograph_common_word",
+      "query": "手机系统昨晚自动升级完以后，连车载蓝牙老是自己断开。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:852000"
+      ],
+      "answerable": false,
+      "rationale": "数码系统更新语境中的「升级」不是库内术语升级（term:852000），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-10",
+      "category": "homograph_common_word",
+      "query": "刚交房的毛坯房里空荡荡的，说话回声特别大。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:141205"
+      ],
+      "answerable": false,
+      "rationale": "声学日常语境中的「回声」不是角色机制术语回声（term:141205 / Convergent），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-11",
+      "category": "homograph_common_word",
+      "query": "Hop into the Discord voice call in five minutes, my headset mic finally works.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "weapon:21010024"
+      ],
+      "answerable": false,
+      "rationale": "日常语音软件 Discord 不是武器异响空灵（weapon:21010024 / Discord），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-12",
+      "category": "homograph_common_word",
+      "query": "The empty cathedral had such a sharp echo that every footstep bounced off the stone walls.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850082"
+      ],
+      "answerable": false,
+      "rationale": "建筑声学语境中的普通词 echo 不是游戏术语声骸（term:850082 / Echo），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-13",
+      "category": "homograph_common_word",
+      "query": "My laptop only has one Thunderbolt port left, so I need a docking hub for the second monitor.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "weapon:21030074"
+      ],
+      "answerable": false,
+      "rationale": "电脑接口 Thunderbolt 不是四星佩枪奔雷（weapon:21030074 / Thunderbolt），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-14",
+      "category": "homograph_common_word",
+      "query": "Can you check why this SQL query times out whenever TCP packets drop over the office VPN?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:151106",
+        "term:151103"
+      ],
+      "answerable": false,
+      "rationale": "后端排障语境中的 SQL 与 TCP 不是联动角色技能术语 SQL（term:151106）和 TCP（term:151103），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-15",
+      "category": "homograph_common_word",
+      "query": "The orchestra opened with a brisk overture before shifting into a quiet variation on the main motif.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "weapon:21020024",
+        "weapon:21050024"
+      ],
+      "answerable": false,
+      "rationale": "交响乐术语 overture 与 variation 不是武器行进序曲（weapon:21020024）和奇幻变奏（weapon:21050024），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-16",
+      "category": "homograph_common_word",
+      "query": "After the final song the audience cheered so loudly that the band came back for an encore.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:1203"
+      ],
+      "answerable": false,
+      "rationale": "音乐会返场词 encore 不是角色安可（resonator:1203 / Encore），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-17",
+      "category": "homograph_common_word",
+      "query": "Let us jump on a quick Zoom call after lunch to review the product photo layout.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:110904",
+        "term:110902"
+      ],
+      "answerable": false,
+      "rationale": "视频会议软件 Zoom 与普通词 photo 不是库内术语变焦（term:110904）和照片（term:110902），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-18",
+      "category": "homograph_common_word",
+      "query": "Wait for me in the hotel foyer while I run across the street to the bank.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "area:44051",
+        "area:44061",
+        "term:850135"
+      ],
+      "answerable": false,
+      "rationale": "日常出行语境中的 hotel foyer 和 bank 不是区域门厅（area:44051/44061）或术语银行（term:850135），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-19",
+      "category": "homograph_common_word",
+      "query": "Thick morning mist blanketed the mountain road, so everyone drove at half speed.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850048",
+        "term:853702"
+      ],
+      "answerable": false,
+      "rationale": "日常天气交通语境中的 mist 与 speed 不是术语雾气（term:850048）或迅捷（term:853702），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "hw-20",
+      "category": "homograph_common_word",
+      "query": "We finished the glacier hike before dusk and stayed to watch a clear sky full of stars.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850037",
+        "term:853701"
+      ],
+      "answerable": false,
+      "rationale": "户外徒步语境中的 glacier 与 star 不是术语冰川（term:850037）或星星（term:853701），禁止误召回。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-01",
+      "category": "entity_relation",
+      "query": "「移岁诛邪」是哪位共鸣者的共鸣解放技能？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1304",
+        "skill:1002003"
+      ],
+      "relevance": {
+        "resonator:1304": 3,
+        "skill:1002003": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中存在 skill:1002003（移岁诛邪）-[skill_of]-> resonator:1304（今汐）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-02",
+      "category": "entity_relation",
+      "query": "「离火照丹心」这个技能属于哪个热熔角色？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1205",
+        "skill:1002103",
+        "element:2"
+      ],
+      "relevance": {
+        "resonator:1205": 3,
+        "skill:1002103": 2,
+        "element:2": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中存在 skill:1002103（离火照丹心）-[skill_of]-> resonator:1205（长离），且长离 has_element element:2。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-03",
+      "category": "entity_relation",
+      "query": "共鸣链一链「不语者假想」对应的是哪位角色？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1505",
+        "resonant_chain:145"
+      ],
+      "relevance": {
+        "resonator:1505": 3,
+        "resonant_chain:145": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中存在 resonant_chain:145（不语者假想）-[chain_of]-> resonator:1505（守岸人）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-04",
+      "category": "entity_relation",
+      "query": "武器谐振效果「承天之祐」绑定的是哪把五星长刃？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21010026",
+        "weapon_reson:21010026"
+      ],
+      "relevance": {
+        "weapon:21010026": 3,
+        "weapon_reson:21010026": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中存在 weapon_reson:21010026（承天之祐）-[passive_of]-> weapon:21010026（时和岁稔）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-05",
+      "category": "entity_relation",
+      "query": "「虹镇」在地图上隶属于哪一片大区域，又属于哪个国家？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:14",
+        "country:1",
+        "area:1613"
+      ],
+      "relevance": {
+        "area:14": 3,
+        "country:1": 2,
+        "area:1613": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 area:1613（虹镇）-[child_of_area]-> area:14（乘霄山），且 area:14 -[in_country]-> country:1（瑝珑）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-06",
+      "category": "entity_relation",
+      "query": "「稷廷遗址」在怨鸟泽里面还是在虎口山脉那边？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:10",
+        "area:1004"
+      ],
+      "relevance": {
+        "area:10": 3,
+        "area:1004": 2
+      },
+      "forbidden_entity_ids": [
+        "area:12"
+      ],
+      "answerable": true,
+      "rationale": "kb_relations 中 area:1004（稷廷遗址）-[child_of_area]-> area:10（怨鸟泽），不属于干扰项虎口山脉（area:12）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-07",
+      "category": "entity_relation",
+      "query": "「泰缇斯枢纽」位于哪个群岛区域，归属于哪个大地区？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:11",
+        "country:900",
+        "area:1102"
+      ],
+      "relevance": {
+        "area:11": 3,
+        "country:900": 2,
+        "area:1102": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 area:1102（泰缇斯枢纽）-[child_of_area]-> area:11（黑海岸群岛）-[in_country]-> country:900（黑海岸）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-08",
+      "category": "entity_relation",
+      "query": "「群星迭律」是哪一把音感仪的武器被动名称？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21050036",
+        "weapon_reson:21050036"
+      ],
+      "relevance": {
+        "weapon:21050036": 3,
+        "weapon_reson:21050036": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 weapon_reson:21050036（群星迭律）-[passive_of]-> weapon:21050036（星序协响）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-09",
+      "category": "entity_relation",
+      "query": "技能「盛放与凋零的轮舞」归属哪位湮灭迅刀角色？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1603",
+        "skill:1001302",
+        "element:6"
+      ],
+      "relevance": {
+        "resonator:1603": 3,
+        "skill:1001302": 2,
+        "element:6": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 skill:1001302（盛放与凋零的轮舞）-[skill_of]-> resonator:1603（椿），属性为湮灭（element:6）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-10",
+      "category": "entity_relation",
+      "query": "「卡庇托山」属于黎那汐塔哪个城市板块下面？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:33",
+        "area:33004",
+        "country:3"
+      ],
+      "relevance": {
+        "area:33": 3,
+        "area:33004": 2,
+        "country:3": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 area:33004（卡庇托山）-[child_of_area]-> area:33（七丘），且七丘 in_country country:3（黎那汐塔）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-11",
+      "category": "entity_relation",
+      "query": "Which Resonator owns the Resonance Liberation skill 'Era of New Wave'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1107",
+        "skill:1002803"
+      ],
+      "relevance": {
+        "resonator:1107": 3,
+        "skill:1002803": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 skill:1002803（新浪潮时代 / Era of New Wave）-[skill_of]-> resonator:1107（珂莱塔）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-12",
+      "category": "entity_relation",
+      "query": "Which weapon has the passive ability named 'Electric Amplification'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21050016",
+        "weapon_reson:21050016"
+      ],
+      "relevance": {
+        "weapon:21050016": 3,
+        "weapon_reson:21050016": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 weapon_reson:21050016（密电增幅 / Electric Amplification）-[passive_of]-> weapon:21050016（掣傀之手）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-13",
+      "category": "entity_relation",
+      "query": "Which Resonator does the Resonance Chain node 'Abyssal Ascension' belong to?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1304",
+        "resonant_chain:115"
+      ],
+      "relevance": {
+        "resonator:1304": 3,
+        "resonant_chain:115": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 resonant_chain:115（沉海洄天溯 / Abyssal Ascension）-[chain_of]-> resonator:1304（今汐）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-14",
+      "category": "entity_relation",
+      "query": "Which city contains Montelli Quarter, and what country is that city in?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:16",
+        "country:3",
+        "area:1691"
+      ],
+      "relevance": {
+        "area:16": 3,
+        "country:3": 2,
+        "area:1691": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 area:1691（莫塔里区）-[child_of_area]-> area:16（拉古那城）-[in_country]-> country:3（黎那汐塔）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-15",
+      "category": "entity_relation",
+      "query": "Which pistol carries the passive 'Silent Eulogy'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21030016",
+        "weapon_reson:21030016"
+      ],
+      "relevance": {
+        "weapon:21030016": 3,
+        "weapon_reson:21030016": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 weapon_reson:21030016（缄默悼词 / Silent Eulogy）-[passive_of]-> weapon:21030016（死与舞）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-16",
+      "category": "entity_relation",
+      "query": "Whose skill is 'Emerald Storm - Prelude', and what element does that Resonator use?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1404",
+        "skill:1001103",
+        "element:4"
+      ],
+      "relevance": {
+        "resonator:1404": 3,
+        "skill:1001103": 2,
+        "element:4": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 skill:1001103（苍躣八荒·谋定）-[skill_of]-> resonator:1404（忌炎）-[has_element]-> element:4（气动）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-17",
+      "category": "entity_relation",
+      "query": "Which Resonator uses the skill 'Thundering Wrath' and amplifies Electro and Resonance Liberation DMG?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1302",
+        "skill:1001503",
+        "role_tag:16",
+        "role_tag:23"
+      ],
+      "relevance": {
+        "resonator:1302": 3,
+        "skill:1001503": 2,
+        "role_tag:16": 1,
+        "role_tag:23": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 skill:1001503（破天雷灭击）-[skill_of]-> resonator:1302（吟霖），且吟霖拥有 role_tag:16 与 role_tag:23。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-18",
+      "category": "entity_relation",
+      "query": "Is Tiger's Maw Mine a sub-area of Tiger's Maw or Dim Forest?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:12",
+        "area:1203"
+      ],
+      "relevance": {
+        "area:12": 3,
+        "area:1203": 2
+      },
+      "forbidden_entity_ids": [
+        "area:7"
+      ],
+      "answerable": true,
+      "rationale": "kb_relations 中 area:1203（虎口矿场）-[child_of_area]-> area:12（虎口山脉），不属于无光之森（area:7）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-19",
+      "category": "entity_relation",
+      "query": "Which Resonator has the skill 'Anchors Aweigh!' and belongs to the Troupe of Fools?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1206",
+        "skill:1002902",
+        "term:850108"
+      ],
+      "relevance": {
+        "resonator:1206": 3,
+        "skill:1002902": 2,
+        "term:850108": 1
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 skill:1002902（起锚！）-[skill_of]-> resonator:1206（布兰特），且布兰特 mentions_term term:850108（愚人剧团）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "er-20",
+      "category": "entity_relation",
+      "query": "Which Resonator's ultimate 'Dawn of Enlightenment' mentions Spectro Frazzle?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1506",
+        "skill:1003003",
+        "term:850008"
+      ],
+      "relevance": {
+        "resonator:1506": 3,
+        "skill:1003003": 2,
+        "term:850008": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations 中 skill:1003003（启明之誓愿）-[skill_of]-> resonator:1506（菲比），且 skill:1003003 -[mentions_term]-> term:850008（光噪效应）。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-01",
+      "category": "unanswerable",
+      "query": "限定角色唤取多少抽触发小保底，大保底歪了会不会继承到下个版本？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "抽卡唤取与保底继承规则不在当前知识库实体表中，属于库外无答案查询。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-02",
+      "category": "unanswerable",
+      "query": "月卡和先约电台加起来每个月一共能攒多少星声？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "月卡、先约电台与星声获取量均未收录于当前知识库实体表。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-03",
+      "category": "unanswerable",
+      "query": "电脑端切到 DX12 之后着色器编译卡顿怎么解决，帧率上限能开到一百二十帧吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "PC 图形渲染接口、着色器编译卡顿与帧率设置属于客户端排障，库内无对应实体。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-04",
+      "category": "unanswerable",
+      "query": "结晶波片上限是多少，离线以后溢出体力能自动存进后备池吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "结晶波片（体力）上限与溢出储存机制未收录在 kb_entities 中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-05",
+      "category": "unanswerable",
+      "query": "联觉等级升到六十级之后，数据坞吸收率是不是固定百分百掉金？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "联觉等级与数据坞掉落概率机制不在当前知识库实体表中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-06",
+      "category": "unanswerable",
+      "query": "调谐器和密音筒刷哪个本性价比最高，后期总是缺经验筒。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "养成消耗品调谐器与密音筒的副本收益问题不在知识库实体表中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-07",
+      "category": "unanswerable",
+      "query": "胡桃配钟离打蒸发队的话，圣遗物选魔女四件套还是追忆四件套？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏查询（原神角色与圣遗物），不属于本知识库领域。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-08",
+      "category": "unanswerable",
+      "query": "流萤击破队在差分宇宙里要不要带阮梅和同谐主？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏查询（崩坏：星穹铁道角色与玩法），不在本知识库中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-09",
+      "category": "unanswerable",
+      "query": "手柄连电脑玩的时候按键提示老是切回键鼠，蓝牙驱动要怎么调？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "外设手柄与蓝牙驱动设置属于硬件/客户端问题，知识库无答案。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-10",
+      "category": "unanswerable",
+      "query": "冥歌海墟这期下半间怎么配队，顺便问全息战略难度六奖励刷新吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "冥歌海墟与全息战略玩法及奖励刷新周期均未收录在当前 kb_entities 中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-11",
+      "category": "unanswerable",
+      "query": "How many pulls until soft pity kicks in on the limited character Convene banner?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "抽卡软保底抽数与 Convene 机制不在当前知识库实体表中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-12",
+      "category": "unanswerable",
+      "query": "Does PS5 cross-progression share Astrite purchases made on mobile or PC?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "PS5 跨平台互通与星声充值同步规则不在知识库实体表中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-13",
+      "category": "unanswerable",
+      "query": "What is the fastest way to farm Sealed Tubes and Tuners without spending Waveplates?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "Sealed Tubes、Tuners 与 Waveplates 均不在 kb_entities 中，属库外问题。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-14",
+      "category": "unanswerable",
+      "query": "How big is the next patch pre-download on iOS and can I delete old voice packs?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "移动端预下载体积与语音包清理属于客户端运维问题，库中无答案。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-15",
+      "category": "unanswerable",
+      "query": "Can I transfer my existing UID progress from the Asia server to the America server?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "账号 UID 跨区服迁移政策不在知识库实体表中。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-16",
+      "category": "unanswerable",
+      "query": "What Union Level is required to unlock the highest tier of daily synthesis recipes?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "Union Level 等级门槛与合成配方解锁规则未收录于当前知识库实体表。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-17",
+      "category": "unanswerable",
+      "query": "Should I pull Neuvillette's signature catalyst or save Primogems for Furina reruns in Genshin Impact?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏查询（Genshin Impact 角色与抽卡规划），与本知识库领域无关。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-18",
+      "category": "unanswerable",
+      "query": "How do I remap dodge and lock-on buttons on a DualSense controller on Linux?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "手柄改键与操作系统兼容性问题不在知识库范围内。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-19",
+      "category": "unanswerable",
+      "query": "Where do I turn in collected Sonance Caskets and what rewards do the final tiers give?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "声匣（Sonance Casket）交付点与阶段奖励未收录于当前 kb_entities 表。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    },
+    {
+      "id": "ua-20",
+      "category": "unanswerable",
+      "query": "Is DLSS frame generation officially supported on RTX 4060 laptops after the latest hotfix?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "显卡驱动与 DLSS 帧生成支持情况属于硬件兼容性问题，知识库无答案。",
+      "annotator": "blind-annotator (antigravity/gemini-4-neon)"
+    }
+  ]
+}
