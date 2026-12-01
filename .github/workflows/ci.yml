@@ -359,6 +359,36 @@ jobs:
       - name: Runtime image excludes WebSocket implementations
         run: |
           docker run --rm --entrypoint python wuwaterm-runtime:ci -c "import importlib.util; assert all(importlib.util.find_spec(name) is None for name in ('websockets', 'wsproto'))"
+      - name: Run runtime-only dual-DB Docker acceptance
+        if: needs.source.outputs.telegram_mode == 'retired'
+        env:
+          EVENT: ${{ github.event_name }}
+          PYTHONPATH: ".:src:tests"
+          WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST: "1"
+          WUWATERM_RUNTIME_CI_IMAGE: wuwaterm-runtime:ci
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ] && [ ! -f tests/test_runtime_dual_db_docker.py ]; then
+            echo "historical source predates runtime dual-DB Docker acceptance; skipping"
+            exit 0
+          fi
+          test -f tests/test_runtime_dual_db_docker.py
+          python3 - "$RUNNER_TEMP/runtime-dual-db-docker.json" <<'PYDUALDB'
+          import json
+          import sys
+          import test_runtime_dual_db_docker as suite
+
+          report = suite.run_standalone(report_path=sys.argv[1])
+          print(json.dumps(report, sort_keys=True))
+          if (
+              report["tests"] < 2
+              or report["skipped"] != 0
+              or report["failures"] != 0
+          ):
+              raise SystemExit(
+                  f"runtime dual-DB Docker acceptance did not run cleanly: {report}"
+              )
+          PYDUALDB
 
   receipt:
     name: validated source

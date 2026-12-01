@@ -32,10 +32,16 @@ sys.dont_write_bytecode = True
 
 from scripts import deployment_admission  # noqa: E402
 from scripts.deployment_manifest import (  # noqa: E402
+    DataIdentity,
     ManifestError,
     build_manifest,
+    file_stat_identity,
+    has_sqlite_sidecars,
+    normalize_kb_env_path,
+    read_data_identity,
     read_db_provenance,
-    sha256_file,
+    resolve_env_kb_setting,
+    validate_kb_relpath,
     verify_commit_pointer,
     verify_manifest,
     write_manifest,
@@ -92,6 +98,67 @@ JOURNAL_KEYS = {
     "tool_hash",
 }
 LEGACY_JOURNAL_KEYS = JOURNAL_KEYS - {"old_bot_present"}
+DUAL_DB_JOURNAL_KEYS = JOURNAL_KEYS | {"knowledge_db"}
+KB_JOURNAL_KEYS = frozenset({"path", "sha256", "stat", "terms_db_revision", "active"})
+_CONTAINER_KB_PROBE_SCRIPT = """
+import hashlib, os, sqlite3, sys
+from contextlib import closing
+from pathlib import Path
+from wuwaterm.knowledge_db import (
+    EXPECTED_KB_ALL_TABLES,
+    KB_SCHEMA_VERSION,
+    KnowledgeBaseReader,
+)
+
+expected_path_raw, expected_sha, expected_rev = sys.argv[1], sys.argv[2], sys.argv[3]
+env_raw = (os.environ.get("WUWATERM_API_KNOWLEDGE_DB_PATH") or "").strip()
+if not env_raw:
+    raise SystemExit(2)
+expected_path = Path(expected_path_raw)
+env_path = Path(env_raw)
+if not env_path.is_absolute():
+    env_path = Path("/app") / env_path
+if expected_path.is_symlink() or not expected_path.is_file():
+    raise SystemExit(3)
+if env_path.resolve() != expected_path.resolve():
+    raise SystemExit(4)
+if any(
+    expected_path.with_name(expected_path.name + suffix).exists()
+    or expected_path.with_name(expected_path.name + suffix).is_symlink()
+    for suffix in ("-wal", "-shm", "-journal")
+):
+    raise SystemExit(5)
+digest = hashlib.sha256()
+with expected_path.open("rb") as stream:
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+if digest.hexdigest() != expected_sha:
+    raise SystemExit(6)
+uri = f"{expected_path.resolve().as_uri()}?mode=ro&immutable=1"
+with closing(sqlite3.connect(uri, uri=True)) as conn:
+    conn.execute("PRAGMA query_only = ON;")
+    integrity = tuple(str(row[0]) for row in conn.execute("PRAGMA integrity_check"))
+    if integrity != ("ok",):
+        raise SystemExit(7)
+    tables = {
+        str(row[0])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    if tables != EXPECTED_KB_ALL_TABLES:
+        raise SystemExit(8)
+    meta = {
+        str(row[0]): str(row[1])
+        for row in conn.execute(
+            "SELECT key, value FROM kb_metadata WHERE key IN ('kb_schema_version', 'terms_db_revision')"
+        )
+    }
+    if meta.get("kb_schema_version") != KB_SCHEMA_VERSION:
+        raise SystemExit(9)
+    if meta.get("terms_db_revision") != expected_rev:
+        raise SystemExit(10)
+with KnowledgeBaseReader(expected_path, expected_terms_db_revision=expected_rev):
+    pass
+""".strip()
 EXPECTED_DB_SCHEMA = {
     "metadata": (
         ("key", "TEXT", 0, 1),
@@ -329,6 +396,7 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
     if type(payload) is not dict or set(payload) not in (
         JOURNAL_KEYS,
         LEGACY_JOURNAL_KEYS,
+        DUAL_DB_JOURNAL_KEYS,
     ):
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["schema_version"]) is not int or payload["schema_version"] != JOURNAL_SCHEMA_VERSION:
@@ -428,6 +496,34 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
         r"[0-9a-f]{64}", payload["tool_hash"]
     ):
         raise RuntimeUpdateError("invalid_journal")
+    if "knowledge_db" in payload:
+        kb = payload["knowledge_db"]
+        if type(kb) is not dict or set(kb) != KB_JOURNAL_KEYS:
+            raise RuntimeUpdateError("invalid_journal")
+        try:
+            validate_kb_relpath(kb["path"])
+        except ManifestError:
+            raise RuntimeUpdateError("invalid_journal") from None
+        if type(kb["sha256"]) is not str or not re.fullmatch(r"[0-9a-f]{64}", kb["sha256"]):
+            raise RuntimeUpdateError("invalid_journal")
+        if type(kb["stat"]) is not dict or set(kb["stat"]) != {
+            "ino",
+            "size",
+            "mtime_ns",
+            "ctime_ns",
+        }:
+            raise RuntimeUpdateError("invalid_journal")
+        if any(
+            type(kb["stat"][key]) is not int or kb["stat"][key] < 0
+            for key in kb["stat"]
+        ):
+            raise RuntimeUpdateError("invalid_journal")
+        if type(kb["terms_db_revision"]) is not str or not re.fullmatch(
+            r"[0-9a-f]{64}", kb["terms_db_revision"]
+        ):
+            raise RuntimeUpdateError("invalid_journal")
+        if type(kb["active"]) is not bool:
+            raise RuntimeUpdateError("invalid_journal")
     return payload
 
 
@@ -449,24 +545,14 @@ def _tool_hash() -> str:
 
 
 def _db_stat(path: Path) -> dict[str, int]:
-    stat = path.stat()
-    return {
-        "ino": stat.st_ino,
-        "size": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
-        "ctime_ns": stat.st_ctime_ns,
-    }
-
-
-def _sidecars(path: Path) -> tuple[Path, ...]:
-    return tuple(path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+    return file_stat_identity(path)
 
 
 def _has_sidecars(path: Path) -> bool:
-    return any(sidecar.exists() or sidecar.is_symlink() for sidecar in _sidecars(path))
+    return has_sqlite_sidecars(path)
 
 
-def _database_snapshot() -> dict[str, Any]:
+def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
     data_root = ROOT / "data"
     if not data_root.is_dir() or data_root.is_symlink():
         raise RuntimeUpdateError("invalid_database")
@@ -477,7 +563,7 @@ def _database_snapshot() -> dict[str, Any]:
         raise RuntimeUpdateError("database_sidecar")
     try:
         before_stat = _db_stat(path)
-        provenance = read_db_provenance(path, immutable=True)
+        read_db_provenance(path, immutable=True)
         database_uri = f"{path.resolve().as_uri()}?mode=ro&immutable=1"
         connection = sqlite3.connect(database_uri, uri=True)
         try:
@@ -511,8 +597,6 @@ def _database_snapshot() -> dict[str, Any]:
                     schema_errors.append(f"{table}:indexes")
         finally:
             connection.close()
-        database_hash = sha256_file(path)
-        after_stat = _db_stat(path)
     except (OSError, sqlite3.Error, ManifestError):
         raise RuntimeUpdateError("invalid_database") from None
     if (
@@ -521,22 +605,28 @@ def _database_snapshot() -> dict[str, Any]:
         or schema_errors
     ):
         raise RuntimeUpdateError("invalid_database")
-    if before_stat != after_stat:
+    try:
+        identity = read_data_identity(ROOT, kb_relpath=kb_relpath)
+    except ManifestError as exc:
+        raise RuntimeUpdateError(exc.code or "invalid_database") from None
+    if before_stat != identity.terms_stat:
         raise RuntimeUpdateError("database_changed")
-    snapshot = {
-        "sha256": database_hash,
-        "stat": after_stat,
-        "provenance": provenance,
-    }
     if _has_sidecars(path):
         raise RuntimeUpdateError("database_sidecar")
-    return snapshot
+    return identity
 
 
-def _assert_database_unchanged(snapshot: dict[str, Any]) -> None:
-    current = _database_snapshot()
-    if current["sha256"] != snapshot["sha256"] or current["stat"] != snapshot["stat"]:
+def _assert_database_unchanged(snapshot: DataIdentity) -> None:
+    kb_relpath = snapshot.knowledge.relpath if snapshot.knowledge is not None else None
+    current = _database_snapshot(kb_relpath=kb_relpath)
+    if (
+        current.terms_sha256 != snapshot.terms_sha256
+        or current.terms_stat != snapshot.terms_stat
+    ):
         raise RuntimeUpdateError("database_changed")
+    if snapshot.knowledge is not None:
+        if current.knowledge is None or current.knowledge != snapshot.knowledge:
+            raise RuntimeUpdateError("knowledge_database_changed")
 
 
 def _git_preflight() -> str:
@@ -923,7 +1013,13 @@ def _manifest(path: Path, *, immutable: bool = True) -> dict[str, Any]:
 
 
 def _verify_existing_manifest(
-    path: Path, *, source_commit: str, db_path: Path, immutable: bool = True
+    path: Path,
+    *,
+    source_commit: str,
+    db_path: Path,
+    immutable: bool = True,
+    kb_path: Path | None = None,
+    require_no_kb: bool = False,
 ) -> dict[str, Any]:
     payload = _manifest(path, immutable=immutable)
     image = payload.get("image")
@@ -938,10 +1034,95 @@ def _verify_existing_manifest(
             image_digest=image.get("digest"),
             db_path=db_path,
             immutable=immutable,
+            kb_path=kb_path,
+            require_no_kb=require_no_kb,
         )
-    except (ManifestError, RuntimeUpdateError):
+        if "knowledge_database" in payload:
+            validate_kb_relpath(payload["knowledge_database"]["path"])
+    except (ManifestError, RuntimeUpdateError, KeyError, TypeError):
         raise RuntimeUpdateError("invalid_manifest") from None
     return payload
+
+
+def _resolve_runtime_kb_binding(
+    old_manifest: dict[str, Any], *, announce: bool = True
+) -> tuple[str | None, bool]:
+    """Separate KB management from container KB usage across the five-row matrix."""
+    try:
+        env_state, env_relpath = resolve_env_kb_setting(ROOT)
+    except ManifestError as exc:
+        raise RuntimeUpdateError(exc.code or "invalid_kb_path") from None
+
+    old_kb_section = old_manifest.get("knowledge_database")
+    old_kb_relpath: str | None = None
+    if old_kb_section is not None:
+        if type(old_kb_section) is not dict:
+            raise RuntimeUpdateError("invalid_manifest")
+        try:
+            old_kb_relpath = validate_kb_relpath(old_kb_section.get("path"))
+        except ManifestError:
+            raise RuntimeUpdateError("invalid_manifest") from None
+
+    if env_state == "configured":
+        assert env_relpath is not None
+        if announce and old_kb_relpath is not None and old_kb_relpath != env_relpath:
+            _human(
+                f"note: companion knowledge database path changed from "
+                f"{old_kb_relpath} to {env_relpath}"
+            )
+        return env_relpath, True
+    if env_state == "unset":
+        if old_kb_relpath is not None:
+            return old_kb_relpath, False
+        return None, False
+    return None, False
+
+
+def _assert_env_kb_binding_unchanged(
+    old_manifest: dict[str, Any], journal: dict[str, Any]
+) -> None:
+    """Reject before stopping services if ``.env`` KB config drifted during build."""
+    try:
+        current_relpath, current_active = _resolve_runtime_kb_binding(
+            old_manifest, announce=False
+        )
+    except RuntimeUpdateError:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch") from None
+    kb_info = journal.get("knowledge_db")
+    expected_relpath = kb_info["path"] if kb_info is not None else None
+    expected_active = bool(kb_info is not None and kb_info["active"])
+    if (current_relpath, current_active) != (expected_relpath, expected_active):
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
+
+
+def _assert_container_kb_env_binding(service: str, journal: dict[str, Any]) -> None:
+    """Verify the running container's actual KB env matches the transaction journal."""
+    raw_env = _docker_inspect("{{json .Config.Env}}", CONTAINERS[service])
+    try:
+        entries = json.loads(raw_env)
+    except (TypeError, json.JSONDecodeError):
+        raise RuntimeUpdateError("knowledge_database_env_mismatch") from None
+    if type(entries) is not list or any(type(item) is not str for item in entries):
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
+    observed_raw: str | None = None
+    for entry in entries:
+        if entry.startswith("WUWATERM_API_KNOWLEDGE_DB_PATH="):
+            observed_raw = entry.split("=", 1)[1].strip()
+    kb_info = journal.get("knowledge_db")
+    expected_active = bool(kb_info is not None and kb_info["active"])
+    if not expected_active:
+        if observed_raw:
+            raise RuntimeUpdateError("knowledge_database_env_mismatch")
+        return
+    assert kb_info is not None
+    if not observed_raw:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
+    try:
+        observed_relpath = normalize_kb_env_path(observed_raw)
+    except ManifestError:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch") from None
+    if observed_relpath != kb_info["path"]:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
 
 
 def _journal_from_preflight(
@@ -949,7 +1130,8 @@ def _journal_from_preflight(
     source_commit: str,
     old_pointer: str,
     old_manifest: dict[str, Any],
-    db_snapshot: dict[str, Any],
+    db_snapshot: DataIdentity,
+    kb_active: bool,
     old_bot_present: bool,
     old_bot_running: bool,
     old_api_running: bool,
@@ -978,7 +1160,7 @@ def _journal_from_preflight(
         raise RuntimeUpdateError("invalid_manifest")
     if target_image["ref"] != target_ref:
         raise RuntimeUpdateError("manifest_binding_mismatch")
-    return {
+    journal: dict[str, Any] = {
         "schema_version": JOURNAL_SCHEMA_VERSION,
         "mode": "runtime-only",
         "status": "active",
@@ -997,10 +1179,19 @@ def _journal_from_preflight(
         "old_bot_running": old_bot_running,
         "old_api_running": old_api_running,
         "rollback_image_ref": f"wuwaterm-runtime:rollback-runtime-{transaction_id}",
-        "db_sha256": db_snapshot["sha256"],
-        "db_stat": db_snapshot["stat"],
+        "db_sha256": db_snapshot.terms_sha256,
+        "db_stat": db_snapshot.terms_stat,
         "tool_hash": _tool_hash(),
     }
+    if db_snapshot.knowledge is not None:
+        journal["knowledge_db"] = {
+            "path": db_snapshot.knowledge.relpath,
+            "sha256": db_snapshot.knowledge.sha256,
+            "stat": db_snapshot.knowledge.stat,
+            "terms_db_revision": db_snapshot.knowledge.terms_db_revision,
+            "active": bool(kb_active),
+        }
+    return journal
 
 
 def _compose(
@@ -1054,11 +1245,15 @@ def _runtime_env(reference: str, *, source_commit: str | None = None) -> dict[st
     return env
 
 
-def _local_health(*, db_service: str) -> None:
-    # Both checks execute inside the corresponding container and never call
+def _local_health(
+    *,
+    db_service: str,
+    knowledge_db: dict[str, Any] | None = None,
+    check_container_kb: bool = False,
+) -> None:
+    # All checks execute inside the running container and never call
     # Telegram, a provider, or a model endpoint. The database check rides on a
-    # RUNNING surface: both mount /app/data read-only, so whichever serves can
-    # answer for the database, and a retired surface is not started to ask it.
+    # RUNNING surface mounting /app/data read-only.
     _compose(
         "exec",
         "-T",
@@ -1075,6 +1270,19 @@ def _local_health(*, db_service: str) -> None:
         "-c",
         "import os; raise SystemExit(0 if os.path.isfile('/app/data/terms.db') else 1)",
     )
+    if check_container_kb and knowledge_db is not None:
+        container_kb_path = "/app/" + knowledge_db["path"]
+        _compose(
+            "exec",
+            "-T",
+            db_service,
+            "python",
+            "-c",
+            _CONTAINER_KB_PROBE_SCRIPT,
+            container_kb_path,
+            knowledge_db["sha256"],
+            knowledge_db["terms_db_revision"],
+        )
 
 
 def _start_surfaces(
@@ -1148,15 +1356,45 @@ def _verify_pointer(commit: str) -> None:
         raise RuntimeUpdateError("pointer_mismatch") from None
 
 
+def _verify_target_kb_manifest_binding(
+    manifest: dict[str, Any],
+    *,
+    kb_relpath: str | None,
+    kb_sha256: str | None,
+    kb_revision: str | None,
+) -> None:
+    if kb_relpath is None:
+        if "knowledge_database" in manifest:
+            raise RuntimeUpdateError("manifest_binding_mismatch")
+        return
+    kb_section = manifest.get("knowledge_database")
+    if (
+        type(kb_section) is not dict
+        or kb_section.get("path") != kb_relpath
+        or kb_section.get("sha256") != kb_sha256
+        or kb_section.get("terms_db_revision") != kb_revision
+        or kb_section.get("backup_path") != RUNTIME_BACKUP_SENTINEL
+    ):
+        raise RuntimeUpdateError("manifest_binding_mismatch")
+
+
 def _create_manifest(journal: dict[str, Any], db_path: Path) -> None:
     target_path = ROOT / ".deployments" / f"{journal['source_commit']}.json"
+    kb_info = journal.get("knowledge_db")
+    kb_relpath = kb_info["path"] if kb_info is not None else None
+    kb_path = (ROOT / kb_relpath) if kb_relpath is not None else None
     if target_path.exists():
-        existing = _verify_existing_manifest(
-            target_path,
-            source_commit=journal["source_commit"],
-            db_path=db_path,
-            immutable=True,
-        )
+        try:
+            existing = _verify_existing_manifest(
+                target_path,
+                source_commit=journal["source_commit"],
+                db_path=db_path,
+                immutable=True,
+                kb_path=kb_path,
+                require_no_kb=kb_path is None,
+            )
+        except RuntimeUpdateError:
+            raise RuntimeUpdateError("manifest_binding_mismatch") from None
         image = existing.get("image")
         if type(image) is not dict or any(
             image.get(key) != journal[f"target_image_{key}"]
@@ -1165,6 +1403,12 @@ def _create_manifest(journal: dict[str, Any], db_path: Path) -> None:
             raise RuntimeUpdateError("manifest_binding_mismatch")
         if existing.get("backup_path") != RUNTIME_BACKUP_SENTINEL:
             raise RuntimeUpdateError("manifest_binding_mismatch")
+        _verify_target_kb_manifest_binding(
+            existing,
+            kb_relpath=kb_relpath,
+            kb_sha256=kb_info["sha256"] if kb_info is not None else None,
+            kb_revision=kb_info["terms_db_revision"] if kb_info is not None else None,
+        )
         return
     try:
         payload = build_manifest(
@@ -1180,15 +1424,26 @@ def _create_manifest(journal: dict[str, Any], db_path: Path) -> None:
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z"),
             immutable=True,
+            kb_path=kb_path,
+            kb_display_path=kb_relpath,
+            kb_backup_path=RUNTIME_BACKUP_SENTINEL if kb_path is not None else None,
         )
         write_manifest(target_path, payload)
     except (ManifestError, OSError):
         raise RuntimeUpdateError("manifest_failed") from None
-    _verify_existing_manifest(
+    verified = _verify_existing_manifest(
         target_path,
         source_commit=journal["source_commit"],
         db_path=db_path,
         immutable=True,
+        kb_path=kb_path,
+        require_no_kb=kb_path is None,
+    )
+    _verify_target_kb_manifest_binding(
+        verified,
+        kb_relpath=kb_relpath,
+        kb_sha256=kb_info["sha256"] if kb_info is not None else None,
+        kb_revision=kb_info["terms_db_revision"] if kb_info is not None else None,
     )
 
 
@@ -1201,7 +1456,7 @@ def _attempt_quiesce() -> bool:
 
 def _handle_pre_activation_failure(
     journal: dict[str, Any],
-    db_snapshot: dict[str, Any],
+    db_snapshot: DataIdentity,
     old_manifest: dict[str, Any],
     current_old_ref: str,
 ) -> None:
@@ -1247,7 +1502,11 @@ def _handle_pre_activation_failure(
 
 
 def _restore_old(
-    journal: dict[str, Any], db_snapshot: dict[str, Any], *, stop_first: bool
+    journal: dict[str, Any],
+    db_snapshot: DataIdentity,
+    *,
+    stop_first: bool,
+    old_manifest_has_kb: bool = False,
 ) -> None:
     global _in_rollback, _termination_requested
     _in_rollback = True
@@ -1271,7 +1530,13 @@ def _restore_old(
             expected_image_id=journal["old_image_id"],
             expected_revision=journal["old_pointer"],
         )
-        _local_health(db_service=_health_surface(journal))
+        _assert_container_kb_env_binding("wuwaterm-api", journal)
+        kb_info = journal.get("knowledge_db")
+        _local_health(
+            db_service=_health_surface(journal),
+            knowledge_db=kb_info,
+            check_container_kb=old_manifest_has_kb and bool(kb_info and kb_info["active"]),
+        )
         _assert_database_unchanged(db_snapshot)
         if _pointer(ROOT / ".deploy_commit") != journal["old_pointer"]:
             _set_journal(journal, phase="rollback_pointer")
@@ -1306,26 +1571,95 @@ def _current_image_exists(reference: str) -> tuple[str, str, str] | None:
 
 
 def _idempotent_target(
-    source_commit: str, db_snapshot: dict[str, Any], pointer: str
+    source_commit: str,
+    db_snapshot: DataIdentity,
+    pointer: str,
+    *,
+    committed_journal: dict[str, Any] | None = None,
 ) -> bool:
     if pointer != source_commit:
         return False
     path = ROOT / ".deployments" / f"{source_commit}.json"
     if not path.is_file():
         raise RuntimeUpdateError("pointer_without_manifest")
+
+    if committed_journal is not None:
+        kb_info = committed_journal.get("knowledge_db")
+        kb_relpath = kb_info["path"] if kb_info is not None else None
+        kb_path = (ROOT / kb_relpath) if kb_relpath is not None else None
+        payload = _verify_existing_manifest(
+            path,
+            source_commit=source_commit,
+            db_path=ROOT / "data" / "terms.db",
+            immutable=True,
+            kb_path=kb_path,
+            require_no_kb=kb_path is None,
+        )
+        if kb_info is not None:
+            _verify_target_kb_manifest_binding(
+                payload,
+                kb_relpath=kb_info["path"],
+                kb_sha256=kb_info["sha256"],
+                kb_revision=kb_info["terms_db_revision"],
+            )
+        image = payload["image"]
+        _assert_published_surfaces(
+            expected_ref=image["ref"],
+            expected_image_id=_image_id(image["id"]),
+            expected_revision=source_commit,
+        )
+        _assert_container_kb_env_binding("wuwaterm-api", committed_journal)
+        _assert_database_unchanged(db_snapshot)
+        return True
+
     payload = _verify_existing_manifest(
         path,
         source_commit=source_commit,
         db_path=ROOT / "data" / "terms.db",
         immutable=True,
     )
+    try:
+        env_state, env_relpath = resolve_env_kb_setting(ROOT)
+    except ManifestError as exc:
+        raise RuntimeUpdateError(exc.code or "invalid_kb_path") from None
+
+    verify_snapshot = db_snapshot
+    if "knowledge_database" not in payload:
+        if env_state == "configured":
+            _human(
+                "note: same-commit manifest has no knowledge_database binding; "
+                "leaving immutable manifest unchanged"
+            )
+    else:
+        kb_section = payload["knowledge_database"]
+        recorded_rel = kb_section["path"]
+        if env_state == "disabled":
+            raise RuntimeUpdateError("knowledge_database_drift")
+        if env_state == "configured" and env_relpath != recorded_rel:
+            raise RuntimeUpdateError("knowledge_database_drift")
+        try:
+            verify_snapshot = _database_snapshot(kb_relpath=recorded_rel)
+        except RuntimeUpdateError as exc:
+            if exc.code.startswith("knowledge_database_") or exc.code in (
+                "invalid_kb_path",
+                "invalid_knowledge_database",
+            ):
+                raise RuntimeUpdateError("knowledge_database_drift") from None
+            raise
+        if (
+            verify_snapshot.knowledge is None
+            or verify_snapshot.knowledge.sha256 != kb_section["sha256"]
+            or verify_snapshot.knowledge.terms_db_revision != kb_section["terms_db_revision"]
+        ):
+            raise RuntimeUpdateError("knowledge_database_drift")
+
     image = payload["image"]
     _assert_published_surfaces(
         expected_ref=image["ref"],
         expected_image_id=_image_id(image["id"]),
         expected_revision=source_commit,
     )
-    _assert_database_unchanged(db_snapshot)
+    _assert_database_unchanged(verify_snapshot)
     return True
 
 
@@ -1356,7 +1690,7 @@ def _new_deployment() -> int:
     source_commit = _git_preflight()
     _assert_directories()
     db_path = ROOT / "data" / "terms.db"
-    db_snapshot = _database_snapshot()
+    terms_snapshot = _database_snapshot()
     pointer = _pointer(ROOT / ".deploy_commit")
 
     journal_path = _journal_path()
@@ -1368,25 +1702,9 @@ def _new_deployment() -> int:
         if existing["status"] in {"active", "unresolved"}:
             raise RuntimeUpdateError("recovery_required")
     legacy_bot_present = _preflight_legacy_bot()
-    if _idempotent_target(source_commit, db_snapshot, pointer):
+    if _idempotent_target(source_commit, terms_snapshot, pointer):
         return 0
-    target_manifest_path = ROOT / ".deployments" / f"{source_commit}.json"
-    target_manifest: dict[str, Any] | None = None
-    if target_manifest_path.exists():
-        if existing is None or existing["status"] != "rolled_back":
-            raise RuntimeUpdateError("recovery_required")
-        target_manifest = _verify_existing_manifest(
-            target_manifest_path,
-            source_commit=source_commit,
-            db_path=db_path,
-            immutable=True,
-        )
-        if target_manifest.get("backup_path") != RUNTIME_BACKUP_SENTINEL:
-            raise RuntimeUpdateError("manifest_binding_mismatch")
-        target_image = target_manifest["image"]
-        target_id, _target_digest, target_revision = _image_binding(target_image["ref"])
-        if target_id != target_image["id"] or target_revision != source_commit:
-            raise RuntimeUpdateError("manifest_binding_mismatch")
+
     old_manifest_path = ROOT / ".deployments" / f"{pointer}.json"
     old_manifest = _verify_existing_manifest(
         old_manifest_path,
@@ -1394,6 +1712,47 @@ def _new_deployment() -> int:
         db_path=db_path,
         immutable=True,
     )
+    bind_kb_relpath, kb_active = _resolve_runtime_kb_binding(old_manifest)
+    if bind_kb_relpath is not None:
+        db_snapshot = _database_snapshot(kb_relpath=bind_kb_relpath)
+        if (
+            db_snapshot.terms_sha256 != terms_snapshot.terms_sha256
+            or db_snapshot.terms_stat != terms_snapshot.terms_stat
+        ):
+            raise RuntimeUpdateError("database_changed")
+    else:
+        db_snapshot = terms_snapshot
+
+    target_manifest_path = ROOT / ".deployments" / f"{source_commit}.json"
+    target_manifest: dict[str, Any] | None = None
+    if target_manifest_path.exists():
+        if existing is None or existing["status"] != "rolled_back":
+            raise RuntimeUpdateError("recovery_required")
+        kb_path = (ROOT / bind_kb_relpath) if bind_kb_relpath is not None else None
+        try:
+            target_manifest = _verify_existing_manifest(
+                target_manifest_path,
+                source_commit=source_commit,
+                db_path=db_path,
+                immutable=True,
+                kb_path=kb_path,
+                require_no_kb=kb_path is None,
+            )
+        except RuntimeUpdateError:
+            raise RuntimeUpdateError("manifest_binding_mismatch") from None
+        if target_manifest.get("backup_path") != RUNTIME_BACKUP_SENTINEL:
+            raise RuntimeUpdateError("manifest_binding_mismatch")
+        _verify_target_kb_manifest_binding(
+            target_manifest,
+            kb_relpath=bind_kb_relpath,
+            kb_sha256=db_snapshot.knowledge.sha256 if db_snapshot.knowledge is not None else None,
+            kb_revision=db_snapshot.knowledge.terms_db_revision if db_snapshot.knowledge is not None else None,
+        )
+        target_image = target_manifest["image"]
+        target_id, _target_digest, target_revision = _image_binding(target_image["ref"])
+        if target_id != target_image["id"] or target_revision != source_commit:
+            raise RuntimeUpdateError("manifest_binding_mismatch")
+
     allowed_old_refs = {old_manifest["image"]["ref"]}
     if (
         existing is not None
@@ -1419,6 +1778,7 @@ def _new_deployment() -> int:
         old_pointer=pointer,
         old_manifest=old_manifest,
         db_snapshot=db_snapshot,
+        kb_active=kb_active,
         old_bot_present=legacy_bot_present,
         old_bot_running=old_bot_running,
         old_api_running=old_api_running,
@@ -1428,6 +1788,7 @@ def _new_deployment() -> int:
     activation_attempted = False
     stop_completed = False
     new_started = False
+    old_manifest_has_kb = "knowledge_database" in old_manifest
     try:
         _set_journal(journal, phase="rollback_tag")
         _ensure_rollback_alias(journal, phase="rollback_tag")
@@ -1444,6 +1805,7 @@ def _new_deployment() -> int:
         journal["target_image_digest"] = target_digest
         journal["target_image_revision"] = target_revision
         _set_journal(journal, phase="image_ready")
+        _assert_env_kb_binding_unchanged(old_manifest, journal)
         _set_journal(journal, phase="stopping")
         activation_attempted = True
         _compose("stop", *SERVICES)
@@ -1463,8 +1825,14 @@ def _new_deployment() -> int:
             expected_image_id=journal["target_image_id"],
             expected_revision=source_commit,
         )
+        _assert_container_kb_env_binding("wuwaterm-api", journal)
         _set_journal(journal, phase="health")
-        _local_health(db_service=_health_surface(journal))
+        kb_info = journal.get("knowledge_db")
+        _local_health(
+            db_service=_health_surface(journal),
+            knowledge_db=kb_info,
+            check_container_kb=bool(kb_info and kb_info["active"]),
+        )
         _assert_database_unchanged(db_snapshot)
         _set_journal(journal, phase="manifest")
         _create_manifest(journal, db_path)
@@ -1485,6 +1853,7 @@ def _new_deployment() -> int:
                     journal,
                     db_snapshot,
                     stop_first=stop_completed or new_started,
+                    old_manifest_has_kb=old_manifest_has_kb,
                 )
             except RuntimeUpdateError:
                 _set_journal(journal, phase="unresolved", status="unresolved")
@@ -1501,6 +1870,7 @@ def _new_deployment() -> int:
                     journal,
                     db_snapshot,
                     stop_first=stop_completed or new_started,
+                    old_manifest_has_kb=old_manifest_has_kb,
                 )
             except Exception:
                 _set_journal(journal, phase="unresolved", status="unresolved")
@@ -1549,17 +1919,32 @@ def _recovery() -> str:
     if _tool_hash() != journal["tool_hash"]:
         raise RuntimeUpdateError("recovery_tool_mismatch")
     _assert_directories()
+    kb_info = journal.get("knowledge_db")
+    kb_relpath = kb_info["path"] if kb_info is not None else None
     if journal["status"] == "committed":
         # The transaction committed its health check, manifest and pointer
         # before the process died; only the release link can still be
         # unsettled. Re-prove the committed binding from observation and
         # report a finished transaction: nothing is stopped or restarted, and
         # a binding that no longer matches the record is not certified.
-        db_snapshot = _database_snapshot()
+        db_snapshot = _database_snapshot(kb_relpath=kb_relpath)
+        if (
+            db_snapshot.terms_sha256 != journal["db_sha256"]
+            or db_snapshot.terms_stat != journal["db_stat"]
+        ):
+            raise RuntimeUpdateError("database_changed")
+        if kb_info is not None and (
+            db_snapshot.knowledge is None
+            or db_snapshot.knowledge.sha256 != kb_info["sha256"]
+            or db_snapshot.knowledge.stat != kb_info["stat"]
+            or db_snapshot.knowledge.terms_db_revision != kb_info["terms_db_revision"]
+        ):
+            raise RuntimeUpdateError("knowledge_database_changed")
         if not _idempotent_target(
             journal["source_commit"],
             db_snapshot,
             _pointer(ROOT / ".deploy_commit"),
+            committed_journal=journal,
         ):
             raise RuntimeUpdateError("invalid_pointer")
         _human("runtime-only transaction already committed; nothing to restore")
@@ -1568,12 +1953,19 @@ def _recovery() -> str:
     _in_rollback = True
     _termination_requested = False
     try:
-        db_snapshot = _database_snapshot()
+        db_snapshot = _database_snapshot(kb_relpath=kb_relpath)
         if (
-            db_snapshot["sha256"] != journal["db_sha256"]
-            or db_snapshot["stat"] != journal["db_stat"]
+            db_snapshot.terms_sha256 != journal["db_sha256"]
+            or db_snapshot.terms_stat != journal["db_stat"]
         ):
             raise RuntimeUpdateError("database_changed")
+        if kb_info is not None and (
+            db_snapshot.knowledge is None
+            or db_snapshot.knowledge.sha256 != kb_info["sha256"]
+            or db_snapshot.knowledge.stat != kb_info["stat"]
+            or db_snapshot.knowledge.terms_db_revision != kb_info["terms_db_revision"]
+        ):
+            raise RuntimeUpdateError("knowledge_database_changed")
         old_manifest_path = ROOT / journal["old_manifest_path"]
         old_manifest = _verify_existing_manifest(
             old_manifest_path,
@@ -1606,7 +1998,12 @@ def _recovery() -> str:
             expected_image_id=journal["old_image_id"],
             expected_revision=journal["old_pointer"],
         )
-        _local_health(db_service=_health_surface(journal))
+        _assert_container_kb_env_binding("wuwaterm-api", journal)
+        _local_health(
+            db_service=_health_surface(journal),
+            knowledge_db=kb_info,
+            check_container_kb=("knowledge_database" in old_manifest and bool(kb_info and kb_info["active"])),
+        )
         pointer = _pointer(ROOT / ".deploy_commit")
         if pointer != journal["old_pointer"]:
             if pointer != journal["source_commit"]:

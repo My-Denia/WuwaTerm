@@ -65,11 +65,16 @@ sys.dont_write_bytecode = True
 from scripts import deployment_admission  # noqa: E402
 from scripts.deployment_manifest import (  # noqa: E402
     ManifestError,
+    confine_kb_path,
     durable_remove,
     durable_replace,
+    has_sqlite_sidecars,
     publish_commit_pointer,
     read_kb_terms_db_revision,
+    resolve_env_kb_setting,
+    resolve_knowledge_db_relpath as _resolve_knowledge_db_relpath,
     sha256_file,
+    validate_kb_relpath,
     verify_commit_pointer,
     verify_manifest,
 )
@@ -356,58 +361,10 @@ def _surface_ref(value: object) -> str | None:
 
 def _validate_kb_relpath(value: object, *, error_code: str = "invalid_full_journal") -> str:
     """Validate a host-relative companion ``knowledge.db`` path under ``data/``."""
-    if (
-        type(value) is not str
-        or not value
-        or len(value) > 200
-        or any(ch.isspace() or ord(ch) < 32 for ch in value)
-        or not value.startswith("data/")
-    ):
-        raise FullUpdateError(error_code)
-    parts = value.split("/")
-    if len(parts) < 2 or any(part in ("", ".", "..") for part in parts):
-        raise FullUpdateError(error_code)
-    if value == "data/terms.db" or parts[1] in _KB_FORBIDDEN_SUBDIRS:
-        raise FullUpdateError(error_code)
-    if any(value.endswith(suffix) for suffix in ("-wal", "-shm", "-journal")):
-        raise FullUpdateError(error_code)
-    return value
-
-
-def _parse_env_var(env_path: Path, key: str) -> str | None:
-    """Read a single key from a ``.env`` file as plain data without shell evaluation."""
-    if env_path.is_symlink() or not env_path.is_file():
-        return None
     try:
-        lines = env_path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeError):
-        raise FullUpdateError("invalid_kb_path") from None
-    result: str | None = None
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[7:].strip()
-        if "=" not in line:
-            continue
-        name, raw_value = line.split("=", 1)
-        if name.strip() != key:
-            continue
-        value = raw_value.strip()
-        if value and value[0] in ("'", '"'):
-            quote = value[0]
-            end = value.find(quote, 1)
-            if end != -1:
-                trailing = value[end + 1 :].strip()
-                if not trailing or trailing.startswith("#"):
-                    value = value[1:end].strip()
-        elif value.startswith("#"):
-            value = ""
-        else:
-            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
-        result = value
-    return result
+        return validate_kb_relpath(value)
+    except ManifestError:
+        raise FullUpdateError(error_code) from None
 
 
 def resolve_knowledge_db_relpath(root: Path | None = None) -> str | None:
@@ -421,35 +378,105 @@ def resolve_knowledge_db_relpath(root: Path | None = None) -> str | None:
     100% unchanged.
     """
     base = ROOT if root is None else root
-    raw = _parse_env_var(base / ".env", "WUWATERM_API_KNOWLEDGE_DB_PATH")
-    if raw is not None:
-        if not raw:
-            return None
-        if raw.startswith("/app/data/"):
-            relpath = "data/" + raw[len("/app/data/") :]
-        elif raw.startswith("data/"):
-            relpath = raw
-        else:
-            raise FullUpdateError("invalid_kb_path")
-        relpath = _validate_kb_relpath(relpath, error_code="invalid_kb_path")
-    else:
-        default_kb = base / "data" / "knowledge.db"
-        if (base / "data").is_symlink() or default_kb.is_symlink():
-            raise FullUpdateError("invalid_kb_path")
-        if not default_kb.exists():
-            return None
-        if not default_kb.is_file():
-            raise FullUpdateError("invalid_kb_path")
-        relpath = "data/knowledge.db"
+    try:
+        return _resolve_knowledge_db_relpath(base)
+    except ManifestError:
+        raise FullUpdateError("invalid_kb_path") from None
 
-    current = base.resolve()
-    for part in relpath.split("/"):
-        current = current / part
-        if current.is_symlink():
-            raise FullUpdateError("invalid_kb_path")
-    if current.exists() and not current.is_file():
-        raise FullUpdateError("invalid_kb_path")
-    return relpath
+
+def _kb_drift_refusal(detail: str) -> None:
+    print(
+        f"refusing full-data update: {detail}. "
+        "Full recovery verifies the previous manifest's knowledge_database binding. "
+        "Restore the matching knowledge.db, or deploy a new commit with "
+        "`--runtime-only` first to bind the current knowledge.db (or with "
+        "`WUWATERM_API_KNOWLEDGE_DB_PATH=` to explicitly disable it) before running "
+        "a subsequent full update.",
+        file=sys.stderr,
+    )
+    raise FullUpdateError("knowledge_database_drift")
+
+
+def _check_old_manifest_kb_consistency(
+    *,
+    expected_kb_relpath: str | None = None,
+    expected_old_kb_sha: str | None = None,
+    require_backup_match: bool = False,
+) -> None:
+    """Reject before stopping or mutating when live KB disagrees with the old manifest.
+
+    Recovery always checks ``old_manifest.knowledge_database`` whenever that
+    section is present, regardless of whether the new full update manages KB.
+    """
+    present, old_pointer = _pointer_state()
+    if not present or old_pointer is None:
+        return
+    manifest_rel = f".deployments/{old_pointer}.json"
+    try:
+        old_manifest_path = _confined(manifest_rel)
+    except FullUpdateError:
+        return
+    if not old_manifest_path.is_file():
+        return
+    try:
+        old_payload = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if type(old_payload) is not dict or "knowledge_database" not in old_payload:
+        return
+
+    old_kb = old_payload.get("knowledge_database")
+    if type(old_kb) is not dict:
+        _kb_drift_refusal("previous manifest has malformed knowledge_database section")
+    try:
+        recorded_rel = validate_kb_relpath(old_kb.get("path"))
+    except ManifestError:
+        _kb_drift_refusal("previous manifest has invalid knowledge_database path")
+    recorded_sha = old_kb.get("sha256")
+    recorded_rev = old_kb.get("terms_db_revision")
+    if (
+        type(recorded_sha) is not str
+        or not SHA256_RE.fullmatch(recorded_sha)
+        or type(recorded_rev) is not str
+        or not SHA256_RE.fullmatch(recorded_rev)
+    ):
+        _kb_drift_refusal("previous manifest has invalid knowledge_database digest or revision")
+
+    try:
+        env_state, env_relpath = resolve_env_kb_setting(ROOT)
+    except ManifestError:
+        raise FullUpdateError("invalid_kb_path") from None
+    if env_state == "configured" and env_relpath != recorded_rel:
+        _kb_drift_refusal(
+            f".env WUWATERM_API_KNOWLEDGE_DB_PATH ({env_relpath}) differs from "
+            f"previous manifest knowledge_database.path ({recorded_rel})"
+        )
+    if expected_kb_relpath is not None and expected_kb_relpath != recorded_rel:
+        _kb_drift_refusal(
+            f"transaction knowledge_db path ({expected_kb_relpath}) differs from "
+            f"previous manifest knowledge_database.path ({recorded_rel})"
+        )
+    if require_backup_match and expected_old_kb_sha != recorded_sha:
+        _kb_drift_refusal(
+            "backed-up knowledge database hash does not match previous manifest"
+        )
+
+    try:
+        live_kb = confine_kb_path(ROOT, recorded_rel, require_file=True)
+    except ManifestError as exc:
+        _kb_drift_refusal(str(exc))
+    if has_sqlite_sidecars(live_kb):
+        _kb_drift_refusal(f"knowledge database sidecar exists at {recorded_rel}")
+    try:
+        live_sha = sha256_file(live_kb)
+        live_rev = read_kb_terms_db_revision(live_kb, immutable=True)
+    except (ManifestError, OSError) as exc:
+        _kb_drift_refusal(f"cannot verify knowledge database at {recorded_rel}: {exc}")
+    if live_sha != recorded_sha or live_rev != recorded_rev:
+        _kb_drift_refusal(
+            f"live knowledge database at {recorded_rel} no longer matches "
+            f"previous manifest {manifest_rel}"
+        )
 
 
 def _validate_kb_journal(kb: object, transaction_id: str) -> dict[str, Any]:
@@ -1535,6 +1562,7 @@ def _load_manifest_payload(path: Path) -> dict[str, Any]:
 def cmd_resolve_kb(_args: argparse.Namespace) -> int:
     _require_held_lock()
     relpath = resolve_knowledge_db_relpath()
+    _check_old_manifest_kb_consistency()
     if relpath is not None:
         print(relpath)
     return 0
@@ -1628,6 +1656,11 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         old_manifest = _confined(f".deployments/{old_pointer}.json")
         if not old_manifest.is_file():
             raise FullUpdateError("old_manifest_missing")
+        _check_old_manifest_kb_consistency(
+            expected_kb_relpath=kb_relpath if kb_enabled else None,
+            expected_old_kb_sha=old_kb_sha if kb_enabled else None,
+            require_backup_match=kb_enabled,
+        )
     elif present:
         raise FullUpdateError("pointer_mismatch")
 

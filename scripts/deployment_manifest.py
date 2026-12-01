@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from scripts import deployment_admission  # noqa: E402
 from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
+    EXPECTED_KB_ALL_TABLES,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     compute_terms_db_revision,
@@ -35,10 +37,31 @@ ROOT = deployment_admission.state_root(CODE_ROOT)
 MANIFEST_SCHEMA_VERSION = 1
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+KB_FORBIDDEN_SUBDIRS = frozenset({"candidates", "deployment-backups", "wutheringdata"})
+SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
 
 class ManifestError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: str | None = None):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class KnowledgeIdentity:
+    relpath: str
+    sha256: str
+    stat: dict[str, int]
+    terms_db_revision: str
+
+
+@dataclass(frozen=True)
+class DataIdentity:
+    terms_sha256: str
+    terms_stat: dict[str, int]
+    terms_revision: str
+    terms_provenance: dict[str, str]
+    knowledge: KnowledgeIdentity | None
 
 
 def sha256_file(path: Path) -> str:
@@ -196,6 +219,315 @@ def read_kb_terms_db_revision(path: Path, *, immutable: bool = False) -> str:
     if not SHA256_RE.fullmatch(revision):
         raise ManifestError("knowledge database terms_db_revision is missing or invalid")
     return revision
+
+
+def file_stat_identity(path: Path) -> dict[str, int]:
+    """Read immutable file identity metadata without following symlinks."""
+    st = path.stat(follow_symlinks=False)
+    return {
+        "ino": st.st_ino,
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "ctime_ns": st.st_ctime_ns,
+    }
+
+
+def sqlite_sidecars(path: Path) -> tuple[Path, ...]:
+    return tuple(path.with_name(path.name + suffix) for suffix in SQLITE_SIDECAR_SUFFIXES)
+
+
+def has_sqlite_sidecars(path: Path) -> bool:
+    return any(sidecar.exists() or sidecar.is_symlink() for sidecar in sqlite_sidecars(path))
+
+
+def validate_kb_relpath(value: object) -> str:
+    """Validate a host-relative companion ``knowledge.db`` path under ``data/``."""
+    if (
+        type(value) is not str
+        or not value
+        or len(value) > 200
+        or any(ch.isspace() or ord(ch) < 32 for ch in value)
+        or not value.startswith("data/")
+    ):
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    parts = value.split("/")
+    if len(parts) < 2 or any(part in ("", ".", "..") for part in parts):
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    if value == "data/terms.db" or parts[1] in KB_FORBIDDEN_SUBDIRS:
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    if any(value.endswith(suffix) for suffix in SQLITE_SIDECAR_SUFFIXES):
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    return value
+
+
+def _parse_env_var(env_path: Path, key: str) -> str | None:
+    """Read a single key from a ``.env`` file as plain data without shell evaluation."""
+    if env_path.is_symlink() or not env_path.is_file():
+        return None
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ManifestError(f"cannot read env file {env_path}: {exc}", code="invalid_kb_path") from None
+    result: str | None = None
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        name, raw_value = line.split("=", 1)
+        if name.strip() != key:
+            continue
+        value = raw_value.strip()
+        if value and value[0] in ("'", '"'):
+            quote = value[0]
+            end = value.find(quote, 1)
+            if end != -1:
+                trailing = value[end + 1 :].strip()
+                if not trailing or trailing.startswith("#"):
+                    value = value[1:end].strip()
+        elif value.startswith("#"):
+            value = ""
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+        result = value
+    return result
+
+
+parse_env_var = _parse_env_var
+
+
+def normalize_kb_env_path(raw: str) -> str:
+    """Normalize ``WUWATERM_API_KNOWLEDGE_DB_PATH`` to a validated host-relative ``data/...`` path."""
+    if raw.startswith("/app/data/"):
+        relpath = "data/" + raw[len("/app/data/") :]
+    elif raw.startswith("data/"):
+        relpath = raw
+    else:
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    return validate_kb_relpath(relpath)
+
+
+def confine_kb_path(root: Path, relpath: str, *, require_file: bool = False) -> Path:
+    """Resolve ``relpath`` under ``root`` while rejecting symlinks and non-regular targets."""
+    validated = validate_kb_relpath(relpath)
+    parts = validated.split("/")
+    current = root.resolve()
+    for index, part in enumerate(parts):
+        current = current / part
+        if current.is_symlink():
+            raise ManifestError(
+                f"knowledge database path must not cross a symlink: {validated}",
+                code="knowledge_database_symlink",
+            )
+        if index < len(parts) - 1 and current.exists() and not current.is_dir():
+            raise ManifestError(
+                f"knowledge database parent is not a directory: {validated}",
+                code="invalid_kb_path",
+            )
+    if require_file:
+        if not current.exists():
+            raise ManifestError(
+                f"knowledge database is missing: {validated}",
+                code="knowledge_database_missing",
+            )
+        if not current.is_file():
+            raise ManifestError(
+                f"knowledge database is not a regular file: {validated}",
+                code="invalid_knowledge_database",
+            )
+    elif current.exists() and not current.is_file():
+        raise ManifestError(
+            f"knowledge database path is not a regular file: {validated}",
+            code="invalid_kb_path",
+        )
+    return current
+
+
+def resolve_env_kb_setting(root: Path) -> tuple[str, str | None]:
+    """Return ``('configured', relpath)``, ``('disabled', None)``, or ``('unset', None)``."""
+    raw = _parse_env_var(root / ".env", "WUWATERM_API_KNOWLEDGE_DB_PATH")
+    if raw is None:
+        return "unset", None
+    if not raw:
+        return "disabled", None
+    relpath = normalize_kb_env_path(raw)
+    confine_kb_path(root, relpath, require_file=False)
+    return "configured", relpath
+
+
+def resolve_knowledge_db_relpath(root: Path) -> str | None:
+    """Resolve managed companion ``knowledge.db`` path under full-update semantics."""
+    state, relpath = resolve_env_kb_setting(root)
+    if state == "configured":
+        return relpath
+    if state == "disabled":
+        return None
+    default_kb = root / "data" / "knowledge.db"
+    if (root / "data").is_symlink() or default_kb.is_symlink():
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    if not default_kb.exists():
+        return None
+    if not default_kb.is_file():
+        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
+    confine_kb_path(root, "data/knowledge.db", require_file=True)
+    return "data/knowledge.db"
+
+
+def read_knowledge_identity(
+    root: Path,
+    relpath: str,
+    *,
+    expected_terms_revision: str | None = None,
+) -> KnowledgeIdentity:
+    """Read and verify companion ``knowledge.db`` identity without modifying any file."""
+    kb_path = confine_kb_path(root, relpath, require_file=True)
+    if has_sqlite_sidecars(kb_path):
+        raise ManifestError(
+            f"knowledge database sidecar exists: {relpath}",
+            code="knowledge_database_sidecar",
+        )
+    try:
+        before_stat = file_stat_identity(kb_path)
+    except OSError as exc:
+        raise ManifestError(
+            f"cannot stat knowledge database: {exc}",
+            code="invalid_knowledge_database",
+        ) from None
+    database_uri = f"{kb_path.resolve().as_uri()}?mode=ro&immutable=1"
+    try:
+        with closing(sqlite3.connect(database_uri, uri=True)) as conn:
+            # Do not run PRAGMA integrity_check on the host: host SQLite may
+            # lack the FTS5 trigram tokenizer and raise `no such tokenizer` on
+            # valid auto-managed KBs. Read only sqlite_master and kb_metadata
+            # here; full integrity and KnowledgeBaseReader checks run inside
+            # the runtime container when active=True.
+            tables = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            if tables != EXPECTED_KB_ALL_TABLES:
+                raise ManifestError(
+                    "knowledge database table schema mismatch",
+                    code="knowledge_database_schema_mismatch",
+                )
+            rows = conn.execute(
+                "SELECT key, value FROM kb_metadata WHERE key IN "
+                "('kb_schema_version', 'terms_db_revision')"
+            ).fetchall()
+    except ManifestError:
+        raise
+    except sqlite3.Error as exc:
+        raise ManifestError(
+            f"cannot read knowledge database metadata: {exc}",
+            code="invalid_knowledge_database",
+        ) from None
+    metadata = {str(key): str(value) for key, value in rows}
+    if metadata.get("kb_schema_version") != KB_SCHEMA_VERSION:
+        raise ManifestError(
+            "knowledge database schema version mismatch",
+            code="knowledge_database_schema_mismatch",
+        )
+    revision = metadata.get("terms_db_revision", "")
+    if not SHA256_RE.fullmatch(revision):
+        raise ManifestError(
+            "knowledge database terms_db_revision is missing or invalid",
+            code="invalid_knowledge_database",
+        )
+    if expected_terms_revision is not None and revision != expected_terms_revision:
+        raise ManifestError(
+            "knowledge database terms_db_revision mismatch against terms.db",
+            code="knowledge_database_revision_mismatch",
+        )
+    try:
+        digest = sha256_file(kb_path)
+        after_stat = file_stat_identity(kb_path)
+    except OSError as exc:
+        raise ManifestError(
+            f"cannot hash knowledge database: {exc}",
+            code="invalid_knowledge_database",
+        ) from None
+    if before_stat != after_stat:
+        raise ManifestError(
+            "knowledge database changed while reading identity",
+            code="knowledge_database_changed",
+        )
+    if has_sqlite_sidecars(kb_path):
+        raise ManifestError(
+            f"knowledge database sidecar appeared: {relpath}",
+            code="knowledge_database_sidecar",
+        )
+    return KnowledgeIdentity(
+        relpath=relpath,
+        sha256=digest,
+        stat=after_stat,
+        terms_db_revision=revision,
+    )
+
+
+def read_data_identity(
+    root: Path,
+    *,
+    kb_relpath: str | None = None,
+    require_active_profile: bool = True,
+) -> DataIdentity:
+    """Read immutable identities of ``terms.db`` and optional companion ``knowledge.db``."""
+    data_root = root / "data"
+    if not data_root.is_dir() or data_root.is_symlink():
+        raise ManifestError("data directory is missing or symlinked", code="invalid_database")
+    terms_path = data_root / "terms.db"
+    if not terms_path.is_file() or terms_path.is_symlink():
+        raise ManifestError("terms database is missing or symlinked", code="invalid_database")
+    if has_sqlite_sidecars(terms_path):
+        raise ManifestError("terms database sidecar exists", code="database_sidecar")
+    try:
+        before_stat = file_stat_identity(terms_path)
+        provenance = read_db_provenance(
+            terms_path,
+            require_active_profile=require_active_profile,
+            immutable=True,
+        )
+        terms_revision = compute_terms_db_revision(terms_path, immutable=True)
+        terms_sha256 = sha256_file(terms_path)
+        after_stat = file_stat_identity(terms_path)
+    except ManifestError as exc:
+        if exc.code is not None:
+            raise
+        raise ManifestError(str(exc), code="invalid_database") from None
+    except (OSError, sqlite3.Error, KnowledgeBaseError) as exc:
+        raise ManifestError(str(exc), code="invalid_database") from None
+    if before_stat != after_stat:
+        raise ManifestError("terms database changed while reading identity", code="database_changed")
+    if has_sqlite_sidecars(terms_path):
+        raise ManifestError("terms database sidecar appeared", code="database_sidecar")
+
+    knowledge: KnowledgeIdentity | None = None
+    if kb_relpath is not None:
+        knowledge = read_knowledge_identity(
+            root,
+            kb_relpath,
+            expected_terms_revision=terms_revision,
+        )
+        try:
+            final_terms_stat = file_stat_identity(terms_path)
+        except OSError:
+            raise ManifestError("terms database changed while reading knowledge identity", code="database_changed") from None
+        if final_terms_stat != after_stat:
+            raise ManifestError("terms database changed while reading knowledge identity", code="database_changed")
+        if has_sqlite_sidecars(terms_path):
+            raise ManifestError("terms database sidecar appeared", code="database_sidecar")
+
+    return DataIdentity(
+        terms_sha256=terms_sha256,
+        terms_stat=after_stat,
+        terms_revision=terms_revision,
+        terms_provenance=provenance,
+        knowledge=knowledge,
+    )
 
 
 def _validate_timestamp(value: str) -> None:
