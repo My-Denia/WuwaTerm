@@ -193,16 +193,29 @@ What it does, in this order:
    An existing `data/terms.db` is kept untouched. When `.env` explicitly sets
    `WUWATERM_API_KNOWLEDGE_DB_PATH` (under `/app/data/...` or `data/...`),
    `setup.sh` runs a second idempotent stage: if the target companion file
-   already exists, it verifies it against `data/terms.db` via
-   `wuwaterm-builder verify-kb` and reuses it on pass; if it is missing or
-   fails verification (for example after a `terms.db` revision change), it
-   refreshes `data/wutheringdata` if absent, builds `/app/data/knowledge.candidate.db`
-   with `build-kb --atomic`, verifies it with `verify-kb`, and atomically moves
-   it into place. Stage 2 refuses to reuse or promote the companion database if
-   leftover SQLite sidecar files (`-wal`, `-shm`, `-journal`) exist beside the
-   target path. Leaving `WUWATERM_API_KNOWLEDGE_DB_PATH` unset or explicitly
-   empty (`WUWATERM_API_KNOWLEDGE_DB_PATH=`) skips this stage completely, even
-   if a leftover `data/knowledge.db` exists on disk.
+   already exists, it prepares `wuwaterm-api` once and verifies the companion
+   database read-only inside the `wuwaterm-api` image
+   (`scripts/verify_knowledge_db.py "/app/$kb_relpath" --terms-db /app/data/terms.db`),
+   checking both `terms_db_revision` and `source_commit`; if that passes, the
+   existing file is kept without pulling, building, or running
+   `wuwaterm-builder` (and `start_api` reuses the already-prepared API image).
+   If API-image verification fails, `setup.sh` falls back to
+   `wuwaterm-builder verify-kb` before deciding to rebuild. Before downloading
+   upstream data or building a new `knowledge.db`, `setup.sh` checks that
+   `data/terms.db`'s `source_commit` matches the builder's pinned commit
+   (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`);
+   if they differ, it stops without downloading data or modifying any existing
+   `knowledge.db` and instructs updating both databases together. When building,
+   it refreshes `data/wutheringdata` if absent, builds
+   `/app/data/knowledge.candidate.db` with `build-kb --atomic`, verifies it with
+   `verify-kb`, and atomically moves it into place. Stage 2 refuses to continue
+   if SQLite sidecar files (`-wal`, `-shm`, `-journal`) exist beside the target
+   path: when the main database exists it prompts to stop writers and checkpoint
+   or recover, and when the main database is absent it lists the orphaned SQLite
+   files and refuses to delete them automatically. Leaving
+   `WUWATERM_API_KNOWLEDGE_DB_PATH` unset or explicitly empty
+   (`WUWATERM_API_KNOWLEDGE_DB_PATH=`) skips this stage completely, even if a
+   leftover `data/knowledge.db` exists on disk.
 4. Starts `wuwaterm-api`, waits for `/readyz`, and issues one
    `translate,meta` device token into `state-api/first-device.token` (mode
    `0600`) when the credential store is empty. No token is printed.
@@ -540,8 +553,9 @@ docker compose -f deploy/docker-compose.yml run --rm -e WUWATERM_DB_PATH=/app/da
 
 When using the optional companion entity knowledge base
 (`WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db`), build and verify it
-against the same candidate `terms.db` so their `terms_db_revision` stays
-matched:
+against the same candidate `terms.db` so both `terms_db_revision` and
+`source_commit` stay matched (`build-kb` and `verify-kb --terms-db` fail closed
+if `terms.db` came from a different upstream data commit):
 
 ```bash
 docker compose -f deploy/docker-compose.yml run --rm \
@@ -552,6 +566,15 @@ docker compose -f deploy/docker-compose.yml run --rm \
   -e WUWATERM_DB_PATH=/app/data/terms.candidate.db \
   -e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.candidate.db \
   wuwaterm-builder verify-kb
+```
+
+An already-built `data/knowledge.db` can also be verified read-only against
+`data/terms.db` using the runtime `wuwaterm-api` image without pulling or
+building `wuwaterm-builder`:
+
+```bash
+docker compose -f deploy/docker-compose.yml run --rm -T --no-deps --entrypoint python \
+  wuwaterm-api scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db
 ```
 
 **Source path:**
@@ -1201,7 +1224,7 @@ is the mistake to avoid: the schema version travels with the source.
 | `429` with `rate_limited` | Two different bounds answer with this code. One is the per-device request limiter. The other is credential-verification admission: verification is deliberately expensive, so a bounded number of them may run at once and a request that finds every slot taken is refused **before** it is authenticated | If the completion record for that request carries no device principal, it was refused at verification admission and raising `WUWATERM_API_RATE_LIMIT_PER_MINUTE` will not help — raise `WUWATERM_API_AUTH_MAX_CONCURRENCY`, or reduce how many unauthenticated requests arrive at once. If it does name a device, it is the per-device limiter. |
 | `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | If you configured none, this is the documented behaviour. If you did, check the endpoint, the key and `WUWATERM_API_LLM_TIMEOUT_SECONDS`. |
 | `503` with `llm_budget_exhausted` | The per-minute model call budget for `wuwaterm-api` | Raise `WUWATERM_API_LLM_CALLS_PER_MINUTE`, or wait. Budgets are per process and are not shared with standalone `WuwaTerm-Telegram` or other external processes. |
-| `503` with `knowledge_unavailable` | No companion `knowledge.db` is mounted (`WUWATERM_API_KNOWLEDGE_DB_PATH` unset or file missing), or `knowledge.db`'s `terms_db_revision` does not match the active `terms.db` | Verify the companion database with `python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db` and rebuild `knowledge.db` against the current `terms.db` when revisions diverge. |
+| `503` with `knowledge_unavailable` | No companion `knowledge.db` is mounted (`WUWATERM_API_KNOWLEDGE_DB_PATH` unset or file missing), or `knowledge.db`'s `terms_db_revision` does not match the active `terms.db` | Verify the companion database with `python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db` (which checks both `terms_db_revision` and `source_commit`) and rebuild both `terms.db` and `knowledge.db` together when upstream commits diverge, or rebuild `knowledge.db` against `terms.db` when they share the same upstream commit. |
 | The API will not start: bind error | `WUWATERM_API_BIND` set to something that is not a numeric loopback address | It is refused on purpose. Bind loopback and publish through a TLS terminator. |
 | The API will not start: port in use | Something else holds the port | Change `WUWATERM_API_PORT`, and change the reverse proxy target with it. |
 | The desktop client says the endpoint is unreachable | The base address, the certificate, or the proxy route | The client verifies certificates and that cannot be turned off. Check the base address resolves to a real route under the prefix, not to the site root. |

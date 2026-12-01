@@ -67,6 +67,18 @@ case "$*" in
           exit 1
         fi ;;
     esac ;;
+  *"--check-terms-source"*)
+    check_rc="${STUB_CHECK_TERMS_SOURCE_EXIT:-0}"
+    if [ "$check_rc" != 0 ]; then
+      printf 'Error: simulated check-terms-source exit %s\\n' "$check_rc" >&2
+      exit "$check_rc"
+    fi ;;
+  *"scripts/verify_knowledge_db.py"*)
+    api_kb_fail="${STUB_API_KB_VERIFY_FAIL:-${STUB_KB_EXISTING_VERIFY_FAIL:-0}}"
+    if [ "$api_kb_fail" = 1 ]; then
+      printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
+      exit 1
+    fi ;;
   "load -i "*)
     if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
       printf 'Error: simulated load failure\\n' >&2
@@ -2088,6 +2100,8 @@ def test_unconfigured_or_empty_knowledge_path_skips_kb_even_with_leftover_file(
     assert "refresh-data" not in log
     assert "build-kb" not in log
     assert "verify-kb" not in log
+    assert "verify_knowledge_db.py" not in log
+    assert sum("pull wuwaterm-api" in line for line in log.splitlines()) == 1
     assert (install_root / "data" / "knowledge.db").read_text(encoding="utf-8") == "leftover-kb"
     assert "knowledge:    data/knowledge.db present (" in result.stdout
     assert "not configured)" in result.stdout
@@ -2126,26 +2140,159 @@ def test_configured_knowledge_path_builds_and_verifies_on_first_install(install_
     assert ", configured)" in result.stdout
 
 
-def test_configured_knowledge_path_reuses_verified_existing_file(install_root):
+@pytest.mark.parametrize("build_local", [False, True])
+def test_configured_knowledge_path_reuses_verified_existing_file(
+    install_root, build_local
+):
     write_env(install_root)
     with (install_root / ".env").open("a", encoding="utf-8") as handle:
         handle.write('export WUWATERM_API_KNOWLEDGE_DB_PATH="/app/data/knowledge.db"\n')
     (install_root / "data").mkdir()
     (install_root / "data" / "terms.db").write_text("existing-terms", encoding="utf-8")
-    (install_root / "data" / "knowledge.db").write_text("verified-kb", encoding="utf-8")
+    kb_path = install_root / "data" / "knowledge.db"
+    kb_path.write_text("verified-kb", encoding="utf-8")
+    orig_ino = kb_path.stat().st_ino
 
-    result = run_setup(install_root, "--no-adopt")
+    args = ["--no-adopt"]
+    if build_local:
+        args.append("--build-local")
+    result = run_setup(install_root, *args)
 
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
+    lines = log.splitlines()
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db"
+    ) in log
+    # Zero builder pull, build, or run invocations when API-image verification succeeds.
+    assert "wuwaterm-builder" not in log
+    assert "refresh-data" not in log
+    assert "build-kb" not in log
+    if build_local:
+        assert sum(" build wuwaterm-api" in line for line in lines) == 1
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 0
+    else:
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 1
+        assert sum(" build wuwaterm-api" in line for line in lines) == 0
+    assert sum("up -d --no-build wuwaterm-api" in line for line in lines) == 1
+    assert kb_path.read_text(encoding="utf-8") == "verified-kb"
+    assert kb_path.stat().st_ino == orig_ino
+
+
+@pytest.mark.parametrize("build_local", [False, True])
+def test_configured_knowledge_falls_back_to_builder_verify_and_keeps_kb(
+    install_root, build_local
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    (install_root / "data").mkdir()
+    (install_root / "data" / "terms.db").write_text("existing-terms", encoding="utf-8")
+    kb_path = install_root / "data" / "knowledge.db"
+    kb_path.write_text("verified-by-builder-kb", encoding="utf-8")
+    orig_ino = kb_path.stat().st_ino
+
+    args = ["--no-adopt"]
+    if build_local:
+        args.append("--build-local")
+    result = run_setup(
+        install_root,
+        *args,
+        env={
+            "STUB_API_KB_VERIFY_FAIL": "1",
+            "STUB_KB_EXISTING_VERIFY_FAIL": "0",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    lines = log.splitlines()
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db"
+    ) in log
     assert (
         "-e WUWATERM_DB_PATH=/app/data/terms.db "
         "-e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.db "
         "wuwaterm-builder verify-kb"
     ) in log
+    assert "--check-terms-source" not in log
     assert "refresh-data" not in log
     assert "build-kb" not in log
-    assert (install_root / "data" / "knowledge.db").read_text(encoding="utf-8") == "verified-kb"
+    if build_local:
+        assert sum(" build wuwaterm-api" in line for line in lines) == 1
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 0
+    else:
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 1
+        assert sum(" build wuwaterm-api" in line for line in lines) == 0
+    assert kb_path.read_text(encoding="utf-8") == "verified-by-builder-kb"
+    assert kb_path.stat().st_ino == orig_ino
+
+
+@pytest.mark.parametrize("has_existing_kb", [False, True])
+def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwrite(
+    install_root, has_existing_kb
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    (data_dir / "terms.db").write_text("older-terms", encoding="utf-8")
+    kb_path = data_dir / "knowledge.db"
+    orig_bytes = b"previous-kb-bytes"
+    orig_ino = None
+    if has_existing_kb:
+        kb_path.write_bytes(orig_bytes)
+        orig_ino = kb_path.stat().st_ino
+
+    result = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+            "STUB_CHECK_TERMS_SOURCE_EXIT": "3",
+        },
+    )
+
+    assert result.returncode == 1
+    stderr_lower = result.stderr.lower()
+    assert "source" in stderr_lower or "commit" in stderr_lower
+    assert "together" in stderr_lower or "both" in stderr_lower
+    assert "refresh-data" not in stderr_lower
+    log = docker_log(install_root)
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-builder "
+        "scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db"
+    ) in log
+    assert "refresh-data" not in log
+    assert "build-kb" not in log
+    assert "up -d" not in log
+    if has_existing_kb:
+        assert kb_path.read_bytes() == orig_bytes
+        assert kb_path.stat().st_ino == orig_ino
+    else:
+        assert not kb_path.exists()
+
+    # Non-3 exit from --check-terms-source (e.g. unreadable/invalid terms.db) also fails closed.
+    (install_root / "docker.log").unlink()
+    err_result = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+            "STUB_CHECK_TERMS_SOURCE_EXIT": "1",
+        },
+    )
+    assert err_result.returncode == 1
+    err_log = docker_log(install_root)
+    assert "refresh-data" not in err_log
+    assert "build-kb" not in err_log
+    assert "up -d" not in err_log
+    if has_existing_kb:
+        assert kb_path.read_bytes() == orig_bytes
+        assert kb_path.stat().st_ino == orig_ino
 
 
 @pytest.mark.parametrize("has_upstream", [False, True])
@@ -2172,11 +2319,21 @@ def test_configured_knowledge_path_rebuilds_when_existing_fails_verify(
 
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
+    lines = log.splitlines()
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db"
+    ) in log
     assert (
         "-e WUWATERM_DB_PATH=/app/data/terms.db "
         "-e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.db "
         "wuwaterm-builder verify-kb"
     ) in log
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-builder "
+        "scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db"
+    ) in log
+    assert sum("pull wuwaterm-api" in line for line in lines) == 1
     assert ("wuwaterm-builder refresh-data" in log) is (not has_upstream)
     assert "wuwaterm-builder build-kb --atomic" in log
     assert (install_root / "data" / "knowledge.db").read_text(encoding="utf-8").strip() == "rebuilt-kb"
@@ -2355,8 +2512,9 @@ def test_configured_knowledge_orphan_destination_sidecar_blocks_initial_build(in
 
     assert result.returncode == 1
     assert "data/knowledge.db-wal" in result.stderr
-    assert "checkpoint" in result.stderr.lower()
-    assert "recover" in result.stderr.lower()
+    assert "orphaned" in result.stderr.lower()
+    assert "sqlite" in result.stderr.lower()
+    assert "checkpoint" not in result.stderr.lower()
     assert wal_path.exists()
     assert not (data_dir / "knowledge.db").exists()
     assert "wuwaterm-builder" not in docker_log(install_root)

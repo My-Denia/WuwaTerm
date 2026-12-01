@@ -12,7 +12,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from wuwaterm.constants import (  # noqa: E402
+    get_source_profile,
+    source_profile_choices,
+)
 from wuwaterm.domain_knowledge import TRUST_TIERS  # noqa: E402
+from wuwaterm.knowledge_builder import (  # noqa: E402
+    KnowledgeBuildError,
+    read_terms_db_source_commit,
+)
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
     KB_SCHEMA_VERSION,
@@ -31,6 +39,8 @@ REQUIRED_METADATA_KEYS = (
     "source_game_version",
 )
 
+SOURCE_COMMIT_MISMATCH_EXIT_CODE = 3
+
 _LOCK_ELIGIBLE_CHECK_RE = re.compile(
     r"CHECK\s*\(\s*lock_eligible\s*=\s*0\s*\)",
     re.IGNORECASE,
@@ -39,6 +49,10 @@ _LOCK_ELIGIBLE_CHECK_RE = re.compile(
 
 class VerificationError(RuntimeError):
     """Raised when ``knowledge.db`` fails any structural or semantic invariant."""
+
+
+class SourceCommitMismatchError(VerificationError):
+    """Raised when ``terms.db`` ``source_commit`` disagrees with the pinned commit."""
 
 
 def _table_set_errors(conn: sqlite3.Connection) -> list[str]:
@@ -93,6 +107,7 @@ def _metadata_errors(
     metadata: dict[str, str],
     *,
     expected_terms_db_revision: str | None,
+    expected_source_commit: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
     for key in REQUIRED_METADATA_KEYS:
@@ -111,6 +126,17 @@ def _metadata_errors(
             "terms_db_revision mismatch: "
             f"expected {expected_terms_db_revision!r}, "
             f"got {metadata.get('terms_db_revision')!r}"
+        )
+    actual_source_commit = metadata.get("source_commit")
+    if (
+        expected_source_commit is not None
+        and actual_source_commit
+        and actual_source_commit != expected_source_commit
+    ):
+        errors.append(
+            "source_commit mismatch: "
+            f"terms.db={expected_source_commit[:12]}, "
+            f"knowledge.db={actual_source_commit[:12]}"
         )
     return errors
 
@@ -262,14 +288,40 @@ def _index_queryability_errors(conn: sqlite3.Connection) -> list[str]:
     return errors
 
 
+def check_terms_source_commit(
+    terms_db_path: str | Path,
+    *,
+    profile_name: str | None = None,
+) -> tuple[str, str]:
+    """Check that ``terms.db`` ``source_commit`` matches the active profile's pin."""
+    try:
+        profile = get_source_profile(profile_name)
+    except ValueError as exc:
+        raise VerificationError(str(exc)) from exc
+    try:
+        terms_commit = read_terms_db_source_commit(terms_db_path)
+    except KnowledgeBuildError as exc:
+        raise VerificationError(str(exc)) from exc
+    pinned_commit = profile.pinned_commit.strip()
+    if terms_commit != pinned_commit:
+        raise SourceCommitMismatchError(
+            "terms.db source_commit mismatch: "
+            f"terms.db={terms_commit[:12]}, "
+            f"pinned={pinned_commit[:12]} (profile={profile.name})"
+        )
+    return profile.name, terms_commit
+
+
 def verify_knowledge_database(
     path: str | Path,
     *,
     terms_db_path: str | Path | None = None,
     expected_terms_db_revision: str | None = None,
+    expected_source_commit: str | None = None,
 ) -> tuple[dict[str, int], dict[str, str]]:
-    """Verify structure, constraints, FKs, revision binding and lexical indexes."""
+    """Verify structure, constraints, FKs, revision/source binding and lexical indexes."""
     resolved_expected = expected_terms_db_revision
+    resolved_source_commit = expected_source_commit
     if terms_db_path is not None:
         try:
             computed = compute_terms_db_revision(terms_db_path)
@@ -280,6 +332,20 @@ def verify_knowledge_database(
                 "expected_terms_db_revision disagrees with computed terms.db revision"
             )
         resolved_expected = computed
+        try:
+            terms_source_commit = read_terms_db_source_commit(terms_db_path)
+        except KnowledgeBuildError as exc:
+            raise VerificationError(str(exc)) from exc
+        if (
+            resolved_source_commit is not None
+            and resolved_source_commit != terms_source_commit
+        ):
+            raise VerificationError(
+                "expected_source_commit disagrees with terms.db source_commit: "
+                f"expected={resolved_source_commit[:12]}, "
+                f"terms.db={terms_source_commit[:12]}"
+            )
+        resolved_source_commit = terms_source_commit
 
     try:
         conn = connect_knowledge_db_read_only(path)
@@ -307,7 +373,11 @@ def verify_knowledge_database(
             for row in conn.execute("SELECT key, value FROM kb_metadata ORDER BY key")
         }
         errors.extend(
-            _metadata_errors(metadata, expected_terms_db_revision=resolved_expected)
+            _metadata_errors(
+                metadata,
+                expected_terms_db_revision=resolved_expected,
+                expected_source_commit=resolved_source_commit,
+            )
         )
 
         counts = {
@@ -338,18 +408,64 @@ def verify_knowledge_database(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("db", help="path to companion knowledge.db")
+    parser.add_argument(
+        "db",
+        nargs="?",
+        default=None,
+        help="path to companion knowledge.db",
+    )
     parser.add_argument(
         "--terms-db",
         default=None,
-        help="path to companion terms.db whose revision must match kb_metadata",
+        help="path to companion terms.db whose revision and source_commit must match kb_metadata",
     )
     parser.add_argument(
         "--expected-terms-db-revision",
         default=None,
         help="expected SHA-256 terms_db_revision value",
     )
+    parser.add_argument(
+        "--check-terms-source",
+        metavar="TERMS_DB",
+        default=None,
+        help="verify that TERMS_DB source_commit equals this checkout's pinned source commit (mutually exclusive with db)",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=source_profile_choices(),
+        default=None,
+        help="source profile for --check-terms-source (defaults to WUWATERM_SOURCE_PROFILE or arikatsu)",
+    )
     args = parser.parse_args(argv)
+
+    if args.check_terms_source is not None:
+        if args.db is not None:
+            parser.error(
+                "--check-terms-source cannot be combined with a knowledge.db path"
+            )
+        if args.terms_db is not None or args.expected_terms_db_revision is not None:
+            parser.error(
+                "--check-terms-source cannot be combined with --terms-db or --expected-terms-db-revision"
+            )
+        try:
+            profile_name, terms_commit = check_terms_source_commit(
+                args.check_terms_source,
+                profile_name=args.profile,
+            )
+        except SourceCommitMismatchError as exc:
+            print(f"terms source check failed: {exc}", file=sys.stderr)
+            return SOURCE_COMMIT_MISMATCH_EXIT_CODE
+        except (VerificationError, sqlite3.Error) as exc:
+            print(f"terms source check failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"source_profile\t{profile_name}")
+        print(f"source_commit\t{terms_commit}")
+        return 0
+
+    if args.db is None:
+        parser.error("either a knowledge.db path or --check-terms-source is required")
+    if args.profile is not None:
+        parser.error("--profile can only be used with --check-terms-source")
 
     try:
         counts, metadata = verify_knowledge_database(

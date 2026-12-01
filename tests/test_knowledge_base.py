@@ -13,6 +13,7 @@ from scripts.verify_knowledge_db import (
     main as verify_kb_main,
     verify_knowledge_database,
 )
+from wuwaterm.constants import get_source_profile
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, initialize
 from wuwaterm.domain_knowledge import (
@@ -45,11 +46,12 @@ from wuwaterm.knowledge_db import (
 from wuwaterm.lookup import TermService
 
 
-def _provenance() -> SourceProvenance:
+def _provenance(commit: str | None = None) -> SourceProvenance:
+    profile = get_source_profile("arikatsu")
     return SourceProvenance(
         profile="arikatsu",
         repo_url="https://example.invalid/wutheringdata.git",
-        commit="deadbeef1234567890",
+        commit=profile.pinned_commit if commit is None else commit,
         game_version="3.7.0",
         resource_version="3.7.8",
         changelist="8975829",
@@ -61,9 +63,20 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _build_synthetic_terms_db(path: Path) -> str:
+def _build_synthetic_terms_db(
+    path: Path,
+    *,
+    source_commit: str | None = None,
+    include_source_commit: bool = True,
+) -> str:
+    commit_value = _provenance().commit if source_commit is None else source_commit
     with closing(connect(path)) as conn:
         initialize(conn)
+        if include_source_commit:
+            conn.execute(
+                "INSERT INTO metadata(key, value) VALUES (?, ?)",
+                ("source_commit", commit_value),
+            )
         conn.execute(
             "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
             "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) "
@@ -1832,4 +1845,151 @@ def test_union_of_adjacent_and_overlapping_locks_filters_compound_span(tmp_path:
         gapped = reader.query("冷凝伤害加成", locked_surfaces=("冷凝", "加成"))
         assert [c.entity_id for c in gapped] == ["term_concept:glacio_dmg"]
         assert gapped[0].lock_eligible is False
+
+
+def test_build_knowledge_database_enforces_terms_source_commit_parity(tmp_path: Path):
+    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
+    commit_a = "aaaa111122223333444455556666777788889999"
+    commit_b = "bbbb111122223333444455556666777788889999"
+
+    terms_db = tmp_path / "terms.db"
+    rev = _build_synthetic_terms_db(terms_db, source_commit=commit_a)
+
+    # Matching source_commit succeeds and creates knowledge.db.
+    kb_path = tmp_path / "knowledge.db"
+    build_knowledge_database(
+        data_dir,
+        kb_path,
+        terms_db_path=terms_db,
+        source_provenance=_provenance(commit=commit_a),
+    )
+    orig_bytes = kb_path.read_bytes()
+    orig_ino = kb_path.stat().st_ino
+
+    # Mismatched source_commit fails before creating or overwriting knowledge.db.
+    with pytest.raises(KnowledgeBuildError) as exc_info:
+        build_knowledge_database(
+            data_dir,
+            kb_path,
+            terms_db_path=terms_db,
+            source_provenance=_provenance(commit=commit_b),
+        )
+    assert commit_a[:12] in str(exc_info.value)
+    assert commit_b[:12] in str(exc_info.value)
+    assert kb_path.read_bytes() == orig_bytes
+    assert kb_path.stat().st_ino == orig_ino
+
+    # Mismatch on a fresh output path never creates the target file.
+    fresh_kb = tmp_path / "never_created.db"
+    with pytest.raises(KnowledgeBuildError):
+        build_knowledge_database(
+            data_dir,
+            fresh_kb,
+            terms_db_path=terms_db,
+            source_provenance=_provenance(commit=commit_b),
+        )
+    assert not fresh_kb.exists()
+
+    # Missing source_commit in terms.db fails closed when terms_db_path is passed.
+    terms_missing = tmp_path / "terms_missing_commit.db"
+    _build_synthetic_terms_db(terms_missing, include_source_commit=False)
+    with pytest.raises(KnowledgeBuildError, match="source_commit"):
+        build_knowledge_database(
+            data_dir,
+            tmp_path / "missing_commit_kb.db",
+            terms_db_path=terms_missing,
+            source_provenance=_provenance(commit=commit_a),
+        )
+
+    # Passing only terms_db_revision (without terms_db_path) keeps existing behavior.
+    rev_only_kb = tmp_path / "rev_only_kb.db"
+    stats = build_knowledge_database(
+        data_dir,
+        rev_only_kb,
+        terms_db_revision=rev,
+        source_provenance=_provenance(commit=commit_b),
+    )
+    assert stats.entities > 0
+
+
+def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
+    pinned_commit = get_source_profile("arikatsu").pinned_commit
+    other_commit = "cccc111122223333444455556666777788889999"
+
+    terms_pinned = tmp_path / "terms_pinned.db"
+    _build_synthetic_terms_db(terms_pinned, source_commit=pinned_commit)
+    kb_path = tmp_path / "knowledge.db"
+    build_knowledge_database(
+        data_dir,
+        kb_path,
+        terms_db_path=terms_pinned,
+        source_provenance=_provenance(commit=pinned_commit),
+    )
+
+    # Matching revision + matching source_commit passes.
+    assert verify_kb_main([str(kb_path), "--terms-db", str(terms_pinned)]) == 0
+    capsys.readouterr()
+
+    # Same terms_db_revision but tampered kb_metadata.source_commit fails with both short SHAs.
+    tampered_kb = tmp_path / "tampered_source.db"
+    tampered_kb.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(tampered_kb)) as conn:
+        conn.execute(
+            "UPDATE kb_metadata SET value = ? WHERE key = 'source_commit'",
+            (other_commit,),
+        )
+        conn.commit()
+
+    with pytest.raises(VerificationError) as exc_info:
+        verify_knowledge_database(tampered_kb, terms_db_path=terms_pinned)
+    err_text = str(exc_info.value)
+    assert "source_commit" in err_text
+    assert pinned_commit[:12] in err_text
+    assert other_commit[:12] in err_text
+
+    assert verify_kb_main([str(tampered_kb), "--terms-db", str(terms_pinned)]) == 1
+    cli_err = capsys.readouterr().err
+    assert pinned_commit[:12] in cli_err
+    assert other_commit[:12] in cli_err
+
+    # --check-terms-source: matching pin -> exit 0.
+    assert verify_kb_main(["--check-terms-source", str(terms_pinned)]) == 0
+    capsys.readouterr()
+
+    # --check-terms-source: mismatched source_commit -> exit 3 with both short SHAs.
+    terms_old = tmp_path / "terms_old.db"
+    _build_synthetic_terms_db(terms_old, source_commit=other_commit)
+    assert verify_kb_main(["--check-terms-source", str(terms_old)]) == 3
+    mismatch_err = capsys.readouterr().err
+    assert other_commit[:12] in mismatch_err
+    assert pinned_commit[:12] in mismatch_err
+
+    # --check-terms-source: missing file, corrupt file, missing source_commit -> exit 1.
+    assert verify_kb_main(["--check-terms-source", str(tmp_path / "no_such.db")]) == 1
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"not a sqlite file")
+    assert verify_kb_main(["--check-terms-source", str(corrupt)]) == 1
+    terms_no_commit = tmp_path / "terms_no_commit.db"
+    _build_synthetic_terms_db(terms_no_commit, include_source_commit=False)
+    assert verify_kb_main(["--check-terms-source", str(terms_no_commit)]) == 1
+    capsys.readouterr()
+
+    # Mutual exclusion: positional KB path + --check-terms-source is a CLI usage error.
+    with pytest.raises(SystemExit) as sys_exit:
+        verify_kb_main([str(kb_path), "--check-terms-source", str(terms_pinned)])
+    assert sys_exit.value.code == 2
+
+    with pytest.raises(SystemExit) as sys_exit_terms:
+        verify_kb_main(
+            ["--check-terms-source", str(terms_pinned), "--terms-db", str(terms_pinned)]
+        )
+    assert sys_exit_terms.value.code == 2
+
+    with pytest.raises(SystemExit) as sys_exit_empty:
+        verify_kb_main([])
+    assert sys_exit_empty.value.code == 2
+
 

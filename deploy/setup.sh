@@ -42,6 +42,7 @@ image_tag=${WUWATERM_IMAGE_TAG:-}
 mode=install
 check_strict=0
 do_adopt=1
+api_image_ready=0
 
 usage() {
     cat <<'EOF'
@@ -498,16 +499,21 @@ wait_for_ready() {
     fail "$label did not become ready at $url"
 }
 
-start_api() {
+ensure_api_image() {
+    [ "${api_image_ready:-0}" = 1 ] && return 0
     if [ "$build_local" = 1 ]; then
         compose build wuwaterm-api
-        compose up -d --no-build wuwaterm-api
     else
         [ -n "$image_tag" ] || fail "set --image-tag or WUWATERM_IMAGE_TAG for the official images"
         compose pull wuwaterm-api \
             || fail "could not pull the official image $image_tag; publish that release or pass --build-local"
-        compose up -d --no-build wuwaterm-api
     fi
+    api_image_ready=1
+}
+
+start_api() {
+    ensure_api_image
+    compose up -d --no-build wuwaterm-api
     wait_for_ready "http://127.0.0.1:$(api_port)/readyz" "wuwaterm-api"
 }
 
@@ -550,7 +556,10 @@ reject_kb_destination_sidecars() {
     done
     if [ -n "$kb_found_sidecars" ]; then
         cleanup_kb_candidate
-        fail "refusing to reuse or promote $kb_relpath while leftover SQLite sidecar file(s) exist ($kb_found_sidecars); stop any writer process and safely checkpoint or recover the database before retrying"
+        if [ -e "$kb_host_path" ] || [ -L "$kb_host_path" ]; then
+            fail "refusing to reuse or promote $kb_relpath while leftover SQLite sidecar file(s) exist ($kb_found_sidecars); stop any writer process and safely checkpoint or recover the database before retrying"
+        fi
+        fail "refusing to build or promote $kb_relpath while orphaned SQLite sidecar file(s) exist without the main database ($kb_found_sidecars); inspect and manually remove or recover these orphaned files before retrying"
     fi
 }
 
@@ -582,8 +591,15 @@ build_data() {
     resolve_knowledge_db_path || fail "$kb_path_error"
     [ "$kb_configured" = 1 ] || return 0
     reject_kb_destination_sidecars
-    ensure_builder_image
     if [ -f "$kb_host_path" ]; then
+        ensure_api_image
+        if compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
+            scripts/verify_knowledge_db.py "/app/$kb_relpath" --terms-db /app/data/terms.db; then
+            printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
+            return 0
+        fi
+        printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
+        ensure_builder_image
         if compose run --rm \
             -e WUWATERM_DB_PATH=/app/data/terms.db \
             -e "WUWATERM_KNOWLEDGE_DB_PATH=/app/$kb_relpath" \
@@ -594,6 +610,16 @@ build_data() {
         printf 'setup: %s failed verification against data/terms.db; rebuilding it.\n' "$kb_relpath"
     else
         printf 'setup: %s is missing; building companion knowledge database against data/terms.db.\n' "$kb_relpath"
+        ensure_builder_image
+    fi
+    terms_source_rc=0
+    compose run --rm -T --no-deps --entrypoint python wuwaterm-builder \
+        scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db \
+        || terms_source_rc=$?
+    if [ "$terms_source_rc" -eq 3 ]; then
+        fail "data/terms.db was built from a different upstream data commit than this builder's pinned source; refusing to download upstream data or rebuild $kb_relpath. Update both data/terms.db and $kb_relpath together (for example with deploy/vps-update.sh, deploy/product-update.sh, or the coordinated Upgrade steps in docs/self-hosting.md)"
+    elif [ "$terms_source_rc" -ne 0 ]; then
+        fail "could not verify data/terms.db source commit before building $kb_relpath (exit $terms_source_rc)"
     fi
     if [ "$data_refreshed" != 1 ] && [ ! -d "$code_root/data/wutheringdata" ]; then
         printf 'setup: data/wutheringdata is missing; refreshing pinned upstream source for %s.\n' "$kb_relpath"
