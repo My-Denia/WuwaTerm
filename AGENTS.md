@@ -52,14 +52,12 @@ an instruction to change the pull request. Answer it in the thread.
 
 ## Validation
 
-Tests run on remote CI, not on the owner's PC. Owner, 2026-12-01:
-「本机不是一个agent 在工作，为什么要本地跑全量测试？远端ci以及那么多vps为什么不用？」
-and 「跑测试还是依旧用远端ci啊，为什么要在本地跑？跑一两个也就算了，还跑全量，搞什么呢，电脑卡到agent都不能正常工作了」
+Full validation runs on CI.
 
 - Do not run `python scripts/validate.py` (hygiene, architecture, API contract,
   release manifest, ruff, mypy and the whole pytest suite), a bare
   `python -m pytest`, a list of test files long enough to amount to a full run,
-  or a Docker or wheel build made to validate a change, on this machine.
+  or a Docker or wheel build made to validate a change.
   Building a delivery bundle for a deploy is deploy work, not validation, and
   is unchanged.
 - Locally run at most one or two tests directly related to the change, by node

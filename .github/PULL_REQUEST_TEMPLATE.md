@@ -22,8 +22,8 @@ If this changes behaviour somebody could be relying on, say so here.
 manual verification, or another suitable check. Include the command, environment,
 and result where useful. For server changes, the `CI` run on this pull request
 is the validation (it runs `python scripts/validate.py` on Linux): link it, and
-name the one or two tests you ran locally, if any. Explain any check that could
-not run. -->
+name any individual test you ran on its own. Explain any check that could not
+run. -->
 
 
 ## Checklist

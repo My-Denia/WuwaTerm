@@ -121,18 +121,14 @@ That is the whole server gate, and it is exactly what the server test matrix
 runs in CI — the same file, not a second list that drifts from this one. **CI is
 where it runs.** Push the branch and open a pull request (a draft is enough):
 `CI` starts on `pull_request` and on pushes to `main`, and a push to any other
-branch alone starts nothing. The maintainer and their agents do not run this
-command, the whole `pytest` suite, or a Docker or wheel build made to validate
-a change, on the maintainer's machine ([AGENTS.md](AGENTS.md#validation));
-locally they run at most one or two tests directly related to the change, by
-node id:
+branch alone starts nothing. To reproduce one failing test, run it by node id:
 
 ```bash
 python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step
 ```
 
-The flags below are the script's reference. On your own machine they are also
-the way to reproduce a red CI job.
+The flags below are the script's reference, and the way to reproduce a red CI
+job.
 
 ```bash
 python scripts/validate.py --list        # what it would run; runs nothing
@@ -229,9 +225,8 @@ CI own the full manuscript file interoperability checks.
   `state-api/`, `chat_settings.json`, `channel_replies.json`), or a `.env` file.
   The `hygiene` gate catches most of this; it is not a reason to stop looking.
 - **Validation recorded in the pull request.** For server changes the `CI` run
-  on the pull request head is the validation; link it. Name the one or two
-  tests you ran locally, if any, and describe suitable checks for other
-  changes.
+  on the pull request head is the validation; link it. Name any individual
+  test you ran on its own, and describe suitable checks for other changes.
 - Signed commits are welcome. The maintainer signs; you are not required to.
 
 ## Non-Goals

@@ -23,9 +23,9 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Build & CI Verification
 
-The Rust unit tests, the `wasm32-unknown-unknown` release build with its Node.js contracts, the PyO3 wheel build via `maturin`, and the full differential parity run all execute on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml), on every pull request that changes `crates/**`, the Python kernel files it mirrors, `contracts/segmentation-v1.json` or the workflow itself. Do not run them on the maintainer's machine ([AGENTS.md](../AGENTS.md#validation)); push the branch, open a pull request (a draft is enough) and read the workflow result.
+The Rust unit tests, the `wasm32-unknown-unknown` release build with its Node.js contracts, the PyO3 wheel build via `maturin`, and the full differential parity run all execute on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml), on every pull request that changes `crates/**`, the Python kernel files it mirrors, `contracts/segmentation-v1.json` or the workflow itself. Push the branch, open a pull request (a draft is enough) and read the workflow result.
 
-Locally, run at most one or two tests directly related to the change, for example one Python fallback test:
+To reproduce one failing test, run it by node id, for example one Python fallback test:
 
 ```bash
 python -m pytest tests/test_native_kernel.py::test_term_scanner_overlaps_priority_and_empty_inputs

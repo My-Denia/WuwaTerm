@@ -128,7 +128,7 @@ WuwaTerm 是个人业余项目，按尽力而为的方式维护。最新正式�
 ## 参与贡献
 
 - **查询结果不对**：请[提交问题报告（Bug report）](https://github.com/My-Denia/WuwaTerm/issues/new/choose)，写明查询内容、WuwaTerm 的返回和游戏内的写法。游戏数据本身有误的术语需要在上游修正（见 [SUPPORT.md](SUPPORT.md)）。
-- **想改代码或文档**：先读 [CONTRIBUTING.md](CONTRIBUTING.md)。校验只有一个入口：`python scripts/validate.py`，由 CI 在每个拉取请求上运行，不在维护者的本机跑。
+- **想改代码或文档**：先读 [CONTRIBUTING.md](CONTRIBUTING.md)。校验只有一个入口：`python scripts/validate.py`，由 CI 在每个拉取请求上运行。
 - **发现安全问题**：请按 [SECURITY.md](SECURITY.md) 的方式私下报告。
 
 ## 许可与数据
