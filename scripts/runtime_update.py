@@ -1530,6 +1530,7 @@ def _restore_old(
             expected_image_id=journal["old_image_id"],
             expected_revision=journal["old_pointer"],
         )
+        _assert_container_kb_env_binding("wuwaterm-api", journal)
         kb_info = journal.get("knowledge_db")
         _local_health(
             db_service=_health_surface(journal),
@@ -1997,6 +1998,7 @@ def _recovery() -> str:
             expected_image_id=journal["old_image_id"],
             expected_revision=journal["old_pointer"],
         )
+        _assert_container_kb_env_binding("wuwaterm-api", journal)
         _local_health(
             db_service=_health_surface(journal),
             knowledge_db=kb_info,

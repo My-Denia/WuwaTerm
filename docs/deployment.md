@@ -922,13 +922,15 @@ When a companion `knowledge.db` is bound:
 - Both `terms.db` and the bound `knowledge.db` must remain byte- and
   stat-identical through build, stop, start, health checks, manifest/pointer
   publication, rollback, and `--recover-runtime`.
-- Before stopping `wuwaterm-api`, and again after starting the new container
-  (via `docker inspect` of `Config.Env`), the updater verifies that
-  `WUWATERM_API_KNOWLEDGE_DB_PATH` still matches the journal's `active` flag and
-  KB path. Mid-transaction `.env` drift fails closed with
-  `knowledge_database_env_mismatch` (rolling back if activation already started)
-  so a manifest is never published without a KB binding the running container
-  actually loaded.
+- Before stopping `wuwaterm-api`, and again after every container start or
+  verification exit (forward start, immediate rollback, committed recovery, and
+  uncommitted `--recover-runtime`, via `docker inspect` of `Config.Env`), the
+  updater verifies that `WUWATERM_API_KNOWLEDGE_DB_PATH` still matches the
+  journal's `active` flag and KB path. Mid-transaction `.env` drift fails closed
+  with `knowledge_database_env_mismatch` — never publishing an unbound manifest
+  and never certifying rollback or `old-verified` while a recreated container
+  carries a mismatched KB environment (the transaction stays `unresolved` and
+  quiesced until `.env` is restored and `--recover-runtime` is rerun).
 - After starting the new container, the health check executes a read-only probe
   inside `wuwaterm-api` only when `active: true`, verifying container env path,
   file SHA-256, `PRAGMA integrity_check`, schema, `terms_db_revision`, and

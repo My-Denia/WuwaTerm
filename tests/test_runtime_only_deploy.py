@@ -2322,7 +2322,8 @@ def test_runtime_only_host_kb_identity_does_not_require_host_fts5_integrity_chec
 
 @pytest.mark.parametrize("stage", ["build", "stop"])
 def test_runtime_only_rejects_env_enabling_kb_mid_transaction(runtime_harness, tmp_path: Path, stage: str):
-    """Enabling KB in .env mid-transaction must never publish an unbound single-DB manifest."""
+    """Enabling KB in .env mid-transaction must never publish an unbound manifest
+    or certify rollback/recovery while the restored container still loads an unbound KB."""
     root, env, _old_hash, _new_hash = runtime_harness
     # Start as single-DB (.env unset, old manifest unbound, stray valid knowledge.db on disk).
     _seed_runtime_kb(
@@ -2330,6 +2331,7 @@ def test_runtime_only_rejects_env_enabling_kb_mid_transaction(runtime_harness, t
         env_line=None,
         bind_old_manifest=False,
     )
+    original_env = (root / ".env").read_text(encoding="utf-8")
     before = _snapshot_dual_db(root)
     if stage == "build":
         env["RUNTIME_FAKE_BUILD_ENABLE_KB"] = "1"
@@ -2343,15 +2345,78 @@ def test_runtime_only_rejects_env_enabling_kb_mid_transaction(runtime_harness, t
     assert _snapshot_dual_db(root) == before
     assert not (root / ".deployments" / f"{NEW_COMMIT}.json").exists()
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_RUNTIME_IMAGE_ID
-    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
-    journal = json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="ascii"))
-    assert journal["status"] == "rolled_back"
+    journal_path = root / ".deployments" / ".runtime-transaction.json"
+    journal = json.loads(journal_path.read_text(encoding="ascii"))
+
     if stage == "build":
-        # Caught pre-activation: service was never stopped or recreated.
+        # Caught pre-activation: service was never stopped or recreated, so the untouched
+        # old container stays running with its original env and rollback completes cleanly.
+        assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_RUNTIME_IMAGE_ID
+        assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
+        assert journal["status"] == "rolled_back"
         actions = (root / "actions.log").read_text(encoding="utf-8")
         assert " stop wuwaterm-api" not in actions
         assert " up -d " not in actions
+        return
+
+    # stage == "stop": immediate rollback recreated wuwaterm-api with the drifted .env,
+    # so it must refuse certifying rolled_back, quiesce the service, and stay unresolved.
+    assert journal["status"] == "unresolved"
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "false"
+
+    # Running --recover-runtime while .env still enables KB must also refuse old-verified.
+    env.pop("RUNTIME_FAKE_STOP_ENABLE_KB", None)
+    still_drifted = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'exec 9>>"$1"; flock -n 9; exec "$2" -B scripts/runtime_update.py --recover-runtime --settle-result',
+            "recover-drifted",
+            str(root / ".deployments" / ".deployment.lock"),
+            sys.executable,
+        ],
+        cwd=root,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert still_drifted.returncode != 0
+    assert "knowledge_database_env_mismatch" in still_drifted.stderr
+    assert "old-verified" not in still_drifted.stdout
+    assert "settle-result v1 kind=failed" in still_drifted.stdout
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "false"
+    assert json.loads(journal_path.read_text(encoding="ascii"))["status"] == "unresolved"
+
+    # Restoring .env allows --recover-runtime to certify old-verified cleanly.
+    (root / ".env").write_text(original_env, encoding="utf-8")
+    (root / ".env").chmod(0o600)
+    recovered = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'exec 9>>"$1"; flock -n 9; exec "$2" -B scripts/runtime_update.py --recover-runtime --settle-result',
+            "recover-restored",
+            str(root / ".deployments" / ".deployment.lock"),
+            sys.executable,
+        ],
+        cwd=root,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert f"settle-result v1 kind=old-verified pointer=present:{OLD_COMMIT}" in recovered.stdout
+    assert _snapshot_dual_db(root) == before
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_RUNTIME_IMAGE_ID
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
+    recovered_journal = json.loads(journal_path.read_text(encoding="ascii"))
+    assert recovered_journal["status"] == "rolled_back"
+    assert recovered_journal["phase"] == "recovered"
 
 
 
