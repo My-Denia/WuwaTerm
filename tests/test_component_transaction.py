@@ -3274,3 +3274,55 @@ def test_schema6_runtime_journal_uses_preserved_state_rules_and_cannot_be_writte
         transaction.write_initial_journal(
             tmp_path, {"schema_version": 6}, predecessor_raw=b"{}", compose_path=tmp_path / "compose",
         )
+
+
+@pytest.mark.parametrize("schema_version", [5, 6])
+def test_runtime_write_journal_enforces_immutable_predecessor_and_knowledge_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sample_journal: dict[str, Any],  # noqa: F811
+    schema_version: int,
+) -> None:
+    """Advancing an active v5/v6 runtime journal refuses tampering predecessor or knowledge_database."""
+    from test_component_runtime import _schema5, _schema6_runtime
+
+    root = tmp_path.resolve()
+    deployments = root / ".deployments"
+    deployments.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(transaction.admission, "require_lock", lambda _p: None)
+
+    active = (
+        _schema6_runtime(sample_journal, degraded=False)
+        if schema_version == 6
+        else _schema5(sample_journal)
+    )
+    active["status"] = "active"
+    active["phase"] = "prepared"
+    journal_path = deployments / runtime.JOURNAL_NAME
+    initial_raw = (json.dumps(active, ensure_ascii=True, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("ascii")
+    journal_path.write_bytes(initial_raw)
+
+    # Valid phase advance with unchanged predecessor and knowledge_database succeeds.
+    advanced = copy.deepcopy(active)
+    advanced["phase"] = "retain-rollback"
+    transaction._write_journal(root, advanced)
+    after_advance_raw = journal_path.read_bytes()
+    assert runtime.load_journal(journal_path)["phase"] == "retain-rollback"
+
+    # Tampering predecessor to another syntactically valid reference must fail without persisting.
+    tampered_predecessor = copy.deepcopy(advanced)
+    tampered_predecessor["phase"] = "rollback-stop"
+    other_id = "20261105T090000Z-" + "f" * 32
+    tampered_predecessor["predecessor"] = runtime.predecessor_reference("full", other_id, b"other predecessor\n")
+    with pytest.raises(transaction.TransactionError, match="journal identity changed"):
+        transaction._write_journal(root, tampered_predecessor)
+    assert journal_path.read_bytes() == after_advance_raw
+
+    # On v6, tampering knowledge_database stat must also fail without persisting.
+    if schema_version == 6:
+        tampered_kb = copy.deepcopy(advanced)
+        tampered_kb["phase"] = "rollback-stop"
+        tampered_kb["knowledge_database"]["stat"]["inode"] += 1
+        with pytest.raises(transaction.TransactionError, match="journal identity changed"):
+            transaction._write_journal(root, tampered_kb)
+        assert journal_path.read_bytes() == after_advance_raw

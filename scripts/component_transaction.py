@@ -249,6 +249,7 @@ def _write_journal(root: Path, journal: dict[str, Any]) -> None:
             current = runtime.load_journal(root / ".deployments" / name)
             if (current["transaction_id"] != journal["transaction_id"]
                     or current["schema_version"] != journal["schema_version"]
+                    or current.get("predecessor") != journal.get("predecessor")
                     or current.get("knowledge_database") != journal.get("knowledge_database")):
                 raise TransactionError("journal identity changed")
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
