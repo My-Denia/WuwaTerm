@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import json
 import logging
 import re
 import sqlite3
@@ -87,7 +88,12 @@ from wuwaterm.application import (
     STRUCTURE_CHECK_MAX_TOTAL_SCALARS,
     STRUCTURE_CHECKS,
     STRUCTURE_RULES,
+    DEFAULT_MAX_CONTEXT_EN_SCALARS,
+    DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+    DEFAULT_MAX_CONTEXTS_PER_HIT,
+    DEFAULT_MAX_RELATIONS_PER_HIT,
     ContextBefore,
+    DomainKnowledgeQueryResult,
     KnowledgeRuntime,
     KnowledgeUnavailableError,
     LLMFailureDiagnostic,
@@ -1019,6 +1025,64 @@ class KnowledgeQueryRequestBody(BaseModel):
         return self
 
 
+KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES = 48 * 1024
+_KNOWLEDGE_MAX_SPANS_PER_HIT = 16
+_KNOWLEDGE_MAX_ANCHORS_PER_HIT = 8
+
+
+class KnowledgeSourceProvenanceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_profile: str | None
+    source_commit: str | None
+    source_game_version: str | None
+    source_resource_version: str | None
+    source_changelist: str | None
+    terms_db_revision: str = Field(pattern=_HEX64_PATTERN)
+
+
+class KnowledgeMatchedSpanBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start: int = Field(
+        ge=0,
+        description="Half-open start offset in Unicode scalars into the submitted query string.",
+    )
+    end: int = Field(
+        ge=1,
+        description="Half-open end offset in Unicode scalars into the submitted query string.",
+    )
+
+
+class KnowledgeMatchReasonBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    primary_channel: KnowledgeRetrievalChannel
+    channels: list[KnowledgeRetrievalChannel]
+    evidence_kind: Literal["surface", "gloss"]
+    matched_spans: list[KnowledgeMatchedSpanBody]
+    graph_boosted: bool
+    anchor_entity_ids: list[str]
+
+
+class KnowledgeContextBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    context_kind: str
+    source_file: str
+    text_key: str
+    zh_text: str
+    en_text: str
+    truncated: bool
+
+
+class KnowledgeRelationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relation_type: str
+    direction: Literal["outgoing", "incoming"]
+    related_entity_id: str
+    related_zh: str
+    related_en: str
+    source_file: str
+    evidence_key: str
+
+
 class KnowledgeHitBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     entity_id: str
@@ -1028,8 +1092,18 @@ class KnowledgeHitBody(BaseModel):
     entity_type: str
     trust_tier: KnowledgeTrustTier
     retrieval_channel: KnowledgeRetrievalChannel
-    score: float
+    score: float = Field(
+        description=(
+            "Deterministic ranking score used for ordering hits only; "
+            "it does not represent a probability or confidence value."
+        )
+    )
     context_gloss: str
+    source_file: str
+    source_id: str
+    match_reason: KnowledgeMatchReasonBody
+    contexts: list[KnowledgeContextBody]
+    relations: list[KnowledgeRelationBody]
     lock_eligible: Literal[False] = False
 
 
@@ -1038,7 +1112,257 @@ class KnowledgeQueryResponseBody(BaseModel):
     request_id: str
     knowledge_revision: str = Field(pattern=_HEX64_PATTERN)
     mode_used: Literal["lexical", "hybrid"]
+    source_provenance: KnowledgeSourceProvenanceBody
     hits: list[KnowledgeHitBody]
+
+
+def _json_str_wire_bytes(value: str) -> int:
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")) - 2
+
+
+def _cap_json_text(
+    value: str,
+    *,
+    max_scalars: int,
+    max_json_bytes: int | None = None,
+) -> tuple[str, bool]:
+    truncated = False
+    trimmed = value
+    if len(trimmed) > max_scalars:
+        trimmed = trimmed[:max_scalars].rstrip()
+        truncated = True
+    if max_json_bytes is not None and _json_str_wire_bytes(trimmed) > max_json_bytes:
+        lo, hi = 0, len(trimmed)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _json_str_wire_bytes(trimmed[:mid]) <= max_json_bytes:
+                lo = mid
+            else:
+                hi = mid - 1
+        trimmed = trimmed[:lo].rstrip()
+        truncated = True
+    return trimmed, truncated
+
+
+def _cap_opt_json_text(
+    value: str | None,
+    *,
+    max_scalars: int,
+    max_json_bytes: int,
+) -> str | None:
+    if value is None:
+        return None
+    trimmed, _ = _cap_json_text(
+        value, max_scalars=max_scalars, max_json_bytes=max_json_bytes
+    )
+    return trimmed
+
+
+def _knowledge_response_wire_bytes(body: KnowledgeQueryResponseBody) -> int:
+    return len(
+        json.dumps(
+            body.model_dump(mode="json"),
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+
+
+def _build_bounded_knowledge_query_response(
+    request_id: str,
+    result: DomainKnowledgeQueryResult,
+    *,
+    max_response_bytes: int = KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
+) -> KnowledgeQueryResponseBody:
+    """Build a ``KnowledgeQueryResponseBody`` strictly bounded to 48 KiB UTF-8.
+
+    When the full serialized response fits within ``max_response_bytes`` (48 KiB
+    by default), all legacy hit fields are preserved verbatim and only the
+    spec-mandated per-context scalar caps (160 zh / 320 en) are applied. When
+    the serialized JSON exceeds the ceiling, evidence is trimmed progressively
+    from the lowest-ranked hit upward: relations first, then contexts, then
+    ``context_gloss``, and only as a last resort oversized dynamic fields are
+    capped so the wire size never exceeds the budget. Hits are never deleted.
+    """
+    prov = result.source_provenance
+    provenance_body = KnowledgeSourceProvenanceBody(
+        source_profile=prov.source_profile,
+        source_commit=prov.source_commit,
+        source_game_version=prov.source_game_version,
+        source_resource_version=prov.source_resource_version,
+        source_changelist=prov.source_changelist,
+        terms_db_revision=prov.terms_db_revision,
+    )
+
+    hit_bodies: list[KnowledgeHitBody] = []
+    for item in result.hits:
+        ctx_bodies: list[KnowledgeContextBody] = []
+        for ctx in item.contexts[:DEFAULT_MAX_CONTEXTS_PER_HIT]:
+            zh_text, zh_trunc = _cap_json_text(
+                ctx.zh_text, max_scalars=DEFAULT_MAX_CONTEXT_ZH_SCALARS
+            )
+            en_text, en_trunc = _cap_json_text(
+                ctx.en_text, max_scalars=DEFAULT_MAX_CONTEXT_EN_SCALARS
+            )
+            ctx_bodies.append(
+                KnowledgeContextBody(
+                    context_kind=ctx.context_kind,
+                    source_file=ctx.source_file,
+                    text_key=ctx.text_key,
+                    zh_text=zh_text,
+                    en_text=en_text,
+                    truncated=ctx.truncated or zh_trunc or en_trunc,
+                )
+            )
+
+        rel_bodies: list[KnowledgeRelationBody] = [
+            KnowledgeRelationBody(
+                relation_type=rel.relation_type,
+                direction=rel.direction,
+                related_entity_id=rel.related_entity_id,
+                related_zh=rel.related_zh,
+                related_en=rel.related_en,
+                source_file=rel.source_file,
+                evidence_key=rel.evidence_key,
+            )
+            for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]
+        ]
+
+        reason = item.match_reason
+        hit_bodies.append(
+            KnowledgeHitBody(
+                entity_id=item.entity_id,
+                source_surface=item.source_surface,
+                zh=item.zh,
+                en=item.en,
+                entity_type=item.entity_type,
+                trust_tier=item.trust_tier,
+                retrieval_channel=item.retrieval_channel,
+                score=item.score,
+                context_gloss=item.context_gloss,
+                source_file=item.source_file,
+                source_id=item.source_id,
+                match_reason=KnowledgeMatchReasonBody(
+                    primary_channel=reason.primary_channel,
+                    channels=list(reason.channels),
+                    evidence_kind=reason.evidence_kind,
+                    matched_spans=[
+                        KnowledgeMatchedSpanBody(start=s, end=e)
+                        for s, e in reason.matched_spans
+                    ],
+                    graph_boosted=reason.graph_boosted,
+                    anchor_entity_ids=list(reason.anchor_entity_ids),
+                ),
+                contexts=ctx_bodies,
+                relations=rel_bodies,
+                lock_eligible=False,
+            )
+        )
+
+    response = KnowledgeQueryResponseBody(
+        request_id=request_id,
+        knowledge_revision=result.knowledge_revision,
+        mode_used=result.mode_used,
+        source_provenance=provenance_body,
+        hits=hit_bodies,
+    )
+
+    if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+        return response
+
+    # Stage 1: Drop relations from the lowest-ranked hit upward.
+    for idx in range(len(response.hits) - 1, -1, -1):
+        while (
+            response.hits[idx].relations
+            and _knowledge_response_wire_bytes(response) > max_response_bytes
+        ):
+            response.hits[idx].relations.pop()
+        if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+            return response
+
+    # Stage 2: Drop contexts from the lowest-ranked hit upward.
+    for idx in range(len(response.hits) - 1, -1, -1):
+        while (
+            response.hits[idx].contexts
+            and _knowledge_response_wire_bytes(response) > max_response_bytes
+        ):
+            response.hits[idx].contexts.pop()
+        if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+            return response
+
+    # Stage 3: Shorten context_gloss from the lowest-ranked hit upward.
+    for idx in range(len(response.hits) - 1, -1, -1):
+        if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+            return response
+        original_gloss = response.hits[idx].context_gloss
+        if not original_gloss:
+            continue
+        response.hits[idx].context_gloss = ""
+        if _knowledge_response_wire_bytes(response) > max_response_bytes:
+            continue
+        lo, hi = 0, len(original_gloss)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            response.hits[idx].context_gloss = original_gloss[:mid].rstrip()
+            if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+                lo = mid
+            else:
+                hi = mid - 1
+        response.hits[idx].context_gloss = original_gloss[:lo].rstrip()
+        return response
+
+    # Stage 4a (extreme fallback): Cap newly added dynamic fields first.
+    response.source_provenance.source_profile = _cap_opt_json_text(
+        response.source_provenance.source_profile, max_scalars=96, max_json_bytes=192
+    )
+    response.source_provenance.source_commit = _cap_opt_json_text(
+        response.source_provenance.source_commit, max_scalars=96, max_json_bytes=192
+    )
+    response.source_provenance.source_game_version = _cap_opt_json_text(
+        response.source_provenance.source_game_version, max_scalars=96, max_json_bytes=192
+    )
+    response.source_provenance.source_resource_version = _cap_opt_json_text(
+        response.source_provenance.source_resource_version,
+        max_scalars=96,
+        max_json_bytes=192,
+    )
+    response.source_provenance.source_changelist = _cap_opt_json_text(
+        response.source_provenance.source_changelist, max_scalars=96, max_json_bytes=192
+    )
+    for hit in response.hits:
+        hit.source_file = _cap_json_text(
+            hit.source_file, max_scalars=160, max_json_bytes=256
+        )[0]
+        hit.source_id = _cap_json_text(
+            hit.source_id, max_scalars=96, max_json_bytes=128
+        )[0]
+        hit.match_reason.matched_spans = hit.match_reason.matched_spans[
+            :_KNOWLEDGE_MAX_SPANS_PER_HIT
+        ]
+        hit.match_reason.anchor_entity_ids = [
+            _cap_json_text(aid, max_scalars=96, max_json_bytes=128)[0]
+            for aid in hit.match_reason.anchor_entity_ids[:_KNOWLEDGE_MAX_ANCHORS_PER_HIT]
+        ]
+
+    if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+        return response
+
+    # Stage 4b (last-resort fallback for adversarial oversized legacy fields).
+    for hit in response.hits:
+        hit.entity_id = _cap_json_text(
+            hit.entity_id, max_scalars=96, max_json_bytes=128
+        )[0]
+        hit.source_surface = _cap_json_text(
+            hit.source_surface, max_scalars=120, max_json_bytes=360
+        )[0]
+        hit.zh = _cap_json_text(hit.zh, max_scalars=120, max_json_bytes=360)[0]
+        hit.en = _cap_json_text(hit.en, max_scalars=200, max_json_bytes=360)[0]
+        hit.entity_type = _cap_json_text(
+            hit.entity_type, max_scalars=48, max_json_bytes=96
+        )[0]
+
+    return response
 
 
 class SemanticReviewRequestBody(BaseModel):
@@ -3113,26 +3437,7 @@ def _register_routes(app: FastAPI) -> None:
             _request_id(request),
         )
         await _require_active_device(request, device, serve_on_store_error=True)
-        return KnowledgeQueryResponseBody(
-            request_id=_request_id(request),
-            knowledge_revision=result.knowledge_revision,
-            mode_used=result.mode_used,
-            hits=[
-                KnowledgeHitBody(
-                    entity_id=item.entity_id,
-                    source_surface=item.source_surface,
-                    zh=item.zh,
-                    en=item.en,
-                    entity_type=item.entity_type,
-                    trust_tier=item.trust_tier,
-                    retrieval_channel=item.retrieval_channel,
-                    score=item.score,
-                    context_gloss=item.context_gloss,
-                    lock_eligible=False,
-                )
-                for item in result.hits
-            ],
-        )
+        return _build_bounded_knowledge_query_response(_request_id(request), result)
 
     @app.post(
         f"{prefix}/semantic-reviews",

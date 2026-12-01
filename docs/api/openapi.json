@@ -170,6 +170,45 @@
         "title": "HealthResponseBody",
         "type": "object"
       },
+      "KnowledgeContextBody": {
+        "additionalProperties": false,
+        "properties": {
+          "context_kind": {
+            "title": "Context Kind",
+            "type": "string"
+          },
+          "en_text": {
+            "title": "En Text",
+            "type": "string"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          },
+          "text_key": {
+            "title": "Text Key",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "zh_text": {
+            "title": "Zh Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_kind",
+          "source_file",
+          "text_key",
+          "zh_text",
+          "en_text",
+          "truncated"
+        ],
+        "title": "KnowledgeContextBody",
+        "type": "object"
+      },
       "KnowledgeErrorDetailBody": {
         "properties": {
           "code": {
@@ -226,6 +265,13 @@
             "title": "Context Gloss",
             "type": "string"
           },
+          "contexts": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeContextBody"
+            },
+            "title": "Contexts",
+            "type": "array"
+          },
           "en": {
             "title": "En",
             "type": "string"
@@ -244,6 +290,16 @@
             "title": "Lock Eligible",
             "type": "boolean"
           },
+          "match_reason": {
+            "$ref": "#/components/schemas/KnowledgeMatchReasonBody"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeRelationBody"
+            },
+            "title": "Relations",
+            "type": "array"
+          },
           "retrieval_channel": {
             "enum": [
               "lexical_alias",
@@ -256,8 +312,17 @@
             "type": "string"
           },
           "score": {
+            "description": "Deterministic ranking score used for ordering hits only; it does not represent a probability or confidence value.",
             "title": "Score",
             "type": "number"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
           },
           "source_surface": {
             "title": "Source Surface",
@@ -286,9 +351,103 @@
           "trust_tier",
           "retrieval_channel",
           "score",
-          "context_gloss"
+          "context_gloss",
+          "source_file",
+          "source_id",
+          "match_reason",
+          "contexts",
+          "relations"
         ],
         "title": "KnowledgeHitBody",
+        "type": "object"
+      },
+      "KnowledgeMatchReasonBody": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor_entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Anchor Entity Ids",
+            "type": "array"
+          },
+          "channels": {
+            "items": {
+              "enum": [
+                "lexical_alias",
+                "short_ngram",
+                "fts5_trigram",
+                "dense_semantic",
+                "graph_neighbor"
+              ],
+              "type": "string"
+            },
+            "title": "Channels",
+            "type": "array"
+          },
+          "evidence_kind": {
+            "enum": [
+              "surface",
+              "gloss"
+            ],
+            "title": "Evidence Kind",
+            "type": "string"
+          },
+          "graph_boosted": {
+            "title": "Graph Boosted",
+            "type": "boolean"
+          },
+          "matched_spans": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeMatchedSpanBody"
+            },
+            "title": "Matched Spans",
+            "type": "array"
+          },
+          "primary_channel": {
+            "enum": [
+              "lexical_alias",
+              "short_ngram",
+              "fts5_trigram",
+              "dense_semantic",
+              "graph_neighbor"
+            ],
+            "title": "Primary Channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "primary_channel",
+          "channels",
+          "evidence_kind",
+          "matched_spans",
+          "graph_boosted",
+          "anchor_entity_ids"
+        ],
+        "title": "KnowledgeMatchReasonBody",
+        "type": "object"
+      },
+      "KnowledgeMatchedSpanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "description": "Half-open end offset in Unicode scalars into the submitted query string.",
+            "minimum": 1.0,
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Half-open start offset in Unicode scalars into the submitted query string.",
+            "minimum": 0.0,
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "KnowledgeMatchedSpanBody",
         "type": "object"
       },
       "KnowledgeQueryRequestBody": {
@@ -368,15 +527,142 @@
           "request_id": {
             "title": "Request Id",
             "type": "string"
+          },
+          "source_provenance": {
+            "$ref": "#/components/schemas/KnowledgeSourceProvenanceBody"
           }
         },
         "required": [
           "request_id",
           "knowledge_revision",
           "mode_used",
+          "source_provenance",
           "hits"
         ],
         "title": "KnowledgeQueryResponseBody",
+        "type": "object"
+      },
+      "KnowledgeRelationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "outgoing",
+              "incoming"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "evidence_key": {
+            "title": "Evidence Key",
+            "type": "string"
+          },
+          "related_en": {
+            "title": "Related En",
+            "type": "string"
+          },
+          "related_entity_id": {
+            "title": "Related Entity Id",
+            "type": "string"
+          },
+          "related_zh": {
+            "title": "Related Zh",
+            "type": "string"
+          },
+          "relation_type": {
+            "title": "Relation Type",
+            "type": "string"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relation_type",
+          "direction",
+          "related_entity_id",
+          "related_zh",
+          "related_en",
+          "source_file",
+          "evidence_key"
+        ],
+        "title": "KnowledgeRelationBody",
+        "type": "object"
+      },
+      "KnowledgeSourceProvenanceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "source_changelist": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Changelist"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Commit"
+          },
+          "source_game_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Game Version"
+          },
+          "source_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Profile"
+          },
+          "source_resource_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Resource Version"
+          },
+          "terms_db_revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Terms Db Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_profile",
+          "source_commit",
+          "source_game_version",
+          "source_resource_version",
+          "source_changelist",
+          "terms_db_revision"
+        ],
+        "title": "KnowledgeSourceProvenanceBody",
         "type": "object"
       },
       "MetaResponseBody": {

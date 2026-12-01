@@ -86,10 +86,21 @@ from .document_anchor import DocumentAnchor as DocumentAnchor
 from .document_anchor import extract_document_anchor as extract_document_anchor
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
 from .knowledge_runtime import (
+    DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
+    DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+    DEFAULT_MAX_CONTEXTS_PER_HIT as DEFAULT_MAX_CONTEXTS_PER_HIT,
+    DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
     DomainKnowledgeQueryResult as DomainKnowledgeQueryResult,
     KnowledgeBaseStatus as KnowledgeBaseStatus,
+    KnowledgeContextSnippet as KnowledgeContextSnippet,
+    KnowledgeEvidenceKind as KnowledgeEvidenceKind,
+    KnowledgeMatchReason as KnowledgeMatchReason,
+    KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeQueryMode as KnowledgeQueryMode,
+    KnowledgeRelationDirection as KnowledgeRelationDirection,
+    KnowledgeRelationEvidence as KnowledgeRelationEvidence,
     KnowledgeRuntime as KnowledgeRuntime,
+    KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     KnowledgeUnavailableError as KnowledgeUnavailableError,
 )
 from .sentence import (
@@ -235,43 +246,6 @@ KNOWLEDGE_RETRIEVAL_MODES: tuple[KnowledgeRetrievalMode, ...] = (
     "lexical",
     "hybrid",
 )
-
-
-@dataclass(frozen=True)
-class KnowledgeQuery:
-    """Reserved request type for domain knowledge retrieval (knowledge-retrieval-v1 / hybrid-rag-v1)."""
-
-    query: str
-    top_k: int = 5
-    mode: Literal["lexical", "hybrid"] = "lexical"
-    categories: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class KnowledgeHit:
-    """Reserved response item type for one retrieved domain knowledge chunk."""
-
-    chunk_id: str
-    title: str
-    category: str
-    snippet: str
-    score: float
-    source_ref: str
-
-
-@dataclass(frozen=True)
-class KnowledgeQueryOutcome:
-    """Reserved response type for domain knowledge retrieval results."""
-
-    knowledge_revision: str
-    mode_used: Literal["lexical", "hybrid"]
-    hits: tuple[KnowledgeHit, ...] = ()
-
-
-class KnowledgeRetriever(Protocol):
-    """Reserved application-layer hook for domain knowledge / Hybrid RAG retrieval."""
-
-    async def query_async(self, request: KnowledgeQuery) -> KnowledgeQueryOutcome: ...
 
 
 @dataclass(frozen=True)
