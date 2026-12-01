@@ -703,12 +703,42 @@ def _schema4_manifest(tmp_path: Path, monkeypatch, *, knowledge_database: dict |
     return root, payload
 
 
-def test_schema4_manifest_validates_bound_and_degraded_and_stays_unwritable(tmp_path: Path, monkeypatch) -> None:
+def _create_real_kb(path: Path, *, source_commit: str = D, terms_db_revision: str = H) -> dict:
+    """Create a real 12-table knowledge.db file and return its verified binding."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE kb_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for table in (
+            "kb_entities", "kb_aliases", "kb_contexts", "kb_relations",
+            "kb_fts_trigram", "kb_short_ngrams",
+            "kb_fts_trigram_data", "kb_fts_trigram_idx", "kb_fts_trigram_content",
+            "kb_fts_trigram_docsize", "kb_fts_trigram_config",
+        ):
+            conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO kb_metadata (key, value) VALUES (?, ?)",
+            [
+                ("kb_schema_version", "1"),
+                ("terms_db_revision", terms_db_revision),
+                ("source_profile", "arikatsu"),
+                ("source_repo_url", "https://example.invalid/wutheringdata.git"),
+                ("source_commit", source_commit),
+                ("source_game_version", "3.2"),
+                ("source_resource_version", "3.2.0"),
+                ("source_changelist", "123456"),
+            ],
+        )
+        conn.commit()
+    binding, _ = pm.read_knowledge_database_snapshot(path)
+    return binding
+
+
+def test_schema4_manifest_validates_and_writes_bound_and_degraded(tmp_path: Path, monkeypatch) -> None:
     assert pm.DUAL_DB_MANIFEST_SCHEMA_VERSION == 4
     assert pm.MANIFEST_SCHEMA_VERSION == pm.SCHEMA_VERSION == 3
     assert pm.PREVIOUS_MANIFEST_SCHEMA_VERSION == pm.PREVIOUS_SCHEMA_VERSION == 2
     assert pm.SUPPORTED_MANIFEST_SCHEMA_VERSIONS == frozenset({2, 3, 4})
-    assert pm.WRITABLE_MANIFEST_SCHEMA_VERSIONS == frozenset({2, 3})
+    assert pm.WRITABLE_MANIFEST_SCHEMA_VERSIONS == frozenset({2, 3, 4})
 
     root, bound = _schema4_manifest(tmp_path, monkeypatch)
     assert pm.validate_manifest(copy.deepcopy(bound)) == bound
@@ -717,22 +747,29 @@ def test_schema4_manifest_validates_bound_and_degraded_and_stays_unwritable(tmp_
     degraded["knowledge_database"] = None
     assert pm.validate_manifest(copy.deepcopy(degraded)) == degraded
 
-    # Public write_manifest must still refuse schema 4 in C3.
-    with pytest.raises(pm.ManifestError, match="schema-4"):
+    # Writing a bound schema-4 manifest refuses a missing/mismatched KB file.
+    with pytest.raises(pm.ManifestError):
         pm.write_manifest(root, bound)
-    with pytest.raises(pm.ManifestError, match="schema-4"):
-        pm.write_manifest(root, degraded)
-    assert not (root / ".deployments/products").exists()
 
-    # An existing schema-4 manifest on disk is readable via read_manifest and manifest_sha256.
-    products = root / ".deployments/products"
-    products.mkdir(parents=True, exist_ok=True)
+    # With a real matching KB on disk, write_manifest succeeds for both bound and degraded.
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+
+    terms_rev = compute_terms_db_revision(Path(bound["database"]["path"]), immutable=True)
+    real_kb = _create_real_kb(
+        Path(bound["knowledge_database"]["path"]),
+        source_commit=bound["database"]["provenance"]["source_commit"],
+        terms_db_revision=terms_rev,
+    )
+    bound["knowledge_database"] = real_kb
+    pm.write_manifest(root, bound)
     raw = pm._encode(bound)
-    path = products / f"{DEPLOYMENT_ID}.json"
-    path.write_bytes(raw)
-    path.chmod(0o400)
     assert pm.read_manifest(root, DEPLOYMENT_ID) == bound
     assert pm.manifest_sha256(root, DEPLOYMENT_ID) == hashlib.sha256(raw).hexdigest()
+
+    degraded_id = "20261106T120000Z-" + "b" * 32
+    degraded["deployment_id"] = degraded_id
+    pm.write_manifest(root, degraded)
+    assert pm.read_manifest(root, degraded_id) == degraded
 
 
 @pytest.mark.parametrize("mutate, message", [

@@ -56,6 +56,12 @@ def main(argv: list[str] | None = None, *, runtime: ModuleType) -> int:
     update.add_argument("--expected-sha")
     full_update = commands.add_parser("full-update")
     full_update.add_argument("--candidate-db", type=Path, required=True)
+    full_update.add_argument(
+        "--candidate-kb",
+        type=Path,
+        default=None,
+        help="verified companion knowledge.db candidate for atomic dual-DB swap or install",
+    )
     full_update.add_argument("--components", choices=("none", "api", "telegram", "both"), default="none")
     full_update.add_argument("--api-receipt", help=argparse.SUPPRESS)
     full_update.add_argument("--telegram-receipt", help=argparse.SUPPRESS)
@@ -396,7 +402,8 @@ def main(argv: list[str] | None = None, *, runtime: ModuleType) -> int:
                            {"selection": args.components, "artifacts": artifacts, "recipes": recipes})
                 journal = (full.prepare(root, args.candidate_db, request, compose_path=args.compose_executable,
                                         expected_sha=args.expected_sha,
-                                        allow_knowledge_degrade=args.allow_knowledge_degrade) if is_full else
+                                        allow_knowledge_degrade=args.allow_knowledge_degrade,
+                                        candidate_kb=args.candidate_kb) if is_full else
                            prepare.prepare_update(root, request, args.compose_executable))
             except (full.FullError, prepare.PrepareError, recovery.RecoveryError, transaction.TransactionError) as exc:
                 if is_full and isinstance(exc, full.CompanionKnowledgeFullError):

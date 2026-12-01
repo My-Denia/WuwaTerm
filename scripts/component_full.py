@@ -125,11 +125,11 @@ def _prepare_request(request: Any) -> tuple[list[str], dict[str, Any], dict[str,
     return selection, artifacts, recipes
 
 
-def _discard_prepared_candidate(prepared: tuple[Path, str] | None) -> None:
-    """Remove the refused preparation's own unreferenced candidate copy.
+def _discard_prepared_candidate(prepared: tuple[Path, str] | None, *, include_kb: bool = False) -> None:
+    """Remove the refused preparation's own unreferenced candidate copies.
 
     A refused ``full-update`` must leave no owned database copy behind: nothing
-    references the candidate because the journal is published only after
+    references the candidates because the journal is published only after
     preparation succeeds.
     """
     if prepared is None:
@@ -137,17 +137,57 @@ def _discard_prepared_candidate(prepared: tuple[Path, str] | None) -> None:
     root, identifier = prepared
     import component_full_db as full_db  # noqa: PLC0415
 
-    try:
-        full_db.discard_candidate(root, identifier)
-    except full_db.FullDatabaseError as exc:
+    first_error: Exception | None = None
+    discards = (full_db.discard_candidate, full_db.discard_kb_candidate) if include_kb else (full_db.discard_candidate,)
+    for discard in discards:
+        try:
+            discard(root, identifier)
+        except full_db.FullDatabaseError as exc:
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
         raise FullError("full transaction preparation was refused and its candidate copy could not be "
-                        "discarded") from exc
+                        "discarded") from first_error
+
+
+def _check_journal_disk_space(root: Path, journal: dict[str, Any]) -> None:
+    """Verify sufficient free space for pending backups, stages, and rollback headroom."""
+    import component_full_db as full_db  # noqa: PLC0415
+
+    backup_dir = root / "data" / "deployment-backups"
+    database = journal["database"]
+    terms_dir = Path(database["old"]["binding"]["path"]).parent
+    old_terms_size = database["old"]["stat"]["size"]
+    cand_terms_size = database["candidate"]["stat"]["size"]
+    requirements: list[tuple[Path, int]] = []
+    if database["backup"]["stat"] is None:
+        requirements.append((backup_dir, old_terms_size))
+    if database["stage"]["stat"] is None and database["promoted_stat"] is None:
+        requirements.append((terms_dir, cand_terms_size + old_terms_size))
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        knowledge = journal["knowledge"]
+        mode = knowledge["mode"]
+        if mode == "swap":
+            kb_dir = Path(knowledge["old"]["binding"]["path"]).parent
+            old_kb_size = knowledge["old"]["stat"]["size"]
+            cand_kb_size = knowledge["candidate"]["stat"]["size"]
+            if knowledge["backup"]["stat"] is None:
+                requirements.append((backup_dir, old_kb_size))
+            if knowledge["stage"]["stat"] is None and knowledge["promoted_stat"] is None:
+                requirements.append((kb_dir, cand_kb_size + old_kb_size))
+        elif mode == "install":
+            kb_dir = Path(journal["target"]["manifest"]["knowledge_database"]["path"]).parent
+            cand_kb_size = knowledge["candidate"]["stat"]["size"]
+            if knowledge["stage"]["stat"] is None and knowledge["promoted_stat"] is None:
+                requirements.append((kb_dir, cand_kb_size))
+    full_db.check_disk_space(requirements)
 
 
 def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_path: Path,
             expected_sha: str | None = None,
-            allow_knowledge_degrade: bool = False) -> dict[str, Any]:
-    """Construct a FULL3 journal from the adopted deployment and real DB input."""
+            allow_knowledge_degrade: bool = False,
+            candidate_kb: Path | None = None) -> dict[str, Any]:
+    """Construct a FULL5 (single-DB) or FULL6 (dual-DB) journal from the adopted deployment."""
     import component_build as build  # noqa: PLC0415
     import component_full_db as full_db  # noqa: PLC0415
     import component_observe as observe  # noqa: PLC0415
@@ -159,6 +199,11 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
 
     prepared: tuple[Path, str] | None = None
     try:
+        if candidate_kb is not None and allow_knowledge_degrade:
+            raise CompanionKnowledgeFullError(
+                "--candidate-kb and --allow-knowledge-degrade cannot be combined; "
+                "pass either a verified --candidate-kb or --allow-knowledge-degrade"
+            )
         root = admission._physical_root(root)
         admission.admit_component(root, operation="full-update", code_root=CODE_ROOT)
         selection, artifacts, recipes = _prepare_request(request)
@@ -177,9 +222,8 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
         current = adoption.inspect_deployment(root)
         if old is None or current["binding"] != "recorded" or current["manifest"] != old:
             _fail("current manifest differs from the adopted terminal deployment")
-        if old["schema_version"] not in (manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,
-                                         manifest.MANIFEST_SCHEMA_VERSION):
-            _fail("full update requires a schema-2 or schema-3 deployment")
+        if old["schema_version"] not in manifest.SUPPORTED_MANIFEST_SCHEMA_VERSIONS:
+            _fail("full update requires a schema-2, schema-3, or schema-4 deployment")
         if any(old["components"][name] is None for name in selection):
             _fail("selected image belongs to an absent component")
         commit = recovery.safe_git(root, "rev-parse", "--verify", "HEAD^{commit}", lock_root=root).decode("ascii").strip()
@@ -219,15 +263,19 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
         prepared = (root, identifier)
         candidate_path = Path(os.path.abspath(os.fspath(candidate_db)))
         candidate = full_db.prepare_candidate(root, candidate_path, identifier)
-        if api_actual is not None:
-            try:
-                full_db.verify_companion_knowledge_compatibility(
-                    api_actual,
-                    root / candidate["path"],
-                    allow_degrade=allow_knowledge_degrade,
-                )
-            except full_db.CompanionKnowledgeError as exc:
-                raise CompanionKnowledgeFullError(str(exc)) from exc
+        try:
+            kb_plan = full_db.plan_companion_knowledge(
+                root,
+                identifier,
+                api_actual,
+                old,
+                candidate,
+                old_permissions,
+                candidate_kb=candidate_kb,
+                allow_knowledge_degrade=allow_knowledge_degrade,
+            )
+        except full_db.CompanionKnowledgeError as exc:
+            raise CompanionKnowledgeFullError(str(exc)) from exc
         target = copy.deepcopy(old)
         target.update(deployment_id=identifier,
                       deployment_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -236,12 +284,21 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
                       database={**candidate["binding"], "path": old["database"]["path"]})
         target_containers = copy.deepcopy(before)
         references: dict[str, tuple[Any, ...]] = {}
+        target_manifest_version = (
+            manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+            if kb_plan is not None
+            else manifest.MANIFEST_SCHEMA_VERSION
+        )
         for name in ("api", "telegram"):
             component = target["components"][name]
             if (component is not None and name not in selection
-                    and component["provenance"]["kind"] not in manifest.PROVENANCE_KINDS[3]):
-                _fail(f"unselected {name} provenance cannot be recorded in a schema-3 manifest")
-        target["schema_version"] = manifest.MANIFEST_SCHEMA_VERSION
+                    and component["provenance"]["kind"] not in manifest.PROVENANCE_KINDS[target_manifest_version]):
+                _fail(f"unselected {name} provenance cannot be recorded in a schema-{target_manifest_version} manifest")
+        target["schema_version"] = target_manifest_version
+        if kb_plan is not None:
+            target["knowledge_database"] = copy.deepcopy(kb_plan["target_kb"])
+        else:
+            target.pop("knowledge_database", None)
         for name in selection:
             facts, image, receipt, bundle = prepare_runtime.artifact_input(root, name, artifacts[name])
             image_id = facts["image"]["id"]
@@ -286,8 +343,9 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
         stage_name = str(Path(old["database"]["path"]).parent / f".component-full-promote-{identifier}.db")
         restore_name = str(Path(old["database"]["path"]).parent / f".component-full-restore-{identifier}.db")
         predecessor_kind = "full" if previous["kind"] == "component-full" else "runtime"
-        journal = {
-            "schema_version": SCHEMA_VERSION, "kind": "component-full", "transaction_id": identifier,
+        journal_schema = FULL6_SCHEMA_VERSION if kb_plan is not None else SCHEMA_VERSION
+        journal: dict[str, Any] = {
+            "schema_version": journal_schema, "kind": "component-full", "transaction_id": identifier,
             "action": "update", "status": "active", "phase": "prepared", "source": source,
             "predecessor": runtime.predecessor_reference(predecessor_kind, previous["transaction_id"], terminal[0]),
             "selection": selection, "before": {"manifest": copy.deepcopy(old),
@@ -308,9 +366,17 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
             "manifest": {"deployment_id": identifier, "path": f".deployments/products/{identifier}.json",
                          "sha256": hashlib.sha256(manifest._encode(target)).hexdigest()},
         }
+        if kb_plan is not None:
+            journal["knowledge"] = kb_plan["knowledge"]
         validate_journal(journal)
+        _check_journal_disk_space(root, journal)
         context = copy.deepcopy(journal)
         context["database"] = {"binding": old["database"], "stat": old_stat}
+        if kb_plan is not None and kb_plan["knowledge"]["old"] is not None:
+            context["knowledge_database"] = {
+                "binding": kb_plan["knowledge"]["old"]["binding"],
+                "stat": kb_plan["knowledge"]["old"]["stat"],
+            }
         context["migrations"] = []
         transaction._verify_live_topology(root, context, which="before", compose_path=compose_path,
                                           full4_endpoints=_full4_endpoint_route(journal))
@@ -319,20 +385,24 @@ def prepare(root: Path, candidate_db: Path, request: dict[str, Any], *, compose_
         latest = terminal_ops.verify_terminal_for_full4(root, compose_path=compose_path)
         if latest is None or latest[0] != terminal[0] or full_db.permissions(Path(old["database"]["path"])) != old_permissions:
             _fail("terminal deployment changed during full preparation")
+        if kb_plan is not None and kb_plan["knowledge"]["old"] is not None:
+            old_kb = kb_plan["knowledge"]["old"]
+            if full_db.permissions(Path(old_kb["binding"]["path"])) != old_kb["permissions"]:
+                _fail("companion knowledge database permissions changed during full preparation")
         return journal
     except FullError:
-        _discard_prepared_candidate(prepared)
+        _discard_prepared_candidate(prepared, include_kb=candidate_kb is not None)
         raise
     except (admission.AdmissionError, build.BuildError, wheel.WheelBuildError, capsule.CapsuleError,
             recovery.RecoveryError, runtime.JournalError, transaction.TransactionError, observe.ObservationError,
             manifest.ManifestError, full_db.FullDatabaseError, OSError, ValueError, TypeError, KeyError) as exc:
-        _discard_prepared_candidate(prepared)
+        _discard_prepared_candidate(prepared, include_kb=candidate_kb is not None)
         raise FullError("full transaction preparation was refused") from exc
 
 
 def _verify_initial_preimage(root: Path, journal: dict[str, Any], predecessor: dict[str, Any],
                              predecessor_raw: bytes, *, compose_path: Path, run_verifier: bool) -> None:
-    """Recheck the verified terminal winner and all FULL3 inputs before publish."""
+    """Recheck the verified terminal winner and all FULL inputs before publish."""
     import component_full_db as full_db  # noqa: PLC0415
     import component_operations as transaction  # noqa: PLC0415
 
@@ -374,6 +444,32 @@ def _verify_initial_preimage(root: Path, journal: dict[str, Any], predecessor: d
         full_db.verify_candidate(root, candidate, journal["transaction_id"])
     else:
         full_db._candidate_record(root, candidate, journal["transaction_id"])
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        knowledge = journal["knowledge"]
+        mode = knowledge["mode"]
+        terms_cand_path = root / candidate["path"]
+        if knowledge["old"] is not None:
+            old_kb = knowledge["old"]
+            if (manifest.verify_knowledge_database_binding(
+                    old_kb["binding"], terms_path=old_db["binding"]["path"]) != old_kb["stat"]
+                    or full_db.permissions(Path(old_kb["binding"]["path"])) != old_kb["permissions"]):
+                _fail("full successor knowledge preimage differs")
+        if mode == "install":
+            install_target = Path(journal["target"]["manifest"]["knowledge_database"]["path"])
+            with manifest._directory(install_target.parent, (), create=False) as directory:
+                manifest._reject_sidecars(directory, install_target.name)
+                if full_db._exists(directory, install_target.name):
+                    _fail("full successor install knowledge target already exists")
+        if knowledge["candidate"] is not None:
+            if run_verifier:
+                full_db.verify_kb_candidate(root, knowledge["candidate"], terms_cand_path, journal["transaction_id"])
+            else:
+                full_db._kb_candidate_record(root, knowledge["candidate"], journal["transaction_id"])
+        if mode == "keep" and run_verifier:
+            full_db._verify_kb_file(
+                root, Path(knowledge["old"]["binding"]["path"]), terms_cand_path, journal["transaction_id"],
+            )
+    _check_journal_disk_space(root, journal)
     transaction._verify_old_topology(root, journal, compose_path=compose_path, predecessor_raw=predecessor_raw,
                                      allow_probe=False, database_binding_override=old_db["binding"])
     if "api" in journal["selection"]:
@@ -384,6 +480,11 @@ def _verify_initial_preimage(root: Path, journal: dict[str, Any], predecessor: d
     transaction._exact_pointers(root, journal, "old")
     context = copy.deepcopy(journal)
     context["database"] = {"binding": old_db["binding"], "stat": old_db["stat"]}
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION and journal["knowledge"]["old"] is not None:
+        context["knowledge_database"] = {
+            "binding": journal["knowledge"]["old"]["binding"],
+            "stat": journal["knowledge"]["old"]["stat"],
+        }
     context["migrations"] = []
     transaction._verify_live_topology(root, context, which="before", compose_path=compose_path,
                                       full4_endpoints=_full4_endpoint_route(journal))
@@ -396,7 +497,7 @@ def _publish_initial_full_journal(directory: int, raw: bytes) -> None:
 
 def write_initial_journal(root: Path, successor: dict[str, Any], *, predecessor_raw: bytes,
                           compose_path: Path) -> None:
-    """Publish a FULL3 successor and retire only its exact terminal marker."""
+    """Publish a FULL successor and retire only its exact terminal marker."""
     import deployment_admission as admission  # noqa: PLC0415
 
     try:
@@ -405,8 +506,6 @@ def write_initial_journal(root: Path, successor: dict[str, Any], *, predecessor_
             _fail("full successor source and deployment roots differ")
         admission.require_lock(root)
         journal = validate_journal(copy.deepcopy(successor))
-        if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-            _fail("full journal: writing schema-6 journals is not yet enabled")
         admission._component_conflicts(root)
         terminal_verify = (terminal_ops.verify_terminal_for_full4
                            if journal["schema_version"] in UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS
@@ -810,8 +909,171 @@ def _verify_backup(root: Path, journal: dict[str, Any]) -> Path:
     return path
 
 
+def _knowledge_host_path(journal: dict[str, Any]) -> Path | None:
+    if journal["schema_version"] != FULL6_SCHEMA_VERSION:
+        return None
+    knowledge = journal["knowledge"]
+    if knowledge["old"] is not None:
+        return Path(knowledge["old"]["binding"]["path"])
+    target_kb = journal["target"]["manifest"]["knowledge_database"]
+    if target_kb is not None:
+        return Path(target_kb["path"])
+    return None
+
+
+def classify_knowledge(journal: dict[str, Any]) -> tuple[str, dict[str, int] | None]:
+    """Classify the schema-6 companion ``knowledge.db`` strictly by recorded identity."""
+    import component_full_db as full_db  # noqa: PLC0415
+
+    journal = validate_journal(journal)
+    if journal["schema_version"] != FULL6_SCHEMA_VERSION:
+        _fail("knowledge classification requires a schema-6 full journal")
+    knowledge = journal["knowledge"]
+    mode = knowledge["mode"]
+    live = _knowledge_host_path(journal)
+    if mode == "degrade":
+        if knowledge["old"] is None:
+            return "degraded", None
+        assert live is not None
+        try:
+            actual, kb_stat = manifest.read_knowledge_database_snapshot(live)
+            if (actual != knowledge["old"]["binding"]
+                    or kb_stat != knowledge["old"]["stat"]
+                    or full_db.permissions(live) != knowledge["old"]["permissions"]):
+                _fail("degraded companion knowledge database was modified externally")
+            return "degraded", kb_stat
+        except FullError:
+            raise
+        except (manifest.ManifestError, full_db.FullDatabaseError, OSError, ValueError, TypeError) as exc:
+            raise FullError("degraded companion knowledge database was modified or cannot be inspected") from exc
+    if mode == "keep":
+        assert live is not None
+        old_kb = knowledge["old"]
+        try:
+            actual, kb_stat = manifest.read_knowledge_database_snapshot(live)
+            if (actual != old_kb["binding"]
+                    or kb_stat != old_kb["stat"]
+                    or full_db.permissions(live) != old_kb["permissions"]):
+                _fail("kept companion knowledge database was modified externally")
+            return "kept", kb_stat
+        except FullError:
+            raise
+        except (manifest.ManifestError, full_db.FullDatabaseError, OSError, ValueError, TypeError) as exc:
+            raise FullError("kept companion knowledge database cannot be classified safely") from exc
+    if mode == "install":
+        assert live is not None
+        try:
+            with manifest._directory(live.parent, (), create=False) as directory:
+                manifest._reject_sidecars(directory, live.name)
+                try:
+                    os.stat(live.name, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    return "old", None
+        except (manifest.ManifestError, OSError) as exc:
+            raise FullError("install knowledge database path cannot be inspected safely") from exc
+        try:
+            actual, kb_stat = manifest.read_knowledge_database_snapshot(live)
+            if full_db.permissions(live) != knowledge["stage"]["permissions"]:
+                _fail("installed knowledge database ownership or mode changed")
+            expected_new = journal["target"]["manifest"]["knowledge_database"]
+            if actual == expected_new and knowledge["promoted_stat"] == kb_stat:
+                return "new", kb_stat
+            if (actual == expected_new and knowledge["stage"]["stat"] is not None
+                    and _same_renamed_file(knowledge["stage"]["stat"], kb_stat)):
+                return "new", kb_stat
+            _fail("installed knowledge database contents or inode are not a recorded value")
+        except FullError:
+            raise
+        except (manifest.ManifestError, full_db.FullDatabaseError, OSError, ValueError, TypeError) as exc:
+            raise FullError("installed knowledge database cannot be classified safely") from exc
+    # mode == "swap"
+    assert live is not None
+    old_kb = knowledge["old"]
+    try:
+        live.lstat()
+    except FileNotFoundError:
+        return "absent", None
+    try:
+        actual, kb_stat = manifest.read_knowledge_database_snapshot(live)
+        if full_db.permissions(live) != old_kb["permissions"]:
+            _fail("full knowledge database ownership or mode changed")
+        expected_new = journal["target"]["manifest"]["knowledge_database"]
+        is_old, is_new = actual == old_kb["binding"], actual == expected_new
+        if is_old and kb_stat == old_kb["stat"]:
+            return "old", kb_stat
+        if is_old and knowledge["restored_stat"] == kb_stat:
+            return "restored", kb_stat
+        if (is_old and knowledge["restore"]["stat"] is not None
+                and _same_renamed_file(knowledge["restore"]["stat"], kb_stat)):
+            return "restored", kb_stat
+        if is_new and knowledge["promoted_stat"] == kb_stat:
+            return "new", kb_stat
+        if (is_new and knowledge["stage"]["stat"] is not None
+                and _same_renamed_file(knowledge["stage"]["stat"], kb_stat)):
+            return "new", kb_stat
+        _fail("full knowledge database contents or inode are not a recorded value")
+    except FullError:
+        raise
+    except (manifest.ManifestError, full_db.FullDatabaseError, OSError, ValueError, TypeError) as exc:
+        raise FullError("full knowledge database cannot be classified safely") from exc
+
+
+def _is_illegal_pair(journal: dict[str, Any], terms_state: str, kb_state: str) -> bool:
+    """Report the forbidden ``(new terms, old knowledge)`` pair on dual-DB swap/install."""
+    if journal["schema_version"] != FULL6_SCHEMA_VERSION:
+        return False
+    if journal["knowledge"]["mode"] not in ("swap", "install"):
+        return False
+    return terms_state == "new" and kb_state in ("old", "restored", "absent")
+
+
+def _sync_observed_knowledge(journal: dict[str, Any], expected_state: str,
+                             observed: dict[str, int] | None) -> dict[str, int]:
+    """Finish a possibly interrupted live-KB rename before accepting it."""
+    if expected_state not in ("new", "restored") or observed is None:
+        _fail("knowledge database sync requires a recorded renamed inode")
+    live = _knowledge_host_path(journal)
+    if live is None:
+        _fail("knowledge database path is absent")
+    try:
+        with manifest._directory(live.parent, (), create=False) as directory:
+            manifest._reject_sidecars(directory, live.name)
+            before = os.stat(live.name, dir_fd=directory, follow_symlinks=False)
+            if not stat.S_ISREG(before.st_mode) or manifest._db_stat(before) != observed:
+                _fail("live knowledge database changed before directory sync")
+            os.fsync(directory)
+            after = os.stat(live.name, dir_fd=directory, follow_symlinks=False)
+            manifest._reject_sidecars(directory, live.name)
+            if manifest._db_stat(after) != observed:
+                _fail("live knowledge database changed during directory sync")
+        state, checked = classify_knowledge(journal)
+        if state != expected_state or checked != observed:
+            _fail("live knowledge database changed after directory sync")
+        return checked
+    except FullError:
+        raise
+    except (manifest.ManifestError, OSError, ValueError, TypeError) as exc:
+        raise FullError("live knowledge database directory could not be synced") from exc
+
+
+def _verify_kb_backup(root: Path, journal: dict[str, Any]) -> Path:
+    import component_full_db as full_db  # noqa: PLC0415
+
+    knowledge = journal["knowledge"]
+    old_kb, backup = knowledge["old"], knowledge["backup"]
+    if old_kb is None or backup is None or backup["stat"] is None:
+        _fail("full knowledge database backup was not durably recorded")
+    path = root / backup["path"]
+    binding = {**old_kb["binding"], "path": str(path)}
+    if (manifest.verify_knowledge_database_binding(binding) != backup["stat"]
+            or full_db.permissions(path) != old_kb["permissions"]):
+        _fail("full knowledge database backup differs")
+    return path
+
+
 def _readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict[str, dict[str, Any]]:
     """Reconcile every installed reader and only its owned selected target."""
+    import component_full_db as full_db  # noqa: PLC0415
     import component_observe as observe  # noqa: PLC0415
     import component_operations as transaction  # noqa: PLC0415
 
@@ -898,6 +1160,7 @@ def _readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict
             scope = transaction._inventory(old_snapshot["project"], old_snapshot["service"])
             if {item.get("Id") for item in scope} != {before["id"]}:
                 _fail("unselected full reader inventory changed")
+        api_kb_container_path: str | None = None
         for observation, snapshot in ((old, old_snapshot), (target, target_snapshot)):
             if observation is None:
                 continue
@@ -930,8 +1193,36 @@ def _readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict
                 if (device is None or observe.resolve_bind_path(observation["recipe"], device, writable=True)
                         != journal["api_identity"]["path"]):
                     _fail("full API identity binding changed")
-        result[name] = {"old": old, "old_snapshot": old_snapshot, "target": target,
-                        "target_snapshot": target_snapshot}
+            if name == "api" and journal["schema_version"] == FULL6_SCHEMA_VERSION:
+                try:
+                    kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(
+                        observation, allow_absent_single_file=True,
+                    )
+                except full_db.CompanionKnowledgeError as exc:
+                    raise FullError("full API knowledge database binding changed") from exc
+                if kb_cpath is None or kb_hpath is None:
+                    _fail("full API knowledge database binding disappeared")
+                expected_kb = _knowledge_host_path(journal)
+                if expected_kb is not None and kb_hpath != str(expected_kb):
+                    _fail("full API knowledge database binding changed")
+                if expected_kb is None:
+                    # Degraded with old=None: still enforce physical parent, no symlink, no sidecars.
+                    kb_path_obj = Path(kb_hpath)
+                    with manifest._directory(kb_path_obj.parent, (), create=False) as kb_dir:
+                        manifest._reject_sidecars(kb_dir, kb_path_obj.name)
+                        try:
+                            kb_info = os.stat(kb_path_obj.name, dir_fd=kb_dir, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            if stat.S_ISLNK(kb_info.st_mode):
+                                _fail("full API knowledge database path became a symlink")
+                api_kb_container_path = kb_cpath
+        entry_dict: dict[str, Any] = {"old": old, "old_snapshot": old_snapshot, "target": target,
+                                      "target_snapshot": target_snapshot}
+        if name == "api" and api_kb_container_path is not None:
+            entry_dict["kb_container_path"] = api_kb_container_path
+        result[name] = entry_dict
     identity = journal["api_identity"]
     if identity is not None:
         with manifest._directory(Path(identity["path"]).parent, (), create=False):
@@ -957,6 +1248,30 @@ def _all_readers_stopped(root: Path, journal: dict[str, Any], *, compose_path: P
                 _fail("all database readers must be stopped")
 
 
+def _allowed_kb_states(journal: dict[str, Any], allowed_database_states: set[str]) -> set[str]:
+    mode = journal["knowledge"]["mode"]
+    if mode == "keep":
+        return {"kept"}
+    if mode == "degrade":
+        return {"degraded"}
+    if mode == "install":
+        if allowed_database_states == {"old"}:
+            return {"old"}
+        if allowed_database_states == {"new"}:
+            return {"new"}
+        if allowed_database_states == {"old", "restored"}:
+            return {"old"}
+        return {"old", "new"}
+    # swap
+    if allowed_database_states == {"old"}:
+        return {"old"}
+    if allowed_database_states == {"new"}:
+        return {"new"}
+    if allowed_database_states == {"old", "restored"}:
+        return {"old", "restored"}
+    return {"old", "new", "restored", "absent"}
+
+
 def _guard_readers(root: Path, journal: dict[str, Any], *, compose_path: Path,
                    allowed_database_states: set[str]) -> dict[str, dict[str, Any]]:
     import component_operations as transaction  # noqa: PLC0415
@@ -969,6 +1284,18 @@ def _guard_readers(root: Path, journal: dict[str, Any], *, compose_path: Path,
         _verify_backup(root, journal)
     elif state != "old":
         _fail("full transition requires the recorded backup")
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        kb_state, _ = classify_knowledge(journal)
+        if _is_illegal_pair(journal, state, kb_state):
+            _fail("full transition observed illegal (new terms, old knowledge) database state")
+        if kb_state not in _allowed_kb_states(journal, allowed_database_states):
+            _fail("full knowledge database is outside the allowed transition state")
+        kb_backup = journal["knowledge"]["backup"]
+        if kb_backup is not None:
+            if kb_backup["stat"] is not None:
+                _verify_kb_backup(root, journal)
+            elif kb_state != "old":
+                _fail("full transition requires the recorded knowledge backup")
     transaction._check_pointers(root, journal)
     return readers
 
@@ -1959,6 +2286,7 @@ def _migrate_state_v5(root: Path, journal: dict[str, Any], *, compose_path: Path
 def _prepare_backup(root: Path, journal: dict[str, Any]) -> None:
     import component_full_db as full_db  # noqa: PLC0415
 
+    _check_journal_disk_space(root, journal)
     old, expected = journal["database"]["old"], journal["database"]["backup"]
     actual = full_db.prepare_backup(root, old["binding"], old["stat"], journal["transaction_id"])
     if any(actual[key] != expected[key] for key in ("path", "sha256", "permissions")):
@@ -1967,6 +2295,19 @@ def _prepare_backup(root: Path, journal: dict[str, Any]) -> None:
         _fail("prepared database backup observation changed")
     expected["stat"] = actual["stat"]
     _write_journal(root, journal)
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION and journal["knowledge"]["mode"] == "swap":
+        if classify_knowledge(journal)[0] != "old":
+            _fail("full knowledge database changed before backup")
+        old_kb, kb_expected = journal["knowledge"]["old"], journal["knowledge"]["backup"]
+        kb_actual = full_db.prepare_kb_backup(
+            root, old_kb["binding"], old_kb["stat"], journal["transaction_id"],
+        )
+        if any(kb_actual[key] != kb_expected[key] for key in ("path", "sha256", "permissions")):
+            _fail("prepared knowledge database backup binding differs")
+        if kb_expected["stat"] is not None and kb_expected["stat"] != kb_actual["stat"]:
+            _fail("prepared knowledge database backup observation changed")
+        kb_expected["stat"] = kb_actual["stat"]
+        _write_journal(root, journal)
 
 
 def _prepare_stage(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
@@ -1977,6 +2318,13 @@ def _prepare_stage(root: Path, journal: dict[str, Any], *, compose_path: Path) -
     if state != "old":
         _fail("old database changed before staging")
     _verify_backup(root, journal)
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        kb_state, _ = classify_knowledge(journal)
+        if kb_state not in _allowed_kb_states(journal, {"old"}):
+            _fail("old knowledge database changed before staging")
+        if journal["knowledge"]["mode"] == "swap":
+            _verify_kb_backup(root, journal)
+    _check_journal_disk_space(root, journal)
     expected = journal["database"]["stage"]
     actual = full_db.prepare_stage(root, journal["database"]["candidate"],
                                    Path(journal["database"]["old"]["binding"]["path"]),
@@ -1987,13 +2335,102 @@ def _prepare_stage(root: Path, journal: dict[str, Any], *, compose_path: Path) -
         _fail("prepared database stage observation changed")
     expected["stat"] = actual["stat"]
     _write_journal(root, journal)
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION and journal["knowledge"]["mode"] in ("swap", "install"):
+        _all_readers_stopped(root, journal, compose_path=compose_path)
+        if classify_database(journal)[0] != "old" or classify_knowledge(journal)[0] != "old":
+            _fail("databases changed before knowledge staging")
+        knowledge = journal["knowledge"]
+        kb_expected = knowledge["stage"]
+        kb_live = _knowledge_host_path(journal)
+        assert kb_live is not None
+        kb_actual = full_db.prepare_kb_stage(
+            root,
+            knowledge["candidate"],
+            kb_live,
+            journal["transaction_id"],
+            mode=knowledge["mode"],
+            expected_permissions=kb_expected["permissions"],
+        )
+        if any(kb_actual[key] != kb_expected[key] for key in ("path", "sha256", "permissions")):
+            _fail("prepared knowledge database stage binding differs")
+        if kb_expected["stat"] is not None and kb_expected["stat"] != kb_actual["stat"]:
+            _fail("prepared knowledge database stage observation changed")
+        kb_expected["stat"] = kb_actual["stat"]
+        _write_journal(root, journal)
+
+
+def _promote_knowledge_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
+    """Promote ``knowledge.db`` strictly before ``terms.db`` for swap/install."""
+    import component_full_db as full_db  # noqa: PLC0415
+
+    knowledge = journal["knowledge"]
+    mode = knowledge["mode"]
+    if mode not in ("swap", "install"):
+        kb_state, _ = classify_knowledge(journal)
+        if kb_state not in ("kept", "degraded"):
+            _fail("companion knowledge database changed before promotion")
+        return
+    _all_readers_stopped(root, journal, compose_path=compose_path)
+    _verify_backup(root, journal)
+    if mode == "swap":
+        _verify_kb_backup(root, journal)
+    terms_state, _ = classify_database(journal)
+    kb_state, kb_observed = classify_knowledge(journal)
+    if _is_illegal_pair(journal, terms_state, kb_state):
+        _fail("database promotion observed illegal (new terms, old knowledge) state")
+    if kb_state == "new":
+        kb_observed = _sync_observed_knowledge(journal, "new", kb_observed)
+        _all_readers_stopped(root, journal, compose_path=compose_path)
+        _verify_backup(root, journal)
+        if mode == "swap":
+            _verify_kb_backup(root, journal)
+        if knowledge["promoted_stat"] is None:
+            knowledge["promoted_stat"] = kb_observed
+            _write_journal(root, journal)
+        return
+    if kb_state != "old" or terms_state != "old":
+        _fail("knowledge database promotion requires the recorded old preimage")
+    stage = knowledge["stage"]
+    if stage["stat"] is None:
+        _fail("knowledge database promotion stage is not recorded")
+    stage_path = Path(stage["path"])
+    stage_binding = {**knowledge["candidate"]["binding"], "path": str(stage_path)}
+    if (manifest.verify_knowledge_database_binding(stage_binding) != stage["stat"]
+            or full_db.permissions(stage_path) != stage["permissions"]):
+        _fail("knowledge database promotion stage changed")
+    live = _knowledge_host_path(journal)
+    assert live is not None
+    _all_readers_stopped(root, journal, compose_path=compose_path)
+    if classify_database(journal)[0] != "old" or classify_knowledge(journal)[0] != "old":
+        _fail("databases changed immediately before knowledge promotion")
+    with manifest._directory(live.parent, (), create=False) as directory:
+        if stage_path.parent != live.parent:
+            _fail("knowledge database stage is not in the live directory")
+        manifest._reject_sidecars(directory, live.name)
+        manifest._reject_sidecars(directory, stage_path.name)
+        os.replace(stage_path.name, live.name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    after_state, actual = classify_knowledge(journal)
+    if after_state != "new" or actual is None:
+        _fail("promoted knowledge database readback differs")
+    knowledge["promoted_stat"] = actual
+    _write_journal(root, journal)
 
 
 def _promote_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
     import component_full_db as full_db  # noqa: PLC0415
 
+    # Dual-DB switch order is strictly KB first, then terms.
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        _promote_knowledge_database(root, journal, compose_path=compose_path)
     _all_readers_stopped(root, journal, compose_path=compose_path)
     _verify_backup(root, journal)
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        kb_state, _ = classify_knowledge(journal)
+        if kb_state not in _allowed_kb_states(journal, {"new"}):
+            _fail("knowledge database is not promoted before terms promotion")
+        if journal["knowledge"]["mode"] == "swap":
+            _verify_kb_backup(root, journal)
     state, observed = classify_database(journal)
     if state == "new":
         observed = _sync_observed_database(journal, "new", observed)
@@ -2031,10 +2468,10 @@ def _promote_database(root: Path, journal: dict[str, Any], *, compose_path: Path
     _write_journal(root, journal)
 
 
-def _restore_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
+def _restore_terms_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
+    """Restore ``terms.db`` alone; callers run KB restore unconditionally afterwards."""
     import component_full_db as full_db  # noqa: PLC0415
 
-    _all_readers_stopped(root, journal, compose_path=compose_path)
     state, observed = classify_database(journal)
     if journal["database"]["backup"]["stat"] is not None:
         _verify_backup(root, journal)
@@ -2083,6 +2520,117 @@ def _restore_database(root: Path, journal: dict[str, Any], *, compose_path: Path
     _write_journal(root, journal)
 
 
+def _restore_knowledge_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
+    """Restore ``knowledge.db`` after ``terms.db`` is already back at old/restored."""
+    import component_full_db as full_db  # noqa: PLC0415
+
+    _all_readers_stopped(root, journal, compose_path=compose_path)
+    if classify_database(journal)[0] not in ("old", "restored"):
+        _fail("terms database must be restored before restoring knowledge database")
+    knowledge = journal["knowledge"]
+    mode = knowledge["mode"]
+    kb_state, observed = classify_knowledge(journal)
+    if mode == "keep":
+        if kb_state != "kept":
+            _fail("kept knowledge database was modified before rollback")
+        return
+    if mode == "degrade":
+        if kb_state != "degraded":
+            _fail("degraded knowledge database was modified before rollback")
+        return
+    if mode == "install":
+        if kb_state == "old":
+            return
+        if kb_state != "new" or observed is None:
+            _fail("installed knowledge database cannot be safely removed")
+        live = _knowledge_host_path(journal)
+        assert live is not None
+        # Only unlink when the live file identity matches this transaction's recorded installation.
+        matches_recorded = (
+            knowledge["promoted_stat"] == observed
+            or (knowledge["stage"]["stat"] is not None
+                and _same_renamed_file(knowledge["stage"]["stat"], observed))
+        )
+        if not matches_recorded:
+            _fail("installed knowledge database does not match this transaction's recorded identity")
+        _all_readers_stopped(root, journal, compose_path=compose_path)
+        with manifest._directory(live.parent, (), create=False) as directory:
+            manifest._reject_sidecars(directory, live.name)
+            info = os.stat(live.name, dir_fd=directory, follow_symlinks=False)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or manifest._db_stat(info) != observed):
+                _fail("installed knowledge database changed before removal")
+            os.unlink(live.name, dir_fd=directory)
+            os.fsync(directory)
+        after_state, _ = classify_knowledge(journal)
+        if after_state != "old":
+            _fail("installed knowledge database remained after rollback removal")
+        return
+    # mode == "swap"
+    if knowledge["backup"]["stat"] is not None:
+        _verify_kb_backup(root, journal)
+    if kb_state == "old":
+        return
+    if kb_state == "restored":
+        observed = _sync_observed_knowledge(journal, "restored", observed)
+        _all_readers_stopped(root, journal, compose_path=compose_path)
+        if knowledge["backup"]["stat"] is not None:
+            _verify_kb_backup(root, journal)
+        if knowledge["restored_stat"] is None:
+            knowledge["restored_stat"] = observed
+            _write_journal(root, journal)
+        return
+    if kb_state not in ("new", "absent"):
+        _fail("knowledge database restore has an unknown live preimage")
+    backup_path = _verify_kb_backup(root, journal)
+    old_kb, backup, restore = (knowledge[key] for key in ("old", "backup", "restore"))
+    backup_binding = {**old_kb["binding"], "path": str(backup_path)}
+    restore_path = Path(restore["path"])
+    copied, copied_stat = full_db._copy_owned_kb(
+        root, journal["transaction_id"], "kb-restore", backup_path,
+        backup_binding, backup["stat"], backup["permissions"],
+        restore_path, restore["permissions"], verify_terms_path=None,
+    )
+    if copied["sha256"] != restore["sha256"]:
+        _fail("knowledge database restore stage differs")
+    if restore["stat"] is not None and restore["stat"] != copied_stat:
+        _fail("knowledge database restore stage observation changed")
+    restore["stat"] = copied_stat
+    _write_journal(root, journal)
+    _all_readers_stopped(root, journal, compose_path=compose_path)
+    if classify_knowledge(journal)[0] != kb_state:
+        _fail("knowledge database changed immediately before restoration")
+    _verify_kb_backup(root, journal)
+    live = Path(old_kb["binding"]["path"])
+    with manifest._directory(live.parent, (), create=False) as directory:
+        if restore_path.parent != live.parent:
+            _fail("knowledge database restore stage is not in the live directory")
+        manifest._reject_sidecars(directory, live.name)
+        manifest._reject_sidecars(directory, restore_path.name)
+        os.replace(restore_path.name, live.name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    restored_state, actual = classify_knowledge(journal)
+    if restored_state != "restored" or actual is None:
+        _fail("restored knowledge database readback differs")
+    knowledge["restored_stat"] = actual
+    _write_journal(root, journal)
+
+
+def _restore_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
+    """Restore ``terms.db`` first, then ``knowledge.db`` (reverse of switch order)."""
+    _all_readers_stopped(root, journal, compose_path=compose_path)
+    terms_state, _ = classify_database(journal)
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        kb_state, _ = classify_knowledge(journal)
+        if _is_illegal_pair(journal, terms_state, kb_state):
+            _step(root, journal, "unresolved", status="unresolved")
+            _fail("database restore observed illegal (new terms, old knowledge) state")
+    _restore_terms_database(root, journal, compose_path=compose_path)
+    # Never place KB restore after an early return on old terms: old/new must still restore KB.
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        _restore_knowledge_database(root, journal, compose_path=compose_path)
+
+
 def _reader_view(root: Path, journal: dict[str, Any], observed: dict[str, Any], snapshot: dict[str, Any],
                  *, expected_binding: dict[str, Any], expected_stat: dict[str, int]) -> None:
     """Query actual running reader mounts, including same-container file binds."""
@@ -2120,6 +2668,76 @@ def _reader_view(root: Path, journal: dict[str, Any], observed: dict[str, Any], 
         raise
     except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
         raise FullError("running reader database could not be verified") from exc
+
+
+def _reader_kb_view(
+    root: Path,
+    observed: dict[str, Any],
+    *,
+    kb_container_path: str,
+    expected_binding: dict[str, Any],
+    expected_stat: dict[str, int],
+) -> None:
+    """Verify the running API container observes the exact KB inode, hash, and revision."""
+    if not observed["container"]["running"]:
+        return
+    code = (
+        "import hashlib,json,os,pathlib,sqlite3,sys; p=sys.argv[1]; "
+        "s=os.stat(p,follow_symlinks=False); h=hashlib.sha256(); "
+        "f=open(p,'rb'); [h.update(x) for x in iter(lambda:f.read(1048576),b'')]; f.close(); "
+        "c=sqlite3.connect(pathlib.Path(p).as_uri()+'?mode=ro&immutable=1',uri=True); "
+        "m=dict(c.execute('select key, value from kb_metadata').fetchall()); c.close(); "
+        "print(json.dumps({'sha256':h.hexdigest(),'device':s.st_dev,'inode':s.st_ino,"
+        "'kb_schema_version':m.get('kb_schema_version'),'terms_db_revision':m.get('terms_db_revision'),"
+        "'source_commit':m.get('source_commit')}))"
+    )
+    try:
+        result = subprocess.run(
+            ["docker", "exec", observed["container"]["id"], "python", "-I", "-S", "-B", "-c", code,
+             kb_container_path],
+            cwd=root, env=recovery._isolated_env(), pass_fds=(9,), stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+        if result.returncode or len(result.stdout) > 4096:
+            _fail("running API knowledge database could not be inspected")
+        value = runtime._decode(result.stdout)
+        if (type(value) is not dict
+                or set(value) != {"sha256", "device", "inode", "kb_schema_version",
+                                  "terms_db_revision", "source_commit"}
+                or value["sha256"] != expected_binding["sha256"]
+                or value["device"] != expected_stat["device"]
+                or value["inode"] != expected_stat["inode"]
+                or value["kb_schema_version"] != expected_binding["kb_schema_version"]
+                or value["terms_db_revision"] != expected_binding["terms_db_revision"]
+                or value["source_commit"] != expected_binding["provenance"]["source_commit"]):
+            _fail("running API observes a different knowledge database")
+    except FullError:
+        raise
+    except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
+        raise FullError("running API knowledge database could not be verified") from exc
+
+
+def _reader_kb_absent(root: Path, observed: dict[str, Any], *, kb_container_path: str) -> None:
+    """Verify the running API container sees no KB file after an install rollback."""
+    if not observed["container"]["running"]:
+        return
+    code = "import json,os,sys; print(json.dumps({'exists':os.path.lexists(sys.argv[1])}))"
+    try:
+        result = subprocess.run(
+            ["docker", "exec", observed["container"]["id"], "python", "-I", "-S", "-B", "-c", code,
+             kb_container_path],
+            cwd=root, env=recovery._isolated_env(), pass_fds=(9,), stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+        if result.returncode or len(result.stdout) > 1024:
+            _fail("running API knowledge database absence could not be inspected")
+        value = runtime._decode(result.stdout)
+        if type(value) is not dict or value != {"exists": False}:
+            _fail("running API still observes a removed knowledge database")
+    except FullError:
+        raise
+    except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
+        raise FullError("running API knowledge database absence could not be verified") from exc
 
 
 def _stop_readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
@@ -2188,6 +2806,23 @@ def _verify_activated(root: Path, journal: dict[str, Any], *, compose_path: Path
     if state not in (("old", "restored") if restored else ("new",)) or db_stat is None:
         _fail("reader database is not at its expected transaction state")
     binding = (journal["database"]["old"]["binding"] if restored else journal["target"]["manifest"]["database"])
+    kb_state: str | None = None
+    kb_stat: dict[str, int] | None = None
+    kb_binding: dict[str, Any] | None = None
+    expect_kb_absent = False
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        kb_state, kb_stat = classify_knowledge(journal)
+        allowed_kb = _allowed_kb_states(journal, {"old", "restored"} if restored else {"new"})
+        if kb_state not in allowed_kb:
+            _fail("reader knowledge database is not at its expected transaction state")
+        knowledge = journal["knowledge"]
+        if restored:
+            if knowledge["mode"] == "install":
+                expect_kb_absent = True
+            elif knowledge["old"] is not None:
+                kb_binding = knowledge["old"]["binding"]
+        else:
+            kb_binding = journal["target"]["manifest"]["knowledge_database"]
     readers = _readers(root, journal, compose_path=compose_path)
     for name, entry in readers.items():
         before = journal["before"]["containers"][name]
@@ -2197,6 +2832,19 @@ def _verify_activated(root: Path, journal: dict[str, Any], *, compose_path: Path
         if observed is None or observed["container"]["running"] != before["running"]:
             _fail("full reader running state differs")
         _reader_view(root, journal, observed, snapshot, expected_binding=binding, expected_stat=db_stat)
+        if name == "api" and journal["schema_version"] == FULL6_SCHEMA_VERSION:
+            kb_cpath = entry.get("kb_container_path")
+            if kb_cpath is None:
+                _fail("running API knowledge database path is missing")
+            if expect_kb_absent:
+                _reader_kb_absent(root, observed, kb_container_path=kb_cpath)
+            elif kb_binding is not None:
+                if kb_stat is None:
+                    _fail("reader knowledge database stat is missing")
+                _reader_kb_view(
+                    root, observed, kb_container_path=kb_cpath,
+                    expected_binding=kb_binding, expected_stat=kb_stat,
+                )
         if observed["container"]["running"]:
             prior = observed["container"]
             if name == "api":
@@ -2208,10 +2856,14 @@ def _verify_activated(root: Path, journal: dict[str, Any], *, compose_path: Path
                 _fail("full reader restarted during readiness")
     if classify_database(journal)[1] != db_stat:
         _fail("full database changed during reader verification")
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        after_kb_state, after_kb_stat = classify_knowledge(journal)
+        if after_kb_state != kb_state or after_kb_stat != kb_stat:
+            _fail("full knowledge database changed during reader verification")
 
 
 def update(root: Path, prepared: dict[str, Any], *, compose_path: Path) -> dict[str, Any]:
-    """Execute a fully admitted FULL3 transaction from a prepared record."""
+    """Execute a fully admitted FULL transaction from a prepared record."""
     import component_operations as transaction  # noqa: PLC0415
     import deployment_admission as admission  # noqa: PLC0415
 
@@ -2237,6 +2889,9 @@ def update(root: Path, prepared: dict[str, Any], *, compose_path: Path) -> dict[
         _readers(root, journal, compose_path=compose_path)
         if classify_database(journal)[0] != "old":
             _fail("full database changed before backup")
+        if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+            if classify_knowledge(journal)[0] not in _allowed_kb_states(journal, {"old"}):
+                _fail("full knowledge database changed before backup")
         _prepare_backup(root, journal)
         _guard_readers(root, journal, compose_path=compose_path, allowed_database_states={"old"})
         _step(root, journal, "retain-rollback")
@@ -2269,9 +2924,7 @@ def update(root: Path, prepared: dict[str, Any], *, compose_path: Path) -> dict[
             _fail("full manifest publication differs")
         for phase, name in (("deploy-commit", ".deploy_commit"), ("deploy-current", ".deploy_current")):
             _step(root, journal, phase)
-            _readers(root, journal, compose_path=compose_path)
-            if classify_database(journal)[0] != "new":
-                _fail("full database changed before pointer publication")
+            _guard_readers(root, journal, compose_path=compose_path, allowed_database_states={"new"})
             allowed = [journal["pointers"][which][name] for which in ("old", "target")]
             transaction._replace_pointer(root, name, journal["pointers"]["target"][name], allowed)
         _verify_activated(root, journal, compose_path=compose_path)
@@ -2299,6 +2952,9 @@ def _restore_readers(root: Path, journal: dict[str, Any], *, compose_path: Path)
                 _fail("rollback started an old reader before restoring all names")
         if classify_database(journal)[0] not in ("old", "restored"):
             _fail("rollback started an old reader before restoring the database")
+        if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+            if classify_knowledge(journal)[0] not in _allowed_kb_states(journal, {"old", "restored"}):
+                _fail("rollback started an old reader before restoring the knowledge database")
     else:
         _all_readers_stopped(root, journal, compose_path=compose_path)
     for name in journal["selection"]:
@@ -2340,6 +2996,15 @@ def _verify_untouched_recovery(root: Path, journal: dict[str, Any], *, compose_p
             or journal["database"]["stage"]["stat"] is not None or journal["database"]["promoted_stat"] is not None
             or any(item.get("forward") is not None for item in journal["migrations"]["items"])):
         _fail("early recovery has a recorded service or data mutation")
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        knowledge = journal["knowledge"]
+        if ((knowledge["stage"] is not None and knowledge["stage"]["stat"] is not None)
+                or knowledge["promoted_stat"] is not None):
+            _fail("early recovery has a recorded knowledge database mutation")
+        if classify_knowledge(journal)[0] not in _allowed_kb_states(journal, {"old"}):
+            _fail("early recovery knowledge database is not unchanged")
+        if knowledge["backup"] is not None and knowledge["backup"]["stat"] is not None:
+            _verify_kb_backup(root, journal)
     readers = _guard_readers(root, journal, compose_path=compose_path, allowed_database_states={"old"})
     for name, entry in readers.items():
         before = journal["before"]["containers"][name]
@@ -2388,7 +3053,7 @@ def _reconcile_pending_probe_before_admission(root: Path, transaction_id: str, s
 
 def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
             compose_path: Path) -> dict[str, Any]:
-    """Reconcile one FULL3 transaction from its independently verified A."""
+    """Reconcile one FULL transaction from its independently verified A."""
     import component_state as state  # noqa: PLC0415
     import component_operations as transaction  # noqa: PLC0415
     import deployment_admission as admission  # noqa: PLC0415
@@ -2400,6 +3065,8 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
                                                  source_tool_sha256=source_tool_sha256, code_root=CODE_ROOT)
         if recovery._verify_bound_compose(root, journal["source"]) != compose_path:
             _fail("full recovery Compose identity differs")
+        db_state: str | None = None
+        kb_state: str | None = None
         if journal["status"] in ("active", "unresolved"):
             db_state, _ = classify_database(journal)
             backup = journal["database"]["backup"]
@@ -2410,6 +3077,14 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
                 prior_binding = journal["database"]["old"]["binding"]
             else:
                 _fail("full recovery requires its recorded backup")
+            if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+                kb_state, _ = classify_knowledge(journal)
+                kb_backup = journal["knowledge"]["backup"]
+                if kb_backup is not None:
+                    if kb_backup["stat"] is not None:
+                        _verify_kb_backup(root, journal)
+                    elif kb_state != "old":
+                        _fail("full recovery requires its recorded knowledge backup")
             transaction._verify_old_topology(root, journal, compose_path=compose_path, allow_probe=False,
                                              database_binding_override=prior_binding)
             if "api" in journal["selection"]:
@@ -2428,6 +3103,11 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
                 return {"status": "committed", "transaction_id": transaction_id,
                         "already_committed": True, "health": health}
             return {"status": "rolled_back", "transaction_id": transaction_id, "already_restored": True}
+        if (journal["schema_version"] == FULL6_SCHEMA_VERSION
+                and db_state is not None and kb_state is not None
+                and _is_illegal_pair(journal, db_state, kb_state)):
+            _step(root, journal, "unresolved", status="unresolved")
+            _fail("full recovery observed illegal (new terms, old knowledge) database state")
         if journal["before"]["topology"]["telegram"] is not None:
             state.reconcile_transaction(root, transaction_id, source_tool_sha256, transaction_kind="full")
         if journal["schema_version"] in UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS and journal["phase"] in (

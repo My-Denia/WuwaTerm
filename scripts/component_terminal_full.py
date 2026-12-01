@@ -68,6 +68,72 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
         if database.permissions(Path(winning["database"]["path"])) != journal["database"]["old"]["permissions"]:
             _fail("full terminal database permissions differ")
 
+        current_kb: dict[str, Any] | None = None
+        if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+            knowledge = journal["knowledge"]
+            mode = knowledge["mode"]
+            if committed:
+                if winning["knowledge_database"] is not None:
+                    kb_observed_stat = (knowledge["old"]["stat"] if mode == "keep"
+                                        else knowledge["promoted_stat"])
+                    kb_expected_perms = (knowledge["stage"]["permissions"] if mode == "install"
+                                         else knowledge["old"]["permissions"])
+                    if (manifest.verify_knowledge_database_binding(
+                            winning["knowledge_database"],
+                            terms_path=winning["database"]["path"],
+                            expected_source_commit=winning["database"]["provenance"]["source_commit"])
+                            != kb_observed_stat):
+                        _fail("full terminal knowledge database stat differs")
+                    if database.permissions(Path(winning["knowledge_database"]["path"])) != kb_expected_perms:
+                        _fail("full terminal knowledge database permissions differ")
+                    current_kb = {"binding": winning["knowledge_database"], "stat": kb_observed_stat}
+            elif mode == "swap":
+                kb_observed_stat = knowledge["restored_stat"] or knowledge["old"]["stat"]
+                verify_kwargs: dict[str, Any] = {}
+                if (winning["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+                        and winning["knowledge_database"] is not None):
+                    verify_kwargs["terms_path"] = winning["database"]["path"]
+                    verify_kwargs["expected_source_commit"] = winning["database"]["provenance"]["source_commit"]
+                if (manifest.verify_knowledge_database_binding(knowledge["old"]["binding"], **verify_kwargs)
+                        != kb_observed_stat):
+                    _fail("full terminal knowledge database stat differs")
+                if database.permissions(Path(knowledge["old"]["binding"]["path"])) != knowledge["old"]["permissions"]:
+                    _fail("full terminal knowledge database permissions differ")
+                current_kb = {"binding": knowledge["old"]["binding"], "stat": kb_observed_stat}
+            elif mode == "install":
+                kb_target = Path(journal["target"]["manifest"]["knowledge_database"]["path"])
+                with manifest._directory(kb_target.parent, (), create=False) as kb_dir:
+                    manifest._reject_sidecars(kb_dir, kb_target.name)
+                try:
+                    kb_target.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    _fail("full terminal rolled-back install still has a knowledge database")
+            elif knowledge["old"] is not None:
+                kb_observed_stat = knowledge["old"]["stat"]
+                verify_kwargs = {}
+                if (winning["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+                        and winning["knowledge_database"] is not None):
+                    verify_kwargs["terms_path"] = winning["database"]["path"]
+                    verify_kwargs["expected_source_commit"] = winning["database"]["provenance"]["source_commit"]
+                if (manifest.verify_knowledge_database_binding(knowledge["old"]["binding"], **verify_kwargs)
+                        != kb_observed_stat):
+                    _fail("full terminal knowledge database stat differs")
+                if database.permissions(Path(knowledge["old"]["binding"]["path"])) != knowledge["old"]["permissions"]:
+                    _fail("full terminal knowledge database permissions differ")
+                current_kb = {"binding": knowledge["old"]["binding"], "stat": kb_observed_stat}
+            if mode == "swap":
+                kb_backup = knowledge["backup"]
+                if kb_backup["stat"] is not None:
+                    kb_backup_path = root / kb_backup["path"]
+                    kb_backup_binding = {**knowledge["old"]["binding"], "path": str(kb_backup_path)}
+                    if (manifest.verify_knowledge_database_binding(kb_backup_binding) != kb_backup["stat"]
+                            or database.permissions(kb_backup_path) != kb_backup["permissions"]):
+                        _fail("full terminal knowledge backup differs")
+                elif committed:
+                    _fail("full terminal knowledge backup is missing")
+
         # A prior legacy image's manifest describes the OLD database. Once a
         # target DB is live, verify that provenance against the durable backup.
         backup = journal["database"]["backup"]
@@ -86,6 +152,8 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
                                          require_live_image=not committed, database_binding_override=prior_binding)
         current = copy.deepcopy(journal)
         current["database"] = {"binding": winning["database"], "stat": observed_stat}
+        if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+            current["knowledge_database"] = current_kb
         # FULL3 state records carry both paths and copy-back progress. The
         # shared runtime helper handles inventory/recipes/env/DB; path checks
         # for the full transaction are performed explicitly below.
@@ -175,6 +243,24 @@ def terminal_health(root: Path, journal: dict[str, Any]) -> dict[str, str]:
     db_stat = (current["database"]["promoted_stat"] if committed else
                current["database"]["restored_stat"] or current["database"]["old"]["stat"])
     current["database"] = {"binding": winning["database"], "stat": db_stat}
+    if current["schema_version"] == FULL6_SCHEMA_VERSION:
+        knowledge = current["knowledge"]
+        mode = knowledge["mode"]
+        if committed:
+            if winning["knowledge_database"] is not None:
+                kb_stat = knowledge["old"]["stat"] if mode == "keep" else knowledge["promoted_stat"]
+                current["knowledge_database"] = {"binding": winning["knowledge_database"], "stat": kb_stat}
+            else:
+                current["knowledge_database"] = None
+        elif mode == "swap":
+            kb_stat = knowledge["restored_stat"] or knowledge["old"]["stat"]
+            current["knowledge_database"] = {"binding": knowledge["old"]["binding"], "stat": kb_stat}
+        elif mode == "install":
+            current["knowledge_database"] = None
+        elif knowledge["old"] is not None:
+            current["knowledge_database"] = {"binding": knowledge["old"]["binding"], "stat": knowledge["old"]["stat"]}
+        else:
+            current["knowledge_database"] = None
     current["migrations"] = []
     return transaction._terminal_health(root, current)
 

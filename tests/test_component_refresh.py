@@ -720,32 +720,187 @@ def test_wrapper_runs_the_refresh_only_under_the_deployment_lock(tmp_path: Path)
     assert result.returncode == 75 and "already in progress" in result.stderr
 
 
-def test_refresh_refuses_schema4_manifest_before_any_mutation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("degraded", [False, True])
+def test_refresh_preserves_schema4_manifest_and_knowledge_binding_as_runtime_schema6(
+    deployment, monkeypatch: pytest.MonkeyPatch, degraded: bool,
 ) -> None:
-    """C3 refuses creating a v6 refresh journal for a v4 manifest and never puts v4 into v5."""
-    root = tmp_path.resolve()
-    compose = root / "compose"
-    compose.write_text("#!/bin/sh\n", encoding="utf-8")
-    compose.chmod(0o700)
-    v4_manifest = {
-        "schema_version": 4,
-        "deployment_id": "20261106T110000Z-" + "a" * 32,
-        "components": {"api": {"recipe": {"sha256": "1" * 64}}, "telegram": None},
-        "knowledge_database": None,
+    """C4 refreshes schema-4 manifests as runtime schema-6 without losing v4 or KB binding."""
+    import hashlib
+    import sqlite3
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+
+    record = deployment(telegram=False)
+    kb_path = record.root / "knowledge.db"
+    if not degraded:
+        terms_rev = compute_terms_db_revision(record.root / "terms.db", immutable=True)
+        with sqlite3.connect(kb_path) as conn:
+            conn.execute("CREATE TABLE kb_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            for table in (
+                "kb_entities", "kb_aliases", "kb_contexts", "kb_relations",
+                "kb_fts_trigram", "kb_short_ngrams",
+                "kb_fts_trigram_data", "kb_fts_trigram_idx", "kb_fts_trigram_content",
+                "kb_fts_trigram_docsize", "kb_fts_trigram_config",
+            ):
+                conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+            conn.executemany(
+                "INSERT INTO kb_metadata (key, value) VALUES (?, ?)",
+                [
+                    ("kb_schema_version", "1"),
+                    ("terms_db_revision", terms_rev),
+                    ("source_profile", "arikatsu"),
+                    ("source_repo_url", "https://example.invalid/wutheringdata.git"),
+                    ("source_commit", record.database["provenance"]["source_commit"]),
+                    ("source_game_version", "3.2"),
+                    ("source_resource_version", "3.2.0"),
+                    ("source_changelist", "123456"),
+                ],
+            )
+            conn.commit()
+        kb_binding, kb_stat = pm.read_knowledge_database_snapshot(kb_path)
+        # Configure the adopted API container with the companion KB env + bind mount before updating.
+        raw_old = record.containers[OLD_ID]
+        raw_old["Config"]["Env"].append("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db")
+        raw_old["Mounts"].append({
+            "Type": "bind", "Source": str(kb_path), "Destination": "/app/data/knowledge.db",
+            "RW": False, "Mode": "ro", "Propagation": "rprivate",
+        })
+        record.environment["wuwaterm-api"] = list(raw_old["Config"]["Env"])
+        adopted = record.journal()
+        adopted_api = adopted["target"]["manifest"]["components"]["api"]
+        old_snap = pm.read_recipe_snapshot(record.root, adopted_api["recipe"]["sha256"])
+        old_snap["mounts"] = sorted(
+            [*old_snap["mounts"], {"host": str(kb_path), "container": "/app/data/knowledge.db", "read_only": True}],
+            key=lambda item: item["container"],
+        )
+        snap_path, snap_digest = pm.write_recipe_snapshot(record.root, old_snap)
+        new_recipe = {key: old_snap[key] for key in pm._RECIPE_FIELDS}
+        new_recipe.update(snapshot_path=snap_path, sha256=snap_digest)
+        adopted_api["recipe"] = new_recipe
+        adopted["before"]["topology"]["api"]["recipe"] = copy.deepcopy(new_recipe)
+        adopted["manifest"]["sha256"] = hashlib.sha256(pm._encode(adopted["target"]["manifest"])).hexdigest()
+        manifest_path = record.root / adopted["manifest"]["path"]
+        manifest_path.chmod(0o600)
+        manifest_path.write_bytes(pm._encode(adopted["target"]["manifest"]))
+        manifest_path.chmod(0o400)
+        record.journal_path.write_bytes(pm._encode(adopted))
+    else:
+        kb_binding, kb_stat = None, None
+
+    # First upgrade the API component to a schema-3 completed-artifact record.
+    update = _prepare_api_update(record, monkeypatch)
+    transaction.write_initial_journal(
+        record.root, update, predecessor_raw=record.journal_path.read_bytes(), compose_path=COMPOSE,
+    )
+    raw = record.containers.pop(OLD_ID)
+    raw.update(Id=NEW_ID, Image="sha256:" + "9" * 64)
+    raw["Config"]["Hostname"] = NEW_ID[:12]
+    raw["Config"]["Labels"][observe.TRANSACTION_LABEL] = update["transaction_id"]
+    record.containers[NEW_ID] = raw
+    update["target"]["containers"]["api"].update(
+        id=NEW_ID, name="wuwaterm-api", running=True, started_at="2026-11-07T00:00:00Z", restart_count=0,
+    )
+    pm.write_manifest(record.root, update["target"]["manifest"])
+    for name, value in update["pointers"]["target"].items():
+        (record.root / name).write_text(value["bytes"], encoding="ascii")
+    update.update(status="committed", phase="committed")
+    transaction._write_journal(record.root, update)
+    old_journal = record.journal()
+
+    # Commit a FULL6 dual-DB journal (keep when bound, degrade when degraded) as the terminal predecessor.
+    import shutil
+    import component_full_db as full_db
+    import component_journal_full as full_journal_mod
+
+    v4_id = "20261106T120000Z-" + "4" * 32
+    previous = copy.deepcopy(old_journal["target"]["manifest"])
+    v4_manifest = copy.deepcopy(previous)
+    v4_manifest["schema_version"] = 4
+    v4_manifest["deployment_id"] = v4_id
+    v4_manifest["knowledge_database"] = kb_binding
+    pm.write_manifest(record.root, v4_manifest)
+
+    prev_raw = record.journal_path.read_bytes()
+    history_dir = record.root / ".deployments" / "component-runtime-history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    hist_path = history_dir / (old_journal["transaction_id"] + ".json")
+    hist_path.write_bytes(prev_raw)
+    hist_path.chmod(0o400)
+    record.journal_path.unlink()
+
+    database_path = Path(previous["database"]["path"])
+    db_perms = full_db.permissions(database_path)
+    db_stat = pm.verify_database_binding(previous["database"])
+    old_hash = previous["database"]["sha256"]
+    backup_rel = f"data/deployment-backups/terms.{v4_id[:16]}-{int(v4_id[17:], 16)}.{old_hash}.db"
+    backup_path = record.root / backup_rel
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(database_path, backup_path)
+    cand_rel = f".deployments/component-full-candidates/{v4_id}.db"
+    stage_path = str(database_path.parent / f".component-full-promote-{v4_id}.db")
+    restore_path = str(database_path.parent / f".component-full-restore-{v4_id}.db")
+    containers = copy.deepcopy(old_journal["target"]["containers"])
+    if degraded:
+        knowledge_section = {
+            "mode": "degrade", "old": None, "candidate": None, "backup": None,
+            "stage": None, "restore": None, "promoted_stat": None, "restored_stat": None,
+        }
+    else:
+        knowledge_section = {
+            "mode": "keep",
+            "old": {"binding": kb_binding, "stat": kb_stat, "permissions": full_db.permissions(kb_path)},
+            "candidate": None, "backup": None, "stage": None, "restore": None,
+            "promoted_stat": None, "restored_stat": None,
+        }
+    full6_journal = {
+        "schema_version": full_journal_mod.FULL6_SCHEMA_VERSION,
+        "kind": "component-full",
+        "transaction_id": v4_id,
+        "action": "update",
+        "status": "committed",
+        "phase": "committed",
+        "source": copy.deepcopy(record.source),
+        "predecessor": adoption.predecessor_reference("runtime", old_journal["transaction_id"], prev_raw),
+        "selection": [],
+        "before": {"manifest": previous, "topology": copy.deepcopy(previous["components"]),
+                   "containers": copy.deepcopy(containers)},
+        "target": {"manifest": v4_manifest, "containers": copy.deepcopy(containers)},
+        "database": {
+            "old": {"binding": previous["database"], "stat": db_stat, "permissions": db_perms},
+            "candidate": {"path": cand_rel, "binding": {**previous["database"], "path": str(record.root / cand_rel)},
+                          "stat": db_stat, "verification": copy.deepcopy(full_journal_mod._VERIFY)},
+            "backup": {"path": backup_rel, "sha256": old_hash, "permissions": db_perms,
+                       "stat": pm.verify_database_binding({**previous["database"], "path": str(backup_path)})},
+            "stage": {"path": stage_path, "sha256": old_hash, "stat": db_stat, "permissions": db_perms},
+            "restore": {"path": restore_path, "sha256": old_hash, "stat": None, "permissions": db_perms},
+            "promoted_stat": db_stat, "restored_stat": None,
+        },
+        "knowledge": knowledge_section,
+        "api_identity": previous["api_identity"],
+        "migrations": {"status": "not-applicable", "items": []},
+        "pointers": {
+            "old": copy.deepcopy(old_journal["pointers"]["target"]),
+            "target": {".deploy_commit": copy.deepcopy(old_journal["pointers"]["target"][".deploy_commit"]),
+                       ".deploy_current": {"present": True, "bytes": v4_id + "\n"}},
+        },
+        "manifest": {
+            "deployment_id": v4_id,
+            "path": f".deployments/products/{v4_id}.json",
+            "sha256": hashlib.sha256(pm._encode(v4_manifest)).hexdigest(),
+        },
     }
-    mutated = False
+    full_journal_mod.validate_journal(full6_journal)
+    (record.root / ".deployments" / admission.COMPONENT_FULL).write_bytes(pm._encode(full6_journal))
+    (record.root / ".deploy_current").write_text(v4_id + "\n", encoding="ascii")
 
-    def fail_if_called(*_a, **_kw):
-        nonlocal mutated
-        mutated = True
-        raise AssertionError("refresh_runtime_options must refuse v4 before writing snapshots or journals")
-
-    monkeypatch.setattr(adoption.admission, "admit_component", lambda *a, **kw: None)
-    monkeypatch.setattr(operations, "_compose_binary", lambda p: p)
-    monkeypatch.setattr(adoption, "inspect_deployment", lambda _r: {"binding": "recorded", "manifest": v4_manifest})
-    monkeypatch.setattr(pm, "write_recipe_snapshot", fail_if_called)
-
-    with pytest.raises(JournalError, match="schema-4"):
-        adoption.refresh_runtime_options(root, container_id=OLD_ID, compose_executable=compose)
-    assert mutated is False
+    record.apply_options(NEW_ID, memory_reservation=RESERVATION, oom_score_adj=OOM_SCORE)
+    result = record.refresh(NEW_ID)
+    assert result["status"] == "refreshed"
+    refreshed_journal = record.journal()
+    assert refreshed_journal["schema_version"] == 6
+    assert refreshed_journal["target"]["manifest"]["schema_version"] == 4
+    assert refreshed_journal["target"]["manifest"]["knowledge_database"] == kb_binding
+    if degraded:
+        assert refreshed_journal["knowledge_database"] is None
+    else:
+        assert refreshed_journal["knowledge_database"] == {"binding": kb_binding, "stat": kb_stat}
+    assert record.strict_terminal() is not None

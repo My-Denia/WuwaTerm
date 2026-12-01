@@ -225,6 +225,30 @@ def _inventory(project: str, service: str) -> list[dict[str, Any]]:
     return result
 
 
+def _verify_knowledge_data(journal: dict[str, Any], observations: list[dict[str, Any]]) -> None:
+    """Protect the companion knowledge.db binding recorded on schema-6 journals."""
+    kb = journal.get("knowledge_database")
+    if kb is None:
+        return
+    verify_kwargs: dict[str, Any] = {}
+    if journal.get("kind") == "component-runtime":
+        verify_kwargs["terms_path"] = journal["database"]["binding"]["path"]
+        verify_kwargs["expected_source_commit"] = journal["database"]["binding"]["provenance"]["source_commit"]
+    if manifest.verify_knowledge_database_binding(kb["binding"], **verify_kwargs) != kb["stat"]:
+        raise TransactionError("knowledge database stat changed")
+    if not observations:
+        return
+    import component_full_db as full_db  # noqa: PLC0415
+
+    for observed in observations:
+        try:
+            _, kb_host = full_db.resolve_api_knowledge_path(observed, allow_absent_single_file=False)
+        except full_db.FullDatabaseError as exc:
+            raise TransactionError("knowledge database mount does not match") from exc
+        if kb_host != kb["binding"]["path"]:
+            raise TransactionError("knowledge database mount does not match")
+
+
 def _verify_data(journal: dict[str, Any], observations: list[dict[str, Any]]) -> None:
     if manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
         raise TransactionError("database stat changed")
@@ -249,6 +273,7 @@ def _verify_data(journal: dict[str, Any], observations: list[dict[str, Any]]) ->
                 device = state.rstrip("/") + "/devices.db"
             if observe.resolve_bind_path(observed["recipe"], device, writable=True) != identity["path"]:
                 raise TransactionError("API identity mount does not match")
+    _verify_knowledge_data(journal, observations)
 
 
 def _pointer(root: Path, name: str) -> dict[str, Any]:
@@ -624,6 +649,7 @@ def _verify_live_topology(root: Path, journal: dict[str, Any], *, which: str,
     if api is None:
         if manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
             raise TransactionError("terminal database changed")
+        _verify_knowledge_data(journal, [])
     else:
         _verify_data(journal, [api])
     if which == "before" and journal["action"] == "update":
@@ -1358,6 +1384,7 @@ def _other_api(root: Path, journal: dict[str, Any], key: bytes, *, terminal: boo
     if component is None:
         if manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
             raise TransactionError("database stat changed")
+        _verify_knowledge_data(journal, [])
         return
     expected = journal["before"]["containers"]["api"]
     snap = _snapshot(root, component)
@@ -1569,8 +1596,10 @@ def _retire_telegram(root: Path, journal: dict[str, Any], *, remove: bool = True
             _verify_current_telegram_paths(journal, observed, snapshot)
     if "api" not in journal["selection"]:
         _other_api(root, journal, key, terminal=True)
-    elif manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
-        raise TransactionError("database stat changed")
+    else:
+        if manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
+            raise TransactionError("database stat changed")
+        _verify_knowledge_data(journal, [])
     for name in (".deploy_commit", ".deploy_current"):
         if _pointer(root, name) != journal["pointers"]["target"][name]:
             raise TransactionError("committed pointers changed during retirement")

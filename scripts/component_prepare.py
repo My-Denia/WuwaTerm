@@ -430,16 +430,19 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
         old = current["manifest"]
         if old != prior_manifest:
             raise PrepareError("current manifest differs from terminal deployment")
-        if old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION:
-            raise PrepareError("runtime update for schema-4 dual-DB manifests is not yet enabled")
         if old["schema_version"] not in manifest.WRITABLE_MANIFEST_SCHEMA_VERSIONS:
-            raise PrepareError("runtime update requires a schema-2 or schema-3 manifest")
+            raise PrepareError("runtime update requires a schema-2, schema-3, or schema-4 manifest")
+        is_dual = old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+        target_schema = (manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION if is_dual
+                         else manifest.MANIFEST_SCHEMA_VERSION)
         if any(old["components"][name] is None for name in selection):
             raise PrepareError("selected component is not installed")
         for name, component in old["components"].items():
             if (name not in selection and component is not None
-                    and component["provenance"]["kind"] not in manifest.PROVENANCE_KINDS[manifest.MANIFEST_SCHEMA_VERSION]):
-                raise PrepareError(f"unselected {name} has producer provenance that a schema-3 manifest cannot carry")
+                    and component["provenance"]["kind"] not in manifest.PROVENANCE_KINDS[target_schema]):
+                raise PrepareError(
+                    f"unselected {name} has producer provenance that a schema-{target_schema} manifest cannot carry"
+                )
 
         commit = recovery.safe_git(root, "rev-parse", "--verify", "HEAD^{commit}", lock_root=root).decode("ascii").strip()
         tree = recovery.safe_git(root, "rev-parse", "--verify", "HEAD^{tree}", lock_root=root).decode("ascii").strip()
@@ -448,6 +451,14 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
         source = recovery.prepare_source(root, commit, tree, compose_path=compose_path)
         compose_path = transaction._compose_binary(root / source["compose"]["path"])
         database_stat = manifest.verify_database_binding(old["database"])
+        journal_kb: dict[str, Any] | None = None
+        if is_dual and old["knowledge_database"] is not None:
+            kb_stat = manifest.verify_knowledge_database_binding(
+                old["knowledge_database"],
+                terms_path=old["database"]["path"],
+                expected_source_commit=old["database"]["provenance"]["source_commit"],
+            )
+            journal_kb = {"binding": copy.deepcopy(old["knowledge_database"]), "stat": kb_stat}
         before: dict[str, Any] = {"api": None, "telegram": None}
         snapshots: dict[str, Any] = {}
         key = os.urandom(32)
@@ -471,12 +482,12 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
 
         transaction_id = manifest.new_deployment_id()
         target = copy.deepcopy(old)
-        if old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION:
-            raise PrepareError("runtime update cannot downgrade a schema-4 manifest to schema 3")
-        target.update(schema_version=manifest.MANIFEST_SCHEMA_VERSION, deployment_id=transaction_id,
+        target.update(schema_version=target_schema, deployment_id=transaction_id,
                       deployment_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                       operations={"repository": "My-Denia/WuwaTerm", "source_commit": commit,
                                   "source_tree": tree, "source_tool_sha256": source["source_tool_sha256"]})
+        if is_dual:
+            target["knowledge_database"] = copy.deepcopy(old["knowledge_database"])
         target_containers = copy.deepcopy(before)
         references: dict[str, tuple[Any, ...]] = {}
         for name in selection:
@@ -510,7 +521,8 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
                         ".deploy_current": {"present": True, "bytes": transaction_id + "\n"}}
         kind = "full" if previous["kind"] == "component-full" else "runtime"
         predecessor = runtime.predecessor_reference(kind, previous["transaction_id"], terminal[0])
-        journal = {"schema_version": runtime.JOURNAL_SCHEMA_VERSION, "kind": "component-runtime", "transaction_id": transaction_id,
+        journal_schema = runtime.RUNTIME6_SCHEMA_VERSION if is_dual else runtime.JOURNAL_SCHEMA_VERSION
+        journal = {"schema_version": journal_schema, "kind": "component-runtime", "transaction_id": transaction_id,
                    "action": "update", "status": "active", "phase": "prepared", "source": source,
                    "predecessor": predecessor,
                    "selection": selection,
@@ -523,6 +535,8 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
                    "manifest": {"deployment_id": transaction_id,
                                 "path": f".deployments/products/{transaction_id}.json",
                                 "sha256": hashlib.sha256(manifest._encode(target)).hexdigest()}}
+        if is_dual:
+            journal["knowledge_database"] = journal_kb
         runtime.validate_journal(journal)
         transaction._verify_initial_preimage(root, journal, compose_path, previous, terminal[0])
         if "api" in selection:
