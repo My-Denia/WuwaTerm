@@ -671,7 +671,7 @@ Until those triggers are real, adding the machinery would be ceremony.
 | `data/terms.db` RO in `wuwaterm-api` + `state-api/` RW to `wuwaterm-api` only | Runtime writing game TextMaps or self-promoting DB; cross-surface state sharing |
 | One owner, devices registered by the operator | Multi-tenant accounts, self-service registration, public sign-up |
 | Dictionary-first + optional LLM, plain text over HTTP | LLM-only glossary, secondary name-map layer, chat markup in the HTTP contract |
-| Owner-gated deploy from clean `HEAD == origin/main` | Unverified candidate copy over live DB |
+| Clean `HEAD == origin/main` Core deploy verified per [AGENTS.md](../AGENTS.md) and [Deployment](deployment.md) (destructive production data deletion, credentials, spending, and public Web Sites remain owner-only) | Unverified candidate copy over live DB |
 
 ## Related documents
 
