@@ -47,9 +47,10 @@ ARTIFACT_FULL_RECOVERY_EXECUTION_READY = True
 SUPPORTED_PROTOCOLS = frozenset({1, 2})
 # Historical journals stay readable by their own validators. Schema 5 records
 # only completed-artifact updates, and the FULL5 journal is the preserved-state
-# form of the FULL4 record: no copy claims or staging fields.
-RUNTIME_SCHEMA_VERSIONS = (2, 3, 4, 5)
-FULL_SCHEMA_VERSIONS = (3, 4, 5)
+# form of the FULL4 record: no copy claims or staging fields. Schema 6 adds
+# dual-DB (terms + knowledge) bindings for schema-4 manifests.
+RUNTIME_SCHEMA_VERSIONS = (2, 3, 4, 5, 6)
+FULL_SCHEMA_VERSIONS = (3, 4, 5, 6)
 
 
 def protocol_ready(protocol: object, *, full: bool) -> bool:

@@ -21,6 +21,20 @@ JOURNAL_SCHEMA_VERSION = 5
 
 RUNTIME4_SCHEMA_VERSION = 4
 
+RUNTIME6_SCHEMA_VERSION = 6
+
+SUPPORTED_SCHEMA_VERSIONS = frozenset({
+    2, 3, RUNTIME4_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION, RUNTIME6_SCHEMA_VERSION,
+})
+
+PREDECESSOR_SCHEMA_VERSIONS = frozenset({
+    RUNTIME4_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION, RUNTIME6_SCHEMA_VERSION,
+})
+
+COMPLETED_ARTIFACT_SCHEMA_VERSIONS = frozenset({
+    JOURNAL_SCHEMA_VERSION, RUNTIME6_SCHEMA_VERSION,
+})
+
 # Metadata-only rewrite of an adopted API record that predates the recorded
 # resource options. It never creates, starts, stops or removes a container.
 REFRESH_ACTION = "refresh-runtime-options"
@@ -358,11 +372,12 @@ def validate_journal(value: Any) -> dict[str, Any]:
         "source", "selection", "before", "target", "database", "api_identity",
         "migrations", "pointers", "manifest",
     }
-    if type(version) is int and version in (RUNTIME4_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION):
+    if type(version) is int and version in PREDECESSOR_SCHEMA_VERSIONS:
         keys.add("predecessor")
+    if type(version) is int and version == RUNTIME6_SCHEMA_VERSION:
+        keys.add("knowledge_database")
     journal = _object(value, keys, "journal")
-    if type(journal["schema_version"]) is not int or journal["schema_version"] not in (
-            2, 3, RUNTIME4_SCHEMA_VERSION, JOURNAL_SCHEMA_VERSION):
+    if type(journal["schema_version"]) is not int or journal["schema_version"] not in SUPPORTED_SCHEMA_VERSIONS:
         _fail("journal: unsupported schema version")
     if journal["kind"] != "component-runtime":
         _fail("journal: unsupported kind")
@@ -370,11 +385,11 @@ def validate_journal(value: Any) -> dict[str, Any]:
     action = journal["action"]
     if action not in ("adopt", "update", REFRESH_ACTION):
         _fail("journal: unsupported action")
-    if journal["schema_version"] >= RUNTIME4_SCHEMA_VERSION:
+    if journal["schema_version"] in PREDECESSOR_SCHEMA_VERSIONS:
         validate_predecessor(journal["predecessor"], successor_id=transaction_id, required=action != "adopt")
-    if journal["schema_version"] == JOURNAL_SCHEMA_VERSION and action == "adopt":
-        _fail("journal: schema-5 records only completed-artifact updates and record refreshes")
-    if action == REFRESH_ACTION and journal["schema_version"] < RUNTIME4_SCHEMA_VERSION:
+    if journal["schema_version"] in COMPLETED_ARTIFACT_SCHEMA_VERSIONS and action == "adopt":
+        _fail(f"journal: schema-{journal['schema_version']} records only completed-artifact updates and record refreshes")
+    if action == REFRESH_ACTION and journal["schema_version"] not in PREDECESSOR_SCHEMA_VERSIONS:
         _fail("journal: refresh requires a predecessor-bound schema")
     status, phase = journal["status"], journal["phase"]
     if (status not in ("active", "unresolved", "rolled_back", "committed")
@@ -420,17 +435,30 @@ def validate_journal(value: Any) -> dict[str, Any]:
         _fail("journal.selection: action and selection disagree")
     before = _object(journal["before"], {"manifest", "topology", "containers"}, "journal.before")
     target = _object(journal["target"], {"manifest", "containers"}, "journal.target")
-    if journal["schema_version"] >= RUNTIME4_SCHEMA_VERSION and action != "adopt" and before["manifest"] is None:
+    if journal["schema_version"] in PREDECESSOR_SCHEMA_VERSIONS and action != "adopt" and before["manifest"] is None:
         _fail("journal.before: runtime update requires an adopted manifest")
     target_manifest = _manifest(target["manifest"], "journal.target.manifest")
-    # Historical schemas embed only schema-2 manifests; schema 5 writes 3.
-    manifest_versions = ((manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION, manifest.MANIFEST_SCHEMA_VERSION)
-                         if journal["schema_version"] == JOURNAL_SCHEMA_VERSION
-                         else (manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,))
+    # Historical schemas embed only schema-2 manifests; schema 5 writes 3;
+    # schema 6 carries schema-4 dual-DB manifests without changing KB binding.
+    schema_ver = journal["schema_version"]
+    if schema_ver in (2, 3, RUNTIME4_SCHEMA_VERSION):
+        allowed_before_manifests = (manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,)
+        expected_target_manifest = manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION
+    elif schema_ver == JOURNAL_SCHEMA_VERSION:
+        allowed_before_manifests = (
+            manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,
+            manifest.MANIFEST_SCHEMA_VERSION,
+        )
+        expected_target_manifest = manifest.MANIFEST_SCHEMA_VERSION
+    elif schema_ver == RUNTIME6_SCHEMA_VERSION:
+        allowed_before_manifests = (manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION,)
+        expected_target_manifest = manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+    else:
+        _fail("journal: unsupported schema version")
     if before["manifest"] is not None and (type(before["manifest"]) is not dict
-                                           or before["manifest"].get("schema_version") not in manifest_versions):
+                                           or before["manifest"].get("schema_version") not in allowed_before_manifests):
         _fail("journal.before.manifest: schema differs from the journal schema")
-    if target_manifest["schema_version"] != manifest_versions[-1]:
+    if target_manifest["schema_version"] != expected_target_manifest:
         _fail("journal.target.manifest: schema differs from the journal schema")
     if action == REFRESH_ACTION and before["manifest"].get("schema_version") != target_manifest["schema_version"]:
         _fail("journal: refresh keeps the manifest schema")
@@ -464,6 +492,18 @@ def validate_journal(value: Any) -> dict[str, Any]:
     _stat(database["stat"], "journal.database.stat")
     if before["manifest"] is not None and old["database"] != database["binding"]:
         _fail("journal.database: prior binding differs")
+    if schema_ver == RUNTIME6_SCHEMA_VERSION:
+        if old["knowledge_database"] != target_manifest["knowledge_database"]:
+            _fail("journal.knowledge_database: runtime transaction cannot change knowledge binding")
+        kb_record = journal["knowledge_database"]
+        if target_manifest["knowledge_database"] is None:
+            if kb_record is not None:
+                _fail("journal.knowledge_database: degraded manifest cannot record knowledge stat")
+        else:
+            kb_obj = _object(kb_record, {"binding", "stat"}, "journal.knowledge_database")
+            if kb_obj["binding"] != target_manifest["knowledge_database"]:
+                _fail("journal.knowledge_database: target binding changed")
+            _stat(kb_obj["stat"], "journal.knowledge_database.stat")
 
     before_containers = _object(before["containers"], {"api", "telegram"}, "journal.before.containers")
     target_containers = _object(target["containers"], {"api", "telegram"}, "journal.target.containers")
@@ -497,15 +537,15 @@ def validate_journal(value: Any) -> dict[str, Any]:
     if action == "adopt" and before_topology != target_manifest["components"]:
         _fail("journal: adoption changed topology")
     _migrations(journal["migrations"], permitted="telegram" in selection)
-    if journal["schema_version"] == JOURNAL_SCHEMA_VERSION:
+    if journal["schema_version"] in COMPLETED_ARTIFACT_SCHEMA_VERSIONS:
         for name in selection:
             if target_manifest["components"][name]["provenance"]["kind"] != "completed-artifact":
-                _fail("journal: schema-5 selected component is not a completed artifact")
+                _fail(f"journal: schema-{journal['schema_version']} selected component is not a completed artifact")
         # The transaction never copies state: a native-pending copy is made
         # by the product itself, so no migration may claim a created file. The
         # plan's own copy-if-absent action stays recorded as native-pending.
         if any(item["created"] is not None for item in journal["migrations"]):
-            _fail("journal: schema-5 transactions do not copy state")
+            _fail(f"journal: schema-{journal['schema_version']} transactions do not copy state")
 
     pointers = _object(journal["pointers"], {"old", "target"}, "journal.pointers")
     for which in ("old", "target"):
