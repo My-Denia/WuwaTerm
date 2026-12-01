@@ -52,6 +52,8 @@ from component_operations import (  # noqa: E402
     _retained_name as _retained_name,
     _target_name as _target_name,
     _inventory as _inventory,
+    _verify_api_kb_runtime_view as _verify_api_kb_runtime_view,
+    _verify_knowledge_data as _verify_knowledge_data,
     _verify_data as _verify_data,
     _pointer as _pointer,
     _check_pointers as _check_pointers,
@@ -143,8 +145,6 @@ def write_initial_journal(root: Path, successor: dict[str, Any], *, predecessor_
             raise TransactionError("successor source and deployment roots differ")
         admission.require_lock(root)
         journal = runtime.validate_journal(copy.deepcopy(successor))
-        if journal["schema_version"] == runtime.RUNTIME6_SCHEMA_VERSION:
-            raise TransactionError("runtime journal: writing schema-6 journals is not yet enabled")
         admission._component_conflicts(root)
         # A refresh exists because the predecessor's API record no longer
         # matches Docker (the recorded container may be gone), so it verifies
@@ -525,6 +525,7 @@ def _recover_pending_telegram(root: Path, journal: dict[str, Any], compose_path:
     if api is None:
         if manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
             raise TransactionError("pending preflight database changed")
+        _verify_knowledge_data(journal, [])
     else:
         _verify_data(journal, [api])
     _check_pointers(root, journal, old_only=True)
@@ -683,8 +684,10 @@ def _actual_telegram(root: Path, journal: dict[str, Any], compose_path: Path, *,
             raise TransactionError("Telegram database binding changed")
     if "api" not in journal["selection"]:
         _other_api(root, journal, key)
-    elif manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
-        raise TransactionError("database stat changed")
+    else:
+        if manifest.verify_database_binding(journal["database"]["binding"]) != journal["database"]["stat"]:
+            raise TransactionError("database stat changed")
+        _verify_knowledge_data(journal, [])
     _check_pointers(root, journal, old_only=initial)
     return old, target
 
@@ -860,6 +863,8 @@ def _update_both(root: Path, journal: dict[str, Any], compose_path: Path) -> dic
                 if name == "api":
                     _ready(container_id)
                     _, checked = _actual(root, journal, compose_path)
+                    if checked is not None:
+                        _verify_api_kb_runtime_view(root, journal, checked)
                 else:
                     _telegram_ready(container_id, snapshot)
                     _, checked = _actual_telegram(root, journal, compose_path)
@@ -978,6 +983,7 @@ def update(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict[s
                     or target["container"]["started_at"] != started
                     or target["container"]["restart_count"] != restarts):
                 raise TransactionError("API restarted during readiness")
+            _verify_api_kb_runtime_view(root, journal, target)
         journal["target"]["containers"]["api"].update(target["container"])
         _step(root, journal, "immutable-manifest")
         _actual(root, journal, compose_path)
@@ -1132,6 +1138,7 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
         if (not old["container"]["running"] or old["container"]["started_at"] != start
                 or old["container"]["restart_count"] != count):
             raise TransactionError("restored API restarted during readiness")
+        _verify_api_kb_runtime_view(root, journal, old)
     _step(root, journal, "rollback-pointers")
     for name in (".deploy_current", ".deploy_commit"):
         _actual(root, journal, compose_path)
@@ -1231,6 +1238,7 @@ def _recover_both(root: Path, journal: dict[str, Any], compose_path: Path) -> di
         if (not api_old["container"]["running"] or api_old["container"]["started_at"] != start
                 or api_old["container"]["restart_count"] != count):
             raise TransactionError("restored API restarted during readiness")
+        _verify_api_kb_runtime_view(root, journal, api_old)
     if before["telegram"]["running"]:
         start, count = tg_old["container"]["started_at"], tg_old["container"]["restart_count"]
         time.sleep(1)

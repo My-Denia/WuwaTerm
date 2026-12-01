@@ -41,7 +41,8 @@ script_sha="$(sha256sum "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
 # also the case that needs the attestation flags below.
 buildkit=0
 if docker buildx version >/dev/null 2>&1; then
-    driver="$(docker buildx inspect 2>/dev/null | awk -F': *' '$1=="Driver"{print $2; exit}')"
+    buildx_info="$(docker buildx inspect)"
+    driver="$(printf '%s\n' "$buildx_info" | awk -F': *' '$1=="Driver" && !seen {print $2; seen=1}')"
     if [ "$driver" != "docker" ]; then
         echo "build-delivery: the current builder driver is '$driver'; only the daemon's docker driver is allowed" >&2
         exit 2

@@ -3265,15 +3265,22 @@ def test_schema6_runtime_journal_uses_preserved_state_rules_and_cannot_be_writte
     transaction._preserved_state_rollback(root, rb_journal)
     assert calls == [(str(rb_settings), "chat-settings"), (str(rb_replies), "channel-replies")]
 
-    # write_initial_journal refuses schema 6 in C3.
+    # write_initial_journal accepts schema 6 in C4 and proceeds to conflict/predecessor admission.
+    reached_conflicts: list[bool] = []
     monkeypatch.setattr(transaction, "CODE_ROOT", tmp_path)
     monkeypatch.setattr(transaction.admission, "_physical_root", lambda p: p)
     monkeypatch.setattr(transaction.admission, "require_lock", lambda p: None)
+    monkeypatch.setattr(
+        transaction.admission, "_component_conflicts",
+        lambda p: reached_conflicts.append(True) or (_ for _ in ()).throw(
+            transaction.admission.AdmissionError("reached-v6-conflict-check")),
+    )
     monkeypatch.setattr(transaction.runtime, "validate_journal", lambda j: j)
-    with pytest.raises(transaction.TransactionError, match="schema-6"):
+    with pytest.raises(transaction.TransactionError):
         transaction.write_initial_journal(
             tmp_path, {"schema_version": 6}, predecessor_raw=b"{}", compose_path=tmp_path / "compose",
         )
+    assert reached_conflicts == [True]
 
 
 @pytest.mark.parametrize("schema_version", [5, 6])

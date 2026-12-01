@@ -1622,19 +1622,39 @@ def test_finish_handoff_keeps_its_published_entry_points() -> None:
 
 # ------------------------------------ companion knowledge.db consistency guard
 
-def _make_companion_kb(kb_path: Path, terms_db_revision: str, *, schema_version: str = "1") -> Path:
+def _make_companion_kb(
+    kb_path: Path,
+    terms_db_revision: str,
+    *,
+    schema_version: str = "1",
+    source_commit: str = "a" * 40,
+) -> Path:
     import sqlite3
 
     kb_path.parent.mkdir(parents=True, exist_ok=True)
+    if kb_path.exists():
+        kb_path.unlink()
     with sqlite3.connect(kb_path) as conn:
         conn.execute("CREATE TABLE kb_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        conn.execute(
+        for table in (
+            "kb_entities", "kb_aliases", "kb_contexts", "kb_relations",
+            "kb_fts_trigram", "kb_short_ngrams",
+            "kb_fts_trigram_data", "kb_fts_trigram_idx", "kb_fts_trigram_content",
+            "kb_fts_trigram_docsize", "kb_fts_trigram_config",
+        ):
+            conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)")
+        conn.executemany(
             "INSERT INTO kb_metadata (key, value) VALUES (?, ?)",
-            ("kb_schema_version", schema_version),
-        )
-        conn.execute(
-            "INSERT INTO kb_metadata (key, value) VALUES (?, ?)",
-            ("terms_db_revision", terms_db_revision),
+            [
+                ("kb_schema_version", schema_version),
+                ("terms_db_revision", terms_db_revision),
+                ("source_profile", "arikatsu"),
+                ("source_repo_url", "https://github.com/example/data.git"),
+                ("source_commit", source_commit),
+                ("source_game_version", "1.0"),
+                ("source_resource_version", "1"),
+                ("source_changelist", "1"),
+            ],
         )
         conn.commit()
     return kb_path
@@ -1877,6 +1897,7 @@ def _setup_api_prepare_fixture(
     monkeypatch.setattr(plain_admission, "require_lock", lambda p: None)
     monkeypatch.setattr(plain_admission, "admit_component", lambda *a, **kw: None)
     monkeypatch.setattr(full_db, "_verify_candidate", lambda r, p, i: dict(full_db.VERIFICATION))
+    monkeypatch.setattr(full_db, "_verify_kb_file", lambda r, p, t, i: dict(full_db.KB_VERIFICATION))
     monkeypatch.setattr(plain_ops, "_compose_binary", lambda p: compose_path)
     monkeypatch.setattr(plain_terminal, "verify_terminal_for_full4", lambda r, compose_path: (predecessor_raw, prior_record))
     monkeypatch.setattr(plain_terminal, "_prepare_predecessor", lambda r, c, for_full4=True: predecessor_raw)
@@ -1926,7 +1947,9 @@ def test_prepare_single_db_and_matching_companion_kb_succeed(
         kb_env_value="/app/data/knowledge.db", kb_revision_mode="match",
     )
     j2 = full.prepare(root2, cand2, request, compose_path=ctx2["compose_path"])
-    assert j2["schema_version"] == full.SCHEMA_VERSION
+    assert j2["schema_version"] == full.FULL6_SCHEMA_VERSION
+    assert j2["target"]["manifest"]["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+    assert j2["knowledge"]["mode"] == "keep"
     assert j2["phase"] == "prepared"
 
 
@@ -1943,7 +1966,8 @@ def test_prepare_mismatched_companion_kb_fails_closed_and_discards_candidate(
         full.prepare(root, cand, request, compose_path=ctx["compose_path"], allow_knowledge_degrade=False)
     msg = str(exc_info.value)
     expected_kb = str(root / "data" / "knowledge.db")
-    assert f"wuwaterm build-kb --data-dir <data-dir> --db {expected_kb} --terms-db <candidate> --atomic" in msg
+    assert "--candidate-kb" in msg
+    assert expected_kb in msg
     assert "--allow-knowledge-degrade" in msg
     assert "vps-update.sh" not in msg
     # No journal was published and the prepared candidate + claim were completely discarded.
@@ -1953,13 +1977,16 @@ def test_prepare_mismatched_companion_kb_fails_closed_and_discards_candidate(
     assert not cand_dir.exists() or list(cand_dir.iterdir()) == []
     assert not claims_dir.exists() or list(claims_dir.iterdir()) == []
 
-    # With explicit --allow-knowledge-degrade, preparation warns on stderr and succeeds.
+    # With explicit --allow-knowledge-degrade, preparation warns on stderr and emits schema-6 degrade.
     journal = full.prepare(
         root, cand, request, compose_path=ctx["compose_path"], allow_knowledge_degrade=True
     )
     captured = capsys.readouterr()
     assert "--allow-knowledge-degrade" in captured.err
-    assert journal["schema_version"] == full.SCHEMA_VERSION
+    assert journal["schema_version"] == full.FULL6_SCHEMA_VERSION
+    assert journal["target"]["manifest"]["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+    assert journal["target"]["manifest"]["knowledge_database"] is None
+    assert journal["knowledge"]["mode"] == "degrade"
     assert journal["phase"] == "prepared"
 
 
@@ -1970,20 +1997,19 @@ def test_cli_full_update_forwards_allow_knowledge_degrade_and_surfaces_guidance(
     import component_full as plain_full  # noqa: PLC0415
     import component_recovery as plain_recovery  # noqa: PLC0415
 
-    seen: list[bool] = []
+    seen: list[tuple[bool, Path | None]] = []
     monkeypatch.setattr(runtime.admission, "admit_component", lambda *a, **kw: None)
     monkeypatch.setattr(runtime, "capsule_execution_ready", lambda *, full=False: True)
     monkeypatch.setattr(plain_recovery, "_verify_bound_compose", lambda r, s: tmp_path / "compose")
 
     def fake_prepare(root, candidate_db, request, *, compose_path, expected_sha=None,
-                     allow_knowledge_degrade=False):
-        seen.append(allow_knowledge_degrade)
-        if not allow_knowledge_degrade:
+                     candidate_kb=None, allow_knowledge_degrade=False):
+        seen.append((allow_knowledge_degrade, candidate_kb))
+        if not allow_knowledge_degrade and candidate_kb is None:
             raise plain_full.CompanionKnowledgeFullError(
                 "companion knowledge.db is incompatible with the candidate terms.db (terms_db_revision mismatch); "
-                "either (1) build and place a matching knowledge.db at /srv/data/knowledge.db first with "
-                "`wuwaterm build-kb --data-dir <data-dir> --db /srv/data/knowledge.db --terms-db <candidate> --atomic` "
-                "and re-run `full-update`, or "
+                "either (1) build a matching knowledge.db for the candidate terms.db and pass "
+                "`--candidate-kb <path>` to `full-update` (host target: /srv/data/knowledge.db), or "
                 "(2) pass `--allow-knowledge-degrade` to proceed with dictionary-only degradation"
             )
         return {"transaction_id": "20261128T000000Z-" + "a" * 32, "source": {"commit": "a" * 40}}
@@ -1999,7 +2025,7 @@ def test_cli_full_update_forwards_allow_knowledge_degrade_and_surfaces_guidance(
     rc_fail = deployment.main(base_argv, runtime=runtime)
     err_fail = capsys.readouterr().err
     assert rc_fail == 1
-    assert "wuwaterm build-kb --data-dir <data-dir> --db /srv/data/knowledge.db --terms-db <candidate> --atomic" in err_fail
+    assert "--candidate-kb" in err_fail
     assert "--allow-knowledge-degrade" in err_fail
     assert "vps-update.sh" not in err_fail
 
@@ -2007,7 +2033,13 @@ def test_cli_full_update_forwards_allow_knowledge_degrade_and_surfaces_guidance(
     out_ok = capsys.readouterr().out
     assert rc_ok == 0
     assert '"status": "committed"' in out_ok
-    assert seen == [False, True]
+
+    kb_arg = tmp_path / "cand-kb.db"
+    rc_kb = deployment.main([*base_argv, "--candidate-kb", str(kb_arg)], runtime=runtime)
+    out_kb = capsys.readouterr().out
+    assert rc_kb == 0
+    assert '"status": "committed"' in out_kb
+    assert seen == [(False, None), (True, None), (False, kb_arg)]
 
 
 def _kb_binding_v6(
@@ -2354,12 +2386,17 @@ def test_full_schema6_routing_and_write_entry_stays_old_format(full_journal: dic
             v6, {**ro_probe, "kind": "state-copy-v4"}, "full",
         )
 
-    # Public write_initial_journal refuses v6 in C3.
+    # Public write_initial_journal accepts v6 in C4 and proceeds to conflict/predecessor admission.
+    reached_conflicts: list[bool] = []
     monkeypatch.setattr(admission, "_physical_root", lambda p: p)
     monkeypatch.setattr(admission, "require_lock", lambda p: None)
+    monkeypatch.setattr(admission, "_component_conflicts",
+                        lambda p: reached_conflicts.append(True) or (_ for _ in ()).throw(
+                            admission.AdmissionError("reached-v6-conflict-check")))
     monkeypatch.setattr(full, "CODE_ROOT", tmp_path)
-    with pytest.raises(full.FullError, match="schema-6"):
+    with pytest.raises(full.FullError):
         full.write_initial_journal(tmp_path, v6, predecessor_raw=b"{}", compose_path=tmp_path / "compose")
+    assert reached_conflicts == [True]
 
 
 def test_full_write_journal_advances_schema6_and_prepare_refuses_schema4(
@@ -2407,21 +2444,26 @@ def test_full_write_journal_advances_schema6_and_prepare_refuses_schema4(
     with pytest.raises(full.FullError):
         full._write_journal(root, copyback)
 
-    # full.prepare refuses an installed v4 manifest before calling git/candidate preparation.
+    # full.prepare accepts an installed v4 manifest in C4 (proceeding past schema check to git/source checks).
     v4_manifest = copy.deepcopy(v6["target"]["manifest"])
     previous = {"status": "committed", "target": {"manifest": v4_manifest, "containers": {"api": {}, "telegram": None}}}
     compose = root / "compose"
     compose.write_text("#!/bin/sh\n", encoding="utf-8")
     compose.chmod(0o700)
+    reached_git: list[bool] = []
     monkeypatch.setattr(admission, "_physical_root", lambda p: p)
     monkeypatch.setattr(admission, "admit_component", lambda *a, **kw: None)
     monkeypatch.setattr(operations, "_compose_binary", lambda p: p)
     monkeypatch.setattr(terminal_ops, "verify_terminal_for_full4", lambda *a, **kw: (b"{}", previous))
     monkeypatch.setattr(terminal_ops, "_prepare_predecessor", lambda *a, **kw: b"{}")
     monkeypatch.setattr(inspect_mod, "inspect_deployment", lambda _r: {"binding": "recorded", "manifest": v4_manifest})
-    monkeypatch.setattr(recovery, "safe_git", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not run")))
-    with pytest.raises(full.FullError, match="schema-2 or schema-3"):
+    monkeypatch.setattr(
+        recovery, "safe_git",
+        lambda *a, **kw: reached_git.append(True) or (_ for _ in ()).throw(recovery.RecoveryError("reached-git")),
+    )
+    with pytest.raises(full.FullError):
         full.prepare(
             root, root / "cand.db", {"selection": "none", "artifacts": {}, "recipes": {}},
             compose_path=compose,
         )
+    assert reached_git == [True]

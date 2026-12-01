@@ -62,6 +62,7 @@ from component_journal_runtime import (  # noqa: E402
     JOURNAL_NAME,
     RUNTIME4_SCHEMA_VERSION,
     JOURNAL_SCHEMA_VERSION,
+    RUNTIME6_SCHEMA_VERSION,
     REFRESH_ACTION,
     _HEX40,
     _HEX64,
@@ -636,10 +637,8 @@ def refresh_runtime_options(root: Path, *, container_id: str, compose_executable
         old = current["manifest"]
         if current["binding"] != "recorded" or old is None:
             _fail("an adopted and reconciled deployment is required")
-        if old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION:
-            _fail("record refresh for schema-4 dual-DB manifests is not yet enabled")
         if old["schema_version"] not in manifest.WRITABLE_MANIFEST_SCHEMA_VERSIONS:
-            _fail("record refresh requires a schema-2 or schema-3 manifest")
+            _fail("record refresh requires a schema-2, schema-3, or schema-4 manifest")
         if old["components"]["api"] is None:
             _fail("the adopted deployment has no API; only the API record can gain these options")
         old_snapshot = operations._snapshot(root, old["components"]["api"])
@@ -710,6 +709,7 @@ def refresh_runtime_options(root: Path, *, container_id: str, compose_executable
         refresh_journal_schemas = {
             manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION: RUNTIME4_SCHEMA_VERSION,
             manifest.MANIFEST_SCHEMA_VERSION: JOURNAL_SCHEMA_VERSION,
+            manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION: RUNTIME6_SCHEMA_VERSION,
         }
         journal_schema = refresh_journal_schemas.get(old["schema_version"])
         if journal_schema is None:
@@ -732,6 +732,19 @@ def refresh_runtime_options(root: Path, *, container_id: str, compose_executable
                          "path": f".deployments/products/{deployment_id}.json",
                          "sha256": hashlib.sha256(manifest._encode(product)).hexdigest()},
         }
+        if journal_schema == RUNTIME6_SCHEMA_VERSION:
+            if old["knowledge_database"] is None:
+                journal["knowledge_database"] = None
+            else:
+                kb_stat = manifest.verify_knowledge_database_binding(
+                    old["knowledge_database"],
+                    terms_path=old["database"]["path"],
+                    expected_source_commit=old["database"]["provenance"]["source_commit"],
+                )
+                journal["knowledge_database"] = {
+                    "binding": copy.deepcopy(old["knowledge_database"]),
+                    "stat": kb_stat,
+                }
 
         def recheck() -> None:
             recovery._verify_clean_source(root, commit, tree)
