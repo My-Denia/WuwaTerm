@@ -79,6 +79,14 @@ class KnowledgeBaseStatus:
 
 
 @dataclass(frozen=True)
+class DomainKnowledgeCandidatesResult:
+    """Soft prompt candidates paired with the exact KB revision read under lock."""
+
+    candidates: tuple[DomainKnowledgeCandidate, ...] = ()
+    knowledge_revision: str | None = None
+
+
+@dataclass(frozen=True)
 class DomainKnowledgeQueryResult:
     """Read-only response for ``POST /v1/knowledge/query`` and application callers."""
 
@@ -362,7 +370,7 @@ class KnowledgeRuntime:
             _reader, kb_status = self._resolve_reader_locked(service)
             return kb_status
 
-    def query_candidates(
+    def query_candidates_with_revision(
         self,
         service: TermService,
         text: str,
@@ -373,18 +381,24 @@ class KnowledgeRuntime:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-    ) -> tuple[DomainKnowledgeCandidate, ...]:
-        """Retrieve soft read-only candidates for translation prompts.
+    ) -> DomainKnowledgeCandidatesResult:
+        """Retrieve soft prompt candidates and the exact ``knowledge_revision`` under one lock.
 
-        Degrades safely to ``()`` on any unavailability or SQLite error without
-        blocking translation or leaking filesystem paths.
+        Degrades safely to empty candidates with ``knowledge_revision=None`` on
+        any unavailability or SQLite error without blocking translation or
+        leaking filesystem paths.
         """
         if self._path is None or not text or not text.strip():
-            return ()
+            return DomainKnowledgeCandidatesResult()
         with self._lock:
-            reader, _status = self._resolve_reader_locked(service)
-            if reader is None:
-                return ()
+            reader, kb_status = self._resolve_reader_locked(service)
+            if (
+                reader is None
+                or not kb_status.available
+                or kb_status.knowledge_revision is None
+            ):
+                return DomainKnowledgeCandidatesResult()
+            revision = kb_status.knowledge_revision
             try:
                 raw = reader.query(
                     text,
@@ -402,8 +416,8 @@ class KnowledgeRuntime:
                     ("query_error", failed_rev),
                     "companion knowledge database query failed; degrading to dictionary-only mode",
                 )
-                return ()
-            return prepare_prompt_domain_knowledge_candidates(
+                return DomainKnowledgeCandidatesResult()
+            selected = prepare_prompt_domain_knowledge_candidates(
                 text,
                 raw,
                 locked_surfaces=locked_surfaces,
@@ -411,6 +425,40 @@ class KnowledgeRuntime:
                 max_candidates=max_candidates,
                 max_scalars=max_scalars,
             )
+            if not selected:
+                return DomainKnowledgeCandidatesResult()
+            return DomainKnowledgeCandidatesResult(
+                candidates=selected,
+                knowledge_revision=revision,
+            )
+
+    def query_candidates(
+        self,
+        service: TermService,
+        text: str,
+        *,
+        locked_surfaces: Collection[str] = (),
+        reference_surfaces: Collection[str] = (),
+        anchor_surfaces: Collection[str] = (),
+        use_graph: bool = True,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        max_scalars: int = DEFAULT_MAX_SCALARS,
+    ) -> tuple[DomainKnowledgeCandidate, ...]:
+        """Retrieve soft read-only candidates for translation prompts.
+
+        Degrades safely to ``()`` on any unavailability or SQLite error without
+        blocking translation or leaking filesystem paths.
+        """
+        return self.query_candidates_with_revision(
+            service,
+            text,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+            anchor_surfaces=anchor_surfaces,
+            use_graph=use_graph,
+            max_candidates=max_candidates,
+            max_scalars=max_scalars,
+        ).candidates
 
     def query_domain_knowledge(
         self,

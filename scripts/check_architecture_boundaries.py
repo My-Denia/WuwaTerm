@@ -12,6 +12,8 @@ Intended layers (must stay aligned with docs/architecture.md):
                    skill_references, term_classification, term_matching,
                    term_preparation, termbase, text_spans
   domain+LLM:      sentence,
+                   prompt_references (per-request opt-in collector & bounded
+                   wire projection for prompt-references-v1),
                    provider_capabilities (declarative provider capability profiles
                    and reasoning effort mappings),
                    translation_plan (immutable plan, policy, provider profile,
@@ -145,6 +147,7 @@ DOMAIN_CORE = frozenset(
 DOMAIN_LLM = frozenset(
     {
         "sentence",
+        "prompt_references",
         "provider_capabilities",
         "translation_plan",
         "llm_transport",

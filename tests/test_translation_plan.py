@@ -699,3 +699,72 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
         assert "Do not merge them." in repair_calls[1]["messages"][0]["content"]
     finally:
         asyncio.run(t_repair.aclose())
+
+
+def test_build_translation_prompt_shares_structured_references_without_changing_identity():
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+    from wuwaterm.translation_plan import (
+        build_translation_messages,
+        build_translation_prompt,
+    )
+
+    plan = TranslationPlan(
+        source_text="今汐与冷凝",
+        prepared_text="今汐与冷凝",
+        locked_text="今汐与冷凝",
+        locks=(),
+        references=(
+            TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),
+        ),
+        to_chinese=False,
+        domain_knowledge_candidates=(
+            DomainKnowledgeCandidate(
+                entity_id="element:glacio",
+                source_surface="冷凝",
+                zh="冷凝",
+                en="Glacio",
+                entity_type="element",
+                trust_tier="official_authoritative",
+                retrieval_channel="lexical_alias",
+                score=0.9,
+                context_gloss="Ice-aligned element.",
+            ),
+        ),
+        knowledge_revision="f" * 64,
+    )
+    built = build_translation_prompt(plan)
+    assert built.messages == build_translation_messages(plan)
+    assert built.rendered_references.knowledge_revision == "f" * 64
+    assert [
+        (item.kind, item.source, item.zh, item.en, item.entity_id, item.gloss)
+        for item in built.rendered_references.items
+    ] == [
+        ("dictionary_reference", "今汐", "今汐", "Jinhsi", None, None),
+        (
+            "domain_knowledge",
+            "冷凝",
+            "冷凝",
+            "Glacio",
+            "element:glacio",
+            "Ice-aligned element.",
+        ),
+    ]
+
+    plan_without_rev = TranslationPlan(
+        source_text=plan.source_text,
+        prepared_text=plan.prepared_text,
+        locked_text=plan.locked_text,
+        locks=plan.locks,
+        references=plan.references,
+        to_chinese=plan.to_chinese,
+        domain_knowledge_candidates=plan.domain_knowledge_candidates,
+    )
+    policy = RequestPolicy()
+    spec_with = build_translation_request_spec(plan, policy=policy, model="m")
+    spec_without = build_translation_request_spec(
+        plan_without_rev, policy=policy, model="m"
+    )
+    assert spec_with.request_identity() == spec_without.request_identity()
+    assert spec_with.operation_identity(policy, DEFAULT_PROVIDER_PROFILE) == (
+        spec_without.operation_identity(policy, DEFAULT_PROVIDER_PROFILE)
+    )
