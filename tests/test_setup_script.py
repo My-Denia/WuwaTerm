@@ -73,7 +73,7 @@ case "$*" in
       printf 'Error: simulated check-terms-source exit %s\\n' "$check_rc" >&2
       exit "$check_rc"
     fi ;;
-  *"scripts/verify_knowledge_db.py"*)
+  *"--require-source-commit"*)
     if [ -n "${STUB_API_KB_VERIFY_EXIT:-}" ]; then
       if [ "$STUB_API_KB_VERIFY_EXIT" != 0 ]; then
         printf 'Error: simulated api verify_knowledge_db exit %s\\n' "$STUB_API_KB_VERIFY_EXIT" >&2
@@ -85,6 +85,40 @@ case "$*" in
         printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
         exit 1
       fi
+    fi ;;
+  *"scripts/verify_knowledge_db.py"*)
+    if [ "${STUB_LEGACY_API_KB_VERIFY_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated legacy api verify_knowledge_db failure\\n' >&2
+      exit 1
+    fi ;;
+  *"--entrypoint python "*" -c "*)
+    if [ "${STUB_EXEC_INLINE_PY:-0}" = 1 ]; then
+      py_code=
+      py_arg1=
+      py_arg2=
+      state=0
+      for arg in "$@"; do
+        if [ "$state" = 0 ]; then
+          if [ "$arg" = "-c" ]; then state=1; fi
+        elif [ "$state" = 1 ]; then
+          py_code=$arg
+          state=2
+        elif [ "$state" = 2 ]; then
+          case "$arg" in /app/data/*) arg="$STUB_ROOT/data/${arg#/app/data/}" ;; esac
+          py_arg1=$arg
+          state=3
+        elif [ "$state" = 3 ]; then
+          case "$arg" in /app/data/*) arg="$STUB_ROOT/data/${arg#/app/data/}" ;; esac
+          py_arg2=$arg
+          state=4
+        fi
+      done
+      if [ -n "$py_arg2" ]; then
+        PYTHONPATH="$STUB_REPO_SRC" "$STUB_PYTHON" -c "$py_code" "$py_arg1" "$py_arg2"
+      else
+        PYTHONPATH="$STUB_REPO_SRC" "$STUB_PYTHON" -c "$py_code" "$py_arg1"
+      fi
+      exit $?
     fi ;;
   "load -i "*)
     if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
@@ -2304,77 +2338,149 @@ def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwr
         assert kb_path.stat().st_ino == orig_ino
 
 
-@pytest.mark.parametrize("has_existing_kb", [False, True])
-def test_legacy_v0170_images_fallback_and_do_not_break_setup(
-    install_root, has_existing_kb
+def _write_sqlite_meta_db(path: pathlib.Path, table: str, source_commit: object) -> None:
+    import sqlite3
+
+    if path.exists():
+        path.unlink()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"CREATE TABLE {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            f"INSERT INTO {table}(key, value) VALUES (?, ?)",
+            ("source_commit", source_commit),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source(
+    install_root,
 ):
+    import sys
+    from wuwaterm.constants import get_source_profile
+
+    pinned = get_source_profile("arikatsu").pinned_commit
+    old_commit = "aaaa111122223333444455556666777788889999"
+    other_commit = "bbbb111122223333444455556666777788889999"
+    assert pinned not in {old_commit, other_commit}
+
     write_env(install_root)
     with (install_root / ".env").open("a", encoding="utf-8") as handle:
         handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
     data_dir = install_root / "data"
     data_dir.mkdir()
-    (data_dir / "terms.db").write_text("existing-terms", encoding="utf-8")
+    terms_path = data_dir / "terms.db"
     kb_path = data_dir / "knowledge.db"
-    if has_existing_kb:
-        kb_path.write_text("legacy-existing-kb", encoding="utf-8")
 
-    # Simulate v0.17.0 published images where verify_knowledge_db.py exits 2 on
-    # --require-source-commit and --check-terms-source.
-    if has_existing_kb:
-        # 1) Legacy API image returns exit 2 -> must NOT silently skip builder; falls back to builder verify-kb.
-        res_keep = run_setup(
-            install_root,
-            "--no-adopt",
-            env={
-                "STUB_API_KB_VERIFY_EXIT": "2",
-                "STUB_KB_EXISTING_VERIFY_FAIL": "0",
-                "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
-            },
-        )
-        assert res_keep.returncode == 0, res_keep.stderr
-        assert "does not support source_commit verification" in res_keep.stderr
-        keep_log = docker_log(install_root)
-        assert "--require-source-commit" in keep_log
-        assert "wuwaterm-builder verify-kb" in keep_log
-        assert "build-kb" not in keep_log
-        assert kb_path.read_text(encoding="utf-8") == "legacy-existing-kb"
+    legacy_base_env = {
+        "STUB_API_KB_VERIFY_EXIT": "2",
+        "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+        "STUB_EXEC_INLINE_PY": "1",
+        "STUB_PYTHON": sys.executable,
+        "STUB_REPO_SRC": str(ROOT / "src"),
+    }
 
-        # 2) Legacy API image (exit 2) + legacy builder verify fails + legacy builder
-        #    returns exit 2 on --check-terms-source -> warns and completes rebuild.
-        (install_root / "docker.log").unlink()
-        (data_dir / "wutheringdata").mkdir()
-        res_rebuild = run_setup(
-            install_root,
-            "--no-adopt",
-            env={
-                "STUB_API_KB_VERIFY_EXIT": "2",
-                "STUB_KB_EXISTING_VERIFY_FAIL": "1",
-                "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
-                "STUB_KB_BUILD_CONTENT": "legacy-rebuilt-kb",
-            },
-        )
-        assert res_rebuild.returncode == 0, res_rebuild.stderr
-        assert "does not support --check-terms-source" in res_rebuild.stderr
-        assert "wuwaterm-builder build-kb --atomic" in docker_log(install_root)
-        assert kb_path.read_text(encoding="utf-8").strip() == "legacy-rebuilt-kb"
-    else:
-        # Missing KB + legacy builder image returning exit 2 on --check-terms-source ->
-        # logs compatibility warning and completes initial build without aborting.
-        res_init = run_setup(
-            install_root,
-            "--no-adopt",
-            env={
-                "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
-                "STUB_KB_BUILD_CONTENT": "legacy-initial-kb",
-            },
-        )
-        assert res_init.returncode == 0, res_init.stderr
-        assert "does not support --check-terms-source" in res_init.stderr
-        init_log = docker_log(install_root)
-        assert "--check-terms-source" in init_log
-        assert "wuwaterm-builder refresh-data" in init_log
-        assert "wuwaterm-builder build-kb --atomic" in init_log
-        assert kb_path.read_text(encoding="utf-8").strip() == "legacy-initial-kb"
+    # 1) Legacy v0.17.0 images with same-source terms.db & knowledge.db:
+    #    passes legacy verify_knowledge_db.py + inline stdlib source_commit check with 0 builder calls.
+    _write_sqlite_meta_db(terms_path, "metadata", pinned)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
+    orig_bytes = kb_path.read_bytes()
+    orig_ino = kb_path.stat().st_ino
+    res_same = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    assert res_same.returncode == 0, res_same.stderr
+    same_log = docker_log(install_root)
+    assert "--require-source-commit" in same_log
+    assert "wuwaterm-builder" not in same_log
+    assert kb_path.read_bytes() == orig_bytes
+    assert kb_path.stat().st_ino == orig_ino
+
+    # 2) Legacy v0.17.0 images with same-revision (legacy verifier passes!) but cross-source KB,
+    #    and mismatched terms.db -> inline API parity check rejects KB, inline builder check exits 3,
+    #    refuses before downloading/building and preserves KB bytes & inode.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", old_commit)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", other_commit)
+    cross_bytes = kb_path.read_bytes()
+    cross_ino = kb_path.stat().st_ino
+    res_cross_block = run_setup(
+        install_root,
+        "--no-adopt",
+        env={**legacy_base_env, "STUB_LEGACY_API_KB_VERIFY_FAIL": "0"},
+    )
+    assert res_cross_block.returncode == 1
+    assert old_commit[:12] in res_cross_block.stderr
+    assert other_commit[:12] in res_cross_block.stderr
+    assert pinned[:12] in res_cross_block.stderr
+    assert "together" in res_cross_block.stderr.lower()
+    assert "refresh-data" not in res_cross_block.stderr.lower()
+    block_log = docker_log(install_root)
+    assert "wuwaterm-builder verify-kb" not in block_log
+    assert "refresh-data" not in block_log
+    assert "build-kb" not in block_log
+    assert "up -d" not in block_log
+    assert kb_path.read_bytes() == cross_bytes
+    assert kb_path.stat().st_ino == cross_ino
+
+    # 3) Legacy v0.17.0 images with cross-source KB but terms.db matching builder pin ->
+    #    inline API parity check rejects stale KB, inline builder pin check passes (exit 0), rebuilds KB.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", pinned)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", old_commit)
+    (data_dir / "wutheringdata").mkdir()
+    res_rebuild = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            **legacy_base_env,
+            "STUB_LEGACY_API_KB_VERIFY_FAIL": "0",
+            "STUB_KB_BUILD_CONTENT": "legacy-rebuilt-kb",
+        },
+    )
+    assert res_rebuild.returncode == 0, res_rebuild.stderr
+    rebuild_log = docker_log(install_root)
+    assert "wuwaterm-builder build-kb --atomic" in rebuild_log
+    assert kb_path.read_text(encoding="utf-8").strip() == "legacy-rebuilt-kb"
+
+    # 4) Missing KB on legacy v0.17.0 builder:
+    #    (a) mismatched terms.db -> inline builder check exits 3 -> aborts before download/build.
+    kb_path.unlink()
+    (data_dir / "wutheringdata").rmdir()
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", old_commit)
+    res_missing_mismatch = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    assert res_missing_mismatch.returncode == 1
+    assert old_commit[:12] in res_missing_mismatch.stderr
+    assert pinned[:12] in res_missing_mismatch.stderr
+    assert "refresh-data" not in res_missing_mismatch.stderr.lower()
+    miss_log = docker_log(install_root)
+    assert "refresh-data" not in miss_log
+    assert "build-kb" not in miss_log
+    assert not kb_path.exists()
+
+    #    (b) invalid 'unknown' source_commit -> inline builder check exits 1 -> aborts before download/build.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", "unknown")
+    res_missing_invalid = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    assert res_missing_invalid.returncode == 1
+    assert "exit 1" in res_missing_invalid.stderr
+    assert "refresh-data" not in docker_log(install_root)
+    assert "build-kb" not in docker_log(install_root)
+
+    #    (c) matching terms.db -> inline builder check exits 0 -> completes initial KB build.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", pinned)
+    res_missing_ok = run_setup(
+        install_root,
+        "--no-adopt",
+        env={**legacy_base_env, "STUB_KB_BUILD_CONTENT": "legacy-initial-kb"},
+    )
+    assert res_missing_ok.returncode == 0, res_missing_ok.stderr
+    ok_log = docker_log(install_root)
+    assert "wuwaterm-builder refresh-data" in ok_log
+    assert "wuwaterm-builder build-kb --atomic" in ok_log
+    assert kb_path.read_text(encoding="utf-8").strip() == "legacy-initial-kb"
 
 
 @pytest.mark.parametrize("has_upstream", [False, True])

@@ -199,16 +199,22 @@ What it does, in this order:
    checking both `terms_db_revision` and `source_commit`; if that passes, the
    existing file is kept without pulling, building, or running
    `wuwaterm-builder` (and `start_api` reuses the already-prepared API image).
-   If API-image verification fails (including exit `2` on an older published
-   image such as `v0.17.0` that lacks `source_commit` verification), `setup.sh`
-   falls back to `wuwaterm-builder verify-kb` before deciding to rebuild. Before
-   downloading upstream data or building a new `knowledge.db`, `setup.sh` checks
-   that `data/terms.db`'s `source_commit` matches the builder's pinned commit
-   (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`);
-   if they differ, it stops without downloading data or modifying any existing
-   `knowledge.db` and instructs updating both databases together (older
-   published builder images that predate `--check-terms-source` log a
-   compatibility warning and continue the existing builder path). When building,
+   If API-image verification fails with exit `2` (an older published image such
+   as `v0.17.0` that lacks `--require-source-commit`), `setup.sh` runs
+   `verify_knowledge_db.py` without that flag inside `wuwaterm-api` and then
+   verifies read-only inside the same container that both `terms.db` and the
+   companion KB carry matching valid 40-character hex `source_commit` values
+   before keeping the file (still without pulling `wuwaterm-builder`); any
+   other verification failure falls back to `wuwaterm-builder verify-kb` before
+   deciding to rebuild. Before downloading upstream data or building a new
+   `knowledge.db`, `setup.sh` checks that `data/terms.db`'s `source_commit`
+   matches the builder's pinned commit
+   (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`,
+   falling back to an in-container read-only Python check against
+   `wuwaterm.constants.get_source_profile()` on older builder images such as
+   `v0.17.0`); if they differ, it stops without downloading data or modifying
+   any existing `knowledge.db` and instructs updating both databases together.
+   When building,
    it refreshes `data/wutheringdata` if absent, builds
    `/app/data/knowledge.candidate.db` with `build-kb --atomic`, verifies it with
    `verify-kb`, and atomically moves it into place. Stage 2 refuses to continue
