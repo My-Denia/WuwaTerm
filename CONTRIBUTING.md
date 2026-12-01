@@ -251,8 +251,8 @@ it before writing code.
 
 Pull requests are reviewed by automated reviewers and by the maintainer:
 
-- A Claude code-review workflow runs on every pull request, alongside
-  repository-level review bots.
+- A Claude workflow (`claude.yml`) runs when a comment, review or issue
+  mentions `@claude`, alongside repository-level review bots.
 - CodeQL default setup scans the repository, weekly and on pull requests.
 - The maintainer reads it when they can. This is a spare-time project; a quiet
   week is not a rejection, and a nudge on the pull request after a while is
