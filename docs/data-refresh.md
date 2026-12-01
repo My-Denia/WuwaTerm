@@ -122,7 +122,7 @@ measured new-term sample, not a second required check. A representative pair
 must stay single-valued in both directions in the built database; pick or keep
 it by measuring the candidate, not by reading upstream release notes.
 Offline candidate verification proves the source and DB content; it does not
-prove that a VPS is running that DB. After an owner-authorized deployment, the
+prove that a VPS is running that DB. After a deployment, the
 immutable deployment manifest records the DB hash and provenance. A live
 `/tr` check is separate real-Telegram evidence and is never implied by offline
 or deployment validation. Use [Validation](validation.md) for the full offline

@@ -42,6 +42,9 @@ desktop client guide and a few design and audit records are in Chinese.
   way it is.
 - [Validation](validation.md): what `python scripts/validate.py` runs, the
   candidate-database checks, and live smoke caveats.
+- [Offline RAG Player-Query Evaluation Baseline (v1)](eval/rag-player-queries-v1.md):
+  frozen 120-query blind-annotated simulated player expression dataset and
+  offline `lexical_only` vs `lexical_graph` baseline. In Chinese.
 - [Release Checklist](release-checklist.md): what a release carries and how a
   draft is built, read back and published.
 - [Changelog](../CHANGELOG.md): notable changes by release, including what is
@@ -55,6 +58,9 @@ desktop client guide and a few design and audit records are in Chinese.
   specific host, with the transactional updater, state migration and smoke
   checks. Self-hosters should start from [Self-Hosting](self-hosting.md)
   instead.
+- [Component Runtime Transactions](component-runtime.md): adopted component
+  inspection, Protocol-2 runtime and dual-DB full updates (`--candidate-kb`),
+  schema-4 manifests, schema-6 journals, and saved-source recovery.
 - [Web Presentation Layer](web-presentation-layer.md): historical (`v0.16.0`
   and earlier) reference for the retired in-process Python Web UI. Retired from
   Core after `v0.16.0`; use standalone
