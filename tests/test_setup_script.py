@@ -67,6 +67,11 @@ case "$*" in
           exit 1
         fi ;;
     esac ;;
+  *" build wuwaterm-builder"*)
+    if [ -n "${STUB_BUILDER_BUILD_EXIT:-}" ] && [ "$STUB_BUILDER_BUILD_EXIT" != 0 ]; then
+      printf 'Error: simulated builder build exit %s\\n' "$STUB_BUILDER_BUILD_EXIT" >&2
+      exit "$STUB_BUILDER_BUILD_EXIT"
+    fi ;;
   *"--check-terms-source"*)
     check_rc="${STUB_CHECK_TERMS_SOURCE_EXIT:-0}"
     if [ "$check_rc" != 0 ]; then
@@ -2609,6 +2614,37 @@ def test_legacy_inline_checks_read_uncheckpointed_wal_from_terms_db(install_root
         assert kb_path.read_text(encoding="utf-8").strip() == "wal-rebuilt-kb"
     finally:
         wal_writer.close()
+
+
+def test_builder_fallback_aborts_immediately_when_local_builder_build_fails(
+    install_root,
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    (data_dir / "terms.db").write_text("existing-terms", encoding="utf-8")
+    (data_dir / "knowledge.db").write_text("existing-kb", encoding="utf-8")
+
+    result = run_setup(
+        install_root,
+        "--build-local",
+        "--no-adopt",
+        env={
+            "STUB_API_KB_VERIFY_FAIL": "1",
+            "STUB_BUILDER_BUILD_EXIT": "42",
+        },
+    )
+
+    assert result.returncode != 0
+    assert "could not build the local wuwaterm-builder image" in result.stderr
+    log = docker_log(install_root)
+    assert " build wuwaterm-builder" in log
+    assert "wuwaterm-builder scripts/verify_knowledge_db.py" not in log
+    assert "wuwaterm-builder verify-kb" not in log
+    assert "--check-terms-source" not in log
+    assert "up -d" not in log
 
 
 @pytest.mark.parametrize("has_upstream", [False, True])

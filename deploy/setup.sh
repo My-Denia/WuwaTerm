@@ -502,7 +502,8 @@ wait_for_ready() {
 ensure_api_image() {
     [ "${api_image_ready:-0}" = 1 ] && return 0
     if [ "$build_local" = 1 ]; then
-        compose build wuwaterm-api
+        compose build wuwaterm-api \
+            || fail "could not build the local wuwaterm-api image"
     else
         [ -n "$image_tag" ] || fail "set --image-tag or WUWATERM_IMAGE_TAG for the official images"
         compose pull wuwaterm-api \
@@ -525,7 +526,8 @@ api_port() {
 ensure_builder_image() {
     [ "${builder_ready:-0}" = 1 ] && return 0
     if [ "$build_local" = 1 ]; then
-        compose build wuwaterm-builder
+        compose build wuwaterm-builder \
+            || fail "could not build the local wuwaterm-builder image"
     else
         compose pull wuwaterm-builder \
             || fail "could not pull the official builder image $image_tag; publish that release or pass --build-local"
@@ -638,8 +640,9 @@ if val != pinned:
 
 # Fallback existing-KB verification via wuwaterm-builder, enforcing source_commit
 # parity on both current and legacy (v0.17.0) builder images.
+# Callers must run ensure_builder_image beforehand (outside any `if` condition
+# so POSIX `set -e` cannot be masked).
 verify_existing_kb_via_builder() {
-    ensure_builder_image
     builder_verify_rc=0
     compose run --rm -T --no-deps --entrypoint python wuwaterm-builder \
         scripts/verify_knowledge_db.py "/app/$kb_relpath" \
@@ -710,6 +713,7 @@ build_data() {
                 ensure_builder_image
             else
                 printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
+                ensure_builder_image
                 if verify_existing_kb_via_builder; then
                     printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
                     return 0
@@ -718,6 +722,7 @@ build_data() {
             fi
         else
             printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
+            ensure_builder_image
             if verify_existing_kb_via_builder; then
                 printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
                 return 0
