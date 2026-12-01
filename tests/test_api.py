@@ -5132,3 +5132,53 @@ def test_knowledge_query_openapi_contract_and_dead_types_removed():
     score_desc = hit_props["score"].get("description", "").lower()
     assert "rank" in score_desc and "confidence" in score_desc, score_desc
     assert hit_props["lock_eligible"].get("const") is False
+
+
+def test_prompt_references_openapi_contract_and_capability_token():
+    document = json.loads(
+        (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
+    )
+    schemas = document["components"]["schemas"]
+
+    req_props = schemas["TranslationRequestBody"]["properties"]
+    assert "include_prompt_references" in req_props
+    assert req_props["include_prompt_references"]["default"] is False
+
+    ctx_props = schemas["TranslationContextBody"]["properties"]
+    assert "include_prompt_references" not in ctx_props
+
+    resp_props = schemas["TranslationResponseBody"]["properties"]
+    assert "prompt_references" in resp_props
+
+    pr_props = schemas["PromptReferencesBody"]["properties"]
+    assert set(pr_props) == {"calls", "items", "knowledge_revisions", "truncated"}
+
+    call_props = schemas["PromptReferenceCallBody"]["properties"]
+    assert set(call_props) == {
+        "index",
+        "attempt_kind",
+        "outcome",
+        "knowledge_revision",
+    }
+    assert "used_for_result" not in call_props
+
+    item_props = schemas["PromptReferenceItemBody"]["properties"]
+    assert set(item_props) == {
+        "kind",
+        "source",
+        "zh",
+        "en",
+        "category",
+        "entity_id",
+        "entity_type",
+        "trust_tier",
+        "retrieval_channel",
+        "gloss",
+        "call_indexes",
+    }
+    assert "score" not in item_props
+
+    cap_enum = schemas["CapabilitiesResponseBody"]["properties"]["capabilities"][
+        "items"
+    ]["enum"]
+    assert "prompt-references-v1" in cap_enum

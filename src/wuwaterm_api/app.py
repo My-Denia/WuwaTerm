@@ -58,6 +58,8 @@ from wuwaterm.application import (
     KIND_ERROR,
     KIND_LLM,
     KNOWLEDGE_RETRIEVAL_MODES,
+    PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
+    PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
     PROTECTED_MAX_STRUCTURES,
     PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
     REVIEW_DENSE_MAX_FINDINGS,
@@ -113,10 +115,12 @@ from wuwaterm.application import (
     build_term_service,
     build_translator,
     check_structure,
+    collect_prompt_references,
     dictionary_identity,
     llm_configured,
     lookup_terms,
     probe_database,
+    project_prompt_references,
     project_review_report,
     query_domain_knowledge,
     review_pair,
@@ -510,6 +514,16 @@ class TranslationRequestBody(BaseModel):
         default=None,
         description="Boolean compatibility alias for `fallback='dictionary'`.",
     )
+    include_prompt_references: bool = Field(
+        default=False,
+        description=(
+            "prompt-references-v1, opt-in. When true, the response adds "
+            "`prompt_references` recording the locked terms, dictionary "
+            "references, and domain knowledge references actually written into "
+            "upstream model prompts. Kept at top level (never inside `context`) "
+            "so older servers ignore it safely."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_request_combinations(self) -> "TranslationRequestBody":
@@ -541,6 +555,79 @@ class TranslationRequestBody(BaseModel):
         return self
 
 
+class PromptReferenceCallBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(
+        ge=0,
+        description="Zero-based index of this upstream model transport call within the request.",
+    )
+    attempt_kind: Literal["initial", "timeout_fallback", "paragraph_repair"]
+    outcome: Literal["response_received", "failed"] = Field(
+        description=(
+            "`response_received` reports only that the transport returned content; "
+            "it does not mean post-validation passed or that the text was adopted."
+        )
+    )
+    knowledge_revision: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description=(
+            "SHA-256 revision of the companion knowledge database used for "
+            "domain knowledge items rendered into this call's prompt, or null "
+            "when no companion KB candidates were written into the prompt."
+        ),
+    )
+
+
+class PromptReferenceItemBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["locked_term", "dictionary_reference", "domain_knowledge"]
+    source: str
+    zh: str
+    en: str
+    category: str | None = None
+    entity_id: str | None = None
+    entity_type: str | None = None
+    trust_tier: (
+        Literal[
+            "official_authoritative",
+            "official_derived",
+            "community_curated",
+        ]
+        | None
+    ) = None
+    retrieval_channel: (
+        Literal[
+            "lexical_alias",
+            "short_ngram",
+            "fts5_trigram",
+            "dense_semantic",
+            "graph_neighbor",
+        ]
+        | None
+    ) = None
+    gloss: str | None = None
+    call_indexes: list[int] = Field(
+        description="Sorted unique call indexes whose prompt included this item."
+    )
+
+
+class PromptReferencesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    calls: list[PromptReferenceCallBody]
+    items: list[PromptReferenceItemBody]
+    knowledge_revisions: list[str] = Field(
+        description="Distinct companion knowledge database revisions used across recorded calls."
+    )
+    truncated: bool = Field(
+        description=(
+            "True when calls, items, or glosses were trimmed (or omitted because "
+            "the translation text itself exceeded the response budget) to stay "
+            "within size bounds."
+        )
+    )
+
+
 class TranslationResponseBody(BaseModel):
     kind: Literal["noop", "exact", "fuzzy", "llm", "dictionary_fallback"] = Field(
         description=(
@@ -570,6 +657,15 @@ class TranslationResponseBody(BaseModel):
     protected_used: bool | None = Field(
         default=None,
         description="Present only when the request opted into protected translation.",
+    )
+    prompt_references: PromptReferencesBody | None = Field(
+        default=None,
+        description=(
+            "Present only when the request opted into `include_prompt_references: true` "
+            "(prompt-references-v1). Lists the locked terms, dictionary references, "
+            "and domain knowledge references actually written into upstream model "
+            "prompts; never claims whether the model used them."
+        ),
     )
 
 
@@ -820,6 +916,7 @@ CapabilityName = Literal[
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
     "long-text-translation-v1",
+    "prompt-references-v1",
     "protected-translation-v1",
     "semantic-review-v1",
     "structure-check-v1",
@@ -3040,6 +3137,11 @@ def _register_routes(app: FastAPI) -> None:
         await _require_active_device(request, device)
 
         set_stage(STAGE_PREPARE_TERMS)
+        collector_cm = (
+            collect_prompt_references()
+            if body.include_prompt_references
+            else contextlib.nullcontext()
+        )
         if body.protected is not None or body.protected_text is not None:
             is_compat = body.protected_text is not None
             protected_payload = (
@@ -3050,20 +3152,26 @@ def _register_routes(app: FastAPI) -> None:
                 ProtectedStructure(original="", visible_context=item.visible_context)
                 for item in protected_payload.structures
             )
-            protected_outcome = await translate_protected_request_async(
-                state.term_service,
-                state.translator,
-                ProtectedTranslationJob(
-                    visible_segments=tuple(protected_payload.visible_segments),
-                    structures=structures,
-                    forced_to_chinese=forced_to_chinese,
-                    context=_translation_context(body.context),
-                    fallback_text=body.text,
-                    fallback_to_plain=protected_payload.fallback_to_plain,
-                ),
-                before_llm_call=_device_llm_guard(request, device),
-                offload=asyncio.to_thread,
-            )
+            with collector_cm as prompt_ref_collector:
+                protected_outcome = await translate_protected_request_async(
+                    state.term_service,
+                    state.translator,
+                    ProtectedTranslationJob(
+                        visible_segments=tuple(protected_payload.visible_segments),
+                        structures=structures,
+                        forced_to_chinese=forced_to_chinese,
+                        context=_translation_context(body.context),
+                        fallback_text=body.text,
+                        fallback_to_plain=protected_payload.fallback_to_plain,
+                    ),
+                    before_llm_call=_device_llm_guard(request, device),
+                    offload=asyncio.to_thread,
+                )
+                protected_prompt_snapshot = (
+                    prompt_ref_collector.snapshot()
+                    if prompt_ref_collector is not None
+                    else None
+                )
             if protected_outcome.kind == KIND_ERROR:
                 await _abort_if_request_deadline_expired(protected_outcome)
             set_stage(STAGE_POSTPROCESS)
@@ -3092,6 +3200,11 @@ def _register_routes(app: FastAPI) -> None:
                 payload["visible_segments"] = list(protected_outcome.translated_segments)
             else:
                 payload["translated_segments"] = list(protected_outcome.translated_segments)
+            if protected_prompt_snapshot is not None:
+                payload["prompt_references"] = project_prompt_references(
+                    protected_prompt_snapshot,
+                    max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
+                )
             return JSONResponse(content=payload)
 
         assert body.text is not None
@@ -3103,23 +3216,29 @@ def _register_routes(app: FastAPI) -> None:
             if body.allow_long_text
             else LLM_INPUT_CHAR_LIMIT
         )
-        outcome = await translate_request_async(
-            state.term_service,
-            state.translator,
-            TranslationJob(
-                text=body.text,
-                forced_to_chinese=forced_to_chinese,
-                context=_translation_context(body.context),
-            ),
-            input_limit=input_limit,
-            before_llm_call=_device_llm_guard(request, device),
-            # The dictionary stage opens SQLite and can score every term row.
-            # This process serves many requests on one loop, so that work runs
-            # on a worker thread instead of blocking every other request (and
-            # the request time budget) while it runs.
-            offload=asyncio.to_thread,
-            allow_dictionary_fallback=use_dictionary_fallback,
-        )
+        with collector_cm as prompt_ref_collector:
+            outcome = await translate_request_async(
+                state.term_service,
+                state.translator,
+                TranslationJob(
+                    text=body.text,
+                    forced_to_chinese=forced_to_chinese,
+                    context=_translation_context(body.context),
+                ),
+                input_limit=input_limit,
+                before_llm_call=_device_llm_guard(request, device),
+                # The dictionary stage opens SQLite and can score every term row.
+                # This process serves many requests on one loop, so that work runs
+                # on a worker thread instead of blocking every other request (and
+                # the request time budget) while it runs.
+                offload=asyncio.to_thread,
+                allow_dictionary_fallback=use_dictionary_fallback,
+            )
+            plain_prompt_snapshot = (
+                prompt_ref_collector.snapshot()
+                if prompt_ref_collector is not None
+                else None
+            )
         if outcome.kind == KIND_ERROR:
             await _abort_if_request_deadline_expired(outcome)
         set_stage(STAGE_POSTPROCESS)
@@ -3150,15 +3269,26 @@ def _register_routes(app: FastAPI) -> None:
         # work is already paid for here, so a transient store read error serves
         # the completed translation (a definitive revocation still 401s).
         await _require_active_device(request, device, serve_on_store_error=True)
-        return JSONResponse(
-            content={
-                "kind": kind,
-                "text": outcome.text,
-                "direction": outcome.direction,
-                "dictionary_miss": outcome.dictionary_miss,
-                "request_id": _request_id(request),
-            }
-        )
+        plain_payload: dict[str, Any] = {
+            "kind": kind,
+            "text": outcome.text,
+            "direction": outcome.direction,
+            "dictionary_miss": outcome.dictionary_miss,
+            "request_id": _request_id(request),
+        }
+        if plain_prompt_snapshot is not None:
+            if body.allow_long_text:
+                plain_payload["prompt_references"] = project_prompt_references(
+                    plain_prompt_snapshot,
+                    max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
+                )
+            else:
+                plain_payload["prompt_references"] = project_prompt_references(
+                    plain_prompt_snapshot,
+                    base_response=plain_payload,
+                    max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
+                )
+        return JSONResponse(content=plain_payload)
 
     @app.get(
         f"{prefix}/terms",

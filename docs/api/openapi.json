@@ -18,6 +18,7 @@
                 "hybrid-rag-v1",
                 "knowledge-retrieval-v1",
                 "long-text-translation-v1",
+                "prompt-references-v1",
                 "protected-translation-v1",
                 "semantic-review-v1",
                 "structure-check-v1",
@@ -818,6 +819,216 @@
           "en"
         ],
         "title": "OfficialPairResolutionBody",
+        "type": "object"
+      },
+      "PromptReferenceCallBody": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_kind": {
+            "enum": [
+              "initial",
+              "timeout_fallback",
+              "paragraph_repair"
+            ],
+            "title": "Attempt Kind",
+            "type": "string"
+          },
+          "index": {
+            "description": "Zero-based index of this upstream model transport call within the request.",
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "knowledge_revision": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 revision of the companion knowledge database used for domain knowledge items rendered into this call's prompt, or null when no companion KB candidates were written into the prompt.",
+            "title": "Knowledge Revision"
+          },
+          "outcome": {
+            "description": "`response_received` reports only that the transport returned content; it does not mean post-validation passed or that the text was adopted.",
+            "enum": [
+              "response_received",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "attempt_kind",
+          "outcome"
+        ],
+        "title": "PromptReferenceCallBody",
+        "type": "object"
+      },
+      "PromptReferenceItemBody": {
+        "additionalProperties": false,
+        "properties": {
+          "call_indexes": {
+            "description": "Sorted unique call indexes whose prompt included this item.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Call Indexes",
+            "type": "array"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "en": {
+            "title": "En",
+            "type": "string"
+          },
+          "entity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Id"
+          },
+          "entity_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entity Type"
+          },
+          "gloss": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gloss"
+          },
+          "kind": {
+            "enum": [
+              "locked_term",
+              "dictionary_reference",
+              "domain_knowledge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "retrieval_channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "lexical_alias",
+                  "short_ngram",
+                  "fts5_trigram",
+                  "dense_semantic",
+                  "graph_neighbor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retrieval Channel"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "trust_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "official_authoritative",
+                  "official_derived",
+                  "community_curated"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trust Tier"
+          },
+          "zh": {
+            "title": "Zh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "zh",
+          "en",
+          "call_indexes"
+        ],
+        "title": "PromptReferenceItemBody",
+        "type": "object"
+      },
+      "PromptReferencesBody": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/PromptReferenceCallBody"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PromptReferenceItemBody"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "knowledge_revisions": {
+            "description": "Distinct companion knowledge database revisions used across recorded calls.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Knowledge Revisions",
+            "type": "array"
+          },
+          "truncated": {
+            "description": "True when calls, items, or glosses were trimmed (or omitted because the translation text itself exceeded the response budget) to stay within size bounds.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "calls",
+          "items",
+          "knowledge_revisions",
+          "truncated"
+        ],
+        "title": "PromptReferencesBody",
         "type": "object"
       },
       "ProtectedStructureCompatBody": {
@@ -2364,6 +2575,12 @@
             "description": "dictionary-fallback-v1, opt-in. Defaults to `error`; set to `dictionary` to receive term-locked substitution (`kind: dictionary_fallback`) when no LLM is configured.",
             "title": "Fallback"
           },
+          "include_prompt_references": {
+            "default": false,
+            "description": "prompt-references-v1, opt-in. When true, the response adds `prompt_references` recording the locked terms, dictionary references, and domain knowledge references actually written into upstream model prompts. Kept at top level (never inside `context`) so older servers ignore it safely.",
+            "title": "Include Prompt References",
+            "type": "boolean"
+          },
           "protected": {
             "anyOf": [
               {
@@ -2446,6 +2663,17 @@
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "prompt_references": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptReferencesBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present only when the request opted into `include_prompt_references: true` (prompt-references-v1). Lists the locked terms, dictionary references, and domain knowledge references actually written into upstream model prompts; never claims whether the model used them."
           },
           "protected_used": {
             "anyOf": [

@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from . import llm_transport
+from . import prompt_references
 from . import request_trace
 from .cjk_span import MATCHER_REVISION
 from .constants import (
@@ -36,7 +37,11 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions as parse_free_text_zh_lock_exclusions,
 )
-from .knowledge_runtime import KnowledgeBaseStatus, KnowledgeRuntime
+from .knowledge_runtime import (
+    DomainKnowledgeCandidatesResult,
+    KnowledgeBaseStatus,
+    KnowledgeRuntime,
+)
 from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_transport.X)
     BUDGET_EXHAUSTED_NOTICE,
     TRANSLATION_UNAVAILABLE_NOTICE,
@@ -357,7 +362,7 @@ class SentenceTranslator:
                 return mode
         return "auto"
 
-    def retrieve_domain_knowledge(
+    def retrieve_domain_knowledge_with_revision(
         self,
         prepared_text: str,
         *,
@@ -365,17 +370,18 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
-    ) -> tuple[DomainKnowledgeCandidate, ...]:
-        """Retrieve soft read-only KB candidates when ``knowledge_db_path`` is enabled.
+    ) -> DomainKnowledgeCandidatesResult:
+        """Retrieve soft read-only KB candidates paired with the lock-consistent revision.
 
-        Strictly returns ``()`` when disabled, explicitly turned off
-        (``retrieval_mode == "off"``), or degraded; never raises to block normal
-        translation and never mutates ``locked.locks``.
+        Strictly returns empty candidates and ``knowledge_revision=None`` when
+        disabled, explicitly turned off (``retrieval_mode == "off"``), or
+        degraded; never raises to block normal translation and never mutates
+        ``locked.locks``.
         """
         if self._knowledge_db_path is None or not prepared_text:
-            return ()
+            return DomainKnowledgeCandidatesResult()
         if self._effective_retrieval_mode(context, retrieval_mode) == "off":
-            return ()
+            return DomainKnowledgeCandidatesResult()
         lock_source_index = 2 if to_chinese else 1
         locked_surfaces = tuple(
             lock[lock_source_index]
@@ -391,7 +397,7 @@ class SentenceTranslator:
             if doc_anchor is not None:
                 _topic, _heading, entities = bounded_anchor_fields(doc_anchor)
                 anchor_surfaces = entities
-        candidates = self._knowledge_runtime.query_candidates(
+        retrieved = self._knowledge_runtime.query_candidates_with_revision(
             self.service,
             prepared_text,
             locked_surfaces=locked_surfaces,
@@ -399,14 +405,43 @@ class SentenceTranslator:
             anchor_surfaces=anchor_surfaces,
             use_graph=True,
         )
-        if not candidates:
-            return ()
-        return prepare_prompt_domain_knowledge_candidates(
+        if not retrieved.candidates:
+            return DomainKnowledgeCandidatesResult()
+        selected = prepare_prompt_domain_knowledge_candidates(
             prepared_text,
-            candidates,
+            retrieved.candidates,
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
         )
+        if not selected:
+            return DomainKnowledgeCandidatesResult()
+        return DomainKnowledgeCandidatesResult(
+            candidates=selected,
+            knowledge_revision=retrieved.knowledge_revision,
+        )
+
+    def retrieve_domain_knowledge(
+        self,
+        prepared_text: str,
+        *,
+        locked: LockedSentence,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None = None,
+        retrieval_mode: str | None = None,
+    ) -> tuple[DomainKnowledgeCandidate, ...]:
+        """Retrieve soft read-only KB candidates when ``knowledge_db_path`` is enabled.
+
+        Strictly returns ``()`` when disabled, explicitly turned off
+        (``retrieval_mode == "off"``), or degraded; never raises to block normal
+        translation and never mutates ``locked.locks``.
+        """
+        return self.retrieve_domain_knowledge_with_revision(
+            prepared_text,
+            locked=locked,
+            to_chinese=to_chinese,
+            context=context,
+            retrieval_mode=retrieval_mode,
+        ).candidates
 
     def request_policy(self, *, to_chinese: bool | None = None) -> RequestPolicy:
         """Resolve active execution policy for this translator."""
@@ -455,7 +490,7 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
-        kb_candidates = self.retrieve_domain_knowledge(
+        kb_result = self.retrieve_domain_knowledge_with_revision(
             prepared,
             locked=locked,
             to_chinese=to_chinese,
@@ -478,7 +513,8 @@ class SentenceTranslator:
             ),
             matcher_revision=MATCHER_REVISION,
             prompt_templates=current_prompt_templates(),
-            domain_knowledge_candidates=kb_candidates,
+            domain_knowledge_candidates=kb_result.candidates,
+            knowledge_revision=kb_result.knowledge_revision,
         )
         return None, plan
 
@@ -768,11 +804,16 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
             single_newline_paragraphs=True,
         )
-        kb_candidates = self.retrieve_domain_knowledge(
+        kb_result = self.retrieve_domain_knowledge_with_revision(
             prepared,
             locked=locked,
             to_chinese=to_chinese,
         )
+        kb_call_kwargs: dict[str, Any] = {
+            "domain_knowledge_candidates": kb_result.candidates,
+        }
+        if kb_result.knowledge_revision is not None:
+            kb_call_kwargs["knowledge_revision"] = kb_result.knowledge_revision
         try:
             if to_chinese:
                 translated = self._call_llm_sync(
@@ -780,14 +821,14 @@ class SentenceTranslator:
                     locked.locks,
                     to_chinese=True,
                     references=locked.references,
-                    domain_knowledge_candidates=kb_candidates,
+                    **kb_call_kwargs,
                 )
             else:
                 translated = self._call_llm_sync(
                     locked.locked_text,
                     locked.locks,
                     references=locked.references,
-                    domain_knowledge_candidates=kb_candidates,
+                    **kb_call_kwargs,
                 )
             translated = _require_nonblank_llm_output(translated)
             return locked.restore(translated, to_en=not to_chinese)
@@ -840,13 +881,15 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
-        kb_candidates = self.retrieve_domain_knowledge(
+        kb_result = self.retrieve_domain_knowledge_with_revision(
             prepared,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
             retrieval_mode=retrieval_mode,
         )
+        kb_candidates = kb_result.candidates
+        kb_revision = kb_result.knowledge_revision
         policy = self.request_policy(to_chinese=to_chinese)
         # Resolved once after acquiring the concurrency slot (against the real
         # post-queue remaining budget/timeout), so the two corrective calls
@@ -882,6 +925,7 @@ class SentenceTranslator:
                     policy=policy,
                     on_thinking_resolved=resolved_initial_modes.append,
                     domain_knowledge_candidates=kb_candidates,
+                    knowledge_revision=kb_revision,
                 )
             except LLMTranslationError as exc:
                 initial_mode = (
@@ -913,6 +957,7 @@ class SentenceTranslator:
                     budget=budget,
                     execution_budget=op_budget,
                     domain_knowledge_candidates=kb_candidates,
+                    knowledge_revision=kb_revision,
                 )
             thinking_mode = (
                 resolved_initial_modes[0]
@@ -954,6 +999,7 @@ class SentenceTranslator:
                 budget=budget,
                 execution_budget=op_budget,
                 domain_knowledge_candidates=kb_candidates,
+                knowledge_revision=kb_revision,
             )
             return regrouped if repaired is None else repaired
         except LLMTranslationError as exc:
@@ -977,6 +1023,7 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
+        knowledge_revision: str | None = None,
     ) -> str:
         """One faster retry of a timed-out ``auto`` call that chose to think.
 
@@ -1047,6 +1094,7 @@ class SentenceTranslator:
                 attempt_kind="timeout_fallback",
                 execution_budget=op_budget,
                 domain_knowledge_candidates=domain_knowledge_candidates,
+                knowledge_revision=knowledge_revision,
             )
             request_trace.note_timeout_fallback(succeeded=True)
             return result
@@ -1070,6 +1118,7 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
+        knowledge_revision: str | None = None,
     ) -> str | None:
         """One retry that asks for the source's paragraph count, or ``None``.
 
@@ -1157,6 +1206,7 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 thinking_mode_resolver=_resolve_repair_mode,
                 domain_knowledge_candidates=domain_knowledge_candidates,
+                knowledge_revision=knowledge_revision,
             )
             retried = _require_nonblank_llm_output(retried)
             restored = locked.restore(retried, to_en=not to_chinese)
@@ -1193,20 +1243,30 @@ class SentenceTranslator:
             protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
         )
         visible_text = _protected_visible_query_text(protected)
-        kb_candidates = self.retrieve_domain_knowledge(
-            visible_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            retrieval_mode=retrieval_mode,
+        kb_result = (
+            self.retrieve_domain_knowledge_with_revision(
+                visible_text,
+                locked=locked,
+                to_chinese=to_chinese,
+                retrieval_mode=retrieval_mode,
+            )
+            if llm_configured()
+            else DomainKnowledgeCandidatesResult()
         )
+        kb_candidates = kb_result.candidates
+        kb_call_kwargs: dict[str, Any] = {
+            "domain_knowledge_candidates": kb_candidates,
+            "kb_source_text": visible_text if kb_candidates else None,
+        }
+        if kb_result.knowledge_revision is not None:
+            kb_call_kwargs["knowledge_revision"] = kb_result.knowledge_revision
         translated = self._call_llm_sync(
             locked.locked_text,
             locked.locks,
             html_mode=True,
             to_chinese=to_chinese,
             references=locked.references,
-            domain_knowledge_candidates=kb_candidates,
-            kb_source_text=visible_text if kb_candidates else None,
+            **kb_call_kwargs,
         )
         return self._restore_protected(
             protected, locked, _require_nonblank_llm_output(translated),
@@ -1229,13 +1289,18 @@ class SentenceTranslator:
             protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
         )
         visible_text = _protected_visible_query_text(protected)
-        kb_candidates = self.retrieve_domain_knowledge(
-            visible_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            retrieval_mode=retrieval_mode,
+        kb_result = (
+            self.retrieve_domain_knowledge_with_revision(
+                visible_text,
+                locked=locked,
+                to_chinese=to_chinese,
+                context=context,
+                retrieval_mode=retrieval_mode,
+            )
+            if llm_configured()
+            else DomainKnowledgeCandidatesResult()
         )
+        kb_candidates = kb_result.candidates
         has_kb = bool(kb_candidates) or bool(
             context is not None and getattr(context, "domain_knowledge_candidates", ())
         )
@@ -1252,6 +1317,7 @@ class SentenceTranslator:
             policy=policy,
             domain_knowledge_candidates=kb_candidates,
             kb_source_text=visible_text if has_kb else None,
+            knowledge_revision=kb_result.knowledge_revision,
         )
         return self._restore_protected(
             protected, locked, _require_nonblank_llm_output(translated),
@@ -1277,6 +1343,7 @@ class SentenceTranslator:
         thinking_mode_resolver: Callable[[float], ConcreteThinkingMode] | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
+        knowledge_revision: str | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
@@ -1376,6 +1443,8 @@ class SentenceTranslator:
                 )
             if kb_source_text is not None:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
+            if knowledge_revision is not None:
+                extra_kb_kwargs["knowledge_revision"] = knowledge_revision
             if op_budget is None:
                 return await _call_llm_async(
                     locked_text,
@@ -1481,6 +1550,7 @@ class SentenceTranslator:
         references: Sequence[TermReference] = (),
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
+        knowledge_revision: str | None = None,
     ) -> str:
         extra_kb_kwargs: dict[str, Any] = {}
         if domain_knowledge_candidates:
@@ -1489,6 +1559,8 @@ class SentenceTranslator:
             )
         if kb_source_text is not None:
             extra_kb_kwargs["kb_source_text"] = kb_source_text
+        if knowledge_revision is not None:
+            extra_kb_kwargs["knowledge_revision"] = knowledge_revision
         return _call_llm(
             locked_text,
             locks,
@@ -1759,6 +1831,7 @@ def _call_llm(
     transport: httpx.AsyncBaseTransport | None = None,
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
+    knowledge_revision: str | None = None,
 ) -> str:
     _ensure_sync_llm_outside_running_loop()
     extra_kb_kwargs: dict[str, Any] = {}
@@ -1768,6 +1841,8 @@ def _call_llm(
         )
     if kb_source_text is not None:
         extra_kb_kwargs["kb_source_text"] = kb_source_text
+    if knowledge_revision is not None:
+        extra_kb_kwargs["knowledge_revision"] = knowledge_revision
     return asyncio.run(
         _call_llm_async(
             locked_text,
@@ -1801,6 +1876,7 @@ async def _call_llm_async(
     attempt_kind: AttemptKind = "initial",
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
+    knowledge_revision: str | None = None,
 ) -> str:
     if client is not None:
         # The shared client already carries the translator's own timeout, so the
@@ -1826,6 +1902,7 @@ async def _call_llm_async(
             attempt_kind=attempt_kind,
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
+            knowledge_revision=knowledge_revision,
         )
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_seconds), transport=transport
@@ -1847,6 +1924,7 @@ async def _call_llm_async(
             attempt_kind=attempt_kind,
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
+            knowledge_revision=knowledge_revision,
         )
 
 
@@ -1903,6 +1981,7 @@ async def _call_llm_async_with_client(
     attempt_kind: AttemptKind = "initial",
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
+    knowledge_revision: str | None = None,
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
@@ -1938,6 +2017,7 @@ async def _call_llm_async_with_client(
         context=context,
         prompt_templates=current_prompt_templates(),
         domain_knowledge_candidates=kb_tuple,
+        knowledge_revision=knowledge_revision,
     )
     client_read_timeout = getattr(getattr(client, "timeout", None), "read", None)
     effective_timeout = (
@@ -1972,12 +2052,29 @@ async def _call_llm_async_with_client(
         timeout_override=timeout_seconds,
         attempt_kind=attempt_kind,
     )
-    with llm_transport.activate_call_metadata(
-        spec.call_metadata(effective_timeout_seconds=effective_timeout)
-    ):
-        return await llm_transport.post_chat_completion(
-            client,
-            [dict(message) for message in spec.messages],
-            purpose=spec.purpose,
-            **spec.transport_options(),
+    collector = prompt_references.current_collector()
+    call_handle = (
+        collector.begin_call(
+            attempt_kind=spec.attempt_kind,
+            rendered=spec.rendered_prompt_references,
         )
+        if collector is not None
+        else None
+    )
+    try:
+        with llm_transport.activate_call_metadata(
+            spec.call_metadata(effective_timeout_seconds=effective_timeout)
+        ):
+            content = await llm_transport.post_chat_completion(
+                client,
+                [dict(message) for message in spec.messages],
+                purpose=spec.purpose,
+                **spec.transport_options(),
+            )
+    except BaseException:
+        if call_handle is not None:
+            call_handle.mark_failed()
+        raise
+    if call_handle is not None:
+        call_handle.mark_response_received()
+    return content
