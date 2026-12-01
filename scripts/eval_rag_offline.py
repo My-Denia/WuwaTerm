@@ -20,15 +20,22 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
+import math
+import os
+import platform
+import random
 import resource
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 import tracemalloc
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +57,7 @@ from wuwaterm.db import connect, initialize, insert_records  # noqa: E402
 from wuwaterm.domain_knowledge import (  # noqa: E402
     build_normalized_index,
     find_normalized_spans,
+    prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.knowledge_builder import (  # noqa: E402
     AliasSpec,
@@ -84,7 +92,39 @@ from wuwaterm.translation_plan import (  # noqa: E402
 )
 
 SCHEMA_VERSION = "wuwaterm-rag-offline-eval-v1"
+CASES_SCHEMA_VERSION = "wuwaterm-rag-cases-eval-v1"
 MAX_GRAPH_MEMORY_MIB = 3.0
+FROZEN_PLAYER_QUERIES_V1_RELPATH = Path("tests/fixtures/rag-player-queries-v1.json")
+FROZEN_PLAYER_QUERIES_V1_SHA256 = (
+    "797ba57bafa57fb636c6ee55220263fe0671b4c090a5dca5e2ddd68007433fa0"
+)
+EXPECTED_PLAYER_QUERY_CATEGORIES: tuple[str, ...] = (
+    "nickname_slang",
+    "code_switched",
+    "indirect_description",
+    "homograph_common_word",
+    "entity_relation",
+    "unanswerable",
+)
+_CASE_REQUIRED_KEYS: frozenset[str] = frozenset(
+    {
+        "id",
+        "category",
+        "query",
+        "direction",
+        "expected_entity_ids",
+        "relevance",
+        "forbidden_entity_ids",
+        "answerable",
+        "rationale",
+        "annotator",
+    }
+)
+DEFAULT_MIN_LATENCY_SAMPLES = 200
+CASES_QUERY_TOP_K = 10
+CASES_QUERY_MAX_SCALARS = max(CASES_QUERY_TOP_K * 240, 1200)
+BOOTSTRAP_SEED = 20261201
+BOOTSTRAP_RESAMPLES = 2000
 
 
 @dataclass(frozen=True)
@@ -296,6 +336,309 @@ def _percentile(values: list[float], pct: float) -> float:
     hi = min(lo + 1, len(ordered) - 1)
     frac = rank - lo
     return ordered[lo] + (ordered[hi] - ordered[lo]) * frac
+
+
+def _process_memory_mib() -> dict[str, Any]:
+    """Return full-process current RSS (VmRSS) and peak RSS (VmHWM / ru_maxrss) in MiB."""
+    vm_rss_mib: float | None = None
+    vm_hwm_mib: float | None = None
+    status_path = Path("/proc/self/status")
+    if status_path.is_file():
+        try:
+            for line in status_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        vm_rss_mib = float(int(parts[1])) / 1024.0
+                elif line.startswith("VmHWM:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        vm_hwm_mib = float(int(parts[1])) / 1024.0
+        except OSError:
+            pass
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    divisor = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0
+    ru_maxrss_mib = float(usage) / divisor
+    source = (
+        "proc_self_status"
+        if vm_rss_mib is not None and vm_hwm_mib is not None
+        else "ru_maxrss"
+    )
+    peak_mib = vm_hwm_mib if vm_hwm_mib is not None else ru_maxrss_mib
+    steady_mib = vm_rss_mib if vm_rss_mib is not None else ru_maxrss_mib
+    return {
+        "steady_state_rss_mib": round(steady_mib, 4),
+        "peak_rss_mib": round(peak_mib, 4),
+        "peak_rss_vmhwm_mib": round(vm_hwm_mib, 4) if vm_hwm_mib is not None else None,
+        "peak_rss_ru_maxrss_mib": round(ru_maxrss_mib, 4),
+        "rss_source": source,
+    }
+
+
+@dataclass(frozen=True)
+class PlayerQueryCase:
+    case_id: str
+    category: str
+    query: str
+    direction: str
+    expected_entity_ids: tuple[str, ...]
+    relevance: dict[str, int]
+    forbidden_entity_ids: tuple[str, ...]
+    answerable: bool
+    rationale: str
+    annotator: str
+
+
+@dataclass(frozen=True)
+class CasesDataset:
+    schema_version: str
+    dataset: str
+    label: str
+    wutheringdata_commit: str
+    sha256: str
+    cases: tuple[PlayerQueryCase, ...]
+
+
+def load_cases_dataset(path: Path) -> CasesDataset:
+    """Load and strictly validate a frozen simulated player query cases JSON file."""
+    if not path.is_file():
+        raise ValueError(f"cases file does not exist: {path}")
+    raw_bytes = path.read_bytes()
+    file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid cases JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("cases JSON root must be an object")
+
+    for req_key in ("schema_version", "dataset", "label", "wutheringdata_commit", "cases"):
+        if req_key not in payload:
+            raise ValueError(f"cases JSON missing required top-level key: {req_key}")
+
+    raw_cases = payload["cases"]
+    if not isinstance(raw_cases, list) or not raw_cases:
+        raise ValueError("cases JSON 'cases' must be a non-empty list")
+
+    parsed_cases: list[PlayerQueryCase] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_cases):
+        if not isinstance(item, dict):
+            raise ValueError(f"case[{idx}] must be an object")
+        actual_keys = set(item.keys())
+        if actual_keys != _CASE_REQUIRED_KEYS:
+            missing = sorted(_CASE_REQUIRED_KEYS - actual_keys)
+            extra = sorted(actual_keys - _CASE_REQUIRED_KEYS)
+            raise ValueError(
+                f"case[{idx}] key mismatch: missing={missing}, extra={extra}"
+            )
+        case_id = item["id"]
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(f"case[{idx}] has invalid id")
+        if case_id in seen_ids:
+            raise ValueError(f"duplicate case id: {case_id!r}")
+        seen_ids.add(case_id)
+
+        category = item["category"]
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError(f"case {case_id!r} has invalid category")
+        query = item["query"]
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError(f"case {case_id!r} has empty query")
+        direction = item["direction"]
+        if direction not in ("zh->en", "en->zh"):
+            raise ValueError(
+                f"case {case_id!r} has invalid direction: {direction!r}"
+            )
+        answerable = item["answerable"]
+        if not isinstance(answerable, bool):
+            raise ValueError(f"case {case_id!r} 'answerable' must be a boolean")
+
+        expected_raw = item["expected_entity_ids"]
+        if not isinstance(expected_raw, list) or any(
+            not isinstance(eid, str) or not eid.strip() for eid in expected_raw
+        ):
+            raise ValueError(
+                f"case {case_id!r} 'expected_entity_ids' must be a list of non-empty strings"
+            )
+        if len(set(expected_raw)) != len(expected_raw):
+            raise ValueError(
+                f"case {case_id!r} 'expected_entity_ids' contains duplicates"
+            )
+        if answerable and not expected_raw:
+            raise ValueError(
+                f"case {case_id!r} is answerable=true but expected_entity_ids is empty"
+            )
+        if not answerable and expected_raw:
+            raise ValueError(
+                f"case {case_id!r} is answerable=false but expected_entity_ids is non-empty"
+            )
+
+        relevance_raw = item["relevance"]
+        if not isinstance(relevance_raw, dict):
+            raise ValueError(f"case {case_id!r} 'relevance' must be an object")
+        relevance_clean: dict[str, int] = {}
+        for rel_k, rel_v in relevance_raw.items():
+            if (
+                not isinstance(rel_k, str)
+                or not isinstance(rel_v, int)
+                or isinstance(rel_v, bool)
+                or rel_v < 1
+            ):
+                raise ValueError(
+                    f"case {case_id!r} has invalid relevance entry: {rel_k!r}: {rel_v!r}"
+                )
+            relevance_clean[rel_k] = rel_v
+        if set(relevance_clean.keys()) != set(expected_raw):
+            raise ValueError(
+                f"case {case_id!r} 'relevance' keys do not match 'expected_entity_ids'"
+            )
+
+        forbidden_raw = item["forbidden_entity_ids"]
+        if not isinstance(forbidden_raw, list) or any(
+            not isinstance(eid, str) or not eid.strip() for eid in forbidden_raw
+        ):
+            raise ValueError(
+                f"case {case_id!r} 'forbidden_entity_ids' must be a list of non-empty strings"
+            )
+        if len(set(forbidden_raw)) != len(forbidden_raw):
+            raise ValueError(
+                f"case {case_id!r} 'forbidden_entity_ids' contains duplicates"
+            )
+        overlap = set(expected_raw) & set(forbidden_raw)
+        if overlap:
+            raise ValueError(
+                f"case {case_id!r} has overlapping expected and forbidden entity IDs: {sorted(overlap)}"
+            )
+
+        rationale = item["rationale"]
+        annotator = item["annotator"]
+        if not isinstance(rationale, str) or not rationale.strip():
+            raise ValueError(f"case {case_id!r} has empty rationale")
+        if not isinstance(annotator, str) or not annotator.strip():
+            raise ValueError(f"case {case_id!r} has empty annotator")
+
+        parsed_cases.append(
+            PlayerQueryCase(
+                case_id=case_id,
+                category=category,
+                query=query,
+                direction=direction,
+                expected_entity_ids=tuple(expected_raw),
+                relevance=relevance_clean,
+                forbidden_entity_ids=tuple(forbidden_raw),
+                answerable=answerable,
+                rationale=rationale,
+                annotator=annotator,
+            )
+        )
+
+    return CasesDataset(
+        schema_version=str(payload["schema_version"]),
+        dataset=str(payload["dataset"]),
+        label=str(payload["label"]),
+        wutheringdata_commit=str(payload["wutheringdata_commit"]),
+        sha256=file_sha256,
+        cases=tuple(parsed_cases),
+    )
+
+
+def _score_answerable_case(
+    ranked_entity_ids: list[str] | tuple[str, ...],
+    expected_entity_ids: tuple[str, ...],
+    relevance: dict[str, int],
+) -> dict[str, float]:
+    """Compute per-case Recall@1/3/5/10, MRR@10, and graded nDCG@10."""
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for eid in ranked_entity_ids:
+        if eid not in seen:
+            seen.add(eid)
+            deduped.append(eid)
+            if len(deduped) >= CASES_QUERY_TOP_K:
+                break
+
+    expected_set = set(expected_entity_ids)
+    denom = max(1, len(expected_set))
+    scores: dict[str, float] = {}
+    for k in (1, 3, 5, 10):
+        top_k = set(deduped[:k])
+        scores[f"recall_at_{k}"] = len(top_k & expected_set) / denom
+
+    rr = 0.0
+    for idx, eid in enumerate(deduped, start=1):
+        if eid in expected_set:
+            rr = 1.0 / idx
+            break
+    scores["mrr"] = rr
+
+    dcg = 0.0
+    for idx, eid in enumerate(deduped, start=1):
+        rel = relevance.get(eid, 0)
+        if rel > 0:
+            dcg += ((2**rel) - 1) / math.log2(idx + 1)
+
+    ideal_rels = sorted(relevance.values(), reverse=True)[:CASES_QUERY_TOP_K]
+    idcg = sum(
+        ((2**rel) - 1) / math.log2(idx + 1)
+        for idx, rel in enumerate(ideal_rels, start=1)
+    )
+    scores["ndcg_at_10"] = (dcg / idcg) if idcg > 0.0 else 0.0
+    return scores
+
+
+def _bootstrap_mean_ci95(
+    values: list[float],
+    *,
+    seed: int = BOOTSTRAP_SEED,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+) -> dict[str, float]:
+    """Deterministic percentile 95% bootstrap confidence interval for a bounded [0, 1] mean."""
+    n = len(values)
+    if n == 0:
+        return {"mean": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+    mean_val = sum(values) / n
+    if n == 1:
+        clamped = max(0.0, min(1.0, mean_val))
+        rounded = round(clamped, 6)
+        return {"mean": rounded, "ci95_low": rounded, "ci95_high": rounded}
+
+    rng = random.Random(seed)
+    boot_means: list[float] = []
+    for _ in range(resamples):
+        total = 0.0
+        for _ in range(n):
+            total += values[rng.randrange(n)]
+        boot_means.append(total / n)
+    lo = max(0.0, min(1.0, _percentile(boot_means, 2.5)))
+    hi = max(0.0, min(1.0, _percentile(boot_means, 97.5)))
+    clamped_mean = max(0.0, min(1.0, mean_val))
+    return {
+        "mean": round(clamped_mean, 6),
+        "ci95_low": round(min(lo, clamped_mean), 6),
+        "ci95_high": round(max(hi, clamped_mean), 6),
+    }
+
+
+def _wilson_ci95(
+    hits: int,
+    total: int,
+    *,
+    z: float = 1.959963984540054,
+) -> dict[str, float]:
+    """Wilson score 95% confidence interval for a binomial proportion."""
+    if total <= 0:
+        return {"rate": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+    p = hits / total
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)) / denom
+    return {
+        "rate": round(p, 6),
+        "ci95_low": round(max(0.0, center - half), 6),
+        "ci95_high": round(min(1.0, center + half), 6),
+    }
 
 
 def _build_synthetic_fixture(root: Path) -> tuple[Path, Path]:
@@ -1321,8 +1664,819 @@ def run_synthetic_eval(
         )
 
 
+def _aggregate_ir_metrics(
+    per_case_scores: list[dict[str, float]],
+) -> dict[str, dict[str, float]]:
+    """Aggregate per-case IR scores into mean + deterministic 95% bootstrap CI."""
+    metric_keys = (
+        "recall_at_1",
+        "recall_at_3",
+        "recall_at_5",
+        "recall_at_10",
+        "mrr",
+        "ndcg_at_10",
+    )
+    return {
+        key: _bootstrap_mean_ci95([row[key] for row in per_case_scores])
+        for key in metric_keys
+    }
+
+
+def _run_cases_arm_in_process(
+    *,
+    arm_name: str,
+    use_graph: bool,
+    terms_db_path: Path,
+    knowledge_db_path: Path,
+    dataset: CasesDataset,
+    iterations: int = 5,
+    min_latency_samples: int = DEFAULT_MIN_LATENCY_SAMPLES,
+) -> dict[str, Any]:
+    """Run one retrieval arm inside a fresh isolated process and collect full-process RSS."""
+    iterations = max(1, int(iterations))
+    min_latency_samples = max(1, int(min_latency_samples))
+    startup_mem = _process_memory_mib()
+
+    translator = SentenceTranslator(terms_db_path)
+    expected_revision = translator.service.snapshot().dictionary_identity.revision
+    _ = translator.service.snapshot().lockable_snapshot()
+
+    kb_reader = KnowledgeBaseReader(
+        knowledge_db_path, expected_terms_db_revision=expected_revision
+    )
+    try:
+        graph_node_count = 0
+        graph_edge_count = 0
+        if use_graph:
+            graph = kb_reader.entity_graph
+            graph_node_count = graph.node_count
+            graph_edge_count = graph.edge_count
+
+        answerable_scores: list[dict[str, float]] = []
+        scores_by_category: dict[str, list[dict[str, float]]] = {}
+        category_stats: dict[str, dict[str, Any]] = {}
+        category_order: list[str] = []
+
+        unanswerable_total = 0
+        unanswerable_query_hits = 0
+        unanswerable_prompt_injections = 0
+        unanswerable_hit_details: list[dict[str, Any]] = []
+
+        forbidden_total = 0
+        forbidden_query_hits = 0
+        forbidden_prompt_injections = 0
+        forbidden_by_cat: dict[str, dict[str, int]] = {}
+        forbidden_hit_details: list[dict[str, Any]] = []
+
+        total_query_candidates_checked = 0
+        total_prompt_candidates_checked = 0
+        lock_eligible_violations = 0
+        lock_span_conflicts = 0
+        per_case_records: list[dict[str, Any]] = []
+
+        for case in dataset.cases:
+            if case.category not in category_stats:
+                category_order.append(case.category)
+                category_stats[case.category] = {
+                    "total": 0,
+                    "answerable_count": 0,
+                    "unanswerable_count": 0,
+                    "forbidden_case_count": 0,
+                    "query_any_hit_count": 0,
+                    "prompt_any_injection_count": 0,
+                    "query_forbidden_hit_count": 0,
+                    "prompt_forbidden_injection_count": 0,
+                    "graph_triggered_cases": 0,
+                }
+            cat_bucket = category_stats[case.category]
+            cat_bucket["total"] += 1
+
+            # Stage 1: Standalone knowledge query retrieval (top-10, no official lock suppression).
+            cleaned = case.query.strip()
+            query_candidates, query_graph_out = kb_reader.query_with_diagnostics(
+                cleaned,
+                use_graph=use_graph,
+                max_candidates=CASES_QUERY_TOP_K,
+                max_scalars=CASES_QUERY_MAX_SCALARS,
+            )
+            for cand in query_candidates:
+                total_query_candidates_checked += 1
+                if cand.lock_eligible is not False:
+                    lock_eligible_violations += 1
+
+            ranked_ids: list[str] = []
+            seen_ids: set[str] = set()
+            for cand in query_candidates:
+                if cand.entity_id not in seen_ids:
+                    seen_ids.add(cand.entity_id)
+                    ranked_ids.append(cand.entity_id)
+
+            if query_graph_out.triggered_count > 0:
+                cat_bucket["graph_triggered_cases"] += 1
+
+            # Stage 2: Translation prompt preparation + existing prompt filter (no K2 dependency).
+            to_chinese = case.direction == "en->zh"
+            prepared = translator.prepare_text(case.query)
+            locked = translator._lock_terms_with_references(
+                prepared,
+                to_chinese=to_chinese,
+                allow_plural_inflection=to_chinese,
+                allow_nfkc_spelling=True,
+                single_newline_paragraphs=True,
+            )
+            lock_idx = 2 if to_chinese else 1
+            locked_surfaces = tuple(
+                lock[lock_idx]
+                for lock in locked.locks
+                if len(lock) > lock_idx and lock[lock_idx]
+            )
+            ref_surfaces = official_source_surfaces(
+                locked.locks, locked.references, to_chinese=to_chinese
+            )
+            raw_prompt_cands, _prompt_graph_out = kb_reader.query_with_diagnostics(
+                prepared,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=ref_surfaces,
+                use_graph=use_graph,
+            )
+            for cand in raw_prompt_cands:
+                if cand.lock_eligible is not False:
+                    lock_eligible_violations += 1
+
+            prompt_candidates = prepare_prompt_domain_knowledge_candidates(
+                prepared,
+                raw_prompt_cands,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=ref_surfaces,
+            )
+            for cand in prompt_candidates:
+                total_prompt_candidates_checked += 1
+                if cand.lock_eligible is not False:
+                    lock_eligible_violations += 1
+                if _check_lock_span_conflict(prepared, locked_surfaces, cand):
+                    lock_span_conflicts += 1
+
+            prompt_ids = [cand.entity_id for cand in prompt_candidates]
+            any_query_hit = bool(ranked_ids)
+            any_prompt_injection = bool(prompt_ids)
+            if any_query_hit:
+                cat_bucket["query_any_hit_count"] += 1
+            if any_prompt_injection:
+                cat_bucket["prompt_any_injection_count"] += 1
+
+            case_ir: dict[str, float] | None = None
+            if case.answerable:
+                cat_bucket["answerable_count"] += 1
+                case_ir = _score_answerable_case(
+                    ranked_ids, case.expected_entity_ids, case.relevance
+                )
+                answerable_scores.append(case_ir)
+                scores_by_category.setdefault(case.category, []).append(case_ir)
+            else:
+                cat_bucket["unanswerable_count"] += 1
+
+            # Separate unanswerable false hits from forbidden-entity false hits.
+            is_unanswerable_bucket = (
+                case.category == "unanswerable"
+                or (not case.answerable and not case.forbidden_entity_ids)
+            )
+            if is_unanswerable_bucket:
+                unanswerable_total += 1
+                if any_query_hit:
+                    unanswerable_query_hits += 1
+                if any_prompt_injection:
+                    unanswerable_prompt_injections += 1
+                if any_query_hit or any_prompt_injection:
+                    unanswerable_hit_details.append(
+                        {
+                            "case_id": case.case_id,
+                            "category": case.category,
+                            "query_hit_ids": ranked_ids,
+                            "prompt_injected_ids": prompt_ids,
+                        }
+                    )
+
+            query_forbidden_ids: list[str] = []
+            prompt_forbidden_ids: list[str] = []
+            if case.forbidden_entity_ids:
+                forbidden_total += 1
+                cat_bucket["forbidden_case_count"] += 1
+                fcat = forbidden_by_cat.setdefault(
+                    case.category,
+                    {"total": 0, "query_false_hits": 0, "prompt_false_injections": 0},
+                )
+                fcat["total"] += 1
+                forbidden_set = set(case.forbidden_entity_ids)
+                query_forbidden_ids = [
+                    eid for eid in ranked_ids if eid in forbidden_set
+                ]
+                prompt_forbidden_ids = [
+                    eid for eid in prompt_ids if eid in forbidden_set
+                ]
+                if query_forbidden_ids:
+                    forbidden_query_hits += 1
+                    cat_bucket["query_forbidden_hit_count"] += 1
+                    fcat["query_false_hits"] += 1
+                if prompt_forbidden_ids:
+                    forbidden_prompt_injections += 1
+                    cat_bucket["prompt_forbidden_injection_count"] += 1
+                    fcat["prompt_false_injections"] += 1
+                if query_forbidden_ids or prompt_forbidden_ids:
+                    forbidden_hit_details.append(
+                        {
+                            "case_id": case.case_id,
+                            "category": case.category,
+                            "query_forbidden_ids": query_forbidden_ids,
+                            "prompt_forbidden_ids": prompt_forbidden_ids,
+                        }
+                    )
+
+            per_case_records.append(
+                {
+                    "case_id": case.case_id,
+                    "category": case.category,
+                    "direction": case.direction,
+                    "answerable": case.answerable,
+                    "query_ranked_ids": ranked_ids,
+                    "prompt_injected_ids": prompt_ids,
+                    "graph_triggers": query_graph_out.triggered_count,
+                    "ir": (
+                        {k: round(v, 6) for k, v in case_ir.items()}
+                        if case_ir is not None
+                        else None
+                    ),
+                    "query_forbidden_ids": query_forbidden_ids,
+                    "prompt_forbidden_ids": prompt_forbidden_ids,
+                }
+            )
+
+        # Latency measurement: deterministic order, single-thread sequential,
+        # 1 full-dataset warmup pass + >= min_latency_samples timed samples.
+        samples = [
+            (case.query.strip(), case.query, case.direction == "en->zh")
+            for case in dataset.cases
+        ]
+        for cleaned, _raw_text, _to_zh in samples:
+            _ = kb_reader.query_with_diagnostics(
+                cleaned,
+                use_graph=use_graph,
+                max_candidates=CASES_QUERY_TOP_K,
+                max_scalars=CASES_QUERY_MAX_SCALARS,
+            )
+
+        effective_passes = max(
+            iterations, math.ceil(min_latency_samples / max(1, len(samples)))
+        )
+        query_latencies_ms: list[float] = []
+        prompt_pipeline_latencies_ms: list[float] = []
+        for _ in range(effective_passes):
+            for cleaned, raw_text, to_chinese in samples:
+                tq0 = time.perf_counter()
+                _ = kb_reader.query_with_diagnostics(
+                    cleaned,
+                    use_graph=use_graph,
+                    max_candidates=CASES_QUERY_TOP_K,
+                    max_scalars=CASES_QUERY_MAX_SCALARS,
+                )
+                tq1 = time.perf_counter()
+                query_latencies_ms.append((tq1 - tq0) * 1000.0)
+
+                tp0 = time.perf_counter()
+                prepared = translator.prepare_text(raw_text)
+                locked = translator._lock_terms_with_references(
+                    prepared,
+                    to_chinese=to_chinese,
+                    allow_plural_inflection=to_chinese,
+                    allow_nfkc_spelling=True,
+                    single_newline_paragraphs=True,
+                )
+                lock_idx = 2 if to_chinese else 1
+                locked_surfaces = tuple(
+                    lock[lock_idx]
+                    for lock in locked.locks
+                    if len(lock) > lock_idx and lock[lock_idx]
+                )
+                ref_surfaces = official_source_surfaces(
+                    locked.locks, locked.references, to_chinese=to_chinese
+                )
+                raw_cands, _ = kb_reader.query_with_diagnostics(
+                    prepared,
+                    locked_surfaces=locked_surfaces,
+                    reference_surfaces=ref_surfaces,
+                    use_graph=use_graph,
+                )
+                _ = prepare_prompt_domain_knowledge_candidates(
+                    prepared,
+                    raw_cands,
+                    locked_surfaces=locked_surfaces,
+                    reference_surfaces=ref_surfaces,
+                )
+                tp1 = time.perf_counter()
+                prompt_pipeline_latencies_ms.append((tp1 - tp0) * 1000.0)
+
+        # Full-process steady-state and peak RSS at end of isolated workload.
+        gc.collect()
+        end_mem = _process_memory_mib()
+
+        by_category_report: dict[str, Any] = {}
+        ir_by_category: dict[str, Any] = {}
+        for cat in category_order:
+            bucket = category_stats[cat]
+            cat_scores = scores_by_category.get(cat, [])
+            cat_ir = _aggregate_ir_metrics(cat_scores) if cat_scores else None
+            if cat_ir is not None:
+                ir_by_category[cat] = cat_ir
+            total_c = max(1, bucket["total"])
+            cat_entry: dict[str, Any] = {
+                **bucket,
+                "ir_metrics": cat_ir,
+                "query_any_hit_rate": round(
+                    bucket["query_any_hit_count"] / total_c, 6
+                ),
+                "prompt_any_injection_rate": round(
+                    bucket["prompt_any_injection_count"] / total_c, 6
+                ),
+            }
+            if bucket["forbidden_case_count"] > 0:
+                fden = bucket["forbidden_case_count"]
+                cat_entry["query_forbidden_hit_rate"] = round(
+                    bucket["query_forbidden_hit_count"] / fden, 6
+                )
+                cat_entry["prompt_forbidden_injection_rate"] = round(
+                    bucket["prompt_forbidden_injection_count"] / fden, 6
+                )
+            by_category_report[cat] = cat_entry
+
+        unans_query_ci = _wilson_ci95(unanswerable_query_hits, unanswerable_total)
+        unans_prompt_ci = _wilson_ci95(
+            unanswerable_prompt_injections, unanswerable_total
+        )
+        forb_query_ci = _wilson_ci95(forbidden_query_hits, forbidden_total)
+        forb_prompt_ci = _wilson_ci95(forbidden_prompt_injections, forbidden_total)
+
+        forbidden_by_cat_report: dict[str, Any] = {}
+        for cat, counts in forbidden_by_cat.items():
+            q_ci = _wilson_ci95(counts["query_false_hits"], counts["total"])
+            p_ci = _wilson_ci95(counts["prompt_false_injections"], counts["total"])
+            forbidden_by_cat_report[cat] = {
+                "total": counts["total"],
+                "query_false_hits": counts["query_false_hits"],
+                "query_false_hit_rate": q_ci["rate"],
+                "query_false_hit_ci95": [q_ci["ci95_low"], q_ci["ci95_high"]],
+                "prompt_false_injections": counts["prompt_false_injections"],
+                "prompt_false_injection_rate": p_ci["rate"],
+                "prompt_false_injection_ci95": [p_ci["ci95_low"], p_ci["ci95_high"]],
+            }
+
+        return {
+            "arm": arm_name,
+            "use_graph": use_graph,
+            "cases_evaluated": len(dataset.cases),
+            "ir_metrics": {
+                "answerable_count": len(answerable_scores),
+                "ci_method": f"deterministic_bootstrap_percentile_95(seed={BOOTSTRAP_SEED},resamples={BOOTSTRAP_RESAMPLES})",
+                "overall": _aggregate_ir_metrics(answerable_scores),
+                "by_category": ir_by_category,
+            },
+            "safety": {
+                "ci_method": "wilson_score_95",
+                "unanswerable": {
+                    "total": unanswerable_total,
+                    "query_false_hits": unanswerable_query_hits,
+                    "query_false_hit_rate": unans_query_ci["rate"],
+                    "query_false_hit_ci95": [
+                        unans_query_ci["ci95_low"],
+                        unans_query_ci["ci95_high"],
+                    ],
+                    "prompt_false_injections": unanswerable_prompt_injections,
+                    "prompt_false_injection_rate": unans_prompt_ci["rate"],
+                    "prompt_false_injection_ci95": [
+                        unans_prompt_ci["ci95_low"],
+                        unans_prompt_ci["ci95_high"],
+                    ],
+                    "cases": unanswerable_hit_details,
+                },
+                "forbidden_entity": {
+                    "total": forbidden_total,
+                    "query_false_hits": forbidden_query_hits,
+                    "query_false_hit_rate": forb_query_ci["rate"],
+                    "query_false_hit_ci95": [
+                        forb_query_ci["ci95_low"],
+                        forb_query_ci["ci95_high"],
+                    ],
+                    "prompt_false_injections": forbidden_prompt_injections,
+                    "prompt_false_injection_rate": forb_prompt_ci["rate"],
+                    "prompt_false_injection_ci95": [
+                        forb_prompt_ci["ci95_low"],
+                        forb_prompt_ci["ci95_high"],
+                    ],
+                    "by_category": forbidden_by_cat_report,
+                    "cases": forbidden_hit_details,
+                },
+            },
+            "by_category": by_category_report,
+            "lock_isolation_integrity": {
+                "total_query_candidates_checked": total_query_candidates_checked,
+                "total_prompt_candidates_checked": total_prompt_candidates_checked,
+                "lock_eligible_violations": lock_eligible_violations,
+                "lock_span_conflicts": lock_span_conflicts,
+                "all_lock_eligible_false": lock_eligible_violations == 0,
+            },
+            "latency_ms": {
+                "concurrency": "single_thread_sequential",
+                "sample_order": "dataset_file_order",
+                "sample_count_per_pass": len(samples),
+                "warmup_passes": 1,
+                "warmup_samples": len(samples),
+                "iterations_requested": iterations,
+                "min_latency_samples": min_latency_samples,
+                "effective_passes": effective_passes,
+                "measured_samples": len(query_latencies_ms),
+                "query_p50_ms": round(_percentile(query_latencies_ms, 50.0), 3),
+                "query_p95_ms": round(_percentile(query_latencies_ms, 95.0), 3),
+                "query_mean_ms": round(
+                    sum(query_latencies_ms) / max(1, len(query_latencies_ms)), 3
+                ),
+                "query_max_ms": round(max(query_latencies_ms, default=0.0), 3),
+                "prompt_pipeline_p50_ms": round(
+                    _percentile(prompt_pipeline_latencies_ms, 50.0), 3
+                ),
+                "prompt_pipeline_p95_ms": round(
+                    _percentile(prompt_pipeline_latencies_ms, 95.0), 3
+                ),
+                "prompt_pipeline_mean_ms": round(
+                    sum(prompt_pipeline_latencies_ms)
+                    / max(1, len(prompt_pipeline_latencies_ms)),
+                    3,
+                ),
+            },
+            "memory_mib": {
+                "pid": os.getpid(),
+                "isolated_process": True,
+                "graph_loaded": use_graph,
+                "graph_node_count": graph_node_count,
+                "graph_edge_count": graph_edge_count,
+                "startup_rss_mib": startup_mem["steady_state_rss_mib"],
+                "steady_state_rss_mib": end_mem["steady_state_rss_mib"],
+                "peak_rss_mib": end_mem["peak_rss_mib"],
+                "peak_rss_vmhwm_mib": end_mem["peak_rss_vmhwm_mib"],
+                "peak_rss_ru_maxrss_mib": end_mem["peak_rss_ru_maxrss_mib"],
+                "rss_source": end_mem["rss_source"],
+                "kb_file_size_mib": round(
+                    knowledge_db_path.stat().st_size / (1024.0 * 1024.0), 4
+                ),
+                "terms_file_size_mib": round(
+                    terms_db_path.stat().st_size / (1024.0 * 1024.0), 4
+                ),
+            },
+            "cases": per_case_records,
+        }
+    finally:
+        kb_reader.close()
+
+
+def _spawn_cases_arm_worker(
+    *,
+    arm_name: str,
+    terms_db_path: Path,
+    knowledge_db_path: Path,
+    cases_path: Path,
+    iterations: int,
+    min_latency_samples: int,
+) -> dict[str, Any]:
+    """Run one cases evaluation arm in a fresh isolated Python subprocess."""
+    with tempfile.TemporaryDirectory(prefix=f"wuwaterm-cases-{arm_name}-") as tmp:
+        out_path = Path(tmp) / f"{arm_name}.json"
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--terms-db",
+            str(terms_db_path),
+            "--knowledge-db",
+            str(knowledge_db_path),
+            "--cases",
+            str(cases_path),
+            "--iterations",
+            str(iterations),
+            "--min-latency-samples",
+            str(min_latency_samples),
+            "--_cases-worker-arm",
+            arm_name,
+            "--_cases-worker-out",
+            str(out_path),
+        ]
+        proc = subprocess.run(
+            cmd,
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"isolated cases worker ({arm_name}) failed with exit code {proc.returncode}: "
+                f"{proc.stderr.strip() or proc.stdout.strip()}"
+            )
+        return json.loads(out_path.read_text(encoding="utf-8"))
+
+
+def evaluate_cases_offline(
+    *,
+    terms_db_path: Path,
+    knowledge_db_path: Path,
+    cases_path: Path,
+    mode: str = "real",
+    retrieval_mode: str = "lexical",
+    iterations: int = 5,
+    min_latency_samples: int = DEFAULT_MIN_LATENCY_SAMPLES,
+) -> dict[str, Any]:
+    """Evaluate a frozen simulated player query cases file with process-isolated arms."""
+    if retrieval_mode != "lexical":
+        raise ValueError(
+            f"--cases currently supports --mode lexical only (got {retrieval_mode!r})"
+        )
+    dataset = load_cases_dataset(cases_path)
+    run_timestamp_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    terms_sha256 = compute_file_sha256(terms_db_path)
+    kb_sha256 = compute_file_sha256(knowledge_db_path)
+    terms_revision = compute_terms_db_revision(terms_db_path)
+    with KnowledgeBaseReader(
+        knowledge_db_path, expected_terms_db_revision=terms_revision
+    ) as reader:
+        kb_metadata = reader.metadata
+
+    arms: dict[str, dict[str, Any]] = {}
+    for arm_name in ("lexical_only", "lexical_graph"):
+        arms[arm_name] = _spawn_cases_arm_worker(
+            arm_name=arm_name,
+            terms_db_path=terms_db_path,
+            knowledge_db_path=knowledge_db_path,
+            cases_path=cases_path,
+            iterations=iterations,
+            min_latency_samples=min_latency_samples,
+        )
+
+    lex_only = arms["lexical_only"]
+    lex_graph = arms["lexical_graph"]
+    comparison: dict[str, Any] = {
+        "ir_delta_graph_minus_lexical": {
+            key: round(
+                lex_graph["ir_metrics"]["overall"][key]["mean"]
+                - lex_only["ir_metrics"]["overall"][key]["mean"],
+                6,
+            )
+            for key in (
+                "recall_at_1",
+                "recall_at_3",
+                "recall_at_5",
+                "recall_at_10",
+                "mrr",
+                "ndcg_at_10",
+            )
+        },
+        "unanswerable_query_false_hit_rate_delta": round(
+            lex_graph["safety"]["unanswerable"]["query_false_hit_rate"]
+            - lex_only["safety"]["unanswerable"]["query_false_hit_rate"],
+            6,
+        ),
+        "unanswerable_prompt_false_injection_rate_delta": round(
+            lex_graph["safety"]["unanswerable"]["prompt_false_injection_rate"]
+            - lex_only["safety"]["unanswerable"]["prompt_false_injection_rate"],
+            6,
+        ),
+        "forbidden_query_false_hit_rate_delta": round(
+            lex_graph["safety"]["forbidden_entity"]["query_false_hit_rate"]
+            - lex_only["safety"]["forbidden_entity"]["query_false_hit_rate"],
+            6,
+        ),
+        "forbidden_prompt_false_injection_rate_delta": round(
+            lex_graph["safety"]["forbidden_entity"]["prompt_false_injection_rate"]
+            - lex_only["safety"]["forbidden_entity"]["prompt_false_injection_rate"],
+            6,
+        ),
+        "query_p50_ms_delta": round(
+            lex_graph["latency_ms"]["query_p50_ms"]
+            - lex_only["latency_ms"]["query_p50_ms"],
+            3,
+        ),
+        "query_p95_ms_delta": round(
+            lex_graph["latency_ms"]["query_p95_ms"]
+            - lex_only["latency_ms"]["query_p95_ms"],
+            3,
+        ),
+        "peak_rss_mib_delta": round(
+            lex_graph["memory_mib"]["peak_rss_mib"]
+            - lex_only["memory_mib"]["peak_rss_mib"],
+            4,
+        ),
+        "steady_state_rss_mib_delta": round(
+            lex_graph["memory_mib"]["steady_state_rss_mib"]
+            - lex_only["memory_mib"]["steady_state_rss_mib"],
+            4,
+        ),
+    }
+
+    category_counts: dict[str, int] = {}
+    direction_counts: dict[str, int] = {}
+    for case in dataset.cases:
+        category_counts[case.category] = category_counts.get(case.category, 0) + 1
+        direction_counts[case.direction] = direction_counts.get(case.direction, 0) + 1
+
+    gates_passed = all(
+        arm["lock_isolation_integrity"]["all_lock_eligible_false"]
+        for arm in arms.values()
+    )
+
+    return {
+        "schema_version": CASES_SCHEMA_VERSION,
+        "mode": mode,
+        "retrieval_mode": retrieval_mode,
+        "run_timestamp_utc": run_timestamp_utc,
+        "gates_passed": gates_passed,
+        "dataset": {
+            "name": dataset.dataset,
+            "label": dataset.label,
+            "schema_version": dataset.schema_version,
+            "wutheringdata_commit": dataset.wutheringdata_commit,
+            "sha256": dataset.sha256,
+            "total_cases": len(dataset.cases),
+            "answerable_cases": sum(1 for c in dataset.cases if c.answerable),
+            "unanswerable_cases": sum(1 for c in dataset.cases if not c.answerable),
+            "forbidden_cases": sum(
+                1 for c in dataset.cases if bool(c.forbidden_entity_ids)
+            ),
+            "category_counts": category_counts,
+            "direction_counts": direction_counts,
+        },
+        "databases": {
+            "terms_db_sha256": terms_sha256,
+            "terms_db_revision": terms_revision,
+            "knowledge_db_sha256": kb_sha256,
+            "knowledge_db_metadata": kb_metadata,
+        },
+        "environment": {
+            "python_version": platform.python_version(),
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "cpu_count": os.cpu_count(),
+        },
+        "arms": arms,
+        "comparison": comparison,
+    }
+
+
+def _fmt_metric_ci(metric: dict[str, float]) -> str:
+    return (
+        f"{metric['mean'] * 100:.2f}% "
+        f"[{metric['ci95_low'] * 100:.2f}%, {metric['ci95_high'] * 100:.2f}%]"
+    )
+
+
+def _fmt_rate_ci(hits: int, total: int, rate: float, ci95: list[float]) -> str:
+    return (
+        f"{hits}/{total} ({rate * 100:.2f}%, "
+        f"95% CI [{ci95[0] * 100:.2f}%, {ci95[1] * 100:.2f}%])"
+    )
+
+
+def format_cases_markdown_report(report: dict[str, Any]) -> str:
+    """Format a --cases offline RAG evaluation report as Markdown."""
+    ds = report["dataset"]
+    dbs = report["databases"]
+    env = report["environment"]
+    arms = report["arms"]
+    lex = arms["lexical_only"]
+    gr = arms["lexical_graph"]
+    status = "PASS" if report["gates_passed"] else "FAIL"
+
+    lines = [
+        f"# WuwaTerm 离线检索评估报告 — {ds['label']}（{report['mode']} / {status}）",
+        "",
+        f"- 评估时间（UTC）：`{report['run_timestamp_utc']}`",
+        f"- 数据集：`{ds['name']}`（{ds['label']}，共 {ds['total_cases']} 条，可回答 {ds['answerable_cases']} 条，不可回答 {ds['unanswerable_cases']} 条）",
+        f"- 数据集 SHA-256：`{ds['sha256']}`",
+        f"- 上游基准提交：`{ds['wutheringdata_commit']}`",
+        f"- `terms.db` SHA-256：`{dbs['terms_db_sha256']}`（revision: `{dbs['terms_db_revision']}`）",
+        f"- `knowledge.db` SHA-256：`{dbs['knowledge_db_sha256']}`",
+        f"- 运行环境：Python `{env['python_version']}` / `{env['platform']}` / CPU `{env['cpu_count']}`",
+        (
+            f"- 锁词隔离硬门禁（`lock_eligible == False`）："
+            f"纯词法违规 `{lex['lock_isolation_integrity']['lock_eligible_violations']}`，"
+            f"词法 + 图谱违规 `{gr['lock_isolation_integrity']['lock_eligible_violations']}`"
+        ),
+        "",
+        "## 总体检索质量对比（可回答样本，含 95% 自助法置信区间）",
+        "",
+        "| 指标 | 纯词法 (`lexical_only`) | 词法 + 图谱 (`lexical_graph`) | 差值 (图谱 - 纯词法) |",
+        "| --- | --- | --- | --- |",
+    ]
+
+    metric_labels = (
+        ("recall_at_1", "Recall@1"),
+        ("recall_at_3", "Recall@3"),
+        ("recall_at_5", "Recall@5"),
+        ("recall_at_10", "Recall@10"),
+        ("mrr", "MRR"),
+        ("ndcg_at_10", "nDCG@10"),
+    )
+    deltas = report["comparison"]["ir_delta_graph_minus_lexical"]
+    for key, label in metric_labels:
+        lines.append(
+            f"| {label} | {_fmt_metric_ci(lex['ir_metrics']['overall'][key])} | "
+            f"{_fmt_metric_ci(gr['ir_metrics']['overall'][key])} | "
+            f"{deltas[key] * 100:+.2f}pp |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 分类别检索质量（纯词法 vs 词法 + 图谱）",
+            "",
+            "| 类别 | 模式 | 样本数 | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | nDCG@10 | 图谱触发条数 |",
+            "| --- | --- | ---: | --- | --- | --- | --- | --- | --- | ---: |",
+        ]
+    )
+    for cat in lex["by_category"]:
+        for arm_label, arm in (("纯词法", lex), ("词法 + 图谱", gr)):
+            entry = arm["by_category"][cat]
+            ir = entry["ir_metrics"]
+            if ir is None:
+                lines.append(
+                    f"| `{cat}` | {arm_label} | {entry['total']} | N/A | N/A | N/A | N/A | N/A | N/A | "
+                    f"{entry['graph_triggered_cases']} |"
+                )
+            else:
+                lines.append(
+                    f"| `{cat}` | {arm_label} | {entry['answerable_count']} | "
+                    f"{ir['recall_at_1']['mean'] * 100:.2f}% | "
+                    f"{ir['recall_at_3']['mean'] * 100:.2f}% | "
+                    f"{ir['recall_at_5']['mean'] * 100:.2f}% | "
+                    f"{ir['recall_at_10']['mean'] * 100:.2f}% | "
+                    f"{ir['mrr']['mean'] * 100:.2f}% | "
+                    f"{ir['ndcg_at_10']['mean'] * 100:.2f}% | "
+                    f"{entry['graph_triggered_cases']} |"
+                )
+
+    lines.extend(
+        [
+            "",
+            "## 误命中与错误注入（无答案 vs 禁止实体；查询结果 vs 提示词筛选后）",
+            "",
+            "| 口径 | 模式 | 查询结果误命中 | 提示词筛选后错误注入 |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    for arm_label, arm in (("纯词法 (`lexical_only`)", lex), ("词法 + 图谱 (`lexical_graph`)", gr)):
+        u = arm["safety"]["unanswerable"]
+        f = arm["safety"]["forbidden_entity"]
+        lines.append(
+            f"| 无答案（`unanswerable`） | {arm_label} | "
+            f"{_fmt_rate_ci(u['query_false_hits'], u['total'], u['query_false_hit_rate'], u['query_false_hit_ci95'])} | "
+            f"{_fmt_rate_ci(u['prompt_false_injections'], u['total'], u['prompt_false_injection_rate'], u['prompt_false_injection_ci95'])} |"
+        )
+        lines.append(
+            f"| 禁止实体（`forbidden_entity` 全部） | {arm_label} | "
+            f"{_fmt_rate_ci(f['query_false_hits'], f['total'], f['query_false_hit_rate'], f['query_false_hit_ci95'])} | "
+            f"{_fmt_rate_ci(f['prompt_false_injections'], f['total'], f['prompt_false_injection_rate'], f['prompt_false_injection_ci95'])} |"
+        )
+        for fcat, fc in f["by_category"].items():
+            lines.append(
+                f"| 禁止实体（`{fcat}`） | {arm_label} | "
+                f"{_fmt_rate_ci(fc['query_false_hits'], fc['total'], fc['query_false_hit_rate'], fc['query_false_hit_ci95'])} | "
+                f"{_fmt_rate_ci(fc['prompt_false_injections'], fc['total'], fc['prompt_false_injection_rate'], fc['prompt_false_injection_ci95'])} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## 延迟与独立进程完整内存（RSS）",
+            "",
+            "| 模式 | 子进程 PID | 预热 / 计时样本 | 并发方式 | 查询延迟 P50 / P95 (ms) | 提示词链路 P50 / P95 (ms) | 峰值 RSS (`VmHWM`/`ru_maxrss`) | 稳态 RSS (`VmRSS`) |",
+            "| --- | ---: | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for arm_label, arm in (("纯词法 (`lexical_only`)", lex), ("词法 + 图谱 (`lexical_graph`)", gr)):
+        lat = arm["latency_ms"]
+        mem = arm["memory_mib"]
+        lines.append(
+            f"| {arm_label} | `{mem['pid']}` | "
+            f"{lat['warmup_samples']} / {lat['measured_samples']} ({lat['effective_passes']} passes) | "
+            f"`{lat['concurrency']}` | "
+            f"{lat['query_p50_ms']:.3f} / {lat['query_p95_ms']:.3f} | "
+            f"{lat['prompt_pipeline_p50_ms']:.3f} / {lat['prompt_pipeline_p95_ms']:.3f} | "
+            f"{mem['peak_rss_mib']:.2f} MiB (ru_maxrss: {mem['peak_rss_ru_maxrss_mib']:.2f} MiB) | "
+            f"{mem['steady_state_rss_mib']:.2f} MiB |"
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
 def format_markdown_report(report: dict[str, Any]) -> str:
     """Format an offline RAG evaluation report as a concise Markdown summary."""
+    if report.get("schema_version") == CASES_SCHEMA_VERSION:
+        return format_cases_markdown_report(report)
     neg = report["ordinary_word_false_lock"]
     rec = report["domain_recall"]
     iso = report["lock_isolation_integrity"]
@@ -1421,6 +2575,37 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Path to companion knowledge.db (default: sibling knowledge.db of terms-db).",
+    )
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        default=None,
+        help=(
+            "Path to frozen simulated player query cases JSON file. When provided, "
+            "skips synthetic/template case generation and runs isolated lexical-only "
+            "vs lexical+graph evaluation."
+        ),
+    )
+    parser.add_argument(
+        "--min-latency-samples",
+        type=int,
+        default=DEFAULT_MIN_LATENCY_SAMPLES,
+        help=(
+            "Minimum timed query samples after warmup in --cases mode "
+            f"(default: {DEFAULT_MIN_LATENCY_SAMPLES})."
+        ),
+    )
+    parser.add_argument(
+        "--_cases-worker-arm",
+        choices=("lexical_only", "lexical_graph"),
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--_cases-worker-out",
+        type=Path,
+        default=None,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--mode",
@@ -1550,54 +2735,134 @@ def _resolve_encoder_from_args(args: argparse.Namespace) -> VectorEncoder | None
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    raw_quant = (
-        args.vec_quantization
-        if args.vec_quantization is not None
-        else ("fp32" if args.vec_backend == "sqlite-vec" else "int8")
-    )
-    quant: QuantizationMode = "int8" if raw_quant == "int8" else "fp32"
-    try:
-        encoder = _resolve_encoder_from_args(args)
-    except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
 
-    if args.synthetic:
-        report = run_synthetic_eval(
-            iterations=args.iterations,
-            retrieval_mode=args.mode,
-            encoder=encoder,
-            vector_backend_name=args.vec_backend,
-            vector_dim=args.vec_dim,
-            vector_quantization=quant,
-        )
+    if args._cases_worker_arm is not None:
+        if args.cases is None or args.terms_db is None or args.knowledge_db is None:
+            print(
+                "error: --_cases-worker-arm requires --cases, --terms-db, and --knowledge-db",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            dataset = load_cases_dataset(args.cases)
+            arm_report = _run_cases_arm_in_process(
+                arm_name=args._cases_worker_arm,
+                use_graph=(args._cases_worker_arm == "lexical_graph"),
+                terms_db_path=args.terms_db,
+                knowledge_db_path=args.knowledge_db,
+                dataset=dataset,
+                iterations=args.iterations,
+                min_latency_samples=args.min_latency_samples,
+            )
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        serialized = json.dumps(arm_report, ensure_ascii=False)
+        if args._cases_worker_out is not None:
+            args._cases_worker_out.parent.mkdir(parents=True, exist_ok=True)
+            args._cases_worker_out.write_text(serialized + "\n", encoding="utf-8")
+        else:
+            print(serialized)
+        return 0
+
+    if args.cases is not None:
+        if args.mode != "lexical":
+            print(
+                f"error: --cases currently supports --mode lexical only (got {args.mode!r})",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            _ = load_cases_dataset(args.cases)
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+        if args.synthetic:
+            with tempfile.TemporaryDirectory(prefix="wuwaterm-eval-cases-syn-") as tmp:
+                syn_terms, syn_kb = _build_synthetic_fixture(Path(tmp))
+                report = evaluate_cases_offline(
+                    terms_db_path=syn_terms,
+                    knowledge_db_path=syn_kb,
+                    cases_path=args.cases,
+                    mode="synthetic",
+                    retrieval_mode=args.mode,
+                    iterations=args.iterations,
+                    min_latency_samples=args.min_latency_samples,
+                )
+        else:
+            terms_path = args.terms_db or (ROOT / "data" / "terms.db")
+            kb_path = args.knowledge_db or terms_path.with_name("knowledge.db")
+            if not terms_path.is_file() or terms_path.stat().st_size == 0:
+                print(
+                    f"error: terms database missing or empty: {terms_path.name}",
+                    file=sys.stderr,
+                )
+                return 2
+            if not kb_path.is_file() or kb_path.stat().st_size == 0:
+                print(
+                    f"error: companion knowledge database missing or empty: {kb_path.name}",
+                    file=sys.stderr,
+                )
+                return 2
+            report = evaluate_cases_offline(
+                terms_db_path=terms_path,
+                knowledge_db_path=kb_path,
+                cases_path=args.cases,
+                mode="real",
+                retrieval_mode=args.mode,
+                iterations=args.iterations,
+                min_latency_samples=args.min_latency_samples,
+            )
     else:
-        terms_path = args.terms_db or (ROOT / "data" / "terms.db")
-        kb_path = args.knowledge_db or terms_path.with_name("knowledge.db")
-        if not terms_path.is_file() or terms_path.stat().st_size == 0:
-            print(
-                f"error: terms database missing or empty: {terms_path.name}",
-                file=sys.stderr,
-            )
-            return 2
-        if not kb_path.is_file() or kb_path.stat().st_size == 0:
-            print(
-                f"error: companion knowledge database missing or empty: {kb_path.name}",
-                file=sys.stderr,
-            )
-            return 2
-        report = evaluate_offline_rag(
-            terms_db_path=terms_path,
-            knowledge_db_path=kb_path,
-            mode="real",
-            iterations=args.iterations,
-            retrieval_mode=args.mode,
-            encoder=encoder,
-            vector_backend_name=args.vec_backend,
-            vector_dim=args.vec_dim,
-            vector_quantization=quant,
-            vector_index_dir=args.vector_index_dir,
+        raw_quant = (
+            args.vec_quantization
+            if args.vec_quantization is not None
+            else ("fp32" if args.vec_backend == "sqlite-vec" else "int8")
         )
+        quant: QuantizationMode = "int8" if raw_quant == "int8" else "fp32"
+        try:
+            encoder = _resolve_encoder_from_args(args)
+        except Exception as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+        if args.synthetic:
+            report = run_synthetic_eval(
+                iterations=args.iterations,
+                retrieval_mode=args.mode,
+                encoder=encoder,
+                vector_backend_name=args.vec_backend,
+                vector_dim=args.vec_dim,
+                vector_quantization=quant,
+            )
+        else:
+            terms_path = args.terms_db or (ROOT / "data" / "terms.db")
+            kb_path = args.knowledge_db or terms_path.with_name("knowledge.db")
+            if not terms_path.is_file() or terms_path.stat().st_size == 0:
+                print(
+                    f"error: terms database missing or empty: {terms_path.name}",
+                    file=sys.stderr,
+                )
+                return 2
+            if not kb_path.is_file() or kb_path.stat().st_size == 0:
+                print(
+                    f"error: companion knowledge database missing or empty: {kb_path.name}",
+                    file=sys.stderr,
+                )
+                return 2
+            report = evaluate_offline_rag(
+                terms_db_path=terms_path,
+                knowledge_db_path=kb_path,
+                mode="real",
+                iterations=args.iterations,
+                retrieval_mode=args.mode,
+                encoder=encoder,
+                vector_backend_name=args.vec_backend,
+                vector_dim=args.vec_dim,
+                vector_quantization=quant,
+                vector_index_dir=args.vector_index_dir,
+            )
 
     json_text = json.dumps(report, ensure_ascii=False, indent=2)
     md_text = format_markdown_report(report)

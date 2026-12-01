@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -284,3 +286,424 @@ def test_eval_rag_offline_forwards_onnx_pooling_flag(
         eval_rag_offline._parse_args(
             ["--synthetic", "--mode", "hybrid", "--onnx-pooling", "invalid"]
         )
+
+
+def test_frozen_player_queries_v1_integrity() -> None:
+    """Validate frozen v1 dataset structure, counts, schema, and exact SHA-256."""
+    fixture_path = ROOT / "tests" / "fixtures" / "rag-player-queries-v1.json"
+    assert fixture_path.is_file()
+    raw_bytes = fixture_path.read_bytes()
+    actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    expected_sha256 = eval_rag_offline.FROZEN_PLAYER_QUERIES_V1_SHA256
+    assert actual_sha256 == expected_sha256
+    assert expected_sha256 not in raw_bytes.decode("utf-8")
+
+    dataset = eval_rag_offline.load_cases_dataset(fixture_path)
+    assert dataset.sha256 == expected_sha256
+    assert dataset.dataset == "rag-player-queries-v1"
+    assert dataset.schema_version == "1.0"
+    assert dataset.label == "独立编写的模拟玩家表达"
+    assert "真实玩家查询" not in raw_bytes.decode("utf-8")
+    assert dataset.wutheringdata_commit == "9218d612ad815e398e064e577e42aaf878899968"
+    assert len(dataset.cases) == 120
+
+    by_category: dict[str, int] = {}
+    by_direction: dict[str, int] = {}
+    seen_ids: set[str] = set()
+    for case in dataset.cases:
+        assert case.case_id not in seen_ids
+        seen_ids.add(case.case_id)
+        by_category[case.category] = by_category.get(case.category, 0) + 1
+        by_direction[case.direction] = by_direction.get(case.direction, 0) + 1
+        assert case.annotator.startswith("blind-annotator (")
+        assert set(case.relevance.keys()) == set(case.expected_entity_ids)
+        assert not (set(case.expected_entity_ids) & set(case.forbidden_entity_ids))
+        if case.category == "unanswerable":
+            assert case.answerable is False
+            assert case.expected_entity_ids == ()
+            assert case.forbidden_entity_ids == ()
+        elif case.category == "homograph_common_word":
+            assert case.answerable is False
+            assert case.expected_entity_ids == ()
+            assert len(case.forbidden_entity_ids) >= 1
+        else:
+            assert case.answerable is True
+            assert len(case.expected_entity_ids) >= 1
+
+    assert by_category == {
+        cat: 20 for cat in eval_rag_offline.EXPECTED_PLAYER_QUERY_CATEGORIES
+    }
+    assert by_direction == {"zh->en": 60, "en->zh": 60}
+
+
+def test_cases_ranking_metrics_and_confidence_intervals() -> None:
+    """Verify Recall@K, MRR, graded nDCG@10, bootstrap CI, and Wilson CI math."""
+    relevance = {"e1": 3, "e2": 1}
+    expected = ("e1", "e2")
+
+    perfect = eval_rag_offline._score_answerable_case(["e1", "e2", "e3"], expected, relevance)
+    assert perfect["recall_at_1"] == pytest.approx(0.5)
+    assert perfect["recall_at_3"] == pytest.approx(1.0)
+    assert perfect["recall_at_5"] == pytest.approx(1.0)
+    assert perfect["recall_at_10"] == pytest.approx(1.0)
+    assert perfect["mrr"] == pytest.approx(1.0)
+    assert perfect["ndcg_at_10"] == pytest.approx(1.0)
+
+    swapped = eval_rag_offline._score_answerable_case(["x", "e2", "e1"], expected, relevance)
+    assert swapped["recall_at_1"] == pytest.approx(0.0)
+    assert swapped["recall_at_3"] == pytest.approx(1.0)
+    assert swapped["mrr"] == pytest.approx(0.5)
+    assert 0.0 < swapped["ndcg_at_10"] < 1.0
+
+    missed = eval_rag_offline._score_answerable_case(["x", "y"], expected, relevance)
+    assert missed["recall_at_10"] == 0.0
+    assert missed["mrr"] == 0.0
+    assert missed["ndcg_at_10"] == 0.0
+
+    # Deterministic bootstrap CI stays within [0, 1] and is reproducible.
+    ci_a = eval_rag_offline._bootstrap_mean_ci95([0.0, 0.5, 1.0, 1.0])
+    ci_b = eval_rag_offline._bootstrap_mean_ci95([0.0, 0.5, 1.0, 1.0])
+    assert ci_a == ci_b
+    assert 0.0 <= ci_a["ci95_low"] <= ci_a["mean"] <= ci_a["ci95_high"] <= 1.0
+
+    # Wilson 95% CI handles 0/20 non-degenerately.
+    w_zero = eval_rag_offline._wilson_ci95(0, 20)
+    assert w_zero["rate"] == 0.0
+    assert w_zero["ci95_low"] == 0.0
+    assert 0.10 < w_zero["ci95_high"] < 0.25
+
+
+def _write_synthetic_cases_file(path: Path) -> Path:
+    payload = {
+        "schema_version": "1.0",
+        "dataset": "synthetic-smoke-v1",
+        "label": "独立编写的模拟玩家表达",
+        "wutheringdata_commit": "synthetic-eval-commit",
+        "cases": [
+            {
+                "id": "ns-01",
+                "category": "nickname_slang",
+                "query": "夜归军团的先锋负责侦察前线。",
+                "direction": "zh->en",
+                "expected_entity_ids": ["term:850086"],
+                "relevance": {"term:850086": 3},
+                "forbidden_entity_ids": [],
+                "answerable": True,
+                "rationale": "Alias match for Midnight Rangers.",
+                "annotator": "synthetic-test (unit)",
+            },
+            {
+                "id": "cs-01",
+                "category": "code_switched",
+                "query": "这套声骸给 Glacio 冷凝增伤挺明显的。",
+                "direction": "zh->en",
+                "expected_entity_ids": ["element:1"],
+                "relevance": {"element:1": 3},
+                "forbidden_entity_ids": [],
+                "answerable": True,
+                "rationale": "Code-switched Glacio/冷凝.",
+                "annotator": "synthetic-test (unit)",
+            },
+            {
+                "id": "id-01",
+                "category": "indirect_description",
+                "query": "Equip Emerald of Genesis for better energy regen.",
+                "direction": "en->zh",
+                "expected_entity_ids": ["weapon:21020011"],
+                "relevance": {"weapon:21020011": 3},
+                "forbidden_entity_ids": [],
+                "answerable": True,
+                "rationale": "Weapon entity lookup.",
+                "annotator": "synthetic-test (unit)",
+            },
+            {
+                "id": "hw-01",
+                "category": "homograph_common_word",
+                "query": "今天晚饭吃香椿炒蛋。",
+                "direction": "zh->en",
+                "expected_entity_ids": [],
+                "relevance": {},
+                "forbidden_entity_ids": ["resonator:1603"],
+                "answerable": False,
+                "rationale": "Everyday food homograph for 椿.",
+                "annotator": "synthetic-test (unit)",
+            },
+            {
+                "id": "er-01",
+                "category": "entity_relation",
+                "query": "黑海岸的椿施放了执花。",
+                "direction": "zh->en",
+                "expected_entity_ids": ["resonator:1603", "skill:bloom_bearer"],
+                "relevance": {"resonator:1603": 3, "skill:bloom_bearer": 2},
+                "forbidden_entity_ids": ["resonator:1699"],
+                "answerable": True,
+                "rationale": "Black Shores + Camellya + Bloom Bearer relation.",
+                "annotator": "synthetic-test (unit)",
+            },
+            {
+                "id": "ua-01",
+                "category": "unanswerable",
+                "query": "请问双平台充值保底机制怎么继承？",
+                "direction": "zh->en",
+                "expected_entity_ids": [],
+                "relevance": {},
+                "forbidden_entity_ids": [],
+                "answerable": False,
+                "rationale": "Out-of-KB platform/gacha question.",
+                "annotator": "synthetic-test (unit)",
+            },
+        ],
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def test_eval_rag_offline_cases_mode_synthetic_smoke(tmp_path: Path) -> None:
+    """Smoke-test --cases end-to-end on synthetic DB with isolated child processes."""
+    terms_db, kb_db = eval_rag_offline._build_synthetic_fixture(tmp_path / "db")
+    cases_path = _write_synthetic_cases_file(tmp_path / "cases.json")
+    json_out = tmp_path / "cases_report.json"
+    md_out = tmp_path / "cases_report.md"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--terms-db",
+            str(terms_db),
+            "--knowledge-db",
+            str(kb_db),
+            "--mode",
+            "lexical",
+            "--cases",
+            str(cases_path),
+            "--iterations",
+            "1",
+            "--strict",
+            "--format",
+            "json",
+            "--json-out",
+            str(json_out),
+            "--markdown-out",
+            str(md_out),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert proc.stderr == ""
+    report = json.loads(proc.stdout)
+    assert report == json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["schema_version"] == eval_rag_offline.CASES_SCHEMA_VERSION
+    assert report["mode"] == "real"
+    assert report["retrieval_mode"] == "lexical"
+    assert report["gates_passed"] is True
+    assert report["dataset"]["total_cases"] == 6
+    assert report["dataset"]["sha256"] == hashlib.sha256(cases_path.read_bytes()).hexdigest()
+    assert report["databases"]["terms_db_sha256"]
+    assert report["databases"]["knowledge_db_sha256"]
+
+    arms = report["arms"]
+    assert set(arms.keys()) == {"lexical_only", "lexical_graph"}
+    lex_only = arms["lexical_only"]
+    lex_graph = arms["lexical_graph"]
+
+    # Each arm runs in its own fresh isolated subprocess.
+    assert lex_only["memory_mib"]["isolated_process"] is True
+    assert lex_graph["memory_mib"]["isolated_process"] is True
+    assert lex_only["memory_mib"]["pid"] != lex_graph["memory_mib"]["pid"]
+    assert lex_only["memory_mib"]["pid"] != os.getpid()
+    assert lex_only["memory_mib"]["graph_loaded"] is False
+    assert lex_graph["memory_mib"]["graph_loaded"] is True
+
+    for arm_name, arm in (("lexical_only", lex_only), ("lexical_graph", lex_graph)):
+        # No template cases generated.
+        assert arm["cases_evaluated"] == 6
+        # IR metrics with 95% CIs.
+        overall = arm["ir_metrics"]["overall"]
+        for metric_key in (
+            "recall_at_1",
+            "recall_at_3",
+            "recall_at_5",
+            "recall_at_10",
+            "mrr",
+            "ndcg_at_10",
+        ):
+            m = overall[metric_key]
+            assert 0.0 <= m["ci95_low"] <= m["mean"] <= m["ci95_high"] <= 1.0, (
+                arm_name,
+                metric_key,
+                m,
+            )
+        assert overall["recall_at_10"]["mean"] > 0.5
+        # All 6 categories reported.
+        assert set(arm["by_category"].keys()) == set(
+            eval_rag_offline.EXPECTED_PLAYER_QUERY_CATEGORIES
+        )
+        # Unanswerable & forbidden separated, and query vs prompt separated.
+        unans = arm["safety"]["unanswerable"]
+        forb = arm["safety"]["forbidden_entity"]
+        assert unans["total"] == 1
+        assert unans["query_false_hits"] == 0
+        assert unans["prompt_false_injections"] == 0
+        assert forb["total"] == 2
+        assert forb["query_false_hits"] == 0
+        assert forb["prompt_false_injections"] == 0
+        assert set(forb["by_category"].keys()) == {"homograph_common_word", "entity_relation"}
+        # Lock isolation hard gate.
+        iso = arm["lock_isolation_integrity"]
+        assert iso["lock_eligible_violations"] == 0
+        assert iso["all_lock_eligible_false"] is True
+        assert iso["total_query_candidates_checked"] > 0
+        # Latency >= 200 samples guaranteed after warmup even with --iterations 1.
+        lat = arm["latency_ms"]
+        assert lat["concurrency"] == "single_thread_sequential"
+        assert lat["warmup_samples"] == 6
+        assert lat["measured_samples"] >= 200
+        assert lat["query_p95_ms"] >= lat["query_p50_ms"] >= 0.0
+        assert lat["prompt_pipeline_p95_ms"] >= lat["prompt_pipeline_p50_ms"] >= 0.0
+        # Full-process RSS telemetry.
+        mem = arm["memory_mib"]
+        assert mem["peak_rss_mib"] > 0.0
+        assert mem["steady_state_rss_mib"] > 0.0
+        assert mem["peak_rss_mib"] >= mem["steady_state_rss_mib"]
+
+    # Graph arm triggers 1-hop boost on er-01 while pure lexical has 0 graph triggers.
+    assert lex_only["by_category"]["entity_relation"]["graph_triggered_cases"] == 0
+    assert lex_graph["by_category"]["entity_relation"]["graph_triggered_cases"] >= 1
+
+    # Markdown report checks.
+    md = md_out.read_text(encoding="utf-8")
+    assert "独立编写的模拟玩家表达" in md
+    assert "真实玩家查询" not in md
+    assert "lexical_only" in md and "lexical_graph" in md
+    assert "Recall@1" in md and "nDCG@10" in md and "MRR" in md
+    assert "P50" in md and "P95" in md and "RSS" in md
+
+
+def test_cases_separates_query_hit_from_prompt_filtered_injection(tmp_path: Path) -> None:
+    """Prompt filter (prepare_prompt_domain_knowledge_candidates) filters locked terms out of prompt stage."""
+    terms_db, kb_db = eval_rag_offline._build_synthetic_fixture(tmp_path / "db")
+    # '黑海岸' is in terms.db (official lock) AND in knowledge.db (influence:black_shores).
+    # Marking it as forbidden verifies query stage sees it while prompt filtering suppresses it!
+    cases_path = tmp_path / "sep.json"
+    cases_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "dataset": "sep-smoke",
+                "label": "独立编写的模拟玩家表达",
+                "wutheringdata_commit": "synthetic-eval-commit",
+                "cases": [
+                    {
+                        "id": "hw-sep",
+                        "category": "homograph_common_word",
+                        "query": "黑海岸",
+                        "direction": "zh->en",
+                        "expected_entity_ids": [],
+                        "relevance": {},
+                        "forbidden_entity_ids": ["influence:black_shores"],
+                        "answerable": False,
+                        "rationale": "Verifies query-hit vs prompt-filter suppression.",
+                        "annotator": "synthetic-test (unit)",
+                    },
+                    {
+                        "id": "ua-sep",
+                        "category": "unanswerable",
+                        "query": "黑海岸",
+                        "direction": "zh->en",
+                        "expected_entity_ids": [],
+                        "relevance": {},
+                        "forbidden_entity_ids": [],
+                        "answerable": False,
+                        "rationale": "Verifies unanswerable query-hit vs prompt-filter suppression.",
+                        "annotator": "synthetic-test (unit)",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    report = eval_rag_offline.evaluate_cases_offline(
+        terms_db_path=terms_db,
+        knowledge_db_path=kb_db,
+        cases_path=cases_path,
+        mode="real",
+        iterations=1,
+        min_latency_samples=10,
+    )
+    arm = report["arms"]["lexical_only"]
+    assert arm["safety"]["forbidden_entity"]["query_false_hits"] == 1
+    assert arm["safety"]["forbidden_entity"]["prompt_false_injections"] == 0
+    assert arm["safety"]["unanswerable"]["query_false_hits"] == 1
+    assert arm["safety"]["unanswerable"]["prompt_false_injections"] == 0
+
+
+def test_cases_rejects_malformed_dataset(tmp_path: Path) -> None:
+    """Malformed cases file fails cleanly with CLI exit code 2."""
+    terms_db, kb_db = eval_rag_offline._build_synthetic_fixture(tmp_path / "db")
+    bad_cases = tmp_path / "bad.json"
+    bad_cases.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "dataset": "bad",
+                "label": "独立编写的模拟玩家表达",
+                "wutheringdata_commit": "synthetic",
+                "cases": [
+                    {
+                        "id": "bad-01",
+                        "category": "nickname_slang",
+                        "query": "test",
+                        "direction": "zh->en",
+                        "expected_entity_ids": ["resonator:1603"],
+                        "relevance": {},
+                        "forbidden_entity_ids": [],
+                        "answerable": True,
+                        "rationale": "Missing relevance key.",
+                        "annotator": "synthetic-test (unit)",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--terms-db",
+            str(terms_db),
+            "--knowledge-db",
+            str(kb_db),
+            "--cases",
+            str(bad_cases),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "relevance" in proc.stderr.lower()
+
+
+def test_rag_offline_bench_workflow_manual_cases_support() -> None:
+    """Manual workflow supports real-DB --cases while never triggering on push/PR."""
+    import yaml
+
+    wf_path = ROOT / ".github" / "workflows" / "rag-offline-bench.yml"
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    triggers = data.get("on") or data.get(True)
+    assert isinstance(triggers, dict)
+    assert set(triggers.keys()) == {"workflow_dispatch"}
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert inputs["cases_file"]["default"] == "tests/fixtures/rag-player-queries-v1.json"
+    assert "lexical-only" in inputs["model_preset"]["options"]
+    raw_text = wf_path.read_text(encoding="utf-8")
+    assert '--cases "$CASES_FILE"' in raw_text
+
+
