@@ -302,7 +302,7 @@ jobs:
     name: Historical bundled Windows validation
     needs: source
     if: needs.source.outputs.source_epoch == 'legacy'
-    uses: My-Denia/WuwaTerm-Windows/.github/workflows/legacy-core-validation.yml@974160e74286f03463ab98c4e1b1ab1d45be2bfc
+    uses: My-Denia/WuwaTerm-Windows/.github/workflows/legacy-core-validation.yml@118fd9fb2e17f7514618689aa262f35569af0b1f
     with:
       source_commit: ${{ needs.source.outputs.source_commit }}
 
