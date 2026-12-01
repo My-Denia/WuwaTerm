@@ -440,11 +440,12 @@ jobs:
           PYCASES
       - name: Run real Docker FULL5/FULL6 acceptance suite
         env:
+          PYTHONUNBUFFERED: "1"
           WUWATERM_FULL3_DOCKER_TEST: "1"
           WUWATERM_FULL3_DOCKER_CASES: ${{ github.workspace }}/goal-runs/full3-implementation/cases.json
         run: |
           set -euo pipefail
-          python -m pytest -rs tests/test_component_full_docker.py --junitxml="$RUNNER_TEMP/component-full-docker.xml"
+          timeout -k 15 15m python -u -m pytest -vv -rs --durations=0 tests/test_component_full_docker.py --junitxml="$RUNNER_TEMP/component-full-docker.xml"
           python - "$RUNNER_TEMP/component-full-docker.xml" <<'PYFULLDOCKER'
           import sys, xml.etree.ElementTree as ET
           suites = list(ET.parse(sys.argv[1]).getroot().iter('testsuite'))

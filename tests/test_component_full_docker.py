@@ -38,6 +38,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -571,6 +572,45 @@ class _Registers(ctypes.Structure):
         "gs_base", "ds", "es", "fs", "gs")]
 
 
+_PTRACE_TRACEME = 0
+_PTRACE_PEEKDATA = 2
+_PTRACE_GETREGS = 12
+_PTRACE_SYSCALL = 24
+_PTRACE_SETOPTIONS = 0x4200
+_PTRACE_SEIZE = 0x4206
+_PTRACE_INTERRUPT = 0x4207
+_PTRACE_O_TRACESYSGOOD = 0x00000001
+_PTRACE_EVENT_STOP = 128
+_PTRACE_TIMEOUT_SECONDS = 180.0
+
+
+def _waitpid_deadline(pid: int, deadline: float, flags: int = os.WUNTRACED) -> tuple[int, int] | None:
+    """Poll waitpid(WNOHANG) until child state changes or wall-clock deadline expires."""
+    while True:
+        waited, status = os.waitpid(pid, flags | os.WNOHANG)
+        if waited == pid:
+            return waited, status
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.002)
+
+
+def _kill_and_reap_process_group(child: subprocess.Popen[bytes]) -> None:
+    """Terminate the child's entire process group and reap with a bounded deadline."""
+    if child.returncode is not None:
+        return
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            os.kill(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    reaped = _waitpid_deadline(child.pid, time.monotonic() + 10.0, flags=0)
+    if reaped is not None:
+        child.returncode = os.waitstatus_to_exitcode(reaped[1])
+
+
 def _interrupt_after_syscall(
     case: Case,
     arguments: list[str],
@@ -587,79 +627,121 @@ def _interrupt_after_syscall(
     libc.ptrace.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
 
     def trace_child() -> None:
-        if libc.ptrace(0, 0, None, None) != 0:
+        os.setsid()
+        if libc.ptrace(_PTRACE_TRACEME, 0, None, None) != 0:
             os._exit(97)
 
     command = [str(case.root / "deploy/product-update.sh"), "--root", str(case.root), *arguments]
     late_attach = operation == "rename" and expected_sha256 is not None
-    child = subprocess.Popen(command, cwd=case.directory, env=case.environment, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, preexec_fn=None if late_attach else trace_child)
+    # Use temporary files rather than pipes so traced children cannot deadlock on a full 64 KiB pipe buffer.
+    stdout_file = tempfile.TemporaryFile(mode="w+b")
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
+    child = subprocess.Popen(
+        command,
+        cwd=case.directory,
+        env=case.environment,
+        stdout=stdout_file,
+        stderr=stderr_file,
+        start_new_session=late_attach,
+        preexec_fn=None if late_attach else trace_child,
+    )
 
     def ptrace(request: int, address: int = 0, data: int = 0) -> int:
         ctypes.set_errno(0)
         result = libc.ptrace(request, child.pid, ctypes.c_void_p(address), ctypes.c_void_p(data))
         if result == -1 and ctypes.get_errno():
-            raise OSError(ctypes.get_errno(), "fixture ptrace failed")
+            raise OSError(ctypes.get_errno(), f"fixture ptrace({request}) failed")
         return result
 
     def read_string(address: int) -> bytes:
         value = bytearray()
         for offset in range(0, 4096, 8):
-            word = ptrace(2, address + offset) & ((1 << 64) - 1)
+            word = ptrace(_PTRACE_PEEKDATA, address + offset) & ((1 << 64) - 1)
             value.extend(word.to_bytes(8, "little"))
             if b"\0" in value:
                 return bytes(value).split(b"\0", 1)[0]
         raise AssertionError("traced filename was not terminated")
 
+    def read_outputs() -> tuple[bytes, bytes]:
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        return stdout_file.read(), stderr_file.read()
+
     observed = False
     pending = False
+    timed_out = False
     interrupted: dict[str, Any] = {}
+    last_phase: str | None = None
+    last_syscall: int | None = None
+    last_signal: int | None = None
+    syscalls_seen = 0
+    deadline = time.monotonic() + _PTRACE_TIMEOUT_SECONDS
     try:
         if late_attach:
             journal = case.root / ".deployments" / _FULL
             ready = False
-            deadline = time.monotonic() + 300
             while time.monotonic() < deadline:
                 if child.poll() is not None:
                     break
                 try:
-                    phase = json.loads(journal.read_text(encoding="utf-8"))["phase"]
+                    last_phase = json.loads(journal.read_text(encoding="utf-8"))["phase"]
                 except (OSError, ValueError, KeyError):
-                    phase = None
-                if phase in ("stop-readers", "state-snapshot", "state-migrate", "stage-db"):
-                    ptrace(16)  # PTRACE_ATTACH while the CLI owns FD9.
+                    last_phase = None
+                if last_phase in ("stop-readers", "state-snapshot", "state-migrate", "stage-db"):
+                    # PTRACE_SEIZE + PTRACE_INTERRUPT never injects SIGSTOP, avoiding the
+                    # PTRACE_ATTACH + SIGCHLD group-stop deadlock.
+                    ptrace(_PTRACE_SEIZE, 0, _PTRACE_O_TRACESYSGOOD)
+                    ptrace(_PTRACE_INTERRUPT, 0, 0)
                     ready = True
                     break
-                if phase in ("promote-db", "activate-readers", "committed"):
+                if last_phase in ("promote-db", "activate-readers", "committed"):
                     break
                 time.sleep(0.005)
-            assert ready, "fixture CLI passed the safe attach phase"
-        _, initial = os.waitpid(child.pid, 0)
-        assert os.WIFSTOPPED(initial)
-        ptrace(0x4200, data=1)
-        ptrace(24)
-        deadline = time.monotonic() + 300
-        while time.monotonic() < deadline:
-            waited, status = os.waitpid(child.pid, os.WUNTRACED)
+            if not ready:
+                _kill_and_reap_process_group(child)
+                out_raw, err_raw = read_outputs()
+                err_preview = err_raw.replace(case.canary.encode(), b"<redacted>").decode("utf-8", "replace")[:800]
+                raise AssertionError(
+                    f"fixture CLI did not reach safe attach phase "
+                    f"(rc={child.returncode}, phase={last_phase!r}, stderr={err_preview!r})"
+                )
+        else:
+            initial_wait = _waitpid_deadline(child.pid, deadline, flags=os.WUNTRACED)
+            if initial_wait is None:
+                timed_out = True
+                _kill_and_reap_process_group(child)
+            else:
+                _, initial = initial_wait
+                assert os.WIFSTOPPED(initial), f"expected initial ptrace stop, got status={initial}"
+                ptrace(_PTRACE_SETOPTIONS, 0, _PTRACE_O_TRACESYSGOOD)
+                ptrace(_PTRACE_SYSCALL, 0, 0)
+
+        while not timed_out and child.returncode is None:
+            wait_result = _waitpid_deadline(child.pid, deadline, flags=os.WUNTRACED)
+            if wait_result is None:
+                timed_out = True
+                break
+            waited, status = wait_result
             assert waited == child.pid
             if os.WIFEXITED(status) or os.WIFSIGNALED(status):
                 child.returncode = os.waitstatus_to_exitcode(status)
                 break
             assert os.WIFSTOPPED(status)
             number = os.WSTOPSIG(status)
-            if number == signal.SIGTRAP | 0x80:
+            event = status >> 16
+            if number == (signal.SIGTRAP | 0x80):
+                syscalls_seen += 1
                 registers = _Registers()
-                ptrace(12, data=ctypes.addressof(registers))
+                ptrace(_PTRACE_GETREGS, 0, ctypes.addressof(registers))
                 result = ctypes.c_longlong(registers.rax).value
                 syscall = registers.orig_rax
+                last_syscall = syscall
                 if operation == "before-unlink" and syscall in (87, 263) and result == -38:
                     target = read_string(registers.rdi if syscall == 87 else registers.rsi)
                     if target in (os.fsencode(destination), os.fsencode(Path(destination).name)):
                         observed = True
                         interrupted = {"operation": operation, "destination": destination, "syscall": syscall}
-                        os.kill(child.pid, signal.SIGKILL)
-                        _, final = os.waitpid(child.pid, 0)
-                        child.returncode = os.waitstatus_to_exitcode(final)
+                        _kill_and_reap_process_group(child)
                         break
                 supported = (operation == "link" and syscall == 265) or (
                     operation == "rename" and syscall in (82, 264, 316))
@@ -676,31 +758,41 @@ def _interrupt_after_syscall(
                             inventory = case.inventory()
                             assert inventory and all(not item["running"] for item in inventory.values())
                         interrupted = {"operation": operation, "destination": destination, "syscall": syscall}
-                        os.kill(child.pid, signal.SIGKILL)
-                        _, final = os.waitpid(child.pid, 0)
-                        child.returncode = os.waitstatus_to_exitcode(final)
+                        _kill_and_reap_process_group(child)
                         break
                     pending = False
-                ptrace(24)
+                ptrace(_PTRACE_SYSCALL, 0, 0)
             else:
-                ptrace(24, data=0 if number == signal.SIGTRAP else number)
+                last_signal = number
+                if event == _PTRACE_EVENT_STOP or number in (signal.SIGTRAP, signal.SIGSTOP):
+                    # Never re-inject PTRACE_EVENT_STOP / SIGTRAP / SIGSTOP (avoids group-stop hang).
+                    ptrace(_PTRACE_SYSCALL, 0, 0)
+                else:
+                    ptrace(_PTRACE_SYSCALL, 0, number)
         if not observed and child.returncode is None:
-            os.kill(child.pid, signal.SIGKILL)
-            _, final = os.waitpid(child.pid, 0)
-            child.returncode = os.waitstatus_to_exitcode(final)
+            _kill_and_reap_process_group(child)
     except BaseException:
-        if child.returncode is None:
-            os.kill(child.pid, signal.SIGKILL)
-            _, final = os.waitpid(child.pid, 0)
-            child.returncode = os.waitstatus_to_exitcode(final)
+        _kill_and_reap_process_group(child)
+        stdout_file.close()
+        stderr_file.close()
         raise
-    stdout, stderr = child.communicate(timeout=30)
+    stdout, stderr = read_outputs()
+    stdout_file.close()
+    stderr_file.close()
     contains_canary = case.canary.encode() in stdout or case.canary.encode() in stderr
     case.event("interrupted-command", {"argv": command, "exit": child.returncode,
                "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest(),
-               "contains_canary": contains_canary, "boundary": interrupted})
+               "contains_canary": contains_canary, "boundary": interrupted, "timed_out": timed_out,
+               "syscalls_seen": syscalls_seen, "last_syscall": last_syscall, "last_signal": last_signal})
     assert not contains_canary
-    assert observed and child.returncode == -signal.SIGKILL
+    if timed_out or not observed or child.returncode != -signal.SIGKILL:
+        err_preview = stderr.replace(case.canary.encode(), b"<redacted>").decode("utf-8", "replace")[:800]
+        raise AssertionError(
+            f"ptrace interruption did not observe {operation}({destination!r}): "
+            f"timed_out={timed_out}, observed={observed}, rc={child.returncode}, "
+            f"late_attach={late_attach}, last_phase={last_phase!r}, syscalls_seen={syscalls_seen}, "
+            f"last_syscall={last_syscall}, last_signal={last_signal}, stderr={err_preview!r}"
+        )
     return interrupted
 
 
