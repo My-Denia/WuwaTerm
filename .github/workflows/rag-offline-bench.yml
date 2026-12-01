@@ -12,11 +12,17 @@ on:
         default: fake-encoder
         type: choice
         options:
+          - lexical-only
           - fake-encoder
           - intfloat/multilingual-e5-small
           - Qwen/Qwen3-Embedding-0.6B
           - BAAI/bge-m3
           - all
+      cases_file:
+        description: Optional frozen simulated player query cases JSON for real-DB lexical evaluation (empty to skip)
+        required: false
+        default: "tests/fixtures/rag-player-queries-v1.json"
+        type: string
       dataset:
         description: Evaluation corpus (auto = synthetic for fake-encoder dry-run, real WutheringData for ONNX models)
         required: true
@@ -68,9 +74,21 @@ jobs:
           dataset = os.environ["DATASET"]
           all_models = [
               {
+                  "name": "lexical-only",
+                  "repo": "",
+                  "use_fake": True,
+                  "skip_hybrid": True,
+                  "dim": 512,
+                  "native_dim": 512,
+                  "pooling": "mean",
+                  "query_prefix": "",
+                  "passage_prefix": "",
+              },
+              {
                   "name": "fake-encoder",
                   "repo": "",
                   "use_fake": True,
+                  "skip_hybrid": False,
                   "dim": 512,
                   "native_dim": 512,
                   "pooling": "mean",
@@ -81,6 +99,7 @@ jobs:
                   "name": "multilingual-e5-small",
                   "repo": "intfloat/multilingual-e5-small",
                   "use_fake": False,
+                  "skip_hybrid": False,
                   "dim": 384,
                   "native_dim": 384,
                   "pooling": "mean",
@@ -91,6 +110,7 @@ jobs:
                   "name": "qwen3-embedding-0.6b-mrl512",
                   "repo": "Qwen/Qwen3-Embedding-0.6B",
                   "use_fake": False,
+                  "skip_hybrid": False,
                   "dim": 512,
                   "native_dim": 1024,
                   "pooling": "last_token",
@@ -101,6 +121,7 @@ jobs:
                   "name": "bge-m3",
                   "repo": "BAAI/bge-m3",
                   "use_fake": False,
+                  "skip_hybrid": False,
                   "dim": 1024,
                   "native_dim": 1024,
                   "pooling": "cls",
@@ -109,9 +130,11 @@ jobs:
               },
           ]
           if preset == "all":
-              selected = [dict(m) for m in all_models]
-          elif preset == "fake-encoder":
+              selected = [dict(m) for m in all_models if not m["skip_hybrid"]]
+          elif preset == "lexical-only":
               selected = [dict(all_models[0])]
+          elif preset == "fake-encoder":
+              selected = [dict(all_models[1])]
           else:
               selected = [dict(m) for m in all_models if m["repo"] == preset]
           if not selected:
@@ -122,7 +145,7 @@ jobs:
               elif dataset == "synthetic":
                   item["use_real"] = False
               else:
-                  item["use_real"] = not item["use_fake"]
+                  item["use_real"] = bool(item["skip_hybrid"]) or (not item["use_fake"])
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("matrix=" + json.dumps({"include": selected}) + "\n")
           PY
@@ -162,20 +185,9 @@ jobs:
         run: |
           set -euo pipefail
           python -m wuwaterm.cli refresh-data --dest data/wutheringdata
-          python -m wuwaterm.cli build-db --data-dir data/wutheringdata --db data/terms.db --atomic
-          python - <<'PY'
-          from wuwaterm.knowledge_builder import build_knowledge_database
-
-          stats = build_knowledge_database(
-              "data/wutheringdata",
-              "data/knowledge.db",
-              terms_db_path="data/terms.db",
-          )
-          print(
-              f"built knowledge.db: entities={stats.entities} aliases={stats.aliases} "
-              f"contexts={stats.contexts} relations={stats.relations}"
-          )
-          PY
+          python -m wuwaterm.cli build-db --data-dir data/wutheringdata --db data/terms.db --profile arikatsu --atomic
+          python -m wuwaterm.cli build-kb --data-dir data/wutheringdata --db data/knowledge.db --terms-db data/terms.db --profile arikatsu --atomic
+          python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db
 
       - name: Export / prepare CPU ONNX INT8 model (when non-fake)
         if: matrix.use_fake != true
@@ -223,7 +235,9 @@ jobs:
         env:
           CASE_NAME: ${{ matrix.name }}
           USE_FAKE: ${{ matrix.use_fake }}
+          SKIP_HYBRID: ${{ matrix.skip_hybrid }}
           USE_REAL: ${{ matrix.use_real }}
+          CASES_FILE: ${{ inputs.cases_file }}
           TARGET_DIM: ${{ matrix.dim }}
           NATIVE_DIM: ${{ matrix.native_dim }}
           REQUESTED_DIM: ${{ inputs.dim }}
@@ -242,6 +256,21 @@ jobs:
             CORPUS_ARGS=(--synthetic)
           fi
 
+          if [ "$USE_REAL" = "true" ] && [ -n "$CASES_FILE" ]; then
+            python scripts/eval_rag_offline.py \
+              "${CORPUS_ARGS[@]}" \
+              --mode lexical \
+              --cases "$CASES_FILE" \
+              --iterations "$ITERS" \
+              --strict \
+              --format markdown \
+              --json-out "reports/${CASE_NAME}-cases-lexical.json" \
+              --markdown-out "reports/${CASE_NAME}-cases-lexical.md"
+            if [ "$SKIP_HYBRID" = "true" ]; then
+              exit 0
+            fi
+          fi
+
           python scripts/eval_rag_offline.py \
             "${CORPUS_ARGS[@]}" \
             --mode lexical \
@@ -250,6 +279,10 @@ jobs:
             --format markdown \
             --json-out "reports/${CASE_NAME}-lexical.json" \
             --markdown-out "reports/${CASE_NAME}-lexical.md"
+
+          if [ "$SKIP_HYBRID" = "true" ]; then
+            exit 0
+          fi
 
           if [ "$USE_FAKE" = "true" ]; then
             eff_dim="$TARGET_DIM"
