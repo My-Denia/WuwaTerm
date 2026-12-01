@@ -350,6 +350,7 @@ _MAX_SHORT_BIGRAM_PROBES = 4096
 _MAX_ALIAS_PROBES = 4096
 _MAX_FTS_PHRASES = 240
 _SQL_IN_CHUNK = 200
+_EVIDENCE_UNION_CHUNK = 50
 
 
 def initialize_knowledge_db(conn: sqlite3.Connection) -> None:
@@ -1035,37 +1036,34 @@ class KnowledgeBaseReader:
         max_zh_scalars: int = DEFAULT_MAX_CONTEXT_ZH_SCALARS,
         max_en_scalars: int = DEFAULT_MAX_CONTEXT_EN_SCALARS,
     ) -> dict[str, tuple[KnowledgeContextSnippet, ...]]:
-        """Batch-load bounded bilingual context snippets per entity in deterministic order."""
+        """Batch-load bounded bilingual context snippets per entity in deterministic order.
+
+        Uses one index-bounded ``UNION ALL`` query per chunk so each entity
+        seeks ``(entity_id, context_kind, text_key)`` and stops after
+        ``per_entity_limit`` rows without scanning large per-entity partitions.
+        """
         if not entity_ids or per_entity_limit <= 0:
             return {}
         ordered = sorted(set(entity_ids))
         grouped: dict[str, list[KnowledgeContextSnippet]] = {}
-        for start in range(0, len(ordered), _SQL_IN_CHUNK):
-            chunk = ordered[start : start + _SQL_IN_CHUNK]
-            placeholders = ",".join("?" for _ in chunk)
-            rows = self._conn.execute(
-                f"""
-                SELECT entity_id, context_kind, source_file, text_key, zh_text, en_text
-                FROM (
-                    SELECT
-                        entity_id,
-                        context_kind,
-                        source_file,
-                        text_key,
-                        zh_text,
-                        en_text,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY entity_id
-                            ORDER BY context_kind ASC, text_key ASC, source_file ASC
-                        ) AS rn
-                    FROM kb_contexts
-                    WHERE entity_id IN ({placeholders})
-                )
-                WHERE rn <= ?
-                ORDER BY entity_id ASC, rn ASC
-                """,
-                [*chunk, per_entity_limit],
-            ).fetchall()
+        branch_sql = (
+            "SELECT entity_id, context_kind, source_file, text_key, zh_text, en_text "
+            "FROM ("
+            "SELECT entity_id, context_kind, source_file, text_key, zh_text, en_text "
+            "FROM kb_contexts "
+            "WHERE entity_id = ? "
+            "ORDER BY context_kind ASC, text_key ASC "
+            "LIMIT ?"
+            ")"
+        )
+        for start in range(0, len(ordered), _EVIDENCE_UNION_CHUNK):
+            chunk = ordered[start : start + _EVIDENCE_UNION_CHUNK]
+            sql = " UNION ALL ".join(branch_sql for _ in chunk)
+            params: list[object] = []
+            for eid in chunk:
+                params.append(eid)
+                params.append(per_entity_limit)
+            rows = self._conn.execute(sql, params).fetchall()
             for row in rows:
                 eid = str(row["entity_id"])
                 zh_text, zh_trunc = _truncate_scalars(str(row["zh_text"]), max_zh_scalars)
@@ -1088,79 +1086,81 @@ class KnowledgeBaseReader:
         *,
         per_entity_limit: int = DEFAULT_MAX_RELATIONS_PER_HIT,
     ) -> dict[str, tuple[KnowledgeRelationEvidence, ...]]:
-        """Batch-load bounded 1-hop incoming/outgoing relations per entity in fixed order."""
+        """Batch-load bounded 1-hop incoming/outgoing relations per entity in fixed order.
+
+        Uses one index-bounded ``UNION ALL`` query per chunk so outgoing edges
+        seek the unique ``(src_entity_id, relation_type, dst_entity_id, evidence_key)``
+        index and incoming edges seek ``idx_kb_relations_dst(dst_entity_id, id)``,
+        stopping after ``per_entity_limit`` rows per direction with no full
+        partition scan.
+        """
         if not entity_ids or per_entity_limit <= 0:
             return {}
         ordered = sorted(set(entity_ids))
         grouped: dict[str, list[KnowledgeRelationEvidence]] = {}
-        for start in range(0, len(ordered), _SQL_IN_CHUNK):
-            chunk = ordered[start : start + _SQL_IN_CHUNK]
-            placeholders = ",".join("?" for _ in chunk)
-            rows = self._conn.execute(
-                f"""
-                WITH ranked_relations AS (
-                    SELECT
-                        anchor_entity_id,
-                        relation_type,
-                        direction,
-                        related_entity_id,
-                        source_file,
-                        evidence_key,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY anchor_entity_id
-                            ORDER BY
-                                direction_rank ASC,
-                                relation_type ASC,
-                                related_entity_id ASC,
-                                evidence_key ASC,
-                                source_file ASC
-                        ) AS rn
-                    FROM (
-                        SELECT
-                            src_entity_id AS anchor_entity_id,
-                            relation_type,
-                            'outgoing' AS direction,
-                            0 AS direction_rank,
-                            dst_entity_id AS related_entity_id,
-                            source_file,
-                            evidence_key
-                        FROM kb_relations
-                        WHERE src_entity_id IN ({placeholders})
-                        UNION ALL
-                        SELECT
-                            dst_entity_id AS anchor_entity_id,
-                            relation_type,
-                            'incoming' AS direction,
-                            1 AS direction_rank,
-                            src_entity_id AS related_entity_id,
-                            source_file,
-                            evidence_key
-                        FROM kb_relations
-                        WHERE dst_entity_id IN ({placeholders})
-                    )
-                )
-                SELECT
-                    r.anchor_entity_id,
-                    r.relation_type,
-                    r.direction,
-                    r.related_entity_id,
-                    e.zh AS related_zh,
-                    e.en AS related_en,
-                    r.source_file,
-                    r.evidence_key
-                FROM ranked_relations AS r
-                JOIN kb_entities AS e ON e.entity_id = r.related_entity_id
-                WHERE r.rn <= ?
-                ORDER BY r.anchor_entity_id ASC, r.rn ASC
-                """,
-                [*chunk, *chunk, per_entity_limit],
-            ).fetchall()
+        out_branch = (
+            "SELECT src_entity_id AS anchor_entity_id, relation_type, "
+            "'outgoing' AS direction, 0 AS direction_rank, "
+            "dst_entity_id AS related_entity_id, source_file, evidence_key, "
+            "id AS tie_id "
+            "FROM ("
+            "SELECT src_entity_id, relation_type, dst_entity_id, "
+            "source_file, evidence_key, id "
+            "FROM kb_relations "
+            "WHERE src_entity_id = ? "
+            "ORDER BY relation_type ASC, dst_entity_id ASC, evidence_key ASC "
+            "LIMIT ?"
+            ")"
+        )
+        in_branch = (
+            "SELECT dst_entity_id AS anchor_entity_id, relation_type, "
+            "'incoming' AS direction, 1 AS direction_rank, "
+            "src_entity_id AS related_entity_id, source_file, evidence_key, "
+            "id AS tie_id "
+            "FROM ("
+            "SELECT src_entity_id, relation_type, dst_entity_id, "
+            "source_file, evidence_key, id "
+            "FROM kb_relations "
+            "WHERE dst_entity_id = ? "
+            "ORDER BY id ASC "
+            "LIMIT ?"
+            ")"
+        )
+        for start in range(0, len(ordered), _EVIDENCE_UNION_CHUNK):
+            chunk = ordered[start : start + _EVIDENCE_UNION_CHUNK]
+            branches: list[str] = []
+            params: list[object] = []
+            for eid in chunk:
+                branches.append(out_branch)
+                params.extend((eid, per_entity_limit))
+                branches.append(in_branch)
+                params.extend((eid, per_entity_limit))
+            sql = (
+                "WITH bounded_relations AS ("
+                + " UNION ALL ".join(branches)
+                + ") "
+                "SELECT "
+                "r.anchor_entity_id, r.relation_type, r.direction, "
+                "r.related_entity_id, e.zh AS related_zh, e.en AS related_en, "
+                "r.source_file, r.evidence_key "
+                "FROM bounded_relations AS r "
+                "JOIN kb_entities AS e ON e.entity_id = r.related_entity_id "
+                "ORDER BY r.anchor_entity_id ASC, r.direction_rank ASC, "
+                "CASE WHEN r.direction_rank = 0 THEN r.relation_type ELSE '' END ASC, "
+                "CASE WHEN r.direction_rank = 0 THEN r.related_entity_id ELSE '' END ASC, "
+                "CASE WHEN r.direction_rank = 0 THEN r.evidence_key ELSE '' END ASC, "
+                "r.tie_id ASC"
+            )
+            rows = self._conn.execute(sql, params).fetchall()
             for row in rows:
                 eid = str(row["anchor_entity_id"])
+                bucket = grouped.setdefault(eid, [])
+                if len(bucket) >= per_entity_limit:
+                    continue
                 direction: KnowledgeRelationDirection = (
                     "outgoing" if str(row["direction"]) == "outgoing" else "incoming"
                 )
-                grouped.setdefault(eid, []).append(
+                bucket.append(
                     KnowledgeRelationEvidence(
                         relation_type=str(row["relation_type"]),
                         direction=direction,

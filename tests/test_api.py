@@ -5132,4 +5132,3 @@ def test_knowledge_query_openapi_contract_and_dead_types_removed():
     score_desc = hit_props["score"].get("description", "").lower()
     assert "rank" in score_desc and "confidence" in score_desc, score_desc
     assert hit_props["lock_eligible"].get("const") is False
-

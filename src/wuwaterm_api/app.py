@@ -1177,28 +1177,21 @@ def _build_bounded_knowledge_query_response(
 ) -> KnowledgeQueryResponseBody:
     """Build a ``KnowledgeQueryResponseBody`` strictly bounded to 48 KiB UTF-8.
 
-    Dynamic fields receive deterministic length limits; if the serialized JSON
-    still exceeds ``KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES``, evidence is trimmed
-    progressively from the lowest-ranked hit upward: relations first, then
-    contexts, then ``context_gloss``. Hits are never deleted.
+    When the full serialized response fits within ``max_response_bytes`` (48 KiB
+    by default), all legacy hit fields are preserved verbatim and only the
+    spec-mandated per-context scalar caps (160 zh / 320 en) are applied. When
+    the serialized JSON exceeds the ceiling, evidence is trimmed progressively
+    from the lowest-ranked hit upward: relations first, then contexts, then
+    ``context_gloss``, and only as a last resort oversized dynamic fields are
+    capped so the wire size never exceeds the budget. Hits are never deleted.
     """
     prov = result.source_provenance
     provenance_body = KnowledgeSourceProvenanceBody(
-        source_profile=_cap_opt_json_text(
-            prov.source_profile, max_scalars=96, max_json_bytes=192
-        ),
-        source_commit=_cap_opt_json_text(
-            prov.source_commit, max_scalars=96, max_json_bytes=192
-        ),
-        source_game_version=_cap_opt_json_text(
-            prov.source_game_version, max_scalars=96, max_json_bytes=192
-        ),
-        source_resource_version=_cap_opt_json_text(
-            prov.source_resource_version, max_scalars=96, max_json_bytes=192
-        ),
-        source_changelist=_cap_opt_json_text(
-            prov.source_changelist, max_scalars=96, max_json_bytes=192
-        ),
+        source_profile=prov.source_profile,
+        source_commit=prov.source_commit,
+        source_game_version=prov.source_game_version,
+        source_resource_version=prov.source_resource_version,
+        source_changelist=prov.source_changelist,
         terms_db_revision=prov.terms_db_revision,
     )
 
@@ -1214,86 +1207,52 @@ def _build_bounded_knowledge_query_response(
             )
             ctx_bodies.append(
                 KnowledgeContextBody(
-                    context_kind=_cap_json_text(
-                        ctx.context_kind, max_scalars=64, max_json_bytes=128
-                    )[0],
-                    source_file=_cap_json_text(
-                        ctx.source_file, max_scalars=160, max_json_bytes=256
-                    )[0],
-                    text_key=_cap_json_text(
-                        ctx.text_key, max_scalars=128, max_json_bytes=256
-                    )[0],
+                    context_kind=ctx.context_kind,
+                    source_file=ctx.source_file,
+                    text_key=ctx.text_key,
                     zh_text=zh_text,
                     en_text=en_text,
                     truncated=ctx.truncated or zh_trunc or en_trunc,
                 )
             )
 
-        rel_bodies: list[KnowledgeRelationBody] = []
-        for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]:
-            rel_bodies.append(
-                KnowledgeRelationBody(
-                    relation_type=_cap_json_text(
-                        rel.relation_type, max_scalars=64, max_json_bytes=128
-                    )[0],
-                    direction=rel.direction,
-                    related_entity_id=_cap_json_text(
-                        rel.related_entity_id, max_scalars=96, max_json_bytes=128
-                    )[0],
-                    related_zh=_cap_json_text(
-                        rel.related_zh, max_scalars=120, max_json_bytes=360
-                    )[0],
-                    related_en=_cap_json_text(
-                        rel.related_en, max_scalars=200, max_json_bytes=360
-                    )[0],
-                    source_file=_cap_json_text(
-                        rel.source_file, max_scalars=160, max_json_bytes=256
-                    )[0],
-                    evidence_key=_cap_json_text(
-                        rel.evidence_key, max_scalars=128, max_json_bytes=256
-                    )[0],
-                )
+        rel_bodies: list[KnowledgeRelationBody] = [
+            KnowledgeRelationBody(
+                relation_type=rel.relation_type,
+                direction=rel.direction,
+                related_entity_id=rel.related_entity_id,
+                related_zh=rel.related_zh,
+                related_en=rel.related_en,
+                source_file=rel.source_file,
+                evidence_key=rel.evidence_key,
             )
+            for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]
+        ]
 
         reason = item.match_reason
         hit_bodies.append(
             KnowledgeHitBody(
-                entity_id=_cap_json_text(
-                    item.entity_id, max_scalars=96, max_json_bytes=128
-                )[0],
-                source_surface=_cap_json_text(
-                    item.source_surface, max_scalars=120, max_json_bytes=360
-                )[0],
-                zh=_cap_json_text(item.zh, max_scalars=120, max_json_bytes=360)[0],
-                en=_cap_json_text(item.en, max_scalars=200, max_json_bytes=360)[0],
-                entity_type=_cap_json_text(
-                    item.entity_type, max_scalars=48, max_json_bytes=96
-                )[0],
+                entity_id=item.entity_id,
+                source_surface=item.source_surface,
+                zh=item.zh,
+                en=item.en,
+                entity_type=item.entity_type,
                 trust_tier=item.trust_tier,
                 retrieval_channel=item.retrieval_channel,
                 score=item.score,
-                context_gloss=_cap_json_text(
-                    item.context_gloss, max_scalars=240, max_json_bytes=720
-                )[0],
-                source_file=_cap_json_text(
-                    item.source_file, max_scalars=160, max_json_bytes=256
-                )[0],
-                source_id=_cap_json_text(
-                    item.source_id, max_scalars=96, max_json_bytes=128
-                )[0],
+                context_gloss=item.context_gloss,
+                source_file=item.source_file,
+                source_id=item.source_id,
                 match_reason=KnowledgeMatchReasonBody(
                     primary_channel=reason.primary_channel,
                     channels=list(reason.channels),
                     evidence_kind=reason.evidence_kind,
                     matched_spans=[
                         KnowledgeMatchedSpanBody(start=s, end=e)
-                        for s, e in reason.matched_spans[:_KNOWLEDGE_MAX_SPANS_PER_HIT]
+                        for s, e in reason.matched_spans
                     ],
                     graph_boosted=reason.graph_boosted,
-                    anchor_entity_ids=[
-                        _cap_json_text(aid, max_scalars=96, max_json_bytes=128)[0]
-                        for aid in reason.anchor_entity_ids[:_KNOWLEDGE_MAX_ANCHORS_PER_HIT]
-                    ],
+                    anchor_entity_ids=list(reason.anchor_entity_ids),
                 ),
                 contexts=ctx_bodies,
                 relations=rel_bodies,
@@ -1352,6 +1311,56 @@ def _build_bounded_knowledge_query_response(
                 hi = mid - 1
         response.hits[idx].context_gloss = original_gloss[:lo].rstrip()
         return response
+
+    # Stage 4a (extreme fallback): Cap newly added dynamic fields first.
+    response.source_provenance.source_profile = _cap_opt_json_text(
+        response.source_provenance.source_profile, max_scalars=96, max_json_bytes=192
+    )
+    response.source_provenance.source_commit = _cap_opt_json_text(
+        response.source_provenance.source_commit, max_scalars=96, max_json_bytes=192
+    )
+    response.source_provenance.source_game_version = _cap_opt_json_text(
+        response.source_provenance.source_game_version, max_scalars=96, max_json_bytes=192
+    )
+    response.source_provenance.source_resource_version = _cap_opt_json_text(
+        response.source_provenance.source_resource_version,
+        max_scalars=96,
+        max_json_bytes=192,
+    )
+    response.source_provenance.source_changelist = _cap_opt_json_text(
+        response.source_provenance.source_changelist, max_scalars=96, max_json_bytes=192
+    )
+    for hit in response.hits:
+        hit.source_file = _cap_json_text(
+            hit.source_file, max_scalars=160, max_json_bytes=256
+        )[0]
+        hit.source_id = _cap_json_text(
+            hit.source_id, max_scalars=96, max_json_bytes=128
+        )[0]
+        hit.match_reason.matched_spans = hit.match_reason.matched_spans[
+            :_KNOWLEDGE_MAX_SPANS_PER_HIT
+        ]
+        hit.match_reason.anchor_entity_ids = [
+            _cap_json_text(aid, max_scalars=96, max_json_bytes=128)[0]
+            for aid in hit.match_reason.anchor_entity_ids[:_KNOWLEDGE_MAX_ANCHORS_PER_HIT]
+        ]
+
+    if _knowledge_response_wire_bytes(response) <= max_response_bytes:
+        return response
+
+    # Stage 4b (last-resort fallback for adversarial oversized legacy fields).
+    for hit in response.hits:
+        hit.entity_id = _cap_json_text(
+            hit.entity_id, max_scalars=96, max_json_bytes=128
+        )[0]
+        hit.source_surface = _cap_json_text(
+            hit.source_surface, max_scalars=120, max_json_bytes=360
+        )[0]
+        hit.zh = _cap_json_text(hit.zh, max_scalars=120, max_json_bytes=360)[0]
+        hit.en = _cap_json_text(hit.en, max_scalars=200, max_json_bytes=360)[0]
+        hit.entity_type = _cap_json_text(
+            hit.entity_type, max_scalars=48, max_json_bytes=96
+        )[0]
 
     return response
 

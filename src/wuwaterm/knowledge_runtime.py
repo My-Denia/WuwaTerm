@@ -12,6 +12,7 @@ import hashlib
 import logging
 import os
 import sqlite3
+import stat
 import threading
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -57,6 +58,7 @@ KnowledgeQueryMode = Literal["lexical", "hybrid"]
 
 _HASH_CHUNK_BYTES = 64 * 1024
 _QUERY_MAX_TOP_K = 10
+_OPEN_RETRY_LIMIT = 4
 
 
 class KnowledgeUnavailableError(RuntimeError):
@@ -86,15 +88,33 @@ class DomainKnowledgeQueryResult:
     hits: tuple[KnowledgeQueryHit, ...] = ()
 
 
-def _file_sha256(path: Path) -> str:
+def _stat_key_from_result(st: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _file_sha256_and_stat(
+    path: Path,
+) -> tuple[str, tuple[int, int, int, int, int]] | None:
+    """Compute SHA-256 and stat identity from one opened file descriptor.
+
+    Returns ``None`` if the underlying file stat changed while hashing so the
+    caller can retry without producing a torn revision/reader pair.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as handle:
+        st_before = os.fstat(handle.fileno())
+        if not stat.S_ISREG(st_before.st_mode):
+            raise FileNotFoundError("not a regular file")
+        before_key = _stat_key_from_result(st_before)
         while True:
             chunk = handle.read(_HASH_CHUNK_BYTES)
             if not chunk:
                 break
             digest.update(chunk)
-    return digest.hexdigest()
+        st_after = os.fstat(handle.fileno())
+        if _stat_key_from_result(st_after) != before_key:
+            return None
+    return digest.hexdigest(), before_key
 
 
 class KnowledgeRuntime:
@@ -179,9 +199,9 @@ class KnowledgeRuntime:
             return None, KnowledgeBaseStatus(available=False, reason="terms_unavailable")
         try:
             st = os.stat(kb_path)
-            if not kb_path.is_file():
+            if not stat.S_ISREG(st.st_mode):
                 raise FileNotFoundError("not a regular file")
-            stat_key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            stat_key = _stat_key_from_result(st)
         except OSError:
             self._close_locked()
             self._failed_key = None
@@ -213,52 +233,122 @@ class KnowledgeRuntime:
                 reason="ok",
             )
         self._close_locked()
-        reader: KnowledgeBaseReader | None = None
-        try:
-            reader = KnowledgeBaseReader(
-                kb_path, expected_terms_db_revision=expected_revision
-            )
-            kb_revision = _file_sha256(kb_path)
-        except KnowledgeBaseRevisionMismatchError:
-            self._failed_key = None
-            self._warn_once_locked(
-                ("revision_mismatch", expected_revision, stat_key),
-                "companion knowledge database terms_db_revision mismatch; "
-                "degrading to dictionary-only mode",
-            )
-            return None, KnowledgeBaseStatus(
-                available=False,
-                terms_db_revision=expected_revision,
-                reason="revision_mismatch",
-            )
-        except (KnowledgeBaseError, sqlite3.Error, OSError):
-            if reader is not None:
+        for attempt in range(_OPEN_RETRY_LIMIT):
+            if attempt > 0:
                 try:
-                    reader.close()
+                    expected_revision = service.snapshot().dictionary_identity.revision
                 except Exception:
+                    self._close_locked()
+                    return None, KnowledgeBaseStatus(
+                        available=False, reason="terms_unavailable"
+                    )
+            reader: KnowledgeBaseReader | None = None
+            try:
+                st_before = os.stat(kb_path)
+                if not stat.S_ISREG(st_before.st_mode):
+                    raise FileNotFoundError("not a regular file")
+                before_key = _stat_key_from_result(st_before)
+
+                hash_result = _file_sha256_and_stat(kb_path)
+                if hash_result is None:
+                    continue
+                kb_revision, hash_stat_key = hash_result
+                if hash_stat_key != before_key:
+                    continue
+
+                reader = KnowledgeBaseReader(
+                    kb_path, expected_terms_db_revision=expected_revision
+                )
+
+                st_after = os.stat(kb_path)
+                if not stat.S_ISREG(st_after.st_mode):
+                    reader.close()
+                    reader = None
+                    raise FileNotFoundError("not a regular file")
+                after_key = _stat_key_from_result(st_after)
+                if after_key != hash_stat_key:
+                    reader.close()
+                    reader = None
+                    continue
+            except FileNotFoundError:
+                if reader is not None:
+                    try:
+                        reader.close()
+                    except Exception:
+                        pass
+                self._failed_key = None
+                self._warn_once_locked(
+                    ("missing", expected_revision),
+                    "companion knowledge database is missing; degrading to dictionary-only mode",
+                )
+                return None, KnowledgeBaseStatus(
+                    available=False,
+                    terms_db_revision=expected_revision,
+                    reason="missing",
+                )
+            except KnowledgeBaseRevisionMismatchError:
+                # Re-check whether the file changed concurrently before classifying
+                # a steady-state revision mismatch.
+                try:
+                    st_now = os.stat(kb_path)
+                    if (
+                        stat.S_ISREG(st_now.st_mode)
+                        and _stat_key_from_result(st_now) != hash_stat_key
+                    ):
+                        continue
+                except OSError:
                     pass
+                self._failed_key = None
+                self._warn_once_locked(
+                    ("revision_mismatch", expected_revision, hash_stat_key),
+                    "companion knowledge database terms_db_revision mismatch; "
+                    "degrading to dictionary-only mode",
+                )
+                return None, KnowledgeBaseStatus(
+                    available=False,
+                    terms_db_revision=expected_revision,
+                    reason="revision_mismatch",
+                )
+            except (KnowledgeBaseError, sqlite3.Error, OSError):
+                if reader is not None:
+                    try:
+                        reader.close()
+                    except Exception:
+                        pass
+                self._failed_key = None
+                self._warn_once_locked(
+                    ("unreadable", expected_revision, stat_key),
+                    "companion knowledge database could not be opened read-only; "
+                    "degrading to dictionary-only mode",
+                )
+                return None, KnowledgeBaseStatus(
+                    available=False,
+                    terms_db_revision=expected_revision,
+                    reason="unreadable",
+                )
+            self._reader = reader
+            self._reader_revision = expected_revision
+            self._reader_stat = hash_stat_key
+            self._knowledge_revision = kb_revision
             self._failed_key = None
-            self._warn_once_locked(
-                ("unreadable", expected_revision, stat_key),
-                "companion knowledge database could not be opened read-only; "
-                "degrading to dictionary-only mode",
-            )
-            return None, KnowledgeBaseStatus(
-                available=False,
+            self._warned_key = None
+            return reader, KnowledgeBaseStatus(
+                available=True,
+                knowledge_revision=kb_revision,
                 terms_db_revision=expected_revision,
-                reason="unreadable",
+                reason="ok",
             )
-        self._reader = reader
-        self._reader_revision = expected_revision
-        self._reader_stat = stat_key
-        self._knowledge_revision = kb_revision
+
         self._failed_key = None
-        self._warned_key = None
-        return reader, KnowledgeBaseStatus(
-            available=True,
-            knowledge_revision=kb_revision,
+        self._warn_once_locked(
+            ("unreadable_concurrent_swap", expected_revision),
+            "companion knowledge database changed repeatedly while opening; "
+            "degrading to dictionary-only mode",
+        )
+        return None, KnowledgeBaseStatus(
+            available=False,
             terms_db_revision=expected_revision,
-            reason="ok",
+            reason="unreadable",
         )
 
     def status(self, service: TermService) -> KnowledgeBaseStatus:

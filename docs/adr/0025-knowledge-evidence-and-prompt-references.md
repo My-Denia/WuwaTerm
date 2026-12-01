@@ -72,13 +72,13 @@ section records the invariants the schema alone cannot enforce.
       hit's score; `anchor_entity_ids` lists only the 1-hop anchors directly
       connected to that hit, never all anchors discovered for the query.
   - `contexts`: up to 2 bilingual snippets from `kb_contexts`, deterministically
-    ordered by `(context_kind, text_key, source_file)`. `zh_text` is capped at
+    ordered by `(context_kind, text_key)`. `zh_text` is capped at
     160 Unicode scalars and `en_text` at 320 Unicode scalars, with
     `truncated: true` whenever either side is shortened.
   - `relations`: up to 3 1-hop edges from `kb_relations` joined with
     `kb_entities` for `related_zh` and `related_en`, deterministically ordered
-    with `outgoing` before `incoming`, then `(relation_type, related_entity_id,
-    evidence_key, source_file)`.
+    with `outgoing` (ordered by `(relation_type, related_entity_id,
+    evidence_key)`) before `incoming` (ordered by deterministic row `id`).
 - `score` is explicitly documented as a deterministic ranking score for ordering
   only, not a confidence or probability value.
 - `lock_eligible` is always `false`.
@@ -88,12 +88,16 @@ section records the invariants the schema alone cannot enforce.
 - `KnowledgeRuntime.query_domain_knowledge` reads `knowledge_revision`,
   `source_provenance`, hits, contexts, and relations inside a single
   `KnowledgeRuntime` lock acquisition and on a single open `KnowledgeBaseReader`.
-  An atomic replacement of `knowledge.db` on disk cannot mix metadata, hits, or
-  evidence across snapshots.
-- Contexts and relations are loaded with two batched SQL queries using
-  `ROW_NUMBER() OVER (PARTITION BY ...)` so each entity is bounded inside
-  SQLite (never transferring unbounded rows for high-degree entities or starving
-  other hits) and SQL count does not grow with `len(hits)`.
+  When opening or reloading `knowledge.db`, `KnowledgeRuntime` checks `os.stat`
+  before hashing on a single file descriptor, opens `KnowledgeBaseReader`, and
+  re-verifies `os.stat` after opening (retrying a bounded number of times on
+  concurrent swap) so `knowledge_revision` and the opened reader never diverge
+  across inodes.
+- Contexts and relations are loaded with two index-bounded `UNION ALL` SQL
+  queries so each entity seeks `(entity_id, context_kind, text_key)` or the
+  per-direction relation index and stops after `LIMIT` rows without scanning
+  large per-entity partitions; SQL statement count stays constant (`<= 2`) and
+  SQLite VM steps stay O(1) as per-entity evidence grows.
 - `DomainKnowledgeCandidate` is unchanged. Translation prompt retrieval
   (`KnowledgeRuntime.query_candidates`) continues calling `reader.query()` and
   never reads `kb_contexts` or `kb_relations`; prompt bytes are unchanged.
@@ -103,15 +107,19 @@ section records the invariants the schema alone cannot enforce.
 
 ### 48 KiB wire-size budget
 
-- Dynamic text fields and per-hit span/anchor lists carry deterministic length
-  limits so the irreducible skeleton of a `top_k = 10` response always stays
-  below 48 KiB (`49,152` UTF-8 bytes), leaving margin below the 64 KiB
-  downstream BFF ceiling.
+- When the full serialized response fits within 48 KiB (`49,152` UTF-8 bytes),
+  all legacy hit fields (`entity_id`, `source_surface`, `zh`, `en`,
+  `entity_type`, `context_gloss`) are preserved verbatim without pre-truncation,
+  and only the per-context scalar limits (160 zh / 320 en) apply.
 - When a serialized response exceeds 48 KiB, trimming runs progressively from
   the lowest-ranked hit upward:
   1. Remove `relations` one by one.
   2. Remove `contexts` one by one.
   3. Shorten `context_gloss` (down to empty string if necessary).
+  4. Only if an adversarial payload still exceeds 48 KiB with empty relations,
+     contexts, and glosses, cap oversized newly added dynamic fields first and
+     legacy dynamic fields as a last resort so the wire size never exceeds
+     48 KiB.
 - Hits are never deleted, and hit ordering and `score` remain unchanged.
 
 ## Part 2: Prompt References (Reserved for K2)

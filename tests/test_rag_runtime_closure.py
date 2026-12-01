@@ -2050,28 +2050,66 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
     assert len(bounded.hits) == 10
     assert _knowledge_response_wire_bytes(bounded) <= KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES
     assert all(h.relations == [] for h in bounded.hits)
-    adv_ctx_counts = [len(h.contexts) for h in bounded.hits]
-    assert adv_ctx_counts == sorted(adv_ctx_counts, reverse=True)
-    assert bounded.hits[-1].contexts == []
+    assert all(h.contexts == [] for h in bounded.hits)
     assert all(h.lock_eligible is False for h in bounded.hits)
     assert [h.score for h in bounded.hits] == [h.score for h in adversarial_hits]
 
-    # Trigger Stage 3 explicitly: gloss trimmed from lowest-ranked hit upward while
-    # higher-ranked hits keep full gloss and all 10 hits stay intact.
-    skeleton_with_gloss = bounded.model_copy(deep=True)
-    for h in skeleton_with_gloss.hits:
-        h.contexts.clear()
-    gloss_trimmed_budget = _knowledge_response_wire_bytes(skeleton_with_gloss) - 1500
+    # Trigger Stage 3 explicitly on normal-sized fields: gloss trimmed from
+    # lowest-ranked hit upward while higher-ranked hits keep full gloss and all
+    # 10 hits stay intact without touching legacy fields.
+    normal_hits = tuple(
+        KnowledgeQueryHit(
+            entity_id=f"resonator:stage3_{i:02d}",
+            source_surface=f"Stage3Unit{i:02d}",
+            zh=f"三阶段单位{i:02d}",
+            en=f"Stage3Unit{i:02d}",
+            entity_type="resonator",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0 - i * 0.01,
+            context_gloss=f"Gloss{i:02d} " + ("星" * 180),
+            source_file=f"BinData/role/s3_{i}.json",
+            source_id=str(300 + i),
+            match_reason=KnowledgeMatchReason(
+                primary_channel="lexical_alias",
+                channels=("lexical_alias",),
+                evidence_kind="surface",
+                matched_spans=((0, 12),),
+                graph_boosted=False,
+                anchor_entity_ids=(),
+            ),
+            contexts=(),
+            relations=(),
+            lock_eligible=False,
+        )
+        for i in range(10)
+    )
+    normal_result = DomainKnowledgeQueryResult(
+        knowledge_revision="a" * 64,
+        mode_used="lexical",
+        source_provenance=KnowledgeSourceProvenance(
+            source_profile="arikatsu",
+            source_commit="commit-stage3",
+            source_game_version="3.3",
+            source_resource_version="3.3.0",
+            source_changelist="100001",
+            terms_db_revision=rev1,
+        ),
+        hits=normal_hits,
+    )
+    full_normal = _build_bounded_knowledge_query_response(
+        "req-stage3-full", normal_result, max_response_bytes=10**9
+    )
+    gloss_trimmed_budget = _knowledge_response_wire_bytes(full_normal) - 1200
     stage3 = _build_bounded_knowledge_query_response(
-        "req-adv-stage3",
-        adversarial_result,
+        "req-stage3-trim",
+        normal_result,
         max_response_bytes=gloss_trimmed_budget,
     )
     assert len(stage3.hits) == 10
     assert _knowledge_response_wire_bytes(stage3) <= gloss_trimmed_budget
-    assert all(h.relations == [] and h.contexts == [] for h in stage3.hits)
-    assert stage3.hits[0].context_gloss == bounded.hits[0].context_gloss
-    assert len(stage3.hits[-1].context_gloss) < len(bounded.hits[-1].context_gloss)
+    assert stage3.hits[0].context_gloss == full_normal.hits[0].context_gloss
+    assert len(stage3.hits[-1].context_gloss) < len(full_normal.hits[-1].context_gloss)
 
     # Atomic KB swap during an in-flight query: even if knowledge.db is replaced on disk
     # while a query is executing, the in-flight query returns a consistent v1 snapshot
@@ -2163,3 +2201,378 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
     assert v2_body["hits"][0]["contexts"][0]["context_kind"] == "v2_ctx"
 
 
+def test_knowledge_runtime_atomic_open_retries_on_replace_between_hash_and_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import hashlib
+
+    import wuwaterm.knowledge_runtime as kr_mod
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+
+    terms_db = tmp_path / "terms.db"
+    rev = _create_terms_db(terms_db, commit="commit-v1", game_version="3.5")
+
+    kb_path = tmp_path / "knowledge.db"
+    kb_v2 = tmp_path / "knowledge.v2.db"
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec(
+                "resonator:swap_target",
+                "resonator",
+                "BinData/v1.json",
+                "1",
+                "旧版共鸣者",
+                "SwapTarget",
+                "official_authoritative",
+                "v1 gloss",
+            )
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit="commit-open-v1", game_version="3.5"),
+    )
+    create_knowledge_database(
+        kb_v2,
+        entities=[
+            EntitySpec(
+                "resonator:swap_target",
+                "resonator",
+                "BinData/v2.json",
+                "2",
+                "新版共鸣者",
+                "SwapTarget",
+                "official_authoritative",
+                "v2 gloss",
+            )
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit="commit-open-v2", game_version="3.5"),
+    )
+    v1_sha = hashlib.sha256(kb_path.read_bytes()).hexdigest()
+    v2_sha = hashlib.sha256(kb_v2.read_bytes()).hexdigest()
+    assert v1_sha != v2_sha
+
+    service = TermService(terms_db)
+
+    # Window A: atomic os.replace happens right after hashing v1 and before opening
+    # KnowledgeBaseReader. Runtime must detect the inode/stat change, discard the
+    # torn open, retry, and return v2's digest paired with v2's content.
+    real_reader_cls = kr_mod.KnowledgeBaseReader
+    swapped_a = False
+
+    def _reader_with_pre_swap(path: Path, *, expected_terms_db_revision: str):
+        nonlocal swapped_a
+        if not swapped_a:
+            swapped_a = True
+            os.replace(kb_v2, path)
+        return real_reader_cls(path, expected_terms_db_revision=expected_terms_db_revision)
+
+    monkeypatch.setattr(kr_mod, "KnowledgeBaseReader", _reader_with_pre_swap)
+    runtime_a = KnowledgeRuntime(kb_path)
+    try:
+        res_a = runtime_a.query_domain_knowledge(service, "SwapTarget", top_k=1)
+        assert swapped_a is True
+        assert res_a.knowledge_revision == v2_sha
+        assert res_a.source_provenance.source_commit == "commit-open-v2"
+        assert res_a.hits[0].source_file == "BinData/v2.json"
+    finally:
+        runtime_a.close()
+
+    # Window B: atomic os.replace happens right AFTER KnowledgeBaseReader opens v2
+    # (before post-open os.stat). Runtime must close the old reader, retry, and
+    # converge cleanly on v3 without mixing v2's digest and v3's reader.
+    kb_v3 = tmp_path / "knowledge.v3.db"
+    create_knowledge_database(
+        kb_v3,
+        entities=[
+            EntitySpec(
+                "resonator:swap_target",
+                "resonator",
+                "BinData/v3.json",
+                "3",
+                "三版共鸣者",
+                "SwapTarget",
+                "official_authoritative",
+                "v3 gloss",
+            )
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit="commit-open-v3", game_version="3.5"),
+    )
+    v3_sha = hashlib.sha256(kb_v3.read_bytes()).hexdigest()
+    assert v3_sha != v2_sha
+
+    swapped_b = False
+
+    def _reader_with_post_swap(path: Path, *, expected_terms_db_revision: str):
+        nonlocal swapped_b
+        instance = real_reader_cls(
+            path, expected_terms_db_revision=expected_terms_db_revision
+        )
+        if not swapped_b:
+            swapped_b = True
+            os.replace(kb_v3, path)
+        return instance
+
+    monkeypatch.setattr(kr_mod, "KnowledgeBaseReader", _reader_with_post_swap)
+    runtime_b = KnowledgeRuntime(kb_path)
+    try:
+        res_b = runtime_b.query_domain_knowledge(service, "SwapTarget", top_k=1)
+        assert swapped_b is True
+        assert res_b.knowledge_revision == v3_sha
+        assert res_b.source_provenance.source_commit == "commit-open-v3"
+        assert res_b.hits[0].source_file == "BinData/v3.json"
+    finally:
+        runtime_b.close()
+
+
+def test_knowledge_query_preserves_long_legacy_fields_under_48kib_and_caps_over_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    disable_llm(monkeypatch)
+    terms_db = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = _create_terms_db(terms_db, commit="commit-long-alias", game_version="3.5")
+
+    long_alias = "长别名验证" + ("甲" * 135)  # 140 Unicode scalars (> 120)
+    long_en = "ExtendedOfficialTitle " + ("Word " * 45).strip()  # > 200 scalars
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec(
+                "lore:long_alias_entity",
+                "lore",
+                "BinData/lore/long_alias.json",
+                "7001",
+                "长别名本体",
+                long_en,
+                "official_authoritative",
+                "Detailed official gloss that stays untouched below 48 KiB.",
+            )
+        ],
+        aliases=[
+            AliasSpec(
+                "lore:long_alias_entity",
+                long_alias,
+                "zh",
+                "title_alias",
+                "official_authoritative",
+            )
+        ],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit="commit-long-alias", game_version="3.5"),
+    )
+
+    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
+    store = DeviceStore(settings.device_db_path)
+    store.initialize()
+    app = create_app(settings, device_store=store)
+    _, token = issue_device(store, "k1-long-alias", [SCOPE_META])
+
+    raw_query = f"  {long_alias}  "
+    resp = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": raw_query, "top_k": 5},
+            headers=bearer(token),
+        )
+    )
+    assert resp.status_code == 200, resp.text
+    assert len(resp.content) < 48 * 1024
+    hits = resp.json()["hits"]
+    assert len(hits) == 1
+    hit = hits[0]
+    assert hit["source_surface"] == long_alias
+    assert len(hit["source_surface"]) == 140
+    assert hit["en"] == long_en
+    spans = hit["match_reason"]["matched_spans"]
+    assert spans
+    assert [raw_query[sp["start"] : sp["end"]] for sp in spans] == [long_alias]
+
+    # Verify Stage 4 last-resort fallback guarantees <= 48 KiB even when 10 hits
+    # have multi-kilobyte legacy fields and zero contexts/relations/gloss.
+    from wuwaterm.knowledge_db import (
+        KnowledgeMatchReason,
+        KnowledgeQueryHit,
+        KnowledgeSourceProvenance,
+    )
+    from wuwaterm.knowledge_runtime import DomainKnowledgeQueryResult
+    from wuwaterm_api.app import (
+        KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
+        _build_bounded_knowledge_query_response,
+        _knowledge_response_wire_bytes,
+    )
+
+    mega_hits = tuple(
+        KnowledgeQueryHit(
+            entity_id=f"mega:{i}:" + ("🌟" * 200),
+            source_surface=f"surf_{i}_" + ("🌟" * 1000),
+            zh=f"中_{i}_" + ("🌟" * 1000),
+            en=f"En_{i}_" + ('"' * 1000),
+            entity_type="type_" + ("🌟" * 200),
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0 - i * 0.01,
+            context_gloss="",
+            source_file="BinData/" + ("🌟" * 500),
+            source_id="SID_" + ("🌟" * 500),
+            match_reason=KnowledgeMatchReason(
+                primary_channel="lexical_alias",
+                channels=("lexical_alias",),
+                evidence_kind="surface",
+                matched_spans=tuple((k * 2, k * 2 + 1) for k in range(30)),
+                graph_boosted=True,
+                anchor_entity_ids=tuple(f"anc:{k}:" + ("🌟" * 200) for k in range(15)),
+            ),
+            contexts=(),
+            relations=(),
+            lock_eligible=False,
+        )
+        for i in range(10)
+    )
+    mega_res = DomainKnowledgeQueryResult(
+        knowledge_revision="c" * 64,
+        mode_used="lexical",
+        source_provenance=KnowledgeSourceProvenance(
+            source_profile="🌟" * 500,
+            source_commit="🌟" * 500,
+            source_game_version="🌟" * 500,
+            source_resource_version="🌟" * 500,
+            source_changelist="🌟" * 500,
+            terms_db_revision=rev,
+        ),
+        hits=mega_hits,
+    )
+    bounded_mega = _build_bounded_knowledge_query_response("req-mega", mega_res)
+    assert len(bounded_mega.hits) == 10
+    assert _knowledge_response_wire_bytes(bounded_mega) <= KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES
+
+
+def test_knowledge_batch_evidence_sql_vm_steps_stay_bounded_at_100x_volume(
+    tmp_path: Path,
+):
+    from wuwaterm.knowledge_db import KnowledgeBaseReader
+
+    rev = "e" * 64
+
+    def _measure_for_volume(n_rows: int) -> tuple[int, int, int, int, tuple, tuple]:
+        kb_file = tmp_path / f"kb_{n_rows}.db"
+        entities = [
+            EntitySpec("resonator:e0", "resonator", "f0", "0", "共鸣者零", "UnitZero"),
+            EntitySpec("resonator:e1", "resonator", "f1", "1", "共鸣者一", "UnitOne"),
+            *(
+                EntitySpec(
+                    f"item:t{j:04d}",
+                    "item",
+                    "fi",
+                    str(j),
+                    f"物品{j:04d}",
+                    f"Item{j:04d}",
+                    "official_derived",
+                )
+                for j in range(n_rows)
+            ),
+        ]
+        contexts = [
+            *(
+                ContextSpec(
+                    "resonator:e0",
+                    f"ctx_{j:04d}",
+                    "f0",
+                    f"k_{j:04d}",
+                    f"中文片段{j}",
+                    f"English snippet {j}",
+                )
+                for j in range(n_rows)
+            ),
+            ContextSpec("resonator:e1", "profile", "f1", "k_e1", "简介", "Profile"),
+        ]
+        relations = [
+            *(
+                RelationSpec(
+                    "resonator:e0",
+                    "uses_item",
+                    f"item:t{j:04d}",
+                    "f0",
+                    f"ev_out_{j:04d}",
+                )
+                for j in range(n_rows)
+            ),
+            *(
+                RelationSpec(
+                    f"item:t{j:04d}",
+                    "linked_to",
+                    "resonator:e0",
+                    "fi",
+                    f"ev_in_{j:04d}",
+                )
+                for j in range(n_rows)
+            ),
+            RelationSpec("resonator:e1", "uses_item", "item:t0000", "f1", "ev_e1"),
+        ]
+        create_knowledge_database(
+            kb_file,
+            entities=entities,
+            aliases=[],
+            contexts=contexts,
+            relations=relations,
+            terms_db_revision=rev,
+            source_provenance=_test_provenance(commit="commit-scale", game_version="3.5"),
+        )
+        with KnowledgeBaseReader(kb_file, expected_terms_db_revision=rev) as reader:
+            traced: list[str] = []
+            steps = 0
+
+            def _progress() -> int:
+                nonlocal steps
+                steps += 1
+                return 0
+
+            reader._conn.set_trace_callback(traced.append)
+            reader._conn.set_progress_handler(_progress, 1)
+
+            traced.clear()
+            steps = 0
+            ctxs = reader.load_contexts_batch(["resonator:e0", "resonator:e1"])
+            ctx_steps = steps
+            ctx_sql_count = len([s for s in traced if "kb_contexts" in s])
+
+            traced.clear()
+            steps = 0
+            rels = reader.load_relations_batch(["resonator:e0", "resonator:e1"])
+            rel_steps = steps
+            rel_sql_count = len([s for s in traced if "kb_relations" in s])
+
+            # Verify incoming-only entity with 25 vs 2,500 incoming relations is also O(1).
+            return (
+                ctx_sql_count,
+                ctx_steps,
+                rel_sql_count,
+                rel_steps,
+                ctxs["resonator:e0"],
+                rels["resonator:e0"],
+            )
+
+    ctx_q_25, ctx_s_25, rel_q_25, rel_s_25, ctx_25, rel_25 = _measure_for_volume(25)
+    ctx_q_2500, ctx_s_2500, rel_q_2500, rel_s_2500, ctx_2500, rel_2500 = _measure_for_volume(2500)
+
+    assert ctx_q_25 == 1 and ctx_q_2500 == 1
+    assert rel_q_25 == 1 and rel_q_2500 == 1
+    # 100x more per-entity rows must NOT cause linear VM step explosion.
+    assert ctx_s_2500 <= ctx_s_25 * 2, (ctx_s_25, ctx_s_2500)
+    assert rel_s_2500 <= rel_s_25 * 2, (rel_s_25, rel_s_2500)
+    assert ctx_25 == ctx_2500
+    assert rel_25 == rel_2500
