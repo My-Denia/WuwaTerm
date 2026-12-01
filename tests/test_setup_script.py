@@ -67,6 +67,76 @@ case "$*" in
           exit 1
         fi ;;
     esac ;;
+  *" build wuwaterm-builder"*)
+    if [ -n "${STUB_BUILDER_BUILD_EXIT:-}" ] && [ "$STUB_BUILDER_BUILD_EXIT" != 0 ]; then
+      printf 'Error: simulated builder build exit %s\\n' "$STUB_BUILDER_BUILD_EXIT" >&2
+      exit "$STUB_BUILDER_BUILD_EXIT"
+    fi ;;
+  *"--check-terms-source"*)
+    check_rc="${STUB_CHECK_TERMS_SOURCE_EXIT:-0}"
+    if [ "$check_rc" != 0 ]; then
+      printf 'Error: simulated check-terms-source exit %s\\n' "$check_rc" >&2
+      exit "$check_rc"
+    fi ;;
+  *"wuwaterm-api"*"--require-source-commit"*)
+    if [ -n "${STUB_API_KB_VERIFY_EXIT:-}" ]; then
+      if [ "$STUB_API_KB_VERIFY_EXIT" != 0 ]; then
+        printf 'Error: simulated api verify_knowledge_db exit %s\\n' "$STUB_API_KB_VERIFY_EXIT" >&2
+        exit "$STUB_API_KB_VERIFY_EXIT"
+      fi
+    else
+      api_kb_fail="${STUB_API_KB_VERIFY_FAIL:-${STUB_KB_EXISTING_VERIFY_FAIL:-0}}"
+      if [ "$api_kb_fail" = 1 ]; then
+        printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
+        exit 1
+      fi
+    fi ;;
+  *"wuwaterm-builder"*"--require-source-commit"*)
+    if [ -n "${STUB_BUILDER_KB_VERIFY_EXIT:-}" ]; then
+      if [ "$STUB_BUILDER_KB_VERIFY_EXIT" != 0 ]; then
+        printf 'Error: simulated builder verify_knowledge_db exit %s\\n' "$STUB_BUILDER_KB_VERIFY_EXIT" >&2
+        exit "$STUB_BUILDER_KB_VERIFY_EXIT"
+      fi
+    else
+      if [ "${STUB_KB_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then
+        printf 'Error: simulated builder verify_knowledge_db failure\\n' >&2
+        exit 1
+      fi
+    fi ;;
+  *"scripts/verify_knowledge_db.py"*)
+    if [ "${STUB_LEGACY_API_KB_VERIFY_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated legacy api verify_knowledge_db failure\\n' >&2
+      exit 1
+    fi ;;
+  *"--entrypoint python "*" -c "*)
+    if [ "${STUB_EXEC_INLINE_PY:-0}" = 1 ]; then
+      py_code=
+      py_arg1=
+      py_arg2=
+      state=0
+      for arg in "$@"; do
+        if [ "$state" = 0 ]; then
+          if [ "$arg" = "-c" ]; then state=1; fi
+        elif [ "$state" = 1 ]; then
+          py_code=$arg
+          state=2
+        elif [ "$state" = 2 ]; then
+          case "$arg" in /app/data/*) arg="$STUB_ROOT/data/${arg#/app/data/}" ;; esac
+          py_arg1=$arg
+          state=3
+        elif [ "$state" = 3 ]; then
+          case "$arg" in /app/data/*) arg="$STUB_ROOT/data/${arg#/app/data/}" ;; esac
+          py_arg2=$arg
+          state=4
+        fi
+      done
+      if [ -n "$py_arg2" ]; then
+        PYTHONPATH="$STUB_REPO_SRC" "$STUB_PYTHON" -c "$py_code" "$py_arg1" "$py_arg2"
+      else
+        PYTHONPATH="$STUB_REPO_SRC" "$STUB_PYTHON" -c "$py_code" "$py_arg1"
+      fi
+      exit $?
+    fi ;;
   "load -i "*)
     if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
       printf 'Error: simulated load failure\\n' >&2
@@ -2088,6 +2158,8 @@ def test_unconfigured_or_empty_knowledge_path_skips_kb_even_with_leftover_file(
     assert "refresh-data" not in log
     assert "build-kb" not in log
     assert "verify-kb" not in log
+    assert "verify_knowledge_db.py" not in log
+    assert sum("pull wuwaterm-api" in line for line in log.splitlines()) == 1
     assert (install_root / "data" / "knowledge.db").read_text(encoding="utf-8") == "leftover-kb"
     assert "knowledge:    data/knowledge.db present (" in result.stdout
     assert "not configured)" in result.stdout
@@ -2126,26 +2198,453 @@ def test_configured_knowledge_path_builds_and_verifies_on_first_install(install_
     assert ", configured)" in result.stdout
 
 
-def test_configured_knowledge_path_reuses_verified_existing_file(install_root):
+@pytest.mark.parametrize("build_local", [False, True])
+def test_configured_knowledge_path_reuses_verified_existing_file(
+    install_root, build_local
+):
     write_env(install_root)
     with (install_root / ".env").open("a", encoding="utf-8") as handle:
         handle.write('export WUWATERM_API_KNOWLEDGE_DB_PATH="/app/data/knowledge.db"\n')
     (install_root / "data").mkdir()
     (install_root / "data" / "terms.db").write_text("existing-terms", encoding="utf-8")
-    (install_root / "data" / "knowledge.db").write_text("verified-kb", encoding="utf-8")
+    kb_path = install_root / "data" / "knowledge.db"
+    kb_path.write_text("verified-kb", encoding="utf-8")
+    orig_ino = kb_path.stat().st_ino
 
-    result = run_setup(install_root, "--no-adopt")
+    args = ["--no-adopt"]
+    if build_local:
+        args.append("--build-local")
+    result = run_setup(install_root, *args)
 
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
+    lines = log.splitlines()
     assert (
-        "-e WUWATERM_DB_PATH=/app/data/terms.db "
-        "-e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.db "
-        "wuwaterm-builder verify-kb"
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
+    ) in log
+    # Zero builder pull, build, or run invocations when API-image verification succeeds.
+    assert "wuwaterm-builder" not in log
+    assert "refresh-data" not in log
+    assert "build-kb" not in log
+    if build_local:
+        assert sum(" build wuwaterm-api" in line for line in lines) == 1
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 0
+    else:
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 1
+        assert sum(" build wuwaterm-api" in line for line in lines) == 0
+    assert sum("up -d --no-build wuwaterm-api" in line for line in lines) == 1
+    assert kb_path.read_text(encoding="utf-8") == "verified-kb"
+    assert kb_path.stat().st_ino == orig_ino
+
+
+@pytest.mark.parametrize("build_local", [False, True])
+def test_configured_knowledge_falls_back_to_builder_verify_and_keeps_kb(
+    install_root, build_local
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    (install_root / "data").mkdir()
+    (install_root / "data" / "terms.db").write_text("existing-terms", encoding="utf-8")
+    kb_path = install_root / "data" / "knowledge.db"
+    kb_path.write_text("verified-by-builder-kb", encoding="utf-8")
+    orig_ino = kb_path.stat().st_ino
+
+    args = ["--no-adopt"]
+    if build_local:
+        args.append("--build-local")
+    result = run_setup(
+        install_root,
+        *args,
+        env={
+            "STUB_API_KB_VERIFY_FAIL": "1",
+            "STUB_KB_EXISTING_VERIFY_FAIL": "0",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    lines = log.splitlines()
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
+    ) in log
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-builder "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
+    ) in log
+    assert "--check-terms-source" not in log
+    assert "refresh-data" not in log
+    assert "build-kb" not in log
+    if build_local:
+        assert sum(" build wuwaterm-api" in line for line in lines) == 1
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 0
+    else:
+        assert sum(" pull wuwaterm-api" in line for line in lines) == 1
+        assert sum(" build wuwaterm-api" in line for line in lines) == 0
+    assert kb_path.read_text(encoding="utf-8") == "verified-by-builder-kb"
+    assert kb_path.stat().st_ino == orig_ino
+
+
+@pytest.mark.parametrize("has_existing_kb", [False, True])
+def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwrite(
+    install_root, has_existing_kb
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    (data_dir / "terms.db").write_text("older-terms", encoding="utf-8")
+    kb_path = data_dir / "knowledge.db"
+    orig_bytes = b"previous-kb-bytes"
+    orig_ino = None
+    if has_existing_kb:
+        kb_path.write_bytes(orig_bytes)
+        orig_ino = kb_path.stat().st_ino
+
+    result = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+            "STUB_CHECK_TERMS_SOURCE_EXIT": "3",
+        },
+    )
+
+    assert result.returncode == 1
+    stderr_lower = result.stderr.lower()
+    assert "source" in stderr_lower or "commit" in stderr_lower
+    assert "together" in stderr_lower or "both" in stderr_lower
+    assert "refresh-data" not in stderr_lower
+    log = docker_log(install_root)
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-builder "
+        "scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db"
     ) in log
     assert "refresh-data" not in log
     assert "build-kb" not in log
-    assert (install_root / "data" / "knowledge.db").read_text(encoding="utf-8") == "verified-kb"
+    assert "up -d" not in log
+    if has_existing_kb:
+        assert kb_path.read_bytes() == orig_bytes
+        assert kb_path.stat().st_ino == orig_ino
+    else:
+        assert not kb_path.exists()
+
+    # Non-3 exit from --check-terms-source (e.g. unreadable/invalid terms.db) also fails closed.
+    (install_root / "docker.log").unlink()
+    err_result = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+            "STUB_CHECK_TERMS_SOURCE_EXIT": "1",
+        },
+    )
+    assert err_result.returncode == 1
+    err_log = docker_log(install_root)
+    assert "refresh-data" not in err_log
+    assert "build-kb" not in err_log
+    assert "up -d" not in err_log
+    if has_existing_kb:
+        assert kb_path.read_bytes() == orig_bytes
+        assert kb_path.stat().st_ino == orig_ino
+
+
+def _write_sqlite_meta_db(path: pathlib.Path, table: str, source_commit: object) -> None:
+    import sqlite3
+
+    if path.exists():
+        path.unlink()
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(f"CREATE TABLE {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            f"INSERT INTO {table}(key, value) VALUES (?, ?)",
+            ("source_commit", source_commit),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source(
+    install_root,
+):
+    import sys
+    from wuwaterm.constants import get_source_profile
+
+    pinned = get_source_profile("arikatsu").pinned_commit
+    old_commit = "aaaa111122223333444455556666777788889999"
+    other_commit = "bbbb111122223333444455556666777788889999"
+    assert pinned not in {old_commit, other_commit}
+
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    terms_path = data_dir / "terms.db"
+    kb_path = data_dir / "knowledge.db"
+
+    legacy_base_env = {
+        "STUB_API_KB_VERIFY_EXIT": "2",
+        "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+        "STUB_EXEC_INLINE_PY": "1",
+        "STUB_PYTHON": sys.executable,
+        "STUB_REPO_SRC": str(ROOT / "src"),
+    }
+
+    # 1) Legacy v0.17.0 images with same-source terms.db & knowledge.db:
+    #    passes legacy verify_knowledge_db.py + inline stdlib source_commit check with 0 builder calls.
+    _write_sqlite_meta_db(terms_path, "metadata", pinned)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
+    orig_bytes = kb_path.read_bytes()
+    orig_ino = kb_path.stat().st_ino
+    res_same = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    assert res_same.returncode == 0, res_same.stderr
+    same_log = docker_log(install_root)
+    assert "--require-source-commit" in same_log
+    assert "wuwaterm-builder" not in same_log
+    assert kb_path.read_bytes() == orig_bytes
+    assert kb_path.stat().st_ino == orig_ino
+
+    # 2) Legacy v0.17.0 images with same-revision (legacy verifier passes!) but cross-source KB,
+    #    and mismatched terms.db -> inline API parity check rejects KB, inline builder check exits 3,
+    #    refuses before downloading/building and preserves KB bytes & inode.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", old_commit)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", other_commit)
+    cross_bytes = kb_path.read_bytes()
+    cross_ino = kb_path.stat().st_ino
+    res_cross_block = run_setup(
+        install_root,
+        "--no-adopt",
+        env={**legacy_base_env, "STUB_LEGACY_API_KB_VERIFY_FAIL": "0"},
+    )
+    assert res_cross_block.returncode == 1
+    assert old_commit[:12] in res_cross_block.stderr
+    assert other_commit[:12] in res_cross_block.stderr
+    assert pinned[:12] in res_cross_block.stderr
+    assert "together" in res_cross_block.stderr.lower()
+    assert "refresh-data" not in res_cross_block.stderr.lower()
+    block_log = docker_log(install_root)
+    assert "wuwaterm-builder verify-kb" not in block_log
+    assert "refresh-data" not in block_log
+    assert "build-kb" not in block_log
+    assert "up -d" not in block_log
+    assert kb_path.read_bytes() == cross_bytes
+    assert kb_path.stat().st_ino == cross_ino
+
+    # 3) Legacy v0.17.0 images with cross-source KB but terms.db matching builder pin ->
+    #    inline API parity check rejects stale KB, inline builder pin check passes (exit 0), rebuilds KB.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", pinned)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", old_commit)
+    (data_dir / "wutheringdata").mkdir()
+    res_rebuild = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            **legacy_base_env,
+            "STUB_LEGACY_API_KB_VERIFY_FAIL": "0",
+            "STUB_KB_BUILD_CONTENT": "legacy-rebuilt-kb",
+        },
+    )
+    assert res_rebuild.returncode == 0, res_rebuild.stderr
+    rebuild_log = docker_log(install_root)
+    assert "wuwaterm-builder build-kb --atomic" in rebuild_log
+    assert kb_path.read_text(encoding="utf-8").strip() == "legacy-rebuilt-kb"
+
+    # 4) Missing KB on legacy v0.17.0 builder:
+    #    (a) mismatched terms.db -> inline builder check exits 3 -> aborts before download/build.
+    kb_path.unlink()
+    (data_dir / "wutheringdata").rmdir()
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", old_commit)
+    res_missing_mismatch = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    assert res_missing_mismatch.returncode == 1
+    assert old_commit[:12] in res_missing_mismatch.stderr
+    assert pinned[:12] in res_missing_mismatch.stderr
+    assert "refresh-data" not in res_missing_mismatch.stderr.lower()
+    miss_log = docker_log(install_root)
+    assert "refresh-data" not in miss_log
+    assert "build-kb" not in miss_log
+    assert not kb_path.exists()
+
+    #    (b) invalid 'unknown' source_commit -> inline builder check exits 1 -> aborts before download/build.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", "unknown")
+    res_missing_invalid = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    assert res_missing_invalid.returncode == 1
+    assert "exit 1" in res_missing_invalid.stderr
+    assert "refresh-data" not in docker_log(install_root)
+    assert "build-kb" not in docker_log(install_root)
+
+    #    (c) matching terms.db -> inline builder check exits 0 -> completes initial KB build.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", pinned)
+    res_missing_ok = run_setup(
+        install_root,
+        "--no-adopt",
+        env={**legacy_base_env, "STUB_KB_BUILD_CONTENT": "legacy-initial-kb"},
+    )
+    assert res_missing_ok.returncode == 0, res_missing_ok.stderr
+    ok_log = docker_log(install_root)
+    assert "wuwaterm-builder refresh-data" in ok_log
+    assert "wuwaterm-builder build-kb --atomic" in ok_log
+    assert kb_path.read_text(encoding="utf-8").strip() == "legacy-initial-kb"
+
+    # 5) API verify returns exit 1 (e.g. API container launch failure) and falls back to
+    #    legacy v0.17.0 builder (exit 2 on --require-source-commit, exit 0 on legacy verify-kb):
+    #    cross-source KB MUST STILL be rejected by verify_kb_source_parity_via_service wuwaterm-builder.
+    (install_root / "docker.log").unlink()
+    _write_sqlite_meta_db(terms_path, "metadata", old_commit)
+    _write_sqlite_meta_db(kb_path, "kb_metadata", other_commit)
+    fallback_bytes = kb_path.read_bytes()
+    fallback_ino = kb_path.stat().st_ino
+    res_api1_legacy_builder = run_setup(
+        install_root,
+        "--no-adopt",
+        env={
+            "STUB_API_KB_VERIFY_EXIT": "1",
+            "STUB_BUILDER_KB_VERIFY_EXIT": "2",
+            "STUB_KB_EXISTING_VERIFY_FAIL": "0",
+            "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+            "STUB_EXEC_INLINE_PY": "1",
+            "STUB_PYTHON": sys.executable,
+            "STUB_REPO_SRC": str(ROOT / "src"),
+        },
+    )
+    assert res_api1_legacy_builder.returncode == 1
+    assert old_commit[:12] in res_api1_legacy_builder.stderr
+    assert other_commit[:12] in res_api1_legacy_builder.stderr
+    assert pinned[:12] in res_api1_legacy_builder.stderr
+    api1_log = docker_log(install_root)
+    assert "wuwaterm-builder verify-kb" in api1_log
+    assert "refresh-data" not in api1_log
+    assert "build-kb" not in api1_log
+    assert "up -d" not in api1_log
+    assert kb_path.read_bytes() == fallback_bytes
+    assert kb_path.stat().st_ino == fallback_ino
+
+
+def test_legacy_inline_checks_read_uncheckpointed_wal_from_terms_db(install_root):
+    import sqlite3
+    import sys
+    from wuwaterm.constants import get_source_profile
+
+    pinned = get_source_profile("arikatsu").pinned_commit
+    old_commit = "aaaa111122223333444455556666777788889999"
+    assert pinned != old_commit
+
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    terms_path = data_dir / "terms.db"
+    kb_path = data_dir / "knowledge.db"
+
+    # Seed terms.db in WAL mode with old_commit checkpointed into the main file,
+    # then update source_commit to pinned ONLY in the uncheckpointed -wal file.
+    init_conn = sqlite3.connect(terms_path)
+    try:
+        init_conn.execute("PRAGMA journal_mode=WAL;")
+        init_conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        init_conn.execute(
+            "INSERT INTO metadata(key, value) VALUES ('source_commit', ?)",
+            (old_commit,),
+        )
+        init_conn.commit()
+        init_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    finally:
+        init_conn.close()
+
+    wal_writer = sqlite3.connect(terms_path)
+    try:
+        wal_writer.execute("PRAGMA wal_autocheckpoint = 0;")
+        wal_writer.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'source_commit'",
+            (pinned,),
+        )
+        wal_writer.commit()
+        wal_file = data_dir / "terms.db-wal"
+        assert wal_file.is_file() and wal_file.stat().st_size > 0
+        # Sanity check: immutable=1 would still see stale old_commit from the main file.
+        imm_conn = sqlite3.connect(
+            f"{terms_path.resolve().as_uri()}?mode=ro&immutable=1", uri=True
+        )
+        try:
+            stale_val = imm_conn.execute(
+                "SELECT value FROM metadata WHERE key = 'source_commit'"
+            ).fetchone()[0]
+        finally:
+            imm_conn.close()
+        assert stale_val == old_commit
+
+        inline_env = {
+            "STUB_API_KB_VERIFY_EXIT": "2",
+            "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+            "STUB_EXEC_INLINE_PY": "1",
+            "STUB_PYTHON": sys.executable,
+            "STUB_REPO_SRC": str(ROOT / "src"),
+        }
+
+        # 1) verify_kb_source_parity_via_service reads pinned from WAL -> matches KB (pinned) and passes!
+        _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
+        res_parity = run_setup(install_root, "--no-adopt", env=inline_env)
+        assert res_parity.returncode == 0, res_parity.stderr
+        assert "wuwaterm-builder" not in docker_log(install_root)
+
+        # 2) check_terms_source_via_builder_inline reads pinned from WAL -> matches builder pin and builds KB!
+        kb_path.unlink()
+        (install_root / "docker.log").unlink()
+        res_builder = run_setup(
+            install_root,
+            "--no-adopt",
+            env={**inline_env, "STUB_KB_BUILD_CONTENT": "wal-rebuilt-kb"},
+        )
+        assert res_builder.returncode == 0, res_builder.stderr
+        assert "wuwaterm-builder build-kb --atomic" in docker_log(install_root)
+        assert kb_path.read_text(encoding="utf-8").strip() == "wal-rebuilt-kb"
+    finally:
+        wal_writer.close()
+
+
+def test_builder_fallback_aborts_immediately_when_local_builder_build_fails(
+    install_root,
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    (data_dir / "terms.db").write_text("existing-terms", encoding="utf-8")
+    (data_dir / "knowledge.db").write_text("existing-kb", encoding="utf-8")
+
+    result = run_setup(
+        install_root,
+        "--build-local",
+        "--no-adopt",
+        env={
+            "STUB_API_KB_VERIFY_FAIL": "1",
+            "STUB_BUILDER_BUILD_EXIT": "42",
+        },
+    )
+
+    assert result.returncode != 0
+    assert "could not build the local wuwaterm-builder image" in result.stderr
+    log = docker_log(install_root)
+    assert " build wuwaterm-builder" in log
+    assert "wuwaterm-builder scripts/verify_knowledge_db.py" not in log
+    assert "wuwaterm-builder verify-kb" not in log
+    assert "--check-terms-source" not in log
+    assert "up -d" not in log
 
 
 @pytest.mark.parametrize("has_upstream", [False, True])
@@ -2172,11 +2671,22 @@ def test_configured_knowledge_path_rebuilds_when_existing_fails_verify(
 
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
+    lines = log.splitlines()
     assert (
-        "-e WUWATERM_DB_PATH=/app/data/terms.db "
-        "-e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.db "
-        "wuwaterm-builder verify-kb"
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
     ) in log
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-builder "
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
+    ) in log
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-builder "
+        "scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db"
+    ) in log
+    assert sum("pull wuwaterm-api" in line for line in lines) == 1
     assert ("wuwaterm-builder refresh-data" in log) is (not has_upstream)
     assert "wuwaterm-builder build-kb --atomic" in log
     assert (install_root / "data" / "knowledge.db").read_text(encoding="utf-8").strip() == "rebuilt-kb"
@@ -2355,8 +2865,9 @@ def test_configured_knowledge_orphan_destination_sidecar_blocks_initial_build(in
 
     assert result.returncode == 1
     assert "data/knowledge.db-wal" in result.stderr
-    assert "checkpoint" in result.stderr.lower()
-    assert "recover" in result.stderr.lower()
+    assert "orphaned" in result.stderr.lower()
+    assert "sqlite" in result.stderr.lower()
+    assert "checkpoint" not in result.stderr.lower()
     assert wal_path.exists()
     assert not (data_dir / "knowledge.db").exists()
     assert "wuwaterm-builder" not in docker_log(install_root)
