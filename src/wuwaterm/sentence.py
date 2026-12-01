@@ -1243,11 +1243,15 @@ class SentenceTranslator:
             protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
         )
         visible_text = _protected_visible_query_text(protected)
-        kb_result = self.retrieve_domain_knowledge_with_revision(
-            visible_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            retrieval_mode=retrieval_mode,
+        kb_result = (
+            self.retrieve_domain_knowledge_with_revision(
+                visible_text,
+                locked=locked,
+                to_chinese=to_chinese,
+                retrieval_mode=retrieval_mode,
+            )
+            if llm_configured()
+            else DomainKnowledgeCandidatesResult()
         )
         kb_candidates = kb_result.candidates
         kb_call_kwargs: dict[str, Any] = {
@@ -1285,12 +1289,16 @@ class SentenceTranslator:
             protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
         )
         visible_text = _protected_visible_query_text(protected)
-        kb_result = self.retrieve_domain_knowledge_with_revision(
-            visible_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            retrieval_mode=retrieval_mode,
+        kb_result = (
+            self.retrieve_domain_knowledge_with_revision(
+                visible_text,
+                locked=locked,
+                to_chinese=to_chinese,
+                context=context,
+                retrieval_mode=retrieval_mode,
+            )
+            if llm_configured()
+            else DomainKnowledgeCandidatesResult()
         )
         kb_candidates = kb_result.candidates
         has_kb = bool(kb_candidates) or bool(

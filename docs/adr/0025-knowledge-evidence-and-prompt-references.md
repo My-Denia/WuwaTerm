@@ -198,20 +198,28 @@ When `include_prompt_references` is `true`, the response includes:
 
 - Hard count ceilings: at most `64` calls (`PROMPT_REFERENCES_MAX_CALLS`) and
   `128` items (`PROMPT_REFERENCES_MAX_ITEMS`).
-- Ordinary plain-text translation (`allow_long_text=false`, non-protected):
-  total serialized HTTP JSON response is capped at 60 KiB (`61,440` UTF-8
-  bytes). Trimming proceeds deterministically and sets `truncated: true`:
-  1. Shorten `gloss` on `domain_knowledge` items (last to first).
-  2. Drop `items` one by one: `domain_knowledge`, then `dictionary_reference`,
-     then `locked_term` (last to first within each kind).
-  3. Drop `calls` from last to first (recomputing `knowledge_revisions`).
-  4. If the translation `text` itself already exceeds 60 KiB, return empty
-     `calls`, `items`, and `knowledge_revisions` with `truncated: true` —
-     never truncate the translation `text`.
-- Protected and long-text (`allow_long_text=true`) translations bound the
-  attached `prompt_references` payload to 32 KiB (`32,768` UTF-8 bytes) using
-  the same deterministic trimming order without truncating translation text or
-  segments.
+- Byte ceilings are measured and closed-loop verified against the final compact
+  serialized UTF-8 JSON (accounting for multi-byte Unicode such as 4-byte emoji
+  and JSON string escaping):
+  - Ordinary plain-text translation (`allow_long_text=false`, non-protected):
+    complete HTTP JSON response `<= 60 KiB` (`61,440` UTF-8 bytes).
+  - Protected and long-text (`allow_long_text=true`) translations: attached
+    `prompt_references` JSON object `<= 32 KiB` (`32,768` UTF-8 bytes).
+- Whenever count ceilings or byte budgets are exceeded, trimming proceeds in
+  this exact deterministic order and sets `truncated: true`, without ever
+  truncating translation `text` or segments:
+  1. Cap `calls` at `max_calls` (keeping earliest calls, pruning orphaned
+     `call_indexes`, and dropping items with no surviving call index), then cap
+     `items` at `max_items` (dropping lowest-priority items first).
+  2. On ordinary plain-text translation, if the base response with empty
+     truncated `prompt_references` already exceeds `61,440` UTF-8 bytes, return
+     empty `calls`, `items`, and `knowledge_revisions` with `truncated: true`.
+  3. Shorten `gloss` on `domain_knowledge` items from last to first.
+  4. Drop `items` one by one in fixed priority order (last to first within each
+     kind): `domain_knowledge`, then `dictionary_reference`, then `locked_term`.
+  5. Drop `calls` from last to first (recomputing `knowledge_revisions`).
+  6. Closed-loop verify the final serialized UTF-8 JSON satisfies the active
+     byte ceiling (falling back to empty truncated arrays if still over budget).
 
 ## Evidence
 

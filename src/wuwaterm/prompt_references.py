@@ -359,20 +359,27 @@ def project_prompt_references(
     max_calls: int = PROMPT_REFERENCES_MAX_CALLS,
     max_items: int = PROMPT_REFERENCES_MAX_ITEMS,
 ) -> dict[str, Any]:
-    """Project ``snapshot`` into the wire dict under strict deterministic bounds.
+    """Project ``snapshot`` into the wire dict under strict UTF-8 JSON bounds.
 
-    Trimming order when caps or byte ceilings are exceeded (always sets
-    ``truncated=True`` and never alters any translation text):
-    1. Enforce ``max_calls`` (keeping earliest calls) and ``max_items``
+    Trimming proceeds deterministically against the real serialized compact
+    UTF-8 JSON byte size (accounting for multi-byte Unicode such as 4-byte
+    emoji and JSON escape expansion) and sets ``truncated=True`` whenever any
+    entry is trimmed, without ever altering ``base_response`` text:
+    1. Enforce hard count ceilings: cap ``calls`` at ``max_calls`` (keeping
+       earliest calls, pruning orphaned ``call_indexes`` and dropping items
+       with no remaining call index), then cap ``items`` at ``max_items``
        (dropping lowest-priority items first).
-    2. Shorten ``gloss`` on ``domain_knowledge`` items from last to first.
-    3. Drop ``items`` one by one: ``domain_knowledge`` (last to first),
-       then ``dictionary_reference`` (last to first), then ``locked_term``
-       (last to first).
-    4. Drop ``calls`` from last to first (updating ``knowledge_revisions``).
-    5. If ``base_response`` itself already exceeds ``max_response_bytes``,
-       return empty ``calls``/``items``/``knowledge_revisions`` with
-       ``truncated=True`` without ever truncating ``base_response``.
+    2. If ``base_response`` with an empty truncated ``prompt_references``
+       already exceeds ``max_response_bytes``, return empty ``calls``,
+       ``items``, and ``knowledge_revisions`` with ``truncated=True``.
+    3. Shorten ``gloss`` on ``domain_knowledge`` items from last to first.
+    4. Drop ``items`` one by one in fixed priority order (last to first within
+       each kind): ``domain_knowledge``, then ``dictionary_reference``, then
+       ``locked_term``.
+    5. Drop ``calls`` from last to first (recomputing ``knowledge_revisions``).
+    6. Closed-loop verify the final serialized UTF-8 JSON satisfies both
+       ``max_attachment_bytes`` and ``max_response_bytes`` (falling back to
+       empty truncated arrays if still over budget).
     """
     calls: list[dict[str, Any]] = [_call_to_wire(c) for c in snapshot.calls]
     items: list[dict[str, Any]] = [_item_to_wire(i) for i in snapshot.items]
@@ -410,6 +417,7 @@ def project_prompt_references(
     }
     empty_truncated_bytes = _json_wire_bytes(empty_truncated)
 
+    base_without_pr: dict[str, Any] | None = None
     effective_pr_limit: int | None = max_attachment_bytes
     if base_response is not None and max_response_bytes is not None:
         base_without_pr = {
@@ -427,16 +435,28 @@ def project_prompt_references(
         if effective_pr_limit is None or response_pr_limit < effective_pr_limit:
             effective_pr_limit = response_pr_limit
 
-    if effective_pr_limit is None or _json_wire_bytes(body) <= effective_pr_limit:
+    def _fits_real_wire_budget(candidate_body: dict[str, Any]) -> bool:
+        pr_bytes = _json_wire_bytes(candidate_body)
+        if max_attachment_bytes is not None and pr_bytes > max_attachment_bytes:
+            return False
+        if base_without_pr is not None and max_response_bytes is not None:
+            full_bytes = _json_wire_bytes(
+                {**base_without_pr, "prompt_references": candidate_body}
+            )
+            if full_bytes > max_response_bytes:
+                return False
+        return True
+
+    if effective_pr_limit is None or _fits_real_wire_budget(body):
         return body
 
     body["truncated"] = True
-    if _json_wire_bytes(body) <= effective_pr_limit:
+    if _fits_real_wire_budget(body):
         return body
 
     # Stage 1: Shorten gloss on domain_knowledge items from last to first.
     for idx in range(len(items) - 1, -1, -1):
-        if _json_wire_bytes(body) <= effective_pr_limit:
+        if _fits_real_wire_budget(body):
             return body
         if items[idx]["kind"] != "domain_knowledge":
             continue
@@ -457,19 +477,23 @@ def project_prompt_references(
                 hi = mid - 1
         final_gloss = original_gloss[:lo].rstrip()
         items[idx]["gloss"] = final_gloss if final_gloss else None
-        return body
+        if _fits_real_wire_budget(body):
+            return body
+        items[idx]["gloss"] = None
+        if _fits_real_wire_budget(body):
+            return body
 
     # Stage 2: Drop items in deterministic priority order (last to first per kind).
-    while items and _json_wire_bytes(body) > effective_pr_limit:
+    while items and not _fits_real_wire_budget(body):
         _drop_one_item_by_priority(items)
-    if _json_wire_bytes(body) <= effective_pr_limit:
+    if _fits_real_wire_budget(body):
         return body
 
     # Stage 3: Drop calls from last to first and keep knowledge_revisions consistent.
-    while calls and _json_wire_bytes(body) > effective_pr_limit:
+    while calls and not _fits_real_wire_budget(body):
         calls.pop()
         body["knowledge_revisions"] = _recompute_revisions(calls)
-    if _json_wire_bytes(body) <= effective_pr_limit:
+    if _fits_real_wire_budget(body):
         return body
 
     return empty_truncated

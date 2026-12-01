@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -2052,6 +2053,36 @@ def _kb_candidate_identity(
     )
 
 
+def _pair_rendered_scoped_references(
+    scoped_refs: Sequence[TermReference],
+    scoped_lines: Sequence[str],
+    *,
+    to_chinese: bool,
+) -> tuple[tuple[TermReference, str], ...]:
+    """Pair each rendered scoped prompt line with the exact ``TermReference`` behind it.
+
+    Driven strictly by the final ``scoped_lines`` that enter the system prompt so
+    any scoped candidate filtered, deduplicated, or truncated out before rendering
+    never leaks into ``prompt_references.items``.
+    """
+    if not scoped_lines or not scoped_refs:
+        return ()
+    buckets: dict[str, deque[TermReference]] = {}
+    for ref in scoped_refs:
+        target = ref.zh if to_chinese else ref.en
+        header = f"{ref.source} = {target} ({ref.category})"
+        buckets.setdefault(header, deque()).append(ref)
+    paired: list[tuple[TermReference, str]] = []
+    for line in scoped_lines:
+        header, sep, _rest = line.partition(" — ")
+        if not sep:
+            continue
+        queue = buckets.get(header)
+        if queue:
+            paired.append((queue.popleft(), line))
+    return tuple(paired)
+
+
 def build_translation_prompt(
     plan: TranslationPlan,
     *,
@@ -2081,7 +2112,10 @@ def build_translation_prompt(
     scoped_lines = format_scoped_reference_lines(
         plan.locked_text, coerced_refs, to_chinese=plan.to_chinese
     )
-    rendered_scoped_refs = scoped_refs if scoped_lines else ()
+    rendered_scoped_pairs = _pair_rendered_scoped_references(
+        scoped_refs, scoped_lines, to_chinese=plan.to_chinese
+    )
+    rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
     needs_scope = (
         references_need_scope_instruction(coerced_refs)
         or bool(scoped_ranges)
