@@ -157,9 +157,9 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
 
     # Derive directly from the already-built deploy-boundary runtime image so
     # real `docker compose build wuwaterm-api` runs offline in < 1s with exact
-    # SOURCE_COMMIT revision labels.
+    # SOURCE_COMMIT revision labels and matches `target: runtime`.
     (deploy_root / "deploy" / "Dockerfile").write_text(
-        f"FROM {base_image}\n"
+        f"FROM {base_image} AS runtime\n"
         "ARG SOURCE_COMMIT=unknown\n"
         "LABEL org.opencontainers.image.revision=$SOURCE_COMMIT\n",
         encoding="utf-8",
@@ -218,31 +218,36 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
     compose_env = {
         **git_env,
         "WUWATERM_STATE_ROOT": str(deploy_root),
+        "WUWATERM_API_PORT": str(port),
         "SOURCE_COMMIT": old_commit,
         "WUWATERM_RUNTIME_IMAGE": old_ref,
     }
-    _checked(
-        ["docker", "compose", "-f", "deploy/docker-compose.yml", "build", "wuwaterm-api"],
-        cwd=deploy_root,
-        env=compose_env,
-    )
-    old_image_id = _checked(["docker", "image", "inspect", "--format", "{{.Id}}", old_ref])
-    _checked(
-        [
-            "docker",
-            "compose",
-            "-f",
-            "deploy/docker-compose.yml",
-            "up",
-            "-d",
-            "--no-build",
-            "--force-recreate",
-            "wuwaterm-api",
-        ],
-        cwd=deploy_root,
-        env=compose_env,
-    )
-    _wait_readyz(port)
+    try:
+        _checked(
+            ["docker", "compose", "-f", "deploy/docker-compose.yml", "build", "wuwaterm-api"],
+            cwd=deploy_root,
+            env=compose_env,
+        )
+        old_image_id = _checked(["docker", "image", "inspect", "--format", "{{.Id}}", old_ref])
+        _checked(
+            [
+                "docker",
+                "compose",
+                "-f",
+                "deploy/docker-compose.yml",
+                "up",
+                "-d",
+                "--no-build",
+                "--force-recreate",
+                "wuwaterm-api",
+            ],
+            cwd=deploy_root,
+            env=compose_env,
+        )
+        _wait_readyz(port)
+    except BaseException:
+        _cleanup_docker_artifacts(old_commit, "")
+        raise
 
     old_manifest = build_manifest(
         source_commit=old_commit,
@@ -273,6 +278,7 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
         **git_env,
         "WUWATERM_DEPLOY_ROOT": str(deploy_root),
         "WUWATERM_STATE_ROOT": str(deploy_root),
+        "WUWATERM_API_PORT": str(port),
         "WUWATERM_DEPLOY_PYTHON": sys.executable,
     }
     return {

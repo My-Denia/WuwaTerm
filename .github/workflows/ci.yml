@@ -377,7 +377,7 @@ jobs:
             exit 0
           fi
           test -f tests/test_runtime_dual_db_docker.py
-          python -m pip install -e ".[dev]"
+          python -m pip install --no-cache-dir -e ".[dev]"
           python -m pytest -q tests/test_runtime_dual_db_docker.py --junitxml="$RUNNER_TEMP/runtime-dual-db-docker.xml"
           python - "$RUNNER_TEMP/runtime-dual-db-docker.xml" <<'PYDUALDB'
           import sys, xml.etree.ElementTree as ET
