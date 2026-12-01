@@ -1929,8 +1929,14 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
         source_provenance=_provenance(commit=pinned_commit),
     )
 
-    # Matching revision + matching source_commit passes.
+    # Matching revision + matching source_commit passes (both with and without --require-source-commit).
     assert verify_kb_main([str(kb_path), "--terms-db", str(terms_pinned)]) == 0
+    assert (
+        verify_kb_main(
+            [str(kb_path), "--terms-db", str(terms_pinned), "--require-source-commit"]
+        )
+        == 0
+    )
     capsys.readouterr()
 
     # Same terms_db_revision but tampered kb_metadata.source_commit fails with both short SHAs.
@@ -1967,7 +1973,7 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
     assert other_commit[:12] in mismatch_err
     assert pinned_commit[:12] in mismatch_err
 
-    # --check-terms-source: missing file, corrupt file, missing source_commit -> exit 1.
+    # --check-terms-source: missing file, corrupt file, missing or malformed source_commit -> exit 1 (never 3).
     assert verify_kb_main(["--check-terms-source", str(tmp_path / "no_such.db")]) == 1
     corrupt = tmp_path / "corrupt.db"
     corrupt.write_bytes(b"not a sqlite file")
@@ -1975,6 +1981,46 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
     terms_no_commit = tmp_path / "terms_no_commit.db"
     _build_synthetic_terms_db(terms_no_commit, include_source_commit=False)
     assert verify_kb_main(["--check-terms-source", str(terms_no_commit)]) == 1
+    for idx, bad_commit in enumerate(
+        (
+            "unknown",
+            "",
+            "deadbeef",
+            "A" * 40,
+            b"9218d612ad815e398e064e577e42aaf878899968",
+        )
+    ):
+        bad_terms = tmp_path / f"terms_bad_commit_{idx}.db"
+        _build_synthetic_terms_db(bad_terms, include_source_commit=False)
+        with closing(sqlite3.connect(bad_terms)) as conn:
+            conn.execute(
+                "INSERT INTO metadata(key, value) VALUES ('source_commit', ?)",
+                (bad_commit,),
+            )
+            conn.commit()
+        assert verify_kb_main(["--check-terms-source", str(bad_terms)]) == 1
+        with pytest.raises(KnowledgeBuildError, match="source_commit"):
+            build_knowledge_database(
+                data_dir,
+                tmp_path / f"bad_build_{idx}.db",
+                terms_db_path=bad_terms,
+                source_provenance=_provenance(commit=pinned_commit),
+            )
+        with pytest.raises(VerificationError, match="source_commit"):
+            verify_knowledge_database(kb_path, terms_db_path=bad_terms)
+    capsys.readouterr()
+
+    # Invalid kb_metadata.source_commit (BLOB or 'unknown') also fails verification with exit 1.
+    for idx, bad_kb_commit in enumerate(("unknown", b"blob-commit")):
+        bad_kb = tmp_path / f"bad_kb_commit_{idx}.db"
+        bad_kb.write_bytes(kb_path.read_bytes())
+        with closing(sqlite3.connect(bad_kb)) as conn:
+            conn.execute(
+                "UPDATE kb_metadata SET value = ? WHERE key = 'source_commit'",
+                (bad_kb_commit,),
+            )
+            conn.commit()
+        assert verify_kb_main([str(bad_kb), "--terms-db", str(terms_pinned)]) == 1
     capsys.readouterr()
 
     # Mutual exclusion: positional KB path + --check-terms-source is a CLI usage error.
@@ -1988,8 +2034,17 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
         )
     assert sys_exit_terms.value.code == 2
 
+    with pytest.raises(SystemExit) as sys_exit_req_check:
+        verify_kb_main(
+            ["--check-terms-source", str(terms_pinned), "--require-source-commit"]
+        )
+    assert sys_exit_req_check.value.code == 2
+
+    with pytest.raises(SystemExit) as sys_exit_req_no_terms:
+        verify_kb_main([str(kb_path), "--require-source-commit"])
+    assert sys_exit_req_no_terms.value.code == 2
+
     with pytest.raises(SystemExit) as sys_exit_empty:
         verify_kb_main([])
     assert sys_exit_empty.value.code == 2
-
 

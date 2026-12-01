@@ -74,10 +74,17 @@ case "$*" in
       exit "$check_rc"
     fi ;;
   *"scripts/verify_knowledge_db.py"*)
-    api_kb_fail="${STUB_API_KB_VERIFY_FAIL:-${STUB_KB_EXISTING_VERIFY_FAIL:-0}}"
-    if [ "$api_kb_fail" = 1 ]; then
-      printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
-      exit 1
+    if [ -n "${STUB_API_KB_VERIFY_EXIT:-}" ]; then
+      if [ "$STUB_API_KB_VERIFY_EXIT" != 0 ]; then
+        printf 'Error: simulated api verify_knowledge_db exit %s\\n' "$STUB_API_KB_VERIFY_EXIT" >&2
+        exit "$STUB_API_KB_VERIFY_EXIT"
+      fi
+    else
+      api_kb_fail="${STUB_API_KB_VERIFY_FAIL:-${STUB_KB_EXISTING_VERIFY_FAIL:-0}}"
+      if [ "$api_kb_fail" = 1 ]; then
+        printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
+        exit 1
+      fi
     fi ;;
   "load -i "*)
     if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
@@ -2163,7 +2170,8 @@ def test_configured_knowledge_path_reuses_verified_existing_file(
     lines = log.splitlines()
     assert (
         "run --rm -T --no-deps --entrypoint python wuwaterm-api "
-        "scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db"
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
     ) in log
     # Zero builder pull, build, or run invocations when API-image verification succeeds.
     assert "wuwaterm-builder" not in log
@@ -2210,7 +2218,8 @@ def test_configured_knowledge_falls_back_to_builder_verify_and_keeps_kb(
     lines = log.splitlines()
     assert (
         "run --rm -T --no-deps --entrypoint python wuwaterm-api "
-        "scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db"
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
     ) in log
     assert (
         "-e WUWATERM_DB_PATH=/app/data/terms.db "
@@ -2295,6 +2304,79 @@ def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwr
         assert kb_path.stat().st_ino == orig_ino
 
 
+@pytest.mark.parametrize("has_existing_kb", [False, True])
+def test_legacy_v0170_images_fallback_and_do_not_break_setup(
+    install_root, has_existing_kb
+):
+    write_env(install_root)
+    with (install_root / ".env").open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
+    data_dir = install_root / "data"
+    data_dir.mkdir()
+    (data_dir / "terms.db").write_text("existing-terms", encoding="utf-8")
+    kb_path = data_dir / "knowledge.db"
+    if has_existing_kb:
+        kb_path.write_text("legacy-existing-kb", encoding="utf-8")
+
+    # Simulate v0.17.0 published images where verify_knowledge_db.py exits 2 on
+    # --require-source-commit and --check-terms-source.
+    if has_existing_kb:
+        # 1) Legacy API image returns exit 2 -> must NOT silently skip builder; falls back to builder verify-kb.
+        res_keep = run_setup(
+            install_root,
+            "--no-adopt",
+            env={
+                "STUB_API_KB_VERIFY_EXIT": "2",
+                "STUB_KB_EXISTING_VERIFY_FAIL": "0",
+                "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+            },
+        )
+        assert res_keep.returncode == 0, res_keep.stderr
+        assert "does not support source_commit verification" in res_keep.stderr
+        keep_log = docker_log(install_root)
+        assert "--require-source-commit" in keep_log
+        assert "wuwaterm-builder verify-kb" in keep_log
+        assert "build-kb" not in keep_log
+        assert kb_path.read_text(encoding="utf-8") == "legacy-existing-kb"
+
+        # 2) Legacy API image (exit 2) + legacy builder verify fails + legacy builder
+        #    returns exit 2 on --check-terms-source -> warns and completes rebuild.
+        (install_root / "docker.log").unlink()
+        (data_dir / "wutheringdata").mkdir()
+        res_rebuild = run_setup(
+            install_root,
+            "--no-adopt",
+            env={
+                "STUB_API_KB_VERIFY_EXIT": "2",
+                "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+                "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+                "STUB_KB_BUILD_CONTENT": "legacy-rebuilt-kb",
+            },
+        )
+        assert res_rebuild.returncode == 0, res_rebuild.stderr
+        assert "does not support --check-terms-source" in res_rebuild.stderr
+        assert "wuwaterm-builder build-kb --atomic" in docker_log(install_root)
+        assert kb_path.read_text(encoding="utf-8").strip() == "legacy-rebuilt-kb"
+    else:
+        # Missing KB + legacy builder image returning exit 2 on --check-terms-source ->
+        # logs compatibility warning and completes initial build without aborting.
+        res_init = run_setup(
+            install_root,
+            "--no-adopt",
+            env={
+                "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
+                "STUB_KB_BUILD_CONTENT": "legacy-initial-kb",
+            },
+        )
+        assert res_init.returncode == 0, res_init.stderr
+        assert "does not support --check-terms-source" in res_init.stderr
+        init_log = docker_log(install_root)
+        assert "--check-terms-source" in init_log
+        assert "wuwaterm-builder refresh-data" in init_log
+        assert "wuwaterm-builder build-kb --atomic" in init_log
+        assert kb_path.read_text(encoding="utf-8").strip() == "legacy-initial-kb"
+
+
 @pytest.mark.parametrize("has_upstream", [False, True])
 def test_configured_knowledge_path_rebuilds_when_existing_fails_verify(
     install_root, has_upstream
@@ -2322,7 +2404,8 @@ def test_configured_knowledge_path_rebuilds_when_existing_fails_verify(
     lines = log.splitlines()
     assert (
         "run --rm -T --no-deps --entrypoint python wuwaterm-api "
-        "scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db"
+        "scripts/verify_knowledge_db.py /app/data/knowledge.db "
+        "--terms-db /app/data/terms.db --require-source-commit"
     ) in log
     assert (
         "-e WUWATERM_DB_PATH=/app/data/terms.db "

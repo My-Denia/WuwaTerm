@@ -326,6 +326,16 @@ jobs:
         run: |
           set -euo pipefail
           smoke_start="$(date +%s)"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [[ "${SMOKE_REF:-}" =~ ^v[0-9] ]]; then
+            if ! docker compose -f deploy/docker-compose.yml run --rm -T --no-deps \
+              --entrypoint python wuwaterm-builder \
+              scripts/verify_knowledge_db.py --help 2>/dev/null | grep -q -- '--check-terms-source'; then
+              echo "skipping companion KB API-image verification: historical release tag ${SMOKE_REF} predates --check-terms-source"
+              printf '| verify companion KB via API image | %s | skipped (historical tag %s) |\n' \
+                "$(( $(date +%s) - smoke_start ))" "${SMOKE_REF}" >> "$SMOKE_ROWS"
+              exit 0
+            fi
+          fi
           docker compose -f deploy/docker-compose.yml run --rm -T --no-deps \
             --entrypoint python wuwaterm-builder \
             scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db
@@ -336,7 +346,8 @@ jobs:
           test -s data/knowledge.candidate.db
           docker compose -f deploy/docker-compose.yml run --rm -T --no-deps \
             --entrypoint python wuwaterm-api \
-            scripts/verify_knowledge_db.py /app/data/knowledge.candidate.db --terms-db /app/data/terms.db
+            scripts/verify_knowledge_db.py /app/data/knowledge.candidate.db \
+            --terms-db /app/data/terms.db --require-source-commit
           rm -f data/knowledge.candidate.db
           printf '| verify companion KB via API image | %s | ok |\n' \
             "$(( $(date +%s) - smoke_start ))" >> "$SMOKE_ROWS"

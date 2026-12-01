@@ -195,17 +195,20 @@ What it does, in this order:
    `setup.sh` runs a second idempotent stage: if the target companion file
    already exists, it prepares `wuwaterm-api` once and verifies the companion
    database read-only inside the `wuwaterm-api` image
-   (`scripts/verify_knowledge_db.py "/app/$kb_relpath" --terms-db /app/data/terms.db`),
+   (`scripts/verify_knowledge_db.py "/app/$kb_relpath" --terms-db /app/data/terms.db --require-source-commit`),
    checking both `terms_db_revision` and `source_commit`; if that passes, the
    existing file is kept without pulling, building, or running
    `wuwaterm-builder` (and `start_api` reuses the already-prepared API image).
-   If API-image verification fails, `setup.sh` falls back to
-   `wuwaterm-builder verify-kb` before deciding to rebuild. Before downloading
-   upstream data or building a new `knowledge.db`, `setup.sh` checks that
-   `data/terms.db`'s `source_commit` matches the builder's pinned commit
+   If API-image verification fails (including exit `2` on an older published
+   image such as `v0.17.0` that lacks `source_commit` verification), `setup.sh`
+   falls back to `wuwaterm-builder verify-kb` before deciding to rebuild. Before
+   downloading upstream data or building a new `knowledge.db`, `setup.sh` checks
+   that `data/terms.db`'s `source_commit` matches the builder's pinned commit
    (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`);
    if they differ, it stops without downloading data or modifying any existing
-   `knowledge.db` and instructs updating both databases together. When building,
+   `knowledge.db` and instructs updating both databases together (older
+   published builder images that predate `--check-terms-source` log a
+   compatibility warning and continue the existing builder path). When building,
    it refreshes `data/wutheringdata` if absent, builds
    `/app/data/knowledge.candidate.db` with `build-kb --atomic`, verifies it with
    `verify-kb`, and atomically moves it into place. Stage 2 refuses to continue

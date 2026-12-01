@@ -593,12 +593,20 @@ build_data() {
     reject_kb_destination_sidecars
     if [ -f "$kb_host_path" ]; then
         ensure_api_image
-        if compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
-            scripts/verify_knowledge_db.py "/app/$kb_relpath" --terms-db /app/data/terms.db; then
+        api_verify_rc=0
+        compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
+            scripts/verify_knowledge_db.py "/app/$kb_relpath" \
+            --terms-db /app/data/terms.db --require-source-commit \
+            || api_verify_rc=$?
+        if [ "$api_verify_rc" -eq 0 ]; then
             printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
             return 0
         fi
-        printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
+        if [ "$api_verify_rc" -eq 2 ]; then
+            printf 'setup: warning: API image does not support source_commit verification (legacy image); falling back to builder verification.\n' >&2
+        else
+            printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
+        fi
         ensure_builder_image
         if compose run --rm \
             -e WUWATERM_DB_PATH=/app/data/terms.db \
@@ -618,6 +626,8 @@ build_data() {
         || terms_source_rc=$?
     if [ "$terms_source_rc" -eq 3 ]; then
         fail "data/terms.db was built from a different upstream data commit than this builder's pinned source; refusing to download upstream data or rebuild $kb_relpath. Update both data/terms.db and $kb_relpath together (for example with deploy/vps-update.sh, deploy/product-update.sh, or the coordinated Upgrade steps in docs/self-hosting.md)"
+    elif [ "$terms_source_rc" -eq 2 ]; then
+        printf 'setup: warning: builder image does not support --check-terms-source (legacy image); continuing without pre-build source commit check.\n' >&2
     elif [ "$terms_source_rc" -ne 0 ]; then
         fail "could not verify data/terms.db source commit before building $kb_relpath (exit $terms_source_rc)"
     fi

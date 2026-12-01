@@ -20,6 +20,7 @@ from wuwaterm.domain_knowledge import TRUST_TIERS  # noqa: E402
 from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     read_terms_db_source_commit,
+    validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
@@ -108,6 +109,7 @@ def _metadata_errors(
     *,
     expected_terms_db_revision: str | None,
     expected_source_commit: str | None = None,
+    raw_source_commit: object | None = None,
 ) -> list[str]:
     errors: list[str] = []
     for key in REQUIRED_METADATA_KEYS:
@@ -127,17 +129,26 @@ def _metadata_errors(
             f"expected {expected_terms_db_revision!r}, "
             f"got {metadata.get('terms_db_revision')!r}"
         )
-    actual_source_commit = metadata.get("source_commit")
-    if (
-        expected_source_commit is not None
-        and actual_source_commit
-        and actual_source_commit != expected_source_commit
-    ):
-        errors.append(
-            "source_commit mismatch: "
-            f"terms.db={expected_source_commit[:12]}, "
-            f"knowledge.db={actual_source_commit[:12]}"
+    if expected_source_commit is not None:
+        source_value: object = (
+            raw_source_commit
+            if raw_source_commit is not None
+            else metadata.get("source_commit")
         )
+        if source_value is not None and source_value != "":
+            try:
+                actual_source_commit = validate_source_commit(
+                    source_value, label="kb_metadata"
+                )
+            except KnowledgeBuildError as exc:
+                errors.append(str(exc))
+            else:
+                if actual_source_commit != expected_source_commit:
+                    errors.append(
+                        "source_commit mismatch: "
+                        f"terms.db={expected_source_commit[:12]}, "
+                        f"knowledge.db={actual_source_commit[:12]}"
+                    )
     return errors
 
 
@@ -300,9 +311,11 @@ def check_terms_source_commit(
         raise VerificationError(str(exc)) from exc
     try:
         terms_commit = read_terms_db_source_commit(terms_db_path)
+        pinned_commit = validate_source_commit(
+            profile.pinned_commit, label=f"source profile {profile.name}"
+        )
     except KnowledgeBuildError as exc:
         raise VerificationError(str(exc)) from exc
-    pinned_commit = profile.pinned_commit.strip()
     if terms_commit != pinned_commit:
         raise SourceCommitMismatchError(
             "terms.db source_commit mismatch: "
@@ -321,7 +334,14 @@ def verify_knowledge_database(
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Verify structure, constraints, FKs, revision/source binding and lexical indexes."""
     resolved_expected = expected_terms_db_revision
-    resolved_source_commit = expected_source_commit
+    resolved_source_commit: str | None = None
+    if expected_source_commit is not None:
+        try:
+            resolved_source_commit = validate_source_commit(
+                expected_source_commit, label="expected_source_commit"
+            )
+        except KnowledgeBuildError as exc:
+            raise VerificationError(str(exc)) from exc
     if terms_db_path is not None:
         try:
             computed = compute_terms_db_revision(terms_db_path)
@@ -368,15 +388,20 @@ def verify_knowledge_database(
         errors.extend(_schema_constraint_errors(conn))
         errors.extend(_foreign_key_errors(conn))
 
-        metadata = {
-            str(row["key"]): str(row["value"])
+        raw_metadata: dict[str, object] = {
+            str(row["key"]): row["value"]
             for row in conn.execute("SELECT key, value FROM kb_metadata ORDER BY key")
+        }
+        metadata = {
+            key: value if isinstance(value, str) else str(value)
+            for key, value in raw_metadata.items()
         }
         errors.extend(
             _metadata_errors(
                 metadata,
                 expected_terms_db_revision=resolved_expected,
                 expected_source_commit=resolved_source_commit,
+                raw_source_commit=raw_metadata.get("source_commit"),
             )
         )
 
@@ -425,6 +450,12 @@ def main(argv: list[str] | None = None) -> int:
         help="expected SHA-256 terms_db_revision value",
     )
     parser.add_argument(
+        "--require-source-commit",
+        action="store_true",
+        default=False,
+        help="explicitly require source_commit parity verification alongside --terms-db",
+    )
+    parser.add_argument(
         "--check-terms-source",
         metavar="TERMS_DB",
         default=None,
@@ -443,9 +474,13 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(
                 "--check-terms-source cannot be combined with a knowledge.db path"
             )
-        if args.terms_db is not None or args.expected_terms_db_revision is not None:
+        if (
+            args.terms_db is not None
+            or args.expected_terms_db_revision is not None
+            or args.require_source_commit
+        ):
             parser.error(
-                "--check-terms-source cannot be combined with --terms-db or --expected-terms-db-revision"
+                "--check-terms-source cannot be combined with --terms-db, --expected-terms-db-revision, or --require-source-commit"
             )
         try:
             profile_name, terms_commit = check_terms_source_commit(
@@ -466,6 +501,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("either a knowledge.db path or --check-terms-source is required")
     if args.profile is not None:
         parser.error("--profile can only be used with --check-terms-source")
+    if args.require_source_commit and args.terms_db is None:
+        parser.error("--require-source-commit requires --terms-db")
 
     try:
         counts, metadata = verify_knowledge_database(

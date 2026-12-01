@@ -1147,6 +1147,24 @@ def _profile_for_data_dir(
     return get_source_profile()
 
 
+_SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def validate_source_commit(value: object, *, label: str) -> str:
+    """Validate that ``value`` is a 40-character lowercase hex Git commit SHA."""
+    if not isinstance(value, str):
+        raise KnowledgeBuildError(
+            f"{label} source_commit must be a 40-character lowercase hex SHA, "
+            f"got {type(value).__name__}"
+        )
+    if not _SOURCE_COMMIT_RE.fullmatch(value):
+        raise KnowledgeBuildError(
+            f"{label} source_commit is invalid (expected 40-character lowercase hex SHA): "
+            f"{value!r}"
+        )
+    return value
+
+
 def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
     """Read ``metadata.source_commit`` strictly read-only from ``terms.db``."""
     path = Path(terms_db_path)
@@ -1171,11 +1189,11 @@ def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
         raise KnowledgeBuildError(
             f"failed reading metadata.source_commit from {path}: {exc}"
         ) from exc
-    if row is None or not str(row["value"]).strip():
+    if row is None:
         raise KnowledgeBuildError(
-            f"terms database metadata.source_commit is missing or empty: {path}"
+            f"terms database metadata.source_commit is missing: {path}"
         )
-    return str(row["value"]).strip()
+    return validate_source_commit(row["value"], label=f"terms database {path}")
 
 
 def build_knowledge_database(
@@ -1208,7 +1226,9 @@ def build_knowledge_database(
         else inspect_data_source(root, _profile_for_data_dir(root, profile_name).name)
     )
     if terms_source_commit is not None:
-        data_commit = provenance.commit.strip()
+        data_commit = validate_source_commit(
+            provenance.commit, label="knowledge build data source"
+        )
         if terms_source_commit != data_commit:
             raise KnowledgeBuildError(
                 "terms.db source_commit does not match knowledge build data source: "
