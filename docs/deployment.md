@@ -179,8 +179,8 @@ updater is the production promotion boundary.
 The Compose stack runs `wuwaterm-api` (`command: ["api"]`) with
 `restart: unless-stopped`. The legacy inline `wuwaterm` (`wuwaterm-bot`)
 Compose service has been retired from Core (use standalone `WuwaTerm-Telegram`,
-or roll back to `v0.16.0` if the legacy inline bot is still needed). Starting
-the service is owner-gated:
+or roll back to `v0.16.0` if the legacy inline bot is still needed). Start the
+service explicitly with:
 
 ```bash
 cd /opt/wuwaterm/current
@@ -1389,8 +1389,7 @@ instead; see [Validation](validation.md) for live smoke caveats.
 
 ## Traceability Readback
 
-After an owner-authorized deployment, read the pointer and its immutable
-manifest together:
+After a deployment, read the pointer and its immutable manifest together:
 
 ```bash
 cd /opt/wuwaterm
@@ -1399,12 +1398,15 @@ cat .deploy_commit
 python3 -m json.tool ".deployments/$(cat .deploy_commit).json"
 docker inspect --format '{{.Image}}' wuwaterm-api
 sha256sum data/terms.db
+# When companion knowledge.db is enabled:
+# sha256sum data/knowledge.db
 docker compose -f current/deploy/docker-compose.yml exec -T wuwaterm-api \
   python -c "import os, urllib.request; port = os.environ.get('WUWATERM_API_PORT', '8788'); print(urllib.request.urlopen('http://127.0.0.1:' + port + '/readyz', timeout=10).status)"
 ```
 
 The pointer must equal the intended source SHA exactly; the running
-`wuwaterm-api` image ID and the DB hash must match the manifest, and the health
+`wuwaterm-api` image ID and the DB hash (plus `knowledge_database` hash and
+`terms_db_revision` when bound) must match the manifest, and the health
 check must print `200`. These are runtime evidence only when read
 from the actual VPS after deployment. Local tests and failure injection are
 offline/deployment validation, not proof that production changed.

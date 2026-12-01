@@ -159,7 +159,7 @@ Commands, group authorization and linked-channel auto-translation are covered in
 
 ### HTTP API
 
-Versioned `/v1` routes cover terms, translations and reviews, each authenticated with a revocable device token. The committed contract is [`docs/api/openapi.json`](docs/api/openapi.json), and the self-hosting guide walks through a [first lookup and translation](docs/self-hosting.md#first-lookup-first-translation).
+Versioned `/v1` routes cover terms, translations (with opt-in `prompt_references` reporting via `include_prompt_references: true`), reviews, structure checks, and optional companion knowledge queries (`/v1/knowledge/query` with source provenance, match reasons, bilingual contexts, and 1-hop relations), each authenticated with a revocable device token. The committed contract is [`docs/api/openapi.json`](docs/api/openapi.json), and the self-hosting guide walks through a [first lookup and translation](docs/self-hosting.md#first-lookup-first-translation).
 
 ## Documentation
 

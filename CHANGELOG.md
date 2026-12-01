@@ -3,6 +3,117 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+### Knowledge Base & Translation Explainability
+
+- Enrich `POST /v1/knowledge/query` (`knowledge-retrieval-v1`) responses in
+  place with top-level `source_provenance` (upstream profile, commit, game,
+  resource, and changelist versions, plus `terms_db_revision`) and per-hit
+  `source_file`, `source_id`, `match_reason` (channels, `evidence_kind`,
+  raw-query Unicode `matched_spans`, and 1-hop graph-boost anchors), bounded
+  bilingual `contexts` (up to 2 snippets), and bounded 1-hop `relations` (up to
+  3 edges), while keeping ranking, `score`, and `lock_eligible: false`
+  unchanged (#375, [ADR 0025](docs/adr/0025-knowledge-evidence-and-prompt-references.md)).
+  Opening/reloading `knowledge.db` binds the reader and file hash atomically,
+  evidence loading stays within constant index-bounded queries, responses are
+  capped at 48 KiB UTF-8 JSON, and unused placeholder knowledge types are
+  removed from `application.py`.
+- Add opt-in `include_prompt_references: true` on `POST /v1/translations` and
+  advertise `prompt-references-v1` in `GET /v1/capabilities` (`MY-18`, #380,
+  [ADR 0025](docs/adr/0025-knowledge-evidence-and-prompt-references.md)). When
+  opted in, responses include `prompt_references` (`calls`, deduplicated
+  `items` across `locked_term`, `dictionary_reference`, and `domain_knowledge`,
+  distinct `knowledge_revisions`, and `truncated`) captured from the single
+  prompt builder immediately before upstream transport, bounded to 64 calls /
+  128 items and 60 KiB complete plain-text responses (32 KiB
+  `prompt_references` object on protected or long-text translations) without
+  exposing lock placeholders, raw prompts, or scores. Requests without
+  `include_prompt_references: true` remain byte-identical.
+
+### Deployment, Dual-DB Lifecycle & Installer
+
+- Bind and protect companion `knowledge.db` across
+  `deploy/vps-update.sh --runtime-only` updates (`scripts/deployment_manifest.py`,
+  `scripts/runtime_update.py`, `scripts/full_update.py`): record
+  `knowledge_database` provenance in manifests, enforce container and `.env`
+  consistency on forward activation, rollback, and `--recover-runtime`, and
+  fail closed on drift instead of silently dropping or re-enabling
+  `knowledge.db` (`MY-534`, #376).
+- Enforce `terms.db` and companion `knowledge.db` upstream `source_commit`
+  parity in `knowledge_builder.py` and `scripts/verify_knowledge_db.py`, and
+  allow `deploy/setup.sh` to verify an existing `knowledge.db` read-only using
+  the runtime `wuwaterm-api` image without pulling or building
+  `wuwaterm-builder` (#377).
+- Add schema-4 product manifest and schema-6 full/runtime component journal
+  reader compatibility, and enforce immutable predecessor validation during
+  runtime journal writes (`MY-534`, #381).
+- Support atomic dual-DB (`terms.db` + companion `knowledge.db`) full updates,
+  crash recovery, and schema-6 runtime protection in
+  `deploy/product-update.sh` (`--candidate-kb`, `--allow-knowledge-degrade`,
+  `swap` / `install` / `keep` / `degrade` transitions, container-side KB
+  probes, and reverse rollback ordering), exercised by 8 real-Docker acceptance
+  suites in CI (`component-full-docker`) (`MY-534`, #382).
+
+### Offline Evaluation
+
+- Add the frozen 120-query blind-annotated simulated player expression dataset
+  (`tests/fixtures/rag-player-queries-v1.json`,
+  [docs/eval/rag-player-queries-v1.md](docs/eval/rag-player-queries-v1.md)) and
+  process-isolated `--cases` evaluation mode in `scripts/eval_rag_offline.py`,
+  recording the first real-DB `lexical_only` vs `lexical_graph` offline RAG
+  baseline (`Recall@1/3/5/10`, `MRR`, `nDCG@10`, query vs prompt-filter
+  false-hit rates, latency, and full-process RSS) with zero `lock_eligible`
+  violations (`MY-18`, #378).
+
+### Consumer Repositories (Merged on Consumer `main`, Unreleased)
+
+- Companion consumer PRs merged in the same batch (not yet tagged as new
+  releases; Core contract pins `contracts/web-ref.txt`,
+  `contracts/windows-ref.txt`, `contracts/products.json`,
+  `contracts/ci-source-epochs.json`, and `pyproject.toml` version `0.17.0`
+  remain unchanged until formal release):
+  - `My-Denia/WuwaTerm-Web`: #87, #89, #90
+  - `My-Denia/WuwaTerm-Windows`: #74, #75
+  - `My-Denia/WuwaTerm-Telegram`: #54, #55
+
+### Release & Deployment Records Maintenance
+
+- **Who updates release and deployment records, and when:**
+  - **PR author (or batch closeout PR):** add user-visible, API, or
+    operator-visible outcomes to `CHANGELOG.md` under `## Unreleased` in the
+    implementing PR or batch closeout PR, without bumping package versions or
+    consumer pins.
+  - **Maintainer / release-prep PR:** promote `## Unreleased` to a dated
+    `## X.Y.Z - YYYY-MM-DD` section alongside `pyproject.toml`, `uv.lock`, and
+    `docs/api/openapi.json` version bumps; leave `contracts/products.json` on
+    the last published release until the GitHub Release is published.
+  - **Maintainer / post-release & post-deployment snapshot PR:** after a GitHub
+    Release is published or a production VPS deployment finishes, record real
+    asset SHA-256 digests, GHCR image digests, workflow run IDs, and sanitized
+    VPS readback (slot `rN`, `.deploy_commit`, image ID, DB hashes, rollback
+    slot) in `contracts/products.json`, `docs/products.md`, and
+    `docs/release-checklist.md`. Only advance Core's consumer pins
+    (`contracts/web-ref.txt`, `contracts/windows-ref.txt`,
+    `contracts/ci-source-epochs.json`) after the corresponding consumer release
+    is published, recording prior pins in `historical_split_pins` first.
+- **Historical VPS slots `r16` / `r17` reconciliation (sanitized
+  `.deployments/*.json` facts only):**
+  - On the production VPS, only slots `r18` (`.release-previous=r17`) and `r19`
+    (`.release-previous=r18`) remain; `r16` and `r17` directories have been
+    pruned, and `.deployments/<commit_sha>.json` files do not contain a slot
+    number (`rN`) field.
+  - Between `r15` (`1949f8dd`, Core `0.14.1`) and `r18` (`722344e7`, Core
+    `0.16.0`), `.deployments/` holds two chronologically ordered deployment
+    manifests: `8565b48b628addb6a01569cee00503f1547077c8`
+    (`2026-11-27T15:25:08Z`, Core `0.16.0`, PR `#352`) and
+    `96c840281fb1a102ba9b8d9118feb29f779ccdca` (`2026-11-28T05:30:19Z`, Core
+    `0.16.0`, PR `#369`).
+  - The exact one-to-one mapping between slot numbers `r16` / `r17` and those
+    two deployment manifests is **unknown** (cannot be proven from the
+    remaining `.deployments/*.json` files alone; not inferred). See also
+    [docs/products.md](docs/products.md).
+
 ## 0.17.0 - 2026-11-28
 
 ### Breaking / Retired Legacy Adapters

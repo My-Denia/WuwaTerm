@@ -244,8 +244,13 @@ not silently obeyed — say why in the thread.
 Severity and scope are different questions. A true comment can still sit
 outside this pull request. [AGENTS.md](AGENTS.md) says what the current pull
 request must fix, what is a follow-up, and when a confirmed in-scope fix may
-be pushed on the same branch. Merge, deploy, and production changes still
-need their own authorization.
+be pushed on the same branch. External contributors open pull requests
+without merge or deployment privileges. For the maintainer's own repository
+and hosts, Core service deployment follows the owner's default workflow in
+[AGENTS.md](AGENTS.md) and the pre-deploy / post-deploy verification checks in
+[docs/deployment.md](docs/deployment.md) (deployment is not a PR merge
+condition); public Web (Sites) deployment, deleting production data,
+credentials, spending, force-push, and history rewrite remain owner-only.
 
 ## Reporting Instead Of Fixing
 

@@ -1,6 +1,6 @@
 # ADR 0008: Candidate verification and transactional deployment
 
-- Status: Accepted
+- Status: Accepted (historical deployment-authorization wording below — `owner-gated` / `not an agent default` — is superseded by current [AGENTS.md](../../AGENTS.md) and [docs/deployment.md](../deployment.md), where Core service deploys to the owner's own hosts follow the owner's default workflow while destructive production data deletion, credentials, spending, and public Web Sites remain owner-only; all candidate verification, transactional promotion, and rollback invariants in this ADR remain unchanged)
 - Date: 2026-08-05
 
 ## Context

@@ -11,7 +11,7 @@ python scripts/validate.py --only ruff
 ```
 
 The steps, in order: `hygiene`, `architecture`, `api-contract`,
-`ruff`, `typing`, `pytest`. `--list` prints them with the command each one runs and what
+`release-manifest`, `ruff`, `typing`, `pytest`. `--list` prints them with the command each one runs and what
 its failure means. The run stops at the first failing step and names it, and
 the exit status is that step's.
 
@@ -134,11 +134,23 @@ than to every commit. `uv lock --check` is also outside the script (it needs
 .venv/bin/python scripts/check_repo_hygiene.py
 .venv/bin/python scripts/check_architecture_boundaries.py
 .venv/bin/python scripts/check_api_contract.py
+.venv/bin/python scripts/check_release_manifest.py
 .venv/bin/python -m ruff check .
 .venv/bin/python -m mypy src/wuwaterm src/wuwaterm_api
 .venv/bin/python -m pytest
 uv lock --check
 ```
+
+Additional CI and offline evaluation gates outside `scripts/validate.py`:
+
+- **Real-Docker dual-DB component acceptance (`component-full-docker` in
+  `.github/workflows/ci.yml`)**: runs 8 real-Docker acceptance suites covering
+  atomic dual-DB `full-update` (`swap`, `install`, `keep`, `degrade`), crash
+  recovery, and schema-6 runtime updates (`tests/test_component_full_docker.py`).
+- **Offline RAG player-query baseline (`.github/workflows/rag-offline-bench.yml`)**:
+  runs `scripts/eval_rag_offline.py --cases tests/fixtures/rag-player-queries-v1.json`
+  on the frozen 120-query blind-annotated simulated player dataset in isolated
+  subprocesses (see [docs/eval/rag-player-queries-v1.md](eval/rag-player-queries-v1.md)).
 
 Running `python scripts/validate.py --cov` appends `--cov=src --cov-report=term-missing`
 to the `pytest` step. Test coverage is measured with branch coverage enabled
