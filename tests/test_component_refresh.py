@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -785,6 +786,23 @@ def test_refresh_preserves_schema4_manifest_and_knowledge_binding_as_runtime_sch
         record.journal_path.write_bytes(pm._encode(adopted))
     else:
         kb_binding, kb_stat = None, None
+
+    if not degraded:
+        assert kb_binding is not None and kb_stat is not None
+        kb_probe_payload = json.dumps({
+            "sha256": kb_binding["sha256"],
+            "device": kb_stat["device"],
+            "inode": kb_stat["inode"],
+            "kb_schema_version": kb_binding["kb_schema_version"],
+            "terms_db_revision": kb_binding["terms_db_revision"],
+            "source_commit": kb_binding["provenance"]["source_commit"],
+        }).encode("ascii")
+
+        class _FakeExec:
+            returncode = 0
+            stdout = kb_probe_payload
+
+        monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: _FakeExec())
 
     # First upgrade the API component to a schema-3 completed-artifact record.
     update = _prepare_api_update(record, monkeypatch)

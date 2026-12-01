@@ -188,6 +188,7 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
                     if kb_cpath is not None:
                         assert kb_hpath is not None
                         transaction._verify_degraded_kb_absent(Path(kb_hpath))
+                transaction._verify_api_kb_runtime_view(root, current, actual)
             if name == "telegram" and journal["migrations"]["items"]:
                 if journal["schema_version"] == PREVIOUS_SCHEMA_VERSION:
                     paths = transaction._telegram_effective_paths(actual, snapshot)

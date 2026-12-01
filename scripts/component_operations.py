@@ -319,8 +319,14 @@ def _verify_api_kb_container_absent(
 
 
 def _verify_api_kb_runtime_view(root: Path, journal: dict[str, Any], observed: dict[str, Any]) -> None:
-    """Run container-side KB verification for running API containers on runtime v6 journals."""
-    if journal.get("schema_version") != runtime.RUNTIME6_SCHEMA_VERSION or not observed["container"]["running"]:
+    """Run container-side KB verification for running API containers on schema-6 runtime/full journals."""
+    if not observed["container"]["running"]:
+        return
+    kind = journal.get("kind")
+    schema_version = journal.get("schema_version")
+    is_runtime_v6 = kind == "component-runtime" and schema_version == runtime.RUNTIME6_SCHEMA_VERSION
+    is_full_v6 = kind == "component-full" and schema_version == 6
+    if not (is_runtime_v6 or is_full_v6):
         return
     import component_full_db as full_db  # noqa: PLC0415
 
@@ -337,8 +343,24 @@ def _verify_api_kb_runtime_view(root: Path, journal: dict[str, Any], observed: d
             expected_binding=kb["binding"], expected_stat=kb["stat"],
         )
         return
-    # Degraded v4 host (knowledge_database: None): either KB env is explicitly disabled
-    # or the configured target path must be absent both on host and inside the container.
+    if is_full_v6:
+        knowledge = journal.get("knowledge")
+        if isinstance(knowledge, dict) and knowledge.get("mode") == "degrade" and knowledge.get("old") is not None:
+            old_kb = knowledge["old"]
+            try:
+                kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(observed, allow_absent_single_file=False)
+            except full_db.FullDatabaseError as exc:
+                raise TransactionError("degraded knowledge database mount does not match") from exc
+            if kb_cpath is None or kb_hpath != old_kb["binding"]["path"]:
+                raise TransactionError("degraded knowledge database mount does not match")
+            _verify_api_kb_container_view(
+                root, observed, kb_container_path=kb_cpath,
+                expected_binding=old_kb["binding"], expected_stat=old_kb["stat"],
+            )
+            return
+    # Degraded v4 host (knowledge_database: None) or rolled-back FULL6 install:
+    # either KB env is explicitly disabled or the configured target path must be
+    # absent both on host and inside the container.
     try:
         kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(observed, allow_absent_single_file=True)
     except full_db.FullDatabaseError as exc:
@@ -1537,6 +1559,7 @@ def _other_api(root: Path, journal: dict[str, Any], key: bytes, *, terminal: boo
     if (not _same_container_binding(actual["container"], expected) if terminal else actual["container"] != expected):
         raise TransactionError("unselected API changed")
     _verify_data(journal, [actual])
+    _verify_api_kb_runtime_view(root, journal, actual)
 
 
 def _create_from_snapshot(journal: dict[str, Any], snapshot: dict[str, Any],

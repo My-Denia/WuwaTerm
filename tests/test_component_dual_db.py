@@ -885,8 +885,28 @@ def test_full_lifecycle_install_to_runtime_v6_and_degraded_runtime_null(
     (rec.root / ".deployments" / admission.COMPONENT_FULL).write_bytes(manifest._encode(f6))
     (rec.root / ".deploy_current").write_text(v4_id + "\n", encoding="ascii")
 
-    # Verify terminal FULL6 record passes terminal verification!
+    # Verify terminal FULL6 record passes terminal verification (including container-side KB probe)!
+    class _FakeExec:
+        def __init__(self, payload: dict) -> None:
+            self.returncode = 0
+            self.stdout = json.dumps(payload).encode("ascii")
+
+    bound_probe_calls: list[list[str]] = []
+
+    def _bound_exec(cmd, *a, **kw):
+        bound_probe_calls.append(list(cmd))
+        return _FakeExec({
+            "sha256": kb_binding["sha256"],
+            "device": kb_stat["device"],
+            "inode": kb_stat["inode"],
+            "kb_schema_version": kb_binding["kb_schema_version"],
+            "terms_db_revision": kb_binding["terms_db_revision"],
+            "source_commit": kb_binding["provenance"]["source_commit"],
+        })
+
+    monkeypatch.setattr(operations.subprocess, "run", _bound_exec)
     assert terminal_full.verify_terminal(rec.root, compose_path=COMPOSE) is not None
+    assert bound_probe_calls and bound_probe_calls[-1][-1] == "/app/data/knowledge.db"
 
     # Now prepare a runtime API update on top of the v4/FULL6 record -> MUST emit runtime v6 preserving KB!
     runtime_v6 = _prepare_api_update(rec, monkeypatch)
@@ -1002,7 +1022,8 @@ def test_full_lifecycle_install_to_runtime_v6_and_degraded_runtime_null(
     (rec_d.root / ".deployments" / admission.COMPONENT_FULL).write_bytes(manifest._encode(f6_d))
     (rec_d.root / ".deploy_current").write_text(v4_deg_id + "\n", encoding="ascii")
 
-    # 2a. With target KB path strictly absent on disk, runtime update succeeds and stays degraded (null).
+    # 2a. With target KB path strictly absent on disk and in container, runtime update succeeds and stays degraded (null).
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: _FakeExec({"exists": False}))
     runtime_v6_deg = _prepare_api_update(rec_d, monkeypatch)
     assert runtime_v6_deg["schema_version"] == runtime.RUNTIME6_SCHEMA_VERSION
     assert runtime_v6_deg["target"]["manifest"]["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
@@ -1130,3 +1151,441 @@ def test_swap_backup_stage_and_restore_replay_windows_are_idempotent(
     journal["knowledge"]["restored_stat"] = None
     full._restore_database(root, journal, compose_path=root / "docker-compose")
     assert journal["knowledge"]["restored_stat"] is not None
+
+
+def test_full6_terminal_verify_health_and_retirement_run_container_kb_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FULL6 terminal verify, health, and retirement all execute the container-side KB probe."""
+    from test_component_refresh import COMPOSE, NEW_ID, OLD_ID, Deployment, _prepare_api_update
+
+    class FakeProc:
+        def __init__(self, payload: dict, rc: int = 0) -> None:
+            self.returncode = rc
+            self.stdout = json.dumps(payload).encode("ascii")
+
+    # 1. Bound FULL6 (single-file bind mount) with retained old API container:
+    #    verify_terminal, terminal_health, and retire_committed all enforce container KB view.
+    root_b = tmp_path / "full6-bound"
+    root_b.mkdir()
+    rec = Deployment(root_b, monkeypatch, telegram=False)
+    kb_path = rec.root / "knowledge.db"
+    kb_binding, kb_stat = _make_kb_for_terms(
+        kb_path, rec.root / "terms.db", source_commit=rec.database["provenance"]["source_commit"],
+    )
+    raw_old = rec.containers[OLD_ID]
+    raw_old["Config"]["Env"].append("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db")
+    raw_old["Mounts"].append({
+        "Type": "bind", "Source": str(kb_path), "Destination": "/app/data/knowledge.db",
+        "RW": False, "Mode": "ro", "Propagation": "rprivate",
+    })
+    rec.environment["wuwaterm-api"] = list(raw_old["Config"]["Env"])
+    adopted = rec.journal()
+    snap = manifest.read_recipe_snapshot(
+        rec.root, adopted["target"]["manifest"]["components"]["api"]["recipe"]["sha256"],
+    )
+    snap["mounts"] = sorted(
+        [*snap["mounts"], {"host": str(kb_path), "container": "/app/data/knowledge.db", "read_only": True}],
+        key=lambda item: item["container"],
+    )
+    sp, sd = manifest.write_recipe_snapshot(rec.root, snap)
+    rec_recipe = {k: snap[k] for k in manifest._RECIPE_FIELDS}
+    rec_recipe.update(snapshot_path=sp, sha256=sd)
+    adopted["target"]["manifest"]["components"]["api"]["recipe"] = rec_recipe
+    adopted["before"]["topology"]["api"]["recipe"] = copy.deepcopy(rec_recipe)
+    adopted["manifest"]["sha256"] = hashlib.sha256(manifest._encode(adopted["target"]["manifest"])).hexdigest()
+    mpath = rec.root / adopted["manifest"]["path"]
+    mpath.chmod(0o600)
+    mpath.write_bytes(manifest._encode(adopted["target"]["manifest"]))
+    mpath.chmod(0o400)
+    rec.journal_path.write_bytes(manifest._encode(adopted))
+
+    upd = _prepare_api_update(rec, monkeypatch)
+    prev_raw = rec.journal_path.read_bytes()
+    prev_j = rec.journal()
+    hist_dir = rec.root / ".deployments" / "component-runtime-history"
+    hist_dir.mkdir(parents=True, exist_ok=True)
+    hf = hist_dir / (prev_j["transaction_id"] + ".json")
+    hf.write_bytes(prev_raw)
+    hf.chmod(0o400)
+    rec.journal_path.unlink()
+
+    v4_id = upd["transaction_id"]
+    prev_m = copy.deepcopy(prev_j["target"]["manifest"])
+    v4_m = copy.deepcopy(upd["target"]["manifest"])
+    v4_m["schema_version"] = 4
+    v4_m["deployment_id"] = v4_id
+    v4_m["knowledge_database"] = kb_binding
+    manifest.write_manifest(rec.root, v4_m)
+
+    # Create target API (running) + retained old API (stopped) for retirement testing.
+    retained_name = operations._retained_name({"transaction_id": v4_id}, "api")
+    old_raw = rec.containers[OLD_ID]
+    new_raw = copy.deepcopy(old_raw)
+    new_raw.update(Id=NEW_ID, Image="sha256:" + "9" * 64, Name="/wuwaterm-api")
+    new_raw["Config"]["Hostname"] = NEW_ID[:12]
+    new_raw["Config"]["Labels"][operations.observe.TRANSACTION_LABEL] = v4_id
+    old_raw["Name"] = "/" + retained_name
+    old_raw["State"]["Running"] = False
+    rec.containers[NEW_ID] = new_raw
+
+    db_path = Path(prev_m["database"]["path"])
+    db_stat = manifest.verify_database_binding(prev_m["database"])
+    db_perms = full_db.permissions(db_path)
+    backup_rel = f"data/deployment-backups/terms.{v4_id[:16]}-{int(v4_id[17:], 16)}.{prev_m['database']['sha256']}.db"
+    backup_path = rec.root / backup_rel
+    backup_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(db_path, backup_path)
+
+    target_containers = copy.deepcopy(prev_j["target"]["containers"])
+    target_containers["api"].update(
+        id=NEW_ID, image_id="sha256:" + "9" * 64, name="wuwaterm-api",
+        running=True, started_at="2026-11-07T00:00:00Z", restart_count=0,
+        transaction_label=v4_id,
+    )
+    f6 = {
+        "schema_version": 6, "kind": "component-full", "transaction_id": v4_id,
+        "action": "update", "status": "committed", "phase": "committed",
+        "source": copy.deepcopy(rec.source),
+        "predecessor": runtime.predecessor_reference("runtime", prev_j["transaction_id"], prev_raw),
+        "selection": ["api"],
+        "before": {"manifest": prev_m, "topology": copy.deepcopy(prev_m["components"]),
+                   "containers": copy.deepcopy(prev_j["target"]["containers"])},
+        "target": {"manifest": v4_m, "containers": target_containers},
+        "database": {
+            "old": {"binding": prev_m["database"], "stat": db_stat, "permissions": db_perms},
+            "candidate": {"path": f".deployments/component-full-candidates/{v4_id}.db",
+                          "binding": {**prev_m["database"], "path": str(rec.root / f".deployments/component-full-candidates/{v4_id}.db")},
+                          "stat": db_stat, "verification": copy.deepcopy(journal_full._VERIFY)},
+            "backup": {"path": backup_rel, "sha256": prev_m["database"]["sha256"], "permissions": db_perms,
+                       "stat": manifest.verify_database_binding({**prev_m["database"], "path": str(backup_path)})},
+            "stage": {"path": str(db_path.parent / f".component-full-promote-{v4_id}.db"),
+                      "sha256": prev_m["database"]["sha256"], "stat": db_stat, "permissions": db_perms},
+            "restore": {"path": str(db_path.parent / f".component-full-restore-{v4_id}.db"),
+                        "sha256": prev_m["database"]["sha256"], "stat": None, "permissions": db_perms},
+            "promoted_stat": db_stat, "restored_stat": None,
+        },
+        "knowledge": {
+            "mode": "keep",
+            "old": {"binding": kb_binding, "stat": kb_stat, "permissions": full_db.permissions(kb_path)},
+            "candidate": None, "backup": None, "stage": None, "restore": None,
+            "promoted_stat": None, "restored_stat": None,
+        },
+        "api_identity": prev_m["api_identity"],
+        "migrations": {"status": "not-applicable", "items": []},
+        "pointers": {
+            "old": copy.deepcopy(prev_j["pointers"]["target"]),
+            "target": {".deploy_commit": copy.deepcopy(prev_j["pointers"]["target"][".deploy_commit"]),
+                       ".deploy_current": {"present": True, "bytes": v4_id + "\n"}},
+        },
+        "manifest": {"deployment_id": v4_id, "path": f".deployments/products/{v4_id}.json",
+                     "sha256": hashlib.sha256(manifest._encode(v4_m)).hexdigest()},
+    }
+    journal_full.validate_journal(f6)
+    (rec.root / ".deployments" / admission.COMPONENT_FULL).write_bytes(manifest._encode(f6))
+    (rec.root / ".deploy_current").write_text(v4_id + "\n", encoding="ascii")
+
+    good_kb_payload = {
+        "sha256": kb_binding["sha256"],
+        "device": kb_stat["device"],
+        "inode": kb_stat["inode"],
+        "kb_schema_version": kb_binding["kb_schema_version"],
+        "terms_db_revision": kb_binding["terms_db_revision"],
+        "source_commit": kb_binding["provenance"]["source_commit"],
+    }
+    monkeypatch.setattr(operations, "_ready", lambda _cid: None)
+
+    # Stale inode in container -> verify_terminal, terminal_health, and retire_committed ALL refuse!
+    monkeypatch.setattr(
+        operations.subprocess, "run",
+        lambda *a, **kw: FakeProc({**good_kb_payload, "inode": kb_stat["inode"] + 7}),
+    )
+    with pytest.raises(terminal_full.FullError):
+        terminal_full.verify_terminal(rec.root, compose_path=COMPOSE)
+    with pytest.raises(operations.TransactionError, match="different knowledge database"):
+        terminal_full.terminal_health(rec.root, f6)
+    with pytest.raises(terminal_full.FullError):
+        terminal_full.retire_committed(rec.root, f6, compose_path=COMPOSE)
+    assert OLD_ID in rec.containers
+
+    # Matching container KB probe -> verify_terminal, terminal_health, and retire_committed ALL pass!
+    probe_calls: list[list[str]] = []
+
+    def _good_probe(cmd, *a, **kw):
+        probe_calls.append(list(cmd))
+        return FakeProc(good_kb_payload)
+
+    monkeypatch.setattr(operations.subprocess, "run", _good_probe)
+
+    def _fake_delete_docker(method: str, path: str, body=None, *, accepted=(200,)):
+        assert method == "DELETE" and path.startswith("/containers/")
+        cid = path.split("/containers/", 1)[1].split("?", 1)[0]
+        rec.containers.pop(cid, None)
+        return None
+
+    monkeypatch.setattr(operations, "_docker", _fake_delete_docker)
+    monkeypatch.setattr(operations, "_container_present", lambda cid: cid in rec.containers)
+    assert terminal_full.verify_terminal(rec.root, compose_path=COMPOSE) is not None
+    assert terminal_full.terminal_health(rec.root, f6)["api"] == "ready"
+    assert terminal_full.retire_committed(rec.root, f6, compose_path=COMPOSE) is True
+    assert OLD_ID not in rec.containers
+    assert len(probe_calls) >= 4
+
+    # 2. Degraded FULL6 (mode="degrade", old=None): container still seeing a file -> refused!
+    root_d = tmp_path / "full6-degraded"
+    root_d.mkdir()
+    rec_d = Deployment(root_d, monkeypatch, telegram=False)
+    raw_d = rec_d.containers[OLD_ID]
+    raw_d["Config"]["Env"].append("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db")
+    raw_d["Mounts"].append({
+        "Type": "bind", "Source": str(rec_d.root), "Destination": "/app/data",
+        "RW": False, "Mode": "ro", "Propagation": "rprivate",
+    })
+    rec_d.environment["wuwaterm-api"] = list(raw_d["Config"]["Env"])
+    adopted_d = rec_d.journal()
+    snap_d = manifest.read_recipe_snapshot(
+        rec_d.root, adopted_d["target"]["manifest"]["components"]["api"]["recipe"]["sha256"],
+    )
+    snap_d["mounts"] = sorted(
+        [*snap_d["mounts"], {"host": str(rec_d.root), "container": "/app/data", "read_only": True}],
+        key=lambda item: item["container"],
+    )
+    sp_d, sd_d = manifest.write_recipe_snapshot(rec_d.root, snap_d)
+    rec_recipe_d = {k: snap_d[k] for k in manifest._RECIPE_FIELDS}
+    rec_recipe_d.update(snapshot_path=sp_d, sha256=sd_d)
+    adopted_d["target"]["manifest"]["components"]["api"]["recipe"] = rec_recipe_d
+    adopted_d["before"]["topology"]["api"]["recipe"] = copy.deepcopy(rec_recipe_d)
+    adopted_d["manifest"]["sha256"] = hashlib.sha256(manifest._encode(adopted_d["target"]["manifest"])).hexdigest()
+    mpath_d = rec_d.root / adopted_d["manifest"]["path"]
+    mpath_d.chmod(0o600)
+    mpath_d.write_bytes(manifest._encode(adopted_d["target"]["manifest"]))
+    mpath_d.chmod(0o400)
+    rec_d.journal_path.write_bytes(manifest._encode(adopted_d))
+
+    upd_d = _prepare_api_update(rec_d, monkeypatch)
+    transaction.write_initial_journal(
+        rec_d.root, upd_d, predecessor_raw=rec_d.journal_path.read_bytes(), compose_path=COMPOSE,
+    )
+    raw_d2 = rec_d.containers.pop(OLD_ID)
+    raw_d2.update(Id=NEW_ID, Image="sha256:" + "9" * 64)
+    raw_d2["Config"]["Hostname"] = NEW_ID[:12]
+    raw_d2["Config"]["Labels"][operations.observe.TRANSACTION_LABEL] = upd_d["transaction_id"]
+    rec_d.containers[NEW_ID] = raw_d2
+    upd_d["target"]["containers"]["api"].update(
+        id=NEW_ID, name="wuwaterm-api", running=True, started_at="2026-11-07T00:00:00Z", restart_count=0,
+    )
+    manifest.write_manifest(rec_d.root, upd_d["target"]["manifest"])
+    for name, val in upd_d["pointers"]["target"].items():
+        (rec_d.root / name).write_text(val["bytes"], encoding="ascii")
+    upd_d.update(status="committed", phase="committed")
+    transaction._write_journal(rec_d.root, upd_d)
+
+    prev_raw_d = rec_d.journal_path.read_bytes()
+    prev_jd = rec_d.journal()
+    hist_d = rec_d.root / ".deployments" / "component-runtime-history"
+    hist_d.mkdir(parents=True, exist_ok=True)
+    hfd = hist_d / (prev_jd["transaction_id"] + ".json")
+    hfd.write_bytes(prev_raw_d)
+    hfd.chmod(0o400)
+    rec_d.journal_path.unlink()
+
+    v4_deg_id = "20261106T140000Z-" + "9" * 32
+    prev_md = copy.deepcopy(prev_jd["target"]["manifest"])
+    v4_md = copy.deepcopy(prev_md)
+    v4_md["schema_version"] = 4
+    v4_md["deployment_id"] = v4_deg_id
+    v4_md["knowledge_database"] = None
+    manifest.write_manifest(rec_d.root, v4_md)
+    db_path_d = Path(prev_md["database"]["path"])
+    db_stat_d = manifest.verify_database_binding(prev_md["database"])
+    db_perms_d = full_db.permissions(db_path_d)
+    backup_rel_d = f"data/deployment-backups/terms.{v4_deg_id[:16]}-{int(v4_deg_id[17:], 16)}.{prev_md['database']['sha256']}.db"
+    backup_path_d = rec_d.root / backup_rel_d
+    backup_path_d.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(db_path_d, backup_path_d)
+    f6_deg = copy.deepcopy(f6)
+    f6_deg.update(
+        transaction_id=v4_deg_id,
+        source=copy.deepcopy(rec_d.source),
+        predecessor=runtime.predecessor_reference("runtime", prev_jd["transaction_id"], prev_raw_d),
+        selection=[],
+        before={"manifest": prev_md, "topology": copy.deepcopy(prev_md["components"]),
+                "containers": copy.deepcopy(prev_jd["target"]["containers"])},
+        target={"manifest": v4_md, "containers": copy.deepcopy(prev_jd["target"]["containers"])},
+        database={
+            "old": {"binding": prev_md["database"], "stat": db_stat_d, "permissions": db_perms_d},
+            "candidate": {"path": f".deployments/component-full-candidates/{v4_deg_id}.db",
+                          "binding": {**prev_md["database"], "path": str(rec_d.root / f".deployments/component-full-candidates/{v4_deg_id}.db")},
+                          "stat": db_stat_d, "verification": copy.deepcopy(journal_full._VERIFY)},
+            "backup": {"path": backup_rel_d, "sha256": prev_md["database"]["sha256"], "permissions": db_perms_d,
+                       "stat": manifest.verify_database_binding({**prev_md["database"], "path": str(backup_path_d)})},
+            "stage": {"path": str(db_path_d.parent / f".component-full-promote-{v4_deg_id}.db"),
+                      "sha256": prev_md["database"]["sha256"], "stat": db_stat_d, "permissions": db_perms_d},
+            "restore": {"path": str(db_path_d.parent / f".component-full-restore-{v4_deg_id}.db"),
+                        "sha256": prev_md["database"]["sha256"], "stat": None, "permissions": db_perms_d},
+            "promoted_stat": db_stat_d, "restored_stat": None,
+        },
+        knowledge={"mode": "degrade", "old": None, "candidate": None, "backup": None,
+                   "stage": None, "restore": None, "promoted_stat": None, "restored_stat": None},
+        api_identity=prev_md["api_identity"],
+        pointers={"old": copy.deepcopy(prev_jd["pointers"]["target"]),
+                  "target": {".deploy_commit": copy.deepcopy(prev_jd["pointers"]["target"][".deploy_commit"]),
+                             ".deploy_current": {"present": True, "bytes": v4_deg_id + "\n"}}},
+        manifest={"deployment_id": v4_deg_id, "path": f".deployments/products/{v4_deg_id}.json",
+                  "sha256": hashlib.sha256(manifest._encode(v4_md)).hexdigest()},
+    )
+    journal_full.validate_journal(f6_deg)
+    (rec_d.root / ".deployments" / admission.COMPONENT_FULL).write_bytes(manifest._encode(f6_deg))
+    (rec_d.root / ".deploy_current").write_text(v4_deg_id + "\n", encoding="ascii")
+
+    # Host file absent, container still reports exists=True -> both verify_terminal & terminal_health REFUSE!
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": True}))
+    with pytest.raises(terminal_full.FullError):
+        terminal_full.verify_terminal(rec_d.root, compose_path=COMPOSE)
+    with pytest.raises(operations.TransactionError, match="still observes a removed knowledge database"):
+        terminal_full.terminal_health(rec_d.root, f6_deg)
+
+    # Host file absent AND container reports exists=False -> both PASS!
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": False}))
+    assert terminal_full.verify_terminal(rec_d.root, compose_path=COMPOSE) is not None
+    assert terminal_full.terminal_health(rec_d.root, f6_deg)["api"] == "ready"
+
+
+def test_runtime_v6_telegram_only_update_and_recovery_probe_running_api_kb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Telegram-only runtime v6 _other_api / _recover_telegram enforce running API container KB probe."""
+    data = tmp_path / "data"
+    data.mkdir()
+    terms = data / "terms.db"
+    kb = data / "knowledge.db"
+    terms_binding = _make_terms_with_entry(terms, term_zh="电报独更术语")
+    terms_stat = manifest.verify_database_binding(terms_binding)
+    kb_binding, kb_stat = _make_kb_for_terms(kb, terms)
+
+    class FakeProc:
+        def __init__(self, payload: dict, rc: int = 0) -> None:
+            self.returncode = rc
+            self.stdout = json.dumps(payload).encode("ascii")
+
+    api_id = "a" * 64
+    tg_id = "b" * 64
+    api_container = {
+        "id": api_id,
+        "image_id": "sha256:" + "1" * 64,
+        "project": "wuwaterm",
+        "service": "wuwaterm-api",
+        "name": "wuwaterm-api",
+        "running": True,
+        "started_at": "2026-11-07T00:00:00Z",
+        "restart_count": 0,
+        "transaction_label": None,
+    }
+    api_snap = {
+        "project": "wuwaterm",
+        "service": "wuwaterm-api",
+        "mounts": [{"host": str(data), "container": "/app/data", "read_only": True}],
+        "working_dir": "/app",
+    }
+    api_obs = {
+        "container": dict(api_container),
+        "recipe": {
+            "mounts": [{"host": str(data), "container": "/app/data", "read_only": True}],
+            "working_dir": "/app",
+        },
+        "path_settings": {
+            "WUWATERM_DB_PATH": "/app/data/terms.db",
+            "WUWATERM_API_STATE_DIR": None,
+            "WUWATERM_API_DEVICE_DB_PATH": None,
+        },
+    }
+    good_kb_payload = {
+        "sha256": kb_binding["sha256"],
+        "device": kb_stat["device"],
+        "inode": kb_stat["inode"],
+        "kb_schema_version": kb_binding["kb_schema_version"],
+        "terms_db_revision": kb_binding["terms_db_revision"],
+        "source_commit": kb_binding["provenance"]["source_commit"],
+    }
+
+    journal_bound = {
+        "schema_version": runtime.RUNTIME6_SCHEMA_VERSION,
+        "kind": "component-runtime",
+        "transaction_id": "20261107T000000Z-" + "c" * 32,
+        "status": "rolled_back",
+        "phase": "rolled-back",
+        "selection": ["telegram"],
+        "before": {
+            "topology": {"api": {"recipe": {"sha256": "0" * 64}}, "telegram": {"recipe": {"sha256": "1" * 64}}},
+            "containers": {
+                "api": dict(api_container),
+                "telegram": {"id": tg_id, "name": "wuwaterm-telegram", "running": True},
+            },
+        },
+        "target": {"containers": {"api": dict(api_container), "telegram": {"id": None}}},
+        "database": {"binding": terms_binding, "stat": terms_stat},
+        "knowledge_database": {"binding": kb_binding, "stat": kb_stat},
+        "api_identity": None,
+    }
+
+    monkeypatch.setattr(operations, "_snapshot", lambda _r, _c: api_snap)
+    monkeypatch.setattr(operations, "_inventory", lambda _p, _s: [{"Id": api_id}])
+    monkeypatch.setattr(operations, "_observed", lambda _cid, _s, _k: api_obs)
+    monkeypatch.setattr(operations, "_recipe_matches", lambda _o, _s: None)
+    monkeypatch.setattr(
+        operations.observe, "_inspect",
+        lambda _cid: {"Config": {"Env": ["WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db"]}},
+    )
+
+    # 1. Bound runtime v6 Telegram-only _other_api:
+    #    passes when container view matches; refuses when container sees stale inode or wrong revision.
+    probe_calls: list[list[str]] = []
+
+    def _bound_probe(cmd, *a, **kw):
+        probe_calls.append(list(cmd))
+        return FakeProc(good_kb_payload)
+
+    monkeypatch.setattr(operations.subprocess, "run", _bound_probe)
+    operations._other_api(tmp_path, journal_bound, b"\x00" * 32)
+    assert len(probe_calls) == 1 and probe_calls[0][2] == api_id
+
+    monkeypatch.setattr(
+        operations.subprocess, "run",
+        lambda *a, **kw: FakeProc({**good_kb_payload, "inode": kb_stat["inode"] + 5}),
+    )
+    with pytest.raises(operations.TransactionError, match="different knowledge database"):
+        operations._other_api(tmp_path, journal_bound, b"\x00" * 32)
+
+    # 2. Degraded runtime v6 Telegram-only _other_api:
+    #    refuses unexpected host KB file AND refuses container-visible KB file; passes when both absent.
+    journal_deg = copy.deepcopy(journal_bound)
+    journal_deg["knowledge_database"] = None
+    with pytest.raises(operations.TransactionError, match="degraded deployment unexpectedly has a companion knowledge database"):
+        operations._other_api(tmp_path, journal_deg, b"\x00" * 32)
+
+    kb.unlink()
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": True}))
+    with pytest.raises(operations.TransactionError, match="still observes a removed knowledge database"):
+        operations._other_api(tmp_path, journal_deg, b"\x00" * 32)
+
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": False}))
+    operations._other_api(tmp_path, journal_deg, b"\x00" * 32)
+
+    # 3. _recover_telegram() calls _actual_telegram() -> _other_api(), enforcing container KB probe on recovery!
+    tg_old = {"container": {"id": tg_id, "name": "wuwaterm-telegram", "running": True}}
+    monkeypatch.setattr(transaction, "_check_pointers", lambda *a, **kw: None)
+
+    def _actual_tg_calling_other_api(root, journal, compose_path, *, initial=False):
+        operations._other_api(root, journal, b"\x00" * 32)
+        return tg_old, None
+
+    monkeypatch.setattr(transaction, "_actual_telegram", _actual_tg_calling_other_api)
+    # Degraded recovery passes when container sees absent KB:
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": False}))
+    res = transaction._recover_telegram(tmp_path, journal_deg, tmp_path / "docker-compose")
+    assert res["status"] == "rolled_back" and res["already_restored"] is True
+
+    # Degraded recovery refuses when container still sees unexpected KB:
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": True}))
+    with pytest.raises(operations.TransactionError, match="still observes a removed knowledge database"):
+        transaction._recover_telegram(tmp_path, journal_deg, tmp_path / "docker-compose")
