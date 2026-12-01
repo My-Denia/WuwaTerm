@@ -47,9 +47,30 @@ an instruction to change the pull request. Answer it in the thread.
   checkout.
 - Windows desktop source, build and release live in [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows).
 - The server test suite is unsupported on a native Windows host (directory
-  `fsync` and subprocess handle failures). Local gate:
-  `python scripts/validate.py`. The server needs
+  `fsync` and subprocess handle failures). The server needs
   Python >= 3.11; this checkout's `.venv` is POSIX (`bin/`).
+
+## Validation
+
+Tests run on remote CI, not on the owner's PC. Owner, 2026-12-01:
+「本机不是一个agent 在工作，为什么要本地跑全量测试？远端ci以及那么多vps为什么不用？」
+and 「跑测试还是依旧用远端ci啊，为什么要在本地跑？跑一两个也就算了，还跑全量，搞什么呢，电脑卡到agent都不能正常工作了」
+
+- Do not run `python scripts/validate.py` (hygiene, architecture, API contract,
+  release manifest, ruff, mypy and the whole pytest suite), a bare
+  `python -m pytest`, a list of test files long enough to amount to a full run,
+  or a Docker or wheel build on this machine.
+- Locally run at most one or two tests directly related to the change, by node
+  id: `.venv/bin/python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step`.
+  `pyproject.toml` deselects `cross_component` tests by default; one of those
+  also needs `-m cross_component` and the pinned checkout from
+  [CONTRIBUTING.md](CONTRIBUTING.md), so leave it to CI.
+- A docs-only change needs no local run. Push the branch and open a pull
+  request (a draft is enough): `CI` starts on `pull_request` and on pushes to
+  `main`, so a push to another branch alone starts nothing. Wait for the PR
+  checks to reach a terminal state before reporting the work done.
+- What each CI job runs, and the other workflows, is in
+  [CONTRIBUTING.md](CONTRIBUTING.md#the-one-command).
 
 ## Product Decisions
 

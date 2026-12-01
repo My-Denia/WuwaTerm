@@ -189,7 +189,7 @@ WuwaTerm is a personal hobby project, maintained on a best-effort basis. The lat
 ## Contributing
 
 - **Getting a wrong result?** Open a [bug report](https://github.com/My-Denia/WuwaTerm/issues/new/choose) with your query, what WuwaTerm returned and what the game shows. A term that is wrong in the game data itself has to be fixed upstream ([SUPPORT.md](SUPPORT.md)).
-- **Want to change code or docs?** Read [CONTRIBUTING.md](CONTRIBUTING.md). Local validation has one entry point: `python scripts/validate.py`.
+- **Want to change code or docs?** Read [CONTRIBUTING.md](CONTRIBUTING.md). Validation has one entry point, `python scripts/validate.py`, and CI runs it on every pull request instead of on the maintainer's machine.
 - **Found a security problem?** Report it privately as described in [SECURITY.md](SECURITY.md).
 
 ## License and data

@@ -2,6 +2,17 @@
 
 ## One Command
 
+`python scripts/validate.py` runs on CI. Push the branch and open a pull
+request (a draft is enough): the `CI` workflow starts on `pull_request` and on
+pushes to `main`, and a push to any other branch alone starts nothing. The
+maintainer and their agents do not run the entry point, the whole `pytest`
+suite, or a Docker or wheel build on the maintainer's machine
+([AGENTS.md](../AGENTS.md#validation)); locally they run at most one or two
+tests directly related to the change, by node id, for example
+`python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step`.
+The commands on this page are the reference for what the script runs, and the
+way to reproduce a red CI job on your own machine.
+
 ```bash
 python scripts/validate.py            # every gate, in order
 python scripts/validate.py --list     # what it would run; runs nothing
@@ -11,7 +22,7 @@ python scripts/validate.py --only ruff
 ```
 
 The steps, in order: `hygiene`, `architecture`, `api-contract`,
-`ruff`, `typing`, `pytest`. `--list` prints them with the command each one runs and what
+`release-manifest`, `ruff`, `typing`, `pytest`. `--list` prints them with the command each one runs and what
 its failure means. The run stops at the first failing step and names it, and
 the exit status is that step's.
 
@@ -123,8 +134,13 @@ time. It does not check untyped external packages.
 The commands below are what the entry point runs, plus the candidate-database
 checks that are **not** in it: those need a built `data/terms.candidate.db`,
 which only exists during a data refresh, so they belong to that workflow rather
-than to every commit. `uv lock --check` is also outside the script (it needs
-`uv`, which the `dev` extra does not install) and has its own CI job.
+than to every commit. CI does not run them on a pull request, except that the
+`Self-host smoke` workflow runs the builder's `verify-db` command when a pull
+request changes `deploy/**` or the self-hosting guide. `uv lock --check`
+is also outside the script (it needs `uv`, which the `dev` extra does not
+install) and has its own CI job. On CI the entry point is what the
+`pytest (py3.x)` jobs run; the list is for reading, and for reproducing a red
+job.
 
 ```bash
 .venv/bin/python scripts/verify_db.py data/terms.candidate.db --profile arikatsu --require-free-text-exclusions --require-free-text-zh-exclusions
@@ -134,6 +150,7 @@ than to every commit. `uv lock --check` is also outside the script (it needs
 .venv/bin/python scripts/check_repo_hygiene.py
 .venv/bin/python scripts/check_architecture_boundaries.py
 .venv/bin/python scripts/check_api_contract.py
+.venv/bin/python scripts/check_release_manifest.py
 .venv/bin/python -m ruff check .
 .venv/bin/python -m mypy src/wuwaterm src/wuwaterm_api
 .venv/bin/python -m pytest

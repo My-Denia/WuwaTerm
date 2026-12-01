@@ -338,17 +338,16 @@ release assets remain available unchanged.
 
 ## Validation
 
-Run the repository's gates from a clean checkout of the candidate commit:
+The gates run on CI; do not run the suite on a local machine. The candidate is
+the reviewed `origin/main` commit whose `CI` run completed successfully (see
+[The Flow](#the-flow), steps 1 and 4): read that run's job list.
 
-```bash
-python scripts/validate.py
-```
-
-That is hygiene, architecture boundaries, the API contract, ruff, typing and
-the test suite, in that order, and it is the same entry point CI's server
-matrix runs. It is not the whole pull request: the lock-drift check, the
-packaging audit, Web and Windows contract checks, and the Docker boundary job are
-separate CI jobs. Confirm on the pull request, not only locally.
+`python scripts/validate.py` is hygiene, architecture boundaries, the API
+contract, the release manifest, ruff, typing and the test suite, in that order,
+and it is the same entry point CI's server matrix runs. It is not the whole
+pull request: the lock-drift check, the packaging audit, Web and Windows
+contract checks, and the Docker boundary job are separate CI jobs. Confirm on
+the pull request or the `main` run, not on a local machine.
 
 For 0.8.4 specifically, also confirm:
 

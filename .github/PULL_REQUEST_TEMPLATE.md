@@ -20,8 +20,10 @@ If this changes behaviour somebody could be relying on, say so here.
 
 <!-- Describe the checks relevant to this change: existing or new tests, builds,
 manual verification, or another suitable check. Include the command, environment,
-and result where useful. For server changes, run `python scripts/validate.py`
-on Linux. Explain any check that could not run. -->
+and result where useful. For server changes, the `CI` run on this pull request
+is the validation (it runs `python scripts/validate.py` on Linux): link it, and
+name the one or two tests you ran locally, if any. Explain any check that could
+not run. -->
 
 
 ## Checklist
