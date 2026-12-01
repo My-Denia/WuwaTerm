@@ -207,7 +207,20 @@ def main(argv: list[str] | None = None) -> int:
         default=ROOT / "goal-runs/full3-implementation",
         help="output directory under goal-runs/full3-implementation",
     )
+    parser.add_argument(
+        "--cases",
+        default="",
+        help="optional comma-separated subset of case names to prepare (default: all 8)",
+    )
     args = parser.parse_args(argv)
+
+    if args.cases:
+        selected_cases = tuple(item.strip() for item in args.cases.split(",") if item.strip())
+        unknown = [name for name in selected_cases if name not in CASE_NAMES]
+        if unknown or not selected_cases or len(set(selected_cases)) != len(selected_cases):
+            raise RuntimeError(f"invalid --cases selection: {args.cases!r} (allowed: {CASE_NAMES})")
+    else:
+        selected_cases = CASE_NAMES
 
     area = args.out.resolve()
     if area.exists():
@@ -251,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cases: dict[str, dict[str, str]] = {}
     tagged_legacy = False
-    for name in CASE_NAMES:
+    for name in selected_cases:
         case_root = (cases_dir / name).resolve()
         _run(
             ["git", "clone", "--no-hardlinks", "--no-checkout", str(ROOT), str(case_root)],

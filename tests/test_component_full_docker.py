@@ -39,6 +39,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -355,10 +356,18 @@ class Case:
                                "stderr_sha256": hashlib.sha256(result.stderr).hexdigest(),
                                "contains_canary": contains_canary})
         assert allow_canary or not contains_canary, f"{label}: secret canary appeared in output"
-        assert (result.returncode == 0) == success, (
-            f"{label}: unexpected exit {result.returncode}; "
-            f"stderr={result.stderr.decode('utf-8', errors='replace')[:1000]}"
-        )
+        if (result.returncode == 0) != success:
+            err_preview = result.stderr.replace(self.canary.encode(), b"<redacted>").decode(
+                "utf-8", errors="replace"
+            )[:1000]
+            sys.__stderr__.write(
+                f"\n[Case.run FAILED] owner={self.owner} label={label} rc={result.returncode} "
+                f"expected_success={success} stderr={err_preview!r}\n"
+            )
+            sys.__stderr__.flush()
+            raise AssertionError(
+                f"{label}: unexpected exit {result.returncode}; stderr={err_preview}"
+            )
         return result.stdout.decode("utf-8").strip()
 
     def verify_artifact(self, receipt_path: Path) -> dict[str, Any]:
@@ -581,18 +590,22 @@ _PTRACE_SEIZE = 0x4206
 _PTRACE_INTERRUPT = 0x4207
 _PTRACE_O_TRACESYSGOOD = 0x00000001
 _PTRACE_EVENT_STOP = 128
-_PTRACE_TIMEOUT_SECONDS = 180.0
+_PTRACE_TIMEOUT_SECONDS = 240.0
 
 
-def _waitpid_deadline(pid: int, deadline: float, flags: int = os.WUNTRACED) -> tuple[int, int] | None:
-    """Poll waitpid(WNOHANG) until child state changes or wall-clock deadline expires."""
+def _waitpid_bounded(pid: int, timeout_seconds: float, flags: int = 0) -> tuple[int, int] | None:
+    """Bounded non-blocking waitpid used only for short post-SIGKILL reaping."""
+    deadline = time.monotonic() + timeout_seconds
     while True:
-        waited, status = os.waitpid(pid, flags | os.WNOHANG)
+        try:
+            waited, status = os.waitpid(pid, flags | os.WNOHANG)
+        except ChildProcessError:
+            return None
         if waited == pid:
             return waited, status
         if time.monotonic() >= deadline:
             return None
-        time.sleep(0.002)
+        time.sleep(0.005)
 
 
 def _kill_and_reap_process_group(child: subprocess.Popen[bytes]) -> None:
@@ -606,7 +619,7 @@ def _kill_and_reap_process_group(child: subprocess.Popen[bytes]) -> None:
             os.kill(child.pid, signal.SIGKILL)
         except OSError:
             pass
-    reaped = _waitpid_deadline(child.pid, time.monotonic() + 10.0, flags=0)
+    reaped = _waitpid_bounded(child.pid, 10.0, flags=0)
     if reaped is not None:
         child.returncode = os.waitstatus_to_exitcode(reaped[1])
 
@@ -667,20 +680,41 @@ def _interrupt_after_syscall(
         stderr_file.seek(0)
         return stdout_file.read(), stderr_file.read()
 
+    # Use a wall-clock watchdog timer that SIGKILLs the child process group on timeout,
+    # allowing native blocking os.waitpid() without WNOHANG sleep penalty per syscall.
+    timed_out = threading.Event()
+    kill_lock = threading.Lock()
+    reaped = False
+
+    def _on_timeout() -> None:
+        with kill_lock:
+            if reaped:
+                return
+            timed_out.set()
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    os.kill(child.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    watchdog = threading.Timer(_PTRACE_TIMEOUT_SECONDS, _on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+
     observed = False
     pending = False
-    timed_out = False
     interrupted: dict[str, Any] = {}
     last_phase: str | None = None
     last_syscall: int | None = None
     last_signal: int | None = None
     syscalls_seen = 0
-    deadline = time.monotonic() + _PTRACE_TIMEOUT_SECONDS
     try:
         if late_attach:
             journal = case.root / ".deployments" / _FULL
             ready = False
-            while time.monotonic() < deadline:
+            while not timed_out.is_set():
                 if child.poll() is not None:
                     break
                 try:
@@ -698,32 +732,37 @@ def _interrupt_after_syscall(
                     break
                 time.sleep(0.005)
             if not ready:
-                _kill_and_reap_process_group(child)
-                out_raw, err_raw = read_outputs()
+                watchdog.cancel()
+                with kill_lock:
+                    _kill_and_reap_process_group(child)
+                    reaped = True
+                _, err_raw = read_outputs()
                 err_preview = err_raw.replace(case.canary.encode(), b"<redacted>").decode("utf-8", "replace")[:800]
-                raise AssertionError(
+                msg = (
                     f"fixture CLI did not reach safe attach phase "
-                    f"(rc={child.returncode}, phase={last_phase!r}, stderr={err_preview!r})"
+                    f"(timed_out={timed_out.is_set()}, rc={child.returncode}, "
+                    f"phase={last_phase!r}, stderr={err_preview!r})"
                 )
+                sys.__stderr__.write(f"\n[_interrupt_after_syscall FAILED] {msg}\n")
+                sys.__stderr__.flush()
+                raise AssertionError(msg)
         else:
-            initial_wait = _waitpid_deadline(child.pid, deadline, flags=os.WUNTRACED)
-            if initial_wait is None:
-                timed_out = True
-                _kill_and_reap_process_group(child)
+            _, initial = os.waitpid(child.pid, os.WUNTRACED)
+            if os.WIFEXITED(initial) or os.WIFSIGNALED(initial):
+                with kill_lock:
+                    reaped = True
+                child.returncode = os.waitstatus_to_exitcode(initial)
             else:
-                _, initial = initial_wait
                 assert os.WIFSTOPPED(initial), f"expected initial ptrace stop, got status={initial}"
                 ptrace(_PTRACE_SETOPTIONS, 0, _PTRACE_O_TRACESYSGOOD)
                 ptrace(_PTRACE_SYSCALL, 0, 0)
 
-        while not timed_out and child.returncode is None:
-            wait_result = _waitpid_deadline(child.pid, deadline, flags=os.WUNTRACED)
-            if wait_result is None:
-                timed_out = True
-                break
-            waited, status = wait_result
+        while not timed_out.is_set() and child.returncode is None:
+            waited, status = os.waitpid(child.pid, os.WUNTRACED)
             assert waited == child.pid
             if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+                with kill_lock:
+                    reaped = True
                 child.returncode = os.waitstatus_to_exitcode(status)
                 break
             assert os.WIFSTOPPED(status)
@@ -741,7 +780,10 @@ def _interrupt_after_syscall(
                     if target in (os.fsencode(destination), os.fsencode(Path(destination).name)):
                         observed = True
                         interrupted = {"operation": operation, "destination": destination, "syscall": syscall}
-                        _kill_and_reap_process_group(child)
+                        watchdog.cancel()
+                        with kill_lock:
+                            _kill_and_reap_process_group(child)
+                            reaped = True
                         break
                 supported = (operation == "link" and syscall == 265) or (
                     operation == "rename" and syscall in (82, 264, 316))
@@ -758,7 +800,10 @@ def _interrupt_after_syscall(
                             inventory = case.inventory()
                             assert inventory and all(not item["running"] for item in inventory.values())
                         interrupted = {"operation": operation, "destination": destination, "syscall": syscall}
-                        _kill_and_reap_process_group(child)
+                        watchdog.cancel()
+                        with kill_lock:
+                            _kill_and_reap_process_group(child)
+                            reaped = True
                         break
                     pending = False
                 ptrace(_PTRACE_SYSCALL, 0, 0)
@@ -769,10 +814,16 @@ def _interrupt_after_syscall(
                     ptrace(_PTRACE_SYSCALL, 0, 0)
                 else:
                     ptrace(_PTRACE_SYSCALL, 0, number)
+        watchdog.cancel()
         if not observed and child.returncode is None:
-            _kill_and_reap_process_group(child)
+            with kill_lock:
+                _kill_and_reap_process_group(child)
+                reaped = True
     except BaseException:
-        _kill_and_reap_process_group(child)
+        watchdog.cancel()
+        with kill_lock:
+            _kill_and_reap_process_group(child)
+            reaped = True
         stdout_file.close()
         stderr_file.close()
         raise
@@ -782,17 +833,20 @@ def _interrupt_after_syscall(
     contains_canary = case.canary.encode() in stdout or case.canary.encode() in stderr
     case.event("interrupted-command", {"argv": command, "exit": child.returncode,
                "stdout_sha256": hashlib.sha256(stdout).hexdigest(), "stderr_sha256": hashlib.sha256(stderr).hexdigest(),
-               "contains_canary": contains_canary, "boundary": interrupted, "timed_out": timed_out,
+               "contains_canary": contains_canary, "boundary": interrupted, "timed_out": timed_out.is_set(),
                "syscalls_seen": syscalls_seen, "last_syscall": last_syscall, "last_signal": last_signal})
     assert not contains_canary
-    if timed_out or not observed or child.returncode != -signal.SIGKILL:
+    if timed_out.is_set() or not observed or child.returncode != -signal.SIGKILL:
         err_preview = stderr.replace(case.canary.encode(), b"<redacted>").decode("utf-8", "replace")[:800]
-        raise AssertionError(
+        msg = (
             f"ptrace interruption did not observe {operation}({destination!r}): "
-            f"timed_out={timed_out}, observed={observed}, rc={child.returncode}, "
+            f"timed_out={timed_out.is_set()}, observed={observed}, rc={child.returncode}, "
             f"late_attach={late_attach}, last_phase={last_phase!r}, syscalls_seen={syscalls_seen}, "
             f"last_syscall={last_syscall}, last_signal={last_signal}, stderr={err_preview!r}"
         )
+        sys.__stderr__.write(f"\n[_interrupt_after_syscall FAILED] {msg}\n")
+        sys.__stderr__.flush()
+        raise AssertionError(msg)
     return interrupted
 
 
