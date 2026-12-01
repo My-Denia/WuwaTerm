@@ -2576,3 +2576,42 @@ def test_knowledge_batch_evidence_sql_vm_steps_stay_bounded_at_100x_volume(
     assert rel_s_2500 <= rel_s_25 * 2, (rel_s_25, rel_s_2500)
     assert ctx_25 == ctx_2500
     assert rel_25 == rel_2500
+
+
+def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import wuwaterm.knowledge_runtime as kr_mod
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime, KnowledgeUnavailableError
+
+    terms_db = tmp_path / "terms.db"
+    rev = _create_terms_db(terms_db, commit="commit-live", game_version="3.5")
+    stale_rev = "f" * 64
+    assert stale_rev != rev
+
+    kb_path = tmp_path / "knowledge.db"
+    _create_knowledge_db(kb_path, terms_db_revision=stale_rev)
+
+    hash_calls = 0
+    real_hash = kr_mod._file_sha256_and_stat
+
+    def _counted_hash(path: Path):
+        nonlocal hash_calls
+        hash_calls += 1
+        return real_hash(path)
+
+    monkeypatch.setattr(kr_mod, "_file_sha256_and_stat", _counted_hash)
+
+    service = TermService(terms_db)
+    runtime = KnowledgeRuntime(kb_path)
+    try:
+        for _ in range(3):
+            st = runtime.status(service)
+            assert st.available is False
+            assert st.reason == "revision_mismatch"
+            assert runtime.query_candidates(service, "夜归") == ()
+            with pytest.raises(KnowledgeUnavailableError):
+                runtime.query_domain_knowledge(service, "夜归")
+        assert hash_calls == 0
+    finally:
+        runtime.close()

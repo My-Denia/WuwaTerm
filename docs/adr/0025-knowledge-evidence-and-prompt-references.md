@@ -88,11 +88,13 @@ section records the invariants the schema alone cannot enforce.
 - `KnowledgeRuntime.query_domain_knowledge` reads `knowledge_revision`,
   `source_provenance`, hits, contexts, and relations inside a single
   `KnowledgeRuntime` lock acquisition and on a single open `KnowledgeBaseReader`.
-  When opening or reloading `knowledge.db`, `KnowledgeRuntime` checks `os.stat`
-  before hashing on a single file descriptor, opens `KnowledgeBaseReader`, and
-  re-verifies `os.stat` after opening (retrying a bounded number of times on
-  concurrent swap) so `knowledge_revision` and the opened reader never diverge
-  across inodes.
+  When opening or reloading `knowledge.db`, `KnowledgeRuntime` records
+  `os.stat` before opening `KnowledgeBaseReader` and validating
+  `terms_db_revision` (skipping full-file hashing on mismatch), hashes on a
+  single file descriptor only after validation succeeds, and re-verifies
+  `os.stat` after hashing (retrying a bounded number of times on concurrent
+  swap) so `knowledge_revision` and the opened reader never diverge across
+  inodes.
 - Contexts and relations are loaded with two index-bounded `UNION ALL` SQL
   queries so each entity seeks `(entity_id, context_kind, text_key)` or the
   per-direction relation index and stops after `LIMIT` rows without scanning

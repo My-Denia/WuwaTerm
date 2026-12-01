@@ -243,22 +243,27 @@ class KnowledgeRuntime:
                         available=False, reason="terms_unavailable"
                     )
             reader: KnowledgeBaseReader | None = None
+            before_key = stat_key
             try:
                 st_before = os.stat(kb_path)
                 if not stat.S_ISREG(st_before.st_mode):
                     raise FileNotFoundError("not a regular file")
                 before_key = _stat_key_from_result(st_before)
 
-                hash_result = _file_sha256_and_stat(kb_path)
-                if hash_result is None:
-                    continue
-                kb_revision, hash_stat_key = hash_result
-                if hash_stat_key != before_key:
-                    continue
-
                 reader = KnowledgeBaseReader(
                     kb_path, expected_terms_db_revision=expected_revision
                 )
+
+                hash_result = _file_sha256_and_stat(kb_path)
+                if hash_result is None:
+                    reader.close()
+                    reader = None
+                    continue
+                kb_revision, hash_stat_key = hash_result
+                if hash_stat_key != before_key:
+                    reader.close()
+                    reader = None
+                    continue
 
                 st_after = os.stat(kb_path)
                 if not stat.S_ISREG(st_after.st_mode):
@@ -266,7 +271,7 @@ class KnowledgeRuntime:
                     reader = None
                     raise FileNotFoundError("not a regular file")
                 after_key = _stat_key_from_result(st_after)
-                if after_key != hash_stat_key:
+                if after_key != before_key:
                     reader.close()
                     reader = None
                     continue
@@ -288,19 +293,19 @@ class KnowledgeRuntime:
                 )
             except KnowledgeBaseRevisionMismatchError:
                 # Re-check whether the file changed concurrently before classifying
-                # a steady-state revision mismatch.
+                # a steady-state revision mismatch; never hash on mismatch.
                 try:
                     st_now = os.stat(kb_path)
                     if (
                         stat.S_ISREG(st_now.st_mode)
-                        and _stat_key_from_result(st_now) != hash_stat_key
+                        and _stat_key_from_result(st_now) != before_key
                     ):
                         continue
                 except OSError:
                     pass
                 self._failed_key = None
                 self._warn_once_locked(
-                    ("revision_mismatch", expected_revision, hash_stat_key),
+                    ("revision_mismatch", expected_revision, before_key),
                     "companion knowledge database terms_db_revision mismatch; "
                     "degrading to dictionary-only mode",
                 )
@@ -328,7 +333,7 @@ class KnowledgeRuntime:
                 )
             self._reader = reader
             self._reader_revision = expected_revision
-            self._reader_stat = hash_stat_key
+            self._reader_stat = before_key
             self._knowledge_revision = kb_revision
             self._failed_key = None
             self._warned_key = None
