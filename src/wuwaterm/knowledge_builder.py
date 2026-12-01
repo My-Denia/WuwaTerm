@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -1146,6 +1147,55 @@ def _profile_for_data_dir(
     return get_source_profile()
 
 
+_SOURCE_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def validate_source_commit(value: object, *, label: str) -> str:
+    """Validate that ``value`` is a 40-character lowercase hex Git commit SHA."""
+    if not isinstance(value, str):
+        raise KnowledgeBuildError(
+            f"{label} source_commit must be a 40-character lowercase hex SHA, "
+            f"got {type(value).__name__}"
+        )
+    if not _SOURCE_COMMIT_RE.fullmatch(value):
+        raise KnowledgeBuildError(
+            f"{label} source_commit is invalid (expected 40-character lowercase hex SHA): "
+            f"{value!r}"
+        )
+    return value
+
+
+def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
+    """Read ``metadata.source_commit`` strictly read-only from ``terms.db``."""
+    path = Path(terms_db_path)
+    if not path.is_file():
+        raise KnowledgeBuildError(f"terms database does not exist: {path}")
+    try:
+        conn = sqlite3.connect(
+            f"{path.resolve().as_uri()}?mode=ro",
+            uri=True,
+            check_same_thread=False,
+        )
+    except sqlite3.Error as exc:
+        raise KnowledgeBuildError(f"cannot open terms database: {exc}") from exc
+    try:
+        with closing(conn):
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON;")
+            row = conn.execute(
+                "SELECT value FROM metadata WHERE key = 'source_commit'"
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise KnowledgeBuildError(
+            f"failed reading metadata.source_commit from {path}: {exc}"
+        ) from exc
+    if row is None:
+        raise KnowledgeBuildError(
+            f"terms database metadata.source_commit is missing: {path}"
+        )
+    return validate_source_commit(row["value"], label=f"terms database {path}")
+
+
 def build_knowledge_database(
     data_dir: str | Path,
     db_path: str | Path,
@@ -1158,6 +1208,9 @@ def build_knowledge_database(
     """Build ``knowledge.db`` atomically from a WutheringData directory."""
     _assert_distinct_terms_and_kb_paths(db_path, terms_db_path)
     root = Path(data_dir)
+    terms_source_commit: str | None = None
+    if terms_db_path is not None:
+        terms_source_commit = read_terms_db_source_commit(terms_db_path)
     if terms_db_revision is None:
         if terms_db_path is None:
             raise KnowledgeBuildError(
@@ -1172,6 +1225,16 @@ def build_knowledge_database(
         if source_provenance is not None
         else inspect_data_source(root, _profile_for_data_dir(root, profile_name).name)
     )
+    if terms_source_commit is not None:
+        data_commit = validate_source_commit(
+            provenance.commit, label="knowledge build data source"
+        )
+        if terms_source_commit != data_commit:
+            raise KnowledgeBuildError(
+                "terms.db source_commit does not match knowledge build data source: "
+                f"terms.db={terms_source_commit[:12]}, "
+                f"data_source={data_commit[:12]}"
+            )
     entities, aliases, contexts, relations = extract_knowledge_records(root)
     return create_knowledge_database(
         db_path,
