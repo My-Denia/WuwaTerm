@@ -408,6 +408,20 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[dev]"
+      - name: Install pinned standalone Docker Compose v5.8.1 (with env_file config --hash fix)
+        env:
+          COMPOSE_VERSION: v5.8.1
+          COMPOSE_SHA256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+        run: |
+          set -euo pipefail
+          # ubuntu-latest ships Compose 2.38.2, which hits docker/compose#14001
+          # (config --hash skips env_file resolution, fixed in Compose v5.5.0).
+          dest="$RUNNER_TEMP/docker-compose-${COMPOSE_VERSION}"
+          curl -fsSL -o "$dest" "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          echo "${COMPOSE_SHA256}  ${dest}" | sha256sum -c -
+          chmod 0555 "$dest"
+          "$dest" version
+          echo "DOCKER_COMPOSE_BIN=$dest" >> "$GITHUB_ENV"
       - name: Prepare fresh protocol-2 Docker acceptance cases for HEAD
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}

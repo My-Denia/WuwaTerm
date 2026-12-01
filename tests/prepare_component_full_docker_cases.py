@@ -226,6 +226,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # Pin standalone docker-compose binary + .sha256 sidecar.
     compose_src = _find_compose_binary()
+    compose_version = _run([str(compose_src), "version"], timeout=30)
+    sys.stderr.write(f"[prepare_component_full_docker_cases] compose={compose_src} ({compose_version})\n")
+    sys.stderr.flush()
     bin_dir = area / "bin"
     bin_dir.mkdir(mode=0o700)
     compose_dst = bin_dir / "docker-compose"
