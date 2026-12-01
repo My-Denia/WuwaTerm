@@ -16,34 +16,181 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
+from typing import NoReturn
 
-import pytest
+try:
+    import pytest
+except ImportError:  # pragma: no cover - standalone system python3 CI path
+    pytest = None  # type: ignore[assignment]
 
-from scripts.deployment_manifest import (
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from scripts.deployment_manifest import (  # noqa: E402
     build_manifest,
     publish_commit_pointer,
     verify_manifest,
     write_manifest,
 )
-from test_deploy_scripts import _deployment_db
-from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
-from wuwaterm.knowledge_builder import build_knowledge_database
-from wuwaterm.knowledge_db import compute_terms_db_revision
+from wuwaterm.constants import CATEGORY_ORDER, get_source_profile  # noqa: E402
+from wuwaterm.data_source import SourceProvenance  # noqa: E402
+from wuwaterm.db import SCHEMA, SCHEMA_VERSION  # noqa: E402
+from wuwaterm.knowledge_builder import build_knowledge_database  # noqa: E402
+from wuwaterm.knowledge_db import compute_terms_db_revision  # noqa: E402
+from wuwaterm.normalize import normalize_text  # noqa: E402
 
 
-ROOT = Path(__file__).resolve().parents[1]
 CONTAINER_NAME = "wuwaterm-api"
+TEST_RUN_LABEL = "org.wuwaterm.test.runtime-dual-db-run"
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST") != "1",
-    reason="real Docker runtime-only dual-DB test requires WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST=1",
-)
+if pytest is not None:
+    pytestmark = pytest.mark.skipif(
+        os.environ.get("WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST") != "1",
+        reason="real Docker runtime-only dual-DB test requires WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST=1",
+    )
+
+
+def _fail(message: str) -> NoReturn:
+    if pytest is not None:
+        pytest.fail(message)
+    raise AssertionError(message)
+
+
+def _source_provenance() -> SourceProvenance:
+    profile = get_source_profile("arikatsu")
+    return SourceProvenance(
+        profile=profile.name,
+        repo_url=profile.repo_url,
+        commit=profile.pinned_commit,
+        game_version=profile.expected_game_version or "",
+        resource_version=profile.expected_resource_version or "",
+        changelist=profile.expected_changelist or "",
+    )
+
+
+def _create_synthetic_terms_db(path: Path, suffix: str) -> SourceProvenance:
+    """Create a schema- and provenance-valid ``terms.db`` using only stdlib SQLite."""
+    provenance = _source_provenance()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(SCHEMA)
+        metadata = {
+            "schema_version": SCHEMA_VERSION,
+            "source_profile": provenance.profile,
+            "source_repo_url": provenance.repo_url,
+            "source_commit": provenance.commit,
+            "source_game_version": provenance.game_version,
+            "source_resource_version": provenance.resource_version,
+            "source_changelist": provenance.changelist,
+            "wutheringdata_commit": provenance.commit,
+        }
+        conn.executemany(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            sorted(metadata.items()),
+        )
+        categories = (
+            "core_term",
+            "resonator",
+            "weapon",
+            "echo",
+            "item",
+            "skill",
+            "sonata_effect",
+            "location",
+        )
+        for index, category in enumerate(categories, start=1):
+            zh = "椿" if category == "resonator" else f"测试{index}{suffix}"
+            en = "Camellya" if category == "resonator" else f"Test {index} {suffix}"
+            pinyin = "chun" if category == "resonator" else f"ceshi{index}{suffix}"
+            abbrev = "c" if category == "resonator" else f"cs{index}"
+            conn.execute(
+                """
+                INSERT INTO terms(
+                    category, source_file, source_id, text_key,
+                    zh, en, zh_norm, en_norm, pinyin, pinyin_abbrev, priority
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    category,
+                    f"{category}.json",
+                    f"{index}-{suffix}",
+                    f"{category}_{index}_{suffix}",
+                    zh,
+                    en,
+                    normalize_text(zh),
+                    normalize_text(en),
+                    pinyin,
+                    abbrev,
+                    CATEGORY_ORDER[category],
+                ),
+            )
+        conn.commit()
+        conn.execute("VACUUM")
+    finally:
+        conn.close()
+    return provenance
+
+
+def _build_synthetic_wutheringdata(root: Path) -> Path:
+    """Create minimal WutheringData inputs for ``build_knowledge_database`` (stdlib-only)."""
+    role_dir = root / "BinData" / "role"
+    zh_dir = root / "TextMap" / "zh-Hans"
+    en_dir = root / "TextMap" / "en"
+    role_dir.mkdir(parents=True, exist_ok=True)
+    zh_dir.mkdir(parents=True, exist_ok=True)
+    en_dir.mkdir(parents=True, exist_ok=True)
+
+    (role_dir / "roleinfo.json").write_text(
+        json.dumps(
+            [
+                {
+                    "Id": 1603,
+                    "Name": "RoleInfo_1603_Name",
+                    "NickName": "RoleInfo_1603_NickName",
+                    "Introduction": "",
+                    "Tag": [],
+                    "ElementId": 0,
+                    "PartyId": 0,
+                    "InitWeaponItemId": 0,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (zh_dir / "MultiText.json").write_text(
+        json.dumps(
+            {
+                "RoleInfo_1603_Name": "椿",
+                "RoleInfo_1603_NickName": "黑海岸执花",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (en_dir / "MultiText.json").write_text(
+        json.dumps(
+            {
+                "RoleInfo_1603_Name": "Camellya",
+                "RoleInfo_1603_NickName": "Bloom Bearer",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return root
 
 
 def _free_loopback_port() -> int:
@@ -113,7 +260,7 @@ def _wait_readyz(port: int, *, timeout: float = 45.0) -> None:
         except (OSError, urllib.error.URLError) as exc:
             last_error = exc
         time.sleep(0.25)
-    pytest.fail(f"wuwaterm-api did not become ready at {url}: {last_error}")
+    _fail(f"wuwaterm-api did not become ready at {url}: {last_error}")
 
 
 def _file_identity(path: Path) -> tuple[str, int, int, int, int]:
@@ -134,9 +281,29 @@ def _inspect_container(name: str) -> dict[str, object]:
     return payload[0]
 
 
+def _refuse_if_host_container_present() -> None:
+    """Abort without touching Docker if a pre-existing ``wuwaterm-api`` container exists.
+
+    ``deploy/docker-compose.yml`` pins ``container_name: wuwaterm-api``; this
+    test must never overwrite or delete an existing host container.
+    """
+    probe = _run(["docker", "inspect", "--format", "{{.Id}}", CONTAINER_NAME])
+    if probe.returncode == 0:
+        _fail(
+            f"refusing to run real Docker acceptance test: container {CONTAINER_NAME!r} "
+            "already exists on this host (would conflict with deploy/docker-compose.yml "
+            "container_name); stop/remove it manually or run on an isolated Docker host"
+        )
+    if "no such" not in probe.stderr.lower():
+        _fail(f"cannot verify absence of host {CONTAINER_NAME!r}: {probe.stderr}")
+
+
 def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
+    _refuse_if_host_container_present()
     base_image = os.environ.get("WUWATERM_RUNTIME_CI_IMAGE", "wuwaterm-runtime:ci")
     _checked(["docker", "image", "inspect", "--format", "{{.Id}}", base_image])
+    run_id = uuid.uuid4().hex
+    compose_project = f"wuwaterm-dual-db-{run_id[:12]}"
 
     git_env = _clean_git_env()
     remote = tmp_path / "origin.git"
@@ -157,11 +324,12 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
 
     # Derive directly from the already-built deploy-boundary runtime image so
     # real `docker compose build wuwaterm-api` runs offline in < 1s with exact
-    # SOURCE_COMMIT revision labels and matches `target: runtime`.
+    # SOURCE_COMMIT revision labels, `target: runtime`, and our unique run label.
     (deploy_root / "deploy" / "Dockerfile").write_text(
         f"FROM {base_image} AS runtime\n"
         "ARG SOURCE_COMMIT=unknown\n"
-        "LABEL org.opencontainers.image.revision=$SOURCE_COMMIT\n",
+        "LABEL org.opencontainers.image.revision=$SOURCE_COMMIT\n"
+        f"LABEL {TEST_RUN_LABEL}={run_id}\n",
         encoding="utf-8",
     )
 
@@ -193,14 +361,14 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
     (deploy_root / ".deployments").mkdir()
 
     terms_db = deploy_root / "data" / "terms.db"
-    _deployment_db(terms_db, "docker-dual")
+    provenance = _create_synthetic_terms_db(terms_db, "docker-dual")
     synth_data = _build_synthetic_wutheringdata(tmp_path / "synth-wutheringdata")
     kb_db = deploy_root / "data" / "knowledge.db"
     build_knowledge_database(
         synth_data,
         kb_db,
         terms_db_path=terms_db,
-        source_provenance=_provenance(),
+        source_provenance=provenance,
     )
     terms_rev = compute_terms_db_revision(terms_db, immutable=True)
     kb_sha = hashlib.sha256(kb_db.read_bytes()).hexdigest()
@@ -217,6 +385,7 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
     old_ref = f"wuwaterm-runtime:{old_commit}"
     compose_env = {
         **git_env,
+        "COMPOSE_PROJECT_NAME": compose_project,
         "WUWATERM_STATE_ROOT": str(deploy_root),
         "WUWATERM_API_PORT": str(port),
         "SOURCE_COMMIT": old_commit,
@@ -246,7 +415,7 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
         )
         _wait_readyz(port)
     except BaseException:
-        _cleanup_docker_artifacts(old_commit, "")
+        _cleanup_docker_artifacts(run_id, old_commit, "")
         raise
 
     old_manifest = build_manifest(
@@ -276,12 +445,14 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
 
     run_env = {
         **git_env,
+        "COMPOSE_PROJECT_NAME": compose_project,
         "WUWATERM_DEPLOY_ROOT": str(deploy_root),
         "WUWATERM_STATE_ROOT": str(deploy_root),
         "WUWATERM_API_PORT": str(port),
         "WUWATERM_DEPLOY_PYTHON": sys.executable,
     }
     return {
+        "run_id": run_id,
         "deploy_root": deploy_root,
         "run_env": run_env,
         "port": port,
@@ -295,18 +466,53 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
     }
 
 
-def _cleanup_docker_artifacts(old_commit: str, new_commit: str) -> None:
-    _run(["docker", "rm", "-f", CONTAINER_NAME])
+def _cleanup_docker_artifacts(run_id: str, old_commit: str, new_commit: str) -> None:
+    """Remove only containers and image tags proven to carry this run's unique label."""
+    listing = _run(
+        ["docker", "ps", "-aq", "--no-trunc", "--filter", f"label={TEST_RUN_LABEL}={run_id}"]
+    )
+    for container_id in listing.stdout.split():
+        inspected = _run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                '{{.Id}}|{{index .Config.Labels "' + TEST_RUN_LABEL + '"}}|{{.State.Running}}',
+                container_id,
+            ]
+        )
+        if inspected.returncode != 0:
+            continue
+        parts = inspected.stdout.strip().split("|")
+        if len(parts) != 3 or parts[0] != container_id or parts[1] != run_id:
+            continue
+        if parts[2] == "true":
+            _run(["docker", "stop", container_id])
+        _run(["docker", "rm", container_id])
+
     tags_res = _run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}", "wuwaterm-runtime"])
     for tag in tags_res.stdout.splitlines():
         tag = tag.strip()
         if not tag or tag == "wuwaterm-runtime:ci":
             continue
-        if (
-            tag == f"wuwaterm-runtime:{old_commit}"
-            or tag == f"wuwaterm-runtime:{new_commit}"
-            or tag.startswith(f"wuwaterm-runtime:rollback-runtime-{new_commit[:12]}-")
-        ):
+        matches_commit = (
+            (old_commit and tag == f"wuwaterm-runtime:{old_commit}")
+            or (new_commit and tag == f"wuwaterm-runtime:{new_commit}")
+            or (new_commit and tag.startswith(f"wuwaterm-runtime:rollback-runtime-{new_commit[:12]}-"))
+        )
+        if not matches_commit:
+            continue
+        label_check = _run(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "' + TEST_RUN_LABEL + '"}}',
+                tag,
+            ]
+        )
+        if label_check.returncode == 0 and label_check.stdout.strip() == run_id:
             _run(["docker", "rmi", tag])
 
 
@@ -402,7 +608,7 @@ def test_docker_runtime_only_dual_db_upgrade_preserves_kb_binding_across_restart
             expected_terms_rev=ctx["terms_rev"],  # type: ignore[arg-type]
         )
     finally:
-        _cleanup_docker_artifacts(old_commit, new_commit)
+        _cleanup_docker_artifacts(ctx["run_id"], old_commit, new_commit)  # type: ignore[arg-type]
 
 
 def test_docker_runtime_only_dual_db_health_interruption_recovers_across_restart(tmp_path: Path):
@@ -457,9 +663,9 @@ def test_docker_runtime_only_dual_db_health_interruption_recovers_across_restart
         while not barrier_ready.exists():
             if proc.poll() is not None:
                 out, err = proc.communicate()
-                pytest.fail(f"runtime-only exited before health barrier:\n{out}\n{err}")
+                _fail(f"runtime-only exited before health barrier:\n{out}\n{err}")
             if time.monotonic() >= deadline:
-                pytest.fail("timed out waiting for real Docker health barrier")
+                _fail("timed out waiting for real Docker health barrier")
             time.sleep(0.05)
 
         os.killpg(proc.pid, signal.SIGKILL)
@@ -487,7 +693,7 @@ def test_docker_runtime_only_dual_db_health_interruption_recovers_across_restart
             if rec.returncode != 75:
                 break
             if time.monotonic() >= rec_deadline:
-                pytest.fail("orphaned shim child did not release deployment lock")
+                _fail("orphaned shim child did not release deployment lock")
             time.sleep(0.1)
         assert rec.returncode == 0, f"stdout:\n{rec.stdout}\nstderr:\n{rec.stderr}"
 
@@ -513,4 +719,74 @@ def test_docker_runtime_only_dual_db_health_interruption_recovers_across_restart
             except ProcessLookupError:
                 pass
             proc.wait(timeout=10.0)
-        _cleanup_docker_artifacts(old_commit, new_commit)
+        _cleanup_docker_artifacts(ctx["run_id"], old_commit, new_commit)  # type: ignore[arg-type]
+
+
+_STANDALONE_TESTS = (
+    test_docker_runtime_only_dual_db_upgrade_preserves_kb_binding_across_restart,
+    test_docker_runtime_only_dual_db_health_interruption_recovers_across_restart,
+)
+
+
+def run_standalone(*, report_path: str | None = None) -> dict[str, object]:
+    """Run all real-Docker dual-DB acceptance cases using only stdlib + repo code."""
+    if os.environ.get("WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST") != "1":
+        raise SystemExit(
+            "WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST=1 is required to run real Docker acceptance tests"
+        )
+    results: list[dict[str, object]] = []
+    failures = 0
+    for test_fn in _STANDALONE_TESTS:
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="wuwaterm-dual-db-") as tmp_dir:
+            try:
+                test_fn(Path(tmp_dir))
+                results.append(
+                    {
+                        "name": test_fn.__name__,
+                        "status": "passed",
+                        "duration_s": round(time.monotonic() - started, 3),
+                    }
+                )
+            except BaseException as exc:
+                failures += 1
+                results.append(
+                    {
+                        "name": test_fn.__name__,
+                        "status": "failed",
+                        "duration_s": round(time.monotonic() - started, 3),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+    report: dict[str, object] = {
+        "tests": len(_STANDALONE_TESTS),
+        "passed": len(_STANDALONE_TESTS) - failures,
+        "skipped": 0,
+        "failures": failures,
+        "results": results,
+    }
+    if report_path:
+        Path(report_path).write_text(
+            json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    report_path = args[0] if args else None
+    report = run_standalone(report_path=report_path)
+    print(json.dumps(report, ensure_ascii=True, sort_keys=True))
+    if (
+        report["tests"] != len(_STANDALONE_TESTS)
+        or report["passed"] != len(_STANDALONE_TESTS)
+        or report["skipped"] != 0
+        or report["failures"] != 0
+    ):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

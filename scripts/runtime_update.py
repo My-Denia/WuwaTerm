@@ -37,6 +37,7 @@ from scripts.deployment_manifest import (  # noqa: E402
     build_manifest,
     file_stat_identity,
     has_sqlite_sidecars,
+    normalize_kb_env_path,
     read_data_identity,
     read_db_provenance,
     resolve_env_kb_setting,
@@ -1043,7 +1044,9 @@ def _verify_existing_manifest(
     return payload
 
 
-def _resolve_runtime_kb_binding(old_manifest: dict[str, Any]) -> tuple[str | None, bool]:
+def _resolve_runtime_kb_binding(
+    old_manifest: dict[str, Any], *, announce: bool = True
+) -> tuple[str | None, bool]:
     """Separate KB management from container KB usage across the five-row matrix."""
     try:
         env_state, env_relpath = resolve_env_kb_setting(ROOT)
@@ -1062,7 +1065,7 @@ def _resolve_runtime_kb_binding(old_manifest: dict[str, Any]) -> tuple[str | Non
 
     if env_state == "configured":
         assert env_relpath is not None
-        if old_kb_relpath is not None and old_kb_relpath != env_relpath:
+        if announce and old_kb_relpath is not None and old_kb_relpath != env_relpath:
             _human(
                 f"note: companion knowledge database path changed from "
                 f"{old_kb_relpath} to {env_relpath}"
@@ -1073,6 +1076,53 @@ def _resolve_runtime_kb_binding(old_manifest: dict[str, Any]) -> tuple[str | Non
             return old_kb_relpath, False
         return None, False
     return None, False
+
+
+def _assert_env_kb_binding_unchanged(
+    old_manifest: dict[str, Any], journal: dict[str, Any]
+) -> None:
+    """Reject before stopping services if ``.env`` KB config drifted during build."""
+    try:
+        current_relpath, current_active = _resolve_runtime_kb_binding(
+            old_manifest, announce=False
+        )
+    except RuntimeUpdateError:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch") from None
+    kb_info = journal.get("knowledge_db")
+    expected_relpath = kb_info["path"] if kb_info is not None else None
+    expected_active = bool(kb_info is not None and kb_info["active"])
+    if (current_relpath, current_active) != (expected_relpath, expected_active):
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
+
+
+def _assert_container_kb_env_binding(service: str, journal: dict[str, Any]) -> None:
+    """Verify the running container's actual KB env matches the transaction journal."""
+    raw_env = _docker_inspect("{{json .Config.Env}}", CONTAINERS[service])
+    try:
+        entries = json.loads(raw_env)
+    except (TypeError, json.JSONDecodeError):
+        raise RuntimeUpdateError("knowledge_database_env_mismatch") from None
+    if type(entries) is not list or any(type(item) is not str for item in entries):
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
+    observed_raw: str | None = None
+    for entry in entries:
+        if entry.startswith("WUWATERM_API_KNOWLEDGE_DB_PATH="):
+            observed_raw = entry.split("=", 1)[1].strip()
+    kb_info = journal.get("knowledge_db")
+    expected_active = bool(kb_info is not None and kb_info["active"])
+    if not expected_active:
+        if observed_raw:
+            raise RuntimeUpdateError("knowledge_database_env_mismatch")
+        return
+    assert kb_info is not None
+    if not observed_raw:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
+    try:
+        observed_relpath = normalize_kb_env_path(observed_raw)
+    except ManifestError:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch") from None
+    if observed_relpath != kb_info["path"]:
+        raise RuntimeUpdateError("knowledge_database_env_mismatch")
 
 
 def _journal_from_preflight(
@@ -1557,6 +1607,7 @@ def _idempotent_target(
             expected_image_id=_image_id(image["id"]),
             expected_revision=source_commit,
         )
+        _assert_container_kb_env_binding("wuwaterm-api", committed_journal)
         _assert_database_unchanged(db_snapshot)
         return True
 
@@ -1753,6 +1804,7 @@ def _new_deployment() -> int:
         journal["target_image_digest"] = target_digest
         journal["target_image_revision"] = target_revision
         _set_journal(journal, phase="image_ready")
+        _assert_env_kb_binding_unchanged(old_manifest, journal)
         _set_journal(journal, phase="stopping")
         activation_attempted = True
         _compose("stop", *SERVICES)
@@ -1772,6 +1824,7 @@ def _new_deployment() -> int:
             expected_image_id=journal["target_image_id"],
             expected_revision=source_commit,
         )
+        _assert_container_kb_env_binding("wuwaterm-api", journal)
         _set_journal(journal, phase="health")
         kb_info = journal.get("knowledge_db")
         _local_health(

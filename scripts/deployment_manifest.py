@@ -399,14 +399,11 @@ def read_knowledge_identity(
     database_uri = f"{kb_path.resolve().as_uri()}?mode=ro&immutable=1"
     try:
         with closing(sqlite3.connect(database_uri, uri=True)) as conn:
-            integrity = tuple(
-                str(row[0]) for row in conn.execute("PRAGMA integrity_check")
-            )
-            if integrity != ("ok",):
-                raise ManifestError(
-                    "knowledge database integrity check failed",
-                    code="invalid_knowledge_database",
-                )
+            # Do not run PRAGMA integrity_check on the host: host SQLite may
+            # lack the FTS5 trigram tokenizer and raise `no such tokenizer` on
+            # valid auto-managed KBs. Read only sqlite_master and kb_metadata
+            # here; full integrity and KnowledgeBaseReader checks run inside
+            # the runtime container when active=True.
             tables = {
                 str(row[0])
                 for row in conn.execute(

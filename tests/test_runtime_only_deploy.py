@@ -96,6 +96,21 @@ def _write_runtime_fake_docker(root: Path) -> None:
         "  case \"$*\" in\n"
         "    *State.Running*) cat \"$FAKE_DEPLOY_ROOT/$service-running\" ;;\n"
         "    *Config.Image*) cat \"$FAKE_DEPLOY_ROOT/$service-ref\" ;;\n"
+        "    *'.Config.Env'*)\n"
+        "      if [ -f \"$FAKE_DEPLOY_ROOT/$service-env.json\" ]; then\n"
+        "        cat \"$FAKE_DEPLOY_ROOT/$service-env.json\"\n"
+        "      else\n"
+        "        kb_line=\"$(grep -E '^(export[[:space:]]+)?WUWATERM_API_KNOWLEDGE_DB_PATH=' \"$FAKE_DEPLOY_ROOT/.env\" 2>/dev/null | tail -n 1 || true)\"\n"
+        "        kb_line=\"${kb_line#export }\"\n"
+        "        kb_val=\"${kb_line#*=}\"\n"
+        "        kb_val=\"${kb_val%%#*}\"\n"
+        "        kb_val=\"$(printf '%s' \"$kb_val\" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^\"//' -e 's/\"$//' -e \"s/^'//\" -e \"s/'$//\")\"\n"
+        "        if [ -n \"$kb_val\" ]; then\n"
+        "          printf '[\"WUWATERM_API_KNOWLEDGE_DB_PATH=%s\"]\\n' \"$kb_val\"\n"
+        "        else\n"
+        "          printf '[]\\n'\n"
+        "        fi\n"
+        "      fi ;;\n"
         "    *'.Mounts'*) printf '[{\"Type\":\"bind\",\"Source\":\"%s/data\",\"Destination\":\"/app/data\",\"Mode\":\"ro\",\"RW\":false}]\\n' \"$FAKE_DEPLOY_ROOT\" ;;\n"
         "    *) cat \"$FAKE_DEPLOY_ROOT/$service-image\" ;;\n"
         "  esac\n"
@@ -146,12 +161,17 @@ def _write_runtime_fake_docker(root: Path) -> None:
         "        bot) printf 'false\\n' > \"$FAKE_DEPLOY_ROOT/bot-running\"; exit 42 ;;\n"
         "        api) printf 'false\\n' > \"$FAKE_DEPLOY_ROOT/bot-running\"; printf 'false\\n' > \"$FAKE_DEPLOY_ROOT/api-running\"; exit 42 ;;\n"
         "      esac\n"
+        "      if [ \"${RUNTIME_FAKE_STOP_ENABLE_KB:-0}\" = 1 ] && [ ! -f \"$FAKE_DEPLOY_ROOT/stop-kb-enabled\" ]; then\n"
+        "        printf done > \"$FAKE_DEPLOY_ROOT/stop-kb-enabled\"\n"
+        "        printf 'WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\\n' >> \"$FAKE_DEPLOY_ROOT/.env\"\n"
+        "      fi\n"
         "      printf 'false\\n' > \"$FAKE_DEPLOY_ROOT/bot-running\"\n"
         "      printf 'false\\n' > \"$FAKE_DEPLOY_ROOT/api-running\"\n"
         "      ;;\n"
         "    *' build '*wuwaterm*)\n"
         "      if [ \"${RUNTIME_FAKE_BUILD_CHANGE_DB:-0}\" = 1 ]; then printf external-build-change >> \"$FAKE_DEPLOY_ROOT/data/terms.db\"; fi\n"
         "      if [ \"${RUNTIME_FAKE_BUILD_CHANGE_KB:-0}\" = 1 ]; then printf external-kb-change >> \"$FAKE_DEPLOY_ROOT/${RUNTIME_FAKE_KB_RELPATH:-data/knowledge.db}\"; fi\n"
+        "      if [ \"${RUNTIME_FAKE_BUILD_ENABLE_KB:-0}\" = 1 ]; then printf 'WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\\n' >> \"$FAKE_DEPLOY_ROOT/.env\"; fi\n"
         "      if [ \"${RUNTIME_FAKE_BUILD_FAIL:-0}\" = 1 ]; then exit 51; fi\n"
         "      printf 'built\\n' > \"$FAKE_DEPLOY_ROOT/runtime-built\"\n"
         "      printf done > \"$FAKE_DEPLOY_ROOT/target-image-created\"\n"
@@ -208,6 +228,16 @@ def _write_runtime_fake_docker(root: Path) -> None:
         "            printf '%s\\n' \"$image\" > \"$FAKE_DEPLOY_ROOT/api-ref\"\n"
         "            printf 'true\\n' > \"$FAKE_DEPLOY_ROOT/api-running\"\n"
         "            printf '1\\n' > \"$FAKE_DEPLOY_ROOT/api-present\"\n"
+        "            kb_line=\"$(grep -E '^(export[[:space:]]+)?WUWATERM_API_KNOWLEDGE_DB_PATH=' \"$FAKE_DEPLOY_ROOT/.env\" 2>/dev/null | tail -n 1 || true)\"\n"
+        "            kb_line=\"${kb_line#export }\"\n"
+        "            kb_val=\"${kb_line#*=}\"\n"
+        "            kb_val=\"${kb_val%%#*}\"\n"
+        "            kb_val=\"$(printf '%s' \"$kb_val\" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^\"//' -e 's/\"$//' -e \"s/^'//\" -e \"s/'$//\")\"\n"
+        "            if [ -n \"$kb_val\" ]; then\n"
+        "              printf '[\"WUWATERM_API_KNOWLEDGE_DB_PATH=%s\"]\\n' \"$kb_val\" > \"$FAKE_DEPLOY_ROOT/api-env.json\"\n"
+        "            else\n"
+        "              printf '[]\\n' > \"$FAKE_DEPLOY_ROOT/api-env.json\"\n"
+        "            fi\n"
         "            case \"$image\" in *rollback*) ;; *) if [ \"${RUNTIME_FAKE_START:-}\" = api ]; then exit 43; fi ;; esac\n"
         "            ;;\n"
         "        esac\n"
@@ -2208,5 +2238,120 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
         capture_output=True, text=True, check=False,
     )
     assert bad_env.returncode != 0
+
+
+def test_runtime_only_host_kb_identity_does_not_require_host_fts5_integrity_check(
+    runtime_harness, tmp_path: Path, monkeypatch
+):
+    """Auto-managed hosts must not fail when host SQLite lacks FTS5 trigram for PRAGMA integrity_check."""
+    import scripts.deployment_manifest as dm
+
+    root, env, _old_hash, _new_hash = runtime_harness
+    kb_path, kb_sha, terms_rev = _seed_runtime_kb(
+        root, tmp_path,
+        env_line=None,
+        bind_old_manifest=True,
+    )
+
+    real_connect = sqlite3.connect
+
+    class NoFts5IntegrityConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if isinstance(sql, str) and "integrity_check" in sql.lower():
+                has_fts5 = super().execute(
+                    "SELECT 1 FROM sqlite_master WHERE sql LIKE '%USING fts5%' LIMIT 1"
+                ).fetchone()
+                if has_fts5 is not None:
+                    raise sqlite3.OperationalError("no such tokenizer: trigram")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect_without_fts5_integrity(*args, **kwargs):
+        kwargs.setdefault("factory", NoFts5IntegrityConnection)
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(dm.sqlite3, "connect", connect_without_fts5_integrity)
+
+    identity = dm.read_knowledge_identity(root, "data/knowledge.db", expected_terms_revision=terms_rev)
+    assert identity.sha256 == kb_sha
+    assert identity.terms_db_revision == terms_rev
+
+    # Also verify end-to-end runtime-only upgrade via a subprocess with the same SQLite restriction.
+    fake_python = root.parent / "bin" / "python3"
+    original_python_text = fake_python.read_text(encoding="utf-8")
+    runner = tmp_path / "run_without_fts5.py"
+    runner.write_text(
+        "import os, sqlite3, sys\n"
+        "sys.path[:0] = [os.getcwd(), os.path.join(os.getcwd(), 'src')]\n"
+        "import scripts.deployment_manifest as dm\n"
+        "real_connect = sqlite3.connect\n"
+        "class NoFts5Conn(sqlite3.Connection):\n"
+        "    def execute(self, sql, *a, **kw):\n"
+        "        if isinstance(sql, str) and 'integrity_check' in sql.lower():\n"
+        "            has_fts5 = super().execute(\n"
+        "                \"SELECT 1 FROM sqlite_master WHERE sql LIKE '%USING fts5%' LIMIT 1\"\n"
+        "            ).fetchone()\n"
+        "            if has_fts5 is not None:\n"
+        "                raise sqlite3.OperationalError('no such tokenizer: trigram')\n"
+        "        return super().execute(sql, *a, **kw)\n"
+        "dm.sqlite3.connect = lambda *a, **kw: real_connect(*a, factory=NoFts5Conn, **kw)\n"
+        "from scripts import runtime_update as r\n"
+        "raise SystemExit(r.main(['--runtime-only']))\n",
+        encoding="utf-8",
+    )
+    fake_python.write_text(
+        original_python_text.replace(
+            'exec "$real_python" "$@"',
+            'case "$*" in *runtime_update.py*--runtime-only*) exec "$real_python" '
+            f'"{runner}" ;; esac\nexec "$real_python" "$@"',
+        ),
+        encoding="utf-8",
+    )
+    fake_python.chmod(0o755)
+    try:
+        result = _run_runtime(root, env)
+    finally:
+        fake_python.write_text(original_python_text, encoding="utf-8")
+        fake_python.chmod(0o755)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+    new_manifest = json.loads((root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8"))
+    assert new_manifest["knowledge_database"]["sha256"] == kb_sha
+    assert not (root / "kb-probe.log").exists()
+
+
+@pytest.mark.parametrize("stage", ["build", "stop"])
+def test_runtime_only_rejects_env_enabling_kb_mid_transaction(runtime_harness, tmp_path: Path, stage: str):
+    """Enabling KB in .env mid-transaction must never publish an unbound single-DB manifest."""
+    root, env, _old_hash, _new_hash = runtime_harness
+    # Start as single-DB (.env unset, old manifest unbound, stray valid knowledge.db on disk).
+    _seed_runtime_kb(
+        root, tmp_path,
+        env_line=None,
+        bind_old_manifest=False,
+    )
+    before = _snapshot_dual_db(root)
+    if stage == "build":
+        env["RUNTIME_FAKE_BUILD_ENABLE_KB"] = "1"
+    else:
+        env["RUNTIME_FAKE_STOP_ENABLE_KB"] = "1"
+
+    result = _run_runtime(root, env)
+
+    assert result.returncode != 0
+    assert "knowledge_database_env_mismatch" in result.stderr
+    assert _snapshot_dual_db(root) == before
+    assert not (root / ".deployments" / f"{NEW_COMMIT}.json").exists()
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_RUNTIME_IMAGE_ID
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
+    journal = json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="ascii"))
+    assert journal["status"] == "rolled_back"
+    if stage == "build":
+        # Caught pre-activation: service was never stopped or recreated.
+        actions = (root / "actions.log").read_text(encoding="utf-8")
+        assert " stop wuwaterm-api" not in actions
+        assert " up -d " not in actions
+
 
 

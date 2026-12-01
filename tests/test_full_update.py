@@ -619,7 +619,9 @@ def _mutate_kb_inplace(kb_path: Path) -> str:
     return hashlib.sha256(kb_path.read_bytes()).hexdigest()
 
 
-def _run_resolve_kb_locked(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run_full_update_locked(
+    root: Path, env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
     import sys
 
     lock_file = root / ".deployments" / ".deployment.lock"
@@ -627,10 +629,11 @@ def _run_resolve_kb_locked(root: Path, env: dict[str, str]) -> subprocess.Comple
         [
             "sh",
             "-c",
-            'exec 9>>"$1"; flock -n 9; exec "$2" -B scripts/full_update.py resolve-kb',
-            "resolve-kb-lock",
+            'lock="$1"; py="$2"; shift 2; exec 9>>"$lock"; flock -n 9; exec "$py" -B scripts/full_update.py "$@"',
+            "full-update-lock",
             str(lock_file),
             sys.executable,
+            *args,
         ],
         cwd=root,
         env=env,
@@ -639,6 +642,10 @@ def _run_resolve_kb_locked(root: Path, env: dict[str, str]) -> subprocess.Comple
         timeout=30,
         check=False,
     )
+
+
+def _run_resolve_kb_locked(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _run_full_update_locked(root, env, "resolve-kb")
 
 
 @pytest.mark.parametrize("drift_mode", ["in_place_rebuild", "disabled_after_drift", "env_path_differs"])
@@ -810,7 +817,9 @@ def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_
     else:
         assert resolved.stdout.strip() == ""
 
-    # Step 3: Simulate an interrupted full-update from ALT_COMMIT -> NEW_COMMIT and run --recover-full.
+    # Step 3: Run the real `scripts/full_update.py prepare` + `mark --phase started`
+    # path from ALT_COMMIT -> NEW_COMMIT, simulate crash after promoting live DB(s)
+    # and starting the new API container, and verify `--recover-full` restores ALT_COMMIT.
     _write_full_fake_docker(root)
     _write_full_fake_python(root)
     _surface(root, "bot", image=ALT_RUNTIME_IMAGE_ID, ref=f"wuwaterm-runtime:{ALT_COMMIT}", running=False)
@@ -821,37 +830,90 @@ def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_
     old_db_hash = str(ctx["old_db_hash"])
     new_db_hash = str(ctx["new_db_hash"])
     db_backup_rel = f"data/deployment-backups/terms.{TXN}.{old_db_hash}.db"
+    db_candidate_rel = f"data/candidates/terms.{TXN}.db"
     (root / db_backup_rel).parent.mkdir(parents=True, exist_ok=True)
+    (root / db_candidate_rel).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(root / "data" / "terms.db", root / db_backup_rel)
+    shutil.copy2(root / "data" / "candidate-seed.db", root / db_candidate_rel)
 
-    payload = _journal(
-        root,
-        phase="started",
-        old_db_sha=old_db_hash,
-        db_backup=db_backup_rel,
-        new_db_sha=new_db_hash,
-        candidate_rel=f"data/candidates/terms.{TXN}.db",
-    )
-    payload["old_pointer"] = ALT_COMMIT
-    payload["old_manifest_path"] = f".deployments/{ALT_COMMIT}.json"
-    payload["old_bot_image_id"] = ALT_RUNTIME_IMAGE_ID
-    payload["old_bot_ref"] = f"wuwaterm-runtime:{ALT_COMMIT}"
-    payload["old_api_image_id"] = ALT_RUNTIME_IMAGE_ID
-    payload["old_api_ref"] = f"wuwaterm-runtime:{ALT_COMMIT}"
+    prepare_args = [
+        "prepare",
+        "--transaction-id",
+        TXN,
+        "--source-commit",
+        NEW_COMMIT,
+        "--old-pointer-present",
+        "1",
+        "--old-pointer",
+        ALT_COMMIT,
+        "--db-backup",
+        db_backup_rel,
+        "--old-db-sha",
+        old_db_hash,
+        "--candidate-path",
+        db_candidate_rel,
+        "--old-image-id",
+        ALT_RUNTIME_IMAGE_ID,
+        "--old-api-image-id",
+        ALT_RUNTIME_IMAGE_ID,
+        "--old-ref",
+        f"wuwaterm-runtime:{ALT_COMMIT}",
+        "--old-api-ref",
+        f"wuwaterm-runtime:{ALT_COMMIT}",
+        "--old-bot-running",
+        "false",
+        "--old-api-running",
+        "true",
+        "--rollback-image-ref",
+        BOT_ROLLBACK_REF,
+        "--rollback-api-image-ref",
+        API_ROLLBACK_REF,
+        "--target-image-ref",
+        f"wuwaterm-runtime:{NEW_COMMIT}",
+        "--target-image-id",
+        NEW_IMAGE,
+        "--target-image-digest",
+        NEW_IMAGE,
+        "--target-image-revision",
+        NEW_COMMIT,
+    ]
     if exit_path == "rebind_current_kb":
         kb_backup_rel = f"data/deployment-backups/knowledge.{TXN}.{rebuilt_kb_sha}.db"
+        kb_candidate_rel = f"data/candidates/knowledge.{TXN}.db"
         shutil.copy2(live_kb, root / kb_backup_rel)
-        payload["knowledge_db"] = {
-            "path": "data/knowledge.db",
-            "old_sha256": rebuilt_kb_sha,
-            "new_sha256": str(ctx["new_kb_hash"]),
-            "backup_path": kb_backup_rel,
-            "candidate_path": f"data/candidates/knowledge.{TXN}.db",
-            "terms_db_revision": str(ctx["new_rev"]),
-        }
-        shutil.copy2(root / "data" / "candidate-kb-seed.db", live_kb)
-    shutil.copy2(root / "data" / "candidate-seed.db", root / "data" / "terms.db")
-    _plant(root, payload)
+        shutil.copy2(root / "data" / "candidate-kb-seed.db", root / kb_candidate_rel)
+        prepare_args.extend(
+            [
+                "--kb-path",
+                "data/knowledge.db",
+                "--kb-backup",
+                kb_backup_rel,
+                "--old-kb-sha",
+                rebuilt_kb_sha,
+                "--kb-candidate-path",
+                kb_candidate_rel,
+            ]
+        )
+
+    prep = _run_full_update_locked(root, env, *prepare_args)
+    assert prep.returncode == 0, prep.stdout + prep.stderr
+    journal = json.loads((root / JOURNAL_RELPATH).read_text(encoding="utf-8"))
+    assert journal["phase"] == "armed"
+    assert journal["old_pointer"] == ALT_COMMIT
+    assert journal["source_commit"] == NEW_COMMIT
+    assert journal["new_db_sha256"] == new_db_hash
+    if exit_path == "rebind_current_kb":
+        assert journal["knowledge_db"]["path"] == "data/knowledge.db"
+        assert journal["knowledge_db"]["old_sha256"] == rebuilt_kb_sha
+        assert journal["knowledge_db"]["new_sha256"] == str(ctx["new_kb_hash"])
+    else:
+        assert "knowledge_db" not in journal
+
+    shutil.copy2(root / db_candidate_rel, root / "data" / "terms.db")
+    if exit_path == "rebind_current_kb":
+        shutil.copy2(root / kb_candidate_rel, live_kb)
+    marked = _run_full_update_locked(root, env, "phase", "started")
+    assert marked.returncode == 0, marked.stdout + marked.stderr
 
     rec = _run_recover(root, env)
     assert rec.returncode == 0, rec.stdout + rec.stderr

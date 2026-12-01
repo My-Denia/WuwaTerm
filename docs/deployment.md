@@ -906,11 +906,15 @@ the container:
 
 When a companion `knowledge.db` is bound:
 
-- Before stopping `wuwaterm-api`, admission verifies the file under `data/`
-  using immutable read-only SQLite access (`PRAGMA integrity_check`, expected KB
-  tables, `kb_schema_version`, and `terms_db_revision` matching `terms.db`),
-  compares `stat` before and after hashing, and rejects missing files, symlinks,
-  and `-wal`/`-shm`/`-journal` sidecars.
+- Before stopping `wuwaterm-api`, host-side admission verifies the file under
+  `data/` using immutable read-only SQLite access (`sqlite_master` required KB
+  table set, `kb_schema_version`, and `terms_db_revision` matching `terms.db`),
+  compares `stat` before and after hashing, and rejects missing files, symlinks
+  (`knowledge_database_symlink`), and `-wal`/`-shm`/`-journal` sidecars. Host
+  SQLite does not run `PRAGMA integrity_check` on `knowledge.db` (so hosts whose
+  system SQLite lacks the FTS5 `trigram` tokenizer do not falsely reject
+  auto-managed bindings); full FTS5 `PRAGMA integrity_check` and
+  `KnowledgeBaseReader` open run inside `wuwaterm-api` when `active: true`.
 - The runtime transaction journal keeps `schema_version: 1` and adds an optional
   `knowledge_db` object (`path`, `sha256`, `stat`, `terms_db_revision`,
   `active`). Single-database hosts omit `knowledge_db` and keep the exact
@@ -918,13 +922,20 @@ When a companion `knowledge.db` is bound:
 - Both `terms.db` and the bound `knowledge.db` must remain byte- and
   stat-identical through build, stop, start, health checks, manifest/pointer
   publication, rollback, and `--recover-runtime`.
+- Before stopping `wuwaterm-api`, and again after starting the new container
+  (via `docker inspect` of `Config.Env`), the updater verifies that
+  `WUWATERM_API_KNOWLEDGE_DB_PATH` still matches the journal's `active` flag and
+  KB path. Mid-transaction `.env` drift fails closed with
+  `knowledge_database_env_mismatch` (rolling back if activation already started)
+  so a manifest is never published without a KB binding the running container
+  actually loaded.
 - After starting the new container, the health check executes a read-only probe
   inside `wuwaterm-api` only when `active: true`, verifying container env path,
-  file SHA-256, schema, `terms_db_revision`, and `KnowledgeBaseReader` open. On
-  rollback or recovery, host-side `knowledge.db` identity is always re-verified,
-  while the container KB probe runs only when the previous manifest also bound a
-  `knowledge_database` section and `active: true` (older images may predate KB
-  support).
+  file SHA-256, `PRAGMA integrity_check`, schema, `terms_db_revision`, and
+  `KnowledgeBaseReader` open. On rollback or recovery, host-side `knowledge.db`
+  identity is always re-verified, while the container KB probe runs only when
+  the previous manifest also bound a `knowledge_database` section and
+  `active: true` (older images may predate KB support).
 - On a same-commit rerun, a historical manifest without `knowledge_database` is
   accepted without rewriting the immutable file (with a log note when KB is
   configured). If a same-commit manifest carries `knowledge_database` and the
