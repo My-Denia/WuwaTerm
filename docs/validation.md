@@ -6,9 +6,9 @@
 request (a draft is enough): the `CI` workflow starts on `pull_request` and on
 pushes to `main`, and a push to any other branch alone starts nothing. The
 maintainer and their agents do not run the entry point, the whole `pytest`
-suite, or a Docker or wheel build on the maintainer's machine
-([AGENTS.md](../AGENTS.md#validation)); locally they run at most one or two
-tests directly related to the change, by node id, for example
+suite, or a Docker or wheel build made to validate a change, on the maintainer's
+machine ([AGENTS.md](../AGENTS.md#validation)); locally they run at most one or
+two tests directly related to the change, by node id, for example
 `python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step`.
 The commands on this page are the reference for what the script runs, and the
 way to reproduce a red CI job on your own machine.

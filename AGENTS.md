@@ -59,7 +59,9 @@ and 「跑测试还是依旧用远端ci啊，为什么要在本地跑？跑一�
 - Do not run `python scripts/validate.py` (hygiene, architecture, API contract,
   release manifest, ruff, mypy and the whole pytest suite), a bare
   `python -m pytest`, a list of test files long enough to amount to a full run,
-  or a Docker or wheel build on this machine.
+  or a Docker or wheel build made to validate a change, on this machine.
+  Building a delivery bundle for a deploy is deploy work, not validation, and
+  is unchanged.
 - Locally run at most one or two tests directly related to the change, by node
   id: `.venv/bin/python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step`.
   `pyproject.toml` deselects `cross_component` tests by default; one of those

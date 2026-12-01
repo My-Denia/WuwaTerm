@@ -122,9 +122,10 @@ runs in CI — the same file, not a second list that drifts from this one. **CI 
 where it runs.** Push the branch and open a pull request (a draft is enough):
 `CI` starts on `pull_request` and on pushes to `main`, and a push to any other
 branch alone starts nothing. The maintainer and their agents do not run this
-command, the whole `pytest` suite, or a Docker or wheel build on the
-maintainer's machine ([AGENTS.md](AGENTS.md#validation)); locally they run at
-most one or two tests directly related to the change, by node id:
+command, the whole `pytest` suite, or a Docker or wheel build made to validate
+a change, on the maintainer's machine ([AGENTS.md](AGENTS.md#validation));
+locally they run at most one or two tests directly related to the change, by
+node id:
 
 ```bash
 python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step
