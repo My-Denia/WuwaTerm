@@ -46,6 +46,7 @@ from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.knowledge_builder import (
     AliasSpec,
+    ContextSpec,
     EntitySpec,
     RelationSpec,
     create_knowledge_database,
@@ -387,9 +388,23 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     )
     assert ok_resp.status_code == 200, ok_resp.text
     ok_body = ok_resp.json()
-    assert set(ok_body) == {"request_id", "knowledge_revision", "mode_used", "hits"}
+    assert set(ok_body) == {
+        "request_id",
+        "knowledge_revision",
+        "mode_used",
+        "source_provenance",
+        "hits",
+    }
     assert re.fullmatch(r"^[0-9a-f]{64}$", ok_body["knowledge_revision"])
     assert ok_body["mode_used"] == "lexical"
+    assert ok_body["source_provenance"] == {
+        "source_profile": "arikatsu",
+        "source_commit": "commit-v1",
+        "source_game_version": "2.4",
+        "source_resource_version": "2.4.0",
+        "source_changelist": "100001",
+        "terms_db_revision": rev1,
+    }
     assert len(ok_body["hits"]) >= 2
     assert {hit["en"] for hit in ok_body["hits"]} >= {"Glacio", "Midnight Rangers"}
     for hit in ok_body["hits"]:
@@ -403,6 +418,11 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
             "retrieval_channel",
             "score",
             "context_gloss",
+            "source_file",
+            "source_id",
+            "match_reason",
+            "contexts",
+            "relations",
             "lock_eligible",
         }
         assert hit["lock_eligible"] is False
@@ -1168,7 +1188,7 @@ def test_missing_required_table_and_query_error_withdraw_capability(
     def _boom(*_args, **_kwargs):
         raise sqlite3.DatabaseError("simulated corrupt b-tree")
 
-    monkeypatch.setattr(cached_reader, "query", _boom)
+    monkeypatch.setattr(cached_reader, "query_with_evidence", _boom)
 
     failed_query = run(
         call(
@@ -1374,4 +1394,772 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
 
     run(_run_lifespan())
     assert close_calls == 1
+
+
+def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from dataclasses import fields as dataclass_fields
+
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+    from wuwaterm.knowledge_db import KnowledgeBaseReader
+
+    # DomainKnowledgeCandidate schema must remain completely untouched.
+    assert [f.name for f in dataclass_fields(DomainKnowledgeCandidate)] == [
+        "entity_id",
+        "source_surface",
+        "zh",
+        "en",
+        "entity_type",
+        "trust_tier",
+        "retrieval_channel",
+        "score",
+        "context_gloss",
+        "lock_eligible",
+        "matched_source_spans",
+    ]
+
+    disable_llm(monkeypatch)
+    terms_db = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = _create_terms_db(terms_db, commit="commit-k1", game_version="3.1")
+
+    entities = [
+        EntitySpec(
+            "location:black_shores",
+            "location",
+            "BinData/area.json",
+            "103",
+            "黑海岸",
+            "Black Shores",
+            "official_authoritative",
+            "Secretive island organization.",
+        ),
+        EntitySpec(
+            "resonator:camellya",
+            "resonator",
+            "BinData/role/camellya.json",
+            "1603",
+            "椿华",
+            "Camellya",
+            "official_authoritative",
+            "Bloom Bearer of the Black Shores.",
+        ),
+        EntitySpec(
+            "faction:midnight_rangers",
+            "faction",
+            "BinData/faction.json",
+            "2",
+            "夜归",
+            "Midnight Rangers",
+            "official_authoritative",
+            "Huanglong frontier defense legion.",
+        ),
+        EntitySpec(
+            "weapon:broadblade",
+            "weapon",
+            "BinData/weapon.json",
+            "401",
+            "苍鳞千嶂",
+            "Verdant Summit",
+            "official_authoritative",
+            "Signature broadblade of the vanguard general.",
+        ),
+        EntitySpec(
+            "element:glacio",
+            "element",
+            "BinData/element.json",
+            "1",
+            "冷凝",
+            "Glacio",
+            "official_authoritative",
+            "Crystalline frost resonance attribute.",
+        ),
+        EntitySpec(
+            "lore:starlight_archive",
+            "lore",
+            "BinData/lore.json",
+            "901",
+            "星辉秘录",
+            "Starlight Archive",
+            "official_derived",
+            "Ancient celestial observatory chronicle about nebula resonance.",
+        ),
+    ]
+    aliases = [
+        AliasSpec("faction:midnight_rangers", "夜归", "zh", "canonical", "official_authoritative"),
+        AliasSpec("location:black_shores", "黑海岸", "zh", "canonical", "official_authoritative"),
+        AliasSpec("element:glacio", "Glacio", "en", "canonical", "official_authoritative"),
+    ]
+    relations = [
+        # Anchor pair 1: black_shores <-> camellya
+        RelationSpec(
+            "resonator:camellya",
+            "belongs_to",
+            "location:black_shores",
+            "BinData/role/camellya.json",
+            "Role_1603_Faction",
+        ),
+        # Anchor pair 2: midnight_rangers <-> broadblade
+        RelationSpec(
+            "weapon:broadblade",
+            "used_by_faction",
+            "faction:midnight_rangers",
+            "BinData/weapon.json",
+            "Wpn_401_Faction",
+        ),
+    ]
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=aliases,
+        contexts=[],
+        relations=relations,
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit="commit-k1", game_version="3.1"),
+    )
+
+    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
+    store = DeviceStore(settings.device_db_path)
+    store.initialize()
+    app = create_app(settings, device_store=store)
+    _, token = issue_device(store, "k1-meta", [SCOPE_META])
+
+    # 1. Mixed CJK + English + emoji + leading whitespace + multi-channel + graph boost isolation.
+    raw_query = "  \t🌟 黑海岸 Camellya 夜归 Glacio  "
+    resp = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": raw_query, "top_k": 10},
+            headers=bearer(token),
+        )
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["source_provenance"] == {
+        "source_profile": "arikatsu",
+        "source_commit": "commit-k1",
+        "source_game_version": "3.1",
+        "source_resource_version": "3.1.0",
+        "source_changelist": "100001",
+        "terms_db_revision": rev,
+    }
+
+    # Verify ordering and scores match reader.query() bit-for-bit.
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        baseline = reader.query(
+            raw_query.strip(),
+            use_graph=True,
+            max_candidates=10,
+            max_scalars=max(10 * 240, 1200),
+        )
+    assert [h["entity_id"] for h in body["hits"]] == [c.entity_id for c in baseline]
+    assert [h["score"] for h in body["hits"]] == [c.score for c in baseline]
+
+    by_id = {h["entity_id"]: h for h in body["hits"]}
+    assert set(by_id) >= {
+        "location:black_shores",
+        "resonator:camellya",
+        "faction:midnight_rangers",
+        "element:glacio",
+    }
+
+    # Leading whitespace + emoji Unicode scalar offset verification.
+    for eid, expected_piece in (
+        ("location:black_shores", "黑海岸"),
+        ("resonator:camellya", "Camellya"),
+        ("faction:midnight_rangers", "夜归"),
+        ("element:glacio", "Glacio"),
+    ):
+        hit = by_id[eid]
+        assert hit["lock_eligible"] is False
+        mr = hit["match_reason"]
+        assert mr["evidence_kind"] == "surface"
+        assert mr["primary_channel"] == hit["retrieval_channel"]
+        assert mr["primary_channel"] in mr["channels"]
+        assert mr["matched_spans"], (eid, mr)
+        sliced = [raw_query[sp["start"] : sp["end"]] for sp in mr["matched_spans"]]
+        assert expected_piece in sliced, (eid, sliced, mr)
+
+    # Multi-channel preservation: "夜归" matches both lexical_alias and short_ngram;
+    # "黑海岸" matches both lexical_alias and fts5_trigram.
+    assert set(by_id["faction:midnight_rangers"]["match_reason"]["channels"]) >= {
+        "lexical_alias",
+        "short_ngram",
+    }
+    assert set(by_id["location:black_shores"]["match_reason"]["channels"]) >= {
+        "lexical_alias",
+        "fts5_trigram",
+    }
+
+    # Direct anchor isolation:
+    # - camellya is connected ONLY to black_shores (not midnight_rangers or glacio).
+    # - glacio is NOT connected to any anchor -> graph_boosted=False, anchor_entity_ids=[].
+    # - midnight_rangers has no connected anchor present in the query -> graph_boosted=False.
+    assert by_id["resonator:camellya"]["match_reason"]["graph_boosted"] is True
+    assert by_id["resonator:camellya"]["match_reason"]["anchor_entity_ids"] == [
+        "location:black_shores"
+    ]
+    assert by_id["element:glacio"]["match_reason"]["graph_boosted"] is False
+    assert by_id["element:glacio"]["match_reason"]["anchor_entity_ids"] == []
+    assert by_id["faction:midnight_rangers"]["match_reason"]["graph_boosted"] is False
+    assert by_id["faction:midnight_rangers"]["match_reason"]["anchor_entity_ids"] == []
+
+    # 2. Gloss-only hit verification with leading whitespace.
+    gloss_query = "   nebula observatory   "
+    gloss_resp = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": gloss_query, "top_k": 5},
+            headers=bearer(token),
+        )
+    )
+    assert gloss_resp.status_code == 200, gloss_resp.text
+    gloss_hits = gloss_resp.json()["hits"]
+    assert len(gloss_hits) == 1
+    gh = gloss_hits[0]
+    assert gh["entity_id"] == "lore:starlight_archive"
+    assert gh["source_file"] == "BinData/lore.json"
+    assert gh["source_id"] == "901"
+    assert gh["match_reason"]["evidence_kind"] == "gloss"
+    assert gh["match_reason"]["primary_channel"] == "fts5_trigram"
+    assert gh["match_reason"]["channels"] == ["fts5_trigram"]
+    assert gh["match_reason"]["graph_boosted"] is False
+    assert gh["match_reason"]["anchor_entity_ids"] == []
+    assert gh["contexts"] == []
+    assert gh["relations"] == []
+    for sp in gh["match_reason"]["matched_spans"]:
+        assert 0 <= sp["start"] < sp["end"] <= len(gloss_query)
+        assert gloss_query[sp["start"] : sp["end"]].strip()
+
+
+def test_knowledge_query_contexts_relations_caps_and_sql_batching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+
+    disable_llm(monkeypatch)
+    terms_db = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = _create_terms_db(terms_db, commit="commit-batch", game_version="3.2")
+
+    # Five entities: E0 has 25 contexts and 25 relations (bidirectional), E1..E3 have 1 each, E4 has 0.
+    entities = [
+        EntitySpec(
+            f"resonator:e{i}",
+            "resonator",
+            f"BinData/role/e{i}.json",
+            str(100 + i),
+            f"共鸣者{i}号",
+            f"ResonatorUnit{i}",
+            "official_authoritative",
+            f"Unit {i} gloss.",
+        )
+        for i in range(5)
+    ]
+    # Extra target entities for E0's 25 relations so FK constraints pass.
+    for j in range(25):
+        entities.append(
+            EntitySpec(
+                f"item:rel{j:02d}",
+                "item",
+                "BinData/item.json",
+                str(2000 + j),
+                f"关联物品{j:02d}",
+                f"RelatedItem{j:02d}",
+                "official_derived",
+                "",
+            )
+        )
+
+    long_zh = "甲" * 200  # > 160 scalars
+    long_en = "E" * 400  # > 320 scalars
+    short_zh = "乙" * 160  # == 160 scalars (not truncated)
+    short_en = "A" * 320  # == 320 scalars (not truncated)
+
+    contexts = [
+        ContextSpec(
+            "resonator:e0",
+            "01_long",
+            "BinData/role/e0.json",
+            "k_000",
+            long_zh,
+            long_en,
+        ),
+        ContextSpec(
+            "resonator:e0",
+            "02_exact",
+            "BinData/role/e0.json",
+            "k_001",
+            short_zh,
+            short_en,
+        ),
+        *(
+            ContextSpec(
+                "resonator:e0",
+                f"03_extra_{k:02d}",
+                "BinData/role/e0.json",
+                f"k_{k + 2:03d}",
+                f"多余中文{k}",
+                f"Extra English {k}",
+            )
+            for k in range(23)
+        ),
+        *(
+            ContextSpec(
+                f"resonator:e{i}",
+                "profile",
+                f"BinData/role/e{i}.json",
+                f"p_{i}",
+                f"角色{i}简介",
+                f"Profile for unit {i}",
+            )
+            for i in range(1, 4)
+        ),
+    ]
+
+    relations = [
+        # E0 has 12 outgoing and 13 incoming relations.
+        *(
+            RelationSpec(
+                "resonator:e0",
+                "uses_item",
+                f"item:rel{j:02d}",
+                "BinData/role/e0.json",
+                f"ev_out_{j:02d}",
+            )
+            for j in range(12)
+        ),
+        *(
+            RelationSpec(
+                f"item:rel{j:02d}",
+                "referenced_by",
+                "resonator:e0",
+                "BinData/item.json",
+                f"ev_in_{j:02d}",
+            )
+            for j in range(12, 25)
+        ),
+        # E1 has 1 outgoing and 1 incoming relation to verify bidirectional output.
+        RelationSpec(
+            "resonator:e1",
+            "equips",
+            "item:rel00",
+            "BinData/role/e1.json",
+            "ev_e1_out",
+        ),
+        RelationSpec(
+            "item:rel01",
+            "belongs_to_unit",
+            "resonator:e1",
+            "BinData/item.json",
+            "ev_e1_in",
+        ),
+        RelationSpec(
+            "resonator:e2",
+            "equips",
+            "item:rel02",
+            "BinData/role/e2.json",
+            "ev_e2_out",
+        ),
+    ]
+
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=[],
+        contexts=contexts,
+        relations=relations,
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit="commit-batch", game_version="3.2"),
+    )
+
+    service = TermService(terms_db)
+    runtime = KnowledgeRuntime(kb_path)
+    try:
+        # Warm up reader and entity graph once so trace measures steady-state query SQL only.
+        _ = runtime.query_domain_knowledge(service, "ResonatorUnit0", top_k=5)
+        reader = runtime._reader
+        assert reader is not None
+        _ = reader.entity_graph
+
+        traced_sql: list[str] = []
+        reader._conn.set_trace_callback(traced_sql.append)
+
+        # (a) 1-hit query: exactly 1 kb_contexts query + 1 kb_relations query.
+        traced_sql.clear()
+        one_hit = runtime.query_domain_knowledge(service, "ResonatorUnit0", top_k=5)
+        ctx_sql_1 = [s for s in traced_sql if "kb_contexts" in s]
+        rel_sql_1 = [s for s in traced_sql if "kb_relations" in s]
+        assert len(one_hit.hits) == 1
+        assert len(ctx_sql_1) == 1
+        assert len(rel_sql_1) == 1
+
+        # (b) 5-hit query: still exactly 1 kb_contexts query + 1 kb_relations query (O(1), no N+1).
+        traced_sql.clear()
+        five_hits = runtime.query_domain_knowledge(
+            service,
+            "ResonatorUnit0 ResonatorUnit1 ResonatorUnit2 ResonatorUnit3 ResonatorUnit4",
+            top_k=5,
+        )
+        ctx_sql_5 = [s for s in traced_sql if "kb_contexts" in s]
+        rel_sql_5 = [s for s in traced_sql if "kb_relations" in s]
+        assert len(five_hits.hits) == 5
+        assert len(ctx_sql_5) == 1
+        assert len(rel_sql_5) == 1
+
+        by_id = {h.entity_id: h for h in five_hits.hits}
+        # E0 capped to 2 contexts & 3 relations without starving E1..E3.
+        e0 = by_id["resonator:e0"]
+        assert len(e0.contexts) == 2
+        assert e0.contexts[0].context_kind == "01_long"
+        assert len(e0.contexts[0].zh_text) == 160
+        assert len(e0.contexts[0].en_text) == 320
+        assert e0.contexts[0].truncated is True
+        assert e0.contexts[1].context_kind == "02_exact"
+        assert len(e0.contexts[1].zh_text) == 160
+        assert len(e0.contexts[1].en_text) == 320
+        assert e0.contexts[1].truncated is False
+        assert len(e0.relations) == 3
+        assert [r.related_entity_id for r in e0.relations] == [
+            "item:rel00",
+            "item:rel01",
+            "item:rel02",
+        ]
+
+        # E1 has both outgoing and incoming relations with related_zh/related_en.
+        e1 = by_id["resonator:e1"]
+        assert len(e1.contexts) == 1
+        assert len(e1.relations) == 2
+        assert {(r.direction, r.related_entity_id, r.related_zh, r.related_en) for r in e1.relations} == {
+            ("outgoing", "item:rel00", "关联物品00", "RelatedItem00"),
+            ("incoming", "item:rel01", "关联物品01", "RelatedItem01"),
+        }
+        # E2 and E3 were not starved by E0's 25 contexts/relations.
+        assert len(by_id["resonator:e2"].contexts) == 1
+        assert len(by_id["resonator:e2"].relations) == 1
+        assert len(by_id["resonator:e3"].contexts) == 1
+        assert by_id["resonator:e3"].relations == ()
+        # E4 has empty evidence.
+        assert by_id["resonator:e4"].contexts == ()
+        assert by_id["resonator:e4"].relations == ()
+
+        # (c) 0-hit query executes 0 evidence queries.
+        traced_sql.clear()
+        zero_hits = runtime.query_domain_knowledge(service, "CompletelyUnknownZzz", top_k=5)
+        assert zero_hits.hits == ()
+        assert not [s for s in traced_sql if "kb_contexts" in s or "kb_relations" in s]
+
+        # (d) Translation query_candidates() executes 0 kb_contexts/kb_relations queries.
+        traced_sql.clear()
+        tr_cands = runtime.query_candidates(service, "ResonatorUnit0 ResonatorUnit1")
+        assert len(tr_cands) >= 2
+        assert not [s for s in traced_sql if "kb_contexts" in s or "kb_relations" in s]
+    finally:
+        runtime.close()
+
+
+def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    disable_llm(monkeypatch)
+    terms_db = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev1 = _create_terms_db(terms_db, commit="commit-swap-v1", game_version="3.3")
+
+    # Build 10 hits with worst-case oversized fields (> 48 KiB before trimming).
+    entities: list[EntitySpec] = []
+    contexts: list[ContextSpec] = []
+    relations: list[RelationSpec] = []
+    for i in range(10):
+        eid = f"resonator:huge_{i:02d}"
+        token = f"MaxToken{i:02d}"
+        entities.append(
+            EntitySpec(
+                eid,
+                "resonator",
+                "BinData/role/" + ("path_" * 40) + f"{i}.json",
+                "SID_" + ("9" * 160) + f"_{i}",
+                f"超长名{i:02d}共鸣者实体",
+                f"{token} ResonatorUnit",
+                "official_authoritative",
+                f"Gloss{i:02d} " + ("星" * 170),
+            )
+        )
+        for c in range(2):
+            contexts.append(
+                ContextSpec(
+                    eid,
+                    f"ctx_{c}",
+                    "BinData/ctx/" + ("seg_" * 40) + f"{c}.json",
+                    f"key_{i}_{c}_" + ("k" * 150),
+                    "🌟" * 170,
+                    "🔥" * 340,
+                )
+            )
+    for j in range(3):
+        target_id = f"item:target_{j}"
+        entities.append(
+            EntitySpec(
+                target_id,
+                "item",
+                "BinData/item/" + ("dir_" * 40) + f"{j}.json",
+                f"T_{j}",
+                "目标" + ("雪" * 180),
+                "Target " + ("W" * 240),
+                "official_derived",
+                "",
+            )
+        )
+        for i in range(10):
+            relations.append(
+                RelationSpec(
+                    f"resonator:huge_{i:02d}",
+                    "rel_" + ("r" * 80) + f"_{j}",
+                    target_id,
+                    "BinData/rel/" + ("src_" * 40) + f"{j}.json",
+                    f"ev_{i}_{j}_" + ("e" * 150),
+                )
+            )
+
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=[],
+        contexts=contexts,
+        relations=relations,
+        terms_db_revision=rev1,
+        source_provenance=_test_provenance(commit="commit-swap-v1", game_version="3.3"),
+    )
+
+    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
+    store = DeviceStore(settings.device_db_path)
+    store.initialize()
+    app = create_app(settings, device_store=store)
+    _, token = issue_device(store, "k1-worst", [SCOPE_META])
+
+    query_all_10 = " ".join(f"MaxToken{i:02d}" for i in range(10))
+    resp = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": query_all_10, "top_k": 10},
+            headers=bearer(token),
+        )
+    )
+    assert resp.status_code == 200, resp.text
+    assert len(resp.content) <= 48 * 1024
+    body = resp.json()
+    assert len(body["hits"]) == 10  # Progressive trimming must NEVER delete hits.
+    assert all(h["lock_eligible"] is False for h in body["hits"])
+
+    # Verify progressive order: relations are trimmed from lowest-ranked hit first.
+    # For a smaller top_k that only slightly exceeds 48 KiB, higher-ranked hits retain
+    # contexts/relations while lower-ranked hits are trimmed first.
+    rel_counts = [len(h["relations"]) for h in body["hits"]]
+    ctx_counts = [len(h["contexts"]) for h in body["hits"]]
+    assert rel_counts == sorted(rel_counts, reverse=True)
+    assert ctx_counts == sorted(ctx_counts, reverse=True)
+    # If any hit still has a context, no lower-ranked hit may retain a relation.
+    if any(c > 0 for c in ctx_counts):
+        assert all(r == 0 for r in rel_counts)
+
+    # Also verify Stage 3 (gloss trimming) under an absolute worst-case synthetic
+    # 10-hit payload with 4-byte emoji and quotes in every dynamic field.
+    from wuwaterm.knowledge_db import (
+        KnowledgeContextSnippet,
+        KnowledgeMatchReason,
+        KnowledgeQueryHit,
+        KnowledgeRelationEvidence,
+        KnowledgeSourceProvenance,
+    )
+    from wuwaterm.knowledge_runtime import DomainKnowledgeQueryResult
+    from wuwaterm_api.app import (
+        KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
+        _build_bounded_knowledge_query_response,
+        _knowledge_response_wire_bytes,
+    )
+
+    adversarial_hits = tuple(
+        KnowledgeQueryHit(
+            entity_id=f"adv:{i}:" + ("🌟" * 40),
+            source_surface=f's{i}"' + ("🌟" * 120),
+            zh=f"中{i}" + ("🌟" * 120),
+            en=f"En{i}" + ('"' * 200),
+            entity_type="resonator_" + ("🌟" * 20),
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0 - i * 0.01,
+            context_gloss=f"G{i}_" + ("🔥" * 240),
+            source_file="BinData/" + ("🌟" * 80),
+            source_id=f"ID_{i}_" + ("🌟" * 40),
+            match_reason=KnowledgeMatchReason(
+                primary_channel="lexical_alias",
+                channels=("lexical_alias", "short_ngram", "fts5_trigram"),
+                evidence_kind="surface",
+                matched_spans=tuple((k * 2, k * 2 + 1) for k in range(20)),
+                graph_boosted=True,
+                anchor_entity_ids=tuple(f"anc:{k}:" + ("🌟" * 40) for k in range(10)),
+            ),
+            contexts=tuple(
+                KnowledgeContextSnippet(
+                    context_kind=f"k{c}",
+                    source_file="BinData/c.json",
+                    text_key=f"tk_{i}_{c}",
+                    zh_text="🌟" * 160,
+                    en_text="🔥" * 320,
+                    truncated=True,
+                )
+                for c in range(2)
+            ),
+            relations=tuple(
+                KnowledgeRelationEvidence(
+                    relation_type=f"rel_{r}",
+                    direction="outgoing",
+                    related_entity_id=f"rel:{r}",
+                    related_zh="🌟" * 120,
+                    related_en="🔥" * 200,
+                    source_file="BinData/r.json",
+                    evidence_key=f"ek_{r}",
+                )
+                for r in range(3)
+            ),
+            lock_eligible=False,
+        )
+        for i in range(10)
+    )
+    adversarial_result = DomainKnowledgeQueryResult(
+        knowledge_revision="a" * 64,
+        mode_used="lexical",
+        source_provenance=KnowledgeSourceProvenance(
+            source_profile="🌟" * 60,
+            source_commit="🌟" * 60,
+            source_game_version="🌟" * 60,
+            source_resource_version="🌟" * 60,
+            source_changelist="🌟" * 60,
+            terms_db_revision=rev1,
+        ),
+        hits=adversarial_hits,
+    )
+    bounded = _build_bounded_knowledge_query_response("req-adv-test", adversarial_result)
+    assert len(bounded.hits) == 10
+    assert _knowledge_response_wire_bytes(bounded) <= KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES
+    assert all(h.relations == [] for h in bounded.hits)
+    adv_ctx_counts = [len(h.contexts) for h in bounded.hits]
+    assert adv_ctx_counts == sorted(adv_ctx_counts, reverse=True)
+    assert bounded.hits[-1].contexts == []
+    assert all(h.lock_eligible is False for h in bounded.hits)
+    assert [h.score for h in bounded.hits] == [h.score for h in adversarial_hits]
+
+    # Trigger Stage 3 explicitly: gloss trimmed from lowest-ranked hit upward while
+    # higher-ranked hits keep full gloss and all 10 hits stay intact.
+    skeleton_with_gloss = bounded.model_copy(deep=True)
+    for h in skeleton_with_gloss.hits:
+        h.contexts.clear()
+    gloss_trimmed_budget = _knowledge_response_wire_bytes(skeleton_with_gloss) - 1500
+    stage3 = _build_bounded_knowledge_query_response(
+        "req-adv-stage3",
+        adversarial_result,
+        max_response_bytes=gloss_trimmed_budget,
+    )
+    assert len(stage3.hits) == 10
+    assert _knowledge_response_wire_bytes(stage3) <= gloss_trimmed_budget
+    assert all(h.relations == [] and h.contexts == [] for h in stage3.hits)
+    assert stage3.hits[0].context_gloss == bounded.hits[0].context_gloss
+    assert len(stage3.hits[-1].context_gloss) < len(bounded.hits[-1].context_gloss)
+
+    # Atomic KB swap during an in-flight query: even if knowledge.db is replaced on disk
+    # while a query is executing, the in-flight query returns a consistent v1 snapshot
+    # and the following query returns a consistent v2 snapshot.
+    rev2_tmp = tmp_path / "terms.v2.db"
+    rev2 = _create_terms_db(
+        rev2_tmp,
+        extra_records=(TermRecord("weapon", "fixture", "999", "W_999", "新刃", "New Blade"),),
+        commit="commit-swap-v2",
+        game_version="3.4",
+    )
+    kb_v2_tmp = tmp_path / "knowledge.v2.db"
+    create_knowledge_database(
+        kb_v2_tmp,
+        entities=[
+            EntitySpec(
+                "resonator:huge_00",
+                "resonator",
+                "BinData/role/v2.json",
+                "V2_00",
+                "新版共鸣者",
+                "MaxToken00",
+                "official_authoritative",
+                "Version 2 gloss.",
+            )
+        ],
+        aliases=[],
+        contexts=[
+            ContextSpec(
+                "resonator:huge_00",
+                "v2_ctx",
+                "BinData/role/v2.json",
+                "v2_k0",
+                "二版上下文",
+                "Version 2 context",
+            )
+        ],
+        relations=[],
+        terms_db_revision=rev2,
+        source_provenance=_test_provenance(commit="commit-swap-v2", game_version="3.4"),
+    )
+
+    reader_v1 = app.state.knowledge_runtime._reader
+    assert reader_v1 is not None
+    orig_load_contexts = reader_v1.load_contexts_batch
+    swapped = False
+
+    def _swap_mid_query(*args, **kwargs):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            os.replace(rev2_tmp, terms_db)
+            os.replace(kb_v2_tmp, kb_path)
+        return orig_load_contexts(*args, **kwargs)
+
+    monkeypatch.setattr(reader_v1, "load_contexts_batch", _swap_mid_query)
+
+    in_flight = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": "MaxToken00", "top_k": 1},
+            headers=bearer(token),
+        )
+    )
+    assert swapped is True
+    assert in_flight.status_code == 200
+    v1_body = in_flight.json()
+    assert v1_body["source_provenance"]["source_commit"] == "commit-swap-v1"
+    assert v1_body["source_provenance"]["terms_db_revision"] == rev1
+    assert v1_body["hits"][0]["contexts"][0]["context_kind"] == "ctx_0"
+
+    after_swap = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": "MaxToken00", "top_k": 1},
+            headers=bearer(token),
+        )
+    )
+    assert after_swap.status_code == 200
+    v2_body = after_swap.json()
+    assert v2_body["knowledge_revision"] != v1_body["knowledge_revision"]
+    assert v2_body["source_provenance"]["source_commit"] == "commit-swap-v2"
+    assert v2_body["source_provenance"]["terms_db_revision"] == rev2
+    assert v2_body["hits"][0]["source_file"] == "BinData/role/v2.json"
+    assert v2_body["hits"][0]["contexts"][0]["context_kind"] == "v2_ctx"
+
 

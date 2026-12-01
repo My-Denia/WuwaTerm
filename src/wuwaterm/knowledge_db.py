@@ -17,6 +17,7 @@ from collections.abc import Collection
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -167,6 +168,150 @@ class KnowledgeRelation:
     dst_entity_id: str
     source_file: str
     evidence_key: str
+
+
+DEFAULT_MAX_CONTEXTS_PER_HIT = 2
+DEFAULT_MAX_CONTEXT_ZH_SCALARS = 160
+DEFAULT_MAX_CONTEXT_EN_SCALARS = 320
+DEFAULT_MAX_RELATIONS_PER_HIT = 3
+
+KnowledgeEvidenceKind = Literal["surface", "gloss"]
+KnowledgeRelationDirection = Literal["outgoing", "incoming"]
+
+
+@dataclass(frozen=True)
+class KnowledgeSourceProvenance:
+    """Source version provenance read atomically from ``kb_metadata``."""
+
+    source_profile: str | None
+    source_commit: str | None
+    source_game_version: str | None
+    source_resource_version: str | None
+    source_changelist: str | None
+    terms_db_revision: str
+
+
+@dataclass(frozen=True)
+class KnowledgeMatchReason:
+    """Explainability metadata for one ``/v1/knowledge/query`` hit."""
+
+    primary_channel: RetrievalChannel
+    channels: tuple[RetrievalChannel, ...]
+    evidence_kind: KnowledgeEvidenceKind
+    matched_spans: tuple[tuple[int, int], ...]
+    graph_boosted: bool
+    anchor_entity_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class KnowledgeContextSnippet:
+    """Bounded bilingual context excerpt attached to a query hit."""
+
+    context_kind: str
+    source_file: str
+    text_key: str
+    zh_text: str
+    en_text: str
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class KnowledgeRelationEvidence:
+    """One directed 1-hop relation attached to a query hit."""
+
+    relation_type: str
+    direction: KnowledgeRelationDirection
+    related_entity_id: str
+    related_zh: str
+    related_en: str
+    source_file: str
+    evidence_key: str
+
+
+@dataclass(frozen=True)
+class KnowledgeQueryHit:
+    """Query-endpoint-specific hit carrying provenance, match reason, and evidence.
+
+    Separate from ``DomainKnowledgeCandidate`` so translation prompts stay
+    untouched while ``/v1/knowledge/query`` exposes rich read-only evidence.
+    """
+
+    entity_id: str
+    source_surface: str
+    zh: str
+    en: str
+    entity_type: str
+    trust_tier: TrustTier
+    retrieval_channel: RetrievalChannel
+    score: float
+    context_gloss: str
+    source_file: str
+    source_id: str
+    match_reason: KnowledgeMatchReason
+    contexts: tuple[KnowledgeContextSnippet, ...] = ()
+    relations: tuple[KnowledgeRelationEvidence, ...] = ()
+    lock_eligible: Literal[False] = False
+
+    def __post_init__(self) -> None:
+        if self.lock_eligible is not False:
+            raise ValueError("KnowledgeQueryHit.lock_eligible must always be False")
+
+
+@dataclass(frozen=True)
+class _RetrievalDetails:
+    """Internal retrieval bundle shared by ``query_with_diagnostics`` and ``query_with_evidence``."""
+
+    selected: tuple[DomainKnowledgeCandidate, ...]
+    graph_outcome: GraphBoostOutcome
+    entities: dict[str, sqlite3.Row]
+    best_tier_by_entity: dict[str, int]
+    channel_contributions: dict[tuple[str, str], dict[RetrievalChannel, float]]
+    pre_boost_scores: dict[tuple[str, str], float]
+
+
+def _truncate_scalars(text: str, limit: int) -> tuple[str, bool]:
+    """Truncate ``text`` to at most ``limit`` Unicode scalars."""
+    if len(text) <= limit:
+        return text, False
+    return text[:limit].rstrip(), True
+
+
+def _normalize_shifted_spans(
+    spans: tuple[tuple[int, int], ...],
+    *,
+    offset: int,
+    max_len: int,
+) -> tuple[tuple[int, int], ...]:
+    """Shift spans by ``offset`` into the raw query and merge strictly overlapping intervals."""
+    shifted = sorted(
+        {
+            (start + offset, end + offset)
+            for start, end in spans
+            if 0 <= start + offset < end + offset <= max_len
+        }
+    )
+    if len(shifted) <= 1:
+        return tuple(shifted)
+    merged: list[tuple[int, int]] = [shifted[0]]
+    for start, end in shifted[1:]:
+        prev_start, prev_end = merged[-1]
+        if start < prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def _ordered_channels(
+    primary: RetrievalChannel,
+    contributions: dict[RetrievalChannel, float],
+) -> tuple[RetrievalChannel, ...]:
+    """Return all contributing channels with ``primary`` first in deterministic order."""
+    others = sorted(
+        (ch for ch in contributions if ch != primary),
+        key=lambda ch: (-contributions[ch], ch),
+    )
+    return (primary, *others)
 
 
 _CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]+")
@@ -538,6 +683,17 @@ class KnowledgeBaseReader:
     def metadata(self) -> dict[str, str]:
         return dict(self._metadata)
 
+    def source_provenance(self) -> KnowledgeSourceProvenance:
+        """Return source provenance fields recorded in ``kb_metadata``."""
+        return KnowledgeSourceProvenance(
+            source_profile=self._metadata.get("source_profile"),
+            source_commit=self._metadata.get("source_commit"),
+            source_game_version=self._metadata.get("source_game_version"),
+            source_resource_version=self._metadata.get("source_resource_version"),
+            source_changelist=self._metadata.get("source_changelist"),
+            terms_db_revision=self._metadata["terms_db_revision"],
+        )
+
     @property
     def entity_graph(self) -> EntityGraph:
         """Lazily load and cache the compact read-only 1-hop relation graph."""
@@ -861,7 +1017,7 @@ class KnowledgeBaseReader:
             placeholders = ",".join("?" for _ in chunk)
             rows = self._conn.execute(
                 f"""
-                SELECT entity_id, entity_type, zh, en, trust_tier, context_gloss
+                SELECT entity_id, entity_type, source_file, source_id, zh, en, trust_tier, context_gloss
                 FROM kb_entities
                 WHERE entity_id IN ({placeholders})
                 """,
@@ -871,7 +1027,153 @@ class KnowledgeBaseReader:
                 entities[str(row["entity_id"])] = row
         return entities
 
-    def query_with_diagnostics(
+    def load_contexts_batch(
+        self,
+        entity_ids: Collection[str],
+        *,
+        per_entity_limit: int = DEFAULT_MAX_CONTEXTS_PER_HIT,
+        max_zh_scalars: int = DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+        max_en_scalars: int = DEFAULT_MAX_CONTEXT_EN_SCALARS,
+    ) -> dict[str, tuple[KnowledgeContextSnippet, ...]]:
+        """Batch-load bounded bilingual context snippets per entity in deterministic order."""
+        if not entity_ids or per_entity_limit <= 0:
+            return {}
+        ordered = sorted(set(entity_ids))
+        grouped: dict[str, list[KnowledgeContextSnippet]] = {}
+        for start in range(0, len(ordered), _SQL_IN_CHUNK):
+            chunk = ordered[start : start + _SQL_IN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"""
+                SELECT entity_id, context_kind, source_file, text_key, zh_text, en_text
+                FROM (
+                    SELECT
+                        entity_id,
+                        context_kind,
+                        source_file,
+                        text_key,
+                        zh_text,
+                        en_text,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY entity_id
+                            ORDER BY context_kind ASC, text_key ASC, source_file ASC
+                        ) AS rn
+                    FROM kb_contexts
+                    WHERE entity_id IN ({placeholders})
+                )
+                WHERE rn <= ?
+                ORDER BY entity_id ASC, rn ASC
+                """,
+                [*chunk, per_entity_limit],
+            ).fetchall()
+            for row in rows:
+                eid = str(row["entity_id"])
+                zh_text, zh_trunc = _truncate_scalars(str(row["zh_text"]), max_zh_scalars)
+                en_text, en_trunc = _truncate_scalars(str(row["en_text"]), max_en_scalars)
+                grouped.setdefault(eid, []).append(
+                    KnowledgeContextSnippet(
+                        context_kind=str(row["context_kind"]),
+                        source_file=str(row["source_file"]),
+                        text_key=str(row["text_key"]),
+                        zh_text=zh_text,
+                        en_text=en_text,
+                        truncated=zh_trunc or en_trunc,
+                    )
+                )
+        return {eid: tuple(items) for eid, items in grouped.items()}
+
+    def load_relations_batch(
+        self,
+        entity_ids: Collection[str],
+        *,
+        per_entity_limit: int = DEFAULT_MAX_RELATIONS_PER_HIT,
+    ) -> dict[str, tuple[KnowledgeRelationEvidence, ...]]:
+        """Batch-load bounded 1-hop incoming/outgoing relations per entity in fixed order."""
+        if not entity_ids or per_entity_limit <= 0:
+            return {}
+        ordered = sorted(set(entity_ids))
+        grouped: dict[str, list[KnowledgeRelationEvidence]] = {}
+        for start in range(0, len(ordered), _SQL_IN_CHUNK):
+            chunk = ordered[start : start + _SQL_IN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"""
+                WITH ranked_relations AS (
+                    SELECT
+                        anchor_entity_id,
+                        relation_type,
+                        direction,
+                        related_entity_id,
+                        source_file,
+                        evidence_key,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY anchor_entity_id
+                            ORDER BY
+                                direction_rank ASC,
+                                relation_type ASC,
+                                related_entity_id ASC,
+                                evidence_key ASC,
+                                source_file ASC
+                        ) AS rn
+                    FROM (
+                        SELECT
+                            src_entity_id AS anchor_entity_id,
+                            relation_type,
+                            'outgoing' AS direction,
+                            0 AS direction_rank,
+                            dst_entity_id AS related_entity_id,
+                            source_file,
+                            evidence_key
+                        FROM kb_relations
+                        WHERE src_entity_id IN ({placeholders})
+                        UNION ALL
+                        SELECT
+                            dst_entity_id AS anchor_entity_id,
+                            relation_type,
+                            'incoming' AS direction,
+                            1 AS direction_rank,
+                            src_entity_id AS related_entity_id,
+                            source_file,
+                            evidence_key
+                        FROM kb_relations
+                        WHERE dst_entity_id IN ({placeholders})
+                    )
+                )
+                SELECT
+                    r.anchor_entity_id,
+                    r.relation_type,
+                    r.direction,
+                    r.related_entity_id,
+                    e.zh AS related_zh,
+                    e.en AS related_en,
+                    r.source_file,
+                    r.evidence_key
+                FROM ranked_relations AS r
+                JOIN kb_entities AS e ON e.entity_id = r.related_entity_id
+                WHERE r.rn <= ?
+                ORDER BY r.anchor_entity_id ASC, r.rn ASC
+                """,
+                [*chunk, *chunk, per_entity_limit],
+            ).fetchall()
+            for row in rows:
+                eid = str(row["anchor_entity_id"])
+                direction: KnowledgeRelationDirection = (
+                    "outgoing" if str(row["direction"]) == "outgoing" else "incoming"
+                )
+                grouped.setdefault(eid, []).append(
+                    KnowledgeRelationEvidence(
+                        relation_type=str(row["relation_type"]),
+                        direction=direction,
+                        related_entity_id=str(row["related_entity_id"]),
+                        related_zh=str(row["related_zh"]),
+                        related_en=str(row["related_en"]),
+                        source_file=str(row["source_file"]),
+                        evidence_key=str(row["evidence_key"]),
+                    )
+                )
+        return {eid: tuple(items) for eid, items in grouped.items()}
+
+    def _retrieve_candidates(
         self,
         text: str,
         *,
@@ -882,26 +1184,28 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-    ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
-        """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
-
-        Every returned item is an immutable ``DomainKnowledgeCandidate`` with
-        ``lock_eligible=False`` and has passed the ``select_domain_knowledge_candidates``
-        isolation and budget gate.
-        """
+    ) -> _RetrievalDetails:
         empty_graph_outcome = GraphBoostOutcome(
             candidates=(),
             anchor_entity_ids=frozenset(),
             boosted_entity_ids=frozenset(),
             triggered_count=0,
         )
+        empty_details = _RetrievalDetails(
+            selected=(),
+            graph_outcome=empty_graph_outcome,
+            entities={},
+            best_tier_by_entity={},
+            channel_contributions={},
+            pre_boost_scores={},
+        )
         if not text or not text.strip():
-            return (), empty_graph_outcome
+            return empty_details
         category_filter: frozenset[str] | None = (
             frozenset(categories) if categories is not None else None
         )
         if category_filter is not None and not category_filter:
-            return (), empty_graph_outcome
+            return empty_details
 
         # Phase 1: Bounded candidate discovery across alias, short-ngram, and FTS5.
         alias_hits = self._query_exact_aliases(text)
@@ -923,7 +1227,7 @@ class KnowledgeBaseReader:
         }
         candidate_entity_ids = existing_tier0_entities | fts_discovered_ids
         if not candidate_entity_ids:
-            return (), empty_graph_outcome
+            return empty_details
 
         # Phase 2: Complete unbounded SQLite FTS5 evidence for discovered entities.
         fts_hits = self._complete_fts_evidence(
@@ -974,7 +1278,7 @@ class KnowledgeBaseReader:
             )
 
         if not raw_hits:
-            return (), empty_graph_outcome
+            return empty_details
 
         # Stage 2: Entity-level evidence-tier truncation BEFORE any span/score merge.
         best_tier_by_entity: dict[str, int] = {}
@@ -992,6 +1296,7 @@ class KnowledgeBaseReader:
         # Stage 3: Merge RRF scores and source spans ONLY within retained same-tier hits.
         fused_scores: dict[tuple[str, str], float] = {}
         best_channel: dict[tuple[str, str], tuple[float, RetrievalChannel]] = {}
+        channel_contributions: dict[tuple[str, str], dict[RetrievalChannel, float]] = {}
         tier_overrides: dict[tuple[str, str], TrustTier] = {}
         matched_spans_by_key: dict[tuple[str, str], set[tuple[int, int]]] = {}
 
@@ -1002,6 +1307,10 @@ class KnowledgeBaseReader:
             prev_ch = best_channel.get(key)
             if prev_ch is None or contribution > prev_ch[0]:
                 best_channel[key] = (contribution, hit.channel)
+            per_key_channels = channel_contributions.setdefault(key, {})
+            per_key_channels[hit.channel] = (
+                per_key_channels.get(hit.channel, 0.0) + contribution
+            )
             if hit.trust_tier is not None and key not in tier_overrides:
                 tier_overrides[key] = hit.trust_tier
             if hit.spans:
@@ -1010,6 +1319,7 @@ class KnowledgeBaseReader:
         # Stage 4: Build candidates, apply optional 1-hop graph boost, then lock/single-char gate.
         entities = self._load_entities({entity_id for entity_id, _ in fused_scores})
         candidates: list[DomainKnowledgeCandidate] = []
+        pre_boost_scores: dict[tuple[str, str], float] = {}
         for (entity_id, surface), score in fused_scores.items():
             row = entities.get(entity_id)
             if row is None:
@@ -1017,6 +1327,7 @@ class KnowledgeBaseReader:
             tier_raw = tier_overrides.get((entity_id, surface), str(row["trust_tier"]))
             if tier_raw not in TRUST_TIERS:
                 continue
+            pre_boost_scores[(entity_id, surface)] = score
             candidates.append(
                 DomainKnowledgeCandidate(
                     entity_id=entity_id,
@@ -1067,7 +1378,167 @@ class KnowledgeBaseReader:
             max_candidates=max_candidates,
             max_scalars=max_scalars,
         )
-        return selected, graph_outcome
+        return _RetrievalDetails(
+            selected=selected,
+            graph_outcome=graph_outcome,
+            entities=entities,
+            best_tier_by_entity=best_tier_by_entity,
+            channel_contributions=channel_contributions,
+            pre_boost_scores=pre_boost_scores,
+        )
+
+    def query_with_diagnostics(
+        self,
+        text: str,
+        *,
+        locked_surfaces: Collection[str] = (),
+        reference_surfaces: Collection[str] = (),
+        anchor_surfaces: Collection[str] = (),
+        categories: Collection[str] | None = None,
+        use_graph: bool = True,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        max_scalars: int = DEFAULT_MAX_SCALARS,
+    ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
+        """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
+
+        Every returned item is an immutable ``DomainKnowledgeCandidate`` with
+        ``lock_eligible=False`` and has passed the ``select_domain_knowledge_candidates``
+        isolation and budget gate.
+        """
+        details = self._retrieve_candidates(
+            text,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+            anchor_surfaces=anchor_surfaces,
+            categories=categories,
+            use_graph=use_graph,
+            max_candidates=max_candidates,
+            max_scalars=max_scalars,
+        )
+        return details.selected, details.graph_outcome
+
+    def query_with_evidence(
+        self,
+        raw_query: str,
+        *,
+        categories: Collection[str] | None = None,
+        use_graph: bool = True,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        max_scalars: int = DEFAULT_MAX_SCALARS,
+        max_contexts_per_hit: int = DEFAULT_MAX_CONTEXTS_PER_HIT,
+        max_context_zh_scalars: int = DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+        max_context_en_scalars: int = DEFAULT_MAX_CONTEXT_EN_SCALARS,
+        max_relations_per_hit: int = DEFAULT_MAX_RELATIONS_PER_HIT,
+    ) -> tuple[KnowledgeQueryHit, ...]:
+        """Run read-only query retrieval and attach batched context/relation evidence.
+
+        Ranking and scores match :meth:`query` on ``raw_query.strip()`` bit-for-bit,
+        while ``match_reason.matched_spans`` are shifted back to Unicode scalar
+        offsets in ``raw_query``. Contexts and relations are loaded in two
+        per-entity-bounded batched SQL queries against the same reader connection.
+        """
+        cleaned = (raw_query or "").strip()
+        if not cleaned:
+            return ()
+        leading_offset = len(raw_query) - len(raw_query.lstrip())
+        category_filter: frozenset[str] | None = (
+            frozenset(categories) if categories is not None else None
+        )
+        details = self._retrieve_candidates(
+            cleaned,
+            categories=category_filter,
+            use_graph=use_graph,
+            max_candidates=max_candidates,
+            max_scalars=max_scalars,
+        )
+
+        filtered: list[DomainKnowledgeCandidate] = []
+        for candidate in details.selected:
+            if candidate.lock_eligible is not False:
+                continue
+            if category_filter is not None and candidate.entity_type not in category_filter:
+                continue
+            filtered.append(candidate)
+            if len(filtered) >= max_candidates:
+                break
+
+        if not filtered:
+            return ()
+
+        hit_entity_ids = [item.entity_id for item in filtered]
+        contexts_by_entity = self.load_contexts_batch(
+            hit_entity_ids,
+            per_entity_limit=max_contexts_per_hit,
+            max_zh_scalars=max_context_zh_scalars,
+            max_en_scalars=max_context_en_scalars,
+        )
+        relations_by_entity = self.load_relations_batch(
+            hit_entity_ids,
+            per_entity_limit=max_relations_per_hit,
+        )
+
+        hits: list[KnowledgeQueryHit] = []
+        for candidate in filtered:
+            key = (candidate.entity_id, candidate.source_surface)
+            entity_row = details.entities.get(candidate.entity_id)
+            source_file = str(entity_row["source_file"]) if entity_row is not None else ""
+            source_id = str(entity_row["source_id"]) if entity_row is not None else ""
+
+            contrib_map = details.channel_contributions.get(key, {})
+            channels = _ordered_channels(candidate.retrieval_channel, contrib_map)
+            evidence_tier = details.best_tier_by_entity.get(candidate.entity_id, 0)
+            evidence_kind: KnowledgeEvidenceKind = (
+                "gloss" if evidence_tier >= 1 else "surface"
+            )
+            matched_spans = _normalize_shifted_spans(
+                candidate.matched_source_spans,
+                offset=leading_offset,
+                max_len=len(raw_query),
+            )
+
+            pre_score = details.pre_boost_scores.get(key, candidate.score)
+            if (
+                use_graph
+                and candidate.entity_id in details.graph_outcome.boosted_entity_ids
+                and candidate.score > pre_score
+            ):
+                links = self.entity_graph.connecting_anchors(
+                    candidate.entity_id,
+                    details.graph_outcome.anchor_entity_ids,
+                )
+                direct_anchors = tuple(sorted({node.entity_id for node, _edge in links}))
+                graph_boosted = bool(direct_anchors)
+            else:
+                direct_anchors = ()
+                graph_boosted = False
+
+            hits.append(
+                KnowledgeQueryHit(
+                    entity_id=candidate.entity_id,
+                    source_surface=candidate.source_surface,
+                    zh=candidate.zh,
+                    en=candidate.en,
+                    entity_type=candidate.entity_type,
+                    trust_tier=candidate.trust_tier,
+                    retrieval_channel=candidate.retrieval_channel,
+                    score=candidate.score,
+                    context_gloss=candidate.context_gloss,
+                    source_file=source_file,
+                    source_id=source_id,
+                    match_reason=KnowledgeMatchReason(
+                        primary_channel=candidate.retrieval_channel,
+                        channels=channels,
+                        evidence_kind=evidence_kind,
+                        matched_spans=matched_spans,
+                        graph_boosted=graph_boosted,
+                        anchor_entity_ids=direct_anchors,
+                    ),
+                    contexts=contexts_by_entity.get(candidate.entity_id, ()),
+                    relations=relations_by_entity.get(candidate.entity_id, ()),
+                    lock_eligible=False,
+                )
+            )
+        return tuple(hits)
 
     def query(
         self,

@@ -5099,3 +5099,37 @@ def test_retired_in_process_web_setting_allows_unset_and_falsey_values(
     response = run(call(app, "GET", "/healthz"))
     assert response.status_code == 200
     assert run(call(app, "GET", "/wuwaterm-web/")).status_code == 404
+
+
+def test_knowledge_query_openapi_contract_and_dead_types_removed():
+    import wuwaterm.application as app_module
+
+    for dead_symbol in (
+        "KnowledgeQuery",
+        "KnowledgeHit",
+        "KnowledgeQueryOutcome",
+        "KnowledgeRetriever",
+    ):
+        assert not hasattr(app_module, dead_symbol), dead_symbol
+
+    document = json.loads(
+        (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
+    )
+    schemas = document["components"]["schemas"]
+    resp_props = schemas["KnowledgeQueryResponseBody"]["properties"]
+    assert "source_provenance" in resp_props
+
+    hit_props = schemas["KnowledgeHitBody"]["properties"]
+    for field_name in (
+        "source_file",
+        "source_id",
+        "match_reason",
+        "contexts",
+        "relations",
+    ):
+        assert field_name in hit_props, field_name
+
+    score_desc = hit_props["score"].get("description", "").lower()
+    assert "rank" in score_desc and "confidence" in score_desc, score_desc
+    assert hit_props["lock_eligible"].get("const") is False
+

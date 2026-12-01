@@ -25,9 +25,20 @@ from .domain_knowledge import (
     prepare_prompt_domain_knowledge_candidates,
 )
 from .knowledge_db import (
+    DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
+    DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+    DEFAULT_MAX_CONTEXTS_PER_HIT as DEFAULT_MAX_CONTEXTS_PER_HIT,
+    DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
     KnowledgeBaseError,
     KnowledgeBaseReader,
     KnowledgeBaseRevisionMismatchError,
+    KnowledgeContextSnippet as KnowledgeContextSnippet,
+    KnowledgeEvidenceKind as KnowledgeEvidenceKind,
+    KnowledgeMatchReason as KnowledgeMatchReason,
+    KnowledgeQueryHit as KnowledgeQueryHit,
+    KnowledgeRelationDirection as KnowledgeRelationDirection,
+    KnowledgeRelationEvidence as KnowledgeRelationEvidence,
+    KnowledgeSourceProvenance as KnowledgeSourceProvenance,
 )
 from .lookup import TermService
 
@@ -71,7 +82,8 @@ class DomainKnowledgeQueryResult:
 
     knowledge_revision: str
     mode_used: KnowledgeQueryMode
-    hits: tuple[DomainKnowledgeCandidate, ...] = ()
+    source_provenance: KnowledgeSourceProvenance
+    hits: tuple[KnowledgeQueryHit, ...] = ()
 
 
 def _file_sha256(path: Path) -> str:
@@ -344,8 +356,9 @@ class KnowledgeRuntime:
             if reader is None or not kb_status.available or kb_status.knowledge_revision is None:
                 raise KnowledgeUnavailableError("domain knowledge base is unavailable")
             try:
-                raw_hits = reader.query(
-                    cleaned,
+                provenance = reader.source_provenance()
+                hits = reader.query_with_evidence(
+                    query,
                     categories=category_filter,
                     use_graph=True,
                     max_candidates=top_k,
@@ -362,18 +375,9 @@ class KnowledgeRuntime:
                     "domain knowledge base is unavailable"
                 ) from None
 
-            filtered: list[DomainKnowledgeCandidate] = []
-            for hit in raw_hits:
-                if hit.lock_eligible is not False:
-                    continue
-                if category_filter is not None and hit.entity_type not in category_filter:
-                    continue
-                filtered.append(hit)
-                if len(filtered) >= top_k:
-                    break
-
             return DomainKnowledgeQueryResult(
                 knowledge_revision=kb_status.knowledge_revision,
                 mode_used="lexical",
-                hits=tuple(filtered),
+                source_provenance=provenance,
+                hits=hits,
             )
