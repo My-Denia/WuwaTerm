@@ -890,10 +890,52 @@ Database validation uses immutable read-only SQLite access, schema/provenance
 and integrity checks, and file identity plus SHA-256 comparisons. The same
 database must remain unchanged through activation and recovery.
 
+### Companion `knowledge.db` binding on runtime-only updates
+
+Runtime-only updates separate whether a companion `knowledge.db` is **bound in
+deployment metadata** from whether `wuwaterm-api` is **actively loading it** in
+the container:
+
+| `.env` `WUWATERM_API_KNOWLEDGE_DB_PATH` | Previous manifest `knowledge_database` | New manifest binds KB | Container read-only KB probe |
+|---|---|---|---|
+| Set to a path under `/app/data/...` or `data/...` | Absent, or same path | Yes (configured path) | Yes (`active: true`) |
+| Set to a path under `/app/data/...` or `data/...` | Present with different path | Yes (configured path; path change logged) | Yes (`active: true`) |
+| Unset | Present (e.g. auto-managed by an earlier full update) | Yes (recorded path) | No (`active: false`, API does not load KB) |
+| Unset | Absent (even if a stray `data/knowledge.db` exists on disk) | No | No |
+| Explicitly empty (`WUWATERM_API_KNOWLEDGE_DB_PATH=`) | Present or absent | No | No |
+
+When a companion `knowledge.db` is bound:
+
+- Before stopping `wuwaterm-api`, admission verifies the file under `data/`
+  using immutable read-only SQLite access (`PRAGMA integrity_check`, expected KB
+  tables, `kb_schema_version`, and `terms_db_revision` matching `terms.db`),
+  compares `stat` before and after hashing, and rejects missing files, symlinks,
+  and `-wal`/`-shm`/`-journal` sidecars.
+- The runtime transaction journal keeps `schema_version: 1` and adds an optional
+  `knowledge_db` object (`path`, `sha256`, `stat`, `terms_db_revision`,
+  `active`). Single-database hosts omit `knowledge_db` and keep the exact
+  single-DB journal and manifest key sets.
+- Both `terms.db` and the bound `knowledge.db` must remain byte- and
+  stat-identical through build, stop, start, health checks, manifest/pointer
+  publication, rollback, and `--recover-runtime`.
+- After starting the new container, the health check executes a read-only probe
+  inside `wuwaterm-api` only when `active: true`, verifying container env path,
+  file SHA-256, schema, `terms_db_revision`, and `KnowledgeBaseReader` open. On
+  rollback or recovery, host-side `knowledge.db` identity is always re-verified,
+  while the container KB probe runs only when the previous manifest also bound a
+  `knowledge_database` section and `active: true` (older images may predate KB
+  support).
+- On a same-commit rerun, a historical manifest without `knowledge_database` is
+  accepted without rewriting the immutable file (with a log note when KB is
+  configured). If a same-commit manifest carries `knowledge_database` and the
+  live file or `.env` binding no longer matches it, the updater refuses with
+  `knowledge_database_drift` without touching running services.
+
 This mode never runs the builder, refreshes source data, creates a candidate
 database, promotes a database, migrates legacy state, or creates a new database
 backup. It retains old image identities and the old pointer for recovery.
-The new manifest records the unchanged database's actual hash and provenance;
+The new manifest records the unchanged database's actual hash and provenance
+(and unchanged `knowledge_database` hash and `terms_db_revision` when bound);
 its backup field explicitly denotes that no new database backup was created.
 An already deployed identical commit is verified without rebuilding or replacing
 its immutable image binding.
@@ -1069,7 +1111,26 @@ wrote the journal is not necessarily `current`. Before any stop the updater:
    that exact `data/candidates/terms.<id>.db` revision via
    `wuwaterm-builder build-kb --atomic` and `verify-kb` before stopping any
    container (explicitly setting `WUWATERM_API_KNOWLEDGE_DB_PATH=` in `.env`
-   leaves companion management off even if a file remains on disk);
+   leaves companion management off even if a file remains on disk). Before
+   building any candidate or taking backups, `scripts/full_update.py resolve-kb`
+   also checks whether the previous manifest carries a `knowledge_database`
+   section: if so, the file at its recorded path must still exist without
+   symlinks/sidecars and match the recorded SHA-256 and `terms_db_revision`
+   (even if `.env` explicitly disables KB), and `.env` must not point to a
+   different KB path. Any mismatch fails immediately with
+   `knowledge_database_drift` on stderr (keeping stdout empty) before creating
+   candidates, backups, a full journal, or registering the rollback trap.
+   `scripts/full_update.py prepare` repeats this consistency check after
+   candidate builds and backups to catch mid-build KB drift: if `prepare`
+   refuses, `wuwaterm-api` is never stopped or restarted and no full journal is
+   written, while the candidate and backup files created earlier in that run are
+   retained on disk (and the shell `EXIT` trap runs `rollback-clear`, which is a
+   no-op without a journal). To recover from intentional in-place KB rebuild or
+   path/disable changes before running a full update, either restore the
+   `knowledge.db` matching the previous manifest, or deploy a **new commit**
+   with `--runtime-only` first (binding the current `knowledge.db` or, with
+   `WUWATERM_API_KNOWLEDGE_DB_PATH=`, publishing a manifest without
+   `knowledge_database`) before running a full update on a subsequent commit;
 4. builds an immutable `wuwaterm-runtime:<source-commit>` image and verifies its
    `org.opencontainers.image.revision` label.
 
