@@ -3205,3 +3205,124 @@ def test_api_ready_probe_script_formats_loopback_addresses_and_ports(monkeypatch
     # 4. IPv6 loopback with brackets -> http://[::1]:8788/readyz
     assert eval_probe({"WUWATERM_API_BIND": "[::1]"}) == "http://[::1]:8788/readyz"
 
+
+def test_schema6_runtime_journal_uses_preserved_state_rules_and_cannot_be_written_initially(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtime schema 6 shares schema-5 preserved-state checks and refuses initial publication in C3."""
+    data, state_dir = tmp_path / "data", tmp_path / "state"
+    data.mkdir()
+    state_dir.mkdir()
+    settings, replies = data / "chat_settings.json", data / "channel_replies.json"
+    settings.write_bytes(b'{"allowed":[1]}')
+    replies.write_bytes(b'{"channel":"c"}\n')
+    entries = {"chat-settings": state_dir / "chat_settings.json",
+               "channel-replies": state_dir / "channel_replies.json"}
+    actual = _leaf_recipe(data, state_dir)
+    journal = {"schema_version": 6, "kind": "component-runtime",
+               "transaction_id": "20261106T110000Z-" + "6" * 32, "selection": ["telegram"],
+               "migrations": [
+                   {"kind": kind, "action": "copy-if-absent",
+                    "effective_path": f"/app/state/{entry.name}",
+                    "source_path": str(settings if kind == "chat-settings" else replies),
+                    "target_path": str(entry),
+                    "source_before": transaction._state_preimage(
+                        str(settings if kind == "chat-settings" else replies)),
+                    "target_before": {"present": False, "sha256": None, "stat": None},
+                    "created": None}
+                   for kind, entry in entries.items()]}
+    transaction._verify_probed_preimages(journal, actual["recipe"])
+    transaction._telegram_state_bindings(journal, [actual])
+    transaction._verify_current_telegram_paths(journal, actual, actual["recipe"])
+
+    # _preserved_state_rollback must also run for schema 6 (not early-return like v2..v4).
+    root, rb_journal, rb_paths = _rollback_fixture(tmp_path / "rb")
+    rb_journal["schema_version"] = 6
+    rb_settings = rb_paths["state"] / "chat_settings.json"
+    rb_settings.write_bytes(b'{"allowed":[1]}')
+    rb_replies = rb_paths["state"] / "channel_replies.json"
+    rb_replies.write_bytes(b'{"channel":"c"}\n')
+    rb_journal["migrations"] = [
+        {"kind": "chat-settings", "action": "validate-existing",
+         "effective_path": "/app/state/chat_settings.json", "source_path": None,
+         "target_path": str(rb_settings), "source_before": None,
+         "target_before": transaction._state_preimage(str(rb_settings)), "created": None},
+        {"kind": "channel-replies", "action": "none",
+         "effective_path": "/app/state/channel_replies.json", "source_path": None,
+         "target_path": str(rb_replies), "source_before": None,
+         "target_before": transaction._state_preimage(str(rb_replies)), "created": None}]
+    calls = []
+
+    class Reader:
+        StateError = type("StateError", (Exception,), {})
+
+        @staticmethod
+        def canonical(root_path: Path, *, host_path: str, **kwargs: object) -> dict:
+            calls.append((host_path, kwargs["state_kind"]))
+            return {"raw_sha256": "a" * 64, "canonical_sha256": "a" * 64}
+
+    monkeypatch.setattr(transaction, "_state_module", lambda: Reader)
+    transaction._preserved_state_rollback(root, rb_journal)
+    assert calls == [(str(rb_settings), "chat-settings"), (str(rb_replies), "channel-replies")]
+
+    # write_initial_journal refuses schema 6 in C3.
+    monkeypatch.setattr(transaction, "CODE_ROOT", tmp_path)
+    monkeypatch.setattr(transaction.admission, "_physical_root", lambda p: p)
+    monkeypatch.setattr(transaction.admission, "require_lock", lambda p: None)
+    monkeypatch.setattr(transaction.runtime, "validate_journal", lambda j: j)
+    with pytest.raises(transaction.TransactionError, match="schema-6"):
+        transaction.write_initial_journal(
+            tmp_path, {"schema_version": 6}, predecessor_raw=b"{}", compose_path=tmp_path / "compose",
+        )
+
+
+@pytest.mark.parametrize("schema_version", [5, 6])
+def test_runtime_write_journal_enforces_immutable_predecessor_and_knowledge_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sample_journal: dict[str, Any],  # noqa: F811
+    schema_version: int,
+) -> None:
+    """Advancing an active v5/v6 runtime journal refuses tampering predecessor or knowledge_database."""
+    from test_component_runtime import _schema5, _schema6_runtime
+
+    root = tmp_path.resolve()
+    deployments = root / ".deployments"
+    deployments.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(transaction.admission, "require_lock", lambda _p: None)
+
+    active = (
+        _schema6_runtime(sample_journal, degraded=False)
+        if schema_version == 6
+        else _schema5(sample_journal)
+    )
+    active["status"] = "active"
+    active["phase"] = "prepared"
+    journal_path = deployments / runtime.JOURNAL_NAME
+    initial_raw = (json.dumps(active, ensure_ascii=True, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("ascii")
+    journal_path.write_bytes(initial_raw)
+
+    # Valid phase advance with unchanged predecessor and knowledge_database succeeds.
+    advanced = copy.deepcopy(active)
+    advanced["phase"] = "retain-rollback"
+    transaction._write_journal(root, advanced)
+    after_advance_raw = journal_path.read_bytes()
+    assert runtime.load_journal(journal_path)["phase"] == "retain-rollback"
+
+    # Tampering predecessor to another syntactically valid reference must fail without persisting.
+    tampered_predecessor = copy.deepcopy(advanced)
+    tampered_predecessor["phase"] = "rollback-stop"
+    other_id = "20261105T090000Z-" + "f" * 32
+    tampered_predecessor["predecessor"] = runtime.predecessor_reference("full", other_id, b"other predecessor\n")
+    with pytest.raises(transaction.TransactionError, match="journal identity changed"):
+        transaction._write_journal(root, tampered_predecessor)
+    assert journal_path.read_bytes() == after_advance_raw
+
+    # On v6, tampering knowledge_database stat must also fail without persisting.
+    if schema_version == 6:
+        tampered_kb = copy.deepcopy(advanced)
+        tampered_kb["phase"] = "rollback-stop"
+        tampered_kb["knowledge_database"]["stat"]["inode"] += 1
+        with pytest.raises(transaction.TransactionError, match="journal identity changed"):
+            transaction._write_journal(root, tampered_kb)
+        assert journal_path.read_bytes() == after_advance_raw

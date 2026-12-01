@@ -246,20 +246,24 @@ def _full_only_state_probe(kind: str) -> bool:
                     "state-copy-discard")
 
 
+_PRESERVED_STATE_JOURNAL_SCHEMAS = frozenset({5, 6})
+_PREDECESSOR_RUNTIME_SCHEMAS = frozenset({4, 5, 6})
+
+
 def refuse_inadmissible_state_probe(journal: dict, probe: dict, transaction_kind: str) -> None:
     """Refuse a helper whose kind cannot run in this transaction kind.
 
-    Schema 5 reads state directly through its own recorded image, so its
+    Schemas 5 and 6 read state directly through their own recorded image, so their
     read-only native plan and canonical comparison also run in a runtime
     transaction; every FULL4 endpoint or copy helper still requires a full one.
     """
-    if journal["schema_version"] == 5 and probe["kind"] not in (
+    if journal["schema_version"] in _PRESERVED_STATE_JOURNAL_SCHEMAS and probe["kind"] not in (
             "state-plan", "state-legacy-plan", "state-preimage", "state-canonical"):
-        raise AdmissionError("schema-5 transactions permit only non-mutating state helpers")
+        raise AdmissionError(f"schema-{journal['schema_version']} transactions permit only non-mutating state helpers")
     if probe["schema_version"] in (2, 3, 4, 5) and probe["transaction_kind"] != transaction_kind:
         raise AdmissionError("state probe transaction kind differs")
     if _full_only_state_probe(probe["kind"]) and transaction_kind != "full":
-        if not (journal["schema_version"] == 5
+        if not (journal["schema_version"] in _PRESERVED_STATE_JOURNAL_SCHEMAS
                 and probe["kind"] in ("state-legacy-plan", "state-canonical")):
             raise AdmissionError("full-only state probe cannot run in a runtime transaction")
 
@@ -680,7 +684,7 @@ def admit_component_recovery(root: Path, *, transaction_id: str,
                 or source["source_tool_sha256"] != source_tool_sha256):
             raise AdmissionError("component recovery identity does not match the active transaction")
         _verify_recovery_extraction(root, source, code_root)
-        if journal["schema_version"] in (4, 5):
+        if journal["schema_version"] in _PREDECESSOR_RUNTIME_SCHEMAS:
             handoff = _tool_module("component_handoff", root=code_root,
                                    message="component recovery imported a foreign handoff module")
             handoff.verify_predecessor(root, successor_kind="runtime", successor=journal)

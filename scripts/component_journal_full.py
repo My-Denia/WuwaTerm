@@ -20,7 +20,19 @@ FULL4_SCHEMA_VERSION = 4
 
 PREVIOUS_SCHEMA_VERSION = 3
 
-SCHEMA_VERSIONS = (PREVIOUS_SCHEMA_VERSION, FULL4_SCHEMA_VERSION, SCHEMA_VERSION)
+FULL6_SCHEMA_VERSION = 6
+
+PRESERVED_STATE_SCHEMA_VERSIONS = frozenset({SCHEMA_VERSION, FULL6_SCHEMA_VERSION})
+
+UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS = frozenset({
+    FULL4_SCHEMA_VERSION, SCHEMA_VERSION, FULL6_SCHEMA_VERSION,
+})
+
+SCHEMA_VERSIONS = (
+    PREVIOUS_SCHEMA_VERSION, FULL4_SCHEMA_VERSION, SCHEMA_VERSION, FULL6_SCHEMA_VERSION,
+)
+
+KNOWLEDGE_MODES = frozenset({"swap", "install", "keep", "degrade"})
 
 PHASES = frozenset({
     "prepared", "state-plan", "backup", "retain-rollback", "stop-readers",
@@ -31,11 +43,16 @@ PHASES = frozenset({
 })
 
 _BACKUP = re.compile(r"data/deployment-backups/terms\.([0-9]{8}T[0-9]{6}Z)-([0-9]+)\.([0-9a-f]{64})\.db\Z")
+_KB_BACKUP = re.compile(r"data/deployment-backups/knowledge\.([0-9]{8}T[0-9]{6}Z)-([0-9]+)\.([0-9a-f]{64})\.db\Z")
 
 _VERIFY = {
     "profile": "arikatsu", "exact_hit_sample_size": 500,
     "require_free_text_exclusions": True, "require_free_text_zh_exclusions": True,
     "verify_db_exit": 0, "exact_hits_exit": 0, "seed_terms_exit": 0,
+}
+
+_KB_VERIFY = {
+    "verify_kb_exit": 0,
 }
 
 
@@ -675,17 +692,204 @@ def _migrations_v4(value: Any, *, journal_id: str, before: dict[str, Any], targe
                 _fail("full migration: unchanged old endpoint does not contain progressed state")
 
 
+def _validate_knowledge_v6(
+    value: Any,
+    *,
+    identifier: str,
+    status: str,
+    previous: dict[str, Any],
+    proposed: dict[str, Any],
+    old_db: dict[str, Any],
+) -> None:
+    """Validate the schema-6 dual-DB knowledge section across all four modes."""
+    knowledge = runtime._object(value, {
+        "mode", "old", "candidate", "backup", "stage", "restore",
+        "promoted_stat", "restored_stat",
+    }, "full.knowledge")
+    mode = knowledge["mode"]
+    if type(mode) is not str or mode not in KNOWLEDGE_MODES:
+        _fail("full journal: unsupported knowledge mode")
+
+    prev_has_v4 = previous["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+    prev_kb = previous["knowledge_database"] if prev_has_v4 else None
+    target_kb = proposed["knowledge_database"]
+    terms_path = old_db["binding"]["path"]
+
+    def validate_old_kb(record: Any) -> tuple[dict[str, Any], dict[str, int]]:
+        old_kb = runtime._object(record, {"binding", "stat", "permissions"}, "full.knowledge.old")
+        binding = manifest.validate_knowledge_database_binding(
+            old_kb["binding"], "full.knowledge.old.binding", terms_path=terms_path,
+        )
+        if prev_has_v4 and binding != prev_kb:
+            _fail("full journal: old knowledge database differs from its manifest")
+        runtime._stat(old_kb["stat"], "full.knowledge.old.stat")
+        perms = _permissions(old_kb["permissions"], "full.knowledge.old.permissions")
+        return binding, perms
+
+    def validate_candidate_kb(record: Any, target_binding: dict[str, Any]) -> dict[str, Any]:
+        cand = runtime._object(record, {"path", "binding", "stat", "verification"}, "full.knowledge.candidate")
+        if cand["path"] != f".deployments/component-full-candidates/{identifier}.knowledge.db":
+            _fail("full journal: knowledge candidate path differs")
+        binding = manifest.validate_knowledge_database_binding(
+            cand["binding"],
+            "full.knowledge.candidate.binding",
+            terms_path=terms_path,
+            expected_source_commit=proposed["database"]["provenance"]["source_commit"],
+        )
+        if not binding["path"].endswith("/" + cand["path"]):
+            _fail("full journal: knowledge candidate is not bound to its owned path")
+        expected_kb = {**binding, "path": target_binding["path"]}
+        if target_binding != expected_kb:
+            _fail("full journal: target knowledge database differs from candidate")
+        runtime._stat(cand["stat"], "full.knowledge.candidate.stat")
+        verification = runtime._object(
+            cand["verification"], set(_KB_VERIFY), "full.knowledge.candidate.verification",
+        )
+        if verification != _KB_VERIFY or any(
+            type(v) is not type(_KB_VERIFY[k]) for k, v in verification.items()
+        ):
+            _fail("full journal: knowledge candidate verification differs")
+        return binding
+
+    def validate_stage_kb(
+        record: Any,
+        *,
+        target_path: str,
+        expected_sha: str,
+        expected_permissions: dict[str, int] | None,
+    ) -> dict[str, Any]:
+        stage = runtime._object(record, {"path", "sha256", "stat", "permissions"}, "full.knowledge.stage")
+        expected_stage = str(Path(target_path).parent / f".component-full-promote-kb-{identifier}.db")
+        if stage["path"] != expected_stage or stage["sha256"] != expected_sha:
+            _fail("full journal: knowledge promotion stage binding differs")
+        _optional_stat(stage["stat"], "full.knowledge.stage.stat")
+        perms = _permissions(stage["permissions"], "full.knowledge.stage.permissions")
+        if expected_permissions is not None and perms != expected_permissions:
+            _fail("full journal: knowledge promotion ownership or mode differs")
+        return stage
+
+    if mode == "swap":
+        if target_kb is None:
+            _fail("full journal: swap mode requires a target knowledge binding")
+        if prev_has_v4 and prev_kb is None:
+            _fail("full journal: swap mode requires an existing prior knowledge binding")
+        if knowledge["old"] is None:
+            _fail("full journal: swap mode requires an old knowledge record")
+        old_binding, old_perms = validate_old_kb(knowledge["old"])
+        if target_kb["path"] != old_binding["path"]:
+            _fail("full journal: swap mode must keep the existing knowledge path")
+        if knowledge["candidate"] is None:
+            _fail("full journal: swap mode requires a knowledge candidate")
+        cand_binding = validate_candidate_kb(knowledge["candidate"], target_kb)
+        if knowledge["backup"] is None:
+            _fail("full journal: swap mode requires a knowledge backup binding")
+        backup = runtime._object(
+            knowledge["backup"], {"path", "sha256", "stat", "permissions"}, "full.knowledge.backup",
+        )
+        matched = _KB_BACKUP.fullmatch(backup["path"]) if type(backup["path"]) is str else None
+        if (matched is None or matched.group(1) != identifier[:16]
+                or matched.group(2) != str(int(identifier[17:], 16))
+                or matched.group(3) != old_binding["sha256"]
+                or backup["sha256"] != old_binding["sha256"]):
+            _fail("full journal: knowledge backup binding differs")
+        _optional_stat(backup["stat"], "full.knowledge.backup.stat")
+        if _permissions(backup["permissions"], "full.knowledge.backup.permissions") != old_perms:
+            _fail("full journal: knowledge backup ownership or mode differs")
+        if knowledge["stage"] is None:
+            _fail("full journal: swap mode requires a knowledge promotion stage")
+        stage = validate_stage_kb(
+            knowledge["stage"],
+            target_path=old_binding["path"],
+            expected_sha=cand_binding["sha256"],
+            expected_permissions=old_perms,
+        )
+        if knowledge["restore"] is None:
+            _fail("full journal: swap mode requires a knowledge restore stage")
+        restore = runtime._object(
+            knowledge["restore"], {"path", "sha256", "stat", "permissions"}, "full.knowledge.restore",
+        )
+        expected_restore = str(Path(old_binding["path"]).parent / f".component-full-restore-kb-{identifier}.db")
+        if restore["path"] != expected_restore or restore["sha256"] != old_binding["sha256"]:
+            _fail("full journal: knowledge restore stage binding differs")
+        _optional_stat(restore["stat"], "full.knowledge.restore.stat")
+        if _permissions(restore["permissions"], "full.knowledge.restore.permissions") != old_perms:
+            _fail("full journal: knowledge restore ownership or mode differs")
+        _optional_stat(knowledge["promoted_stat"], "full.knowledge.promoted_stat")
+        _optional_stat(knowledge["restored_stat"], "full.knowledge.restored_stat")
+        if status == "committed":
+            if backup["stat"] is None or stage["stat"] is None or knowledge["promoted_stat"] is None:
+                _fail("full journal: committed swap knowledge has incomplete durable evidence")
+            if knowledge["restored_stat"] is not None:
+                _fail("full journal: committed swap knowledge cannot record restored_stat")
+    elif mode == "install":
+        if target_kb is None:
+            _fail("full journal: install mode requires a target knowledge binding")
+        if prev_has_v4 and prev_kb is not None:
+            _fail("full journal: install mode cannot overwrite an existing manifest knowledge binding")
+        for forbidden in ("old", "backup", "restore", "restored_stat"):
+            if knowledge[forbidden] is not None:
+                _fail(f"full journal: install mode forbids {forbidden}")
+        if knowledge["candidate"] is None:
+            _fail("full journal: install mode requires a knowledge candidate")
+        cand_binding = validate_candidate_kb(knowledge["candidate"], target_kb)
+        if knowledge["stage"] is None:
+            _fail("full journal: install mode requires a knowledge promotion stage")
+        stage = validate_stage_kb(
+            knowledge["stage"],
+            target_path=target_kb["path"],
+            expected_sha=cand_binding["sha256"],
+            expected_permissions=None,
+        )
+        _optional_stat(knowledge["promoted_stat"], "full.knowledge.promoted_stat")
+        if status == "committed":
+            if stage["stat"] is None or knowledge["promoted_stat"] is None:
+                _fail("full journal: committed install knowledge has incomplete durable evidence")
+    elif mode == "keep":
+        if target_kb is None:
+            _fail("full journal: keep mode requires a target knowledge binding")
+        if prev_has_v4 and prev_kb is None:
+            _fail("full journal: keep mode requires an existing prior knowledge binding")
+        if knowledge["old"] is None:
+            _fail("full journal: keep mode requires an old knowledge record")
+        old_binding, _ = validate_old_kb(knowledge["old"])
+        if target_kb != old_binding:
+            _fail("full journal: keep mode target knowledge differs from old binding")
+        for forbidden in ("candidate", "backup", "stage", "restore", "promoted_stat", "restored_stat"):
+            if knowledge[forbidden] is not None:
+                _fail(f"full journal: keep mode forbids {forbidden}")
+    elif mode == "degrade":
+        if target_kb is not None:
+            _fail("full journal: degrade mode requires a null target knowledge binding")
+        if prev_has_v4:
+            if prev_kb is None and knowledge["old"] is not None:
+                _fail("full journal: degrade mode from degraded manifest cannot record old knowledge")
+            if prev_kb is not None and knowledge["old"] is None:
+                _fail("full journal: degrade mode must record the prior manifest knowledge binding")
+        if knowledge["old"] is not None:
+            validate_old_kb(knowledge["old"])
+        for forbidden in ("candidate", "backup", "stage", "restore", "promoted_stat", "restored_stat"):
+            if knowledge[forbidden] is not None:
+                _fail(f"full journal: degrade mode forbids {forbidden}")
+    else:
+        _fail("full journal: unsupported knowledge mode")
+
+
 def validate_journal(value: Any) -> dict[str, Any]:
-    """Parse preserved FULL3 and endpoint-aware FULL4 transaction records."""
+    """Parse preserved FULL3, FULL4, FULL5, and dual-DB FULL6 transaction records."""
     try:
-        journal = runtime._object(value, {
+        if type(value) is not dict:
+            _fail("full journal: expected object")
+        version = value.get("schema_version")
+        if type(version) is not int or version not in SCHEMA_VERSIONS:
+            _fail("full journal: unsupported schema")
+        keys = {
             "schema_version", "kind", "transaction_id", "action", "status", "phase", "source",
             "predecessor", "selection", "before", "target", "database", "api_identity",
             "migrations", "pointers", "manifest",
-        }, "full journal")
-        if (type(journal["schema_version"]) is not int
-                or journal["schema_version"] not in SCHEMA_VERSIONS):
-            _fail("full journal: unsupported schema")
+        }
+        if version == FULL6_SCHEMA_VERSION:
+            keys.add("knowledge")
+        journal = runtime._object(value, keys, "full journal")
         if journal["kind"] != "component-full" or journal["action"] != "update":
             _fail("full journal: unsupported kind or action")
         identifier = runtime._match(journal["transaction_id"], runtime._DEPLOYMENT_ID, "full transaction ID")
@@ -707,6 +911,28 @@ def validate_journal(value: Any) -> dict[str, Any]:
         target = runtime._object(journal["target"], {"manifest", "containers"}, "full.target")
         previous = runtime._manifest(before["manifest"], "full.before.manifest")
         proposed = runtime._manifest(target["manifest"], "full.target.manifest")
+        if version in (PREVIOUS_SCHEMA_VERSION, FULL4_SCHEMA_VERSION):
+            allowed_before_manifests = (manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,)
+            expected_target_manifest = manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION
+        elif version == SCHEMA_VERSION:
+            allowed_before_manifests = (
+                manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,
+                manifest.MANIFEST_SCHEMA_VERSION,
+            )
+            expected_target_manifest = manifest.MANIFEST_SCHEMA_VERSION
+        elif version == FULL6_SCHEMA_VERSION:
+            allowed_before_manifests = (
+                manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION,
+                manifest.MANIFEST_SCHEMA_VERSION,
+                manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION,
+            )
+            expected_target_manifest = manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
+        else:
+            _fail("full journal: unsupported schema")
+        if previous["schema_version"] not in allowed_before_manifests:
+            _fail("full journal: before manifest schema differs from the journal schema")
+        if proposed["schema_version"] != expected_target_manifest:
+            _fail("full journal: target manifest schema differs from the journal schema")
         topology = runtime._object(before["topology"], {"api", "telegram"}, "full.before.topology")
         if previous["components"] != topology or proposed["deployment_id"] != identifier:
             _fail("full journal: manifest topology or deployment differs")
@@ -793,52 +1019,66 @@ def validate_journal(value: Any) -> dict[str, Any]:
             _fail("full journal: restore ownership or mode differs")
         _optional_stat(database["promoted_stat"], "full.database.promoted_stat")
         _optional_stat(database["restored_stat"], "full.database.restored_stat")
-        if journal["schema_version"] == PREVIOUS_SCHEMA_VERSION:
+        if version == FULL6_SCHEMA_VERSION:
+            _validate_knowledge_v6(
+                journal["knowledge"],
+                identifier=identifier,
+                status=status,
+                previous=previous,
+                proposed=proposed,
+                old_db=old_db,
+            )
+        if version == PREVIOUS_SCHEMA_VERSION:
             _migrations(journal["migrations"], telegram_present=topology["telegram"] is not None,
                         transaction_id=identifier)
-        elif journal["schema_version"] == FULL4_SCHEMA_VERSION:
+        elif version == FULL4_SCHEMA_VERSION:
             _migrations_v4(journal["migrations"], journal_id=identifier, before=topology,
                            target=proposed["components"])
-        else:
+        elif version in PRESERVED_STATE_SCHEMA_VERSIONS:
             _migrations_v5(journal["migrations"], before=topology, target=proposed["components"])
+        else:
+            _fail("full journal: unsupported schema")
         if status == "committed":
             if backup["stat"] is None or stage["stat"] is None or database["promoted_stat"] is None:
                 _fail("full journal: committed database has incomplete durable evidence")
             if topology["telegram"] is not None and journal["migrations"]["status"] != "applied":
                 _fail("full journal: committed Telegram state was not reconciled")
             for item in journal["migrations"]["items"]:
-                if journal["schema_version"] == PREVIOUS_SCHEMA_VERSION:
+                if version == PREVIOUS_SCHEMA_VERSION:
                     if item["old_preimage"] is None or item["new_preimage"] is None or item["compatibility"] is None:
                         _fail("full journal: committed Telegram state evidence is incomplete")
                     if (item["action"] == "copy-if-absent"
                             and (item["forward_stage_preimage"] is None or item["created"] is None)):
                         _fail("full journal: committed Telegram copy evidence is incomplete")
-                elif journal["schema_version"] == FULL4_SCHEMA_VERSION:
+                elif version == FULL4_SCHEMA_VERSION:
                     if (item["quiescent_old_endpoint"] is None or item["quiescent_new_endpoint"] is None
                             or item["compatibility"] is None or item["compatibility"]["status"] != "complete"):
                         _fail("full journal: committed Telegram endpoint evidence is incomplete")
                     if (item["action"] == "copy-if-absent"
                             and (item["forward"] is None or item["forward"]["phase"] != "published")):
                         _fail("full journal: committed Telegram endpoint copy is incomplete")
-                elif (item["compatibility"] is None
-                      or item["legacy_preimage"] is not None and not item["legacy_preimage"]["present"]
-                      and item["action"] == "copy-if-absent"):
-                    # The product copied at start; a committed record keeps the
-                    # stopped preimage evidence and the native reader comparison.
-                    _fail("full journal: committed preserved-state evidence is incomplete")
+                elif version in PRESERVED_STATE_SCHEMA_VERSIONS:
+                    if (item["compatibility"] is None
+                            or item["legacy_preimage"] is not None and not item["legacy_preimage"]["present"]
+                            and item["action"] == "copy-if-absent"):
+                        # The product copied at start; a committed record keeps the
+                        # stopped preimage evidence and the native reader comparison.
+                        _fail("full journal: committed preserved-state evidence is incomplete")
+                else:
+                    _fail("full journal: unsupported schema")
             for name in ("api", "telegram"):
                 if new_containers[name] is not None:
                     runtime._container(new_containers[name], f"full.target.{name}", observed=True)
         if status == "rolled_back":
-            if (journal["schema_version"] == SCHEMA_VERSION
+            if (version in PRESERVED_STATE_SCHEMA_VERSIONS
                     and journal["migrations"]["status"] not in ("not-applicable", "pending", "planned", "restored")):
-                _fail("full journal: schema-5 Telegram state was not reconciled")
+                _fail(f"full journal: schema-{version} Telegram state was not reconciled")
             for item in journal["migrations"]["items"]:
-                if journal["schema_version"] == PREVIOUS_SCHEMA_VERSION:
+                if version == PREVIOUS_SCHEMA_VERSION:
                     if (item["action"] == "copy-if-absent" and item["created"] is not None
                             and (item["copyback"] is None or item["copyback"]["phase"] != "cleaned")):
                         _fail("full journal: relocated Telegram state has not been reconciled")
-                elif journal["schema_version"] == FULL4_SCHEMA_VERSION:
+                elif version == FULL4_SCHEMA_VERSION:
                     if (item["forward"] is not None and item["forward"]["phase"] == "published"
                             and (item["cleanup"] is None or item["cleanup"]["phase"] != "removed")):
                         _fail("full journal: relocated Telegram endpoint has not been reconciled")
@@ -846,9 +1086,12 @@ def validate_journal(value: Any) -> dict[str, Any]:
                           and item["forward"]["phase"] != "published"
                           and (item["forward"]["discard"] is None or item["forward"]["discard"]["phase"] != "removed")):
                         _fail("full journal: unpublished Telegram stage has not been removed")
-                elif (journal["migrations"]["status"] == "restored"
-                      and not _v5_rollback_evidence(item)):
-                    _fail("full journal: kept Telegram state has no native reader evidence")
+                elif version in PRESERVED_STATE_SCHEMA_VERSIONS:
+                    if (journal["migrations"]["status"] == "restored"
+                            and not _v5_rollback_evidence(item)):
+                        _fail("full journal: kept Telegram state has no native reader evidence")
+                else:
+                    _fail("full journal: unsupported schema")
         pointers = runtime._object(journal["pointers"], {"old", "target"}, "full.pointers")
         for which in ("old", "target"):
             pair = runtime._object(pointers[which], {".deploy_commit", ".deploy_current"}, f"full.pointers.{which}")

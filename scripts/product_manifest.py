@@ -29,17 +29,33 @@ from urllib.parse import urlsplit
 # Schema 3 is written by protocol-2 (completed-artifact) updates. Schema 2
 # remains readable: historical journals embed schema-2 manifests and their
 # source-image / wheel-image provenance is interpreted only by schema 2.
+# Schema 4 adds the required ``knowledge_database`` binding (or explicit
+# degraded ``null``) for dual-DB deployments; readers accept it before writers
+# emit it.
 MANIFEST_SCHEMA_VERSION = 3
 PREVIOUS_MANIFEST_SCHEMA_VERSION = 2
+DUAL_DB_MANIFEST_SCHEMA_VERSION = 4
 SCHEMA_VERSION = MANIFEST_SCHEMA_VERSION
 PREVIOUS_SCHEMA_VERSION = PREVIOUS_MANIFEST_SCHEMA_VERSION
+SUPPORTED_MANIFEST_SCHEMA_VERSIONS = frozenset({
+    PREVIOUS_MANIFEST_SCHEMA_VERSION,
+    MANIFEST_SCHEMA_VERSION,
+    DUAL_DB_MANIFEST_SCHEMA_VERSION,
+})
+WRITABLE_MANIFEST_SCHEMA_VERSIONS = frozenset({
+    PREVIOUS_MANIFEST_SCHEMA_VERSION,
+    MANIFEST_SCHEMA_VERSION,
+})
 PROVENANCE_KINDS = {
     PREVIOUS_MANIFEST_SCHEMA_VERSION: frozenset({"source-image", "wheel-image", "legacy-image"}),
     MANIFEST_SCHEMA_VERSION: frozenset({"completed-artifact", "legacy-image"}),
+    DUAL_DB_MANIFEST_SCHEMA_VERSION: frozenset({"completed-artifact", "legacy-image"}),
 }
 ARTIFACT_REPOSITORIES = {"api": "My-Denia/WuwaTerm", "telegram": "My-Denia/WuwaTerm-Telegram"}
 ARTIFACT_PRODUCTS = {"api": "wuwaterm-api", "telegram": "wuwaterm-telegram"}
 RECIPE_SCHEMA_VERSION = 1
+KB_SCHEMA_VERSION = "1"
+_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _GIT = re.compile(r"[0-9a-f]{40}\Z")
 _ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\Z")
@@ -53,6 +69,10 @@ DB_PROVENANCE_KEYS = frozenset({
     "schema_version", "source_profile", "source_repo_url", "source_commit",
     "source_game_version", "source_resource_version", "source_changelist",
     "wutheringdata_commit",
+})
+KB_PROVENANCE_KEYS = frozenset({
+    "kb_schema_version", "terms_db_revision", "source_profile", "source_repo_url",
+    "source_commit", "source_game_version", "source_resource_version", "source_changelist",
 })
 # Literal values are limited to nonsecret process-routing options. All other
 # overrides must be empty; secret values belong in the referenced env files.
@@ -446,15 +466,56 @@ def validate_manifest_v2(value: Any) -> dict[str, Any]:
     return manifest
 
 
+def validate_knowledge_database_binding(
+    value: Any,
+    where: str = "manifest.knowledge_database",
+    *,
+    terms_path: str | None = None,
+    expected_source_commit: str | None = None,
+) -> dict[str, Any]:
+    """Validate one companion ``knowledge.db`` binding object."""
+    kb = _object(value, {
+        "path", "sha256", "kb_schema_version", "terms_db_revision", "provenance",
+    }, where)
+    kb_path = _path(kb["path"], f"{where}.path")
+    if any(kb_path.endswith(suffix) for suffix in _SIDECAR_SUFFIXES):
+        _fail(f"{where}.path: SQLite sidecar path is forbidden")
+    if terms_path is not None and kb_path == terms_path:
+        _fail(f"{where}.path: must differ from terms database path")
+    _sha(kb["sha256"], f"{where}.sha256")
+    if type(kb["kb_schema_version"]) is not str or kb["kb_schema_version"] != KB_SCHEMA_VERSION:
+        _fail(f"{where}: unsupported kb_schema_version")
+    revision = _sha(kb["terms_db_revision"], f"{where}.terms_db_revision")
+    kbp = _object(kb["provenance"], KB_PROVENANCE_KEYS, f"{where}.provenance")
+    for key, item in kbp.items():
+        _text(item, f"{where}.provenance.{key}")
+    if kbp["kb_schema_version"] != KB_SCHEMA_VERSION:
+        _fail(f"{where}.provenance: unsupported kb_schema_version")
+    if kbp["terms_db_revision"] != revision:
+        _fail(f"{where}.provenance: terms_db_revision mismatch")
+    _git(kbp["source_commit"], f"{where}.provenance.source_commit")
+    if expected_source_commit is not None and kbp["source_commit"] != expected_source_commit:
+        _fail(f"{where}.provenance: source commit differs from terms database")
+    url = urlsplit(kbp["source_repo_url"])
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
+        _fail(f"{where}.provenance: invalid source URL")
+    return kb
+
+
 def validate_manifest(value: Any) -> dict[str, Any]:
-    """Validate a schema-2 or schema-3 manifest by its own declared version."""
-    manifest = _object(value, {
+    """Validate a schema-2, schema-3, or schema-4 manifest by its declared version."""
+    if not isinstance(value, dict):
+        _fail("manifest: unexpected or missing fields")
+    version = value.get("schema_version")
+    if type(version) is not int or version not in SUPPORTED_MANIFEST_SCHEMA_VERSIONS:
+        _fail("manifest: unsupported schema version")
+    expected_keys = {
         "schema_version", "deployment_id", "deployment_utc", "operations",
         "components", "database", "api_identity",
-    }, "manifest")
-    version = manifest["schema_version"]
-    if type(version) is not int or version not in PROVENANCE_KINDS:
-        _fail("manifest: unsupported schema version")
+    }
+    if version == DUAL_DB_MANIFEST_SCHEMA_VERSION:
+        expected_keys.add("knowledge_database")
+    manifest = _object(value, expected_keys, "manifest")
     deployment_id = _matches(manifest["deployment_id"], _ID, "manifest.deployment_id")
     try:
         datetime.strptime(deployment_id[:16], "%Y%m%dT%H%M%SZ")
@@ -592,6 +653,17 @@ def validate_manifest(value: Any) -> dict[str, Any]:
     url = urlsplit(dbp["source_repo_url"])
     if url.scheme != "https" or not url.hostname or url.username or url.password or url.query or url.fragment:
         _fail("manifest.database.provenance: invalid source URL")
+    if version == DUAL_DB_MANIFEST_SCHEMA_VERSION:
+        if components["api"] is None:
+            _fail("manifest.knowledge_database: API component is required for schema 4")
+        kb = manifest["knowledge_database"]
+        if kb is not None:
+            validate_knowledge_database_binding(
+                kb,
+                "manifest.knowledge_database",
+                terms_path=database["path"],
+                expected_source_commit=dbp["source_commit"],
+            )
     identity = manifest["api_identity"]
     if identity is not None:
         if components["api"] is None:
@@ -958,6 +1030,8 @@ def _verify_artifacts(root: Path, manifest: dict[str, Any]) -> None:
 def write_manifest(root: Path, payload: dict[str, Any]) -> Path:
     raw = _encode(validate_manifest(payload))
     manifest = validate_manifest(_decode(raw))
+    if manifest["schema_version"] not in WRITABLE_MANIFEST_SCHEMA_VERSIONS:
+        _fail("manifest: writing schema-4 manifests is not yet enabled")
     _verify_snapshots(root, manifest)
     _verify_artifacts(root, manifest)
     verify_database_binding(manifest["database"])

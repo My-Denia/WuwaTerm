@@ -837,16 +837,16 @@ def test_schema5_journals_are_dispatchable_without_touching_protocol1(tmp_path: 
     (root / ".deployments").mkdir(parents=True)
     source = _recovery_source(tmp_path)
     identifier = "20261107T120000Z-" + "5" * 32
-    assert set(component_recovery.RUNTIME_SCHEMA_VERSIONS) == {2, 3, 4, 5}
-    assert set(component_recovery.FULL_SCHEMA_VERSIONS) == {3, 4, 5}
-    for schema in (2, 3, 4, 5):
+    assert set(component_recovery.RUNTIME_SCHEMA_VERSIONS) == {2, 3, 4, 5, 6}
+    assert set(component_recovery.FULL_SCHEMA_VERSIONS) == {3, 4, 5, 6}
+    for schema in (2, 3, 4, 5, 6):
         journal = {"schema_version": schema, "kind": "component-runtime", "transaction_id": identifier,
                    "status": "active", "source": source}
         path = root / ".deployments" / component_recovery.JOURNAL_NAME
         path.write_text(json.dumps(journal), encoding="utf-8")
         raw, loaded = component_recovery._journal(root, identifier)
         assert loaded["schema_version"] == schema and raw == path.read_bytes()
-    for schema in (3, 4, 5):
+    for schema in (3, 4, 5, 6):
         journal = {"schema_version": schema, "kind": "component-full", "transaction_id": identifier,
                    "status": "active", "source": source}
         path = root / ".deployments" / component_recovery.FULL_JOURNAL_NAME
@@ -855,9 +855,11 @@ def test_schema5_journals_are_dispatchable_without_touching_protocol1(tmp_path: 
         assert loaded["schema_version"] == schema and raw == path.read_bytes()
     # Unknown versions and foreign kinds stay refused.
     for path, loader, kind, bad in ((root / ".deployments" / component_recovery.JOURNAL_NAME,
-                                     component_recovery._journal, "component-runtime", 6),
+                                     component_recovery._journal, "component-runtime", 7),
                                     (root / ".deployments" / component_recovery.FULL_JOURNAL_NAME,
-                                     component_recovery._full_journal, "component-full", 2)):
+                                     component_recovery._full_journal, "component-full", 2),
+                                    (root / ".deployments" / component_recovery.FULL_JOURNAL_NAME,
+                                     component_recovery._full_journal, "component-full", 7)):
         path.write_text(json.dumps({"schema_version": bad, "kind": kind, "transaction_id": identifier,
                                     "status": "active", "source": source}), encoding="utf-8")
         with pytest.raises(component_recovery.RecoveryError):

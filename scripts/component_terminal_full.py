@@ -16,7 +16,10 @@ CODE_ROOT = Path(__file__).resolve().parents[1]
 FullError = journal.FullError
 JOURNAL_NAME = journal.JOURNAL_NAME
 PREVIOUS_SCHEMA_VERSION = journal.PREVIOUS_SCHEMA_VERSION
+FULL4_SCHEMA_VERSION = journal.FULL4_SCHEMA_VERSION
 SCHEMA_VERSION = journal.SCHEMA_VERSION
+FULL6_SCHEMA_VERSION = journal.FULL6_SCHEMA_VERSION
+PRESERVED_STATE_SCHEMA_VERSIONS = journal.PRESERVED_STATE_SCHEMA_VERSIONS
 _fail = journal._fail
 _full4_endpoint_route = journal._full4_endpoint_route
 validate_journal = journal.validate_journal
@@ -114,8 +117,8 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
                     key = "new_target_path" if committed else "old_target_path"
                     if any(paths[item["kind"]] != item[key] for item in journal["migrations"]["items"]):
                         _fail("full terminal Telegram state path changed")
-                elif journal["schema_version"] == SCHEMA_VERSION:
-                    # Schema 5 keeps one effective location; a native-pending
+                elif journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS:
+                    # Schemas 5 and 6 keep one effective location; a native-pending
                     # copy may be absent or progressed, and a retained reply
                     # entry may still be the product's own link.
                     paths = transaction._telegram_v5_paths(actual, snapshot)
@@ -135,7 +138,7 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
                                 _fail("full terminal Telegram state link is unsafe")
                         elif not stat_module.S_ISREG(Path(item["new_target_path"]).lstat().st_mode):
                             _fail("full terminal Telegram state is unsafe")
-                else:
+                elif journal["schema_version"] == FULL4_SCHEMA_VERSION:
                     import component_state_endpoint as endpoint  # noqa: PLC0415
                     for item in journal["migrations"]["items"]:
                         progress = item["forward"] if committed else item["rollback"]
@@ -145,6 +148,8 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
                         if recorded is None:
                             _fail("full terminal endpoint is missing")
                         endpoint.verify_terminal_route(snapshot, recorded)
+                else:
+                    _fail("full terminal: unsupported journal schema")
         if committed:
             if "api" in journal["selection"]:
                 transaction._verify_candidate(root, current)

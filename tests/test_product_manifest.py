@@ -664,3 +664,119 @@ def test_schema3_refuses_producer_provenance_and_schema2_stays_readable(tmp_path
     assert pm.validate_manifest(legacy)["schema_version"] == 3
     with pytest.raises(pm.ManifestError, match="expected schema version 2"):
         pm.validate_manifest_v2(legacy)
+
+
+def _kb_binding(
+    path: str = "/srv/wuwaterm/data/knowledge.db",
+    *,
+    source_commit: str = D,
+    terms_db_revision: str = H,
+    kb_schema_version: str = "1",
+) -> dict:
+    return {
+        "path": path,
+        "sha256": J,
+        "kb_schema_version": kb_schema_version,
+        "terms_db_revision": terms_db_revision,
+        "provenance": {
+            "kb_schema_version": kb_schema_version,
+            "terms_db_revision": terms_db_revision,
+            "source_profile": "arikatsu",
+            "source_repo_url": "https://example.invalid/wutheringdata.git",
+            "source_commit": source_commit,
+            "source_game_version": "3.2",
+            "source_resource_version": "3.2.0",
+            "source_changelist": "123456",
+        },
+    }
+
+
+def _schema4_manifest(tmp_path: Path, monkeypatch, *, knowledge_database: dict | None = None,
+                      use_default_kb: bool = True) -> tuple[Path, dict]:
+    root, payload = artifact_payload(tmp_path, monkeypatch)
+    payload["schema_version"] = 4
+    if use_default_kb:
+        kb_path = str(tmp_path / "knowledge.db")
+        payload["knowledge_database"] = _kb_binding(kb_path, source_commit=payload["database"]["provenance"]["source_commit"])
+    else:
+        payload["knowledge_database"] = knowledge_database
+    return root, payload
+
+
+def test_schema4_manifest_validates_bound_and_degraded_and_stays_unwritable(tmp_path: Path, monkeypatch) -> None:
+    assert pm.DUAL_DB_MANIFEST_SCHEMA_VERSION == 4
+    assert pm.MANIFEST_SCHEMA_VERSION == pm.SCHEMA_VERSION == 3
+    assert pm.PREVIOUS_MANIFEST_SCHEMA_VERSION == pm.PREVIOUS_SCHEMA_VERSION == 2
+    assert pm.SUPPORTED_MANIFEST_SCHEMA_VERSIONS == frozenset({2, 3, 4})
+    assert pm.WRITABLE_MANIFEST_SCHEMA_VERSIONS == frozenset({2, 3})
+
+    root, bound = _schema4_manifest(tmp_path, monkeypatch)
+    assert pm.validate_manifest(copy.deepcopy(bound)) == bound
+
+    degraded = copy.deepcopy(bound)
+    degraded["knowledge_database"] = None
+    assert pm.validate_manifest(copy.deepcopy(degraded)) == degraded
+
+    # Public write_manifest must still refuse schema 4 in C3.
+    with pytest.raises(pm.ManifestError, match="schema-4"):
+        pm.write_manifest(root, bound)
+    with pytest.raises(pm.ManifestError, match="schema-4"):
+        pm.write_manifest(root, degraded)
+    assert not (root / ".deployments/products").exists()
+
+    # An existing schema-4 manifest on disk is readable via read_manifest and manifest_sha256.
+    products = root / ".deployments/products"
+    products.mkdir(parents=True, exist_ok=True)
+    raw = pm._encode(bound)
+    path = products / f"{DEPLOYMENT_ID}.json"
+    path.write_bytes(raw)
+    path.chmod(0o400)
+    assert pm.read_manifest(root, DEPLOYMENT_ID) == bound
+    assert pm.manifest_sha256(root, DEPLOYMENT_ID) == hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda p: p.pop("knowledge_database"), "unexpected or missing fields"),
+    (lambda p: p["knowledge_database"].pop("provenance"), "unexpected or missing fields"),
+    (lambda p: p["knowledge_database"].update(extra=1), "unexpected or missing fields"),
+    (lambda p: p["knowledge_database"].update(path="data/knowledge.db"), "normalized absolute path"),
+    (lambda p: p["knowledge_database"].update(path=p["database"]["path"]), "terms database"),
+    (lambda p: p["knowledge_database"].update(path=p["knowledge_database"]["path"] + "-wal"), "sidecar"),
+    (lambda p: p["knowledge_database"].update(sha256="not-a-sha"), "invalid value"),
+    (lambda p: p["knowledge_database"].update(kb_schema_version="2"), "kb_schema_version"),
+    (lambda p: p["knowledge_database"].update(kb_schema_version=1), "kb_schema_version"),
+    (lambda p: p["knowledge_database"].update(terms_db_revision="z" * 64), "invalid value"),
+    (lambda p: p["knowledge_database"]["provenance"].update(kb_schema_version="2"), "kb_schema_version"),
+    (lambda p: p["knowledge_database"]["provenance"].update(terms_db_revision="3" * 64), "terms_db_revision"),
+    (lambda p: p["knowledge_database"]["provenance"].update(source_commit="e" * 40), "source commit"),
+    (lambda p: p["knowledge_database"]["provenance"].update(source_repo_url="http://example.invalid/repo.git"), "source URL"),
+    (lambda p: p["knowledge_database"]["provenance"].pop("source_changelist"), "unexpected or missing fields"),
+    (lambda p: p["components"].update(api=None, telegram={
+        **p["components"]["api"], "repository": "My-Denia/WuwaTerm-Telegram",
+        "provenance": {"kind": "legacy-image", "legacy_manifest_sha256": H,
+                       "wheel_identity": "unavailable", "lock_identity": "unavailable"},
+        "source": {"revision_claim": p["components"]["api"]["image"]["revision"],
+                   "verified_commit": None, "verified_tree": None},
+        "core": {"version": "0.17.0", "revision_claim": p["components"]["api"]["image"]["revision"],
+                 "verified_commit": None, "verified_tree": None},
+    }), "API"),
+])
+def test_schema4_manifest_refusals(tmp_path: Path, monkeypatch, mutate, message: str) -> None:
+    _, bound = _schema4_manifest(tmp_path, monkeypatch)
+    mutate(bound)
+    with pytest.raises(pm.ManifestError, match=message):
+        pm.validate_manifest(bound)
+
+
+def test_old_manifests_refuse_knowledge_database_field(tmp_path: Path, monkeypatch, payload: dict) -> None:
+    v2 = copy.deepcopy(payload)
+    v2["knowledge_database"] = None
+    with pytest.raises(pm.ManifestError, match="unexpected or missing fields"):
+        pm.validate_manifest(v2)
+
+    v3_dir = tmp_path / "v3"
+    v3_dir.mkdir()
+    _, v3 = artifact_payload(v3_dir, monkeypatch)
+    v3["knowledge_database"] = None
+    with pytest.raises(pm.ManifestError, match="unexpected or missing fields"):
+        pm.validate_manifest(v3)

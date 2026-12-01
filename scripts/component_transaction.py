@@ -143,6 +143,8 @@ def write_initial_journal(root: Path, successor: dict[str, Any], *, predecessor_
             raise TransactionError("successor source and deployment roots differ")
         admission.require_lock(root)
         journal = runtime.validate_journal(copy.deepcopy(successor))
+        if journal["schema_version"] == runtime.RUNTIME6_SCHEMA_VERSION:
+            raise TransactionError("runtime journal: writing schema-6 journals is not yet enabled")
         admission._component_conflicts(root)
         # A refresh exists because the predecessor's API record no longer
         # matches Docker (the recorded container may be gone), so it verifies
@@ -245,7 +247,10 @@ def _write_journal(root: Path, journal: dict[str, Any]) -> None:
                 stream.flush()
                 os.fsync(stream.fileno())
             current = runtime.load_journal(root / ".deployments" / name)
-            if current["transaction_id"] != journal["transaction_id"]:
+            if (current["transaction_id"] != journal["transaction_id"]
+                    or current["schema_version"] != journal["schema_version"]
+                    or current.get("predecessor") != journal.get("predecessor")
+                    or current.get("knowledge_database") != journal.get("knowledge_database")):
                 raise TransactionError("journal identity changed")
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -284,7 +289,7 @@ def _probe_telegram_state(root: Path, journal: dict[str, Any], context: dict[str
                                 environment=context[prefix + "_environment"], database_path=database_path,
                                 transaction_id=journal["transaction_id"]))
     old_plan, target_plan = plans
-    schema5 = journal["schema_version"] == runtime.JOURNAL_SCHEMA_VERSION
+    schema5 = journal["schema_version"] in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
     if schema5:
         import component_state_plans as prepare  # noqa: PLC0415
         try:
@@ -368,7 +373,8 @@ def _preserved_state_rollback(root: Path, journal: dict[str, Any]) -> None:
     rollback owes instead is evidence that the old image can still read those
     bytes, and that a distinct legacy file was not touched.
     """
-    if journal["schema_version"] != runtime.JOURNAL_SCHEMA_VERSION or journal["kind"] != "component-runtime":
+    if (journal["schema_version"] not in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
+            or journal["kind"] != "component-runtime"):
         return
     migrations = journal["migrations"]
     if not migrations:
@@ -535,7 +541,7 @@ def _verify_probed_preimages(journal: dict[str, Any], recipe: dict[str, Any]) ->
     # The probe already hashed each file as the actual UID. Recheck the exact
     # inode and timestamps before service mutation without reopening private
     # state through the host account.
-    schema5 = journal.get("schema_version") == 5
+    schema5 = journal.get("schema_version") in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
 
     def matches(path: str, preimage: dict[str, Any]) -> bool:
         target = Path(path)
@@ -1057,7 +1063,7 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
     if "compose" in journal["source"] and recovery._verify_bound_compose(root, journal["source"]) != compose_path:
         raise TransactionError("Compose executable differs from the recorded recovery source")
     _sync_recovered_journal(root, journal)
-    if journal["schema_version"] in (4, 5):
+    if journal["schema_version"] in runtime.PREDECESSOR_SCHEMA_VERSIONS:
         import component_handoff_finish as handoff_finish  # noqa: PLC0415
         handoff_finish.finish_handoff(root, successor_kind="runtime", successor=journal)
     if journal["status"] == "committed":

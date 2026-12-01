@@ -2008,3 +2008,420 @@ def test_cli_full_update_forwards_allow_knowledge_degrade_and_surfaces_guidance(
     assert rc_ok == 0
     assert '"status": "committed"' in out_ok
     assert seen == [False, True]
+
+
+def _kb_binding_v6(
+    path: str,
+    *,
+    sha256: str = "a" * 64,
+    source_commit: str = "a" * 40,
+    terms_db_revision: str = "b" * 64,
+) -> dict:
+    return {
+        "path": path,
+        "sha256": sha256,
+        "kb_schema_version": "1",
+        "terms_db_revision": terms_db_revision,
+        "provenance": {
+            "kb_schema_version": "1",
+            "terms_db_revision": terms_db_revision,
+            "source_profile": "arikatsu",
+            "source_repo_url": "https://github.com/example/data.git",
+            "source_commit": source_commit,
+            "source_game_version": "1.0",
+            "source_resource_version": "1",
+            "source_changelist": "1",
+        },
+    }
+
+
+def _schema6_journal(
+    full_journal: dict,
+    *,
+    mode: str = "swap",
+    before_manifest_version: int = 4,
+    before_degraded: bool = False,
+    status: str = "active",
+    phase: str = "prepared",
+    migrations: dict | None = None,
+    with_degrade_old: bool = True,
+) -> dict:
+    journal = _schema5_journal(full_journal, status=status, phase=phase, migrations=migrations)
+    journal["schema_version"] = 6
+    identifier = journal["transaction_id"]
+    terms_path = Path(journal["database"]["old"]["binding"]["path"])
+    kb_path = str(terms_path.parent / "knowledge.db")
+    old_commit = journal["database"]["old"]["binding"]["provenance"]["source_commit"]
+    new_commit = journal["database"]["candidate"]["binding"]["provenance"]["source_commit"]
+    old_kb_binding = _kb_binding_v6(kb_path, sha256="c" * 64, source_commit=old_commit, terms_db_revision="1" * 64)
+    new_kb_binding = _kb_binding_v6(kb_path, sha256="d" * 64, source_commit=new_commit, terms_db_revision="2" * 64)
+    if mode == "keep":
+        old_kb_binding = copy.deepcopy(new_kb_binding)
+    perms = copy.deepcopy(journal["database"]["old"]["permissions"])
+    stat_old = {"device": 1, "inode": 401, "size": 2048, "mtime_ns": 100, "ctime_ns": 100}
+    stat_cand = {"device": 1, "inode": 402, "size": 4096, "mtime_ns": 200, "ctime_ns": 200}
+    stat_copy = {"device": 1, "inode": 403, "size": 2048, "mtime_ns": 300, "ctime_ns": 300}
+    stat_stage = {"device": 1, "inode": 404, "size": 4096, "mtime_ns": 400, "ctime_ns": 400}
+    stat_prom = {"device": 1, "inode": 405, "size": 4096, "mtime_ns": 500, "ctime_ns": 500}
+    cand_rel = f".deployments/component-full-candidates/{identifier}.knowledge.db"
+    cand_abs = str(terms_path.parent.parent / cand_rel)
+    cand_record = {
+        "path": cand_rel,
+        "binding": {**new_kb_binding, "path": cand_abs},
+        "stat": stat_cand,
+        "verification": {"verify_kb_exit": 0},
+    }
+    backup_path = (
+        f"data/deployment-backups/knowledge.{identifier[:16]}-{int(identifier[17:], 16)}."
+        f"{old_kb_binding['sha256']}.db"
+    )
+    stage_path = str(terms_path.parent / f".component-full-promote-kb-{identifier}.db")
+    restore_path = str(terms_path.parent / f".component-full-restore-kb-{identifier}.db")
+
+    # Configure before manifest version
+    before_m = journal["before"]["manifest"]
+    before_m["schema_version"] = before_manifest_version
+    if before_manifest_version == 4:
+        if mode == "install" or (mode == "degrade" and (before_degraded or not with_degrade_old)):
+            before_m["knowledge_database"] = None
+        else:
+            before_m["knowledge_database"] = copy.deepcopy(old_kb_binding)
+    else:
+        before_m.pop("knowledge_database", None)
+
+    # Configure target manifest (always v4 for full journal v6)
+    target_m = journal["target"]["manifest"]
+    target_m["schema_version"] = 4
+    if mode == "degrade":
+        target_m["knowledge_database"] = None
+    elif mode == "keep":
+        target_m["knowledge_database"] = copy.deepcopy(old_kb_binding)
+    else:
+        target_m["knowledge_database"] = copy.deepcopy(new_kb_binding)
+
+    if mode == "swap":
+        knowledge = {
+            "mode": "swap",
+            "old": {"binding": copy.deepcopy(old_kb_binding), "stat": stat_old, "permissions": copy.deepcopy(perms)},
+            "candidate": cand_record,
+            "backup": {"path": backup_path, "sha256": old_kb_binding["sha256"],
+                       "stat": stat_copy if status == "committed" else None, "permissions": copy.deepcopy(perms)},
+            "stage": {"path": stage_path, "sha256": new_kb_binding["sha256"],
+                      "stat": stat_stage if status == "committed" else None, "permissions": copy.deepcopy(perms)},
+            "restore": {"path": restore_path, "sha256": old_kb_binding["sha256"],
+                        "stat": None, "permissions": copy.deepcopy(perms)},
+            "promoted_stat": stat_prom if status == "committed" else None,
+            "restored_stat": None,
+        }
+    elif mode == "install":
+        knowledge = {
+            "mode": "install",
+            "old": None,
+            "candidate": cand_record,
+            "backup": None,
+            "stage": {"path": stage_path, "sha256": new_kb_binding["sha256"],
+                      "stat": stat_stage if status == "committed" else None, "permissions": copy.deepcopy(perms)},
+            "restore": None,
+            "promoted_stat": stat_prom if status == "committed" else None,
+            "restored_stat": None,
+        }
+    elif mode == "keep":
+        knowledge = {
+            "mode": "keep",
+            "old": {"binding": copy.deepcopy(old_kb_binding), "stat": stat_old, "permissions": copy.deepcopy(perms)},
+            "candidate": None,
+            "backup": None,
+            "stage": None,
+            "restore": None,
+            "promoted_stat": None,
+            "restored_stat": None,
+        }
+    elif mode == "degrade":
+        has_old = (before_manifest_version == 4 and before_m["knowledge_database"] is not None) or (
+            before_manifest_version in (2, 3) and with_degrade_old
+        )
+        knowledge = {
+            "mode": "degrade",
+            "old": ({"binding": copy.deepcopy(old_kb_binding), "stat": stat_old, "permissions": copy.deepcopy(perms)}
+                    if has_old else None),
+            "candidate": None,
+            "backup": None,
+            "stage": None,
+            "restore": None,
+            "promoted_stat": None,
+            "restored_stat": None,
+        }
+    else:
+        raise AssertionError(mode)
+
+    journal["knowledge"] = knowledge
+    if status == "committed":
+        journal["database"]["backup"]["stat"] = copy.deepcopy(stat_copy)
+        journal["database"]["stage"]["stat"] = copy.deepcopy(stat_stage)
+        journal["database"]["promoted_stat"] = copy.deepcopy(stat_prom)
+        journal["target"]["containers"]["api"] = copy.deepcopy(journal["before"]["containers"]["api"])
+        if journal["target"]["containers"]["telegram"] is not None:
+            journal["target"]["containers"]["telegram"] = copy.deepcopy(journal["before"]["containers"]["telegram"])
+        journal["migrations"] = {
+            "status": "applied",
+            "items": [
+                _v5_item("chat-settings", old_preimage=_v5_preimage(), new_preimage=_v5_preimage(None),
+                         legacy_preimage=_v5_preimage(), compatibility=_v5_compatibility()),
+                _v5_item("channel-replies", action="none", old_preimage=_v5_preimage(),
+                         new_preimage=_v5_preimage(), compatibility=_v5_compatibility()),
+            ],
+        }
+    journal["manifest"]["sha256"] = hashlib.sha256(manifest._encode(target_m)).hexdigest()
+    return journal
+
+
+def test_full_schema6_validates_all_four_modes_and_before_manifest_versions(full_journal: dict) -> None:
+    assert full.SCHEMA_VERSION == 5
+    assert full.FULL4_SCHEMA_VERSION == 4
+    assert full.PREVIOUS_SCHEMA_VERSION == 3
+    assert full.FULL6_SCHEMA_VERSION == 6
+    assert full.PRESERVED_STATE_SCHEMA_VERSIONS == frozenset({5, 6})
+    assert full.SCHEMA_VERSIONS == (3, 4, 5, 6)
+
+    for mode in ("swap", "install", "keep", "degrade"):
+        for before_ver in (2, 3, 4):
+            active = _schema6_journal(full_journal, mode=mode, before_manifest_version=before_ver)
+            assert full.validate_journal(active)["schema_version"] == 6
+            committed = _schema6_journal(
+                full_journal, mode=mode, before_manifest_version=before_ver,
+                status="committed", phase="committed",
+            )
+            assert full.validate_journal(committed)["status"] == "committed"
+
+    # degrade on v2/v3 with old=None and on v4 degraded with old=None both validate.
+    for before_ver in (2, 3, 4):
+        deg_no_old = _schema6_journal(
+            full_journal, mode="degrade", before_manifest_version=before_ver,
+            before_degraded=True, with_degrade_old=False,
+        )
+        assert full.validate_journal(deg_no_old)["knowledge"]["old"] is None
+
+    # Unknown version 7 and version 2 remain refused.
+    for bad in (2, 7):
+        altered = copy.deepcopy(full_journal)
+        altered["schema_version"] = bad
+        with pytest.raises(full.FullError):
+            full.validate_journal(altered)
+
+
+@pytest.mark.parametrize("mode, mutate", [
+    ("swap", lambda j: j["knowledge"].update(mode="unknown")),
+    ("swap", lambda j: j.pop("knowledge")),
+    ("swap", lambda j: j["knowledge"].update(old=None)),
+    ("swap", lambda j: j["knowledge"].update(candidate=None)),
+    ("swap", lambda j: j["knowledge"].update(backup=None)),
+    ("swap", lambda j: j["knowledge"].update(stage=None)),
+    ("swap", lambda j: j["knowledge"].update(restore=None)),
+    ("swap", lambda j: j["target"]["manifest"].update(knowledge_database=None)),
+    ("install", lambda j: j["knowledge"].update(old={"binding": j["target"]["manifest"]["knowledge_database"],
+                                                     "stat": j["knowledge"]["candidate"]["stat"],
+                                                     "permissions": j["database"]["old"]["permissions"]})),
+    ("install", lambda j: j["knowledge"].update(backup={"path": "data/deployment-backups/knowledge.20261106T110000Z-1." + "a" * 64 + ".db",
+                                                        "sha256": "a" * 64, "stat": None,
+                                                        "permissions": j["database"]["old"]["permissions"]})),
+    ("install", lambda j: j["knowledge"].update(restore={"path": "/tmp/r", "sha256": "a" * 64, "stat": None,
+                                                         "permissions": j["database"]["old"]["permissions"]})),
+    ("install", lambda j: j["knowledge"].update(restored_stat={"device": 1, "inode": 9, "size": 1, "mtime_ns": 1, "ctime_ns": 1})),
+    ("keep", lambda j: j["knowledge"].update(promoted_stat={"device": 1, "inode": 9, "size": 1, "mtime_ns": 1, "ctime_ns": 1})),
+    ("keep", lambda j: j["knowledge"].update(restored_stat={"device": 1, "inode": 9, "size": 1, "mtime_ns": 1, "ctime_ns": 1})),
+    ("keep", lambda j: j["knowledge"].update(old=None)),
+    ("keep", lambda j: j["target"]["manifest"]["knowledge_database"].update(sha256="f" * 64)),
+    ("degrade", lambda j: j["knowledge"].update(promoted_stat={"device": 1, "inode": 9, "size": 1, "mtime_ns": 1, "ctime_ns": 1})),
+    ("degrade", lambda j: j["knowledge"].update(restored_stat={"device": 1, "inode": 9, "size": 1, "mtime_ns": 1, "ctime_ns": 1})),
+    ("degrade", lambda j: j["target"]["manifest"].update(knowledge_database=j["before"]["manifest"]["knowledge_database"])),
+    ("degrade", lambda j: j["knowledge"].update(old=None)),
+])
+def test_full_schema6_rejects_invalid_mode_combinations(full_journal: dict, mode: str, mutate) -> None:
+    journal = _schema6_journal(full_journal, mode=mode, before_manifest_version=4)
+    mutate(journal)
+    if journal["target"]["manifest"]["schema_version"] == 4:
+        try:
+            journal["manifest"]["sha256"] = hashlib.sha256(manifest._encode(journal["target"]["manifest"])).hexdigest()
+        except Exception:
+            pass
+    with pytest.raises(full.FullError):
+        full.validate_journal(journal)
+
+
+def test_full_schema6_version_pairing_and_committed_stat_requirements(full_journal: dict) -> None:
+    # Old journals (v3/v4/v5) must reject v4 manifest and must reject knowledge field.
+    v5 = _schema5_journal(full_journal)
+    v5_with_kb_key = copy.deepcopy(v5)
+    v5_with_kb_key["knowledge"] = None
+    with pytest.raises(full.FullError):
+        full.validate_journal(v5_with_kb_key)
+
+    v5_with_v4_target = copy.deepcopy(v5)
+    v5_with_v4_target["target"]["manifest"]["schema_version"] = 4
+    v5_with_v4_target["target"]["manifest"]["knowledge_database"] = None
+    v5_with_v4_target["manifest"]["sha256"] = hashlib.sha256(
+        manifest._encode(v5_with_v4_target["target"]["manifest"])
+    ).hexdigest()
+    with pytest.raises(full.FullError):
+        full.validate_journal(v5_with_v4_target)
+
+    # v6 must reject v3 target manifest.
+    v6_bad_target = _schema6_journal(full_journal, mode="degrade", before_manifest_version=3)
+    v6_bad_target["target"]["manifest"]["schema_version"] = 3
+    v6_bad_target["target"]["manifest"].pop("knowledge_database")
+    v6_bad_target["manifest"]["sha256"] = hashlib.sha256(
+        manifest._encode(v6_bad_target["target"]["manifest"])
+    ).hexdigest()
+    with pytest.raises(full.FullError):
+        full.validate_journal(v6_bad_target)
+
+    # Committed swap requires backup.stat, stage.stat, promoted_stat and forbids restored_stat.
+    for mutate in (
+        lambda j: j["knowledge"]["backup"].update(stat=None),
+        lambda j: j["knowledge"]["stage"].update(stat=None),
+        lambda j: j["knowledge"].update(promoted_stat=None),
+        lambda j: j["knowledge"].update(restored_stat={"device": 1, "inode": 9, "size": 1, "mtime_ns": 1, "ctime_ns": 1}),
+    ):
+        committed = _schema6_journal(full_journal, mode="swap", status="committed", phase="committed")
+        mutate(committed)
+        with pytest.raises(full.FullError):
+            full.validate_journal(committed)
+
+    # Committed install requires stage.stat and promoted_stat.
+    for mutate in (
+        lambda j: j["knowledge"]["stage"].update(stat=None),
+        lambda j: j["knowledge"].update(promoted_stat=None),
+    ):
+        committed = _schema6_journal(full_journal, mode="install", status="committed", phase="committed")
+        mutate(committed)
+        with pytest.raises(full.FullError):
+            full.validate_journal(committed)
+
+
+def test_full_schema6_knowledge_advancement_is_monotonic_and_immutable(full_journal: dict) -> None:
+    prev = _schema6_journal(full_journal, mode="swap", status="active", phase="prepared")
+    nxt = copy.deepcopy(prev)
+    stat_backup = {"device": 1, "inode": 701, "size": 2048, "mtime_ns": 10, "ctime_ns": 10}
+    stat_stage = {"device": 1, "inode": 702, "size": 4096, "mtime_ns": 20, "ctime_ns": 20}
+    stat_prom = {"device": 1, "inode": 703, "size": 4096, "mtime_ns": 30, "ctime_ns": 30}
+    nxt["knowledge"]["backup"]["stat"] = stat_backup
+    full._advance_knowledge_v6(prev["knowledge"], nxt["knowledge"])
+    nxt2 = copy.deepcopy(nxt)
+    nxt2["knowledge"]["stage"]["stat"] = stat_stage
+    nxt2["knowledge"]["promoted_stat"] = stat_prom
+    full._advance_knowledge_v6(nxt["knowledge"], nxt2["knowledge"])
+
+    # Cannot change mode, old, candidate, copy bindings, or overwrite/clear observations.
+    for mutate in (
+        lambda k: k.update(mode="keep"),
+        lambda k: k["old"]["binding"].update(sha256="f" * 64),
+        lambda k: k["candidate"]["binding"].update(sha256="f" * 64),
+        lambda k: k["backup"].update(sha256="f" * 64),
+        lambda k: k["backup"].update(stat=None),
+        lambda k: k["backup"].update(stat={**stat_backup, "inode": 999}),
+        lambda k: k.update(promoted_stat=None),
+        lambda k: k.update(promoted_stat={**stat_prom, "inode": 999}),
+    ):
+        bad = copy.deepcopy(nxt2["knowledge"])
+        mutate(bad)
+        with pytest.raises(full.FullError):
+            full._advance_knowledge_v6(nxt2["knowledge"], bad)
+
+
+def test_full_schema6_routing_and_write_entry_stays_old_format(full_journal: dict, tmp_path: Path, monkeypatch) -> None:
+    import component_operations as operations
+    import component_handoff as handoff
+    import component_state as state
+    import deployment_admission as admission
+
+    assert operations._full4_record_route({"schema_version": 6}, for_full4=True) is False
+    # v6 runtime update without predecessor must be refused by handoff.verify_predecessor
+    with pytest.raises(handoff.FullError, match="no predecessor"):
+        handoff.verify_predecessor(tmp_path, successor_kind="runtime",
+                                   successor={"schema_version": 6, "action": "update", "predecessor": None})
+
+    # Read-only helpers admitted for v6; mutating helpers refused.
+    v6 = _schema6_journal(full_journal, mode="swap")
+    ro_probe = {
+        "schema_version": 5, "kind": "state-preimage", "transaction_kind": "full",
+        "image_id": v6["before"]["topology"]["telegram"]["image"]["id"],
+        "image_revision": v6["before"]["topology"]["telegram"]["image"]["revision"],
+    }
+    admission.refuse_inadmissible_state_probe(v6, ro_probe, "full")
+    state.verify_schema5_probe_binding(v6, ro_probe)
+    with pytest.raises(admission.AdmissionError, match="non-mutating"):
+        admission.refuse_inadmissible_state_probe(
+            v6, {**ro_probe, "kind": "state-copy-v4"}, "full",
+        )
+
+    # Public write_initial_journal refuses v6 in C3.
+    monkeypatch.setattr(admission, "_physical_root", lambda p: p)
+    monkeypatch.setattr(admission, "require_lock", lambda p: None)
+    monkeypatch.setattr(full, "CODE_ROOT", tmp_path)
+    with pytest.raises(full.FullError, match="schema-6"):
+        full.write_initial_journal(tmp_path, v6, predecessor_raw=b"{}", compose_path=tmp_path / "compose")
+
+
+def test_full_write_journal_advances_schema6_and_prepare_refuses_schema4(
+    full_journal: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import component_inspect as inspect_mod
+    import component_operations as operations
+    import component_recovery as recovery
+    import component_terminal as terminal_ops
+    import deployment_admission as admission
+
+    root = tmp_path.resolve()
+    deployments = root / ".deployments"
+    deployments.mkdir(parents=True, exist_ok=True)
+    v6 = _schema6_journal(full_journal, mode="swap", status="active", phase="prepared")
+    v6["phase"] = "backup"
+    journal_path = deployments / full.JOURNAL_NAME
+    journal_path.write_bytes(manifest._encode(v6))
+
+    monkeypatch.setattr(
+        full, "_admit_current",
+        lambda r, ident, src: (journal_path.read_bytes(), copy.deepcopy(full.load_journal(journal_path))),
+    )
+    # Valid monotonic advancement: fill backup.stat once and step to retain-rollback.
+    advanced = copy.deepcopy(v6)
+    advanced["phase"] = "retain-rollback"
+    advanced["knowledge"]["backup"]["stat"] = {
+        "device": 1, "inode": 801, "size": 2048, "mtime_ns": 10, "ctime_ns": 10,
+    }
+    full._write_journal(root, advanced)
+    saved = full.load_journal(journal_path)
+    assert saved["phase"] == "retain-rollback"
+    assert saved["knowledge"]["backup"]["stat"]["inode"] == 801
+
+    # Refuses overwriting already-recorded backup.stat on a subsequent write.
+    mutated = copy.deepcopy(saved)
+    mutated["phase"] = "stop-readers"
+    mutated["knowledge"]["backup"]["stat"]["inode"] = 999
+    with pytest.raises(full.FullError, match="backup observation changed"):
+        full._write_journal(root, mutated)
+
+    # Refuses v3/v4 copyback migration status on schema 6.
+    copyback = copy.deepcopy(saved)
+    copyback["migrations"]["status"] = "copyback"
+    with pytest.raises(full.FullError):
+        full._write_journal(root, copyback)
+
+    # full.prepare refuses an installed v4 manifest before calling git/candidate preparation.
+    v4_manifest = copy.deepcopy(v6["target"]["manifest"])
+    previous = {"status": "committed", "target": {"manifest": v4_manifest, "containers": {"api": {}, "telegram": None}}}
+    compose = root / "compose"
+    compose.write_text("#!/bin/sh\n", encoding="utf-8")
+    compose.chmod(0o700)
+    monkeypatch.setattr(admission, "_physical_root", lambda p: p)
+    monkeypatch.setattr(admission, "admit_component", lambda *a, **kw: None)
+    monkeypatch.setattr(operations, "_compose_binary", lambda p: p)
+    monkeypatch.setattr(terminal_ops, "verify_terminal_for_full4", lambda *a, **kw: (b"{}", previous))
+    monkeypatch.setattr(terminal_ops, "_prepare_predecessor", lambda *a, **kw: b"{}")
+    monkeypatch.setattr(inspect_mod, "inspect_deployment", lambda _r: {"binding": "recorded", "manifest": v4_manifest})
+    monkeypatch.setattr(recovery, "safe_git", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not run")))
+    with pytest.raises(full.FullError, match="schema-2 or schema-3"):
+        full.prepare(
+            root, root / "cand.db", {"selection": "none", "artifacts": {}, "recipes": {}},
+            compose_path=compose,
+        )
