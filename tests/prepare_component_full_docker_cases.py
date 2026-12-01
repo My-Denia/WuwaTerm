@@ -176,7 +176,7 @@ def _acquire_bundle(case_root: Path, bundle: dict[str, str]) -> dict[str, str]:
             str(case_root / "scripts/component_artifact.py"),
             "acquire",
             "--bundle",
-            bundle["bundle_dir"],
+            bundle["bundle_json"],
             "--root",
             str(case_root),
             "--source-archive",
@@ -263,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         assert _run(["git", "-C", str(case_root), "rev-parse", "--verify", "HEAD^{tree}"], env=git_env) == tree
         assert _run(["git", "-C", str(case_root), "rev-parse", "--verify", f"{old_commit}^{{commit}}"], env=git_env) == old_commit
 
+        (case_root / ".deployments").mkdir(mode=0o700, exist_ok=True)
         old_acq = _acquire_bundle(case_root, old_bundle)
         new_acq = _acquire_bundle(case_root, new_bundle)
         if not tagged_legacy:

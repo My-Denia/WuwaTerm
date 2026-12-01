@@ -25,6 +25,7 @@ containers carrying that case's own owner label.
 from __future__ import annotations
 
 import ctypes
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -415,9 +416,14 @@ class Case:
         old_image_id = self.old_artifact["native_image_id"]
         legacy_payload = legacy_manifest.build_manifest(
             source_commit=old_commit,
+            image_ref=self.legacy_image_ref,
             image_id=old_image_id,
             image_digest=old_image_id,
+            image_revision=old_commit,
             db_path=self.live,
+            db_display_path=str(self.live),
+            backup_path="none",
+            deployment_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             immutable=True,
         )
         legacy_manifest.write_manifest(self.root / ".deployments" / f"{old_commit}.json", legacy_payload)
@@ -475,7 +481,7 @@ class Case:
         code = (
             "import sqlite3; "
             "c=sqlite3.connect('file:/app/data/knowledge.db?mode=ro&immutable=1',uri=True); "
-            "print(c.execute(\"select alias_text from kb_aliases where lang='en' limit 1\").fetchone()[0])"
+            "print(c.execute(\"select alias_surface from kb_aliases where lang='en' limit 1\").fetchone()[0])"
         )
         return self.docker("query-reader-kb", "exec", identifier, "python", "-I", "-B", "-c", code)
 
