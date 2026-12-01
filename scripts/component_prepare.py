@@ -479,6 +479,17 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
                     transaction._env_map(observe._inspect(actual["container"]["id"])["Config"].get("Env"))):
                 raise PrepareError("installed environment no longer matches its references")
             before[name], snapshots[name] = actual["container"], snapshot
+            if name == "api" and is_dual and old["knowledge_database"] is None:
+                import component_full_db as full_db  # noqa: PLC0415
+                try:
+                    kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(
+                        actual, allow_absent_single_file=True,
+                    )
+                except full_db.FullDatabaseError as exc:
+                    raise PrepareError("degraded knowledge database mount cannot be verified") from exc
+                if kb_cpath is not None:
+                    assert kb_hpath is not None
+                    transaction._verify_degraded_kb_absent(Path(kb_hpath))
 
         transaction_id = manifest.new_deployment_id()
         target = copy.deepcopy(old)

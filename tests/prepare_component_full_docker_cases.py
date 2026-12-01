@@ -73,6 +73,14 @@ def _run(
         check=False,
     )
     if result.returncode != 0:
+        sys.stderr.write(
+            f"[prepare_component_full_docker_cases] command failed (rc={result.returncode}): {cmd}\n"
+        )
+        if result.stdout:
+            sys.stderr.write("--- stdout ---\n" + result.stdout + "\n")
+        if result.stderr:
+            sys.stderr.write("--- stderr ---\n" + result.stderr + "\n")
+        sys.stderr.flush()
         raise RuntimeError(
             f"command failed ({result.returncode}): {cmd}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"

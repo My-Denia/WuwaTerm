@@ -595,10 +595,172 @@ def test_runtime_v6_verify_data_protects_kb_stat_and_mount_and_degraded_stays_nu
     with pytest.raises(manifest.ManifestError, match="knowledge database differs"):
         operations._verify_data(v6_runtime_journal, [obs])
 
-    # Degraded runtime v6 journal (knowledge_database: None) stays None and does not auto-enable KB.
+    # Degraded runtime v6 journal (knowledge_database: None):
+    # - When WUWATERM_API_KNOWLEDGE_DB_PATH is set and an unexpected KB file exists on disk -> REFUSED!
     degraded_journal = copy.deepcopy(v6_runtime_journal)
     degraded_journal["knowledge_database"] = None
+    with pytest.raises(operations.TransactionError, match="degraded deployment unexpectedly has a companion knowledge database"):
+        operations._verify_data(degraded_journal, [obs])
+
+    # - Even a SQLite sidecar at the configured degraded path -> REFUSED!
+    kb.unlink()
+    wal = Path(str(kb) + "-wal")
+    wal.write_bytes(b"wal")
+    with pytest.raises(operations.TransactionError, match="degraded knowledge database path cannot be verified"):
+        operations._verify_data(degraded_journal, [obs])
+    wal.unlink()
+
+    # - When configured target path is strictly absent (no file, no sidecar) -> ACCEPTED!
     operations._verify_data(degraded_journal, [obs])
+
+    # - When WUWATERM_API_KNOWLEDGE_DB_PATH is explicitly disabled -> ACCEPTED even if unrelated file exists!
+    _make_kb_for_terms(kb, terms)
+    monkeypatch.setattr(operations.observe, "_inspect", lambda _cid: {"Config": {"Env": []}})
+    operations._verify_data(degraded_journal, [obs])
+
+
+def test_runtime_v6_container_kb_probe_covers_directory_single_file_and_degraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtime v6 reuses the container-side KB probe for bound and degraded API containers."""
+    data = tmp_path / "data"
+    data.mkdir()
+    terms = data / "terms.db"
+    kb = data / "knowledge.db"
+    terms_binding = _make_terms_with_entry(terms, term_zh="运行时术语")
+    terms_stat = manifest.verify_database_binding(terms_binding)
+    kb_binding, kb_stat = _make_kb_for_terms(kb, terms)
+
+    class FakeProc:
+        def __init__(self, payload: dict, rc: int = 0) -> None:
+            self.returncode = rc
+            self.stdout = json.dumps(payload).encode("ascii")
+
+    good_payload = {
+        "sha256": kb_binding["sha256"],
+        "device": kb_stat["device"],
+        "inode": kb_stat["inode"],
+        "kb_schema_version": kb_binding["kb_schema_version"],
+        "terms_db_revision": kb_binding["terms_db_revision"],
+        "source_commit": kb_binding["provenance"]["source_commit"],
+    }
+
+    for mounts in (
+        [{"host": str(data), "container": "/app/data", "read_only": True}],
+        [
+            {"host": str(terms), "container": "/app/data/terms.db", "read_only": True},
+            {"host": str(kb), "container": "/app/data/knowledge.db", "read_only": True},
+        ],
+    ):
+        obs = {
+            "container": {"id": "a" * 64, "running": True},
+            "recipe": {"mounts": mounts, "working_dir": "/app"},
+            "path_settings": {
+                "WUWATERM_DB_PATH": "/app/data/terms.db",
+                "WUWATERM_API_STATE_DIR": None,
+                "WUWATERM_API_DEVICE_DB_PATH": None,
+            },
+        }
+        v6_bound = {
+            "schema_version": runtime.RUNTIME6_SCHEMA_VERSION,
+            "kind": "component-runtime",
+            "database": {"binding": terms_binding, "stat": terms_stat},
+            "knowledge_database": {"binding": kb_binding, "stat": kb_stat},
+            "api_identity": None,
+        }
+        monkeypatch.setattr(
+            operations.observe, "_inspect",
+            lambda _cid: {"Config": {"Env": ["WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db"]}},
+        )
+        monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc(good_payload))
+        operations._verify_api_kb_runtime_view(tmp_path, v6_bound, obs)
+
+        # Stale inode inside container (e.g. unremounted single-file bind mount) -> refused!
+        monkeypatch.setattr(
+            operations.subprocess, "run",
+            lambda *a, **kw: FakeProc({**good_payload, "inode": kb_stat["inode"] + 9}),
+        )
+        with pytest.raises(operations.TransactionError, match="different knowledge database"):
+            operations._verify_api_kb_runtime_view(tmp_path, v6_bound, obs)
+
+        # Wrong terms_db_revision inside container -> refused!
+        monkeypatch.setattr(
+            operations.subprocess, "run",
+            lambda *a, **kw: FakeProc({**good_payload, "terms_db_revision": "0" * 64}),
+        )
+        with pytest.raises(operations.TransactionError, match="different knowledge database"):
+            operations._verify_api_kb_runtime_view(tmp_path, v6_bound, obs)
+
+    # Degraded runtime v6 container-side probe: refuses host file OR container-visible file.
+    obs_deg = {
+        "container": {"id": "a" * 64, "running": True},
+        "recipe": {
+            "mounts": [{"host": str(data), "container": "/app/data", "read_only": True}],
+            "working_dir": "/app",
+        },
+        "path_settings": {
+            "WUWATERM_DB_PATH": "/app/data/terms.db",
+            "WUWATERM_API_STATE_DIR": None,
+            "WUWATERM_API_DEVICE_DB_PATH": None,
+        },
+    }
+    v6_deg = {
+        "schema_version": runtime.RUNTIME6_SCHEMA_VERSION,
+        "kind": "component-runtime",
+        "database": {"binding": terms_binding, "stat": terms_stat},
+        "knowledge_database": None,
+        "api_identity": None,
+    }
+    monkeypatch.setattr(
+        operations.observe, "_inspect",
+        lambda _cid: {"Config": {"Env": ["WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db"]}},
+    )
+    # Unexpected file on host -> refused before exec.
+    with pytest.raises(operations.TransactionError, match="degraded deployment unexpectedly has a companion knowledge database"):
+        operations._verify_api_kb_runtime_view(tmp_path, v6_deg, obs_deg)
+
+    # Host file absent, but container still observes a file -> refused!
+    kb.unlink()
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": True}))
+    with pytest.raises(operations.TransactionError, match="still observes a removed knowledge database"):
+        operations._verify_api_kb_runtime_view(tmp_path, v6_deg, obs_deg)
+
+    # Host file absent AND container sees no file -> passes!
+    monkeypatch.setattr(operations.subprocess, "run", lambda *a, **kw: FakeProc({"exists": False}))
+    operations._verify_api_kb_runtime_view(tmp_path, v6_deg, obs_deg)
+
+
+def test_full6_degraded_without_old_refuses_unexpected_kb_file_on_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FULL6 degrade with old=None refuses an unexpected KB file or sidecar on disk."""
+    root = tmp_path / "deg-old-none"
+    root.mkdir()
+    request = {"selection": "none", "artifacts": {}, "recipes": {}}
+    root, cand_terms, ctx = _setup_api_prepare_fixture(
+        root, monkeypatch, kb_env_value="/app/data/knowledge.db", kb_revision_mode="none",
+    )
+    live_kb = root / "data" / "knowledge.db"
+    assert not live_kb.exists()
+    journal = full.prepare(
+        root, cand_terms, request, compose_path=ctx["compose_path"], allow_knowledge_degrade=True,
+    )
+    assert journal["knowledge"]["mode"] == "degrade" and journal["knowledge"]["old"] is None
+    assert full.classify_knowledge(journal, kb_host_path=live_kb) == ("degraded", None)
+
+    # Unexpected KB file appears on disk -> classify_knowledge refuses!
+    _make_kb_for_terms(live_kb, cand_terms)
+    with pytest.raises(full.FullError, match="degraded deployment unexpectedly has a companion knowledge database"):
+        full.classify_knowledge(journal, kb_host_path=live_kb)
+
+    # Remove file, drop a WAL sidecar -> classify_knowledge refuses!
+    live_kb.unlink()
+    wal = Path(str(live_kb) + "-wal")
+    wal.write_bytes(b"wal")
+    with pytest.raises(full.FullError, match="degraded knowledge database path cannot be verified"):
+        full.classify_knowledge(journal, kb_host_path=live_kb)
+    wal.unlink()
+    assert full.classify_knowledge(journal, kb_host_path=live_kb) == ("degraded", None)
 
 
 def test_full_lifecycle_install_to_runtime_v6_and_degraded_runtime_null(
@@ -734,10 +896,39 @@ def test_full_lifecycle_install_to_runtime_v6_and_degraded_runtime_null(
     assert runtime_v6["knowledge_database"] == {"binding": kb_binding, "stat": kb_stat}
     assert runtime_v6["predecessor"]["kind"] == "full"
 
-    # 2. Degraded v4 manifest -> runtime prepare_update emits runtime v6 with knowledge_database: None!
+    # 2. Degraded v4 manifest -> runtime prepare_update refuses unexpected KB file and keeps null when clean!
+    import component_prepare as prepare_mod
+
     root_deg = tmp_path / "degraded"
     root_deg.mkdir()
     rec_d = Deployment(root_deg, monkeypatch, telegram=False)
+    raw_d0 = rec_d.containers[OLD_ID]
+    raw_d0["Config"]["Env"].append("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db")
+    raw_d0["Mounts"].append({
+        "Type": "bind", "Source": str(rec_d.root), "Destination": "/app/data",
+        "RW": False, "Mode": "ro", "Propagation": "rprivate",
+    })
+    rec_d.environment["wuwaterm-api"] = list(raw_d0["Config"]["Env"])
+    adopted_d = rec_d.journal()
+    snap_d = manifest.read_recipe_snapshot(
+        rec_d.root, adopted_d["target"]["manifest"]["components"]["api"]["recipe"]["sha256"],
+    )
+    snap_d["mounts"] = sorted(
+        [*snap_d["mounts"], {"host": str(rec_d.root), "container": "/app/data", "read_only": True}],
+        key=lambda item: item["container"],
+    )
+    sp_d, sd_d = manifest.write_recipe_snapshot(rec_d.root, snap_d)
+    rec_recipe_d = {k: snap_d[k] for k in manifest._RECIPE_FIELDS}
+    rec_recipe_d.update(snapshot_path=sp_d, sha256=sd_d)
+    adopted_d["target"]["manifest"]["components"]["api"]["recipe"] = rec_recipe_d
+    adopted_d["before"]["topology"]["api"]["recipe"] = copy.deepcopy(rec_recipe_d)
+    adopted_d["manifest"]["sha256"] = hashlib.sha256(manifest._encode(adopted_d["target"]["manifest"])).hexdigest()
+    mpath_d0 = rec_d.root / adopted_d["manifest"]["path"]
+    mpath_d0.chmod(0o600)
+    mpath_d0.write_bytes(manifest._encode(adopted_d["target"]["manifest"]))
+    mpath_d0.chmod(0o400)
+    rec_d.journal_path.write_bytes(manifest._encode(adopted_d))
+
     upd_d = _prepare_api_update(rec_d, monkeypatch)
     transaction.write_initial_journal(rec_d.root, upd_d, predecessor_raw=rec_d.journal_path.read_bytes(), compose_path=COMPOSE)
     raw_d = rec_d.containers.pop(OLD_ID)
@@ -811,15 +1002,33 @@ def test_full_lifecycle_install_to_runtime_v6_and_degraded_runtime_null(
     (rec_d.root / ".deployments" / admission.COMPONENT_FULL).write_bytes(manifest._encode(f6_d))
     (rec_d.root / ".deploy_current").write_text(v4_deg_id + "\n", encoding="ascii")
 
-    # Even if a knowledge.db file exists on disk, runtime update MUST NOT auto-enable it!
-    _make_kb_for_terms(
-        rec_d.root / "knowledge.db", db_path_d, source_commit=rec_d.database["provenance"]["source_commit"],
-    )
+    # 2a. With target KB path strictly absent on disk, runtime update succeeds and stays degraded (null).
     runtime_v6_deg = _prepare_api_update(rec_d, monkeypatch)
     assert runtime_v6_deg["schema_version"] == runtime.RUNTIME6_SCHEMA_VERSION
     assert runtime_v6_deg["target"]["manifest"]["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION
     assert runtime_v6_deg["target"]["manifest"]["knowledge_database"] is None
     assert runtime_v6_deg["knowledge_database"] is None
+
+    # 2b. If an unexpected KB file appears at WUWATERM_API_KNOWLEDGE_DB_PATH on a degraded host -> REFUSED!
+    unexpected_kb = rec_d.root / "knowledge.db"
+    _make_kb_for_terms(
+        unexpected_kb, db_path_d, source_commit=rec_d.database["provenance"]["source_commit"],
+    )
+    with pytest.raises(prepare_mod.PrepareError) as exc_info:
+        _prepare_api_update(rec_d, monkeypatch)
+    chain: list[str] = []
+    cur: BaseException | None = exc_info.value
+    while cur is not None:
+        chain.append(str(cur))
+        cur = cur.__cause__
+    assert any("degraded deployment unexpectedly has a companion knowledge database" in msg for msg in chain)
+
+    # Once the unexpected KB file is removed, runtime update succeeds again keeping null.
+    unexpected_kb.unlink()
+    runtime_v6_deg_clean = _prepare_api_update(rec_d, monkeypatch)
+    assert runtime_v6_deg_clean["schema_version"] == runtime.RUNTIME6_SCHEMA_VERSION
+    assert runtime_v6_deg_clean["target"]["manifest"]["knowledge_database"] is None
+    assert runtime_v6_deg_clean["knowledge_database"] is None
 
 
 def test_untouched_early_recovery_verifies_both_terms_and_knowledge_unchanged(

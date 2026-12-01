@@ -398,13 +398,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+      - name: Verify exact HEAD checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[dev]"
       - name: Prepare fresh protocol-2 Docker acceptance cases for HEAD
-        run: python tests/prepare_component_full_docker_cases.py --out goal-runs/full3-implementation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python tests/prepare_component_full_docker_cases.py --out goal-runs/full3-implementation
+          python - goal-runs/full3-implementation/cases.json "$EXPECTED_HEAD" <<'PYCASES'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding='utf-8'))
+          expected = sys.argv[2]
+          if data.get('source_commit') != expected:
+              raise SystemExit(
+                  f"cases.json source_commit {data.get('source_commit')} != {expected}"
+              )
+          print(f"cases.json verified for exact HEAD {expected} ({len(data['cases'])} cases)")
+          PYCASES
       - name: Run real Docker FULL5/FULL6 acceptance suite
         env:
           WUWATERM_FULL3_DOCKER_TEST: "1"

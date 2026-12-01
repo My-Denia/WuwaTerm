@@ -179,6 +179,15 @@ def verify_terminal(root: Path, *, compose_path: Path, strict_runtime: bool = Fa
                                    or observed["restart_count"] != expected["restart_count"]
                                    or committed and observed["started_at"] != expected["started_at"]):
                 _fail("full terminal reader state changed")
+            if name == "api" and journal["schema_version"] == FULL6_SCHEMA_VERSION:
+                knowledge = journal["knowledge"]
+                if knowledge["mode"] == "degrade" and knowledge["old"] is None:
+                    kb_cpath, kb_hpath = database.resolve_api_knowledge_path(
+                        actual, allow_absent_single_file=True,
+                    )
+                    if kb_cpath is not None:
+                        assert kb_hpath is not None
+                        transaction._verify_degraded_kb_absent(Path(kb_hpath))
             if name == "telegram" and journal["migrations"]["items"]:
                 if journal["schema_version"] == PREVIOUS_SCHEMA_VERSION:
                     paths = transaction._telegram_effective_paths(actual, snapshot)

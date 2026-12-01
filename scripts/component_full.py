@@ -921,9 +921,14 @@ def _knowledge_host_path(journal: dict[str, Any]) -> Path | None:
     return None
 
 
-def classify_knowledge(journal: dict[str, Any]) -> tuple[str, dict[str, int] | None]:
+def classify_knowledge(
+    journal: dict[str, Any],
+    *,
+    kb_host_path: Path | None = None,
+) -> tuple[str, dict[str, int] | None]:
     """Classify the schema-6 companion ``knowledge.db`` strictly by recorded identity."""
     import component_full_db as full_db  # noqa: PLC0415
+    import component_operations as transaction  # noqa: PLC0415
 
     journal = validate_journal(journal)
     if journal["schema_version"] != FULL6_SCHEMA_VERSION:
@@ -933,6 +938,11 @@ def classify_knowledge(journal: dict[str, Any]) -> tuple[str, dict[str, int] | N
     live = _knowledge_host_path(journal)
     if mode == "degrade":
         if knowledge["old"] is None:
+            if kb_host_path is not None:
+                try:
+                    transaction._verify_degraded_kb_absent(kb_host_path)
+                except transaction.TransactionError as exc:
+                    raise FullError(str(exc)) from exc
             return "degraded", None
         assert live is not None
         try:
@@ -1161,6 +1171,7 @@ def _readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict
             if {item.get("Id") for item in scope} != {before["id"]}:
                 _fail("unselected full reader inventory changed")
         api_kb_container_path: str | None = None
+        api_kb_host_path: str | None = None
         for observation, snapshot in ((old, old_snapshot), (target, target_snapshot)):
             if observation is None:
                 continue
@@ -1206,22 +1217,19 @@ def _readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict
                 if expected_kb is not None and kb_hpath != str(expected_kb):
                     _fail("full API knowledge database binding changed")
                 if expected_kb is None:
-                    # Degraded with old=None: still enforce physical parent, no symlink, no sidecars.
-                    kb_path_obj = Path(kb_hpath)
-                    with manifest._directory(kb_path_obj.parent, (), create=False) as kb_dir:
-                        manifest._reject_sidecars(kb_dir, kb_path_obj.name)
-                        try:
-                            kb_info = os.stat(kb_path_obj.name, dir_fd=kb_dir, follow_symlinks=False)
-                        except FileNotFoundError:
-                            pass
-                        else:
-                            if stat.S_ISLNK(kb_info.st_mode):
-                                _fail("full API knowledge database path became a symlink")
+                    # Degraded with old=None: forbid any unexpected file, symlink, or sidecar.
+                    try:
+                        transaction._verify_degraded_kb_absent(Path(kb_hpath))
+                    except transaction.TransactionError as exc:
+                        raise FullError(str(exc)) from exc
                 api_kb_container_path = kb_cpath
+                api_kb_host_path = kb_hpath
         entry_dict: dict[str, Any] = {"old": old, "old_snapshot": old_snapshot, "target": target,
                                       "target_snapshot": target_snapshot}
         if name == "api" and api_kb_container_path is not None:
             entry_dict["kb_container_path"] = api_kb_container_path
+        if name == "api" and api_kb_host_path is not None:
+            entry_dict["kb_host_path"] = api_kb_host_path
         result[name] = entry_dict
     identity = journal["api_identity"]
     if identity is not None:
@@ -1234,7 +1242,7 @@ def _readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict
     return result
 
 
-def _all_readers_stopped(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
+def _all_readers_stopped(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict[str, dict[str, Any]]:
     import component_observe as observe  # noqa: PLC0415
 
     readers = _readers(root, journal, compose_path=compose_path)
@@ -1246,6 +1254,7 @@ def _all_readers_stopped(root: Path, journal: dict[str, Any], *, compose_path: P
             if (state.get("Running") is not False or state.get("Status") not in ("created", "exited")
                     or state.get("Dead") or state.get("Restarting")):
                 _fail("all database readers must be stopped")
+    return readers
 
 
 def _allowed_kb_states(journal: dict[str, Any], allowed_database_states: set[str]) -> set[str]:
@@ -1285,7 +1294,12 @@ def _guard_readers(root: Path, journal: dict[str, Any], *, compose_path: Path,
     elif state != "old":
         _fail("full transition requires the recorded backup")
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-        kb_state, _ = classify_knowledge(journal)
+        api_entry = readers.get("api") or {}
+        kb_hpath_str = api_entry.get("kb_host_path")
+        kb_state, _ = classify_knowledge(
+            journal,
+            kb_host_path=Path(kb_hpath_str) if kb_hpath_str is not None else None,
+        )
         if _is_illegal_pair(journal, state, kb_state):
             _fail("full transition observed illegal (new terms, old knowledge) database state")
         if kb_state not in _allowed_kb_states(journal, allowed_database_states):
@@ -2313,13 +2327,18 @@ def _prepare_backup(root: Path, journal: dict[str, Any]) -> None:
 def _prepare_stage(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
     import component_full_db as full_db  # noqa: PLC0415
 
-    _all_readers_stopped(root, journal, compose_path=compose_path)
+    readers = _all_readers_stopped(root, journal, compose_path=compose_path) or {}
     state, _ = classify_database(journal)
     if state != "old":
         _fail("old database changed before staging")
     _verify_backup(root, journal)
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-        kb_state, _ = classify_knowledge(journal)
+        api_entry = readers.get("api") or {}
+        kb_hpath_str = api_entry.get("kb_host_path")
+        kb_state, _ = classify_knowledge(
+            journal,
+            kb_host_path=Path(kb_hpath_str) if kb_hpath_str is not None else None,
+        )
         if kb_state not in _allowed_kb_states(journal, {"old"}):
             _fail("old knowledge database changed before staging")
         if journal["knowledge"]["mode"] == "swap":
@@ -2423,10 +2442,15 @@ def _promote_database(root: Path, journal: dict[str, Any], *, compose_path: Path
     # Dual-DB switch order is strictly KB first, then terms.
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
         _promote_knowledge_database(root, journal, compose_path=compose_path)
-    _all_readers_stopped(root, journal, compose_path=compose_path)
+    readers = _all_readers_stopped(root, journal, compose_path=compose_path) or {}
     _verify_backup(root, journal)
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-        kb_state, _ = classify_knowledge(journal)
+        api_entry = readers.get("api") or {}
+        kb_hpath_str = api_entry.get("kb_host_path")
+        kb_state, _ = classify_knowledge(
+            journal,
+            kb_host_path=Path(kb_hpath_str) if kb_hpath_str is not None else None,
+        )
         if kb_state not in _allowed_kb_states(journal, {"new"}):
             _fail("knowledge database is not promoted before terms promotion")
         if journal["knowledge"]["mode"] == "swap":
@@ -2618,10 +2642,15 @@ def _restore_knowledge_database(root: Path, journal: dict[str, Any], *, compose_
 
 def _restore_database(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
     """Restore ``terms.db`` first, then ``knowledge.db`` (reverse of switch order)."""
-    _all_readers_stopped(root, journal, compose_path=compose_path)
+    readers = _all_readers_stopped(root, journal, compose_path=compose_path) or {}
     terms_state, _ = classify_database(journal)
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-        kb_state, _ = classify_knowledge(journal)
+        api_entry = readers.get("api") or {}
+        kb_hpath_str = api_entry.get("kb_host_path")
+        kb_state, _ = classify_knowledge(
+            journal,
+            kb_host_path=Path(kb_hpath_str) if kb_hpath_str is not None else None,
+        )
         if _is_illegal_pair(journal, terms_state, kb_state):
             _step(root, journal, "unresolved", status="unresolved")
             _fail("database restore observed illegal (new terms, old knowledge) state")
@@ -2679,65 +2708,29 @@ def _reader_kb_view(
     expected_stat: dict[str, int],
 ) -> None:
     """Verify the running API container observes the exact KB inode, hash, and revision."""
-    if not observed["container"]["running"]:
-        return
-    code = (
-        "import hashlib,json,os,pathlib,sqlite3,sys; p=sys.argv[1]; "
-        "s=os.stat(p,follow_symlinks=False); h=hashlib.sha256(); "
-        "f=open(p,'rb'); [h.update(x) for x in iter(lambda:f.read(1048576),b'')]; f.close(); "
-        "c=sqlite3.connect(pathlib.Path(p).as_uri()+'?mode=ro&immutable=1',uri=True); "
-        "m=dict(c.execute('select key, value from kb_metadata').fetchall()); c.close(); "
-        "print(json.dumps({'sha256':h.hexdigest(),'device':s.st_dev,'inode':s.st_ino,"
-        "'kb_schema_version':m.get('kb_schema_version'),'terms_db_revision':m.get('terms_db_revision'),"
-        "'source_commit':m.get('source_commit')}))"
-    )
+    import component_operations as transaction  # noqa: PLC0415
+
     try:
-        result = subprocess.run(
-            ["docker", "exec", observed["container"]["id"], "python", "-I", "-S", "-B", "-c", code,
-             kb_container_path],
-            cwd=root, env=recovery._isolated_env(), pass_fds=(9,), stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        transaction._verify_api_kb_container_view(
+            root, observed, kb_container_path=kb_container_path,
+            expected_binding=expected_binding, expected_stat=expected_stat,
+            subprocess_run=subprocess.run,
         )
-        if result.returncode or len(result.stdout) > 4096:
-            _fail("running API knowledge database could not be inspected")
-        value = runtime._decode(result.stdout)
-        if (type(value) is not dict
-                or set(value) != {"sha256", "device", "inode", "kb_schema_version",
-                                  "terms_db_revision", "source_commit"}
-                or value["sha256"] != expected_binding["sha256"]
-                or value["device"] != expected_stat["device"]
-                or value["inode"] != expected_stat["inode"]
-                or value["kb_schema_version"] != expected_binding["kb_schema_version"]
-                or value["terms_db_revision"] != expected_binding["terms_db_revision"]
-                or value["source_commit"] != expected_binding["provenance"]["source_commit"]):
-            _fail("running API observes a different knowledge database")
-    except FullError:
-        raise
-    except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
-        raise FullError("running API knowledge database could not be verified") from exc
+    except transaction.TransactionError as exc:
+        raise FullError(str(exc)) from exc
 
 
 def _reader_kb_absent(root: Path, observed: dict[str, Any], *, kb_container_path: str) -> None:
-    """Verify the running API container sees no KB file after an install rollback."""
-    if not observed["container"]["running"]:
-        return
-    code = "import json,os,sys; print(json.dumps({'exists':os.path.lexists(sys.argv[1])}))"
+    """Verify the running API container sees no KB file at the configured path."""
+    import component_operations as transaction  # noqa: PLC0415
+
     try:
-        result = subprocess.run(
-            ["docker", "exec", observed["container"]["id"], "python", "-I", "-S", "-B", "-c", code,
-             kb_container_path],
-            cwd=root, env=recovery._isolated_env(), pass_fds=(9,), stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        transaction._verify_api_kb_container_absent(
+            root, observed, kb_container_path=kb_container_path,
+            subprocess_run=subprocess.run,
         )
-        if result.returncode or len(result.stdout) > 1024:
-            _fail("running API knowledge database absence could not be inspected")
-        value = runtime._decode(result.stdout)
-        if type(value) is not dict or value != {"exists": False}:
-            _fail("running API still observes a removed knowledge database")
-    except FullError:
-        raise
-    except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
-        raise FullError("running API knowledge database absence could not be verified") from exc
+    except transaction.TransactionError as exc:
+        raise FullError(str(exc)) from exc
 
 
 def _stop_readers(root: Path, journal: dict[str, Any], *, compose_path: Path) -> None:
@@ -2810,20 +2803,26 @@ def _verify_activated(root: Path, journal: dict[str, Any], *, compose_path: Path
     kb_stat: dict[str, int] | None = None
     kb_binding: dict[str, Any] | None = None
     expect_kb_absent = False
+    readers = _readers(root, journal, compose_path=compose_path)
+    kb_hpath_obj: Path | None = None
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-        kb_state, kb_stat = classify_knowledge(journal)
+        api_entry = readers.get("api") or {}
+        if api_entry.get("kb_host_path") is not None:
+            kb_hpath_obj = Path(api_entry["kb_host_path"])
+        kb_state, kb_stat = classify_knowledge(journal, kb_host_path=kb_hpath_obj)
         allowed_kb = _allowed_kb_states(journal, {"old", "restored"} if restored else {"new"})
         if kb_state not in allowed_kb:
             _fail("reader knowledge database is not at its expected transaction state")
         knowledge = journal["knowledge"]
         if restored:
-            if knowledge["mode"] == "install":
+            if knowledge["mode"] == "install" or (knowledge["mode"] == "degrade" and knowledge["old"] is None):
                 expect_kb_absent = True
             elif knowledge["old"] is not None:
                 kb_binding = knowledge["old"]["binding"]
         else:
             kb_binding = journal["target"]["manifest"]["knowledge_database"]
-    readers = _readers(root, journal, compose_path=compose_path)
+            if knowledge["mode"] == "degrade" and knowledge["old"] is None:
+                expect_kb_absent = True
     for name, entry in readers.items():
         before = journal["before"]["containers"][name]
         selected = name in journal["selection"] and not restored
@@ -2857,7 +2856,7 @@ def _verify_activated(root: Path, journal: dict[str, Any], *, compose_path: Path
     if classify_database(journal)[1] != db_stat:
         _fail("full database changed during reader verification")
     if journal["schema_version"] == FULL6_SCHEMA_VERSION:
-        after_kb_state, after_kb_stat = classify_knowledge(journal)
+        after_kb_state, after_kb_stat = classify_knowledge(journal, kb_host_path=kb_hpath_obj)
         if after_kb_state != kb_state or after_kb_stat != kb_stat:
             _fail("full knowledge database changed during reader verification")
 

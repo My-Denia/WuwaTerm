@@ -225,10 +225,150 @@ def _inventory(project: str, service: str) -> list[dict[str, Any]]:
     return result
 
 
+def _verify_degraded_kb_absent(host_path: Path) -> None:
+    """Refuse any unexpected file, symlink, or SQLite sidecar at a degraded KB path."""
+    try:
+        with manifest._directory(host_path.parent, (), create=False) as directory:
+            manifest._reject_sidecars(directory, host_path.name)
+            try:
+                os.stat(host_path.name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+    except (manifest.ManifestError, OSError) as exc:
+        raise TransactionError("degraded knowledge database path cannot be verified") from exc
+    raise TransactionError("degraded deployment unexpectedly has a companion knowledge database on disk")
+
+
+def _verify_api_kb_container_view(
+    root: Path,
+    observed: dict[str, Any],
+    *,
+    kb_container_path: str,
+    expected_binding: dict[str, Any],
+    expected_stat: dict[str, int],
+    subprocess_run: Any = None,
+) -> None:
+    """Verify the running API container observes the exact KB device, inode, hash, and revision."""
+    if not observed["container"]["running"]:
+        return
+    runner = subprocess.run if subprocess_run is None else subprocess_run
+    code = (
+        "import hashlib,json,os,pathlib,sqlite3,sys; p=sys.argv[1]; "
+        "s=os.stat(p,follow_symlinks=False); h=hashlib.sha256(); "
+        "f=open(p,'rb'); [h.update(x) for x in iter(lambda:f.read(1048576),b'')]; f.close(); "
+        "c=sqlite3.connect(pathlib.Path(p).as_uri()+'?mode=ro&immutable=1',uri=True); "
+        "m=dict(c.execute('select key, value from kb_metadata').fetchall()); c.close(); "
+        "print(json.dumps({'sha256':h.hexdigest(),'device':s.st_dev,'inode':s.st_ino,"
+        "'kb_schema_version':m.get('kb_schema_version'),'terms_db_revision':m.get('terms_db_revision'),"
+        "'source_commit':m.get('source_commit')}))"
+    )
+    try:
+        result = runner(
+            ["docker", "exec", observed["container"]["id"], "python", "-I", "-S", "-B", "-c", code,
+             kb_container_path],
+            cwd=root, env=recovery._isolated_env(), pass_fds=(9,), stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+        if result.returncode or len(result.stdout) > 4096:
+            raise TransactionError("running API knowledge database could not be inspected")
+        value = runtime._decode(result.stdout)
+        if (type(value) is not dict
+                or set(value) != {"sha256", "device", "inode", "kb_schema_version",
+                                  "terms_db_revision", "source_commit"}
+                or value["sha256"] != expected_binding["sha256"]
+                or value["device"] != expected_stat["device"]
+                or value["inode"] != expected_stat["inode"]
+                or value["kb_schema_version"] != expected_binding["kb_schema_version"]
+                or value["terms_db_revision"] != expected_binding["terms_db_revision"]
+                or value["source_commit"] != expected_binding["provenance"]["source_commit"]):
+            raise TransactionError("running API observes a different knowledge database")
+    except TransactionError:
+        raise
+    except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
+        raise TransactionError("running API knowledge database could not be verified") from exc
+
+
+def _verify_api_kb_container_absent(
+    root: Path,
+    observed: dict[str, Any],
+    *,
+    kb_container_path: str,
+    subprocess_run: Any = None,
+) -> None:
+    """Verify the running API container sees no KB file at the configured path."""
+    if not observed["container"]["running"]:
+        return
+    runner = subprocess.run if subprocess_run is None else subprocess_run
+    code = "import json,os,sys; print(json.dumps({'exists':os.path.lexists(sys.argv[1])}))"
+    try:
+        result = runner(
+            ["docker", "exec", observed["container"]["id"], "python", "-I", "-S", "-B", "-c", code,
+             kb_container_path],
+            cwd=root, env=recovery._isolated_env(), pass_fds=(9,), stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+        if result.returncode or len(result.stdout) > 1024:
+            raise TransactionError("running API knowledge database absence could not be inspected")
+        value = runtime._decode(result.stdout)
+        if type(value) is not dict or value != {"exists": False}:
+            raise TransactionError("running API still observes a removed knowledge database")
+    except TransactionError:
+        raise
+    except (OSError, subprocess.SubprocessError, runtime.JournalError, ValueError, TypeError, KeyError) as exc:
+        raise TransactionError("running API knowledge database absence could not be verified") from exc
+
+
+def _verify_api_kb_runtime_view(root: Path, journal: dict[str, Any], observed: dict[str, Any]) -> None:
+    """Run container-side KB verification for running API containers on runtime v6 journals."""
+    if journal.get("schema_version") != runtime.RUNTIME6_SCHEMA_VERSION or not observed["container"]["running"]:
+        return
+    import component_full_db as full_db  # noqa: PLC0415
+
+    kb = journal.get("knowledge_database")
+    if kb is not None:
+        try:
+            kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(observed, allow_absent_single_file=False)
+        except full_db.FullDatabaseError as exc:
+            raise TransactionError("knowledge database mount does not match") from exc
+        if kb_cpath is None or kb_hpath != kb["binding"]["path"]:
+            raise TransactionError("knowledge database mount does not match")
+        _verify_api_kb_container_view(
+            root, observed, kb_container_path=kb_cpath,
+            expected_binding=kb["binding"], expected_stat=kb["stat"],
+        )
+        return
+    # Degraded v4 host (knowledge_database: None): either KB env is explicitly disabled
+    # or the configured target path must be absent both on host and inside the container.
+    try:
+        kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(observed, allow_absent_single_file=True)
+    except full_db.FullDatabaseError as exc:
+        raise TransactionError("degraded knowledge database mount cannot be verified") from exc
+    if kb_cpath is None:
+        return
+    assert kb_hpath is not None
+    _verify_degraded_kb_absent(Path(kb_hpath))
+    _verify_api_kb_container_absent(root, observed, kb_container_path=kb_cpath)
+
+
 def _verify_knowledge_data(journal: dict[str, Any], observations: list[dict[str, Any]]) -> None:
     """Protect the companion knowledge.db binding recorded on schema-6 journals."""
     kb = journal.get("knowledge_database")
     if kb is None:
+        if (observations
+                and journal.get("kind") == "component-runtime"
+                and journal.get("schema_version") == runtime.RUNTIME6_SCHEMA_VERSION):
+            import component_full_db as full_db  # noqa: PLC0415
+
+            for observed in observations:
+                try:
+                    kb_cpath, kb_hpath = full_db.resolve_api_knowledge_path(
+                        observed, allow_absent_single_file=True,
+                    )
+                except full_db.FullDatabaseError as exc:
+                    raise TransactionError("degraded knowledge database mount cannot be verified") from exc
+                if kb_cpath is not None:
+                    assert kb_hpath is not None
+                    _verify_degraded_kb_absent(Path(kb_hpath))
         return
     verify_kwargs: dict[str, Any] = {}
     if journal.get("kind") == "component-runtime":
@@ -736,6 +876,7 @@ def _terminal_health(root: Path, journal: dict[str, Any]) -> dict[str, str]:
             raise TransactionError("current component changed during readiness")
         if name == "api":
             _verify_data(journal, [after])
+            _verify_api_kb_runtime_view(root, journal, after)
         health[name] = "ready"
     return health
 
@@ -1676,6 +1817,7 @@ def _retire_api(root: Path, journal: dict[str, Any], *, remove: bool = True) -> 
             raise TransactionError("retained API no longer matches retirement intent")
         observations.append(original)
     _verify_data(journal, observations)
+    _verify_api_kb_runtime_view(root, journal, target)
     if "telegram" not in journal["selection"]:
         _other_component(root, journal, key, terminal=True)
     for name in (".deploy_commit", ".deploy_current"):

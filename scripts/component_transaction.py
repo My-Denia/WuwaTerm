@@ -52,6 +52,7 @@ from component_operations import (  # noqa: E402
     _retained_name as _retained_name,
     _target_name as _target_name,
     _inventory as _inventory,
+    _verify_api_kb_runtime_view as _verify_api_kb_runtime_view,
     _verify_knowledge_data as _verify_knowledge_data,
     _verify_data as _verify_data,
     _pointer as _pointer,
@@ -862,6 +863,8 @@ def _update_both(root: Path, journal: dict[str, Any], compose_path: Path) -> dic
                 if name == "api":
                     _ready(container_id)
                     _, checked = _actual(root, journal, compose_path)
+                    if checked is not None:
+                        _verify_api_kb_runtime_view(root, journal, checked)
                 else:
                     _telegram_ready(container_id, snapshot)
                     _, checked = _actual_telegram(root, journal, compose_path)
@@ -980,6 +983,7 @@ def update(root: Path, journal: dict[str, Any], *, compose_path: Path) -> dict[s
                     or target["container"]["started_at"] != started
                     or target["container"]["restart_count"] != restarts):
                 raise TransactionError("API restarted during readiness")
+            _verify_api_kb_runtime_view(root, journal, target)
         journal["target"]["containers"]["api"].update(target["container"])
         _step(root, journal, "immutable-manifest")
         _actual(root, journal, compose_path)
@@ -1134,6 +1138,7 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
         if (not old["container"]["running"] or old["container"]["started_at"] != start
                 or old["container"]["restart_count"] != count):
             raise TransactionError("restored API restarted during readiness")
+        _verify_api_kb_runtime_view(root, journal, old)
     _step(root, journal, "rollback-pointers")
     for name in (".deploy_current", ".deploy_commit"):
         _actual(root, journal, compose_path)
@@ -1233,6 +1238,7 @@ def _recover_both(root: Path, journal: dict[str, Any], compose_path: Path) -> di
         if (not api_old["container"]["running"] or api_old["container"]["started_at"] != start
                 or api_old["container"]["restart_count"] != count):
             raise TransactionError("restored API restarted during readiness")
+        _verify_api_kb_runtime_view(root, journal, api_old)
     if before["telegram"]["running"]:
         start, count = tg_old["container"]["started_at"], tg_old["container"]["restart_count"]
         time.sleep(1)
