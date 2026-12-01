@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -33,6 +34,10 @@ from .document_anchor import bounded_anchor_fields
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
     prepare_prompt_domain_knowledge_candidates,
+)
+from .prompt_references import (
+    PromptReferenceRecord,
+    RenderedPromptReferences,
 )
 from .provider_capabilities import (
     BUILTIN_PROVIDER_PROFILES as BUILTIN_PROVIDER_PROFILES,
@@ -1751,6 +1756,10 @@ class TranslationPlan:
     # Never enters ``locks`` or placeholder substitution; empty keeps all prompts
     # and ``OperationIdentity`` hashes byte-for-byte identical.
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
+    # Revision of the companion ``knowledge.db`` read atomically with
+    # ``domain_knowledge_candidates`` (None when no KB candidates were retrieved).
+    # Metadata only: never enters prompt bytes or identity hashes.
+    knowledge_revision: str | None = None
 
     @property
     def direction(self) -> Direction:
@@ -1808,6 +1817,7 @@ class TranslationPlan:
             prompt_templates=self.prompt_templates,
             ambiguous=new_ambiguous,
             domain_knowledge_candidates=self.domain_knowledge_candidates,
+            knowledge_revision=self.knowledge_revision,
         )
 
 
@@ -1829,6 +1839,26 @@ def needs_speaker_label_disambiguation(
     return any(
         "speaker" in categories and len(categories) > 1
         for categories in categories_by_source.values()
+    )
+
+
+def _format_selected_domain_knowledge_block(
+    selected: Sequence[DomainKnowledgeCandidate],
+    *,
+    to_chinese: bool,
+    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
+) -> str:
+    """Format already-validated domain knowledge candidates into a prompt block."""
+    if not selected:
+        return ""
+    return (
+        templates.domain_knowledge
+        + templates.domain_knowledge_header
+        + json.dumps(
+            [candidate.as_prompt_dict(to_chinese=to_chinese) for candidate in selected],
+            ensure_ascii=False,
+        )
+        + "\n"
     )
 
 
@@ -1855,16 +1885,10 @@ def _render_domain_knowledge_block(
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
     )
-    if not selected:
-        return ""
-    return (
-        templates.domain_knowledge
-        + templates.domain_knowledge_header
-        + json.dumps(
-            [candidate.as_prompt_dict(to_chinese=to_chinese) for candidate in selected],
-            ensure_ascii=False,
-        )
-        + "\n"
+    return _format_selected_domain_knowledge_block(
+        selected,
+        to_chinese=to_chinese,
+        templates=templates,
     )
 
 
@@ -1877,6 +1901,7 @@ def render_context_instruction(
     source_text: str = "",
     locked_surfaces: Sequence[str] = (),
     extra_domain_knowledge_candidates: Sequence[object] = (),
+    preselected_domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] | None = None,
 ) -> str:
     """Render a TranslationContext-like object; texts go in as JSON strings.
 
@@ -1941,17 +1966,24 @@ def render_context_instruction(
             [reference.as_prompt_dict() for reference in selected_references],
             ensure_ascii=False,
         ) + "\n"
-    context_kb = tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
-    if context_kb or extra_domain_knowledge_candidates:
-        merged_kb = (*context_kb, *extra_domain_knowledge_candidates)
-        text += _render_domain_knowledge_block(
-            merged_kb,
-            source_text=source_text,
+    if preselected_domain_knowledge_candidates is not None:
+        text += _format_selected_domain_knowledge_block(
+            preselected_domain_knowledge_candidates,
             to_chinese=to_chinese,
             templates=templates,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=official_surfaces,
         )
+    else:
+        context_kb = tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
+        if context_kb or extra_domain_knowledge_candidates:
+            merged_kb = (*context_kb, *extra_domain_knowledge_candidates)
+            text += _render_domain_knowledge_block(
+                merged_kb,
+                source_text=source_text,
+                to_chinese=to_chinese,
+                templates=templates,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=official_surfaces,
+            )
     return text
 
 
@@ -1994,14 +2026,71 @@ def official_source_surfaces(
     return tuple(surfaces)
 
 
-def build_translation_messages(
+@dataclass(frozen=True)
+class BuiltTranslationPrompt:
+    """System/user messages paired with the exact rendered prompt references.
+
+    ``messages`` and ``rendered_references`` are assembled from the exact same
+    locks, global references, rendered scoped references, and secondary-gated
+    domain knowledge candidates so the collector never re-infers what went into
+    a prompt.
+    """
+
+    messages: tuple[dict[str, str], ...]
+    rendered_references: RenderedPromptReferences
+
+
+def _kb_candidate_identity(
+    candidate: DomainKnowledgeCandidate,
+) -> tuple[str, str, str, str, str, float]:
+    return (
+        candidate.entity_id,
+        candidate.source_surface,
+        candidate.zh,
+        candidate.en,
+        candidate.retrieval_channel,
+        float(candidate.score),
+    )
+
+
+def _pair_rendered_scoped_references(
+    scoped_refs: Sequence[TermReference],
+    scoped_lines: Sequence[str],
+    *,
+    to_chinese: bool,
+) -> tuple[tuple[TermReference, str], ...]:
+    """Pair each rendered scoped prompt line with the exact ``TermReference`` behind it.
+
+    Driven strictly by the final ``scoped_lines`` that enter the system prompt so
+    any scoped candidate filtered, deduplicated, or truncated out before rendering
+    never leaks into ``prompt_references.items``.
+    """
+    if not scoped_lines or not scoped_refs:
+        return ()
+    buckets: dict[str, deque[TermReference]] = {}
+    for ref in scoped_refs:
+        target = ref.zh if to_chinese else ref.en
+        header = f"{ref.source} = {target} ({ref.category})"
+        buckets.setdefault(header, deque()).append(ref)
+    paired: list[tuple[TermReference, str]] = []
+    for line in scoped_lines:
+        header, sep, _rest = line.partition(" — ")
+        if not sep:
+            continue
+        queue = buckets.get(header)
+        if queue:
+            paired.append((queue.popleft(), line))
+    return tuple(paired)
+
+
+def build_translation_prompt(
     plan: TranslationPlan,
     *,
     en_zh_protocol: bool = False,
     prompt_suffix: str = "",
     ambiguous_mention_exposure: AmbiguousMentionExposure = "off",
-) -> tuple[dict[str, str], ...]:
-    """Assemble the exact system/user message pair for ``plan``.
+) -> BuiltTranslationPrompt:
+    """Assemble the exact messages and structured rendered references for ``plan``.
 
     With ``ambiguous_mention_exposure="off"`` (the default) ``plan.ambiguous``
     is not read and the messages are byte-identical to a plan without it.
@@ -2023,6 +2112,10 @@ def build_translation_messages(
     scoped_lines = format_scoped_reference_lines(
         plan.locked_text, coerced_refs, to_chinese=plan.to_chinese
     )
+    rendered_scoped_pairs = _pair_rendered_scoped_references(
+        scoped_refs, scoped_lines, to_chinese=plan.to_chinese
+    )
+    rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
     needs_scope = (
         references_need_scope_instruction(coerced_refs)
         or bool(scoped_ranges)
@@ -2036,6 +2129,7 @@ def build_translation_messages(
         f"{ref.source} = {(ref.zh, ref.en)[official_index - 1]} ({ref.category})"
         for ref in global_refs
     )
+    rendered_global_refs = global_refs if reference_lines else ()
     templates = plan.prompt_templates
     if plan.to_chinese:
         placeholder_instruction = "Keep all placeholders exactly unchanged. "
@@ -2109,6 +2203,26 @@ def build_translation_messages(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
     if plan.context is not None:
+        context_kb = tuple(
+            getattr(plan.context, "domain_knowledge_candidates", ()) or ()
+        )
+        merged_kb: tuple[object, ...] = (
+            *context_kb,
+            *plan.domain_knowledge_candidates,
+        )
+    else:
+        merged_kb = plan.domain_knowledge_candidates
+    selected_kb: tuple[DomainKnowledgeCandidate, ...] = (
+        prepare_prompt_domain_knowledge_candidates(
+            plan.prepared_text,
+            merged_kb,
+            locked_surfaces=locked_source_surfaces,
+            reference_surfaces=official_surfaces,
+        )
+        if merged_kb
+        else ()
+    )
+    if plan.context is not None:
         system_content += render_context_instruction(
             plan.context,
             to_chinese=plan.to_chinese,
@@ -2116,25 +2230,98 @@ def build_translation_messages(
             official_surfaces=official_surfaces,
             source_text=plan.prepared_text,
             locked_surfaces=locked_source_surfaces,
-            extra_domain_knowledge_candidates=plan.domain_knowledge_candidates,
+            preselected_domain_knowledge_candidates=selected_kb,
         )
-    elif plan.domain_knowledge_candidates:
-        kb_block = _render_domain_knowledge_block(
-            plan.domain_knowledge_candidates,
-            source_text=plan.prepared_text,
+    elif selected_kb:
+        kb_block = _format_selected_domain_knowledge_block(
+            selected_kb,
             to_chinese=plan.to_chinese,
             templates=templates,
-            locked_surfaces=locked_source_surfaces,
-            reference_surfaces=official_surfaces,
         )
         if kb_block:
             system_content += "\n" + kb_block
     if prompt_suffix:
         system_content += prompt_suffix
-    return (
+
+    rendered_items: list[PromptReferenceRecord] = []
+    for lock in plan.locks:
+        source = lock[lock_source_index]
+        rendered_items.append(
+            PromptReferenceRecord(
+                kind="locked_term",
+                source=source,
+                zh=lock[1],
+                en=lock[2],
+            )
+        )
+    for ref in (*rendered_global_refs, *rendered_scoped_refs):
+        rendered_items.append(
+            PromptReferenceRecord(
+                kind="dictionary_reference",
+                source=ref.source,
+                zh=ref.zh,
+                en=ref.en,
+                category=ref.category,
+            )
+        )
+    for candidate in selected_kb:
+        rendered_items.append(
+            PromptReferenceRecord(
+                kind="domain_knowledge",
+                source=candidate.source_surface,
+                zh=candidate.zh,
+                en=candidate.en,
+                entity_id=candidate.entity_id,
+                entity_type=candidate.entity_type,
+                trust_tier=candidate.trust_tier,
+                retrieval_channel=candidate.retrieval_channel,
+                gloss=candidate.context_gloss or None,
+            )
+        )
+
+    effective_kb_revision: str | None = None
+    if plan.knowledge_revision is not None and selected_kb and plan.domain_knowledge_candidates:
+        retrieved_keys = {
+            _kb_candidate_identity(candidate)
+            for candidate in plan.domain_knowledge_candidates
+        }
+        if any(
+            _kb_candidate_identity(candidate) in retrieved_keys
+            for candidate in selected_kb
+        ):
+            effective_kb_revision = plan.knowledge_revision
+
+    messages = (
         {"role": "system", "content": system_content},
         {"role": "user", "content": plan.locked_text},
     )
+    return BuiltTranslationPrompt(
+        messages=messages,
+        rendered_references=RenderedPromptReferences(
+            items=tuple(rendered_items),
+            knowledge_revision=effective_kb_revision,
+        ),
+    )
+
+
+def build_translation_messages(
+    plan: TranslationPlan,
+    *,
+    en_zh_protocol: bool = False,
+    prompt_suffix: str = "",
+    ambiguous_mention_exposure: AmbiguousMentionExposure = "off",
+) -> tuple[dict[str, str], ...]:
+    """Assemble the exact system/user message pair for ``plan``.
+
+    With ``ambiguous_mention_exposure="off"`` (the default) ``plan.ambiguous``
+    is not read and the messages are byte-identical to a plan without it.
+    """
+    return build_translation_prompt(
+        plan,
+        en_zh_protocol=en_zh_protocol,
+        prompt_suffix=prompt_suffix,
+        ambiguous_mention_exposure=ambiguous_mention_exposure,
+    ).messages
 
 
 @dataclass(frozen=True)
@@ -2243,6 +2430,7 @@ class TranslationRequestSpec:
     effort_passthrough: bool = False
     reasoning_decision: ReasoningDecision | None = None
     term_planning: TermPlanningMetadata | None = None
+    rendered_prompt_references: RenderedPromptReferences = RenderedPromptReferences()
 
     @property
     def resolved_requested_effort(self) -> ConcreteThinkingMode:
@@ -2488,12 +2676,13 @@ def build_translation_request_spec(
     resolved_model = (
         llm_transport.resolve_llm_config()[2] if model is None else model
     )
-    messages = build_translation_messages(
+    built_prompt = build_translation_prompt(
         plan,
         en_zh_protocol=policy.en_zh_protocol,
         prompt_suffix=prompt_suffix,
         ambiguous_mention_exposure=policy.ambiguous_mention_exposure,
     )
+    messages = built_prompt.messages
     term_planning = plan.term_planning_metadata()
     if thinking_mode_override is not None:
         signals = extract_reasoning_complexity_signals(
@@ -2548,6 +2737,7 @@ def build_translation_request_spec(
         effort_passthrough=effort_resolution.passthrough,
         reasoning_decision=reasoning_decision,
         term_planning=term_planning,
+        rendered_prompt_references=built_prompt.rendered_references,
     )
 
 

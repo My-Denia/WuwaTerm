@@ -1,6 +1,6 @@
 # ADR 0025: Knowledge query evidence and prompt references
 
-- Status: Accepted for query evidence (`POST /v1/knowledge/query`); prompt references section reserved for K2
+- Status: Accepted (Part 1 query evidence in K1; Part 2 prompt references in K2)
 - Date: 2026-12-01
 - Related: `MY-18`,
   [ADR 0006](0006-dictionary-first-before-llm.md),
@@ -37,9 +37,10 @@ ADR:
    `source_provenance` and per-hit `source_file`, `source_id`, `match_reason`,
    `contexts`, and `relations`, without changing request parameters, capability
    names, retrieval ranking, `score`, or `knowledge.db` schema.
-2. **Translation prompt references (reserved for K2).** Opt-in reporting of the
-   exact locks, dictionary references, and soft knowledge references rendered
-   into model prompts, added in a follow-up PR once K1 is on `main`.
+2. **Translation prompt references (implemented in K2).** Opt-in reporting of
+   the exact locks, dictionary references, and soft knowledge references
+   rendered into model prompts via `include_prompt_references: true`
+   (`prompt-references-v1`).
 
 ## Part 1: Knowledge Query Evidence (`POST /v1/knowledge/query`)
 
@@ -124,18 +125,115 @@ section records the invariants the schema alone cannot enforce.
      48 KiB.
 - Hits are never deleted, and hit ordering and `score` remain unchanged.
 
-## Part 2: Prompt References (Reserved for K2)
+## Part 2: Prompt References (`POST /v1/translations`, `prompt-references-v1`)
 
-*Reserved for Core PR K2 (`feat/prompt-references`, `prompt-references-v1`):*
-this section will document the opt-in `include_prompt_references` request flag
-and the `prompt_references` response payload recording rendered locks,
-dictionary references, and soft knowledge references per upstream model call.
+The machine-readable schema is published in `docs/api/openapi.json`. This
+section records the behavioral invariants that the schema alone cannot enforce.
+
+### Opt-in request & capability contract
+
+- `POST /v1/translations` accepts top-level `include_prompt_references: bool = false`.
+  It is deliberately placed at the top level of `TranslationRequestBody` (never
+  inside `TranslationContextBody`, which uses `extra="forbid"`) so older Core
+  servers safely ignore it.
+- `GET /v1/capabilities` advertises `prompt-references-v1` regardless of whether
+  a companion `knowledge.db` is mounted or an LLM is configured (no-model stages
+  such as `exact`, `fuzzy`, `noop`, and `dictionary_fallback` validly return
+  empty `prompt_references` arrays when opted in).
+- When `include_prompt_references` is omitted or `false`, no collector is
+  created, prompts and transport options are unchanged, `RequestIdentity`,
+  `OperationIdentity`, and `FINGERPRINT_VERSION` are byte-for-byte unchanged,
+  plain-text responses keep their exact 5 keys, and protected responses keep
+  their exact existing keys.
+
+### Response contract and non-claims
+
+When `include_prompt_references` is `true`, the response includes:
+
+- `calls[]`: `{index, attempt_kind, outcome, knowledge_revision}`
+  - `attempt_kind` is `"initial" | "timeout_fallback" | "paragraph_repair"`.
+  - `outcome` is `"response_received"` (the transport returned content; this
+    does **not** claim post-validation passed or that the output was adopted) or
+    `"failed"` (transport raised an exception, timed out, or was cancelled,
+    preserving the original exception).
+  - `knowledge_revision` is the 64-hex SHA-256 revision read under the same
+    `KnowledgeRuntime` lock as the retrieved candidates, or `null` when no
+    companion KB candidates were written into that call's prompt. The server
+    never re-queries `KnowledgeRuntime.status()` at response time, so a KB swap
+    between segments or retries records each call's exact revision.
+- `items[]`: deduplicated across calls with sorted unique `call_indexes[]`:
+  - `kind`: `"locked_term" | "dictionary_reference" | "domain_knowledge"`.
+  - `source`, `zh`, `en`, plus `category` (for `dictionary_reference`),
+    `entity_id`, `entity_type`, `trust_tier`, `retrieval_channel`, and rendered
+    `gloss` (for `domain_knowledge`). Inapplicable fields are `null`.
+- `knowledge_revisions[]`: distinct non-null KB revisions observed across
+  retained `calls`, in first-seen order.
+- `truncated`: `true` when any call, item, or gloss was trimmed (or omitted on
+  oversized ordinary translation) to stay within bounds.
+- Excluded by contract: random lock placeholders (`__WUWA_TERM_...__`), raw
+  prompt text, source snippets (`ONLY at:` / `NOT at:`), retrieval `score`, and
+  `used_for_result`.
+
+### Single-source assembly, capture point, and isolation
+
+- `build_translation_prompt()` in `src/wuwaterm/translation_plan.py` assembles
+  locks, global dictionary references, rendered scoped references, and
+  secondary-gated `prepare_prompt_domain_knowledge_candidates` survivors (with
+  final gloss truncation and merged context+plan candidates) into one
+  structured result shared by `build_translation_messages()` and the collector.
+  The collector never re-infers prompt contents.
+- Calls are registered in `src/wuwaterm/sentence.py` (`_call_llm_async_with_client`)
+  only after request construction succeeds and immediately before calling
+  `llm_transport.post_chat_completion()`. Requests rejected before transport
+  (e.g., `before_llm_call` guards, budget exhaustion, invalid reference ranges)
+  record zero calls.
+- Each opted-in request binds a fresh `PromptReferenceCollector` in a
+  `contextvars.ContextVar` (`collect_prompt_references()`) and unconditionally
+  resets it in `finally`, preventing cross-request leakage under concurrency.
+- Collectors never log, never write to disk, and never write into
+  `request_trace`. `wuwaterm_api` accesses prompt-reference entrypoints solely
+  through `wuwaterm.application`.
+
+### Wire-size and count bounds
+
+- Hard count ceilings: at most `64` calls (`PROMPT_REFERENCES_MAX_CALLS`) and
+  `128` items (`PROMPT_REFERENCES_MAX_ITEMS`).
+- Byte ceilings are measured and closed-loop verified against the final compact
+  serialized UTF-8 JSON (accounting for multi-byte Unicode such as 4-byte emoji
+  and JSON string escaping):
+  - Ordinary plain-text translation (`allow_long_text=false`, non-protected):
+    complete HTTP JSON response `<= 60 KiB` (`61,440` UTF-8 bytes).
+  - Protected and long-text (`allow_long_text=true`) translations: attached
+    `prompt_references` JSON object `<= 32 KiB` (`32,768` UTF-8 bytes).
+- Whenever count ceilings or byte budgets are exceeded, trimming proceeds in
+  this exact deterministic order and sets `truncated: true`, without ever
+  truncating translation `text` or segments:
+  1. Cap `calls` at `max_calls` (keeping earliest calls, pruning orphaned
+     `call_indexes`, and dropping items with no surviving call index), then cap
+     `items` at `max_items` (dropping lowest-priority items first).
+  2. On ordinary plain-text translation, if the base response with empty
+     truncated `prompt_references` already exceeds `61,440` UTF-8 bytes, return
+     empty `calls`, `items`, and `knowledge_revisions` with `truncated: true`.
+  3. Shorten `gloss` on `domain_knowledge` items from last to first.
+  4. Drop `items` one by one in fixed priority order (last to first within each
+     kind): `domain_knowledge`, then `dictionary_reference`, then `locked_term`.
+  5. Drop `calls` from last to first (recomputing `knowledge_revisions`).
+  6. Closed-loop verify the final serialized UTF-8 JSON satisfies the active
+     byte ceiling (falling back to empty truncated arrays if still over budget).
 
 ## Evidence
 
-- Batched evidence queries and query-specific hit types:
+- Batched evidence queries and query-specific hit types (K1):
   `src/wuwaterm/knowledge_db.py`, `src/wuwaterm/knowledge_runtime.py`
-- Application facade cleanup and HTTP bounded response shaping:
-  `src/wuwaterm/application.py`, `src/wuwaterm_api/app.py`
+- Per-request prompt reference collector, single-source prompt assembly, and
+  lock-consistent KB revision propagation (K2):
+  `src/wuwaterm/prompt_references.py`, `src/wuwaterm/translation_plan.py`,
+  `src/wuwaterm/sentence.py`, `src/wuwaterm/knowledge_runtime.py`
+- Application facade, architecture boundary registration, and HTTP bounded
+  response shaping:
+  `src/wuwaterm/application.py`, `src/wuwaterm_api/app.py`,
+  `scripts/check_architecture_boundaries.py`
 - Machine-readable contract: `docs/api/openapi.json`
-- Verification tests: `tests/test_rag_runtime_closure.py`, `tests/test_api.py`
+- Verification tests: `tests/test_prompt_references.py`,
+  `tests/test_translation_plan.py`, `tests/test_rag_runtime_closure.py`,
+  `tests/test_api.py`

@@ -103,6 +103,24 @@ from .knowledge_runtime import (
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     KnowledgeUnavailableError as KnowledgeUnavailableError,
 )
+from .prompt_references import (
+    PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES as PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
+    PROMPT_REFERENCES_MAX_CALLS as PROMPT_REFERENCES_MAX_CALLS,
+    PROMPT_REFERENCES_MAX_ITEMS as PROMPT_REFERENCES_MAX_ITEMS,
+    PROMPT_REFERENCES_MAX_RESPONSE_BYTES as PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
+    PromptCallAttemptKind as PromptCallAttemptKind,
+    PromptCallOutcome as PromptCallOutcome,
+    PromptReferenceCall as PromptReferenceCall,
+    PromptReferenceCollector as PromptReferenceCollector,
+    PromptReferenceItem as PromptReferenceItem,
+    PromptReferenceKind as PromptReferenceKind,
+    PromptReferenceRecord as PromptReferenceRecord,
+    PromptReferencesSnapshot as PromptReferencesSnapshot,
+    RenderedPromptReferences as RenderedPromptReferences,
+    collect_prompt_references as collect_prompt_references,
+    current_prompt_reference_collector as current_prompt_reference_collector,
+    project_prompt_references as project_prompt_references,
+)
 from .sentence import (
     BUDGET_EXHAUSTED_NOTICE,
     DEFAULT_LLM_MAX_CONCURRENCY,
@@ -142,6 +160,7 @@ ServiceCapability = Literal[
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
     "long-text-translation-v1",
+    "prompt-references-v1",
     "protected-translation-v1",
     "semantic-review-v1",
     "structure-check-v1",
@@ -1600,6 +1619,9 @@ CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = (
     "knowledge-retrieval-v1"
 )
 CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
+CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = (
+    "prompt-references-v1"
+)
 
 
 def build_knowledge_runtime(
@@ -1658,8 +1680,9 @@ def service_capabilities(
 
     A capability is listed only when it actually works, so a client can turn a
     feature on from this list alone. ``ambiguous-mention-v1``,
-    ``dictionary-fallback-v1``, ``dictionary-identity-v1`` and
-    ``structure-check-v1`` need no model, so they are always listed.
+    ``dictionary-fallback-v1``, ``dictionary-identity-v1``,
+    ``prompt-references-v1`` and ``structure-check-v1`` need no model and do
+    not depend on KB availability, so they are always listed.
     ``long-text-translation-v1``, ``protected-translation-v1`` and
     ``translation-context-v1`` need a configured model; ``semantic-review-v1``
     also needs ``WUWATERM_SEMANTIC_REVIEW_ENABLED``. ``knowledge-retrieval-v1``
@@ -1670,6 +1693,7 @@ def service_capabilities(
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
         CAPABILITY_DICTIONARY_FALLBACK,
         CAPABILITY_DICTIONARY_IDENTITY,
+        CAPABILITY_PROMPT_REFERENCES,
         CAPABILITY_STRUCTURE_CHECK,
     ]
     if knowledge_retrieval_available:

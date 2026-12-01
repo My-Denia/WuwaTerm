@@ -777,6 +777,7 @@ def test_capabilities_always_list_ambiguous_mention(tmp_path, sample_db, monkeyp
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
         "dictionary-fallback-v1",
         "dictionary-identity-v1",
+        "prompt-references-v1",
         "structure-check-v1",
     )
     app, store = build_client_app(tmp_path, sample_db)
@@ -787,6 +788,7 @@ def test_capabilities_always_list_ambiguous_mention(tmp_path, sample_db, monkeyp
         "ambiguous-mention-v1",
         "dictionary-fallback-v1",
         "dictionary-identity-v1",
+        "prompt-references-v1",
         "structure-check-v1",
     ]
 
