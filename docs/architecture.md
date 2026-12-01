@@ -303,7 +303,7 @@ scripts/build_knowledge_vectors.py
 |-------|---------|-----------------|
 | Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_runtime`, `lookup`, `native_kernel`, `normalize`, `models`, `retrieval_vector`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
 | Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `retrieval_vector`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
-| Domain + provider | `sentence`, `provider_capabilities`, `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
+| Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Presentation (chat) | *(retired from Core; standalone `WuwaTerm-Telegram`)* | — |
@@ -321,11 +321,20 @@ joint span-coverage and single-character CJK gating, and budget caps;
 read-only SQLite companion schema and Lexical RAG reader bound fail-closed to
 `terms_db_revision`; `knowledge_runtime` sits in `DOMAIN_CORE` (also forbidden
 to `PURE_MATCHING`) as the thread-safe runtime cache that re-validates
-`terms_db_revision` on `terms.db` or `knowledge.db` changes, degrades safely
-with sanitized warnings (never leaking paths), dynamically controls
-`knowledge-retrieval-v1`, backs `POST /v1/knowledge/query`, and feeds both
-plain-text and `translate_protected_async` visible-text soft RAG retrieval
-through `application` and `sentence`; `retrieval_vector` sits in `DOMAIN_CORE`
+`terms_db_revision` on `terms.db` or `knowledge.db` changes, atomically binds
+the open reader and SHA-256 revision, degrades safely with sanitized warnings
+(never leaking paths), dynamically controls `knowledge-retrieval-v1`, backs
+`POST /v1/knowledge/query` (returning `source_provenance`, `match_reason`,
+bounded bilingual `contexts`, and 1-hop `relations` within a 48 KiB wire
+budget; see [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)),
+and feeds both plain-text and `translate_protected_async` visible-text soft RAG
+retrieval through `application` and `sentence`; `prompt_references` sits in
+`DOMAIN_LLM` and records per-request locks, dictionary references, and soft
+domain-knowledge references from `translation_plan.build_translation_prompt`
+when callers opt into `include_prompt_references: true` (`prompt-references-v1`,
+never logged or written to disk; see
+[ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md));
+`retrieval_vector` sits in `DOMAIN_CORE`
 (also forbidden to `PURE_MATCHING`) as the optional pluggable vector backend and deterministic RRF
 fuser, defaulting to zero third-party ML dependencies (INT8 memmap over stdlib
 `mmap` when `numpy` is absent) and degrading fail-closed to pure Lexical RAG on
@@ -533,7 +542,7 @@ Channel path is always auto-detected direction; it does not accept command
 |------|-----|
 | Exact dictionary hit (`lookup_exact` + early returns in the shared pipeline) | Official string from SQLite |
 | Fuzzy dictionary short answers (`_fuzzy_dictionary_answer`) | DB-only |
-| `GET /v1/terms`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval (`knowledge-retrieval-v1`), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), and probes only |
+| `GET /v1/terms`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), and probes only |
 | Unauthorized / rate-limited / malformed HTTP requests | Rejected before translation work |
 | LLM env incomplete | Core HTTP API refuses with `llm_unavailable` (`503`); offline `SentenceTranslator` library/CLI callers fall back to deterministic term substitution without inventing terms |
 
@@ -541,7 +550,7 @@ Channel path is always auto-detected direction; it does not accept command
 
 | Path | What leaves the process | Notes |
 |------|-------------------------|-------|
-| `POST /v1/translations` (and standalone `WuwaTerm-Telegram` / CLI callers invoking Core's `translate_request_async`) | The source text (up to 2,000 characters per request) with official terms as contextual references | One shared pipeline, only after a dictionary miss |
+| `POST /v1/translations` (and standalone `WuwaTerm-Telegram` / CLI callers invoking Core's `translate_request_async`) | The source text (up to 2,000 characters per request) with official terms as contextual references | One shared pipeline, only after a dictionary miss. Passing top-level `include_prompt_references: true` (`prompt-references-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)) returns bounded `prompt_references` without changing prompts or default responses |
 | `POST /v1/semantic-reviews` (`semantic-review-v1`) | Both the source segment **and** the translation, plus read-only context and human precedents | Experimental and off by default (`WUWATERM_SEMANTIC_REVIEW_ENABLED`). At most one model call per request (none for two blank sides), sharing the translation budget, concurrency limit and per-device limit. Listed in `GET /v1/capabilities` only when switched on and a model is configured. See [ADR 0018](adr/0018-semantic-review.md) |
 | `POST /v1/translations` with `context` (`translation-context-v1`) | The text, plus the previous segment and human precedents the request names | Opt-in per request; without `context` the request and prompt are unchanged. Core's own long-text path sends the previous segment the same way. See [ADR 0019](adr/0019-document-context-and-human-precedents.md) |
 | `POST /v1/translations` with a `document_anchor` or `user_glossary_references` in `context` | The bounded document anchor, and matched `wuwaterm-termbase-v1` entries | Not on the wire: the two members exist on Core's `TranslationContext` for opt-in clients and offline evaluation, hold at most 280 scalars and 16 entries, and render only when set. A user entry never becomes a placeholder lock and loses to an official surface in the same segment. See [ADR 0021](adr/0021-local-user-termbase.md) |
@@ -565,7 +574,8 @@ segmentation and bilingual pairing for clients follow
 
 | Kind | Location | Mutability | Notes |
 |------|----------|------------|-------|
-| Terminology SQLite | `data/terms.db` (Compose: `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline; promoted by `deploy/vps-update.sh` ([ADR 0004](adr/0004-sqlite-terminology-data.md), [ADR 0008](adr/0008-candidate-verification-and-transactional-deployment.md)) |
+| Terminology SQLite | `data/terms.db` (Compose: `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline; promoted by `deploy/vps-update.sh` or `deploy/product-update.sh full-update` ([ADR 0004](adr/0004-sqlite-terminology-data.md), [ADR 0008](adr/0008-candidate-verification-and-transactional-deployment.md)) |
+| Companion knowledge SQLite (optional) | `data/knowledge.db` (`WUWATERM_API_KNOWLEDGE_DB_PATH`, `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline against the same `terms.db` revision and upstream `source_commit`; promoted atomically alongside `terms.db` via `deploy/vps-update.sh` or `deploy/product-update.sh full-update --candidate-kb` |
 | Device credential store | `state-api/devices.db` | Mutable, operator-written | Sibling of any legacy or standalone Telegram `state/` directory; created by the operator path only, never by a request ([ADR 0010](adr/0010-device-principal-authentication.md)) |
 | Legacy / standalone Telegram chat state | `state/chat_settings.json`, `state/channel_replies.json` (owned by standalone `WuwaTerm-Telegram`; legacy Core `v0.16.0` layout preserved for migration/rollback) | Mutable | Not mounted or accessed by `wuwaterm-api` ([ADR 0005](adr/0005-file-backed-single-instance-state.md)) |
 | Rate limiters, model budgets, credential pool | Process memory, inside `wuwaterm-api` | Mutable, lost on restart | Per-process only; never shared with external products |

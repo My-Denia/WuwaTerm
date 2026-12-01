@@ -119,12 +119,22 @@ deploy/product-update.sh --root "$PWD" update --components both \
 deploy/product-update.sh --root "$PWD" full-update --candidate-db /path/to/candidate.db \
   --components none --compose-executable /path/to/docker-compose
 
+# Full dual-DB update (terms.db + companion knowledge.db) without changing images
+deploy/product-update.sh --root "$PWD" full-update --candidate-db /path/to/candidate.db \
+  --candidate-kb /path/to/candidate-knowledge.db \
+  --components none --compose-executable /path/to/docker-compose
+
 # Full database update with component image updates
 deploy/product-update.sh --root "$PWD" full-update --candidate-db /path/to/candidate.db \
   --components api \
   --api-artifact .deployments/artifacts/acquisitions/<api-acquisition-id>.json \
   --compose-executable /path/to/docker-compose
 ```
+
+On a dual-DB host (`WUWATERM_API_KNOWLEDGE_DB_PATH` set in `wuwaterm-api`),
+`full-update` resolves `--candidate-kb` and `--allow-knowledge-degrade` across
+the `swap` / `install` / `keep` / `degrade` matrix; see
+[Companion `knowledge.db` dual-DB atomic updates](deployment.md#companion-knowledgedb-dual-db-atomic-updates-on-product-updatesh-full-update).
 
 ### 5. Recovery
 
@@ -142,10 +152,16 @@ deploy/product-update.sh --root "$PWD" recover-probe --probe-id <probe-id> \
 ## Preserved-state cutover and metadata schemas
 
 Runtime updates preserve the database and current component running states. API
-updates only substitute the image; they do not migrate API configuration. Schema
-5 translates the retained recipe in place and preserves existing state bindings
-and leaf symlinks without cross-path state relocation, while Schema 4 / Protocol
-1 records remain readable for inspection.
+updates only substitute the image; they do not migrate API configuration.
+Single-DB Protocol-2 updates emit **schema-3 product manifests** and **schema-5
+full/runtime journals**; dual-DB updates (and subsequent runtime updates or
+`refresh-runtime-options` on a schema-4 host) emit **schema-4 product
+manifests** (recording `knowledge_database` or `null` when explicitly degraded)
+and **schema-6 full/runtime journals**, verifying companion `knowledge.db`
+identity and container mounts on activation and rollback. Protocol-2 updates
+translate the retained recipe in place and preserve existing state bindings and
+leaf symlinks without cross-path state relocation, while historical schema-2
+manifests and Schema 4 / Protocol 1 records remain readable for inspection.
 
 Schema 4 metadata adoption records installed Compose service configurations and
 admits a Telegram state path whose final entry is an existing bounded, singly
@@ -213,7 +229,11 @@ saved-source recovery. `component_inspect.py` reads deployment metadata,
 `component_adopt_probe.py` owns durable legacy-version probes.
 
 `component_journal_runtime.py` and `component_journal_full.py` parse and validate
-their respective transaction records. `component_handoff.py` verifies the
+their respective transaction records (including schema-6 dual-DB journals while
+retaining read-only compatibility with earlier schemas). `component_full_db.py`
+handles dual-DB staging, `verify_knowledge_db.py` parity checks, atomic
+`knowledge.db`-first promotion / `terms.db`-first rollback ordering, and
+container-side KB probes. `component_handoff.py` verifies the
 immutable predecessor and syncs the durable cross-kind markers;
 `component_handoff_finish.py` retires a verified predecessor after admission.
 Those two are deliberately split: the primitives must stay below

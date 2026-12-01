@@ -1,11 +1,18 @@
 # translatebot Project Rules
 
 Project-scoped addendum to the owner's shared rules; angle-bracket paths are
-placeholders resolved from local Git configuration and host bindings. Deploy
-needs separate current authorization. A fast-forward push on the same PR branch
-that only fixes a confirmed in-scope review finding is already authorized; that
-never covers force-push, history rewrite, a wider scope, deploy, or a production
-change.
+placeholders resolved from local Git configuration and host bindings. Under the
+owner's shared rules (`principles.md` §3 and `owner-preferences.md` §9),
+deploying Core services to the owner's own hosts is part of the default
+workflow; this project addendum does not add a separate approval gate on top of
+those shared rules, and deployment is not a merge condition for PRs. Public Web
+(Sites) deployment remains owner-operated. Deleting production data,
+credentials, spending, force-push, and history rewrite remain governed by the
+owner's shared rules. A fast-forward push on the same PR branch that only fixes
+a confirmed in-scope review finding is already authorized; that never covers
+force-push, history rewrite, or a wider scope. Any VPS deployment must still
+satisfy all pre-deploy and post-deploy verification checks in
+[VPS Deployments](#vps-deployments).
 
 ## Code Review Rules
 

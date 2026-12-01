@@ -96,7 +96,7 @@ Telegram 命令与 HTTP API 共用同一个词典优先的应用层，公测站�
 
 ### HTTP API
 
-版本化的 `/v1` 路由覆盖术语、翻译与审校，统一使用可吊销的设备令牌认证。仓库内的接口契约文件是 [`docs/api/openapi.json`](docs/api/openapi.json)，自建部署指南里有[第一次查词与翻译](docs/self-hosting.md#first-lookup-first-translation)的完整示例。
+版本化的 `/v1` 路由覆盖术语、翻译（支持按需 `include_prompt_references: true` 返回 `prompt_references` 提示词参考记录）、审校、结构检查以及可选伴生知识库查询（`/v1/knowledge/query`，返回来源溯源、命中原因、双语上下文与 1-hop 关系），统一使用可吊销的设备令牌认证。仓库内的接口契约文件是 [`docs/api/openapi.json`](docs/api/openapi.json)，自建部署指南里有[第一次查词与翻译](docs/self-hosting.md#first-lookup-first-translation)的完整示例。
 
 ## 文档
 
