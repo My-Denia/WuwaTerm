@@ -390,6 +390,130 @@ jobs:
               )
           PYDUALDB
 
+  component-full-docker:
+    name: component full dual-DB Docker acceptance (${{ matrix.shard }})
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [single-normal, single-recovery, dual-db]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Verify exact HEAD checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - name: Install pinned standalone Docker Compose v5.8.1 (with env_file config --hash fix)
+        env:
+          COMPOSE_VERSION: v5.8.1
+          COMPOSE_SHA256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+        run: |
+          set -euo pipefail
+          # ubuntu-latest ships Compose 2.38.2, which hits docker/compose#14001
+          # (config --hash skips env_file resolution, fixed in Compose v5.5.0).
+          dest="$RUNNER_TEMP/docker-compose-${COMPOSE_VERSION}"
+          curl -fsSL -o "$dest" "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+          echo "${COMPOSE_SHA256}  ${dest}" | sha256sum -c -
+          chmod 0555 "$dest"
+          "$dest" version
+          echo "DOCKER_COMPOSE_BIN=$dest" >> "$GITHUB_ENV"
+      - name: Prepare fresh protocol-2 Docker acceptance cases for shard
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          case "$SHARD" in
+            single-normal)
+              CASES="normal-running,normal-stopped"
+              ;;
+            single-recovery)
+              CASES="handoff-runtime-to-full,handoff-full-to-runtime,crash-promotion"
+              ;;
+            dual-db)
+              CASES="dual-db-lifecycle,dual-db-crash-kb-only,dual-db-install-keep-degrade"
+              ;;
+            *)
+              echo "unknown shard: $SHARD" >&2
+              exit 2
+              ;;
+          esac
+          python tests/prepare_component_full_docker_cases.py --out goal-runs/full3-implementation --cases "$CASES"
+          python - goal-runs/full3-implementation/cases.json "$EXPECTED_HEAD" "$CASES" <<'PYCASES'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding='utf-8'))
+          expected_head = sys.argv[2]
+          expected_cases = sorted(c for c in sys.argv[3].split(',') if c)
+          if data.get('source_commit') != expected_head:
+              raise SystemExit(
+                  f"cases.json source_commit {data.get('source_commit')} != {expected_head}"
+              )
+          actual_cases = sorted(data.get('cases', {}).keys())
+          if actual_cases != expected_cases:
+              raise SystemExit(f"cases.json cases {actual_cases} != {expected_cases}")
+          print(f"cases.json verified for exact HEAD {expected_head} ({len(actual_cases)} cases: {actual_cases})")
+          PYCASES
+      - name: Run real Docker FULL5/FULL6 acceptance shard
+        env:
+          PYTHONUNBUFFERED: "1"
+          SHARD: ${{ matrix.shard }}
+          WUWATERM_FULL3_DOCKER_TEST: "1"
+          WUWATERM_FULL3_DOCKER_CASES: ${{ github.workspace }}/goal-runs/full3-implementation/cases.json
+        run: |
+          set -euo pipefail
+          case "$SHARD" in
+            single-normal)
+              EXPECTED_TESTS=2
+              TARGETS=(
+                "tests/test_component_full_docker.py::test_normal_cli_adopt_full_runtime_full"
+              )
+              ;;
+            single-recovery)
+              EXPECTED_TESTS=3
+              TARGETS=(
+                "tests/test_component_full_docker.py::test_cross_kind_handoff_recovery_uses_saved_a"
+                "tests/test_component_full_docker.py::test_promotion_interruption_recovers_saved_a_with_recorded_compose"
+              )
+              ;;
+            dual-db)
+              EXPECTED_TESTS=3
+              TARGETS=(
+                "tests/test_component_full_docker.py::test_dual_db_lifecycle_swap_runtime_and_crash_rollback"
+                "tests/test_component_full_docker.py::test_dual_db_kb_only_promotion_crash_recovers_old_new"
+                "tests/test_component_full_docker.py::test_dual_db_degrade_runtime_null_install_rollback_and_keep"
+              )
+              ;;
+            *)
+              echo "unknown shard: $SHARD" >&2
+              exit 2
+              ;;
+          esac
+          timeout -k 15 15m python -u -m pytest -vv -rs --tb=short --durations=0 "${TARGETS[@]}" --junitxml="$RUNNER_TEMP/component-full-docker.xml"
+          python - "$RUNNER_TEMP/component-full-docker.xml" "$EXPECTED_TESTS" "$SHARD" <<'PYFULLDOCKER'
+          import sys, xml.etree.ElementTree as ET
+          suites = list(ET.parse(sys.argv[1]).getroot().iter('testsuite'))
+          expected_tests = int(sys.argv[2])
+          shard = sys.argv[3]
+          tests = sum(int(s.attrib.get('tests', 0)) for s in suites)
+          skipped = sum(int(s.attrib.get('skipped', 0)) for s in suites)
+          failures = sum(int(s.attrib.get('failures', 0)) for s in suites)
+          errors = sum(int(s.attrib.get('errors', 0)) for s in suites)
+          print(f"component-full-docker ({shard}): tests={tests}/{expected_tests} skipped={skipped} failures={failures} errors={errors}")
+          if tests != expected_tests or skipped != 0 or failures != 0 or errors != 0:
+              raise SystemExit(
+                  f"component-full-docker ({shard}) did not run cleanly: tests={tests} expected={expected_tests} skipped={skipped} failures={failures} errors={errors}"
+              )
+          PYFULLDOCKER
+
   receipt:
     name: validated source
     needs: [source, test, lock, web-contract, windows-contract, historical-windows, package, deploy-boundary]

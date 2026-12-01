@@ -259,36 +259,30 @@ differs from the previous record, so run the refresh again after fixing the
 cause. If the command was interrupted, run `recover --transaction-id <id>`
 with the ID that `inspect` reports, then run the refresh again.
 
-### Companion `knowledge.db` check on `product-update.sh full-update`
+### Companion `knowledge.db` dual-DB atomic updates on `product-update.sh full-update`
 
-When an adopted host runs `deploy/product-update.sh --root <root> full-update --candidate-db <candidate>`
-with an installed `wuwaterm-api` container whose live environment sets
-`WUWATERM_API_KNOWLEDGE_DB_PATH`, preparation inspects the mapped host companion
-database before writing any transaction journal or stopping containers:
+When an adopted host runs `deploy/product-update.sh --root <root> full-update --candidate-db <candidate>`,
+preparation inspects the installed `wuwaterm-api` container's live environment
+(`WUWATERM_API_KNOWLEDGE_DB_PATH`) before writing any transaction journal or stopping containers,
+and resolves the 6-row matrix below:
 
-- If `WUWATERM_API_KNOWLEDGE_DB_PATH` is unset or empty (single-DB deployment),
-  the check is a no-op and existing behaviour is unchanged.
-- If the companion `knowledge.db` exists as a regular file without symlinks or
-  SQLite sidecars and its `terms_db_revision` matches the candidate `terms.db`,
-  preparation proceeds normally.
-- If the companion `knowledge.db` is missing, unreadable, unmappable, or its
-  `terms_db_revision` does not match the candidate `terms.db`, preparation fails
-  closed before creating a journal (and discards its owned candidate copy). Two
-  exits are supported on an adopted host:
-  1. Build and place a matching `knowledge.db` at the host path reported in the
-     error first with
-     `wuwaterm build-kb --data-dir <data-dir> --db <host-kb-path> --terms-db <candidate> --atomic`
-     (or the `wuwaterm-builder build-kb` container command above, passing a path
-     accessible under `/app/data` when `--candidate-db` sits outside `data/`)
-     and re-run `full-update`. Note: because the schema-5 transaction journal
-     manages `terms.db` only, if you replace `knowledge.db` ahead of time via
-     this exit and `full-update` subsequently rolls back to the old `terms.db`,
-     `knowledge.db` is not restored automatically and `wuwaterm-api` safely
-     degrades to dictionary-only mode until you rebuild or restore a matching
-     `knowledge.db`.
-  2. Pass `--allow-knowledge-degrade` to `full-update` to print a warning and
-     proceed; `wuwaterm-api` then degrades safely to dictionary-only mode until
-     a matching `knowledge.db` is installed.
+| Host `WUWATERM_API_KNOWLEDGE_DB_PATH` | `--candidate-kb <path>` | Existing `knowledge.db` | Result |
+| --- | --- | --- | --- |
+| Unset / empty (single-DB) | Omitted | N/A | Single-DB update: emits **schema-3 manifest** and **schema-5 full journal** |
+| Unset / empty (single-DB) | Provided | N/A | Refused (owned candidates discarded) |
+| Set (dual-DB) | Provided | Present | `swap`: backs up old `knowledge.db`, stages and atomically swaps both DBs, emits **schema-4 manifest** and **schema-6 full journal** |
+| Set (dual-DB) | Provided | Absent | `install`: stages and atomically installs `knowledge.db` (no backup), emits **schema-4 manifest** and **schema-6 full journal** |
+| Set (dual-DB) | Omitted | Present and matches candidate `terms.db` | `keep`: verifies `knowledge.db` against candidate `terms.db` without replacing it, emits **schema-4 manifest** and **schema-6 full journal** |
+| Set (dual-DB) | Omitted | Missing or mismatched | Refused unless `--allow-knowledge-degrade` is passed; with `--allow-knowledge-degrade`, warns on stderr, leaves the old file untouched, and emits `degrade` (**schema-4 manifest** with `knowledge_database: null` and **schema-6 full journal**) |
+
+Key invariants:
+
+- `--candidate-kb` and `--allow-knowledge-degrade` are mutually exclusive and refused if passed together.
+- Any candidate or live `knowledge.db` with symlinks or SQLite sidecar files (`-wal`, `-shm`, `-journal`) is refused. Candidate `knowledge.db` files are verified with `scripts/verify_knowledge_db.py --terms-db <candidate-terms> --require-source-commit` and checked for exact `terms_db_revision` and `source_commit` agreement with the candidate `terms.db`.
+- Free space is checked per filesystem (backup directory and live directories) before stopping readers.
+- **Atomic switch & rollback order**: forward promotion switches `knowledge.db` first and `terms.db` second (`old/old -> old/new -> new/new`); rollback restores `terms.db` first and `knowledge.db` second (`new/new -> old/new -> old/old`). Observing `(new terms, old knowledge)` marks the transaction `unresolved`. In `install` mode, rollback removes the installed `knowledge.db` only when its live inode/content strictly matches the transaction's recorded installation; foreign files are never deleted.
+- After restarting or activating the API container, verification inspects the running container directly to confirm `terms.db` and `knowledge.db` match the expected device, inode, SHA-256, schema version, `terms_db_revision`, and `source_commit` (including single-file bind mounts), or absence after an `install` rollback.
+- **Subsequent runtime updates & refreshes**: a host on a schema-4 manifest uses **schema-6 runtime journals** for `update` and `refresh-runtime-options`, preserving both the schema-4 manifest version and `knowledge_database` binding, verifying KB stat and mount, and running the container-side KB probe (`device`, `inode`, `sha256`, schema, `terms_db_revision`, `source_commit`) on activation and rollback. A degraded host (`knowledge_database: null`) requires `WUWATERM_API_KNOWLEDGE_DB_PATH` to be unset/empty or the configured target path to remain free of any KB file or sidecar on disk and inside the container; unexpected KB files at the degraded path are refused so runtime updates never silently re-enable KB.
 
 ## HTTP Adapter Service
 

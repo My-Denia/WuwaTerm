@@ -45,6 +45,7 @@ SUPPORTED_MANIFEST_SCHEMA_VERSIONS = frozenset({
 WRITABLE_MANIFEST_SCHEMA_VERSIONS = frozenset({
     PREVIOUS_MANIFEST_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
+    DUAL_DB_MANIFEST_SCHEMA_VERSION,
 })
 PROVENANCE_KINDS = {
     PREVIOUS_MANIFEST_SCHEMA_VERSION: frozenset({"source-image", "wheel-image", "legacy-image"}),
@@ -55,6 +56,12 @@ ARTIFACT_REPOSITORIES = {"api": "My-Denia/WuwaTerm", "telegram": "My-Denia/WuwaT
 ARTIFACT_PRODUCTS = {"api": "wuwaterm-api", "telegram": "wuwaterm-telegram"}
 RECIPE_SCHEMA_VERSION = 1
 KB_SCHEMA_VERSION = "1"
+_KB_TABLES = frozenset({
+    "kb_metadata", "kb_entities", "kb_aliases", "kb_contexts", "kb_relations",
+    "kb_fts_trigram", "kb_short_ngrams",
+    "kb_fts_trigram_data", "kb_fts_trigram_idx", "kb_fts_trigram_content",
+    "kb_fts_trigram_docsize", "kb_fts_trigram_config",
+})
 _SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _GIT = re.compile(r"[0-9a-f]{40}\Z")
@@ -911,6 +918,82 @@ def verify_database_binding(database: dict[str, Any]) -> dict[str, int]:
     return db_stat
 
 
+def read_knowledge_database_snapshot(path: Path) -> tuple[dict[str, Any], dict[str, int]]:
+    """Read an immutable companion ``knowledge.db`` without writes and bind its stat.
+
+    Refuses symlinks, SQLite sidecars, unexpected tables, incomplete metadata,
+    or concurrent modification. Full integrity and FTS5/reader checks run via
+    ``scripts/verify_knowledge_db.py`` and inside the API container.
+    """
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    if any(absolute.name.endswith(suffix) for suffix in _SIDECAR_SUFFIXES):
+        _fail("knowledge database sidecar path is forbidden")
+    with _directory(absolute.parent, (), create=False) as directory:
+        try:
+            _reject_sidecars(directory, absolute.name)
+            fd = os.open(absolute.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+            try:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode):
+                    _fail("knowledge database is not a regular file")
+                digest = hashlib.sha256()
+                while chunk := os.read(fd, 1024 * 1024):
+                    digest.update(chunk)
+                uri = f"file:/proc/self/fd/{fd}?mode=ro&immutable=1"
+                with closing(sqlite3.connect(uri, uri=True)) as connection:
+                    tables = {
+                        str(row[0])
+                        for row in connection.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
+                    }
+                    if tables != _KB_TABLES:
+                        _fail("knowledge database table set differs from schema 1")
+                    metadata = dict(connection.execute("SELECT key, value FROM kb_metadata"))
+                if any(not isinstance(metadata.get(key), str) or not metadata[key] for key in KB_PROVENANCE_KEYS):
+                    _fail("knowledge database provenance is incomplete")
+                provenance = {key: metadata[key] for key in KB_PROVENANCE_KEYS}
+                after = os.fstat(fd)
+                named = os.stat(absolute.name, dir_fd=directory, follow_symlinks=False)
+                if _db_stat(before) != _db_stat(after) or _db_stat(after) != _db_stat(named):
+                    _fail("knowledge database changed while being inspected")
+                _reject_sidecars(directory, absolute.name)
+            finally:
+                os.close(fd)
+        except ManifestError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise ManifestError("cannot inspect immutable knowledge database") from exc
+    knowledge = {
+        "path": str(absolute),
+        "sha256": digest.hexdigest(),
+        "kb_schema_version": provenance["kb_schema_version"],
+        "terms_db_revision": provenance["terms_db_revision"],
+        "provenance": provenance,
+    }
+    validate_knowledge_database_binding(knowledge, "knowledge_database")
+    return knowledge, _db_stat(after)
+
+
+def verify_knowledge_database_binding(
+    knowledge: dict[str, Any],
+    *,
+    terms_path: str | None = None,
+    expected_source_commit: str | None = None,
+) -> dict[str, int]:
+    """Compare the manifest knowledge DB fields with the actual file on disk."""
+    validate_knowledge_database_binding(
+        knowledge,
+        "knowledge_database",
+        terms_path=terms_path,
+        expected_source_commit=expected_source_commit,
+    )
+    actual, kb_stat = read_knowledge_database_snapshot(Path(knowledge["path"]))
+    if actual != knowledge:
+        _fail("knowledge database differs from manifest")
+    return kb_stat
+
+
 def write_recipe_snapshot(root: Path, snapshot: dict[str, Any]) -> tuple[str, str]:
     raw = _encode(validate_recipe_snapshot(snapshot))
     digest = hashlib.sha256(raw).hexdigest()
@@ -1031,10 +1114,16 @@ def write_manifest(root: Path, payload: dict[str, Any]) -> Path:
     raw = _encode(validate_manifest(payload))
     manifest = validate_manifest(_decode(raw))
     if manifest["schema_version"] not in WRITABLE_MANIFEST_SCHEMA_VERSIONS:
-        _fail("manifest: writing schema-4 manifests is not yet enabled")
+        _fail("manifest: unsupported writable schema version")
     _verify_snapshots(root, manifest)
     _verify_artifacts(root, manifest)
     verify_database_binding(manifest["database"])
+    if manifest["schema_version"] == DUAL_DB_MANIFEST_SCHEMA_VERSION and manifest["knowledge_database"] is not None:
+        verify_knowledge_database_binding(
+            manifest["knowledge_database"],
+            terms_path=manifest["database"]["path"],
+            expected_source_commit=manifest["database"]["provenance"]["source_commit"],
+        )
     name = f"{manifest['deployment_id']}.json"
     with _directory(root, (".deployments", "products"), create=True) as directory:
         _write_file(directory, name, raw, reuse=False)
