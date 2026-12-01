@@ -430,8 +430,8 @@ def _recorded_state_items(journal: dict[str, Any]) -> tuple[list[dict[str, Any]]
 def _verify_current_telegram_paths(journal: dict[str, Any], actual: dict[str, Any],
                                    snapshot: dict[str, Any]) -> None:
     items, key = _recorded_state_items(journal)
-    if journal.get("schema_version") == 5:
-        # Schema 5 records the planned path, which is the referent of a
+    if journal.get("schema_version") in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS:
+        # Schemas 5 and 6 record the planned path, which is the referent of a
         # settings link and the entry of a retained reply link.
         paths = _telegram_v5_paths(actual, snapshot)
         if items and any(paths[item["kind"]]["planned"] != item[key] for item in items):
@@ -593,7 +593,7 @@ def _verify_live_topology(root: Path, journal: dict[str, Any], *, which: str,
                 _verify_current_telegram_paths(journal, actual, snapshot)
             elif journal["migrations"]:
                 _telegram_state_bindings(journal, [actual])
-            elif journal.get("schema_version") == 5:
+            elif journal.get("schema_version") in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS:
                 _verify_current_telegram_paths(journal, actual, snapshot)
             else:
                 _telegram_effective_paths(actual, snapshot)
@@ -643,7 +643,7 @@ def _full4_record_route(journal: dict[str, Any], *, for_full4: bool) -> bool:
     """
     if type(for_full4) is not bool:
         raise TransactionError("invalid FULL4 route selection")
-    return for_full4 and journal.get("schema_version") != runtime.JOURNAL_SCHEMA_VERSION
+    return for_full4 and journal.get("schema_version") not in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
 
 
 def _verify_terminal_record(root: Path, journal: dict[str, Any], raw: bytes, compose_path: Path, *,
@@ -651,7 +651,7 @@ def _verify_terminal_record(root: Path, journal: dict[str, Any], raw: bytes, com
                             api_override: dict[str, Any] | None = None) -> None:
     if journal["status"] not in ("committed", "rolled_back"):
         raise TransactionError("runtime transaction is not terminal")
-    if journal["schema_version"] in (4, 5):
+    if journal["schema_version"] in runtime.PREDECESSOR_SCHEMA_VERSIONS:
         import component_handoff as handoff  # noqa: PLC0415
         handoff.verify_predecessor(root, successor_kind="runtime", successor=journal)
     _verify_saved_source(root, journal["source"])
@@ -727,7 +727,7 @@ def _verify_initial_preimage(root: Path, journal: dict[str, Any], compose_path: 
     ):
         raise TransactionError("successor selection is absent or already activated")
     previous_kind = "full" if predecessor is not None and predecessor.get("kind") == "component-full" else "runtime"
-    if journal["schema_version"] in (4, 5):
+    if journal["schema_version"] in runtime.PREDECESSOR_SCHEMA_VERSIONS:
         expected = (None if predecessor is None or predecessor_raw is None else
                     runtime.predecessor_reference(previous_kind, predecessor["transaction_id"], predecessor_raw))
         if journal["predecessor"] != expected:
@@ -741,7 +741,7 @@ def _verify_initial_preimage(root: Path, journal: dict[str, Any], compose_path: 
                           predecessor["before"]["topology"])
         prior_containers = predecessor["target"]["containers"] if committed else predecessor["before"]["containers"]
         prior_pointers = predecessor["pointers"]["target" if committed else "old"]
-        if journal["schema_version"] in (4, 5) and prior_manifest is None:
+        if journal["schema_version"] in runtime.PREDECESSOR_SCHEMA_VERSIONS and prior_manifest is None:
             import component_handoff as handoff  # noqa: PLC0415
             if Path(handoff.__file__).resolve() != CODE_ROOT / "scripts/component_handoff.py":
                 raise TransactionError("full handoff module belongs to another source")
@@ -1420,7 +1420,7 @@ def _telegram_state_bindings(journal: dict[str, Any], observations: list[dict[st
     if {item["kind"] for item in items} != {"chat-settings", "channel-replies"}:
         raise TransactionError("Telegram state bindings are incomplete")
     full = type(journal["migrations"]) is dict
-    schema5 = journal.get("schema_version") == 5
+    schema5 = journal.get("schema_version") in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
     recipe = observations[0]["recipe"]
     for item in items:
         created = item.get("created") if full else item["created"]

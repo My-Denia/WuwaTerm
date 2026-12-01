@@ -364,12 +364,12 @@ def _execute(root: Path, journal: dict[str, Any], *, kind: str, image_id: str, r
     transaction_id = journal["transaction_id"]
     source = journal["source"]["source_tool_sha256"]
     transaction_kind = "full" if journal["kind"] == "component-full" else "runtime"
-    if journal["schema_version"] == 5 and kind not in SCHEMA5_HELPER_KINDS:
-        _fail("schema-5 transactions permit only non-mutating state helpers")
+    if journal["schema_version"] in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS and kind not in SCHEMA5_HELPER_KINDS:
+        _fail(f"schema-{journal['schema_version']} transactions permit only non-mutating state helpers")
     _admit(root, transaction_id, source, transaction_kind=transaction_kind)
     image = _image(image_id, revision)
     ident = manifest.new_deployment_id()
-    schema5 = journal["schema_version"] == 5
+    schema5 = journal["schema_version"] in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
     if kind in ("state-canonical", "state-canonical-v4"):
         # A schema-5 runtime record may read state through its selected
         # Telegram image; FULL4 keeps its own endpoint-owned comparison.
@@ -569,13 +569,13 @@ def verify_plan_probe_binding(root: Path, journal: dict[str, Any], probe: dict[s
 def verify_schema5_probe_binding(journal: dict[str, Any], probe: dict[str, Any]) -> None:
     """Bind a schema-5 read-only helper to the journal's own recorded reader.
 
-    Schema 5 makes no endpoint or copy claim, so a helper may only run through
+    Schemas 5 and 6 make no endpoint or copy claim, so a helper may only run through
     an image the transaction already recorded; a canonical comparison must also
     name that image's own reader flavor. A runtime record only re-reads state
     through its old container's image, never through the image it is installing.
     """
-    if journal["schema_version"] != 5 or probe["schema_version"] != 5:
-        _fail("schema-5 state probe requires a schema-5 journal")
+    if journal["schema_version"] not in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS or probe["schema_version"] != 5:
+        _fail("schema-5 state probe requires a schema-5 or schema-6 journal")
     if probe["kind"] not in SCHEMA5_HELPER_KINDS:
         _fail("schema-5 state probe kind is not a read-only helper")
     if probe["transaction_kind"] == "runtime":
@@ -1089,7 +1089,7 @@ def plan(root: Path, *, receipt_sha256: str | None, snapshot: dict[str, Any], en
             _fail("state planner database binding differs")
         target = journal["target"]["manifest"]["components"]["telegram"]
         endpoint_protocol = is_full and journal["schema_version"] == 4
-        schema5 = journal["schema_version"] == 5
+        schema5 = journal["schema_version"] in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
         # Schema 5 plans each recipe with its own image: the old legacy Core
         # image through the read-only legacy planner, the product image
         # through the product's native planner.
@@ -1189,7 +1189,7 @@ def _planned_components(journal: dict[str, Any], component: dict[str, Any]) -> l
     can legitimately own a completed probe of this transaction.
     """
     components = [component]
-    if journal["schema_version"] != 5:
+    if journal["schema_version"] not in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS:
         return components
     others = (journal["before"]["topology"]["telegram"],
               journal["target"]["manifest"]["components"]["telegram"])
@@ -1229,7 +1229,8 @@ def _completed_plan_paths(root: Path, journal: dict[str, Any], transaction_id: s
                     or probe["mounts"] != mounts):
                 continue
             for item in probe["result"]["kinds"].values():
-                mapper = entry_path if journal["schema_version"] == 5 else observe.resolve_bind_path
+                mapper = (entry_path if journal["schema_version"] in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
+                          else observe.resolve_bind_path)
                 allowed.add(mapper(owner_snapshot, item["mapped_target"], writable=True))
                 if item["mapped_legacy"] is not None:
                     allowed.add(mapper(owner_snapshot, item["mapped_legacy"], writable=False))
@@ -1244,7 +1245,7 @@ def _state_probe_paths(journal: dict[str, Any], snapshot: dict[str, Any], host_p
     a retained reply link needs both container paths; older schemas keep their
     strict single-path mapping and the FULL3 rollback source fallback.
     """
-    if journal["schema_version"] != 5:
+    if journal["schema_version"] not in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS:
         path, mounts = _probe_path(journal, snapshot, host_path, writable=writable)
         return path, None, mounts
     try:
@@ -1336,7 +1337,8 @@ def _canonical_binding(journal: dict[str, Any], component: dict[str, Any], state
     wrote. A schema-5 runtime record may therefore read state, but only for its
     selected Telegram component.
     """
-    schema5_runtime = (journal["schema_version"] == 5 and journal["kind"] == "component-runtime"
+    schema5_runtime = (journal["schema_version"] in runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS
+                       and journal["kind"] == "component-runtime"
                        and "telegram" in journal["selection"])
     if journal["kind"] != "component-full" and not schema5_runtime:
         _fail("canonical state comparison requires a full transaction")

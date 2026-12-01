@@ -901,3 +901,117 @@ def test_capsule_recovery_entries_stay_closed_under_protocol2(tmp_path: Path, co
     assert result.returncode != 0
     assert "not yet available" in result.stderr
     assert sorted((p.relative_to(root), p.stat().st_mtime_ns) for p in root.rglob("*")) == before
+
+
+def _kb_binding(source_commit: str = A) -> dict:
+    return {
+        "path": "/srv/wuwaterm/data/knowledge.db",
+        "sha256": J,
+        "kb_schema_version": "1",
+        "terms_db_revision": H,
+        "provenance": {
+            "kb_schema_version": "1",
+            "terms_db_revision": H,
+            "source_profile": "arikatsu",
+            "source_repo_url": "https://example.invalid/wutheringdata.git",
+            "source_commit": source_commit,
+            "source_game_version": "3.2",
+            "source_resource_version": "3.2.0",
+            "source_changelist": "123456",
+        },
+    }
+
+
+def _schema6_runtime(journal: dict, *, degraded: bool = False, action: str = "update") -> dict:
+    value = _schema5(journal)
+    kb = None if degraded else _kb_binding(value["target"]["manifest"]["database"]["provenance"]["source_commit"])
+    for side in ("before", "target"):
+        value[side]["manifest"]["schema_version"] = 4
+        value[side]["manifest"]["knowledge_database"] = copy.deepcopy(kb)
+        if side == "before":
+            api = value[side]["manifest"]["components"]["api"]
+            api["image"]["digest"] = api["image"]["id"]
+            api["provenance"] = {
+                "kind": "completed-artifact", "bundle_sha256": H, "acquisition_sha256": J,
+                "authority": "local-source", "native_image_id": api["image"]["id"],
+            }
+    value["before"]["topology"] = copy.deepcopy(value["before"]["manifest"]["components"])
+    value["schema_version"] = 6
+    value["knowledge_database"] = None if degraded else {
+        "binding": copy.deepcopy(kb),
+        "stat": {"device": 1, "inode": 99, "size": 4096, "mtime_ns": 100, "ctime_ns": 100},
+    }
+    if action == runtime.REFRESH_ACTION:
+        value["action"] = runtime.REFRESH_ACTION
+        value["selection"] = []
+        value["target"]["manifest"]["components"]["api"] = copy.deepcopy(value["before"]["manifest"]["components"]["api"])
+        new_sha = "e" * 64
+        value["target"]["manifest"]["components"]["api"]["recipe"].update(
+            sha256=new_sha, snapshot_path=f".deployments/product-recipes/{new_sha}.json"
+        )
+        value["target"]["containers"]["api"] = copy.deepcopy(value["before"]["containers"]["api"])
+    raw = (json.dumps(value["target"]["manifest"], ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode("ascii")
+    value["manifest"]["sha256"] = hashlib.sha256(raw).hexdigest()
+    return value
+
+
+def test_schema6_runtime_journal_validates_bound_degraded_and_refresh(journal: dict) -> None:
+    import component_recovery as recovery
+
+    assert runtime.JOURNAL_SCHEMA_VERSION == 5
+    assert runtime.RUNTIME4_SCHEMA_VERSION == 4
+    assert runtime.RUNTIME6_SCHEMA_VERSION == 6
+    assert runtime.PREDECESSOR_SCHEMA_VERSIONS == frozenset({4, 5, 6})
+    assert runtime.COMPLETED_ARTIFACT_SCHEMA_VERSIONS == frozenset({5, 6})
+    assert 6 in recovery.RUNTIME_SCHEMA_VERSIONS
+    assert 6 in recovery.FULL_SCHEMA_VERSIONS
+
+    for degraded in (False, True):
+        for action in ("update", runtime.REFRESH_ACTION):
+            v6 = _schema6_runtime(journal, degraded=degraded, action=action)
+            assert runtime.validate_journal(v6) is v6
+
+    # Existing schema-2..5 journals keep parsing unchanged.
+    assert runtime.validate_journal(journal) is journal
+    v5 = _schema5(journal)
+    assert runtime.validate_journal(v5) is v5
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda j: j.update(action="adopt", selection=[]), "schema-6 records only completed-artifact updates"),
+    (lambda j: j.pop("predecessor"), "unexpected or missing fields"),
+    (lambda j: j.pop("knowledge_database"), "unexpected or missing fields"),
+    (lambda j: j["before"]["manifest"].update(schema_version=3) or j["before"]["manifest"].pop("knowledge_database"), "schema differs"),
+    (lambda j: j["target"]["manifest"].update(schema_version=3) or j["target"]["manifest"].pop("knowledge_database"), "schema differs"),
+    (lambda j: j.update(schema_version=5) or j.pop("knowledge_database"), "schema differs"),
+    (lambda j: j["target"]["manifest"].update(knowledge_database=None), "cannot change knowledge binding"),
+    (lambda j: j.update(knowledge_database=None), "unexpected or missing fields"),
+    (lambda j: j["knowledge_database"]["binding"].update(sha256=H), "target binding changed"),
+    (lambda j: j["knowledge_database"]["stat"].update(inode=0), "invalid integer"),
+])
+def test_schema6_runtime_journal_refusals(journal: dict, mutate, message: str) -> None:
+    value = _schema6_runtime(journal, degraded=False)
+    mutate(value)
+    if "target" in value and value["target"]["manifest"]["schema_version"] in (2, 3, 4):
+        try:
+            raw = (json.dumps(value["target"]["manifest"], ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode("ascii")
+            value["manifest"]["sha256"] = hashlib.sha256(raw).hexdigest()
+        except Exception:
+            pass
+    with pytest.raises(runtime.JournalError, match=message):
+        runtime.validate_journal(value)
+
+
+def test_schema6_degraded_runtime_journal_refuses_kb_stat_and_v5_refuses_kb_field(journal: dict) -> None:
+    degraded = _schema6_runtime(journal, degraded=True)
+    degraded["knowledge_database"] = {
+        "binding": _kb_binding(degraded["target"]["manifest"]["database"]["provenance"]["source_commit"]),
+        "stat": {"device": 1, "inode": 99, "size": 4096, "mtime_ns": 100, "ctime_ns": 100},
+    }
+    with pytest.raises(runtime.JournalError, match="degraded manifest"):
+        runtime.validate_journal(degraded)
+
+    v5 = _schema5(journal)
+    v5["knowledge_database"] = None
+    with pytest.raises(runtime.JournalError, match="unexpected or missing fields"):
+        runtime.validate_journal(v5)

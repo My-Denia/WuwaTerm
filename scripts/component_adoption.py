@@ -636,6 +636,10 @@ def refresh_runtime_options(root: Path, *, container_id: str, compose_executable
         old = current["manifest"]
         if current["binding"] != "recorded" or old is None:
             _fail("an adopted and reconciled deployment is required")
+        if old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION:
+            _fail("record refresh for schema-4 dual-DB manifests is not yet enabled")
+        if old["schema_version"] not in manifest.WRITABLE_MANIFEST_SCHEMA_VERSIONS:
+            _fail("record refresh requires a schema-2 or schema-3 manifest")
         if old["components"]["api"] is None:
             _fail("the adopted deployment has no API; only the API record can gain these options")
         old_snapshot = operations._snapshot(root, old["components"]["api"])
@@ -703,11 +707,16 @@ def refresh_runtime_options(root: Path, *, container_id: str, compose_executable
         target_pointers = {".deploy_commit": {"present": True, "bytes": commit + "\n"},
                            ".deploy_current": {"present": True, "bytes": deployment_id + "\n"}}
         kind = "full" if previous["kind"] == "component-full" else "runtime"
+        refresh_journal_schemas = {
+            manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION: RUNTIME4_SCHEMA_VERSION,
+            manifest.MANIFEST_SCHEMA_VERSION: JOURNAL_SCHEMA_VERSION,
+        }
+        journal_schema = refresh_journal_schemas.get(old["schema_version"])
+        if journal_schema is None:
+            _fail("record refresh requires a supported writable manifest schema")
         journal = {
             # The journal schema follows the manifest schema, which stays.
-            "schema_version": (RUNTIME4_SCHEMA_VERSION
-                               if old["schema_version"] == manifest.PREVIOUS_MANIFEST_SCHEMA_VERSION
-                               else JOURNAL_SCHEMA_VERSION),
+            "schema_version": journal_schema,
             "kind": "component-runtime", "transaction_id": deployment_id,
             "action": REFRESH_ACTION, "status": "active", "phase": "prepared", "source": source,
             "predecessor": predecessor_reference(kind, previous["transaction_id"], predecessor_raw),

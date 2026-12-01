@@ -718,3 +718,34 @@ def test_wrapper_runs_the_refresh_only_under_the_deployment_lock(tmp_path: Path)
              "refresh-runtime-options", "--container-id", OLD_ID, "--compose-executable", "/unused"],
             capture_output=True, text=True, check=False, timeout=60, env={**os.environ})
     assert result.returncode == 75 and "already in progress" in result.stderr
+
+
+def test_refresh_refuses_schema4_manifest_before_any_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C3 refuses creating a v6 refresh journal for a v4 manifest and never puts v4 into v5."""
+    root = tmp_path.resolve()
+    compose = root / "compose"
+    compose.write_text("#!/bin/sh\n", encoding="utf-8")
+    compose.chmod(0o700)
+    v4_manifest = {
+        "schema_version": 4,
+        "deployment_id": "20261106T110000Z-" + "a" * 32,
+        "components": {"api": {"recipe": {"sha256": "1" * 64}}, "telegram": None},
+        "knowledge_database": None,
+    }
+    mutated = False
+
+    def fail_if_called(*_a, **_kw):
+        nonlocal mutated
+        mutated = True
+        raise AssertionError("refresh_runtime_options must refuse v4 before writing snapshots or journals")
+
+    monkeypatch.setattr(adoption.admission, "admit_component", lambda *a, **kw: None)
+    monkeypatch.setattr(operations, "_compose_binary", lambda p: p)
+    monkeypatch.setattr(adoption, "inspect_deployment", lambda _r: {"binding": "recorded", "manifest": v4_manifest})
+    monkeypatch.setattr(pm, "write_recipe_snapshot", fail_if_called)
+
+    with pytest.raises(JournalError, match="schema-4"):
+        adoption.refresh_runtime_options(root, container_id=OLD_ID, compose_executable=compose)
+    assert mutated is False

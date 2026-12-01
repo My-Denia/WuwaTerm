@@ -355,3 +355,39 @@ def test_legacy_plan_shape_matches_the_product_native_pending_record() -> None:
         altered["kinds"]["chat-settings"].update(change)
         with pytest.raises(prepare.PrepareError):
             prepare.verify_state_plan_equivalence(plan, altered)
+
+
+def test_prepare_update_refuses_schema4_manifest_before_any_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C3 refuses creating a runtime update from a v4 manifest and never downgrades v4 to v3."""
+    root = tmp_path.resolve()
+    compose = root / "compose"
+    compose.write_text("#!/bin/sh\n", encoding="utf-8")
+    compose.chmod(0o700)
+    v4_manifest = {
+        "schema_version": 4,
+        "deployment_id": "20261106T110000Z-" + "a" * 32,
+        "components": {"api": {"provenance": {"kind": "completed-artifact"}}, "telegram": None},
+        "knowledge_database": None,
+    }
+    previous = {"status": "committed", "target": {"manifest": v4_manifest, "containers": {"api": {}, "telegram": None}}}
+    mutated = False
+
+    def fail_if_called(*_a, **_kw):
+        nonlocal mutated
+        mutated = True
+        raise AssertionError("prepare_update must refuse v4 before touching git/source/snapshots")
+
+    monkeypatch.setattr(prepare.admission, "_physical_root", lambda p: p)
+    monkeypatch.setattr(prepare.admission, "admit_component", lambda *a, **kw: None)
+    monkeypatch.setattr(prepare.transaction, "_compose_binary", lambda p: p)
+    monkeypatch.setattr(prepare.terminal_ops, "verify_terminal", lambda *a, **kw: (b"{}", previous))
+    monkeypatch.setattr(prepare.adoption, "inspect_deployment", lambda _r: {"binding": "recorded", "manifest": v4_manifest})
+    monkeypatch.setattr(prepare.recovery, "safe_git", fail_if_called)
+    monkeypatch.setattr(prepare.manifest, "write_recipe_snapshot", fail_if_called)
+
+    request = {"selection": "api", "artifacts": {"api": str(root / "a.json")}, "recipes": {}}
+    with pytest.raises(prepare.PrepareError, match="schema-4"):
+        prepare.prepare_update(root, request, compose)
+    assert mutated is False

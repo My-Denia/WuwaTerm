@@ -430,6 +430,10 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
         old = current["manifest"]
         if old != prior_manifest:
             raise PrepareError("current manifest differs from terminal deployment")
+        if old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION:
+            raise PrepareError("runtime update for schema-4 dual-DB manifests is not yet enabled")
+        if old["schema_version"] not in manifest.WRITABLE_MANIFEST_SCHEMA_VERSIONS:
+            raise PrepareError("runtime update requires a schema-2 or schema-3 manifest")
         if any(old["components"][name] is None for name in selection):
             raise PrepareError("selected component is not installed")
         for name, component in old["components"].items():
@@ -467,6 +471,8 @@ def prepare_update(root: Path, request: dict[str, Any], compose_path: Path) -> d
 
         transaction_id = manifest.new_deployment_id()
         target = copy.deepcopy(old)
+        if old["schema_version"] == manifest.DUAL_DB_MANIFEST_SCHEMA_VERSION:
+            raise PrepareError("runtime update cannot downgrade a schema-4 manifest to schema 3")
         target.update(schema_version=manifest.MANIFEST_SCHEMA_VERSION, deployment_id=transaction_id,
                       deployment_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                       operations={"repository": "My-Denia/WuwaTerm", "source_commit": commit,

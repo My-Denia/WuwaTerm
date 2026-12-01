@@ -45,10 +45,16 @@ from component_journal_full import (  # noqa: E402
     SCHEMA_VERSION as SCHEMA_VERSION,
     FULL4_SCHEMA_VERSION as FULL4_SCHEMA_VERSION,
     PREVIOUS_SCHEMA_VERSION as PREVIOUS_SCHEMA_VERSION,
+    FULL6_SCHEMA_VERSION as FULL6_SCHEMA_VERSION,
+    PRESERVED_STATE_SCHEMA_VERSIONS as PRESERVED_STATE_SCHEMA_VERSIONS,
+    UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS as UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS,
     SCHEMA_VERSIONS as SCHEMA_VERSIONS,
+    KNOWLEDGE_MODES as KNOWLEDGE_MODES,
     PHASES as PHASES,
     _BACKUP as _BACKUP,
+    _KB_BACKUP as _KB_BACKUP,
     _VERIFY as _VERIFY,
+    _KB_VERIFY as _KB_VERIFY,
     FullError as FullError,
     _fail as _fail,
     _full4_endpoint_route as _full4_endpoint_route,
@@ -399,9 +405,11 @@ def write_initial_journal(root: Path, successor: dict[str, Any], *, predecessor_
             _fail("full successor source and deployment roots differ")
         admission.require_lock(root)
         journal = validate_journal(copy.deepcopy(successor))
+        if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+            _fail("full journal: writing schema-6 journals is not yet enabled")
         admission._component_conflicts(root)
         terminal_verify = (terminal_ops.verify_terminal_for_full4
-                           if journal["schema_version"] in (FULL4_SCHEMA_VERSION, SCHEMA_VERSION)
+                           if journal["schema_version"] in UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS
                            else terminal_ops.verify_terminal)
         terminal = terminal_verify(root, compose_path=compose_path)
         if terminal is None or terminal[0] != predecessor_raw:
@@ -581,6 +589,27 @@ def _advance_migrations_v5(previous: dict[str, Any], current: dict[str, Any]) ->
                 _fail("full journal migration observation changed")
 
 
+def _advance_knowledge_v6(previous: dict[str, Any], current: dict[str, Any]) -> None:
+    """Enforce immutable identities and write-once observations on v6 knowledge state."""
+    if previous["mode"] != current["mode"]:
+        _fail("full journal knowledge mode changed")
+    if previous["old"] != current["old"] or previous["candidate"] != current["candidate"]:
+        _fail("full journal knowledge preimage changed")
+    for name in ("backup", "stage", "restore"):
+        old_entry, new_entry = previous[name], current[name]
+        if (old_entry is None) != (new_entry is None):
+            _fail(f"full journal knowledge {name} presence changed")
+        if old_entry is not None:
+            for key in ("path", "sha256", "permissions"):
+                if old_entry[key] != new_entry[key]:
+                    _fail(f"full journal knowledge {name} binding changed")
+            if old_entry["stat"] is not None and old_entry["stat"] != new_entry["stat"]:
+                _fail(f"full journal knowledge {name} observation changed")
+    for name in ("promoted_stat", "restored_stat"):
+        if previous[name] is not None and previous[name] != current[name]:
+            _fail(f"full journal knowledge {name} observation changed")
+
+
 def _write_journal(root: Path, value: dict[str, Any]) -> None:
     """Durably advance only one bound full journal under its existing FD9."""
     root = Path(root)
@@ -628,6 +657,8 @@ def _write_journal(root: Path, value: dict[str, Any]) -> None:
     for name in ("promoted_stat", "restored_stat"):
         if old_db[name] is not None and old_db[name] != new_db[name]:
             _fail("full journal database observation changed")
+    if journal["schema_version"] == FULL6_SCHEMA_VERSION:
+        _advance_knowledge_v6(previous["knowledge"], journal["knowledge"])
     old_migrations, new_migrations = previous["migrations"], journal["migrations"]
     allowed_migration_status = {
         "not-applicable": {"not-applicable"}, "pending": {"pending", "planned"},
@@ -638,11 +669,11 @@ def _write_journal(root: Path, value: dict[str, Any]) -> None:
         _fail("full journal migration transition is invalid")
     if journal["schema_version"] == FULL4_SCHEMA_VERSION:
         _advance_migrations_v4(old_migrations, new_migrations)
-    elif journal["schema_version"] == SCHEMA_VERSION:
+    elif journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS:
         if new_migrations["status"] == "copyback":
-            _fail("full journal: schema-5 transactions never copy state back")
+            _fail(f"full journal: schema-{journal['schema_version']} transactions never copy state back")
         _advance_migrations_v5(old_migrations, new_migrations)
-    elif old_migrations["items"]:
+    elif journal["schema_version"] == PREVIOUS_SCHEMA_VERSION and old_migrations["items"]:
         previous_items = {item["kind"]: item for item in old_migrations["items"]}
         if set(previous_items) != {item["kind"] for item in new_migrations["items"]}:
             _fail("full journal migration kinds changed")
@@ -970,9 +1001,11 @@ def _plan_state(root: Path, journal: dict[str, Any], *, compose_path: Path) -> N
     if journal["schema_version"] == FULL4_SCHEMA_VERSION:
         _plan_state_v4(root, journal, compose_path=compose_path)
         return
-    if journal["schema_version"] == SCHEMA_VERSION:
+    if journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS:
         _plan_state_v5(root, journal, compose_path=compose_path)
         return
+    if journal["schema_version"] != PREVIOUS_SCHEMA_VERSION:
+        _fail("full journal: unsupported schema")
     plans = _state_plans(root, journal, compose_path=compose_path)
     if plans is None:
         return
@@ -1076,9 +1109,11 @@ def _snapshot_state(root: Path, journal: dict[str, Any], *, compose_path: Path) 
     if journal["schema_version"] == FULL4_SCHEMA_VERSION:
         _snapshot_state_v4(root, journal, compose_path=compose_path)
         return
-    if journal["schema_version"] == SCHEMA_VERSION:
+    if journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS:
         _snapshot_state_v5(root, journal, compose_path=compose_path)
         return
+    if journal["schema_version"] != PREVIOUS_SCHEMA_VERSION:
+        _fail("full journal: unsupported schema")
     import component_state as state  # noqa: PLC0415
     import component_operations as transaction  # noqa: PLC0415
 
@@ -1330,7 +1365,7 @@ def _verify_progressed_state(root: Path, journal: dict[str, Any], *, compose_pat
     target_component = journal["target"]["manifest"]["components"]["telegram"]
     old_snapshot = transaction._snapshot(root, old_component)
     target_snapshot = transaction._snapshot(root, target_component)
-    schema5 = journal["schema_version"] == SCHEMA_VERSION
+    schema5 = journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS
     for item in journal["migrations"]["items"]:
         old, new = old_plan["kinds"][item["kind"]], new_plan["kinds"][item["kind"]]
         if (old["mapped_target"] != item["old_target_path"]
@@ -1835,7 +1870,7 @@ def _migrate_state(root: Path, journal: dict[str, Any], *, compose_path: Path) -
 
     if journal["migrations"]["status"] == "not-applicable":
         return
-    if journal["schema_version"] == SCHEMA_VERSION:
+    if journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS:
         _migrate_state_v5(root, journal, compose_path=compose_path)
         return
     if journal["schema_version"] == FULL4_SCHEMA_VERSION:
@@ -2188,7 +2223,7 @@ def update(root: Path, prepared: dict[str, Any], *, compose_path: Path) -> dict[
         _fail("full transaction is not prepared")
     admission.admit_component(root, operation="full-update", code_root=CODE_ROOT)
     terminal_verify = (terminal_ops.verify_terminal_for_full4
-                       if journal["schema_version"] in (FULL4_SCHEMA_VERSION, SCHEMA_VERSION)
+                       if journal["schema_version"] in UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS
                        else terminal_ops.verify_terminal)
     terminal = terminal_verify(root, compose_path=compose_path)
     if terminal is None:
@@ -2301,7 +2336,7 @@ def _verify_untouched_recovery(root: Path, journal: dict[str, Any], *, compose_p
     """Verify an early interruption without stopping or changing any reader."""
     import component_operations as transaction  # noqa: PLC0415
 
-    if (journal["schema_version"] < FULL4_SCHEMA_VERSION or classify_database(journal)[0] != "old"
+    if (journal["schema_version"] not in UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS or classify_database(journal)[0] != "old"
             or journal["database"]["stage"]["stat"] is not None or journal["database"]["promoted_stat"] is not None
             or any(item.get("forward") is not None for item in journal["migrations"]["items"])):
         _fail("early recovery has a recorded service or data mutation")
@@ -2395,7 +2430,7 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
             return {"status": "rolled_back", "transaction_id": transaction_id, "already_restored": True}
         if journal["before"]["topology"]["telegram"] is not None:
             state.reconcile_transaction(root, transaction_id, source_tool_sha256, transaction_kind="full")
-        if journal["schema_version"] >= FULL4_SCHEMA_VERSION and journal["phase"] in (
+        if journal["schema_version"] in UNTOUCHED_ROLLBACK_SCHEMA_VERSIONS and journal["phase"] in (
                 "prepared", "state-plan", "backup", "rollback-untouched"):
             _verify_untouched_recovery(root, journal, compose_path=compose_path)
             if journal["phase"] != "rollback-untouched":
@@ -2428,17 +2463,19 @@ def recover(root: Path, transaction_id: str, source_tool_sha256: str, *,
                                  and old_reader["container"]["started_at"] != before["started_at"])
                 _reconcile_state_v4(root, journal, compose_path=compose_path,
                                     reader_started=target_started or old_restarted)
-            elif journal["schema_version"] == SCHEMA_VERSION:
-                # Schema 5 never copies back: keep the progressed bytes, prove
+            elif journal["schema_version"] in PRESERVED_STATE_SCHEMA_VERSIONS:
+                # Schemas 5 and 6 never copy back: keep the progressed bytes, prove
                 # the old native readers accept them, and never recreate links.
                 _verify_progressed_state(root, journal, compose_path=compose_path)
-            else:
+            elif journal["schema_version"] == PREVIOUS_SCHEMA_VERSION:
                 relocating = any(item["old_target_path"] != item["new_target_path"]
                                  for item in journal["migrations"]["items"])
                 if target_started or relocating:
                     _verify_progressed_state(root, journal, compose_path=compose_path)
                 if relocating:
                     _copyback_state(root, journal, compose_path=compose_path)
+            else:
+                _fail("full journal: unsupported schema")
             _step(root, journal, "rollback-restore-db")
         if journal["phase"] == "rollback-restore-db":
             _restore_database(root, journal, compose_path=compose_path)
