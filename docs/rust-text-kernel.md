@@ -23,16 +23,12 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Build & CI Verification
 
-Heavy builds (`wasm32-unknown-unknown` release compilation, PyO3 wheel builds via `maturin`, and full differential parity) run automatically on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml).
+The Rust unit tests, the `wasm32-unknown-unknown` release build with its Node.js contracts, the PyO3 wheel build via `maturin`, and the full differential parity run all execute on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml), on every pull request that changes `crates/**`, the Python kernel files it mirrors, `contracts/segmentation-v1.json` or the workflow itself. Push the branch, open a pull request (a draft is enough) and read the workflow result.
 
-For quick local verification:
+To reproduce one failing test, run it by node id, for example one Python fallback test:
 
 ```bash
-# Core pure-Rust unit tests
-cd crates && cargo test -p wuwaterm-text-kernel
-
-# Python fallback & delegation unit tests
-python -m pytest tests/test_native_kernel.py
+python -m pytest tests/test_native_kernel.py::test_term_scanner_overlaps_priority_and_empty_inputs
 ```
 
-See [`crates/README.md`](../crates/README.md) for full PyO3 and WASM build commands, and [`docs/research/rust-text-kernel-and-aho-corasick.md`](research/rust-text-kernel-and-aho-corasick.md) for the earlier research baseline and phase timing analysis.
+[`crates/README.md`](../crates/README.md) lists the Cargo, WASM and PyO3 build commands for reproducing a red workflow job. [`docs/research/rust-text-kernel-and-aho-corasick.md`](research/rust-text-kernel-and-aho-corasick.md) holds the earlier research baseline and phase timing analysis.
