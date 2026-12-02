@@ -54,9 +54,36 @@ an instruction to change the pull request. Answer it in the thread.
   checkout.
 - Windows desktop source, build and release live in [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows).
 - The server test suite is unsupported on a native Windows host (directory
-  `fsync` and subprocess handle failures). Local gate:
-  `python scripts/validate.py`. The server needs
+  `fsync` and subprocess handle failures). The server needs
   Python >= 3.11; this checkout's `.venv` is POSIX (`bin/`).
+
+## Validation
+
+Full validation runs on CI.
+
+- Do not run `python scripts/validate.py` (hygiene, architecture, API contract,
+  release manifest, ruff, mypy and the whole pytest suite), a bare
+  `python -m pytest`, a list of test files long enough to amount to a full run,
+  or a Docker or wheel build made to validate a change. The same goes for
+  `cargo test`, the Cargo, WASM and PyO3 builds and the differential run: the
+  `Rust Text Kernel` workflow runs them when a pull request or a push to `main`
+  changes `crates/**`, `src/wuwaterm/native_kernel.py`,
+  `src/wuwaterm/text_spans.py`, `src/wuwaterm/segmentation.py`,
+  `tests/test_native_kernel.py` or `contracts/segmentation-v1.json`, and on
+  manual dispatch.
+  Building a delivery bundle for a deploy is deploy work, not validation, and
+  is unchanged.
+- Locally run at most one or two tests directly related to the change, by node
+  id: `.venv/bin/python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step`.
+  `pyproject.toml` deselects `cross_component` tests by default; one of those
+  also needs `-m cross_component` and the pinned checkout from
+  [CONTRIBUTING.md](CONTRIBUTING.md), so leave it to CI.
+- A docs-only change needs no local run. Push the branch and open a pull
+  request (a draft is enough): `CI` starts on `pull_request` and on pushes to
+  `main`, so a push to another branch alone starts nothing. Wait for the PR
+  checks to reach a terminal state before reporting the work done.
+- What each CI job runs, and the other workflows, is in
+  [CONTRIBUTING.md](CONTRIBUTING.md#the-one-command).
 
 ## Product Decisions
 

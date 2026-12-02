@@ -59,8 +59,8 @@ A good share of what gets asked is already documented:
   exist.
 - [docs/deployment.md](docs/deployment.md) — the shipped Compose setup, the
   runtime and builder split, reading the request log.
-- [docs/validation.md](docs/validation.md) — how to check an installation with
-  `python scripts/validate.py`.
+- [docs/validation.md](docs/validation.md) — what `python scripts/validate.py`
+  checks, its commands, and the other checks CI runs.
 - [docs/telegram-behavior.md](docs/telegram-behavior.md) — retirement notice
   for the legacy inline bot (retired after `v0.16.0`) and pointer to standalone
   [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram).

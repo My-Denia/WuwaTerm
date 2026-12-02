@@ -43,8 +43,9 @@ database or upstream text may be committed.
 ### API / public Web contract
 
 The default Python suite excludes `cross_component` tests and needs no Node.js
-for the meta projection contract. CI runs these tests in a dedicated job with
-Python 3.11 and Node.js 24. Run them explicitly with:
+for the meta projection contract. CI runs these tests in the dedicated
+`API to Web contract` job with Python 3.12 and Node.js 24. To reproduce a red
+run of that job, run them explicitly with:
 
 ```sh
 python -m pytest -m cross_component tests/test_meta_site_contract.py
@@ -105,9 +106,10 @@ without the other.
 
 **Host support.** The server test suite is green on Linux and is not supported
 on a Windows host — several tests exercise POSIX-only behaviour and fail there
-for platform reasons rather than code reasons. If you develop on Windows, run
-the suite under WSL or a Linux container. See
-[docs/support-matrix.md](docs/support-matrix.md) for what is supported where.
+for platform reasons rather than code reasons. CI runs it on Linux; to
+reproduce one failing test from a Windows machine, use WSL or a Linux
+container. See [docs/support-matrix.md](docs/support-matrix.md) for what is
+supported where.
 
 ## The One Command
 
@@ -115,13 +117,18 @@ the suite under WSL or a Linux container. See
 python scripts/validate.py
 ```
 
-That is the whole local gate, and it is exactly what the server test matrix
-runs in CI — the same file, not a second list that drifts from this one. It is
-not the whole pull request, though: CI also runs the lock-drift check, the
-wheel and sdist build with its install audit, the Docker runtime and builder boundary, and the cross-repository Web and Windows contract jobs,
-and none of those is in this command. If your change touches the lock file,
-the packaging metadata, the consumer contracts, or anything under `deploy/`, a
-green run here is necessary and not sufficient — see the job list further down.
+That is the whole server gate, and it is exactly what the server test matrix
+runs in CI — the same file, not a second list that drifts from this one. **CI is
+where it runs.** Push the branch and open a pull request (a draft is enough):
+`CI` starts on `pull_request` and on pushes to `main`, and a push to any other
+branch alone starts nothing. To reproduce one failing test, run it by node id:
+
+```bash
+python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step
+```
+
+The flags below are the script's reference, and the way to reproduce a red CI
+job.
 
 ```bash
 python scripts/validate.py --list        # what it would run; runs nothing
@@ -138,8 +145,9 @@ status. The steps, in order:
 | `hygiene` | Keeps generated databases and runtime state out of the index, and bulk upstream game text — the game-text paths are checked by SIZE, above 1 MB, so a small upstream file passes this gate and is still not welcome | A generated database, a runtime state file, or a large upstream data file would be committed |
 | `architecture` | Guards import directions between layers | An import crosses a boundary the architecture forbids |
 | `api-contract` | Ties the published contract to the code | The committed `docs/api/openapi.json` no longer equals the document the application generates |
+| `release-manifest` | Keeps `contracts/products.json` aligned with `pyproject.toml`, `docs/api/openapi.json`, the Web and Windows pins and the current-status sections of `docs/products.md` | `contracts/products.json` drifted from one of those |
 | `ruff` | Correctness linting only — rules `E4`, `E7`, `E9`, `F` | An unused import, an undefined name, a broken f-string, or similar. Formatting is not enforced, so do not send a formatting sweep |
-| `typing` | Static type checking of `src/wuwaterm` against the baseline in `pyproject.toml` | The type checker reports an error outside the baseline in `pyproject.toml` |
+| `typing` | Static type checking of `src/wuwaterm` and `src/wuwaterm_api` against the baseline in `pyproject.toml` | The type checker reports an error outside the baseline in `pyproject.toml` |
 | `pytest` | The repository test suite | The suite is red (or under `--cov`, coverage falls below the floor) |
 
 `--cov` appends `--cov=src --cov-report=term-missing` to `pytest` and enforces
@@ -151,12 +159,23 @@ running the suite, `--cov` cannot be combined with `--quick`.
 candidate-database checks that belong to a data refresh rather than to every
 commit.
 
-Continuous integration runs `python scripts/validate.py` across the supported
-Python versions (3.11, 3.12, 3.13 and 3.14 on `ubuntu-latest`; pull requests
-run 3.11 and 3.14). The Python 3.11 leg runs `python scripts/validate.py --cov`
-to enforce the coverage floor without duplicating runtime overhead across every
-matrix leg. CI also runs a uv lock-drift check, package audit, Docker boundary
-check, and contracts against pinned Web and Windows checkouts.
+`validate.py` is not the whole pull request. A green `validate.py` is necessary
+and not sufficient when your change touches the lock file, the packaging
+metadata, the consumer contracts, or anything under `deploy/`: those checks are
+separate CI jobs, listed here. The pull request's checks are the verdict.
+
+| Check | Where CI runs it | When |
+|---|---|---|
+| `python scripts/validate.py`, all seven steps | `CI` jobs `pytest (py3.11)` (with `--cov`) and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches | every pull request, every `main` push |
+| `validate.py` again on the locked dependency set, and `uv lock --check` | `CI` job `uv locked runtime behavior (py3.11)` | every pull request, every `main` push |
+| Wheel and sdist build, package audit, clean install | `CI` job `wheel/sdist build, audit, install` (`python-package.yml`) | every pull request, every `main` push |
+| Docker runtime and builder boundary | `CI` job `docker runtime/builder boundary` | every pull request, every `main` push |
+| Web contract: `tests/test_meta_site_contract.py` and the pinned Web `npm run test:contract` | `CI` job `API to Web contract` | every pull request, every `main` push |
+| Windows contract: `tests/test_windows_contract.py` | `CI` job `API to Windows contract` | every pull request, every `main` push |
+| Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
+| The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
+| Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
+
 The full Site suite runs in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
 CI publishes nothing.
 
@@ -205,8 +224,9 @@ CI own the full manuscript file interoperability checks.
   database, upstream TextMap or game data, runtime state (`state/`,
   `state-api/`, `chat_settings.json`, `channel_replies.json`), or a `.env` file.
   The `hygiene` gate catches most of this; it is not a reason to stop looking.
-- **Validation recorded in the pull request.** Run `python scripts/validate.py`
-  locally for server changes; describe suitable checks for other changes.
+- **Validation recorded in the pull request.** For server changes the `CI` run
+  on the pull request head is the validation; link it. Name any individual
+  test you ran on its own, and describe suitable checks for other changes.
 - Signed commits are welcome. The maintainer signs; you are not required to.
 
 ## Non-Goals
@@ -231,8 +251,8 @@ it before writing code.
 
 Pull requests are reviewed by automated reviewers and by the maintainer:
 
-- A Claude code-review workflow runs on every pull request, alongside
-  repository-level review bots.
+- A Claude workflow (`claude.yml`) runs when a comment, review or issue
+  mentions `@claude`, alongside repository-level review bots.
 - CodeQL default setup scans the repository, weekly and on pull requests.
 - The maintainer reads it when they can. This is a spare-time project; a quiet
   week is not a rejection, and a nudge on the pull request after a while is
