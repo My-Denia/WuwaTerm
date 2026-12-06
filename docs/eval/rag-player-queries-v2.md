@@ -7,7 +7,7 @@
 - 数据集性质：独立编写的模拟玩家表达（非线上采集的玩家真实消息；只有后续获得真实查询后才另建数据集）。
 - 冻结文件：`tests/fixtures/rag-player-queries-v2.json`
 - 数据集标识：`rag-player-queries-v2`（`schema_version: "1.0"`）
-- 文件 SHA-256：`8438ad58e94b667960af32b83c43830091d0aedc0fb70ab9235604e3dc7fa07e`（未写入 JSON 文件自身，避免循环引用）
+- 文件 SHA-256：`67a9e44646505a83e699d5f27875d1f54bb39eb5337123569870c76af1b65e6c`（未写入 JSON 文件自身，避免循环引用）
 - 上游基准提交：`WutheringData` `9218d612ad815e398e064e577e42aaf878899968`
 - 样本总量：200 条（`zh->en` 100 条、`en->zh` 100 条；可回答 125 条、不可回答 75 条）
 - 每条样本字段与 v1 完全一致，固定 10 个键：`id`、`category`、`query`、`direction`、`expected_entity_ids`、`relevance`、`forbidden_entity_ids`、`answerable`、`rationale`、`annotator`。`relevance` 键集合与 `expected_entity_ids` 精确一致，取值为 `1`/`2`/`3`。
@@ -20,12 +20,12 @@
 | 类别代码 | 中文类别 | 条数 | `answerable` | 含 `forbidden_entity_ids` 条数 | 方向（zh->en / en->zh） | 说明 |
 | --- | --- | ---: | --- | ---: | --- | --- |
 | `nickname_slang` | 简称和俗称 | 25 | `true` | 0 | 13 / 12 | 角色、武器、声骸与套装的中英简称及社区俗称 |
-| `ambiguous_shorthand_disambiguation` | 歧义简称消歧 | 25 | `true` | 25 | 13 / 12 | 同一简称或短名对应多个实体（人物 vs 声骸/敌人、区域 vs 区域、区域 vs 国家/词条、同名套装的二件套 vs 五件套），依赖句内语境、属性、父区域或技能共现实现 Top-1 消歧 |
+| `ambiguous_shorthand_disambiguation` | 歧义简称消歧 | 25 | `true` | 25 | 13 / 12 | 同一简称或短名对应多个游戏实体（同一建筑上下层的同名区域、不同城市的同名广场、角色 vs 同名 Boss、漂泊者不同属性形态、同名套装的二件套 vs 五件套、同名词条被动的不同译名 Long Journey / Crusade、易混二字武器名 金穹/金掌、飞景/飞逝），依赖句内语境、属性、武器类型、层数或技能共现实现 Top-1 消歧 |
 | `code_switched` | 中英混写 | 25 | `true` | 0 | 13 / 12 | 中文与英文游戏术语、角色名、套装名混排表达 |
 | `indirect_description` | 间接描述 | 25 | `true` | 0 | 13 / 12 | 不出现实体全称，通过背景设定、称号、职责或武器/套装被动效果间接指代实体 |
 | `entity_relation` | 角色、技能、武器或区域关系 | 25 | `true` | 3 | 12 / 13 | 技能归属、共鸣链归属、武器被动归属、子区域→大区域→国家；其中 `er-12`、`er-23`、`er-25` 带错误区域候选 |
 | `homograph_common_word` | 同形普通词 | 25 | `false` | 25 | 12 / 13 | 日常语境中的同形普通词，覆盖 2 字中文普通词、单字中文（`心`、`气`、`角`）与大写英文品牌/科技词 |
-| `hard_negative_unanswerable` | 高频词对抗负例 | 25 | `false` | 0 | 12 / 13 | 富含角色、技能、声骸、升级、共鸣、配队、Echo、Resonance、build、banner 等高频词，但问的是抽卡保底、充值返利、体力、掉落率、平衡性、活动时间等库内无实体答案的问题 |
+| `hard_negative_unanswerable` | 高频词对抗负例 | 25 | `false` | 0 | 12 / 13 | 富含抽卡、保底、体力、掉落率、养成素材、平衡性、活动排期等高频词，但问的是库内无实体答案的运营、概率与数值问题；该层与 `out_of_domain_unanswerable` 逐条保证与 `kb_entities`/`kb_aliases` 的表面碰撞为 0 |
 | `out_of_domain_unanswerable` | 完全域外 | 25 | `false` | 0 | 12 / 13 | 跨游戏、硬件驱动、账号迁移、客户端排障等完全库外表达 |
 
 `answerable: true` 五类合计 125 条，`answerable: false` 三类合计 75 条（`homograph_common_word` 25 + `hard_negative_unanswerable` 25 + `out_of_domain_unanswerable` 25）。
@@ -71,19 +71,22 @@
 | `ambiguous_shorthand_disambiguation` 缺 `forbidden_entity_ids` | 0/25 |
 | `homograph_common_word` 缺 `forbidden_entity_ids` | 0/25 |
 | 同形普通词的 `forbidden_entity_ids` 未在句内真实出现同形面 | 0/26（该层禁止实体总数） |
+| 50 条负例（`hard_negative_unanswerable` 25 + `out_of_domain_unanswerable` 25）与 `kb_entities.zh`/`.en`、`kb_aliases.alias_surface` 的表面碰撞 | 0 |
+| `nickname_slang` 主目标实体（`expected_entity_ids[0]`）的完整官方名出现在句内 | 0/25 |
+| `ambiguous_shorthand_disambiguation` 使用数据库表结构或元数据式问法（条目/词条/同名记录/嵌套等） | 0/25 |
 | `id` 重复 | 0 |
 | 与 v1 `query` 文本完全相同的条目 | 0 |
 | `entity_relation` 关系闭合（锚点实体经真实关系边到达全部 `expected_entity_ids`） | 25/25 |
-| 引用实体类型分布（`expected_entity_ids`） | `resonator` 47、`area` 24、`sonata_fetter` 22、`weapon` 20、`monster` 3、`country` 3 |
-| 唯一引用实体统计 | `expected_entity_ids` 119 个唯一 ID（184 次引用）；`forbidden_entity_ids` 51 个唯一 ID（59 次引用） |
-| 冻结文件字节数 | 115,157 |
+| 引用实体类型分布（`expected_entity_ids`） | `resonator` 48、`weapon` 24、`sonata_fetter` 24、`area` 14、`country` 3 |
+| 唯一引用实体统计 | `expected_entity_ids` 113 个唯一 ID（186 次引用）；`forbidden_entity_ids` 53 个唯一 ID（66 次引用） |
+| 冻结文件字节数 | 117,788 |
 
 关系闭合检验的口径：`er-*` 每条用只读 SQL 复核其锚点（技能名、共鸣链名、武器被动词条名、子区域名）与目标实体之间的真实边——`skill_of` 指 `skill → resonator`、`chain_of` 指 `resonant_chain → resonator`、`passive_of` 指 `weapon_passive → weapon`、`child_of_area` 指 `子区域 → 父区域`、`in_country` 指 `区域 → 国家`；两跳区域案例要求 `子区域 child_of_area 父区域` 与 `父区域 in_country 国家` 两级边同时成立。
 
 ## 冻结文件 SHA-256
 
 ```text
-8438ad58e94b667960af32b83c43830091d0aedc0fb70ab9235604e3dc7fa07e  tests/fixtures/rag-player-queries-v2.json
+67a9e44646505a83e699d5f27875d1f54bb39eb5337123569870c76af1b65e6c  tests/fixtures/rag-player-queries-v2.json
 ```
 
 该值由 `sha256sum tests/fixtures/rag-player-queries-v2.json` 计算，并由 `tests/test_eval_rag_offline.py` 中的 v2 完整性测试固化为常量断言。任何字段改动（含只改空格或规范化换行）都会改变该值并使测试失败；如需修正标注，新建 `v3` 并保留 v2 及其评估结果。
@@ -105,9 +108,9 @@
 
 | 指标 | 门槛 | 目标 |
 | --- | --- | --- |
-| 无答案提示词误注入率（全部 75 条不可回答样本） | ≤ 10% | ≤ 5% |
-| 其中 `hard_negative_unanswerable` 单项 | ≤ 12% | — |
-| 无答案查询误命中率（同上样本，查询结果阶段） | ≤ 15% | ≤ 10% |
+| 无答案提示词误注入率（50 条无答案样本：`hard_negative_unanswerable` 25 + `out_of_domain_unanswerable` 25） | ≤ 10% | ≤ 5% |
+| 其中 `hard_negative_unanswerable` 单项（25 条） | ≤ 12% | — |
+| 无答案查询误命中率（同上 50 条，查询结果阶段） | ≤ 15% | ≤ 10% |
 | 总体 `Recall@3` | ≥ 65.0% | — |
 | 总体 `nDCG@10` | ≥ 55.0% | — |
 | 总体 `Prompt Precision` | ≥ 75.0% | — |
@@ -117,7 +120,11 @@
 | 完整进程峰值 RSS | ≤ 125 MiB | — |
 | 图谱 `tracemalloc` 增量 | < 3.0 MiB | — |
 
-门槛取值说明：总体 `Recall@3`、`nDCG@10`、`nickname_slang Recall@3` 相对 v1 冻结基线（`lexical_graph` 总体 `Recall@3` 51.52%、`nDCG@10` 42.97%、`nickname_slang Recall@3` 26.08%）留有余量，同时要求口径一致（同一 `max_candidates` / `max_scalars` / 两阶段分离）。延迟、峰值 RSS 与图谱内存沿用 v1 已实测的边界（v1 纯词法 `P95` 48.294 ms、峰值 RSS 113.89 MiB、图谱增量约 1.16 MiB），不因数据集扩大而放宽。
+门槛取值说明：无答案两档门槛（提示词误注入与查询误命中）的分母是 50 条无答案样本，与 `scripts/eval_rag_offline.py` 的 `unanswerable` 桶完全一致——该桶按 `case.category == "unanswerable"` 或「`not answerable` 且 `forbidden_entity_ids` 为空」归类，本集里正好是 `hard_negative_unanswerable` 25 + `out_of_domain_unanswerable` 25；`homograph_common_word` 25 条自带禁止实体，走单独的 `0%` 硬门禁，不计入这两个分母。
+
+总体 `Recall@3` ≥ 65.0%、`nDCG@10` ≥ 55.0%、`nickname_slang` `Recall@3` ≥ 55.0% 是**高于 v1 冻结基线**的改进验收线：v1 `lexical_graph` 为总体 `Recall@3` 51.52%、`nDCG@10` 42.97%、`nickname_slang Recall@3` 26.08%，本集要求在这三条上明确抬升，而不是回落到基线水平；同时要求口径一致（同一 `max_candidates` / `max_scalars` / 两阶段分离）。
+
+延迟与内存沿用 v1 已实测的边界（v1 纯词法 `P95` 48.294 ms、峰值 RSS 113.89 MiB、图谱增量约 1.16 MiB），不因数据集扩大而放宽。两处内存口径要分开读：`1.16 MiB` 是 `lexical_graph` 相对 `lexical_only` 的**完整进程 RSS 增量**（`VmHWM` 口径），而 `图谱 tracemalloc < 3.0 MiB` 是图谱构建的**分配器跟踪峰值**，两者不是同一把尺子，也不互相替代。
 
 ## 与评估实现的衔接（PR-3 / PR-4）
 

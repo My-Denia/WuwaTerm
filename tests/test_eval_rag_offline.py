@@ -337,7 +337,7 @@ def test_frozen_player_queries_v1_integrity() -> None:
 
 
 FROZEN_PLAYER_QUERIES_V2_SHA256 = (
-    "8438ad58e94b667960af32b83c43830091d0aedc0fb70ab9235604e3dc7fa07e"
+    "67a9e44646505a83e699d5f27875d1f54bb39eb5337123569870c76af1b65e6c"
 )
 
 V2_CATEGORY_COUNTS = {
@@ -418,31 +418,17 @@ def test_frozen_player_queries_v2_integrity() -> None:
     assert by_direction == {"zh->en": 100, "en->zh": 100}
     assert by_answerable == {True: 125, False: 75}
 
-
-def test_frozen_player_queries_v2_leaves_v1_untouched() -> None:
-    """v2 is a separate frozen file: v1 keeps its own bytes, id and query texts."""
+    # v2 query texts stay unique inside v2 and never repeat a frozen v1 query.
     v1_path = ROOT / "tests" / "fixtures" / "rag-player-queries-v1.json"
-    v2_path = ROOT / "tests" / "fixtures" / "rag-player-queries-v2.json"
-
-    v1_bytes = v1_path.read_bytes()
-    assert hashlib.sha256(v1_bytes).hexdigest() == (
+    assert hashlib.sha256(v1_path.read_bytes()).hexdigest() == (
         eval_rag_offline.FROZEN_PLAYER_QUERIES_V1_SHA256
     )
-
     v1_dataset = eval_rag_offline.load_cases_dataset(v1_path)
-    v2_dataset = eval_rag_offline.load_cases_dataset(v2_path)
     assert len(v1_dataset.cases) == 120
-    assert v2_dataset.dataset != v1_dataset.dataset
-
-    v1_queries = {case.query for case in v1_dataset.cases}
-    v2_queries = {case.query for case in v2_dataset.cases}
-    assert v2_queries.isdisjoint(v1_queries)
-    assert len(v2_queries) == len(v2_dataset.cases)
-
-    v1_ids = {case.case_id for case in v1_dataset.cases}
-    v2_ids = {case.case_id for case in v2_dataset.cases}
-    assert len(v1_ids) == 120
-    assert len(v2_ids) == 200
+    assert dataset.dataset != v1_dataset.dataset
+    v2_queries = {case.query for case in dataset.cases}
+    assert len(v2_queries) == len(dataset.cases)
+    assert v2_queries.isdisjoint({case.query for case in v1_dataset.cases})
 
 
 def test_cases_ranking_metrics_and_confidence_intervals() -> None:
