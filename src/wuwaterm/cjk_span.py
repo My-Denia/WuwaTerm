@@ -232,6 +232,18 @@ def _is_cjk_character(char: str) -> bool:
     return "\u3400" <= char <= "\u9fff"
 
 
+def is_ordinary_cjk_word(word: str) -> bool:
+    """Return True when ``word`` belongs to the pinned ordinary CJK word lexicon."""
+    if not word:
+        return False
+    return word in _get_words()
+
+
+def has_single_char_name_honorific(text: str, end: int) -> bool:
+    """Return True when ``text`` immediately follows ``end`` with a name honorific."""
+    return 0 <= end < len(text) and text.startswith(_SINGLE_NAME_HONORIFICS, end)
+
+
 def single_character_name_context_ok(text: str, start: int, end: int) -> bool:
     """Whether a one-character span sits in a bounded Chinese name context.
 

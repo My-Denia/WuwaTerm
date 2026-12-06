@@ -5118,6 +5118,19 @@ def test_knowledge_query_openapi_contract_and_dead_types_removed():
     schemas = document["components"]["schemas"]
     resp_props = schemas["KnowledgeQueryResponseBody"]["properties"]
     assert "source_provenance" in resp_props
+    assert "abstained" in resp_props
+    assert resp_props["abstained"]["default"] is False
+    assert "decision_reason" in resp_props
+    assert resp_props["decision_reason"]["default"] == "matched"
+    assert set(resp_props["decision_reason"]["enum"]) == {
+        "matched",
+        "no_candidates",
+        "below_evidence_threshold",
+        "homograph_suppressed",
+    }
+
+    match_reason_props = schemas["KnowledgeMatchReasonBody"]["properties"]
+    assert set(match_reason_props["evidence_kind"]["enum"]) == {"surface", "gloss"}
 
     hit_props = schemas["KnowledgeHitBody"]["properties"]
     for field_name in (

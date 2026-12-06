@@ -23,6 +23,7 @@ from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
+    KnowledgeDecisionReason as KnowledgeDecisionReason,
     prepare_prompt_domain_knowledge_candidates,
 )
 from .knowledge_db import (
@@ -94,6 +95,8 @@ class DomainKnowledgeQueryResult:
     mode_used: KnowledgeQueryMode
     source_provenance: KnowledgeSourceProvenance
     hits: tuple[KnowledgeQueryHit, ...] = ()
+    abstained: bool = False
+    decision_reason: KnowledgeDecisionReason = "matched"
 
 
 def _stat_key_from_result(st: os.stat_result) -> tuple[int, int, int, int, int]:
@@ -500,12 +503,13 @@ class KnowledgeRuntime:
                 raise KnowledgeUnavailableError("domain knowledge base is unavailable")
             try:
                 provenance = reader.source_provenance()
-                hits = reader.query_with_evidence(
+                outcome = reader.query_with_evidence(
                     query,
                     categories=category_filter,
                     use_graph=True,
                     max_candidates=top_k,
                     max_scalars=max(top_k * 240, 1200),
+                    include_decision=True,
                 )
             except (KnowledgeBaseError, sqlite3.Error):
                 failed_rev = self._reader_revision
@@ -522,5 +526,7 @@ class KnowledgeRuntime:
                 knowledge_revision=kb_status.knowledge_revision,
                 mode_used="lexical",
                 source_provenance=provenance,
-                hits=hits,
+                hits=outcome.hits,
+                abstained=outcome.abstained,
+                decision_reason=outcome.decision_reason,
             )
