@@ -465,14 +465,6 @@ def verify_poll_health_mount(snapshot: dict[str, Any], *, effective_uid: int) ->
         _fail("poll health tmpfs owner lacks explicit read/write/search mode")
 
 
-def validate_manifest_v2(value: Any) -> dict[str, Any]:
-    """Validate a historical schema-2 manifest only."""
-    manifest = validate_manifest(value)
-    if manifest["schema_version"] != PREVIOUS_MANIFEST_SCHEMA_VERSION:
-        _fail("manifest: expected schema version 2")
-    return manifest
-
-
 def validate_knowledge_database_binding(
     value: Any,
     where: str = "manifest.knowledge_database",

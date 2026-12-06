@@ -645,7 +645,7 @@ def test_schema3_artifact_binding_refusals(tmp_path: Path, monkeypatch, mutate, 
 
 
 def test_schema3_refuses_producer_provenance_and_schema2_stays_readable(tmp_path: Path, payload: dict) -> None:
-    assert pm.validate_manifest_v2(copy.deepcopy(payload)) == payload
+    assert pm.validate_manifest(copy.deepcopy(payload)) == payload
     for name in ("api", "telegram"):
         upgraded = copy.deepcopy(payload)
         upgraded["schema_version"] = 3
@@ -662,8 +662,8 @@ def test_schema3_refuses_producer_provenance_and_schema2_stays_readable(tmp_path
     legacy["components"]["telegram"]["source"] = {"revision_claim": C, "verified_commit": None, "verified_tree": None}
     legacy["components"]["telegram"]["core"]["revision_claim"] = C
     assert pm.validate_manifest(legacy)["schema_version"] == 3
-    with pytest.raises(pm.ManifestError, match="expected schema version 2"):
-        pm.validate_manifest_v2(legacy)
+    with pytest.raises(pm.ManifestError, match="unsupported schema version"):
+        pm.validate_manifest({**copy.deepcopy(legacy), "schema_version": 5})
 
 
 def _kb_binding(

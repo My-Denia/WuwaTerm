@@ -54,6 +54,17 @@ does not distribute generated game data or generated SQLite databases.
   `swap` / `install` / `keep` / `degrade` transitions, container-side KB
   probes, and reverse rollback ordering), exercised by 8 real-Docker acceptance
   suites in CI (`component-full-docker`) (`MY-534`, #382).
+- Remove code no production caller uses, after the dual-DB stage landed: the
+  superseded `component_full_db.verify_companion_knowledge_compatibility()`
+  (replaced by `plan_companion_knowledge()` in #382), the zero-reference
+  `full_update._KB_FORBIDDEN_SUBDIRS` copy of
+  `deployment_manifest.KB_FORBIDDEN_SUBDIRS`,
+  `domain_knowledge.candidate_scalar_length()`, and
+  `product_manifest.validate_manifest_v2()`, along with the tests that existed
+  only for them. `deploy/setup.sh` names the current module in its
+  `_parse_env_var` comment and shows `$DEFAULT_WINDOWS_VERSION` /
+  `$DEFAULT_WEB_VERSION` in its version-error examples instead of two stale
+  literals.
 
 ### Offline Evaluation
 

@@ -157,7 +157,6 @@ KB_JOURNAL_KEYS = {
     "candidate_path",
     "terms_db_revision",
 }
-_KB_FORBIDDEN_SUBDIRS = frozenset({"candidates", "deployment-backups", "wutheringdata"})
 
 # Machine-readable recovery outcome. `deploy/vps-update.sh` settles the
 # `current` link from this, so it is printed on stdout and only after the
