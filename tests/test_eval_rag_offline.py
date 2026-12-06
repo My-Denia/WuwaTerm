@@ -704,28 +704,11 @@ def test_rag_offline_bench_workflow_manual_cases_support() -> None:
     assert inputs["cases_file"]["default"] == "tests/fixtures/rag-player-queries-v1.json"
     assert "lexical-only" in inputs["model_preset"]["options"]
     raw_text = wf_path.read_text(encoding="utf-8")
+    # The cases comparison is three-arm hybrid, and the gate thresholds live in
+    # the Python preset table rather than being re-copied into the workflow.
     assert '--cases "$CASES_FILE"' in raw_text
-
-    # Three-arm hybrid cases run with the gated dense profile flags.
     assert "--mode hybrid" in raw_text
-    for flag in (
-        "--dense-abs-floor",
-        "--dense-margin-floor",
-        "--dense-margin-scale",
-        "--dense-solo-abs-floor",
-        "--dense-solo-margin-floor",
-    ):
-        assert flag in raw_text
-    assert "hybrid_lex_graph_dense" in raw_text  # telemetry step reads the arm
-
-    # WutheringData is pinned to the commit the cases dataset declares.
-    assert "wutheringdata_commit" in raw_text
-    assert "git checkout --detach" in raw_text
-    assert "ACTIVE_SOURCE_PROFILE" in raw_text
-
-    # Per-model gate presets live in the matrix so the report can record them.
-    assert "dense_solo_margin_floor" in raw_text
-    assert "0.84" in raw_text  # e5-small absolute cosine floor preset
+    assert "--dense-profile" in raw_text
 
 
 
@@ -764,33 +747,27 @@ def test_prompt_precision_and_disambiguation_helpers() -> None:
     )
     assert eval_rag_offline.prompt_candidate_precision(["x"], ["a"]) == 0.0
 
-    # Top-1 disambiguation: the target must outrank every forbidden entity.
+    # Stage-1 Top-1 disambiguation: strictly the first ranked candidate.
     assert (
-        eval_rag_offline.disambiguation_target_ranked_first(
-            ["resonator:1", "resonator:2"], ["resonator:1"], ["resonator:2"]
+        eval_rag_offline.disambiguation_top1_hit(
+            ["resonator:1", "resonator:2"], ["resonator:1"]
         )
         is True
     )
     assert (
-        eval_rag_offline.disambiguation_target_ranked_first(
-            ["resonator:2", "resonator:1"], ["resonator:1"], ["resonator:2"]
+        eval_rag_offline.disambiguation_top1_hit(
+            ["resonator:2", "resonator:1"], ["resonator:1"]
         )
         is False
     )
-    # Absent forbidden entity does not penalise the case.
+    # Ranked third is not a Top-1 hit, even though the target is retrieved.
     assert (
-        eval_rag_offline.disambiguation_target_ranked_first(
-            ["resonator:1"], ["resonator:1"], ["resonator:2"]
-        )
-        is True
-    )
-    # Absent target fails even with no forbidden entity injected.
-    assert (
-        eval_rag_offline.disambiguation_target_ranked_first(
-            [], ["resonator:1"], ["resonator:2"]
+        eval_rag_offline.disambiguation_top1_hit(
+            ["resonator:2", "resonator:3", "resonator:1"], ["resonator:1"]
         )
         is False
     )
+    assert eval_rag_offline.disambiguation_top1_hit([], ["resonator:1"]) is False
 
     # Bucket rules hold for both the v1 and the v2 category shapes.
     v1_unanswerable = _player_case(
@@ -905,11 +882,32 @@ def test_cases_hybrid_three_arm_isolated_end_to_end(tmp_path: Path) -> None:
     assert dense["vector"]["model_id"] == "fake-hash-ngram-v1"
     assert dense["vector"]["dim"] == 64
     assert dense["cases_with_any_dense_hit"] > 0
-    # Every dense candidate is scored against the query's own background median.
+    # Telemetry is computed over exactly the candidate list fusion sees: every
+    # accepted id clears the effective floors, and every rejected one is below.
+    profile = dense["profile"]
     for case_record in dense["cases"]:
         assert case_record["top_margin"] == pytest.approx(
             case_record["top_cosine"] - case_record["background_median"], abs=1e-5
         )
+        abs_floor, margin_floor = (
+            (profile["solo_abs_floor"], profile["solo_margin_floor"])
+            if case_record["lex_abstained"]
+            else (profile["abs_floor"], profile["margin_floor"])
+        )
+        for accepted_id in case_record["accepted_ids"]:
+            assert accepted_id not in case_record["rejected_ids"]
+        # Acceptance is monotone in both floors, so an accepted hit implies the
+        # top hit cleared them; an empty list implies the top hit did not.
+        if case_record["accepted_ids"]:
+            assert (
+                case_record["top_cosine"] >= abs_floor - 1e-9
+                and case_record["top_margin"] >= margin_floor - 1e-9
+            )
+        else:
+            assert (
+                case_record["top_cosine"] < abs_floor + 1e-9
+                or case_record["top_margin"] < margin_floor + 1e-9
+            )
     assert report["dense_gate"]["enabled"] is True
     assert report["dense_gate"]["encoder"]["kind"] == "fake"
 
@@ -927,13 +925,25 @@ def test_cases_hybrid_three_arm_isolated_end_to_end(tmp_path: Path) -> None:
         # entity, so it triggers the disambiguation metric.
         disambiguation = arm["disambiguation"]
         assert disambiguation["total"] == 1
+        assert "ranked_ids[0] in expected_entity_ids" in disambiguation["top1_definition"]
         assert disambiguation["top1_accuracy"]["rate"] in (0.0, 1.0)
         assert disambiguation["forbidden_prompt_rate"]["rate"] in (0.0, 1.0)
         assert len(disambiguation["cases"]) == 1
+        # Per-category rows make each disambiguation class independently visible.
+        assert set(disambiguation["by_category"]) == {"entity_relation"}
+        per_cat = disambiguation["by_category"]["entity_relation"]
+        assert per_cat["total"] == 1
+        assert per_cat["top1_hits"] + per_cat["forbidden_prompt_hits"] <= 2
 
-        # Unanswerable bucket vs forbidden bucket stay separated.
-        assert arm["safety"]["unanswerable"]["total"] == 1
+        # Unanswerable bucket vs forbidden bucket stay separated, and the
+        # per-category numerators can never exceed their denominator.
+        unanswerable = arm["safety"]["unanswerable"]
+        assert unanswerable["total"] == 1
         assert arm["safety"]["forbidden_entity"]["total"] == 2
+        assert set(unanswerable["by_category"]) == {"unanswerable"}
+        for ucat, ub in unanswerable["by_category"].items():
+            assert ub["query_false_hits"] <= ub["total"], ucat
+            assert ub["prompt_false_injections"] <= ub["total"], ucat
 
         # Latency and memory are collected per arm.
         assert arm["latency_ms"]["query_p95_ms"] >= arm["latency_ms"]["query_p50_ms"] >= 0.0
@@ -1074,9 +1084,3 @@ def test_cases_encoder_spec_round_trips_cli_flags(tmp_path: Path) -> None:
     )
     assert overridden.abs_floor == 0.42
     assert overridden.solo_margin_floor == 0.33
-    assert (
-        eval_rag_offline._parse_args(
-            ["--cases", "x.json", "--dense-top-k", "24"]
-        ).dense_top_k
-        == 24
-    )

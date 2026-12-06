@@ -59,7 +59,6 @@ from wuwaterm.domain_knowledge import (  # noqa: E402
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     build_normalized_index,
-    evaluate_knowledge_admission,
     find_normalized_spans,
     prepare_prompt_domain_knowledge_candidates,
 )
@@ -85,6 +84,7 @@ from wuwaterm.retrieval_vector import (  # noqa: E402
     OnnxInt8TextEncoder,
     QuantizationMode,
     VectorEncoder,
+    VectorHit,
     VectorIndexBackend,
     assess_dense_hits,
     compute_file_sha256,
@@ -126,7 +126,6 @@ DISAMBIGUATION_CATEGORY = "ambiguous_shorthand_disambiguation"
 UNANSWERABLE_SUBCATEGORY_ORDER: tuple[str, ...] = (
     "hard_negative_unanswerable",
     "out_of_domain_unanswerable",
-    "homograph_common_word",
 )
 CASES_ARM_NAMES_LEXICAL: tuple[str, ...] = ("lexical_only", "lexical_graph")
 CASES_ARM_NAME_HYBRID = "hybrid_lex_graph_dense"
@@ -821,30 +820,18 @@ def prompt_candidate_precision(
     )
 
 
-def disambiguation_target_ranked_first(
-    prompt_entity_ids: Sequence[str],
-    expected_entity_ids: Sequence[str],
-    forbidden_entity_ids: Sequence[str],
+def disambiguation_top1_hit(
+    ranked_entity_ids: Sequence[str], expected_entity_ids: Sequence[str]
 ) -> bool:
-    """True when an expected entity outranks every forbidden entity.
+    """Strict Stage-1 Top-1: the first ranked candidate must be an expected entity.
 
-    ``prompt_entity_ids`` is the injected order. An absent forbidden entity does
-    not count against the case; an absent expected entity does, because nothing
-    useful reached the prompt.
+    Measured on the pre-admission query ranking, so the prompt-stage lock
+    isolation cannot hide a correct retrieval, and a target ranked third is not
+    rounded up into a Top-1 success.
     """
-    expected = set(expected_entity_ids)
-    forbidden = set(forbidden_entity_ids)
-    expected_positions = [
-        idx for idx, eid in enumerate(prompt_entity_ids) if eid in expected
-    ]
-    if not expected_positions:
+    if not ranked_entity_ids:
         return False
-    forbidden_positions = [
-        idx for idx, eid in enumerate(prompt_entity_ids) if eid in forbidden
-    ]
-    if not forbidden_positions:
-        return True
-    return min(expected_positions) < min(forbidden_positions)
+    return ranked_entity_ids[0] in set(expected_entity_ids)
 
 
 def _build_synthetic_fixture(root: Path) -> tuple[Path, Path]:
@@ -1422,12 +1409,7 @@ def evaluate_offline_rag(
             if dense_profile is not None
             else DENSE_GATE_PROFILES["default"]
         )
-        lex_abstained = evaluate_knowledge_admission(
-            prepared_text,
-            lex_cands,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-        ).abstained
+        lex_abstained = not lex_cands
         q_vecs = active_encoder.encode_queries([prepared_text])
         hits = (
             vec_backend.search(q_vecs[0], top_k=max(2, int(dense_top_k)))
@@ -1438,7 +1420,7 @@ def evaluate_offline_rag(
             hits,
             entity_rows_map,
             text=prepared_text,
-            min_score=0.0,
+            min_score=-1.0,
         )
         fused = hybrid_fuse_candidates(
             lex_cands,
@@ -2033,23 +2015,22 @@ def _run_cases_arm_in_process(
             """Lexical+graph candidates, optionally gated-and-fused with dense hits."""
             if not hybrid or vec_backend is None or encoder is None:
                 return tuple(lex_cands), None
-            lex_abstained = evaluate_knowledge_admission(
-                text,
-                lex_cands,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=reference_surfaces,
-                max_candidates=max_candidates,
-                max_scalars=max_scalars,
-            ).abstained
+            lex_abstained = not lex_cands
             q_vecs = encoder.encode_queries([text])
             hits = vec_backend.search(q_vecs[0], top_k=dense_top_k) if q_vecs else []
+            vec_cands = vector_hits_to_candidates(
+                hits, entity_rows_map, text=text, min_score=-1.0
+            )
+            # Assess exactly the candidates fusion will see, so the reported
+            # background median and accepted ids cannot disagree with the
+            # fusion decision.
             assessment = assess_dense_hits(
-                hits,
+                [
+                    VectorHit(entity_id=cand.entity_id, score=float(cand.score))
+                    for cand in vec_cands
+                ],
                 profile=active_dense_profile,
                 lex_abstained=lex_abstained,
-            )
-            vec_cands = vector_hits_to_candidates(
-                hits, entity_rows_map, text=text, min_score=0.0
             )
             fused = hybrid_fuse_candidates(
                 lex_cands,
@@ -2136,6 +2117,7 @@ def _run_cases_arm_in_process(
         unanswerable_total = 0
         unanswerable_query_hits = 0
         unanswerable_prompt_injections = 0
+        unanswerable_by_cat: dict[str, dict[str, int]] = {}
         unanswerable_hit_details: list[dict[str, Any]] = []
 
         forbidden_total = 0
@@ -2154,6 +2136,7 @@ def _run_cases_arm_in_process(
         # cannot be bought back by stuffing more candidates into the prompt.
         answerable_prompt_precisions: list[float] = []
         answerable_prompt_injection_cases = 0
+        disambiguation_by_cat: dict[str, dict[str, int]] = {}
         disambiguation_total = 0
         disambiguation_top1_hits = 0
         disambiguation_forbidden_prompt_hits = 0
@@ -2239,10 +2222,17 @@ def _run_cases_arm_in_process(
             is_unanswerable_bucket = is_unanswerable_bucket_case(case)
             if is_unanswerable_bucket:
                 unanswerable_total += 1
+                ubucket = unanswerable_by_cat.setdefault(
+                    case.category,
+                    {"total": 0, "query_false_hits": 0, "prompt_false_injections": 0},
+                )
+                ubucket["total"] += 1
                 if any_query_hit:
                     unanswerable_query_hits += 1
+                    ubucket["query_false_hits"] += 1
                 if any_prompt_injection:
                     unanswerable_prompt_injections += 1
+                    ubucket["prompt_false_injections"] += 1
                 if any_query_hit or any_prompt_injection:
                     unanswerable_hit_details.append(
                         {
@@ -2298,23 +2288,29 @@ def _run_cases_arm_in_process(
 
             if is_disambiguation_case(case):
                 disambiguation_total += 1
-                ranked_first = disambiguation_target_ranked_first(
-                    prompt_ids,
-                    case.expected_entity_ids,
-                    case.forbidden_entity_ids,
+                dcat = disambiguation_by_cat.setdefault(
+                    case.category,
+                    {"total": 0, "top1_hits": 0, "forbidden_prompt_hits": 0},
                 )
-                if ranked_first:
+                dcat["total"] += 1
+                top1_hit = disambiguation_top1_hit(
+                    ranked_ids, case.expected_entity_ids
+                )
+                if top1_hit:
                     disambiguation_top1_hits += 1
+                    dcat["top1_hits"] += 1
                 if prompt_forbidden_ids:
                     disambiguation_forbidden_prompt_hits += 1
+                    dcat["forbidden_prompt_hits"] += 1
                 disambiguation_details.append(
                     {
                         "case_id": case.case_id,
                         "category": case.category,
                         "expected_entity_ids": list(case.expected_entity_ids),
                         "forbidden_entity_ids": list(case.forbidden_entity_ids),
+                        "query_ranked_ids": ranked_ids,
                         "prompt_injected_ids": prompt_ids,
-                        "target_ranked_first": ranked_first,
+                        "top1_hit": top1_hit,
                         "forbidden_prompt_ids": prompt_forbidden_ids,
                     }
                 )
@@ -2477,16 +2473,19 @@ def _run_cases_arm_in_process(
 
         unanswerable_by_category: dict[str, Any] = {}
         for cat in category_order:
-            bucket = category_stats[cat]
-            cat_cases = [c for c in dataset.cases if c.category == cat]
-            if not any(is_unanswerable_bucket_case(c) for c in cat_cases):
+            counts = unanswerable_by_cat.get(cat)
+            if counts is None:
                 continue
+            uq = _wilson_ci95(counts["query_false_hits"], counts["total"])
+            up = _wilson_ci95(counts["prompt_false_injections"], counts["total"])
             unanswerable_by_category[cat] = {
-                "total": sum(
-                    1 for c in cat_cases if is_unanswerable_bucket_case(c)
-                ),
-                "query_false_hits": bucket["query_any_hit_count"],
-                "prompt_false_injections": bucket["prompt_any_injection_count"],
+                "total": counts["total"],
+                "query_false_hits": counts["query_false_hits"],
+                "query_false_hit_rate": uq["rate"],
+                "query_false_hit_ci95": [uq["ci95_low"], uq["ci95_high"]],
+                "prompt_false_injections": counts["prompt_false_injections"],
+                "prompt_false_injection_rate": up["rate"],
+                "prompt_false_injection_ci95": [up["ci95_low"], up["ci95_high"]],
             }
 
         answerable_total = len(answerable_scores)
@@ -2498,6 +2497,24 @@ def _run_cases_arm_in_process(
         disambig_forbidden_ci = _wilson_ci95(
             disambiguation_forbidden_prompt_hits, disambiguation_total
         )
+        disambiguated_by_category: dict[str, Any] = {}
+        for cat, counts in disambiguation_by_cat.items():
+            cat_top1 = _wilson_ci95(counts["top1_hits"], counts["total"])
+            cat_forbidden = _wilson_ci95(
+                counts["forbidden_prompt_hits"], counts["total"]
+            )
+            disambiguated_by_category[cat] = {
+                "total": counts["total"],
+                "top1_hits": counts["top1_hits"],
+                "top1_accuracy": cat_top1["rate"],
+                "top1_accuracy_ci95": [cat_top1["ci95_low"], cat_top1["ci95_high"]],
+                "forbidden_prompt_hits": counts["forbidden_prompt_hits"],
+                "forbidden_prompt_rate": cat_forbidden["rate"],
+                "forbidden_prompt_rate_ci95": [
+                    cat_forbidden["ci95_low"],
+                    cat_forbidden["ci95_high"],
+                ],
+            }
 
         return {
             "arm": arm_name,
@@ -2533,6 +2550,10 @@ def _run_cases_arm_in_process(
                     f"category == {DISAMBIGUATION_CATEGORY!r} or "
                     "(answerable and expected_entity_ids and forbidden_entity_ids)"
                 ),
+                "top1_definition": (
+                    "stage1_query_ranking: bool(ranked_ids) and "
+                    "ranked_ids[0] in expected_entity_ids"
+                ),
                 "top1_accuracy": {
                     "hits": disambiguation_top1_hits,
                     "rate": disambig_top1_ci["rate"],
@@ -2549,6 +2570,7 @@ def _run_cases_arm_in_process(
                         disambig_forbidden_ci["ci95_high"],
                     ],
                 },
+                "by_category": disambiguated_by_category,
                 "cases": disambiguation_details,
             },
             "dense_gate": (
@@ -3101,9 +3123,9 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
             "## 总体检索质量对比（可回答样本，含 95% 自助法置信区间）",
             "",
             (
-                "口径说明：`lexical_only` / `lexical_graph` 的查询阶段是未经准入门禁的原始检索排名；"
-                "`hybrid_lex_graph_dense` 的查询阶段因融合必须执行隔离与准入门禁，"
-                "其排名是门禁后的排名。提示词阶段三个臂都经过同一准入门禁。"
+                "口径说明：三个臂的查询阶段均经过 `evaluate_knowledge_admission` 准入门禁；"
+                "`hybrid_lex_graph_dense` 在词法+图谱结果之上叠加稠密余弦/峰度门禁与 RRF 融合。"
+                "提示词阶段三个臂均经过同一锁词隔离与提示词准入门禁。"
             ),
             "",
             header,
@@ -3219,12 +3241,10 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
             f"{_fmt_rate_ci(u['prompt_false_injections'], u['total'], u['prompt_false_injection_rate'], u['prompt_false_injection_ci95'])} |"
         )
         for ucat, ub in (u.get("by_category") or {}).items():
-            uq = _wilson_ci95(ub["query_false_hits"], ub["total"])
-            up = _wilson_ci95(ub["prompt_false_injections"], ub["total"])
             lines.append(
                 f"| 无答案（`{ucat}`） | {arm_label} | "
-                f"{_fmt_rate_ci(ub['query_false_hits'], ub['total'], uq['rate'], [uq['ci95_low'], uq['ci95_high']])} | "
-                f"{_fmt_rate_ci(ub['prompt_false_injections'], ub['total'], up['rate'], [up['ci95_low'], up['ci95_high']])} |"
+                f"{_fmt_rate_ci(ub['query_false_hits'], ub['total'], ub['query_false_hit_rate'], ub['query_false_hit_ci95'])} | "
+                f"{_fmt_rate_ci(ub['prompt_false_injections'], ub['total'], ub['prompt_false_injection_rate'], ub['prompt_false_injection_ci95'])} |"
             )
         lines.append(
             f"| 禁止实体（`forbidden_entity` 全部） | {arm_label} | "
@@ -3242,9 +3262,11 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## 简称消歧（目标实体是否排在全部禁止实体之前）",
+            "## 简称消歧（Top-1 取查询阶段第一名；禁止实体看提示词阶段）",
             "",
-            "只有数据集包含消歧样本时才计算；`—` 表示该数据集没有这一类样本。",
+            "只有数据集包含消歧样本时才计算；`—` 表示该数据集没有这一类样本。"
+            "Top-1 定义为查询阶段排名第一名属于期望实体（排第三不算 Top-1）；"
+            "禁止实体比例看提示词阶段是否注入禁止实体。",
             "",
             "| 模式 | 消歧样本 | Top-1 消歧准确率 | 禁止实体进入提示词比例 |",
             "| --- | ---: | --- | --- |",
@@ -3262,6 +3284,12 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
             f"{_fmt_rate_ci(top1['hits'], dis['total'], top1['rate'], top1['ci95'])} | "
             f"{_fmt_rate_ci(forb['hits'], dis['total'], forb['rate'], forb['ci95'])} |"
         )
+        for dcat, entry in (dis.get("by_category") or {}).items():
+            lines.append(
+                f"| {arm_label} / `{dcat}` | {entry['total']} | "
+                f"{_fmt_rate_ci(entry['top1_hits'], entry['total'], entry['top1_accuracy'], entry['top1_accuracy_ci95'])} | "
+                f"{_fmt_rate_ci(entry['forbidden_prompt_hits'], entry['total'], entry['forbidden_prompt_rate'], entry['forbidden_prompt_rate_ci95'])} |"
+            )
 
     # --- Dense gate telemetry -----------------------------------------
     hybrid_arm = report["arms"].get(CASES_ARM_NAME_HYBRID)

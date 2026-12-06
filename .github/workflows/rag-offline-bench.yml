@@ -75,45 +75,13 @@ jobs:
           preset = os.environ["PRESET"]
           dataset = os.environ["DATASET"]
 
-          # Dense cosine/peak-margin gate presets, mirroring
-          # wuwaterm.retrieval_vector.DENSE_GATE_PROFILES. e5-family models sit
-          # near cosine 0.8 for unrelated sentences, so they need a high
-          # absolute floor with a small peak margin; bge-m3 and Qwen3 spread
-          # wider and keep lower floors. Every per-case raw cosine, background
-          # median and peak margin is recorded in the JSON report so these
-          # numbers can be recalibrated from evidence.
-          gate_fake = {
-              "dense_abs_floor": 0.20,
-              "dense_margin_floor": 0.06,
-              "dense_margin_scale": 0.18,
-              "dense_solo_abs_floor": 0.35,
-              "dense_solo_margin_floor": 0.12,
-          }
-          gate_e5 = {
-              "dense_abs_floor": 0.84,
-              "dense_margin_floor": 0.035,
-              "dense_margin_scale": 0.08,
-              "dense_solo_abs_floor": 0.88,
-              "dense_solo_margin_floor": 0.06,
-          }
-          gate_qwen3 = {
-              "dense_abs_floor": 0.55,
-              "dense_margin_floor": 0.06,
-              "dense_margin_scale": 0.15,
-              "dense_solo_abs_floor": 0.68,
-              "dense_solo_margin_floor": 0.10,
-          }
-          gate_bge = {
-              "dense_abs_floor": 0.50,
-              "dense_margin_floor": 0.05,
-              "dense_margin_scale": 0.12,
-              "dense_solo_abs_floor": 0.62,
-              "dense_solo_margin_floor": 0.08,
-          }
-
+          # Dense cosine/peak-margin gate: each arm names a preset in
+          # wuwaterm.retrieval_vector.DENSE_GATE_PROFILES so the thresholds live
+          # in exactly one place. The report records the resolved profile plus
+          # every per-case raw cosine, background median and peak margin.
           def entry(name, repo, use_fake, skip_hybrid, dim, native_dim, pooling,
-                    query_prefix, passage_prefix, gate):
-              item = {
+                    query_prefix, passage_prefix, dense_profile):
+              return {
                   "name": name,
                   "repo": repo,
                   "use_fake": use_fake,
@@ -123,13 +91,12 @@ jobs:
                   "pooling": pooling,
                   "query_prefix": query_prefix,
                   "passage_prefix": passage_prefix,
+                  "dense_profile": dense_profile,
               }
-              item.update(gate)
-              return item
 
           all_models = [
-              entry("lexical-only", "", True, True, 512, 512, "mean", "", "", gate_fake),
-              entry("fake-encoder", "", True, False, 512, 512, "mean", "", "", gate_fake),
+              entry("lexical-only", "", True, True, 512, 512, "mean", "", "", "fake_hash"),
+              entry("fake-encoder", "", True, False, 512, 512, "mean", "", "", "fake_hash"),
               entry(
                   "multilingual-e5-small",
                   "intfloat/multilingual-e5-small",
@@ -140,7 +107,7 @@ jobs:
                   "mean",
                   "query: ",
                   "passage: ",
-                  gate_e5,
+                  "e5",
               ),
               entry(
                   "qwen3-embedding-0.6b-mrl512",
@@ -152,7 +119,7 @@ jobs:
                   "last_token",
                   "Instruct: Retrieve Wuthering Waves terminology\nQuery: ",
                   "",
-                  gate_qwen3,
+                  "qwen3",
               ),
               entry(
                   "bge-m3",
@@ -164,7 +131,7 @@ jobs:
                   "cls",
                   "",
                   "",
-                  gate_bge,
+                  "bge_m3",
               ),
           ]
           if preset == "all":
@@ -218,7 +185,9 @@ jobs:
           python -m pip install -U pip
           if [ "$USE_FAKE" = "true" ]; then
             if [ "$USE_REAL" = "true" ]; then
-              python -m pip install -e ".[build]"
+              # numpy keeps the int8 memmap backend on its accelerated path so a
+              # fake-encoder arm's latency is comparable with the ONNX arms.
+              python -m pip install -e ".[build]" numpy
             else
               python -m pip install -e .
             fi
@@ -232,23 +201,22 @@ jobs:
           CASES_FILE: ${{ inputs.cases_file }}
         run: |
           set -euo pipefail
+          target=""
+          if [ -n "$CASES_FILE" ]; then
+            target=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["wutheringdata_commit"])' "$CASES_FILE")
+            pinned=$(python3 -c 'from wuwaterm.constants import ACTIVE_SOURCE_PROFILE; print(ACTIVE_SOURCE_PROFILE.pinned_commit)')
+            echo "cases dataset pins WutheringData $target; active source profile pins $pinned"
+            if [ "$target" != "$pinned" ]; then
+              echo "::error::dataset pins $target but the active source profile pins $pinned; align them in the same change before benchmarking"
+              exit 1
+            fi
+          fi
           python -m wuwaterm.cli refresh-data --dest data/wutheringdata
-          if [ -z "$CASES_FILE" ]; then
-            exit 0
+          if [ -n "$target" ]; then
+            actual=$(git -C data/wutheringdata rev-parse HEAD)
+            echo "checked out $actual"
+            test "$actual" = "$target"
           fi
-          target=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["wutheringdata_commit"])' "$CASES_FILE")
-          pinned=$(python3 -c 'from wuwaterm.constants import ACTIVE_SOURCE_PROFILE; print(ACTIVE_SOURCE_PROFILE.pinned_commit)')
-          echo "cases dataset pins WutheringData $target; active source profile pins $pinned"
-          if [ "$target" != "$pinned" ]; then
-            echo "::error::dataset pins $target but the active source profile pins $pinned; align them in the same change before benchmarking"
-            exit 1
-          fi
-          cd data/wutheringdata
-          git fetch --depth 1 origin "$target" || git fetch --no-tags origin "$target"
-          git checkout --detach "$target"
-          actual=$(git rev-parse HEAD)
-          echo "checked out $actual"
-          test "$actual" = "$target"
 
       - name: Build real terms.db and knowledge.db from WutheringData
         if: matrix.use_real == true
@@ -308,6 +276,7 @@ jobs:
           SKIP_HYBRID: ${{ matrix.skip_hybrid }}
           CASES_FILE: ${{ inputs.cases_file }}
           TARGET_DIM: ${{ matrix.dim }}
+          NATIVE_DIM: ${{ matrix.native_dim }}
           REQUESTED_DIM: ${{ inputs.dim }}
           QUANT: ${{ inputs.quantization }}
           ITERS: ${{ inputs.iterations }}
@@ -315,16 +284,22 @@ jobs:
           POOLING: ${{ matrix.pooling }}
           Q_PREFIX: ${{ matrix.query_prefix }}
           P_PREFIX: ${{ matrix.passage_prefix }}
-          D_ABS: ${{ matrix.dense_abs_floor }}
-          D_MARGIN: ${{ matrix.dense_margin_floor }}
-          D_SCALE: ${{ matrix.dense_margin_scale }}
-          D_SOLO_ABS: ${{ matrix.dense_solo_abs_floor }}
-          D_SOLO_MARGIN: ${{ matrix.dense_solo_margin_floor }}
+          DENSE_PROFILE: ${{ matrix.dense_profile }}
         run: |
           set -euo pipefail
           mkdir -p reports
           eff_dim="$TARGET_DIM"
-          if [ -n "$REQUESTED_DIM" ] && [ "$REQUESTED_DIM" != "auto" ]; then
+          if [ "$USE_FAKE" != "true" ]; then
+            # Never request more dimensions than the exported model provides.
+            if [ "$TARGET_DIM" -gt "$NATIVE_DIM" ] 2>/dev/null; then
+              eff_dim="$NATIVE_DIM"
+            fi
+            if [ -n "$REQUESTED_DIM" ] && [ "$REQUESTED_DIM" != "auto" ]; then
+              if [ "$REQUESTED_DIM" -lt "$TARGET_DIM" ] 2>/dev/null; then
+                eff_dim="$REQUESTED_DIM"
+              fi
+            fi
+          elif [ -n "$REQUESTED_DIM" ] && [ "$REQUESTED_DIM" != "auto" ]; then
             eff_dim="$REQUESTED_DIM"
           fi
           if [ "$SKIP_HYBRID" = "true" ]; then
@@ -333,13 +308,7 @@ jobs:
             GATE_ARGS=()
           else
             MODE_ARGS=(--mode hybrid)
-            GATE_ARGS=(
-              --dense-abs-floor "$D_ABS"
-              --dense-margin-floor "$D_MARGIN"
-              --dense-margin-scale "$D_SCALE"
-              --dense-solo-abs-floor "$D_SOLO_ABS"
-              --dense-solo-margin-floor "$D_SOLO_MARGIN"
-            )
+            GATE_ARGS=(--dense-profile "$DENSE_PROFILE")
             if [ "$USE_FAKE" = "true" ]; then
               ENCODER_ARGS=(--fake-encoder --vec-dim "$eff_dim")
             else
@@ -423,11 +392,7 @@ jobs:
           POOLING: ${{ matrix.pooling }}
           Q_PREFIX: ${{ matrix.query_prefix }}
           P_PREFIX: ${{ matrix.passage_prefix }}
-          D_ABS: ${{ matrix.dense_abs_floor }}
-          D_MARGIN: ${{ matrix.dense_margin_floor }}
-          D_SCALE: ${{ matrix.dense_margin_scale }}
-          D_SOLO_ABS: ${{ matrix.dense_solo_abs_floor }}
-          D_SOLO_MARGIN: ${{ matrix.dense_solo_margin_floor }}
+          DENSE_PROFILE: ${{ matrix.dense_profile }}
         run: |
           set -euo pipefail
           mkdir -p reports
@@ -465,11 +430,7 @@ jobs:
               --fake-encoder \
               --vec-dim "$eff_dim" \
               --vec-quantization "$QUANT" \
-              --dense-abs-floor "$D_ABS" \
-              --dense-margin-floor "$D_MARGIN" \
-              --dense-margin-scale "$D_SCALE" \
-              --dense-solo-abs-floor "$D_SOLO_ABS" \
-              --dense-solo-margin-floor "$D_SOLO_MARGIN" \
+              --dense-profile "$DENSE_PROFILE" \
               --iterations "$ITERS" \
               --strict \
               --format markdown \
@@ -495,11 +456,7 @@ jobs:
               --vec-quantization "$QUANT" \
               --query-prefix "$Q_PREFIX" \
               --passage-prefix "$P_PREFIX" \
-              --dense-abs-floor "$D_ABS" \
-              --dense-margin-floor "$D_MARGIN" \
-              --dense-margin-scale "$D_SCALE" \
-              --dense-solo-abs-floor "$D_SOLO_ABS" \
-              --dense-solo-margin-floor "$D_SOLO_MARGIN" \
+              --dense-profile "$DENSE_PROFILE" \
               --iterations "$ITERS" \
               --strict \
               --format markdown \

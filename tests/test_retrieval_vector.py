@@ -1132,13 +1132,6 @@ def test_dense_gate_profile_presets_floors_and_validation() -> None:
         is DENSE_GATE_PROFILES["default"]
     )
 
-    # Round-trips through dict form (the report and CLI-override shape).
-    assert DenseGateProfile.from_dict(default.to_dict()) == default
-    assert DenseGateProfile.from_dict({"abs_floor": 0.4}).abs_floor == 0.4
-    assert (
-        DenseGateProfile.from_dict({"abs_floor": "0.5"}).abs_floor == 0.5
-    )
-
     for bad in (
         {"margin_scale": 0.0},
         {"margin_scale": -0.1},
@@ -1149,8 +1142,6 @@ def test_dense_gate_profile_presets_floors_and_validation() -> None:
     ):
         with pytest.raises(ValueError):
             DenseGateProfile(**bad)
-    with pytest.raises(ValueError):
-        DenseGateProfile.from_dict({"abs_floor": "not-a-number"})
 
 
 def test_dense_gate_uses_background_median_and_peak_margin() -> None:
@@ -1195,7 +1186,6 @@ def test_dense_gate_uses_background_median_and_peak_margin() -> None:
     empty = assess_dense_hits([])
     assert empty.accepted_count == 0
     assert empty.top_cosine == 0.0
-    assert empty.to_dict()["accepted_count"] == 0
 
 
 def test_dense_gate_rejects_flat_anisotropic_hits_and_keeps_peaks() -> None:
@@ -1305,7 +1295,7 @@ def test_hybrid_fuse_applies_dense_gate_without_legacy_behaviour_change() -> Non
 
 
 def test_dense_gate_solo_recovery_stays_inside_the_admission_gate() -> None:
-    """A dense hit may only revive an abstained query when the unified gate admits it."""
+    """Solo mode admits semantic-only hits but never an everyday homograph."""
     profile = DenseGateProfile(
         abs_floor=0.40,
         margin_floor=0.08,
@@ -1313,39 +1303,100 @@ def test_dense_gate_solo_recovery_stays_inside_the_admission_gate() -> None:
         solo_abs_floor=0.55,
         solo_margin_floor=0.12,
     )
-    peak = _dense_candidate(
-        entity_id="element:1",
-        surface="冷凝",
-        zh="冷凝",
-        en="Glacio",
-        entity_type="element",
+    # A real resonator whose English name is a multi-word phrase: the resolved
+    # surface stays CJK, so no single-Latin-word rule interferes.
+    shorekeeper = _dense_candidate(
+        entity_id="resonator:1505",
+        surface="守岸人",
+        zh="守岸人",
+        en="The Shorekeeper",
+        entity_type="resonator",
         score=0.92,
     )
 
-    # Solo mode + peak + surface present in text + lexical abstained => admitted.
+    # Surface present + peak => admitted (baseline sanity).
     recovered = hybrid_fuse_candidates(
         [],
-        [peak],
+        [shorekeeper],
         text="冷凝伤害提升明显。",
         dense_gate=profile,
         lex_abstained=True,
     )
-    assert [cand.entity_id for cand in recovered] == ["element:1"]
+    assert [cand.entity_id for cand in recovered] == ["resonator:1505"]
     assert recovered[0].retrieval_channel == "dense_semantic"
     assert recovered[0].evidence_tier == "dense_semantic"
     assert recovered[0].lock_eligible is False
 
-    # Same peak, but the lexical channel did NOT abstain => fused path, still fine.
-    fused = hybrid_fuse_candidates(
+    # No literal surface at all: this is exactly what the dense channel is for
+    # (indirect_description / nickname_slang), so a high-peak hit is admitted.
+    indirect = hybrid_fuse_candidates(
         [],
-        [peak],
-        text="冷凝伤害提升明显。",
+        [shorekeeper],
+        text="那个和黑海岸有关、能加护盾的五星共鸣者是谁？",
         dense_gate=profile,
-        lex_abstained=False,
+        lex_abstained=True,
     )
-    assert [cand.entity_id for cand in fused] == ["element:1"]
+    assert [cand.entity_id for cand in indirect] == ["resonator:1505"]
 
-    # Solo mode with a mostly-flat distribution: no revival, zero prompt injection.
+    # Everyday homographs without query domain context are refused even at peak
+    # score, because a surface-absent candidate leaves no span to inspect.
+    homographs = (
+        _dense_candidate(
+            entity_id="term:echo",
+            surface="回音",
+            zh="回音",
+            en="Reverberation",
+            entity_type="term",
+            score=0.95,
+        ),
+        _dense_candidate(
+            entity_id="resonator:baizhi",
+            surface="白芷",
+            zh="白芷",
+            en="Baizhi",
+            entity_type="resonator",
+            score=0.95,
+        ),
+        _dense_candidate(
+            entity_id="term:discord",
+            surface="Discord",
+            zh="Discord",
+            en="Discord",
+            entity_type="term",
+            score=0.95,
+        ),
+        _dense_candidate(
+            entity_id="term:zoom",
+            surface="Zoom",
+            zh="Zoom",
+            en="Zoom",
+            entity_type="term",
+            score=0.95,
+        ),
+    )
+    no_domain_text = "今晚在 Discord 开会，先用 Zoom 试一下回音，顺便买点白芷。"
+    assert (
+        hybrid_fuse_candidates(
+            [],
+            list(homographs),
+            text=no_domain_text,
+            dense_gate=profile,
+            lex_abstained=True,
+        )
+        == ()
+    )
+    # With explicit domain context in the query the same surfaces are admissible.
+    with_domain = hybrid_fuse_candidates(
+        [],
+        [homographs[0]],
+        text="回音声骸怎么搭配？",
+        dense_gate=profile,
+        lex_abstained=True,
+    )
+    assert [cand.entity_id for cand in with_domain] == ["term:echo"]
+
+    # A flat no-answer distribution is stopped by the solo floors, not by the
+    # homograph rule: all four hits are ordinary proper nouns.
     flat = [
         _dense_candidate(
             entity_id=f"resonator:8{i}",
@@ -1359,32 +1410,19 @@ def test_dense_gate_solo_recovery_stays_inside_the_admission_gate() -> None:
             (("守岸人", 0.62), ("相里要", 0.61), ("长离", 0.605), ("忌炎", 0.60))
         )
     ]
+    assert assess_dense_hits(
+        [
+            VectorHit(entity_id=cand.entity_id, score=cand.score)
+            for cand in flat
+        ],
+        profile=profile,
+        lex_abstained=True,
+    ).accepted_count == 0
     assert (
         hybrid_fuse_candidates(
             [],
             flat,
             text="守岸人 相里要 长离 忌炎",
-            dense_gate=profile,
-            lex_abstained=True,
-        )
-        == ()
-    )
-
-    # Solo mode with a high peak whose surface is absent from the text: the
-    # unified admission gate still rejects it (no semantic-only revival).
-    absent_surface = _dense_candidate(
-        entity_id="resonator:1505",
-        surface="守岸人",
-        zh="守岸人",
-        en="Shorekeeper",
-        entity_type="resonator",
-        score=0.97,
-    )
-    assert (
-        hybrid_fuse_candidates(
-            [],
-            [absent_surface],
-            text="限定唤取小保底多少抽？",
             dense_gate=profile,
             lex_abstained=True,
         )
@@ -1420,11 +1458,23 @@ def test_dense_gate_keeps_ordinary_word_homograph_and_lock_isolation() -> None:
         )
         == ()
     )
-    # Capitalized proper-noun use is admitted.
+    # Capitalized proper-noun use without query domain context is still an
+    # everyday-homograph risk and is refused at the fusion boundary.
+    assert (
+        hybrid_fuse_candidates(
+            [],
+            [vec_encore],
+            text="Encore enters the field.",
+            dense_gate=profile,
+            lex_abstained=True,
+        )
+        == ()
+    )
+    # With explicit domain context the capitalized proper noun is admitted.
     capitalized = hybrid_fuse_candidates(
         [],
         [vec_encore],
-        text="Encore enters the field.",
+        text="Encore 的声骸怎么搭配？",
         dense_gate=profile,
         lex_abstained=True,
     )

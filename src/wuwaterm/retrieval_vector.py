@@ -57,6 +57,8 @@ from .domain_knowledge import (
     TrustTier,
     build_normalized_index,
     find_normalized_spans,
+    has_query_domain_context,
+    is_homograph_risk_surface,
     is_rejected_lowercase_single_latin_candidate,
     is_single_latin_word,
     prepare_prompt_domain_knowledge_candidates,
@@ -1577,33 +1579,6 @@ class DenseGateProfile:
         }
 
     @classmethod
-    def from_dict(cls, raw: Mapping[str, object]) -> DenseGateProfile:
-        base = DENSE_GATE_PROFILES["default"]
-        values: dict[str, float] = {}
-        for field_name in (
-            "abs_floor",
-            "margin_floor",
-            "margin_scale",
-            "solo_abs_floor",
-            "solo_margin_floor",
-        ):
-            raw_value = raw.get(field_name)
-            if raw_value is None:
-                values[field_name] = float(getattr(base, field_name))
-                continue
-            if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float, str)):
-                raise ValueError(
-                    f"DenseGateProfile.{field_name} must be a number: {raw_value!r}"
-                )
-            try:
-                values[field_name] = float(raw_value)
-            except ValueError as exc:
-                raise ValueError(
-                    f"DenseGateProfile.{field_name} must be a number: {raw_value!r}"
-                ) from exc
-        return cls(**values)
-
-    @classmethod
     def for_model_family(cls, model_id: str) -> DenseGateProfile:
         """Return the calibration preset for an embedding model family.
 
@@ -1676,16 +1651,6 @@ class DenseHitGateStat:
     weight: float
     accepted: bool
 
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "entity_id": self.entity_id,
-            "rank": self.rank,
-            "cosine": round(self.cosine, 6),
-            "margin": round(self.margin, 6),
-            "weight": round(self.weight, 6),
-            "accepted": self.accepted,
-        }
-
 
 @dataclass(frozen=True)
 class DenseGateAssessment:
@@ -1728,24 +1693,6 @@ class DenseGateAssessment:
                 for rank, stat in enumerate(self.accepted_hits, start=1)
             }
         )
-
-    def to_dict(self) -> dict[str, object]:
-        abs_floor, margin_floor = self.profile.floors(lex_abstained=self.lex_abstained)
-        return {
-            "lex_abstained": self.lex_abstained,
-            "profile": self.profile.to_dict(),
-            "effective_abs_floor": abs_floor,
-            "effective_margin_floor": margin_floor,
-            "background_median": round(self.background_median, 6),
-            "top_cosine": round(self.top_cosine, 6),
-            "top_margin": round(
-                self.top_cosine - self.background_median, 6
-            ),
-            "hit_count": len(self.hits),
-            "accepted_count": self.accepted_count,
-            "rejected_count": self.rejected_count,
-            "hits": [stat.to_dict() for stat in self.hits],
-        }
 
 
 def _dense_background_median(sorted_desc_cosines: Sequence[float]) -> float:
@@ -1848,6 +1795,16 @@ def hybrid_fuse_candidates(
     ``evaluate_knowledge_admission`` via the isolation helpers below. When
     ``lex_abstained`` is ``None`` it is inferred as "the lexical+graph channel
     produced no candidates".
+
+    A gated dense hit does *not* need a literal surface in the text: resolving an
+    indirect description or a player nickname is what the dense channel is for,
+    so a high-cosine, high-peak hit with no matching span is admitted through
+    ``evaluate_knowledge_admission`` as usual. What a gated dense hit may never do
+    is smuggle in an everyday homograph: with no query domain context, a
+    homograph-risk surface (single-char CJK, ordinary 2-3 char CJK words such as
+    回音 / 白芷, or English brand words such as Discord / Zoom) is refused here,
+    because a surface-absent candidate leaves the admission gate no span to
+    inspect.
     """
     if k <= 0:
         raise ValueError("RRF k must be positive")
@@ -1871,6 +1828,14 @@ def hybrid_fuse_candidates(
     valid_vec.sort(
         key=lambda item: (-float(item.score), item.entity_id, item.source_surface)
     )
+    deduped_vec: list[DomainKnowledgeCandidate] = []
+    seen_vec_ids: set[str] = set()
+    for cand in valid_vec:
+        if cand.entity_id in seen_vec_ids:
+            continue
+        seen_vec_ids.add(cand.entity_id)
+        deduped_vec.append(cand)
+    valid_vec = deduped_vec
 
     rrf_scores: dict[str, float] = {}
     chosen_base: dict[str, DomainKnowledgeCandidate] = {}
@@ -1918,6 +1883,14 @@ def hybrid_fuse_candidates(
 
     fused: list[DomainKnowledgeCandidate] = []
     norm_index = build_normalized_index(text) if text else None
+    domain_context = True
+    if dense_gate is not None and text:
+        domain_context = has_query_domain_context(
+            text,
+            valid_lex,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+        )
     for entity_id, base in chosen_base.items():
         # For dense-only candidates with source text, align surface even in
         # mixed CJK+Latin text so Latin ordinary-word gating checks the English term.
@@ -1936,6 +1909,12 @@ def hybrid_fuse_candidates(
             score=rrf_scores[entity_id],
             lock_eligible=False,
         )
+        if dense_gate is not None and candidate.retrieval_channel == "dense_semantic":
+            # A surface-absent dense hit has no span for the admission gate to
+            # inspect, so an everyday homograph (回音 / 白芷 / Discord / Zoom) must
+            # be refused here unless the query itself carries domain context.
+            if not domain_context and is_homograph_risk_surface(surface):
+                continue
         if (
             text
             and candidate.retrieval_channel == "dense_semantic"
