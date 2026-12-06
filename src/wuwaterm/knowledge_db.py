@@ -15,19 +15,23 @@ import re
 import sqlite3
 from collections.abc import Collection
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, overload
 
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
+    EvidenceTier,
+    KnowledgeDecisionReason,
     RetrievalChannel,
     TRUST_TIERS,
     TrustTier,
+    evaluate_knowledge_admission,
+    has_query_domain_context,
+    is_homograph_risk_surface,
     is_single_cjk_char,
-    select_domain_knowledge_candidates,
 )
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .normalize import has_cjk, normalize_text
@@ -258,6 +262,15 @@ class KnowledgeQueryHit:
 
 
 @dataclass(frozen=True)
+class KnowledgeEvidenceOutcome:
+    """Query-endpoint hits paired with the unified admission decision."""
+
+    hits: tuple[KnowledgeQueryHit, ...] = ()
+    abstained: bool = True
+    decision_reason: KnowledgeDecisionReason = "no_candidates"
+
+
+@dataclass(frozen=True)
 class _RetrievalDetails:
     """Internal retrieval bundle shared by ``query_with_diagnostics`` and ``query_with_evidence``."""
 
@@ -267,6 +280,8 @@ class _RetrievalDetails:
     best_tier_by_entity: dict[str, int]
     channel_contributions: dict[tuple[str, str], dict[RetrievalChannel, float]]
     pre_boost_scores: dict[tuple[str, str], float]
+    abstained: bool = True
+    decision_reason: KnowledgeDecisionReason = "no_candidates"
 
 
 def _truncate_scalars(text: str, limit: int) -> tuple[str, bool]:
@@ -317,6 +332,223 @@ def _ordered_channels(
 _CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]+")
 _LATIN_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'_-]*")
 _WHITESPACE_ONLY_RE = re.compile(r"[ \t\r\n]+")
+_FTS_HIGHLIGHT_OPEN = "\x02"
+_FTS_HIGHLIGHT_CLOSE = "\x03"
+
+# Lightweight deterministic English function/stopword list (~130 words) used to
+# suppress noise FTS5 probes (e.g. "for" -> "Forest", "can" -> "Cantarella",
+# "on the" -> "Dreamin' on the Edge") while keeping content terms intact.
+_EN_FTS_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "about",
+        "above",
+        "actually",
+        "after",
+        "again",
+        "all",
+        "almost",
+        "already",
+        "also",
+        "although",
+        "always",
+        "am",
+        "an",
+        "and",
+        "any",
+        "are",
+        "around",
+        "as",
+        "ask",
+        "at",
+        "be",
+        "because",
+        "been",
+        "before",
+        "being",
+        "below",
+        "between",
+        "both",
+        "but",
+        "by",
+        "can",
+        "cannot",
+        "come",
+        "could",
+        "did",
+        "do",
+        "does",
+        "doing",
+        "done",
+        "during",
+        "each",
+        "either",
+        "enough",
+        "even",
+        "ever",
+        "every",
+        "few",
+        "for",
+        "from",
+        "get",
+        "give",
+        "go",
+        "got",
+        "had",
+        "has",
+        "have",
+        "having",
+        "he",
+        "her",
+        "here",
+        "him",
+        "his",
+        "how",
+        "however",
+        "i",
+        "if",
+        "in",
+        "instead",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "keep",
+        "know",
+        "let",
+        "like",
+        "made",
+        "make",
+        "making",
+        "many",
+        "may",
+        "me",
+        "might",
+        "more",
+        "most",
+        "much",
+        "must",
+        "my",
+        "need",
+        "neither",
+        "never",
+        "no",
+        "not",
+        "now",
+        "of",
+        "off",
+        "often",
+        "on",
+        "one",
+        "only",
+        "or",
+        "other",
+        "others",
+        "our",
+        "out",
+        "over",
+        "own",
+        "put",
+        "rather",
+        "really",
+        "same",
+        "say",
+        "see",
+        "she",
+        "should",
+        "since",
+        "so",
+        "some",
+        "still",
+        "such",
+        "take",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "think",
+        "this",
+        "those",
+        "though",
+        "through",
+        "to",
+        "too",
+        "try",
+        "under",
+        "unless",
+        "until",
+        "up",
+        "upon",
+        "us",
+        "use",
+        "used",
+        "using",
+        "usually",
+        "very",
+        "want",
+        "was",
+        "way",
+        "ways",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "whether",
+        "which",
+        "while",
+        "who",
+        "whose",
+        "why",
+        "will",
+        "with",
+        "within",
+        "without",
+        "working",
+        "works",
+        "would",
+        "yet",
+        "you",
+        "your",
+    }
+)
+
+# Pure Chinese function characters and common pure-function 3-grams filtered
+# from FTS5 probes so everyday grammatical glue (e.g. "的时候", "是不是")
+# never fires spurious gloss matches.
+_ZH_FUNCTION_CHARS: frozenset[str] = frozenset(
+    "的了着过在是从把被让给对向和与跟或及而但就也都很太更最不没无非别再又还才刚"
+    "已经正将要会能可该应须得想之其此这那哪什怎吗呢吧啊呀哦嗯啦嘛个些种件条次位"
+    "点下上中里外前后左右来去到出进回起完掉开是有为比像如若虽因所则即既"
+)
+_ZH_STOP_TRIGRAMS: frozenset[str] = frozenset(
+    {
+        "的时候",
+        "是不是",
+        "会不会",
+        "有没有",
+        "能不能",
+        "怎么样",
+        "为什么",
+        "怎么办",
+        "的话就",
+        "还可以",
+        "比较好",
+        "差不多",
+        "基本上",
+        "一般来说",
+        "其实就是",
+        "也就是说",
+        "多少钱",
+        "多少抽",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -330,6 +562,9 @@ class _RawChannelHit:
     evidence_tier: int
     spans: tuple[tuple[int, int], ...]
     trust_tier: TrustTier | None = None
+    raw_bm25: float | None = None
+    matched_probes: tuple[str, ...] = ()
+    alias_kind: str | None = None
 
 
 def _is_whitespace_gap(text: str, left_end: int, right_start: int) -> bool:
@@ -502,6 +737,215 @@ def _extract_short_ngram_probes(
     return bigrams, unigrams
 
 
+def _iter_latin_token_spans(text: str) -> list[tuple[str, int, int]]:
+    """Return ``(token, start, end)`` spans with outer single quotes trimmed.
+
+    Preserves internal apostrophes (e.g. ``Tiger's``) while stripping wrapping
+    quotes from phrases like ``'Electric Amplification'`` so exact alias and
+    FTS probes match the bare entity name with exact source offsets.
+    """
+    tokens: list[tuple[str, int, int]] = []
+    for match in _LATIN_TOKEN_RE.finditer(text):
+        start, end = match.start(), match.end()
+        while start < end and text[start] == "'":
+            start += 1
+        while end > start and text[end - 1] == "'":
+            end -= 1
+        if start < end:
+            tokens.append((text[start:end], start, end))
+    return tokens
+
+
+def _is_stop_fts_probe(probe: str) -> bool:
+    """Return True when ``probe`` is pure English stopwords or Chinese glue."""
+    if has_cjk(probe):
+        if len(probe) == 3:
+            if probe in _ZH_STOP_TRIGRAMS:
+                return True
+            if all(ch in _ZH_FUNCTION_CHARS for ch in probe):
+                return True
+        return False
+    parts = [part.strip("'\"`.,!?;:()") for part in probe.split()]
+    cleaned_parts = [part for part in parts if part]
+    if not cleaned_parts:
+        return True
+    if all(part.casefold() in _EN_FTS_STOPWORDS for part in cleaned_parts):
+        return True
+    return False
+
+
+def _highlighted_spans(highlighted: str) -> list[tuple[int, int]]:
+    """Extract ``(start, end)`` offsets in the unhighlighted text from FTS5 markers."""
+    if _FTS_HIGHLIGHT_OPEN not in highlighted:
+        return []
+    spans: list[tuple[int, int]] = []
+    plain_pos = 0
+    open_pos: int | None = None
+    for ch in highlighted:
+        if ch == _FTS_HIGHLIGHT_OPEN:
+            open_pos = plain_pos
+        elif ch == _FTS_HIGHLIGHT_CLOSE:
+            if open_pos is not None and plain_pos > open_pos:
+                spans.append((open_pos, plain_pos))
+            open_pos = None
+        else:
+            plain_pos += 1
+    return spans
+
+
+def _latin_probe_matches_column_with_word_boundary(
+    column_text: str,
+    highlighted: str,
+    probe: str,
+) -> bool:
+    """Validate that a Latin FTS5 ``{surface zh en}`` hit respects word boundaries.
+
+    Allows full-word matches (both edges non-alphanumeric) and capitalized
+    word-start prefix abbreviations (e.g. ``Rejuv`` -> ``Rejuvenating``,
+    ``Firm`` -> ``Firmament``). Rejects mid-word/suffix substrings (e.g.
+    ``server`` -> ``Observer``, ``limited`` -> ``Unlimited``, ``iOS`` ->
+    ``Helios``, ``UID`` -> ``Guide``) and lowercase prefix noise (e.g.
+    ``for`` -> ``Forest``, ``can`` -> ``Cantarella``, ``share`` -> ``Shared``).
+    """
+    spans = _highlighted_spans(highlighted)
+    if not spans:
+        return False
+    col_len = len(column_text)
+    probe_starts_upper = bool(probe) and probe[0].isupper()
+    for start, end in spans:
+        if not (0 <= start < end <= col_len):
+            continue
+        left_ok = start == 0 or not (
+            column_text[start - 1].isalnum() and not has_cjk(column_text[start - 1])
+        )
+        right_ok = end == col_len or not (
+            column_text[end].isalnum() and not has_cjk(column_text[end])
+        )
+        if left_ok and right_ok:
+            return True
+        if left_ok and probe_starts_upper and len(probe) >= 3:
+            return True
+    return False
+
+
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if len(intervals) <= 1:
+        return list(intervals)
+    ordered = sorted(intervals)
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _compute_partial_surface_coverage(
+    surface: str,
+    matched_probes: Collection[str],
+) -> tuple[int, float]:
+    """Compute unique matched character count and coverage ratio on ``surface``."""
+    stripped = surface.strip()
+    if not stripped:
+        return 0, 0.0
+    surface_cf = stripped.casefold()
+    surf_len = len(surface_cf)
+    intervals: list[tuple[int, int]] = []
+    for probe in {p.strip() for p in matched_probes if p.strip()}:
+        probe_cf = probe.casefold()
+        if not probe_cf:
+            continue
+        is_cjk_probe = has_cjk(probe)
+        probe_starts_upper = probe[0].isupper()
+        search_from = 0
+        while True:
+            pos = surface_cf.find(probe_cf, search_from)
+            if pos < 0:
+                break
+            end = pos + len(probe_cf)
+            if is_cjk_probe:
+                intervals.append((pos, end))
+                break
+            left_ok = pos == 0 or not (
+                surface_cf[pos - 1].isalnum() and not has_cjk(surface_cf[pos - 1])
+            )
+            right_ok = end == surf_len or not (
+                surface_cf[end].isalnum() and not has_cjk(surface_cf[end])
+            )
+            if (left_ok and right_ok) or (left_ok and probe_starts_upper and len(probe) >= 3):
+                intervals.append((pos, end))
+                break
+            search_from = pos + 1
+    if not intervals:
+        return 0, 0.0
+    merged = _merge_intervals(intervals)
+    covered = sum(end - start for start, end in merged)
+    return covered, min(1.0, covered / max(1, surf_len))
+
+
+def _compute_gloss_evidence_stats(
+    text: str,
+    probe_spans_map: dict[str, tuple[tuple[int, int], ...]],
+    matched_probes: Collection[str],
+) -> tuple[int, int]:
+    """Compute ``(matched_char_len, distinct_feature_count)`` for a gloss hit.
+
+    Deduplicates repeated occurrences of the same probe and counts distinct
+    non-stopword content features so pairing a stopword with one content word
+    (e.g. ``"the highest"`` + ``"highest"``) counts as 1 feature, not 2, and
+    overlapping CJK 3-grams (e.g. ``不会继`` + ``会继承``) measure merged span
+    length (4 chars).
+    """
+    seen_cf: set[str] = set()
+    rep_spans: list[tuple[int, int]] = []
+    content_features: set[str] = set()
+    for probe in sorted(matched_probes):
+        cleaned = probe.strip()
+        probe_cf = cleaned.casefold()
+        if not probe_cf or probe_cf in seen_cf:
+            continue
+        seen_cf.add(probe_cf)
+        if has_cjk(cleaned):
+            content_features.add(probe_cf)
+            spans = probe_spans_map.get(probe)
+            if spans:
+                rep_spans.append(spans[0])
+        else:
+            tokens = [
+                part.strip("'\"`.,!?;:()").casefold()
+                for part in cleaned.split()
+            ]
+            non_stop = [tok for tok in tokens if tok and tok not in _EN_FTS_STOPWORDS]
+            if not non_stop:
+                continue
+            content_features.update(non_stop)
+            spans = probe_spans_map.get(probe)
+            if spans:
+                # Only count spans from single-token content probes or multi-word
+                # probes whose tokens are all content words so "the highest" does
+                # not add "the"'s 3 chars to "highest".
+                if len(tokens) == len(non_stop):
+                    rep_spans.append(spans[0])
+                else:
+                    # Attribute only the content-token sub-spans inside the bigram.
+                    base_start, base_end = spans[0]
+                    seg = text[base_start:base_end]
+                    for tok, t_s, t_e in _iter_latin_token_spans(seg):
+                        if tok.casefold() not in _EN_FTS_STOPWORDS:
+                            rep_spans.append((base_start + t_s, base_start + t_e))
+    if not rep_spans:
+        return 0, len(content_features)
+    merged = _merge_intervals(rep_spans)
+    total = 0
+    text_len = len(text)
+    for start, end in merged:
+        if 0 <= start < end <= text_len:
+            total += len(_WHITESPACE_ONLY_RE.sub("", text[start:end]))
+    return total, len(content_features)
+
+
 def _extract_alias_probes(text: str) -> dict[str, set[tuple[int, int]]]:
     """Extract deduplicated ``{alias_norm: exact_source_spans}`` from ``text``."""
     probes: dict[str, set[tuple[int, int]]] = {}
@@ -531,23 +975,18 @@ def _extract_alias_probes(text: str) -> dict[str, set[tuple[int, int]]]:
                     (base + idx, base + idx + length),
                 )
 
-    latin_matches = list(_LATIN_TOKEN_RE.finditer(text))
-    for match in latin_matches:
-        add(normalize_text(match.group(0)), (match.start(), match.end()))
-    for idx in range(len(latin_matches) - 1):
-        m1, m2 = latin_matches[idx], latin_matches[idx + 1]
-        if _is_whitespace_gap(text, m1.end(), m2.start()):
-            add(normalize_text(text[m1.start() : m2.end()]), (m1.start(), m2.end()))
-    for idx in range(len(latin_matches) - 2):
-        m1, m2, m3 = (
-            latin_matches[idx],
-            latin_matches[idx + 1],
-            latin_matches[idx + 2],
-        )
-        if _is_whitespace_gap(text, m1.end(), m2.start()) and _is_whitespace_gap(
-            text, m2.end(), m3.start()
-        ):
-            add(normalize_text(text[m1.start() : m3.end()]), (m1.start(), m3.end()))
+    latin_tokens = _iter_latin_token_spans(text)
+    for token, start, end in latin_tokens:
+        add(normalize_text(token), (start, end))
+    for window in (2, 3, 4):
+        for idx in range(len(latin_tokens) - window + 1):
+            seg = latin_tokens[idx : idx + window]
+            if all(
+                _is_whitespace_gap(text, seg[pos][2], seg[pos + 1][1])
+                for pos in range(window - 1)
+            ):
+                s0, e1 = seg[0][1], seg[-1][2]
+                add(normalize_text(text[s0:e1]), (s0, e1))
 
     return probes
 
@@ -562,14 +1001,17 @@ def _extract_fts_probes(
 ) -> list[tuple[str, tuple[tuple[int, int], ...]]]:
     """Extract FTS5 trigram probes paired with their exact original ``(start, end)`` spans.
 
-    Every probe satisfies ``text[start:end] == probe`` and multi-word Latin
-    probes only span tokens separated by pure whitespace.
+    Every probe satisfies ``text[start:end] == probe``, multi-word Latin probes
+    only span tokens separated by pure whitespace, and deterministic English
+    function stopwords / Chinese pure-function 3-grams are excluded.
     """
     probes: dict[str, set[tuple[int, int]]] = {}
 
     def add(value: str, span: tuple[int, int]) -> None:
         cleaned = value.strip()
         if len(cleaned) < 3:
+            return
+        if _is_stop_fts_probe(cleaned):
             return
         if cleaned in probes:
             probes[cleaned].add(span)
@@ -591,18 +1033,18 @@ def _extract_fts_probes(
             for idx in range(0, len(run) - 2):
                 add(run[idx : idx + 3], (base + idx, base + idx + 3))
 
-    latin_matches = list(_LATIN_TOKEN_RE.finditer(text))
-    for idx in range(len(latin_matches) - 1):
-        m1, m2 = latin_matches[idx], latin_matches[idx + 1]
-        if not _is_whitespace_gap(text, m1.end(), m2.start()):
+    latin_tokens = _iter_latin_token_spans(text)
+    for idx in range(len(latin_tokens) - 1):
+        _t1, s1, e1 = latin_tokens[idx]
+        _t2, s2, e2 = latin_tokens[idx + 1]
+        if not _is_whitespace_gap(text, e1, s2):
             continue
-        bigram = text[m1.start() : m2.end()]
+        bigram = text[s1:e2]
         if len(bigram) >= 3:
-            add(bigram, (m1.start(), m2.end()))
-    for match in latin_matches:
-        token = match.group(0)
+            add(bigram, (s1, e2))
+    for token, start, end in latin_tokens:
         if len(token) >= 3:
-            add(token, (match.start(), match.end()))
+            add(token, (start, end))
 
     return [(probe, tuple(sorted(spans))) for probe, spans in probes.items()]
 
@@ -634,6 +1076,7 @@ class KnowledgeBaseReader:
         self._entity_graph: EntityGraph | None = None
         try:
             self._metadata = self._load_and_validate_metadata()
+            self._entity_count = self.entity_count()
         except Exception:
             self._conn.close()
             raise
@@ -740,19 +1183,21 @@ class KnowledgeBaseReader:
 
     def _query_exact_aliases(
         self, text: str
-    ) -> list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...]]]:
+    ) -> list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]]:
         probe_spans = _extract_alias_probes(text)
         probes = list(probe_spans)
         if not probes:
             return []
-        hits: list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...]]] = []
+        hits: list[
+            tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]
+        ] = []
         seen: set[tuple[str, str]] = set()
         for start in range(0, len(probes), _SQL_IN_CHUNK):
             chunk = probes[start : start + _SQL_IN_CHUNK]
             placeholders = ",".join("?" for _ in chunk)
             alias_rows = self._conn.execute(
                 f"""
-                SELECT entity_id, alias_surface, alias_norm, trust_tier
+                SELECT entity_id, alias_surface, alias_norm, alias_kind, trust_tier
                 FROM kb_aliases
                 WHERE alias_norm IN ({placeholders})
                   AND lock_eligible = 0
@@ -771,6 +1216,7 @@ class KnowledgeBaseReader:
                             surface,
                             _as_trust_tier(str(row["trust_tier"])),
                             tuple(sorted(probe_spans.get(str(row["alias_norm"]), ()))),
+                            str(row["alias_kind"]),
                         )
                     )
 
@@ -801,6 +1247,7 @@ class KnowledgeBaseReader:
                             surface,
                             _as_trust_tier(str(row["trust_tier"])),
                             tuple(sorted(probe_spans.get(matched_norm, ()))),
+                            None,
                         )
                     )
         return hits
@@ -891,13 +1338,14 @@ class KnowledgeBaseReader:
         *,
         candidate_entity_ids: set[str],
         existing_tier0_entities: set[str],
-    ) -> list[tuple[str, str, int, tuple[tuple[int, int], ...]]]:
+    ) -> list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]]:
         """Phase 2 (unbounded per entity): collect complete SQLite FTS5 evidence.
 
         Scoped strictly to ``candidate_entity_ids`` without ``LIMIT 32`` so
         distractor rows from other entities can never truncate a discovered
         entity's Tier 0 (``{surface zh en}``) or Tier 1 (``context_gloss``)
-        matches.
+        matches. Retains best ``raw_bm25``, deduplicated probe set, and merged
+        source spans, and enforces Latin word boundaries on ``{surface zh en}``.
         """
         if not extracted or not candidate_entity_ids:
             return []
@@ -906,10 +1354,12 @@ class KnowledgeBaseReader:
 
         scored: dict[tuple[str, str, int], float] = {}
         hit_spans: dict[tuple[str, str, int], set[tuple[int, int]]] = {}
+        hit_probes: dict[tuple[str, str, int], set[str]] = {}
 
         # Tier 0: complete direct matches on {surface zh en} for all discovered entities.
         for probe_raw, probe_spans in extracted:
             fts_direct_query = f"{{surface zh en}} : {_quote_fts5_phrase(probe_raw)}"
+            is_latin_probe = not has_cjk(probe_raw)
             for start in range(0, len(ordered_candidates), _SQL_IN_CHUNK):
                 chunk = ordered_candidates[start : start + _SQL_IN_CHUNK]
                 placeholders = ",".join("?" for _ in chunk)
@@ -917,15 +1367,24 @@ class KnowledgeBaseReader:
                     rows = self._conn.execute(
                         f"""
                         SELECT entity_id, surface, zh, en,
-                               highlight(kb_fts_trigram, 1, '[', ']') AS h_surface,
-                               highlight(kb_fts_trigram, 2, '[', ']') AS h_zh,
-                               highlight(kb_fts_trigram, 3, '[', ']') AS h_en,
+                               highlight(kb_fts_trigram, 1, ?, ?) AS h_surface,
+                               highlight(kb_fts_trigram, 2, ?, ?) AS h_zh,
+                               highlight(kb_fts_trigram, 3, ?, ?) AS h_en,
                                bm25(kb_fts_trigram) AS rank_score
                         FROM kb_fts_trigram
                         WHERE kb_fts_trigram MATCH ?
                           AND entity_id IN ({placeholders})
                         """,
-                        [fts_direct_query, *chunk],
+                        [
+                            _FTS_HIGHLIGHT_OPEN,
+                            _FTS_HIGHLIGHT_CLOSE,
+                            _FTS_HIGHLIGHT_OPEN,
+                            _FTS_HIGHLIGHT_CLOSE,
+                            _FTS_HIGHLIGHT_OPEN,
+                            _FTS_HIGHLIGHT_CLOSE,
+                            fts_direct_query,
+                            *chunk,
+                        ],
                     ).fetchall()
                 except sqlite3.OperationalError:
                     continue
@@ -935,14 +1394,33 @@ class KnowledgeBaseReader:
                     surface = str(row["surface"])
                     zh = str(row["zh"])
                     en = str(row["en"])
-                    if len(str(row["h_surface"])) > len(surface):
-                        matched_surface = surface
-                    elif len(str(row["h_zh"])) > len(zh):
-                        matched_surface = zh
-                    elif len(str(row["h_en"])) > len(en):
-                        matched_surface = en
+                    h_surface = str(row["h_surface"])
+                    h_zh = str(row["h_zh"])
+                    h_en = str(row["h_en"])
+
+                    matched_surface: str | None = None
+                    if is_latin_probe:
+                        for col_text, h_col in (
+                            (surface, h_surface),
+                            (zh, h_zh),
+                            (en, h_en),
+                        ):
+                            if _latin_probe_matches_column_with_word_boundary(
+                                col_text, h_col, probe_raw
+                            ):
+                                matched_surface = col_text
+                                break
+                        if matched_surface is None:
+                            continue
                     else:
-                        matched_surface = surface
+                        if len(h_surface) > len(surface):
+                            matched_surface = surface
+                        elif len(h_zh) > len(zh):
+                            matched_surface = zh
+                        elif len(h_en) > len(en):
+                            matched_surface = en
+                        else:
+                            matched_surface = surface
 
                     key = (entity_id, matched_surface, 0)
                     rank_score = float(row["rank_score"])
@@ -950,6 +1428,7 @@ class KnowledgeBaseReader:
                     if prev is None or rank_score < prev:
                         scored[key] = rank_score
                     hit_spans.setdefault(key, set()).update(probe_spans)
+                    hit_probes.setdefault(key, set()).add(probe_raw)
 
         tier0_entities = existing_tier0_entities | {
             entity_id for entity_id, _surface, _tier in scored
@@ -960,24 +1439,37 @@ class KnowledgeBaseReader:
         if gloss_only_candidates:
             for probe_raw, probe_spans in extracted:
                 fts_gloss_query = f"context_gloss : {_quote_fts5_phrase(probe_raw)}"
+                is_latin_probe = not has_cjk(probe_raw)
                 for start in range(0, len(gloss_only_candidates), _SQL_IN_CHUNK):
                     chunk = gloss_only_candidates[start : start + _SQL_IN_CHUNK]
                     placeholders = ",".join("?" for _ in chunk)
                     try:
                         rows = self._conn.execute(
                             f"""
-                            SELECT entity_id, surface, zh, en,
+                            SELECT entity_id, surface, zh, en, context_gloss,
+                                   highlight(kb_fts_trigram, 4, ?, ?) AS h_gloss,
                                    bm25(kb_fts_trigram) AS rank_score
                             FROM kb_fts_trigram
                             WHERE kb_fts_trigram MATCH ?
                               AND entity_id IN ({placeholders})
                             """,
-                            [fts_gloss_query, *chunk],
+                            [
+                                _FTS_HIGHLIGHT_OPEN,
+                                _FTS_HIGHLIGHT_CLOSE,
+                                fts_gloss_query,
+                                *chunk,
+                            ],
                         ).fetchall()
                     except sqlite3.OperationalError:
                         continue
 
                     for row in rows:
+                        if is_latin_probe and not _latin_probe_matches_column_with_word_boundary(
+                            str(row["context_gloss"]),
+                            str(row["h_gloss"]),
+                            probe_raw,
+                        ):
+                            continue
                         entity_id = str(row["entity_id"])
                         surface = str(row["surface"])
                         zh = str(row["zh"])
@@ -993,6 +1485,7 @@ class KnowledgeBaseReader:
                         if prev is None or rank_score < prev:
                             scored[key] = rank_score
                         hit_spans.setdefault(key, set()).update(probe_spans)
+                        hit_probes.setdefault(key, set()).add(probe_raw)
 
         ordered = sorted(
             scored.items(),
@@ -1004,8 +1497,10 @@ class KnowledgeBaseReader:
                 surface,
                 tier_rank,
                 tuple(sorted(hit_spans.get((entity_id, surface, tier_rank), ()))),
+                best_bm25,
+                tuple(sorted(hit_probes.get((entity_id, surface, tier_rank), ()))),
             )
-            for (entity_id, surface, tier_rank), _score in ordered
+            for (entity_id, surface, tier_rank), best_bm25 in ordered
         ]
 
     def _load_entities(self, entity_ids: Collection[str]) -> dict[str, sqlite3.Row]:
@@ -1211,6 +1706,7 @@ class KnowledgeBaseReader:
         alias_hits = self._query_exact_aliases(text)
         short_hits = self._query_short_ngrams(text)
         fts_probes = _extract_fts_probes(text)
+        fts_probe_spans_map = dict(fts_probes)
         per_probe_limit = max(max(max_candidates, 8) * 4, 32)
         fts_discovered_ids = (
             self._discover_fts_candidate_ids(
@@ -1238,7 +1734,7 @@ class KnowledgeBaseReader:
         )
 
         raw_hits: list[_RawChannelHit] = []
-        for rank, (entity_id, surface, trust_tier, spans) in enumerate(
+        for rank, (entity_id, surface, trust_tier, spans, alias_kind) in enumerate(
             alias_hits, start=1
         ):
             raw_hits.append(
@@ -1250,6 +1746,8 @@ class KnowledgeBaseReader:
                     evidence_tier=0,
                     spans=spans,
                     trust_tier=trust_tier,
+                    matched_probes=(surface,),
+                    alias_kind=alias_kind,
                 )
             )
         for rank, (entity_id, surface, spans) in enumerate(short_hits, start=1):
@@ -1261,11 +1759,17 @@ class KnowledgeBaseReader:
                     rank=rank,
                     evidence_tier=0,
                     spans=spans,
+                    matched_probes=(surface,),
                 )
             )
-        for rank, (entity_id, surface, evidence_tier, spans) in enumerate(
-            fts_hits, start=1
-        ):
+        for rank, (
+            entity_id,
+            surface,
+            evidence_tier,
+            spans,
+            raw_bm25,
+            matched_probes,
+        ) in enumerate(fts_hits, start=1):
             raw_hits.append(
                 _RawChannelHit(
                     entity_id=entity_id,
@@ -1274,6 +1778,8 @@ class KnowledgeBaseReader:
                     rank=rank,
                     evidence_tier=evidence_tier,
                     spans=spans,
+                    raw_bm25=raw_bm25,
+                    matched_probes=matched_probes,
                 )
             )
 
@@ -1293,12 +1799,19 @@ class KnowledgeBaseReader:
             if hit.evidence_tier == best_tier_by_entity[hit.entity_id]
         ]
 
-        # Stage 3: Merge RRF scores and source spans ONLY within retained same-tier hits.
+        # Stage 3: Merge RRF scores, spans, and structured evidence within same-tier hits.
         fused_scores: dict[tuple[str, str], float] = {}
         best_channel: dict[tuple[str, str], tuple[float, RetrievalChannel]] = {}
         channel_contributions: dict[tuple[str, str], dict[RetrievalChannel, float]] = {}
         tier_overrides: dict[tuple[str, str], TrustTier] = {}
         matched_spans_by_key: dict[tuple[str, str], set[tuple[int, int]]] = {}
+        best_bm25_by_key: dict[tuple[str, str], float] = {}
+        matched_probes_by_key: dict[tuple[str, str], set[str]] = {}
+        fts_probes_by_key: dict[tuple[str, str], set[str]] = {}
+        alias_kinds_by_key: dict[tuple[str, str], set[str]] = {}
+        has_exact_entity_by_key: dict[tuple[str, str], bool] = {}
+        has_exact_alias_by_key: dict[tuple[str, str], bool] = {}
+        has_short_ngram_by_key: dict[tuple[str, str], bool] = {}
 
         for hit in retained_hits:
             key = (hit.entity_id, hit.surface)
@@ -1315,8 +1828,25 @@ class KnowledgeBaseReader:
                 tier_overrides[key] = hit.trust_tier
             if hit.spans:
                 matched_spans_by_key.setdefault(key, set()).update(hit.spans)
+            if hit.raw_bm25 is not None:
+                prev_bm25 = best_bm25_by_key.get(key)
+                if prev_bm25 is None or hit.raw_bm25 < prev_bm25:
+                    best_bm25_by_key[key] = hit.raw_bm25
+            if hit.matched_probes:
+                matched_probes_by_key.setdefault(key, set()).update(hit.matched_probes)
+                if hit.channel == "fts5_trigram":
+                    fts_probes_by_key.setdefault(key, set()).update(hit.matched_probes)
+            if hit.channel == "lexical_alias":
+                if hit.alias_kind is None or hit.alias_kind == "canonical":
+                    has_exact_entity_by_key[key] = True
+                else:
+                    has_exact_alias_by_key[key] = True
+                if hit.alias_kind is not None:
+                    alias_kinds_by_key.setdefault(key, set()).add(hit.alias_kind)
+            elif hit.channel == "short_ngram":
+                has_short_ngram_by_key[key] = True
 
-        # Stage 4: Build candidates, apply optional 1-hop graph boost, then lock/single-char gate.
+        # Stage 4: Build structured candidates, apply gated 1-hop graph boost, then unified admission gate.
         entities = self._load_entities({entity_id for entity_id, _ in fused_scores})
         candidates: list[DomainKnowledgeCandidate] = []
         pre_boost_scores: dict[tuple[str, str], float] = {}
@@ -1327,39 +1857,130 @@ class KnowledgeBaseReader:
             tier_raw = tier_overrides.get((entity_id, surface), str(row["trust_tier"]))
             if tier_raw not in TRUST_TIERS:
                 continue
-            pre_boost_scores[(entity_id, surface)] = score
+            key = (entity_id, surface)
+            zh_text = str(row["zh"])
+            en_text = str(row["en"])
+            primary_channel = best_channel[key][1]
+            entity_tier_rank = best_tier_by_entity.get(entity_id, 0)
+            key_probes = matched_probes_by_key.get(key, set())
+            key_fts_probes = fts_probes_by_key.get(key, set())
+            key_alias_kinds = alias_kinds_by_key.get(key, set())
+
+            if entity_tier_rank >= 1:
+                ev_tier: EvidenceTier = "gloss"
+                matched_char_len, matched_probe_count = _compute_gloss_evidence_stats(
+                    text, fts_probe_spans_map, key_fts_probes or key_probes
+                )
+                surface_coverage = 0.0
+            elif has_exact_entity_by_key.get(key):
+                ev_tier = "exact_surface"
+                matched_char_len = len(normalize_text(surface))
+                surface_coverage = 1.0
+                matched_probe_count = max(
+                    1, len({p.strip().casefold() for p in key_probes if p.strip()})
+                )
+            elif has_exact_alias_by_key.get(key):
+                ev_tier = "exact_alias"
+                matched_char_len = len(normalize_text(surface))
+                surface_coverage = 1.0
+                matched_probe_count = max(
+                    1, len({p.strip().casefold() for p in key_probes if p.strip()})
+                )
+            elif has_short_ngram_by_key.get(key):
+                surf_norm = normalize_text(surface)
+                is_canonical = surf_norm in {
+                    normalize_text(zh_text),
+                    normalize_text(en_text),
+                }
+                ev_tier = "exact_surface" if is_canonical else "exact_alias"
+                matched_char_len = len(surf_norm)
+                surface_coverage = 1.0
+                matched_probe_count = max(
+                    1, len({p.strip().casefold() for p in key_probes if p.strip()})
+                )
+            else:
+                ev_tier = "partial_surface"
+                matched_char_len, surface_coverage = _compute_partial_surface_coverage(
+                    surface, key_fts_probes or key_probes
+                )
+                matched_probe_count = len(
+                    {p.strip().casefold() for p in (key_fts_probes or key_probes) if p.strip()}
+                )
+
+            requires_ctx = is_homograph_risk_surface(surface) or any(
+                ak.endswith("_ctx") for ak in key_alias_kinds
+            )
+
+            pre_boost_scores[key] = score
             candidates.append(
                 DomainKnowledgeCandidate(
                     entity_id=entity_id,
                     source_surface=surface,
-                    zh=str(row["zh"]),
-                    en=str(row["en"]),
+                    zh=zh_text,
+                    en=en_text,
                     entity_type=str(row["entity_type"]),
                     trust_tier=_as_trust_tier(tier_raw),
-                    retrieval_channel=best_channel[(entity_id, surface)][1],
+                    retrieval_channel=primary_channel,
                     score=score,
                     context_gloss=str(row["context_gloss"]),
                     lock_eligible=False,
                     matched_source_spans=tuple(
-                        sorted(matched_spans_by_key.get((entity_id, surface), ()))
+                        sorted(matched_spans_by_key.get(key, ()))
                     ),
+                    evidence_tier=ev_tier,
+                    raw_bm25=best_bm25_by_key.get(key),
+                    surface_coverage=surface_coverage,
+                    matched_char_len=matched_char_len,
+                    matched_probe_count=matched_probe_count,
+                    graph_anchor_count=0,
+                    requires_domain_context=requires_ctx,
                 )
             )
 
         if use_graph and candidates:
-            combined_anchor_surfaces = (
-                *locked_surfaces,
-                *reference_surfaces,
-                *anchor_surfaces,
-            )
-            graph_outcome = self.entity_graph.boost_candidates(
+            query_has_ctx = has_query_domain_context(
                 text,
                 candidates,
-                anchor_surfaces=combined_anchor_surfaces,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=reference_surfaces,
             )
-            ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = (
-                graph_outcome.candidates
+            valid_external_anchors = tuple(
+                s for s in anchor_surfaces if s and not is_homograph_risk_surface(s)
             )
+            if query_has_ctx or valid_external_anchors:
+                combined_anchor_surfaces = (
+                    *(
+                        s
+                        for s in (*locked_surfaces, *reference_surfaces)
+                        if s and not is_homograph_risk_surface(s)
+                    ),
+                    *valid_external_anchors,
+                )
+                graph_outcome = self.entity_graph.boost_candidates(
+                    text,
+                    candidates,
+                    anchor_surfaces=combined_anchor_surfaces,
+                )
+                enriched: list[DomainKnowledgeCandidate] = []
+                for cand in graph_outcome.candidates:
+                    if cand.entity_id in graph_outcome.boosted_entity_ids:
+                        links = self.entity_graph.connecting_anchors(
+                            cand.entity_id,
+                            graph_outcome.anchor_entity_ids,
+                        )
+                        anchor_cnt = len({node.entity_id for node, _edge in links})
+                        enriched.append(replace(cand, graph_anchor_count=anchor_cnt))
+                    else:
+                        enriched.append(cand)
+                ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = tuple(enriched)
+            else:
+                ranked_candidates = tuple(candidates)
+                graph_outcome = GraphBoostOutcome(
+                    candidates=ranked_candidates,
+                    anchor_entity_ids=frozenset(),
+                    boosted_entity_ids=frozenset(),
+                    triggered_count=0,
+                )
         else:
             ranked_candidates = tuple(candidates)
             graph_outcome = GraphBoostOutcome(
@@ -1369,7 +1990,7 @@ class KnowledgeBaseReader:
                 triggered_count=0,
             )
 
-        selected = select_domain_knowledge_candidates(
+        admission = evaluate_knowledge_admission(
             text,
             ranked_candidates,
             locked_surfaces=locked_surfaces,
@@ -1377,14 +1998,17 @@ class KnowledgeBaseReader:
             categories=category_filter,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
+            corpus_size=self._entity_count,
         )
         return _RetrievalDetails(
-            selected=selected,
+            selected=admission.candidates,
             graph_outcome=graph_outcome,
             entities=entities,
             best_tier_by_entity=best_tier_by_entity,
             channel_contributions=channel_contributions,
             pre_boost_scores=pre_boost_scores,
+            abstained=admission.abstained,
+            decision_reason=admission.decision_reason,
         )
 
     def query_with_diagnostics(
@@ -1402,8 +2026,8 @@ class KnowledgeBaseReader:
         """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
 
         Every returned item is an immutable ``DomainKnowledgeCandidate`` with
-        ``lock_eligible=False`` and has passed the ``select_domain_knowledge_candidates``
-        isolation and budget gate.
+        ``lock_eligible=False`` and has passed the ``evaluate_knowledge_admission``
+        isolation, evidence-tier, and budget gate.
         """
         details = self._retrieve_candidates(
             text,
@@ -1417,6 +2041,7 @@ class KnowledgeBaseReader:
         )
         return details.selected, details.graph_outcome
 
+    @overload
     def query_with_evidence(
         self,
         raw_query: str,
@@ -1429,7 +2054,39 @@ class KnowledgeBaseReader:
         max_context_zh_scalars: int = DEFAULT_MAX_CONTEXT_ZH_SCALARS,
         max_context_en_scalars: int = DEFAULT_MAX_CONTEXT_EN_SCALARS,
         max_relations_per_hit: int = DEFAULT_MAX_RELATIONS_PER_HIT,
-    ) -> tuple[KnowledgeQueryHit, ...]:
+        include_decision: Literal[False] = False,
+    ) -> tuple[KnowledgeQueryHit, ...]: ...
+
+    @overload
+    def query_with_evidence(
+        self,
+        raw_query: str,
+        *,
+        categories: Collection[str] | None = None,
+        use_graph: bool = True,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        max_scalars: int = DEFAULT_MAX_SCALARS,
+        max_contexts_per_hit: int = DEFAULT_MAX_CONTEXTS_PER_HIT,
+        max_context_zh_scalars: int = DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+        max_context_en_scalars: int = DEFAULT_MAX_CONTEXT_EN_SCALARS,
+        max_relations_per_hit: int = DEFAULT_MAX_RELATIONS_PER_HIT,
+        include_decision: Literal[True],
+    ) -> KnowledgeEvidenceOutcome: ...
+
+    def query_with_evidence(
+        self,
+        raw_query: str,
+        *,
+        categories: Collection[str] | None = None,
+        use_graph: bool = True,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        max_scalars: int = DEFAULT_MAX_SCALARS,
+        max_contexts_per_hit: int = DEFAULT_MAX_CONTEXTS_PER_HIT,
+        max_context_zh_scalars: int = DEFAULT_MAX_CONTEXT_ZH_SCALARS,
+        max_context_en_scalars: int = DEFAULT_MAX_CONTEXT_EN_SCALARS,
+        max_relations_per_hit: int = DEFAULT_MAX_RELATIONS_PER_HIT,
+        include_decision: bool = False,
+    ) -> tuple[KnowledgeQueryHit, ...] | KnowledgeEvidenceOutcome:
         """Run read-only query retrieval and attach batched context/relation evidence.
 
         Ranking and scores match :meth:`query` on ``raw_query.strip()`` bit-for-bit,
@@ -1439,6 +2096,10 @@ class KnowledgeBaseReader:
         """
         cleaned = (raw_query or "").strip()
         if not cleaned:
+            if include_decision:
+                return KnowledgeEvidenceOutcome(
+                    hits=(), abstained=True, decision_reason="no_candidates"
+                )
             return ()
         leading_offset = len(raw_query) - len(raw_query.lstrip())
         category_filter: frozenset[str] | None = (
@@ -1463,6 +2124,12 @@ class KnowledgeBaseReader:
                 break
 
         if not filtered:
+            if include_decision:
+                return KnowledgeEvidenceOutcome(
+                    hits=(),
+                    abstained=True,
+                    decision_reason=details.decision_reason,
+                )
             return ()
 
         hit_entity_ids = [item.entity_id for item in filtered]
@@ -1538,7 +2205,14 @@ class KnowledgeBaseReader:
                     lock_eligible=False,
                 )
             )
-        return tuple(hits)
+        hit_tuple = tuple(hits)
+        if include_decision:
+            return KnowledgeEvidenceOutcome(
+                hits=hit_tuple,
+                abstained=False,
+                decision_reason="matched",
+            )
+        return hit_tuple
 
     def query(
         self,

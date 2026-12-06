@@ -96,6 +96,7 @@ from wuwaterm.application import (
     DEFAULT_MAX_RELATIONS_PER_HIT,
     ContextBefore,
     DomainKnowledgeQueryResult,
+    KnowledgeDecisionReason,
     KnowledgeRuntime,
     KnowledgeUnavailableError,
     LLMFailureDiagnostic,
@@ -1211,6 +1212,22 @@ class KnowledgeQueryResponseBody(BaseModel):
     mode_used: Literal["lexical", "hybrid"]
     source_provenance: KnowledgeSourceProvenanceBody
     hits: list[KnowledgeHitBody]
+    abstained: bool = Field(
+        default=False,
+        description=(
+            "True when the unified retrieval admission gate abstained and "
+            "returned zero hits (no candidates, below evidence threshold, or "
+            "homograph common words suppressed)."
+        ),
+    )
+    decision_reason: KnowledgeDecisionReason = Field(
+        default="matched",
+        description=(
+            "Deterministic admission outcome explaining why hits were returned "
+            "or abstained: matched, no_candidates, below_evidence_threshold, "
+            "or homograph_suppressed."
+        ),
+    )
 
 
 def _json_str_wire_bytes(value: str) -> int:
@@ -1363,6 +1380,8 @@ def _build_bounded_knowledge_query_response(
         mode_used=result.mode_used,
         source_provenance=provenance_body,
         hits=hit_bodies,
+        abstained=result.abstained,
+        decision_reason=result.decision_reason,
     )
 
     if _knowledge_response_wire_bytes(response) <= max_response_bytes:

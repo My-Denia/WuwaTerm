@@ -93,6 +93,7 @@ from .knowledge_runtime import (
     DomainKnowledgeQueryResult as DomainKnowledgeQueryResult,
     KnowledgeBaseStatus as KnowledgeBaseStatus,
     KnowledgeContextSnippet as KnowledgeContextSnippet,
+    KnowledgeDecisionReason as KnowledgeDecisionReason,
     KnowledgeEvidenceKind as KnowledgeEvidenceKind,
     KnowledgeMatchReason as KnowledgeMatchReason,
     KnowledgeQueryHit as KnowledgeQueryHit,

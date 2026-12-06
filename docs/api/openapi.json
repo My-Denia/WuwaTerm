@@ -505,6 +505,24 @@
       "KnowledgeQueryResponseBody": {
         "additionalProperties": false,
         "properties": {
+          "abstained": {
+            "default": false,
+            "description": "True when the unified retrieval admission gate abstained and returned zero hits (no candidates, below evidence threshold, or homograph common words suppressed).",
+            "title": "Abstained",
+            "type": "boolean"
+          },
+          "decision_reason": {
+            "default": "matched",
+            "description": "Deterministic admission outcome explaining why hits were returned or abstained: matched, no_candidates, below_evidence_threshold, or homograph_suppressed.",
+            "enum": [
+              "matched",
+              "no_candidates",
+              "below_evidence_threshold",
+              "homograph_suppressed"
+            ],
+            "title": "Decision Reason",
+            "type": "string"
+          },
           "hits": {
             "items": {
               "$ref": "#/components/schemas/KnowledgeHitBody"
