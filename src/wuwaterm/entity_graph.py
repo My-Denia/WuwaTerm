@@ -19,7 +19,6 @@ Invariants:
 from __future__ import annotations
 
 import sqlite3
-import sys
 from array import array
 from collections.abc import Collection, Iterable
 from contextlib import closing
@@ -31,7 +30,6 @@ from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_menti
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
     ORDINARY_ENGLISH_OVERLAP_WORDS,
-    TRUST_TIERS,
     TrustTier,
     build_normalized_index,
     find_normalized_spans,
@@ -71,7 +69,7 @@ class EntityNode:
     trust_tier: TrustTier
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GraphBoostOutcome:
     """Result and diagnostics of one 1-hop disambiguation pass."""
 
@@ -81,8 +79,14 @@ class GraphBoostOutcome:
     triggered_count: int
 
 
-def _intern(value: str) -> str:
-    return sys.intern(value)
+_TRUST_TIER_VOCAB: tuple[TrustTier, ...] = (
+    "official_authoritative",
+    "official_derived",
+    "community_curated",
+)
+_TRUST_TIER_TO_CODE: dict[str, int] = {
+    tier: code for code, tier in enumerate(_TRUST_TIER_VOCAB)
+}
 
 
 def _as_trust_tier(value: str) -> TrustTier:
@@ -109,15 +113,20 @@ def _has_non_ordinary_single_cjk_occurrence(text: str, char: str) -> bool:
     return False
 
 
-def _is_high_confidence_anchor_surface(surface: str) -> bool:
-    """Reject single-char CJK and lowercase single Latin words as standalone anchors."""
+def _normalized_anchor_surface(surface: str) -> str | None:
+    """Return normalized surface if safe as a standalone anchor, else ``None``."""
     stripped = surface.strip()
     if not stripped or is_single_cjk_char(stripped):
-        return False
+        return None
     if is_single_latin_word(stripped) and stripped.islower():
-        return False
+        return None
     norm = normalize_text(stripped)
-    return len(norm) >= 2
+    return norm if len(norm) >= 2 else None
+
+
+def _is_high_confidence_anchor_surface(surface: str) -> bool:
+    """Reject single-char CJK and lowercase single Latin words as standalone anchors."""
+    return _normalized_anchor_surface(surface) is not None
 
 
 def _is_high_confidence_candidate_anchor(
@@ -172,10 +181,11 @@ class EntityGraph:
     __slots__ = (
         "_entity_ids",
         "_id_to_idx",
-        "_node_types",
+        "_node_type_vocab",
+        "_node_type_idx",
         "_node_zh",
         "_node_en",
-        "_node_tiers",
+        "_node_tier_idx",
         "_rel_types",
         "_adj_offsets",
         "_adj_neighbors",
@@ -190,10 +200,11 @@ class EntityGraph:
         *,
         entity_ids: tuple[str, ...],
         id_to_idx: dict[str, int],
-        node_types: tuple[str, ...],
+        node_type_vocab: tuple[str, ...],
+        node_type_idx: array,
         node_zh: tuple[str, ...],
         node_en: tuple[str, ...],
-        node_tiers: tuple[TrustTier, ...],
+        node_tier_idx: bytearray,
         rel_types: tuple[str, ...],
         adj_offsets: array,
         adj_neighbors: array,
@@ -204,10 +215,11 @@ class EntityGraph:
     ) -> None:
         self._entity_ids = entity_ids
         self._id_to_idx = id_to_idx
-        self._node_types = node_types
+        self._node_type_vocab = node_type_vocab
+        self._node_type_idx = node_type_idx
         self._node_zh = node_zh
         self._node_en = node_en
-        self._node_tiers = node_tiers
+        self._node_tier_idx = node_tier_idx
         self._rel_types = rel_types
         self._adj_offsets = adj_offsets
         self._adj_neighbors = adj_neighbors
@@ -221,10 +233,11 @@ class EntityGraph:
         return cls(
             entity_ids=(),
             id_to_idx={},
-            node_types=(),
+            node_type_vocab=(),
+            node_type_idx=array("H"),
             node_zh=(),
             node_en=(),
-            node_tiers=(),
+            node_tier_idx=bytearray(),
             rel_types=(),
             adj_offsets=array("I", [0]),
             adj_neighbors=array("I"),
@@ -249,79 +262,128 @@ class EntityGraph:
         Only entities participating in at least one valid edge are retained so
         the resident footprint stays compact.
         """
-        raw_nodes: dict[str, EntityNode] = {}
-        for node in nodes:
-            eid = _intern(node.entity_id)
-            raw_nodes[eid] = EntityNode(
-                entity_id=eid,
-                entity_type=_intern(node.entity_type),
-                zh=node.zh,
-                en=node.en,
-                trust_tier=node.trust_tier
-                if node.trust_tier in TRUST_TIERS
-                else "official_derived",
-            )
-
-        seen_directed: set[tuple[str, str, str]] = set()
-        active_id_set: set[str] = set()
-        for raw_src, raw_rel, raw_dst in edges:
-            src = _intern(raw_src)
-            dst = _intern(raw_dst)
-            if src == dst or src not in raw_nodes or dst not in raw_nodes:
-                continue
-            rel = _intern(raw_rel)
-            key = (src, rel, dst)
-            if key in seen_directed:
-                continue
-            seen_directed.add(key)
-            active_id_set.add(src)
-            active_id_set.add(dst)
-
-        if not seen_directed:
+        raw_nodes: dict[str, EntityNode] = {node.entity_id: node for node in nodes}
+        if not raw_nodes:
             return cls.empty()
 
-        entity_ids = tuple(sorted(active_id_set))
+        # Assign compact temporary integer IDs to active nodes and relation types
+        # without polluting global sys.intern or allocating per-edge 3-tuples.
+        tmp_id_to_idx: dict[str, int] = {}
+        tmp_ids: list[str] = []
+        rel_to_tmp: dict[str, int] = {}
+        tmp_rels: list[str] = []
+        seen_directed: set[int] = set()
+        edge_src = array("I")
+        edge_dst = array("I")
+        edge_rel = array("H")
+
+        for raw_src, raw_rel, raw_dst in edges:
+            if raw_src == raw_dst:
+                continue
+            src_node = raw_nodes.get(raw_src)
+            if src_node is None:
+                continue
+            dst_node = raw_nodes.get(raw_dst)
+            if dst_node is None:
+                continue
+
+            src_id = src_node.entity_id
+            dst_id = dst_node.entity_id
+            s_tmp = tmp_id_to_idx.get(src_id)
+            if s_tmp is None:
+                s_tmp = len(tmp_ids)
+                tmp_id_to_idx[src_id] = s_tmp
+                tmp_ids.append(src_id)
+            d_tmp = tmp_id_to_idx.get(dst_id)
+            if d_tmp is None:
+                d_tmp = len(tmp_ids)
+                tmp_id_to_idx[dst_id] = d_tmp
+                tmp_ids.append(dst_id)
+            r_tmp = rel_to_tmp.get(raw_rel)
+            if r_tmp is None:
+                r_tmp = len(tmp_rels)
+                rel_to_tmp[raw_rel] = r_tmp
+                tmp_rels.append(raw_rel)
+
+            packed_edge = (s_tmp << 38) | (d_tmp << 16) | r_tmp
+            if packed_edge in seen_directed:
+                continue
+            seen_directed.add(packed_edge)
+            edge_src.append(s_tmp)
+            edge_dst.append(d_tmp)
+            edge_rel.append(r_tmp)
+
+        edge_count = len(edge_src)
+        if edge_count == 0:
+            return cls.empty()
+
+        del tmp_id_to_idx, rel_to_tmp, seen_directed
+
+        entity_ids = tuple(sorted(tmp_ids))
         id_to_idx = {eid: idx for idx, eid in enumerate(entity_ids)}
-        node_types = tuple(_intern(raw_nodes[eid].entity_type) for eid in entity_ids)
-        node_zh = tuple(raw_nodes[eid].zh for eid in entity_ids)
-        node_en = tuple(raw_nodes[eid].en for eid in entity_ids)
-        node_tiers = tuple(raw_nodes[eid].trust_tier for eid in entity_ids)
+        tmp_to_sorted_id = array("I", (id_to_idx[eid] for eid in tmp_ids))
+        del tmp_ids
 
-        rel_types = tuple(sorted({rel for _s, rel, _d in seen_directed}))
+        rel_types = tuple(sorted(tmp_rels))
         rel_to_idx = {rel: idx for idx, rel in enumerate(rel_types)}
+        tmp_to_sorted_rel = array("H", (rel_to_idx[rel] for rel in tmp_rels))
+        del tmp_rels, rel_to_idx
 
-        # Build sorted per-node incidence lists, then pack into compact CSR arrays.
-        inc: list[list[tuple[int, int, int]]] = [[] for _ in range(len(entity_ids))]
-        for src, rel, dst in seen_directed:
-            s_idx = id_to_idx[src]
-            d_idx = id_to_idx[dst]
-            r_idx = rel_to_idx[rel]
-            # Third element: 1 == "out", 0 == "in"
-            inc[s_idx].append((d_idx, r_idx, 1))
-            inc[d_idx].append((s_idx, r_idx, 0))
+        type_to_code: dict[str, int] = {}
+        type_vocab: list[str] = []
+        node_type_idx = array("H")
+        node_zh_list: list[str] = []
+        node_en_list: list[str] = []
+        node_tier_idx = bytearray()
+        for eid in entity_ids:
+            node = raw_nodes[eid]
+            etype = node.entity_type
+            t_code = type_to_code.get(etype)
+            if t_code is None:
+                t_code = len(type_vocab)
+                type_to_code[etype] = t_code
+                type_vocab.append(etype)
+            node_type_idx.append(t_code)
+            node_zh_list.append(node.zh)
+            node_en_list.append(node.en)
+            node_tier_idx.append(_TRUST_TIER_TO_CODE.get(node.trust_tier, 1))
+        node_type_vocab = tuple(type_vocab)
+        node_zh = tuple(node_zh_list)
+        node_en = tuple(node_en_list)
+        del raw_nodes, type_to_code, type_vocab, node_zh_list, node_en_list
+
+        # Build sorted per-node incidence lists packed as ints:
+        # (neighbor_idx << 17) | (rel_idx << 1) | is_out
+        # so sorting matches (neighbor_id, relation_type, direction) without
+        # allocating per-edge Python tuples.
+        inc: list[list[int]] = [[] for _ in range(len(entity_ids))]
+        for pos in range(edge_count):
+            s_idx = tmp_to_sorted_id[edge_src[pos]]
+            d_idx = tmp_to_sorted_id[edge_dst[pos]]
+            r_idx = tmp_to_sorted_rel[edge_rel[pos]]
+            inc[s_idx].append((d_idx << 17) | (r_idx << 1) | 1)
+            inc[d_idx].append((s_idx << 17) | (r_idx << 1) | 0)
+        del edge_src, edge_dst, edge_rel, tmp_to_sorted_id, tmp_to_sorted_rel
 
         adj_offsets = array("I", [0])
         adj_neighbors = array("I")
         adj_rel_idx = array("H")
         adj_dir_out = bytearray()
         for items in inc:
-            # Deterministic order matching (neighbor_id, relation_type, direction),
-            # where "in" < "out" (0 < 1) and entity_ids/rel_types are sorted.
             items.sort()
-            for nb_idx, r_idx, is_out in items:
-                adj_neighbors.append(nb_idx)
-                adj_rel_idx.append(r_idx)
-                adj_dir_out.append(is_out)
+            for packed in items:
+                adj_neighbors.append(packed >> 17)
+                adj_rel_idx.append((packed >> 1) & 0xFFFF)
+                adj_dir_out.append(packed & 1)
             adj_offsets.append(len(adj_neighbors))
+        del inc
 
-        # Compact surface -> entity index map (plain int for unique surfaces).
+        # Compact surface -> entity index map (reusing int objects from id_to_idx).
         surface_to_idx: dict[str, int | tuple[int, ...]] = {}
 
         def _index_surface(idx: int, surface: str) -> None:
-            if not _is_high_confidence_anchor_surface(surface):
-                return
-            norm = normalize_text(surface)
-            if len(norm) < 2:
+            norm = _normalized_anchor_surface(surface)
+            if norm is None:
                 return
             existing = surface_to_idx.get(norm)
             if existing is None:
@@ -336,9 +398,11 @@ class EntityGraph:
                 if idx not in existing:
                     surface_to_idx[norm] = tuple(sorted((*existing, idx)))
 
-        for idx in range(len(entity_ids)):
-            _index_surface(idx, node_zh[idx])
-            _index_surface(idx, node_en[idx])
+        for idx, zh_surface, en_surface in zip(
+            id_to_idx.values(), node_zh, node_en
+        ):
+            _index_surface(idx, zh_surface)
+            _index_surface(idx, en_surface)
         for raw_eid, surface in aliases:
             idx_opt = id_to_idx.get(raw_eid)
             if idx_opt is not None:
@@ -347,17 +411,18 @@ class EntityGraph:
         return cls(
             entity_ids=entity_ids,
             id_to_idx=id_to_idx,
-            node_types=node_types,
+            node_type_vocab=node_type_vocab,
+            node_type_idx=node_type_idx,
             node_zh=node_zh,
             node_en=node_en,
-            node_tiers=node_tiers,
+            node_tier_idx=node_tier_idx,
             rel_types=rel_types,
             adj_offsets=adj_offsets,
             adj_neighbors=adj_neighbors,
             adj_rel_idx=adj_rel_idx,
             adj_dir_out=adj_dir_out,
             surface_to_idx=surface_to_idx,
-            edge_count=len(seen_directed),
+            edge_count=edge_count,
         )
 
     @classmethod
@@ -431,10 +496,10 @@ class EntityGraph:
     def _node_at(self, idx: int) -> EntityNode:
         return EntityNode(
             entity_id=self._entity_ids[idx],
-            entity_type=self._node_types[idx],
+            entity_type=self._node_type_vocab[self._node_type_idx[idx]],
             zh=self._node_zh[idx],
             en=self._node_en[idx],
-            trust_tier=self._node_tiers[idx],
+            trust_tier=_TRUST_TIER_VOCAB[self._node_tier_idx[idx]],
         )
 
     @property
@@ -503,9 +568,9 @@ class EntityGraph:
             if eid in self._id_to_idx:
                 resolved.add(eid)
         for surface in anchor_surfaces:
-            if not _is_high_confidence_anchor_surface(surface):
+            norm = _normalized_anchor_surface(surface)
+            if norm is None:
                 continue
-            norm = normalize_text(surface)
             mapped = self._surface_to_idx.get(norm)
             if mapped is None:
                 continue
