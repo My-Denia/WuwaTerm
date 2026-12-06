@@ -172,7 +172,11 @@ def _expected_index_entries(
         eid = str(row["entity_id"])
         register(eid, str(row["zh"]))
         register(eid, str(row["en"]))
-    for row in conn.execute("SELECT entity_id, alias_surface FROM kb_aliases"):
+    for row in conn.execute(
+        "SELECT entity_id, alias_surface FROM kb_aliases "
+        "WHERE trust_tier != 'community_curated' "
+        "AND alias_kind NOT LIKE '%\\_ctx' ESCAPE '\\'"
+    ):
         register(str(row["entity_id"]), str(row["alias_surface"]))
 
     return expected_short, expected_fts

@@ -8,12 +8,13 @@ SQLite companion database bound to ``terms_db_revision``.
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import os
 import re
 import sqlite3
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -21,9 +22,16 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from .cjk_span import is_ordinary_cjk_word
 from .constants import SourceProfile, get_source_profile
 from .data_source import SourceProvenance, inspect_data_source
-from .domain_knowledge import TrustTier
+from .domain_knowledge import (
+    HOMOGRAPH_ENGLISH_WORDS,
+    TrustTier,
+    is_homograph_risk_surface,
+    is_single_cjk_char,
+    is_single_latin_word,
+)
 from .knowledge_db import (
     KB_SCHEMA_VERSION,
     compute_terms_db_revision,
@@ -91,6 +99,71 @@ _DIRTY_EXACT_FOLDED = frozenset(
     }
 )
 _MAX_GLOSS_SCALARS = 240
+_CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
+_ASCII_ALNUM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'-]*$")
+_DERIVED_WEAPON_FORBIDDEN_CHARS: frozenset[str] = frozenset("的之")
+
+# Ordinary English single words that collide with curated player slang or short
+# weapon/echo/sonata names; any alias matching this set is automatically forced
+# to carry the ``_ctx`` domain-context suffix at build time.
+_ORDINARY_ENGLISH_ALIAS_WORDS: frozenset[str] = HOMOGRAPH_ENGLISH_WORDS | frozenset(
+    {
+        "abyss",
+        "aug",
+        "calc",
+        "calculator",
+        "cam",
+        "cart",
+        "carte",
+        "chafe",
+        "concerto",
+        "cosmic",
+        "defier",
+        "dirge",
+        "eclipse",
+        "elegy",
+        "erosion",
+        "fallacy",
+        "firmament",
+        "frazzle",
+        "frosty",
+        "harvest",
+        "heron",
+        "hymn",
+        "lioness",
+        "mech",
+        "moonlit",
+        "mort",
+        "razor",
+        "rider",
+        "rime",
+        "roc",
+        "sentry",
+        "sirens",
+        "static",
+        "stellar",
+        "string",
+        "valor",
+        "veil",
+        "verdant",
+        "verity",
+        "wildfire",
+        "woodland",
+    }
+)
+
+
+@dataclass(frozen=True)
+class CuratedAliasEntry:
+    """One validated entry from ``curated_aliases.json``."""
+
+    entity_id: str
+    alias_surface: str
+    lang: str
+    alias_kind: str
+    requires_domain_context: bool
+    provenance: str
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,6 +214,9 @@ class KnowledgeBuildStats:
     relations: int
     short_ngrams: int
     fts_rows: int
+    curated_aliases: int = 0
+    skipped_curated_aliases: int = 0
+    derived_aliases: int = 0
 
 
 def is_dirty_text(raw: str | None) -> bool:
@@ -194,6 +270,103 @@ def _detect_lang(text: str) -> str:
     if LATIN_RE.search(text):
         return "en"
     return "other"
+
+
+def enforce_alias_domain_context_kind(
+    surface: str,
+    alias_kind: str,
+    *,
+    requires_domain_context: bool = False,
+) -> str:
+    """Return ``alias_kind`` with a mandatory ``_ctx`` suffix when ``surface`` is risky.
+
+    Forces domain-context gating for:
+    - entries explicitly marked ``requires_domain_context=True``
+    - single-character CJK surfaces
+    - ordinary Chinese words (``cjk_words.txt``) and homograph surfaces
+    - short Latin/ASCII abbreviations with normalized length <= 3 (e.g. ``SK``, ``SM``, ``TD``)
+    - ordinary English single words (e.g. ``Calculator``, ``Static``, ``Heron``, ``Fallacy``)
+    """
+    stripped = surface.strip()
+    norm = normalize_text(stripped)
+    kind = alias_kind.strip() or "community_alias"
+    needs_ctx = bool(requires_domain_context)
+    if not needs_ctx and stripped:
+        if is_single_cjk_char(stripped):
+            needs_ctx = True
+        elif is_ordinary_cjk_word(stripped) or is_homograph_risk_surface(stripped):
+            needs_ctx = True
+        elif (
+            _ASCII_ALNUM_RE.fullmatch(stripped) is not None
+            and LATIN_RE.search(stripped) is not None
+            and len(norm) <= 3
+        ):
+            needs_ctx = True
+        elif (
+            is_single_latin_word(stripped)
+            and stripped.casefold() in _ORDINARY_ENGLISH_ALIAS_WORDS
+        ):
+            needs_ctx = True
+    if needs_ctx and not kind.endswith("_ctx"):
+        return f"{kind}_ctx"
+    return kind
+
+
+def load_curated_aliases(
+    path: str | Path | None = None,
+) -> tuple[CuratedAliasEntry, ...]:
+    """Load and validate packaged (or explicit) ``curated_aliases.json`` entries."""
+    if path is not None:
+        raw_text = Path(path).read_text(encoding="utf-8")
+    else:
+        package = __package__ or "wuwaterm"
+        resource = importlib.resources.files(package).joinpath("curated_aliases.json")
+        if not resource.is_file():
+            return ()
+        raw_text = resource.read_text(encoding="utf-8")
+
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise KnowledgeBuildError(f"invalid curated_aliases.json: {exc}") from exc
+
+    raw_entries = payload.get("entries") if isinstance(payload, dict) else payload
+    if not isinstance(raw_entries, list):
+        raise KnowledgeBuildError("curated_aliases.json must contain an 'entries' list")
+
+    parsed: list[CuratedAliasEntry] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            raise KnowledgeBuildError(
+                f"curated_aliases.json entry[{idx}] must be an object"
+            )
+        entity_id = str(item.get("entity_id", "")).strip()
+        alias_surface = str(item.get("alias_surface", "")).strip()
+        lang = str(item.get("lang", "")).strip() or _detect_lang(alias_surface)
+        alias_kind = str(item.get("alias_kind", "")).strip() or "community_alias"
+        requires_ctx = bool(item.get("requires_domain_context", False))
+        provenance = str(item.get("provenance", "")).strip()
+        note = str(item.get("note", "")).strip()
+        if not entity_id or not alias_surface:
+            raise KnowledgeBuildError(
+                f"curated_aliases.json entry[{idx}] requires non-empty entity_id and alias_surface"
+            )
+        if lang not in ("zh", "en", "other"):
+            raise KnowledgeBuildError(
+                f"curated_aliases.json entry[{idx}] has unsupported lang: {lang!r}"
+            )
+        parsed.append(
+            CuratedAliasEntry(
+                entity_id=entity_id,
+                alias_surface=alias_surface,
+                lang=lang,
+                alias_kind=alias_kind,
+                requires_domain_context=requires_ctx,
+                provenance=provenance,
+                note=note,
+            )
+        )
+    return tuple(parsed)
 
 
 def _valid_id_str(value: Any) -> str | None:
@@ -277,6 +450,9 @@ def _clean_pair(
 
 def extract_knowledge_records(
     data_dir: str | Path,
+    *,
+    curated_aliases: Iterable[CuratedAliasEntry] | None = None,
+    stats_out: dict[str, int] | None = None,
 ) -> tuple[
     list[EntitySpec],
     list[AliasSpec],
@@ -296,6 +472,9 @@ def extract_knowledge_records(
     contexts: list[ContextSpec] = []
     relations: list[RelationSpec] = []
     anchor_sources: list[tuple[str | None, str, str, str, str]] = []
+    playable_resonator_ids: set[str] = set()
+    extracted_weapons: list[tuple[str, str]] = []
+    extracted_sonatas: list[tuple[str, str]] = []
 
     def add_entity(spec: EntitySpec) -> None:
         prev = entities.get(spec.entity_id)
@@ -375,6 +554,7 @@ def extract_knowledge_records(
         name_key: Any,
         context_specs: tuple[tuple[str, Any], ...] = (),
         fallback_zh: Any = None,
+        trust_tier: TrustTier = "official_authoritative",
     ) -> tuple[str, str] | None:
         zh, en, _, _ = _clean_pair(name_key, zh_raw_map, en_raw_map)
         if not zh and isinstance(fallback_zh, str):
@@ -399,6 +579,7 @@ def extract_knowledge_records(
                 source_id=source_id,
                 zh=zh,
                 en=en,
+                trust_tier=trust_tier,
                 context_gloss=gloss,
             )
         )
@@ -524,6 +705,11 @@ def extract_knowledge_records(
     # 7. roleinfo.json
     for sid, row in _iter_valid_rows(bin_root / "role" / "roleinfo.json", "Id"):
         entity_id = f"resonator:{sid}"
+        raw_role_type = row.get("RoleType")
+        is_playable = raw_role_type is None or raw_role_type == 1
+        role_trust_tier: TrustTier = (
+            "official_authoritative" if is_playable else "official_derived"
+        )
         pair = add_bilingual_entity(
             entity_id=entity_id,
             entity_type="resonator",
@@ -531,9 +717,12 @@ def extract_knowledge_records(
             source_id=sid,
             name_key=row.get("Name"),
             context_specs=(("introduction", row.get("Introduction")),),
+            trust_tier=role_trust_tier,
         )
         if pair is None:
             continue
+        if is_playable:
+            playable_resonator_ids.add(entity_id)
         nick_zh, nick_en, _, _ = _clean_pair(
             row.get("NickName"), zh_raw_map, en_raw_map
         )
@@ -545,6 +734,7 @@ def extract_knowledge_records(
                         alias_surface=surface,
                         lang=_detect_lang(surface),
                         alias_kind="nickname",
+                        trust_tier=role_trust_tier,
                     )
                 )
         add_fk_relation(
@@ -660,21 +850,20 @@ def extract_knowledge_records(
     reson_id_to_weapons: dict[str, list[str]] = defaultdict(list)
     for sid, row in _iter_valid_rows(bin_root / "weapon" / "weaponconf.json", "ItemId"):
         entity_id = f"weapon:{sid}"
-        if (
-            add_bilingual_entity(
-                entity_id=entity_id,
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id=sid,
-                name_key=row.get("WeaponName"),
-                context_specs=(
-                    ("weapon_desc", row.get("Desc")),
-                    ("weapon_bg", row.get("BgDescription")),
-                ),
-            )
-            is None
-        ):
+        weapon_pair = add_bilingual_entity(
+            entity_id=entity_id,
+            entity_type="weapon",
+            source_file="BinData/weapon/weaponconf.json",
+            source_id=sid,
+            name_key=row.get("WeaponName"),
+            context_specs=(
+                ("weapon_desc", row.get("Desc")),
+                ("weapon_bg", row.get("BgDescription")),
+            ),
+        )
+        if weapon_pair is None:
             continue
+        extracted_weapons.append((entity_id, weapon_pair[0]))
         reson_id = _valid_id_str(row.get("ResonId"))
         if reson_id is not None and entity_id not in reson_id_to_weapons[reson_id]:
             reson_id_to_weapons[reson_id].append(entity_id)
@@ -705,12 +894,13 @@ def extract_knowledge_records(
                     )
                 )
 
-    # 11. phantomfetter.json & phantomskill.json
+    # 11. phantomfetter.json, phantomfettergroup.json & phantomskill.json
     for sid, row in _iter_valid_rows(
         bin_root / "phantom" / "phantomfetter.json", "Id"
     ):
-        add_bilingual_entity(
-            entity_id=f"sonata_fetter:{sid}",
+        entity_id = f"sonata_fetter:{sid}"
+        sonata_pair = add_bilingual_entity(
+            entity_id=entity_id,
             entity_type="sonata_fetter",
             source_file="BinData/phantom/phantomfetter.json",
             source_id=sid,
@@ -720,6 +910,38 @@ def extract_knowledge_records(
                 ("fetter_simple", row.get("SimplyEffectDesc")),
             ),
         )
+        if sonata_pair is not None:
+            extracted_sonatas.append((entity_id, sonata_pair[0]))
+
+    for sid, row in _iter_valid_rows(
+        bin_root / "phantom" / "phantomfettergroup.json", "Id"
+    ):
+        raw_fetter_map = row.get("FetterMap")
+        if not isinstance(raw_fetter_map, list):
+            continue
+        id2: str | None = None
+        id5: str | None = None
+        for entry in raw_fetter_map:
+            if not isinstance(entry, dict):
+                continue
+            piece_count = entry.get("Key")
+            fetter_id = _valid_id_str(entry.get("Value"))
+            if fetter_id is None:
+                continue
+            if piece_count == 2:
+                id2 = fetter_id
+            elif piece_count == 5:
+                id5 = fetter_id
+        if id2 is not None and id5 is not None and id2 != id5:
+            relations.append(
+                RelationSpec(
+                    src_entity_id=f"sonata_fetter:{id2}",
+                    relation_type="same_sonata_group",
+                    dst_entity_id=f"sonata_fetter:{id5}",
+                    source_file="BinData/phantom/phantomfettergroup.json",
+                    evidence_key=f"fetter_group:{sid}:{id2}:{id5}",
+                )
+            )
 
     for sid, row in _iter_valid_rows(
         bin_root / "phantom" / "phantomskill.json", "PhantomSkillId"
@@ -841,6 +1063,96 @@ def extract_knowledge_records(
                         )
                     )
 
+    # 14. Deterministic structural abbreviations (official_derived, lock_eligible = 0)
+    for sonata_eid, sonata_zh in extracted_sonatas:
+        if len(sonata_zh) >= 4 and _CJK_ONLY_RE.fullmatch(sonata_zh):
+            short_surface = f"{sonata_zh[:2]}套"
+            if short_surface != sonata_zh and not is_ordinary_cjk_word(short_surface):
+                aliases.append(
+                    AliasSpec(
+                        entity_id=sonata_eid,
+                        alias_surface=short_surface,
+                        lang="zh",
+                        alias_kind="derived_sonata_short",
+                        trust_tier="official_derived",
+                    )
+                )
+
+    all_canonical_zh = {spec.zh for spec in entities.values()}
+    four_char_weapons = [
+        (eid, zh)
+        for eid, zh in extracted_weapons
+        if len(zh) == 4 and _CJK_ONLY_RE.fullmatch(zh)
+    ]
+    weapon_prefix_counts = Counter(zh[:2] for _eid, zh in four_char_weapons)
+    for weapon_eid, weapon_zh in four_char_weapons:
+        prefix2 = weapon_zh[:2]
+        if (
+            weapon_prefix_counts[prefix2] == 1
+            and not is_ordinary_cjk_word(prefix2)
+            and prefix2 not in all_canonical_zh
+            and not any(ch in _DERIVED_WEAPON_FORBIDDEN_CHARS for ch in prefix2)
+        ):
+            aliases.append(
+                AliasSpec(
+                    entity_id=weapon_eid,
+                    alias_surface=prefix2,
+                    lang="zh",
+                    alias_kind="derived_short_ctx",
+                    trust_tier="official_derived",
+                )
+            )
+
+    # 15. Curated community aliases (community_curated, lock_eligible = 0, auto _ctx guard)
+    curated_entries = (
+        tuple(curated_aliases)
+        if curated_aliases is not None
+        else load_curated_aliases()
+    )
+    added_curated_count = 0
+    skipped_curated_count = 0
+    for curated in curated_entries:
+        target_spec = entities.get(curated.entity_id)
+        if target_spec is None:
+            skipped_curated_count += 1
+            continue
+        if (
+            curated.entity_id.startswith("resonator:")
+            and curated.entity_id not in playable_resonator_ids
+        ):
+            skipped_curated_count += 1
+            continue
+        cleaned_surface = clean_kb_text(curated.alias_surface)
+        if not cleaned_surface:
+            skipped_curated_count += 1
+            continue
+        surf_norm = normalize_text(cleaned_surface)
+        if not surf_norm or surf_norm in {
+            normalize_text(target_spec.zh),
+            normalize_text(target_spec.en),
+        }:
+            skipped_curated_count += 1
+            continue
+        effective_kind = enforce_alias_domain_context_kind(
+            cleaned_surface,
+            curated.alias_kind,
+            requires_domain_context=curated.requires_domain_context,
+        )
+        aliases.append(
+            AliasSpec(
+                entity_id=curated.entity_id,
+                alias_surface=cleaned_surface,
+                lang=curated.lang,
+                alias_kind=effective_kind,
+                trust_tier="community_curated",
+            )
+        )
+        added_curated_count += 1
+
+    if stats_out is not None:
+        stats_out["curated_aliases"] = added_curated_count
+        stats_out["skipped_curated_aliases"] = skipped_curated_count
+
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     valid_ids = set(entities)
     return (
@@ -871,6 +1183,7 @@ def create_knowledge_database(
     relations: Iterable[RelationSpec],
     terms_db_revision: str,
     source_provenance: SourceProvenance,
+    skipped_curated_aliases: int = 0,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
 
@@ -1086,7 +1399,13 @@ def create_knowledge_database(
             for spec in entity_by_id.values():
                 index_surface(spec, spec.zh, _detect_lang(spec.zh))
                 index_surface(spec, spec.en, _detect_lang(spec.en))
-            for entity_id, alias_surface, _norm, lang, *_ in alias_rows:
+            for entity_id, alias_surface, _norm, lang, alias_kind, trust_tier, _lock in alias_rows:
+                # Never index community_curated or domain-gated (*_ctx) aliases into
+                # kb_short_ngrams / kb_fts_trigram because those index tables do not
+                # carry alias_kind or trust_tier metadata; exact alias lookup in
+                # kb_aliases preserves both constraints.
+                if trust_tier == "community_curated" or alias_kind.endswith("_ctx"):
+                    continue
                 index_surface(entity_by_id[entity_id], alias_surface, lang)
 
             conn.executemany(
@@ -1115,6 +1434,14 @@ def create_knowledge_database(
 
             conn.commit()
             conn.execute("VACUUM")
+            curated_alias_rows = sum(
+                1 for row in alias_rows if row[5] == "community_curated"
+            )
+            derived_alias_rows = sum(
+                1
+                for row in alias_rows
+                if row[4] in ("derived_sonata_short", "derived_short_ctx")
+            )
             stats = KnowledgeBuildStats(
                 entities=len(entity_rows),
                 aliases=len(alias_rows),
@@ -1122,6 +1449,9 @@ def create_knowledge_database(
                 relations=len(relation_rows),
                 short_ngrams=len(short_rows),
                 fts_rows=len(fts_rows),
+                curated_aliases=curated_alias_rows,
+                skipped_curated_aliases=max(0, int(skipped_curated_aliases)),
+                derived_aliases=derived_alias_rows,
             )
         finally:
             conn.close()
@@ -1235,7 +1565,10 @@ def build_knowledge_database(
                 f"terms.db={terms_source_commit[:12]}, "
                 f"data_source={data_commit[:12]}"
             )
-    entities, aliases, contexts, relations = extract_knowledge_records(root)
+    extract_stats: dict[str, int] = {}
+    entities, aliases, contexts, relations = extract_knowledge_records(
+        root, stats_out=extract_stats
+    )
     return create_knowledge_database(
         db_path,
         entities=entities,
@@ -1244,6 +1577,7 @@ def build_knowledge_database(
         relations=relations,
         terms_db_revision=resolved_revision,
         source_provenance=provenance,
+        skipped_curated_aliases=extract_stats.get("skipped_curated_aliases", 0),
     )
 
 
