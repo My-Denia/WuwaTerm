@@ -1346,8 +1346,8 @@ def test_unicode_nfd_nfc_lock_coverage_and_fts_substring_lock_regression(
         source_provenance=_provenance(),
     )
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        assert any(c.en == "Ice Blade" for c in reader.query("Ice"))
-        assert reader.query("Ice", locked_surfaces=("Ice",)) == ()
+        assert any(c.en == "Ice Blade" for c in reader.query("Blade"))
+        assert reader.query("Blade", locked_surfaces=("Blade",)) == ()
 
 
 def test_verify_knowledge_db_checks_per_row_ngram_len_and_nfkc_expanding_fts_probe(
@@ -1439,8 +1439,8 @@ def test_matched_source_spans_gate_icebound_and_winter_blade_regressions(
                 source_file="BinData/weapon/weaponconf.json",
                 source_id="910",
                 zh="冰封",
-                en="Icebound",
-                context_gloss="Use Icebound in combat",
+                en="Frostbound",
+                context_gloss="Use Frostbound in combat",
             ),
             EntitySpec(
                 entity_id="weapon:911",
@@ -1459,16 +1459,16 @@ def test_matched_source_spans_gate_icebound_and_winter_blade_regressions(
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Case 1: "Use Ice now" with locked "Ice" must NOT emit "Icebound"
-        # because its only real matched source span is the locked "Ice" (4, 7).
-        unfiltered_ice = reader.query("Use Ice now")
+        # Case 1: "Use Frost now" with locked "Frost" must NOT emit "Frostbound"
+        # because its only real matched source span is the locked "Frost" (4, 9).
+        unfiltered_frost = reader.query("Use Frost now")
         assert any(
-            c.en == "Icebound" and c.matched_source_spans == ((4, 7),)
-            for c in unfiltered_ice
-        ), unfiltered_ice
+            c.en == "Frostbound" and c.matched_source_spans == ((4, 9),)
+            for c in unfiltered_frost
+        ), unfiltered_frost
         assert not any(
-            c.en == "Icebound"
-            for c in reader.query("Use Ice now", locked_surfaces=("Ice",))
+            c.en == "Frostbound"
+            for c in reader.query("Use Frost now", locked_surfaces=("Frost",))
         )
 
         # Case 2: "Use Winter or Blad" with locked "Winter" MUST still retain
@@ -1512,7 +1512,7 @@ def test_exact_probe_spans_entity_priority_and_out_of_bounds_span_regressions(
                 source_file="BinData/weapon/weaponconf.json",
                 source_id="921",
                 zh="甲乙融合",
-                en="A B Fusion",
+                en="A B1 Ion",
             ),
             EntitySpec(
                 entity_id="weapon:922",
@@ -1548,12 +1548,12 @@ def test_exact_probe_spans_entity_priority_and_out_of_bounds_span_regressions(
             )
         )
 
-        # Repro 1b: "Use A B now" locked "A B" must NOT return "A B Fusion"
-        # (raw 3-char FTS probe "A B" at (4, 7) keeps its exact span despite 2-char norm "ab").
-        assert any(c.entity_id == "weapon:921" for c in reader.query("Use A B now"))
+        # Repro 1b: "Use A B1 now" locked "A B1" must NOT return "A B1 Ion"
+        # (raw 4-char FTS probe "A B1" at (4, 8) keeps its exact span despite 3-char norm "ab1").
+        assert any(c.entity_id == "weapon:921" for c in reader.query("Use A B1 now"))
         assert not any(
             c.entity_id == "weapon:921"
-            for c in reader.query("Use A B now", locked_surfaces=("A B",))
+            for c in reader.query("Use A B1 now", locked_surfaces=("A B1",))
         )
 
         # Repro 2: "Northern Edge" has alias "Icebound" and gloss containing "Use".
@@ -1731,7 +1731,7 @@ def test_two_phase_fts_evidence_completion_avoids_limit_32_truncation(tmp_path: 
             en="Bladebound",
             context_gloss="Use this ancient relic to cleave shadows.",
         ),
-        # Target 2: Winterbound Longblade (unique hit on "Winter" ranks #1,
+        # Target 2: Winterbound Long Blade (unique hit on "Winter" ranks #1,
         # while "Blade" hit ranks past row 80 beyond LIMIT 32).
         EntitySpec(
             entity_id="weapon:9992",
@@ -1739,7 +1739,7 @@ def test_two_phase_fts_evidence_completion_avoids_limit_32_truncation(tmp_path: 
             source_file="BinData/weapon/weaponconf.json",
             source_id="9992",
             zh="冬缚长剑",
-            en="Winterbound Longblade",
+            en="Winterbound Long Blade",
         ),
     ]
     aliases: list[AliasSpec] = [
@@ -2047,4 +2047,164 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
     with pytest.raises(SystemExit) as sys_exit_empty:
         verify_kb_main([])
     assert sys_exit_empty.value.code == 2
+
+
+def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_abstention(
+    tmp_path: Path,
+):
+    from wuwaterm.domain_knowledge import evaluate_knowledge_admission
+
+    kb_path = tmp_path / "evidence_gate_kb.db"
+    rev = "b" * 64
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec(
+                "area:forest",
+                "area",
+                "BinData/area/area.json",
+                "7",
+                "无光之森",
+                "Dim Forest",
+                context_gloss="Dark misty forest outside Huanglong.",
+            ),
+            EntitySpec(
+                "resonator:cantarella",
+                "resonator",
+                "BinData/role/roleinfo.json",
+                "1607",
+                "坎特蕾拉",
+                "Cantarella",
+                context_gloss="Head of the Fisalia family wielding poison and illusions.",
+            ),
+            EntitySpec(
+                "weapon:discord",
+                "weapon",
+                "BinData/weapon/weaponconf.json",
+                "21010024",
+                "异响空灵",
+                "Discord",
+                context_gloss="Four-star broadblade granting Concerto Energy.",
+            ),
+            EntitySpec(
+                "weapon:thunderbolt",
+                "weapon",
+                "BinData/weapon/weaponconf.json",
+                "21030074",
+                "奔雷",
+                "Thunderbolt",
+                context_gloss="Four-star pistol boosting Resonance Skill DMG.",
+            ),
+            EntitySpec(
+                "term:echo_convergent",
+                "term",
+                "BinData/Term/termconfig.json",
+                "141205",
+                "回声",
+                "Convergent",
+                context_gloss="Resonator combat mechanic.",
+            ),
+            EntitySpec(
+                "term:bank",
+                "term",
+                "BinData/Term/termconfig.json",
+                "850135",
+                "银行",
+                "Bank",
+                context_gloss="Averardo vault financial office.",
+            ),
+            EntitySpec(
+                "term:echo_main",
+                "term",
+                "BinData/Term/termconfig.json",
+                "850082",
+                "声骸",
+                "Echo",
+                context_gloss="记录于数据坞中的残象频率，可在战斗中释放声骸技能。",
+            ),
+            EntitySpec(
+                "weapon_reson:observer",
+                "weapon_passive",
+                "BinData/weapon/weaponreson.json",
+                "21050045",
+                "观测者",
+                "Path Observer",
+                context_gloss="Ancient guide from the stars.",
+            ),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        # 1. Stopwords & Latin word-boundary filtering: "for" must NOT hit "Dim Forest",
+        # "can" must NOT hit "Cantarella", "server"/"UID" must NOT hit "Observer"/"guide".
+        assert reader.query("Can you check for a server UID update?") == ()
+
+        # 2. Single-probe gloss hit ("数据坞") must abstain (below_evidence_threshold).
+        gloss_outcome = reader.query_with_evidence(
+            "联觉等级升到六十级之后，数据坞吸收率是不是固定百分百掉金？",
+            include_decision=True,
+        )
+        assert gloss_outcome.hits == ()
+        assert gloss_outcome.abstained is True
+        assert gloss_outcome.decision_reason == "below_evidence_threshold"
+
+        # 3. 2-char ordinary CJK words & capitalized English brand homographs abstain
+        # without game domain context, with decision_reason="homograph_suppressed".
+        for non_game_query in (
+            "刚交房的毛坯房里空荡荡的，说话回声特别大。",
+            "下午请假去银行办张借记卡顺便换点日元。",
+            "Hop into the Discord voice call in five minutes.",
+            "My laptop only has one Thunderbolt port left.",
+        ):
+            outcome = reader.query_with_evidence(
+                non_game_query, include_decision=True
+            )
+            assert outcome.hits == (), (non_game_query, outcome)
+            assert outcome.abstained is True
+            assert outcome.decision_reason == "homograph_suppressed", (
+                non_game_query,
+                outcome,
+            )
+
+        # 4. With explicit game domain context, the exact same homograph entities recall!
+        ctx_zh = reader.query_with_evidence(
+            "这位共鸣者的声骸配队触发回声机制。", include_decision=True
+        )
+        assert ctx_zh.abstained is False
+        assert ctx_zh.decision_reason == "matched"
+        assert any(h.entity_id == "term:echo_convergent" for h in ctx_zh.hits)
+
+        ctx_en = reader.query_with_evidence(
+            "Is Discord a good Broadblade for my Resonator?", include_decision=True
+        )
+        assert ctx_en.abstained is False
+        assert ctx_en.decision_reason == "matched"
+        assert any(h.entity_id == "weapon:discord" for h in ctx_en.hits)
+
+    # 5. Direct unit check on evaluate_knowledge_admission single-probe gloss rejection.
+    single_probe_gloss = DomainKnowledgeCandidate(
+        entity_id="term:850082",
+        source_surface="声骸",
+        zh="声骸",
+        en="Echo",
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="fts5_trigram",
+        score=0.015,
+        matched_source_spans=((0, 3),),
+        evidence_tier="gloss",
+        raw_bm25=-7.1,
+        surface_coverage=0.0,
+        matched_char_len=3,
+        matched_probe_count=1,
+    )
+    adm = evaluate_knowledge_admission("数据坞吸收率", [single_probe_gloss])
+    assert adm.candidates == ()
+    assert adm.abstained is True
+    assert adm.decision_reason == "below_evidence_threshold"
 

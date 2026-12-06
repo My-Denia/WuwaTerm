@@ -394,7 +394,11 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
         "mode_used",
         "source_provenance",
         "hits",
+        "abstained",
+        "decision_reason",
     }
+    assert ok_body["abstained"] is False
+    assert ok_body["decision_reason"] == "matched"
     assert re.fullmatch(r"^[0-9a-f]{64}$", ok_body["knowledge_revision"])
     assert ok_body["mode_used"] == "lexical"
     assert ok_body["source_provenance"] == {
@@ -1099,7 +1103,7 @@ def test_knowledge_query_filters_categories_before_top_k_truncation(
             app,
             "POST",
             "/v1/knowledge/query",
-            json={"query": "Resonant", "top_k": 1, "categories": ["boss"]},
+            json={"query": "Ring Resonant", "top_k": 1, "categories": ["boss"]},
             headers=bearer(meta_token),
         )
     )
@@ -1404,7 +1408,7 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
     from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
     from wuwaterm.knowledge_db import KnowledgeBaseReader
 
-    # DomainKnowledgeCandidate schema must remain completely untouched.
+    # DomainKnowledgeCandidate schema keeps all legacy fields first plus additive structured evidence fields.
     assert [f.name for f in dataclass_fields(DomainKnowledgeCandidate)] == [
         "entity_id",
         "source_surface",
@@ -1417,6 +1421,14 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
         "context_gloss",
         "lock_eligible",
         "matched_source_spans",
+        "evidence_tier",
+        "raw_bm25",
+        "surface_coverage",
+        "matched_char_len",
+        "matched_probe_count",
+        "contributing_channels",
+        "graph_anchor_count",
+        "requires_domain_context",
     ]
 
     disable_llm(monkeypatch)
@@ -2615,3 +2627,133 @@ def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
         assert hash_calls == 0
     finally:
         runtime.close()
+
+
+def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    terms_db = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = _create_terms_db(terms_db, commit="commit-abstain", game_version="3.7")
+    _create_knowledge_db(
+        kb_path,
+        terms_db_revision=rev,
+        commit="commit-abstain",
+        game_version="3.7",
+        extra_entities=(
+            EntitySpec(
+                "weapon:discord",
+                "weapon",
+                "BinData/weapon.json",
+                "21010024",
+                "异响空灵",
+                "Discord",
+                "official_authoritative",
+                "Four-star broadblade granting Concerto Energy.",
+            ),
+            EntitySpec(
+                "term:echo_convergent",
+                "term",
+                "BinData/term.json",
+                "141205",
+                "回声",
+                "Convergent",
+                "official_authoritative",
+                "记录于数据坞中的回声机制。",
+            ),
+        ),
+    )
+
+    captured: list[dict] = []
+    app, store, _ = _mock_llm_app(
+        tmp_path,
+        terms_db,
+        monkeypatch,
+        knowledge_db=kb_path,
+        captured_payloads=captured,
+    )
+    _, meta_token = issue_device(store, "abstain-meta", [SCOPE_META])
+    _, tr_token = issue_device(store, "abstain-tr", [SCOPE_TRANSLATE])
+
+    # 1. matched
+    r_match = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": "夜归冷凝", "top_k": 5},
+            headers=bearer(meta_token),
+        )
+    )
+    assert r_match.status_code == 200
+    b_match = r_match.json()
+    assert b_match["abstained"] is False
+    assert b_match["decision_reason"] == "matched"
+    assert len(b_match["hits"]) >= 2
+
+    # 2. no_candidates
+    r_none = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": "CompletelyUnknownZzz", "top_k": 5},
+            headers=bearer(meta_token),
+        )
+    )
+    assert r_none.status_code == 200
+    b_none = r_none.json()
+    assert b_none["hits"] == []
+    assert b_none["abstained"] is True
+    assert b_none["decision_reason"] == "no_candidates"
+
+    # 3. homograph_suppressed (English brand + 2-char CJK ordinary word)
+    for homograph_q in (
+        "Hop into the Discord voice call in five minutes.",
+        "刚交房的毛坯房里空荡荡的，说话回声特别大。",
+    ):
+        r_homo = run(
+            call(
+                app,
+                "POST",
+                "/v1/knowledge/query",
+                json={"query": homograph_q, "top_k": 5},
+                headers=bearer(meta_token),
+            )
+        )
+        assert r_homo.status_code == 200
+        b_homo = r_homo.json()
+        assert b_homo["hits"] == []
+        assert b_homo["abstained"] is True
+        assert b_homo["decision_reason"] == "homograph_suppressed", b_homo
+
+    # 4. below_evidence_threshold (single-probe gloss hit)
+    r_weak = run(
+        call(
+            app,
+            "POST",
+            "/v1/knowledge/query",
+            json={"query": "数据坞吸收率是不是固定百分百掉金？", "top_k": 5},
+            headers=bearer(meta_token),
+        )
+    )
+    assert r_weak.status_code == 200
+    b_weak = r_weak.json()
+    assert b_weak["hits"] == []
+    assert b_weak["abstained"] is True
+    assert b_weak["decision_reason"] == "below_evidence_threshold"
+
+    # 5. POST /v1/translations keeps exact 5 default keys and injects 0 KB candidates on abstain.
+    tr_resp = run(
+        call(
+            app,
+            "POST",
+            "/v1/translations",
+            json={"text": "Hop into the Discord voice call in five minutes."},
+            headers=bearer(tr_token),
+        )
+    )
+    assert tr_resp.status_code == 200
+    assert set(tr_resp.json()) == _TRANSLATION_EXACT_5_KEYS
+    assert len(captured) == 1
+    assert DOMAIN_KNOWLEDGE_HEADER not in captured[0]["messages"][0]["content"]

@@ -53,6 +53,26 @@ section records the invariants the schema alone cannot enforce.
   `hits`) and existing per-hit keys (`entity_id`, `source_surface`, `zh`, `en`,
   `entity_type`, `trust_tier`, `retrieval_channel`, `score`, `context_gloss`,
   `lock_eligible`) keep their names, ordering, and values.
+- Top-level `abstained: bool` (default `false`) and
+  `decision_reason: "matched" | "no_candidates" | "below_evidence_threshold" | "homograph_suppressed"`
+  (default `"matched"`) report the outcome of the unified cross-query
+  evidence admission & abstention gate (`evaluate_knowledge_admission` in
+  `src/wuwaterm/domain_knowledge.py`, shared by both `/v1/knowledge/query` and
+  translation prompt preparation).
+  - When no raw candidates survive category filtering, the gate returns
+    `hits: []`, `abstained: true`, `decision_reason: "no_candidates"`.
+  - When every raw candidate is suppressed by the homograph / ordinary-word
+    gate without game domain context or a 1-hop graph anchor, the gate returns
+    `hits: []`, `abstained: true`, `decision_reason: "homograph_suppressed"`.
+  - When remaining candidates fall below per-tier evidence thresholds
+    (`partial_surface` length/coverage/word-boundary or `gloss` multi-feature
+    length/BM25 floors), the gate returns `hits: []`, `abstained: true`,
+    `decision_reason: "below_evidence_threshold"`.
+  - When one or more candidates pass, `abstained` is `false` and
+    `decision_reason` is `"matched"`.
+  - Translation prompt preparation shares the same gate: an abstained query
+    injects zero companion KB candidates, keeping prompt bytes identical to
+    no-KB translation.
 - Top-level `source_provenance` reports `source_profile`, `source_commit`,
   `source_game_version`, `source_resource_version`, `source_changelist`, and
   `terms_db_revision` read directly from `kb_metadata`.
@@ -61,9 +81,10 @@ section records the invariants the schema alone cannot enforce.
   - `match_reason`: `{primary_channel, channels, evidence_kind, matched_spans, graph_boosted, anchor_entity_ids}`.
     - `primary_channel` equals `retrieval_channel`; `channels` lists every
       contributing same-tier retrieval channel with `primary_channel` first.
-    - `evidence_kind` is `"surface"` for direct Tier 0 matches (alias,
-      short-ngram, FTS5 `{surface zh en}`) and `"gloss"` for Tier 1
-      `context_gloss`-only FTS5 matches.
+    - `evidence_kind` remains `Literal["surface", "gloss"]` for backward
+      compatibility with Web and Windows consumers: `"surface"` for direct
+      Tier 0 matches (alias, short-ngram, FTS5 `{surface zh en}`) and `"gloss"`
+      for Tier 1 `context_gloss`-only FTS5 matches.
     - `matched_spans` are half-open `[start, end)` Unicode scalar offsets into
       the caller's raw submitted `query`, restoring any leading whitespace
       removed by `strip()`. Strictly overlapping probe spans for the same hit

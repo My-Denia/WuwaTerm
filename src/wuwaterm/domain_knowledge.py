@@ -7,14 +7,20 @@ never silently turn into mandatory placeholder term locks.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_mention
-from .normalize import SPACE_RE, normalize_text
+from .cjk_span import (
+    SINGLE_CHAR_NAME_MENTION,
+    SINGLE_CHAR_ORDINARY_WORD,
+    classify_single_character_mention,
+    is_ordinary_cjk_word,
+)
+from .normalize import SPACE_RE, has_cjk, normalize_text
 
 
 TrustTier = Literal[
@@ -52,10 +58,56 @@ RETRIEVAL_CHANNELS: frozenset[str] = frozenset(
     }
 )
 
+EvidenceTier = Literal[
+    "exact_surface",
+    "exact_alias",
+    "partial_surface",
+    "gloss",
+    "graph_neighbor",
+    "dense_semantic",
+]
+EVIDENCE_TIERS: frozenset[str] = frozenset(
+    {
+        "exact_surface",
+        "exact_alias",
+        "partial_surface",
+        "gloss",
+        "graph_neighbor",
+        "dense_semantic",
+    }
+)
+
+KnowledgeDecisionReason = Literal[
+    "matched",
+    "no_candidates",
+    "below_evidence_threshold",
+    "homograph_suppressed",
+]
+KNOWLEDGE_DECISION_REASONS: frozenset[str] = frozenset(
+    {
+        "matched",
+        "no_candidates",
+        "below_evidence_threshold",
+        "homograph_suppressed",
+    }
+)
+
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
 
+PARTIAL_SURFACE_MIN_CJK_CHARS = 3
+PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
+PARTIAL_SURFACE_MIN_COVERAGE = 0.45
+PARTIAL_SURFACE_MIN_COVERAGE_WITH_ANCHOR = 0.30
+PARTIAL_SURFACE_LOWERCASE_SOLO_MIN_CHARS = 6
+
+GLOSS_MIN_PROBE_COUNT = 2
+GLOSS_MIN_CJK_CHARS = 6
+GLOSS_MIN_LATIN_CHARS = 8
+GLOSS_MAX_RAW_BM25 = -2.5
+
 _SINGLE_LATIN_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z'-]*$")
+_CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
 ORDINARY_ENGLISH_OVERLAP_WORDS: frozenset[str] = frozenset(
     {
         "encore",
@@ -70,6 +122,209 @@ ORDINARY_ENGLISH_OVERLAP_WORDS: frozenset[str] = frozenset(
         "resonance",
         "rover",
         "core",
+    }
+)
+
+# Everyday English words, acronyms, and tech/brand names that collide with
+# single-word game entities and therefore require game domain context or a
+# verified 1-hop graph anchor before admission.
+HOMOGRAPH_ENGLISH_WORDS: frozenset[str] = ORDINARY_ENGLISH_OVERLAP_WORDS | frozenset(
+    {
+        "adjacent",
+        "augment",
+        "avalanche",
+        "bank",
+        "beyond",
+        "blaze",
+        "blossom",
+        "blueprint",
+        "bravo",
+        "cadence",
+        "cadenza",
+        "canyons",
+        "carnevale",
+        "celestial",
+        "channel",
+        "chimera",
+        "compassion",
+        "concentration",
+        "consensus",
+        "convergent",
+        "conviction",
+        "counter",
+        "cruise",
+        "crusade",
+        "currie",
+        "discipline",
+        "discord",
+        "foyer",
+        "glacier",
+        "imagination",
+        "mist",
+        "montage",
+        "order",
+        "overture",
+        "photo",
+        "play",
+        "remove",
+        "speed",
+        "sql",
+        "star",
+        "stars",
+        "tcp",
+        "team",
+        "tempest",
+        "thunderbolt",
+        "trace",
+        "tragicomedy",
+        "triumph",
+        "type",
+        "unity",
+        "upgrade",
+        "variation",
+        "veteran",
+        "zeal",
+        "zoom",
+    }
+)
+
+# Six core Wuthering Waves elemental attribute names stay directly admissible
+# even though several appear in the general Chinese word list.
+_WUWA_ELEMENT_CJK_EXEMPT: frozenset[str] = frozenset(
+    {"冷凝", "导电", "气动", "衍射", "湮灭", "热熔"}
+)
+
+# Everyday 2-char Chinese words (cuisine, herbs, performance, photography)
+# below jieba's frequency-24 cutoff that collide with game entities.
+_ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
+    {"咖喱", "白芷", "安可", "变焦"}
+)
+
+# Compact Wuthering Waves domain markers (deliberately excluding out-of-KB
+# gacha/client/cross-game system words such as 抽卡/保底/星声/体力/帧率/手柄/
+# 原神/星铁/pity/banner/PS5/DLSS/UID/Waveplate/Tuner/Sealed Tube/Sonance Casket).
+_WUWA_DOMAIN_CJK_TERMS: tuple[str, ...] = (
+    "声骸",
+    "共鸣者",
+    "共鸣技能",
+    "共鸣解放",
+    "共鸣回路",
+    "共鸣效率",
+    "共鸣链",
+    "协奏",
+    "变奏技能",
+    "延奏技能",
+    "专武",
+    "配队",
+    "合轴",
+    "声骸套",
+    "主C",
+    "副C",
+    "逆境深塔",
+    "深塔",
+    "衍射",
+    "湮灭",
+    "热熔",
+    "冷凝",
+    "导电",
+    "气动",
+    "光噪",
+    "风蚀",
+    "残象",
+    "无音区",
+    "鸣潮",
+    "音感仪",
+    "长刃",
+    "迅刀",
+    "佩枪",
+    "臂铠",
+    "漂泊者",
+    "黑海岸",
+    "瑝珑",
+    "今州",
+    "黎那汐塔",
+    "拉古那",
+    "七丘",
+    "乘霄山",
+    "索拉里斯",
+    "岁主",
+    "鸣式",
+    "悲鸣",
+    "声痕",
+    "令尹",
+    "轮切",
+    "速切",
+    "协同攻击",
+    "伤害加深",
+)
+_WUWA_DOMAIN_LATIN_PHRASE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"resonance\s+skill|resonance\s+liberation|resonance\s+chain|"
+    r"echo\s+skill|energy\s+regen|tacet\s+discord|tacet\s+field|"
+    r"black\s+shores|wuthering\s+waves|sub-dps|main\s+dps|quickswap"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
+    {
+        "resonator",
+        "resonators",
+        "sonata",
+        "rectifier",
+        "rectifiers",
+        "broadblade",
+        "broadblades",
+        "gauntlets",
+        "havoc",
+        "spectro",
+        "glacio",
+        "electro",
+        "aero",
+        "tacet",
+        "frazzle",
+        "wuwa",
+        "wuthering",
+        "solaris",
+        "huanglong",
+        "jinzhou",
+        "rinascita",
+        "ragunna",
+        "concerto",
+        "overworld",
+        "tds",
+    }
+)
+_WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY: frozenset[str] = frozenset(
+    {"fusion", "resonance", "forte", "liberation"}
+)
+
+# Out-of-KB system/currency terms that may exist in terms.db locks/references
+# but should not count as in-KB game lore context for admitting unrelated hits.
+_OUT_OF_KB_SYSTEM_SURFACES: frozenset[str] = frozenset(
+    {
+        "astrite",
+        "astrites",
+        "convene",
+        "waveplate",
+        "waveplates",
+        "crystal solvent",
+        "sealed tube",
+        "sealed tubes",
+        "tuner",
+        "tuners",
+        "sonance casket",
+        "sonance caskets",
+        "union level",
+        "data bank",
+        "星声",
+        "唤取",
+        "结晶波片",
+        "密音筒",
+        "调谐器",
+        "声匣",
+        "联觉等级",
+        "数据坞",
+        "先约电台",
     }
 )
 
@@ -94,6 +349,14 @@ class DomainKnowledgeCandidate:
     context_gloss: str = ""
     lock_eligible: Literal[False] = False
     matched_source_spans: tuple[tuple[int, int], ...] = ()
+    evidence_tier: EvidenceTier = "exact_surface"
+    raw_bm25: float | None = None
+    surface_coverage: float = 1.0
+    matched_char_len: int = 0
+    matched_probe_count: int = 0
+    contributing_channels: tuple[RetrievalChannel, ...] = ()
+    graph_anchor_count: int = 0
+    requires_domain_context: bool = False
 
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:
@@ -107,6 +370,24 @@ class DomainKnowledgeCandidate:
         if self.retrieval_channel not in RETRIEVAL_CHANNELS:
             raise ValueError(
                 f"unsupported retrieval_channel: {self.retrieval_channel!r}"
+            )
+        if self.evidence_tier not in EVIDENCE_TIERS:
+            raise ValueError(f"unsupported evidence_tier: {self.evidence_tier!r}")
+        if not 0.0 <= float(self.surface_coverage) <= 1.0:
+            raise ValueError(
+                f"surface_coverage must be in [0.0, 1.0]: {self.surface_coverage!r}"
+            )
+        if self.matched_char_len < 0:
+            raise ValueError(
+                f"matched_char_len must be non-negative: {self.matched_char_len!r}"
+            )
+        if self.matched_probe_count < 0:
+            raise ValueError(
+                f"matched_probe_count must be non-negative: {self.matched_probe_count!r}"
+            )
+        if self.graph_anchor_count < 0:
+            raise ValueError(
+                f"graph_anchor_count must be non-negative: {self.graph_anchor_count!r}"
             )
         for start, end in self.matched_source_spans:
             if start < 0 or end <= start:
@@ -125,6 +406,15 @@ class DomainKnowledgeCandidate:
         if self.context_gloss:
             payload["gloss"] = self.context_gloss
         return payload
+
+
+@dataclass(frozen=True)
+class KnowledgeAdmissionResult:
+    """Outcome of the unified cross-query knowledge admission & abstention gate."""
+
+    candidates: tuple[DomainKnowledgeCandidate, ...] = ()
+    abstained: bool = True
+    decision_reason: KnowledgeDecisionReason = "no_candidates"
 
 
 def is_single_cjk_char(surface: str) -> bool:
@@ -381,7 +671,274 @@ def _has_uncovered_non_ordinary_single_cjk(
     return False
 
 
-def select_domain_knowledge_candidates(
+def _has_uncovered_name_mention_single_cjk(
+    text: str,
+    index: NormalizedTextIndex,
+    char: str,
+    occupied: list[tuple[int, int]],
+    spans: Collection[tuple[int, int]] = (),
+) -> bool:
+    check_spans = (
+        list(spans)
+        if spans
+        else [
+            span
+            for span in find_normalized_spans(index, char)
+            if not _is_span_covered(span, occupied)
+        ]
+    )
+    for start, end in check_spans:
+        if (
+            end - start == 1
+            and text[start:end] == char
+            and classify_single_character_mention(text, start, end)
+            == SINGLE_CHAR_NAME_MENTION
+        ):
+            return True
+    return False
+
+
+def is_homograph_risk_surface(surface: str) -> bool:
+    """Return True when ``surface`` is an everyday homograph requiring domain context.
+
+    Covers:
+    - Single-character CJK surfaces (e.g. ``椿``, ``心``, ``角``).
+    - 2-character or 3-character ordinary CJK words listed in ``cjk_words.txt``
+      (excluding the 6 Wuthering Waves elemental attribute names) plus a small
+      curated everyday supplement (``咖喱``, ``白芷``, ``安可``, ``变焦``).
+    - Single-word English homographs / tech brand acronyms (``Discord``,
+      ``Thunderbolt``, ``Zoom``, ``SQL``, ``TCP``, ``Overture``, ``Variation``,
+      ``Encore``, ``Echo``, ``Foyer``, ``Bank``, ``Mist``, ``Speed``,
+      ``Glacier``, ``Star``, etc.).
+    """
+    stripped = surface.strip()
+    if not stripped:
+        return False
+    if is_single_cjk_char(stripped):
+        return True
+    if _CJK_ONLY_RE.fullmatch(stripped) and 2 <= len(stripped) <= 3:
+        if stripped in _WUWA_ELEMENT_CJK_EXEMPT:
+            return False
+        return (
+            is_ordinary_cjk_word(stripped)
+            or stripped in _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT
+        )
+    if is_single_latin_word(stripped):
+        return stripped.casefold() in HOMOGRAPH_ENGLISH_WORDS
+    return False
+
+
+def _is_domain_supporting_official_surface(surface: str) -> bool:
+    stripped = surface.strip()
+    if not stripped:
+        return False
+    if is_homograph_risk_surface(stripped):
+        return False
+    if stripped.casefold() in _OUT_OF_KB_SYSTEM_SURFACES:
+        return False
+    if is_single_latin_word(stripped) and stripped.islower():
+        return False
+    return True
+
+
+def _text_has_wuwa_domain_marker(text: str) -> bool:
+    if not text:
+        return False
+    for marker in _WUWA_DOMAIN_CJK_TERMS:
+        if marker in text:
+            return True
+    if _WUWA_DOMAIN_LATIN_PHRASE_RE.search(text) is not None:
+        return True
+    for match in _LATIN_WORD_RE.finditer(text):
+        token = match.group(0).strip("'")
+        if not token:
+            continue
+        tok_cf = token.casefold()
+        if tok_cf in _WUWA_DOMAIN_LATIN_UNAMBIGUOUS:
+            return True
+        if tok_cf in _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY and any(
+            ch.isupper() for ch in token
+        ):
+            return True
+    return False
+
+
+def has_query_domain_context(
+    text: str,
+    candidates: Iterable[DomainKnowledgeCandidate] = (),
+    *,
+    locked_surfaces: Collection[str] = (),
+    reference_surfaces: Collection[str] = (),
+    exclude_entity_ids: Collection[str] = (),
+) -> bool:
+    """Return True when the query carries explicit Wuthering Waves domain context.
+
+    Domain context is established by any of:
+    1. A compact Wuthering Waves domain marker in ``text`` (excluding out-of-KB
+       gacha/client/cross-game system words).
+    2. A non-homograph exact official entity/alias hit among ``candidates``.
+    3. A non-homograph, non-out-of-KB official term in ``locked_surfaces`` or
+       ``reference_surfaces``.
+    """
+    if _text_has_wuwa_domain_marker(text):
+        return True
+    for surface in (*locked_surfaces, *reference_surfaces):
+        if _is_domain_supporting_official_surface(surface):
+            return True
+    excluded = set(exclude_entity_ids)
+    for cand in candidates:
+        if cand.entity_id in excluded:
+            continue
+        if cand.evidence_tier not in ("exact_surface", "exact_alias"):
+            continue
+        if cand.requires_domain_context:
+            continue
+        if is_homograph_risk_surface(cand.source_surface):
+            continue
+        if is_single_cjk_char(cand.zh) and is_single_cjk_char(cand.source_surface):
+            continue
+        if is_rejected_lowercase_single_latin_candidate(
+            text, cand, uncovered_spans=cand.matched_source_spans
+        ):
+            continue
+        return True
+    return False
+
+
+def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:
+    """Scale the FTS5 BM25 ceiling logarithmically for tiny synthetic test DBs."""
+    if corpus_size is None or corpus_size >= 100:
+        return GLOSS_MAX_RAW_BM25
+    scale = min(1.0, math.log(max(corpus_size, 2)) / math.log(1000))
+    return GLOSS_MAX_RAW_BM25 * scale
+
+
+def _spans_are_all_lowercase_latin(
+    text: str, spans: Collection[tuple[int, int]]
+) -> bool:
+    saw_alpha = False
+    for start, end in spans:
+        if not (0 <= start < end <= len(text)):
+            continue
+        piece = text[start:end]
+        if has_cjk(piece):
+            return False
+        for ch in piece:
+            if ch.isalpha():
+                saw_alpha = True
+                if ch.isupper():
+                    return False
+    return saw_alpha
+
+
+def _evaluate_tier_admission(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    *,
+    has_domain_context: bool,
+    uncovered_spans: list[tuple[int, int]],
+    norm_index: NormalizedTextIndex,
+    occupied: list[tuple[int, int]],
+    corpus_size: int | None,
+) -> Literal["admit", "homograph", "evidence"]:
+    """Evaluate per-tier cross-query admission thresholds for one candidate."""
+    tier = candidate.evidence_tier
+
+    if tier in ("exact_surface", "exact_alias"):
+        needs_context = candidate.requires_domain_context or is_homograph_risk_surface(
+            candidate.source_surface
+        )
+        if needs_context:
+            # Single-character resonator names already vetted by cjk_span's strict
+            # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
+            if (
+                is_single_cjk_char(candidate.source_surface)
+                and candidate.entity_type == "resonator"
+                and _has_uncovered_name_mention_single_cjk(
+                    text,
+                    norm_index,
+                    candidate.source_surface,
+                    occupied,
+                    spans=uncovered_spans,
+                )
+            ):
+                return "admit"
+            if has_domain_context or candidate.graph_anchor_count >= 1:
+                return "admit"
+            return "homograph"
+        return "admit"
+
+    if tier == "partial_surface":
+        surf = candidate.source_surface.strip()
+        is_cjk_match = has_cjk(surf) or any(
+            has_cjk(text[s:e])
+            for s, e in uncovered_spans
+            if 0 <= s < e <= len(text)
+        )
+        min_chars = (
+            PARTIAL_SURFACE_MIN_CJK_CHARS
+            if is_cjk_match
+            else PARTIAL_SURFACE_MIN_LATIN_CHARS
+        )
+        if candidate.matched_char_len < min_chars:
+            return "evidence"
+        min_cov = (
+            PARTIAL_SURFACE_MIN_COVERAGE_WITH_ANCHOR
+            if candidate.graph_anchor_count >= 1
+            else PARTIAL_SURFACE_MIN_COVERAGE
+        )
+        if float(candidate.surface_coverage) < min_cov:
+            return "evidence"
+        if candidate.matched_probe_count <= 0:
+            return "evidence"
+        # Lowercase Latin partial hits against a capitalized official title
+        # (e.g. "final" -> "Final Act", "bank"+"street" -> "Bank Street")
+        # require either a 1-hop graph anchor or domain context plus strong
+        # multi-probe / long-token lexical specificity.
+        if (
+            not is_cjk_match
+            and any(ch.isupper() for ch in surf)
+            and uncovered_spans
+            and _spans_are_all_lowercase_latin(text, uncovered_spans)
+        ):
+            if candidate.graph_anchor_count >= 1:
+                return "admit"
+            if not has_domain_context:
+                return "evidence"
+            if (
+                candidate.matched_probe_count <= 1
+                and candidate.matched_char_len
+                < PARTIAL_SURFACE_LOWERCASE_SOLO_MIN_CHARS
+            ):
+                return "evidence"
+        return "admit"
+
+    if tier == "gloss":
+        bm25_ceiling = _effective_gloss_bm25_ceiling(corpus_size)
+        is_cjk_gloss = any(
+            has_cjk(text[s:e])
+            for s, e in uncovered_spans
+            if 0 <= s < e <= len(text)
+        ) or (not uncovered_spans and has_cjk(text))
+        min_chars = GLOSS_MIN_CJK_CHARS if is_cjk_gloss else GLOSS_MIN_LATIN_CHARS
+        if candidate.matched_probe_count < GLOSS_MIN_PROBE_COUNT:
+            return "evidence"
+        if candidate.matched_char_len < min_chars:
+            return "evidence"
+        bm25_ok = (
+            candidate.raw_bm25 is None
+            or float(candidate.raw_bm25) <= bm25_ceiling
+        )
+        if not (bm25_ok or candidate.graph_anchor_count >= 1):
+            return "evidence"
+        return "admit"
+
+    # Tier D ("graph_neighbor") and "dense_semantic" pass directly after
+    # upstream lock/single-char/lowercase checks.
+    return "admit"
+
+
+def evaluate_knowledge_admission(
     text: str,
     candidates: Iterable[DomainKnowledgeCandidate],
     *,
@@ -390,36 +947,40 @@ def select_domain_knowledge_candidates(
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Filter and budget-truncate domain knowledge candidates deterministically.
+    corpus_size: int | None = None,
+) -> KnowledgeAdmissionResult:
+    """Unified cross-query evidence admission, homograph suppression, and abstention gate.
 
-    Enforcement rules:
-    - When ``categories`` is provided, filters by ``candidate.entity_type``
-      before applying ``max_candidates`` or ``max_scalars`` truncation so
-      non-matching categories can never crowd out requested categories.
-    - Rejects any candidate conflicting with ``locked_surfaces`` or
-      ``reference_surfaces`` (either by normalized surface/zh/en equality or
-      when every normalized occurrence in ``text`` is already covered by a
-      locked or referenced span).
-    - Jointly evaluates span coverage and single-character CJK classification
-      on the SAME uncovered source occurrence via
-      ``cjk_span.classify_single_character_mention``: a 1-char CJK candidate
-      must have at least one uncovered non-``ordinary_word`` occurrence in
-      ``text`` (and a non-surface/gloss match for a 1-char CJK entity cannot
-      bypass this gate when its ``source_surface`` is not directly matched in
-      ``text``).
-    - Deduplicates by ``entity_id`` and normalized ``(zh, en)`` pair in
-      deterministic score/trust order.
-    - Caps output at ``max_candidates`` entries and ``max_scalars`` total
-      Unicode scalars across all returned candidates.
+    Shared by both standalone ``/v1/knowledge/query`` retrieval and translation
+    prompt preparation so both paths make identical admission decisions.
     """
     if not text or max_candidates <= 0 or max_scalars <= 0:
-        return ()
+        return KnowledgeAdmissionResult(
+            candidates=(), abstained=True, decision_reason="no_candidates"
+        )
     allowed_categories: frozenset[str] | None = (
         frozenset(categories) if categories is not None else None
     )
     if allowed_categories is not None and not allowed_categories:
-        return ()
+        return KnowledgeAdmissionResult(
+            candidates=(), abstained=True, decision_reason="no_candidates"
+        )
+
+    raw_candidates = list(candidates)
+    if not raw_candidates:
+        return KnowledgeAdmissionResult(
+            candidates=(), abstained=True, decision_reason="no_candidates"
+        )
+
+    category_candidates = [
+        item
+        for item in raw_candidates
+        if allowed_categories is None or item.entity_type in allowed_categories
+    ]
+    if not category_candidates:
+        return KnowledgeAdmissionResult(
+            candidates=(), abstained=True, decision_reason="no_candidates"
+        )
 
     norm_index = build_normalized_index(text)
     blocked_surfaces = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
@@ -428,8 +989,15 @@ def select_domain_knowledge_candidates(
     }
     occupied = _occupied_spans(text, norm_index, blocked_surfaces)
 
+    domain_context = has_query_domain_context(
+        text,
+        raw_candidates,
+        locked_surfaces=locked_surfaces,
+        reference_surfaces=reference_surfaces,
+    )
+
     ordered = sorted(
-        candidates,
+        category_candidates,
         key=lambda item: (
             -float(item.score),
             _TRUST_TIER_PRIORITY[item.trust_tier],
@@ -442,18 +1010,16 @@ def select_domain_knowledge_candidates(
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
     used_scalars = 0
+    rejected_homograph = False
+    rejected_non_homograph_exact = False
 
     for candidate in ordered:
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
-        if (
-            allowed_categories is not None
-            and candidate.entity_type not in allowed_categories
-        ):
-            continue
         if candidate.entity_id in seen_entities:
             continue
 
+        is_exact_tier = candidate.evidence_tier in ("exact_surface", "exact_alias")
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
         en_norm = normalize_text(candidate.en)
@@ -462,8 +1028,14 @@ def select_domain_knowledge_candidates(
             or (zh_norm and zh_norm in blocked_norm)
             or (en_norm and en_norm in blocked_norm)
         ):
+            if is_exact_tier and not (
+                candidate.requires_domain_context
+                or is_homograph_risk_surface(candidate.source_surface)
+            ):
+                rejected_non_homograph_exact = True
             continue
 
+        uncovered_spans: list[tuple[int, int]] = []
         if candidate.matched_source_spans:
             text_len = len(text)
             valid_spans = [
@@ -479,6 +1051,11 @@ def select_domain_knowledge_candidates(
                 if not _is_span_covered(span, occupied)
             ]
             if not uncovered_spans:
+                if is_exact_tier and not (
+                    candidate.requires_domain_context
+                    or is_homograph_risk_surface(candidate.source_surface)
+                ):
+                    rejected_non_homograph_exact = True
                 continue
             if is_single_cjk_char(candidate.source_surface):
                 if not any(
@@ -488,6 +1065,7 @@ def select_domain_knowledge_candidates(
                     != SINGLE_CHAR_ORDINARY_WORD
                     for start, end in uncovered_spans
                 ):
+                    rejected_homograph = True
                     continue
             elif is_single_cjk_char(candidate.zh):
                 surface_matched_in_spans = bool(surface_norm) and any(
@@ -498,6 +1076,7 @@ def select_domain_knowledge_candidates(
                 if not surface_matched_in_spans and not _has_uncovered_non_ordinary_single_cjk(
                     text, norm_index, candidate.zh, occupied
                 ):
+                    rejected_homograph = True
                     continue
             if is_rejected_lowercase_single_latin_candidate(
                 text,
@@ -506,16 +1085,28 @@ def select_domain_knowledge_candidates(
                 index=norm_index,
                 occupied=occupied,
             ):
+                rejected_homograph = True
                 continue
         else:
             surface_occs = find_normalized_spans(norm_index, candidate.source_surface)
             uncovered_surface_occs = [
                 span for span in surface_occs if not _is_span_covered(span, occupied)
             ]
+            uncovered_spans = uncovered_surface_occs
             if surface_occs and not uncovered_surface_occs:
+                if is_exact_tier and not (
+                    candidate.requires_domain_context
+                    or is_homograph_risk_surface(candidate.source_surface)
+                ):
+                    rejected_non_homograph_exact = True
                 continue
             if not surface_occs and occupied:
                 if _is_entire_index_covered(norm_index, occupied):
+                    if is_exact_tier and not (
+                        candidate.requires_domain_context
+                        or is_homograph_risk_surface(candidate.source_surface)
+                    ):
+                        rejected_non_homograph_exact = True
                     continue
                 partial_spans = _candidate_partial_match_spans(norm_index, candidate)
                 if partial_spans and all(
@@ -527,6 +1118,7 @@ def select_domain_knowledge_candidates(
                 if not _has_uncovered_non_ordinary_single_cjk(
                     text, norm_index, candidate.source_surface, occupied
                 ):
+                    rejected_homograph = True
                     continue
             elif is_single_cjk_char(candidate.zh):
                 surface_directly_matched = bool(uncovered_surface_occs) or (
@@ -537,6 +1129,7 @@ def select_domain_knowledge_candidates(
                 if not surface_directly_matched and not _has_uncovered_non_ordinary_single_cjk(
                     text, norm_index, candidate.zh, occupied
                 ):
+                    rejected_homograph = True
                     continue
             if is_rejected_lowercase_single_latin_candidate(
                 text,
@@ -545,7 +1138,23 @@ def select_domain_knowledge_candidates(
                 index=norm_index,
                 occupied=occupied,
             ):
+                rejected_homograph = True
                 continue
+
+        tier_verdict = _evaluate_tier_admission(
+            text,
+            candidate,
+            has_domain_context=domain_context,
+            uncovered_spans=uncovered_spans,
+            norm_index=norm_index,
+            occupied=occupied,
+            corpus_size=corpus_size,
+        )
+        if tier_verdict == "homograph":
+            rejected_homograph = True
+            continue
+        if tier_verdict == "evidence":
+            continue
 
         pair_key = (zh_norm, en_norm)
         if pair_key in seen_pairs:
@@ -557,6 +1166,8 @@ def select_domain_knowledge_candidates(
         full_cost = base_cost + len(candidate.context_gloss)
         remaining = max_scalars - used_scalars
         if base_cost > remaining:
+            if is_exact_tier:
+                rejected_non_homograph_exact = True
             continue
         if full_cost > remaining:
             allowed_gloss = remaining - base_cost
@@ -573,7 +1184,51 @@ def select_domain_knowledge_candidates(
         seen_pairs.add(pair_key)
         used_scalars += full_cost
 
-    return tuple(selected)
+    if selected:
+        return KnowledgeAdmissionResult(
+            candidates=tuple(selected),
+            abstained=False,
+            decision_reason="matched",
+        )
+    if rejected_homograph and not rejected_non_homograph_exact:
+        return KnowledgeAdmissionResult(
+            candidates=(),
+            abstained=True,
+            decision_reason="homograph_suppressed",
+        )
+    return KnowledgeAdmissionResult(
+        candidates=(),
+        abstained=True,
+        decision_reason="below_evidence_threshold",
+    )
+
+
+def select_domain_knowledge_candidates(
+    text: str,
+    candidates: Iterable[DomainKnowledgeCandidate],
+    *,
+    locked_surfaces: Collection[str] = (),
+    reference_surfaces: Collection[str] = (),
+    categories: Collection[str] | None = None,
+    max_candidates: int = DEFAULT_MAX_CANDIDATES,
+    max_scalars: int = DEFAULT_MAX_SCALARS,
+    corpus_size: int | None = None,
+) -> tuple[DomainKnowledgeCandidate, ...]:
+    """Filter and budget-truncate domain knowledge candidates deterministically.
+
+    Delegates directly to :func:`evaluate_knowledge_admission` so standalone
+    knowledge queries and prompt preparation share one admission gate.
+    """
+    return evaluate_knowledge_admission(
+        text,
+        candidates,
+        locked_surfaces=locked_surfaces,
+        reference_surfaces=reference_surfaces,
+        categories=categories,
+        max_candidates=max_candidates,
+        max_scalars=max_scalars,
+        corpus_size=corpus_size,
+    ).candidates
 
 
 def prepare_prompt_domain_knowledge_candidates(
@@ -584,13 +1239,14 @@ def prepare_prompt_domain_knowledge_candidates(
     reference_surfaces: Collection[str] = (),
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
+    corpus_size: int | None = None,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Secondary render-time gate enforcing ``lock_eligible is False``, lock isolation, and caps.
 
     Used at prompt construction time so callers passing ``DomainKnowledgeCandidate``
     entries directly via ``TranslationContext`` or ``TranslationPlan`` can never
     bypass type checks, ``lock_eligible is False``, lock/reference collision checks,
-    single-character ordinary-word gating, or scalar budgets.
+    single-character ordinary-word gating, evidence-tier thresholds, or scalar budgets.
     """
     valid: list[DomainKnowledgeCandidate] = []
     for item in candidates:
@@ -603,14 +1259,15 @@ def prepare_prompt_domain_knowledge_candidates(
         return ()
 
     if text:
-        return select_domain_knowledge_candidates(
+        return evaluate_knowledge_admission(
             text,
             valid,
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
-        )
+            corpus_size=corpus_size,
+        ).candidates
 
     # Fallback when rendered without segment text: still enforce lock/reference
     # collision checks, deduplication, and strict scalar/count budgets.
