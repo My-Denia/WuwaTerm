@@ -726,15 +726,13 @@ def is_homograph_risk_surface(surface: str) -> bool:
 def _is_everyday_latin_fragment(fragment: str) -> bool:
     """Return True when ``fragment`` is a single Latin word on the homograph list.
 
-    A multilingual fragment (``Tacet Discord``) is not itself an everyday word,
+    A multi-word fragment (``Tacet Discord``) is not itself an everyday word,
     but the English noun a query contains (``Discord``) is. Callers check the
     matched *text* with this helper so an ordinary word smuggled in as one token
     of an official title is judged on the word, not on the title.
     """
     stripped = fragment.strip()
-    if not stripped or " " in stripped:
-        return False
-    return is_homograph_risk_surface(stripped) and not has_cjk(stripped)
+    return is_single_latin_word(stripped) and stripped.casefold() in HOMOGRAPH_ENGLISH_WORDS
 
 
 def _has_everyday_latin_token(text: str) -> bool:
@@ -747,7 +745,7 @@ def _has_everyday_latin_token(text: str) -> bool:
     words".
     """
     for match in _LATIN_WORD_RE.finditer(text):
-        if _is_everyday_latin_fragment(match.group(0)):
+        if _is_everyday_latin_fragment(match.group(0).strip("'")):
             return True
     return False
 
@@ -919,12 +917,17 @@ def _evaluate_tier_admission(
         # official title ("Discord" in "Tacet Discord", "Remove" -> "Removed")
         # carries the same everyday sense as the bare surface, so it needs
         # domain context or a 1-hop graph anchor exactly like the curated
-        # whole-word homographs.
+        # whole-word homographs. Every matched fragment has to be such a word:
+        # a genuine multi-word partial title ("Order of the Deep" -> "Order of
+        # the Deep Acolyte") also carries a single-token probe for its everyday
+        # word, and only the wording of the whole match separates the two.
         if not has_domain_context and candidate.graph_anchor_count < 1:
-            if any(
-                _is_everyday_latin_fragment(text[s:e])
-                for s, e in uncovered_spans
-                if 0 <= s < e <= len(text)
+            matched_fragments = [
+                text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
+            ]
+            if matched_fragments and all(
+                _is_everyday_latin_fragment(fragment)
+                for fragment in matched_fragments
             ):
                 return "homograph"
         # Lowercase Latin partial hits against a capitalized official title
@@ -976,8 +979,23 @@ def _evaluate_tier_admission(
         # special Tacet Discord" and Tacet Discord's own gloss without the user
         # meaning the game at all. Such a query is explanation, not evidence of
         # intent, unless context or a 1-hop anchor says otherwise.
+        #
+        # Judge the matched spans rather than the whole sentence: an unrelated
+        # everyday word elsewhere in a neutral question ("Which team operates
+        # the nebula observatory?" contains "team") says nothing about this
+        # hit. Only when no span survived does the whole text decide.
         if not has_domain_context and candidate.graph_anchor_count < 1:
-            if _has_everyday_latin_token(text):
+            matched_fragments = [
+                text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
+            ]
+            if matched_fragments:
+                ambiguous = any(
+                    _has_everyday_latin_token(fragment)
+                    for fragment in matched_fragments
+                )
+            else:
+                ambiguous = _has_everyday_latin_token(text)
+            if ambiguous:
                 return "homograph"
         return "admit"
 
