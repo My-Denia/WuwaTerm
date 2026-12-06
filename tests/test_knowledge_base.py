@@ -20,7 +20,6 @@ from wuwaterm.domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
-    candidate_scalar_length,
     is_single_cjk_char,
     select_domain_knowledge_candidates,
 )
@@ -720,6 +719,15 @@ def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path)
 
 
 def test_pure_selection_gate_conflicts_and_budgets():
+    def scalar_length(candidate: DomainKnowledgeCandidate) -> int:
+        """The Unicode scalar budget this test expects one candidate to consume."""
+        return (
+            len(candidate.source_surface)
+            + len(candidate.zh)
+            + len(candidate.en)
+            + len(candidate.context_gloss)
+        )
+
     assert is_single_cjk_char("椿")
     assert not is_single_cjk_char("冷凝")
     assert not is_single_cjk_char("A")
@@ -794,13 +802,13 @@ def test_pure_selection_gate_conflicts_and_budgets():
     ]
     bounded = select_domain_knowledge_candidates("术语00 术语01 术语02", many)
     assert len(bounded) <= DEFAULT_MAX_CANDIDATES
-    assert sum(candidate_scalar_length(c) for c in bounded) <= DEFAULT_MAX_SCALARS
+    assert sum(scalar_length(c) for c in bounded) <= DEFAULT_MAX_SCALARS
     assert all(c.lock_eligible is False for c in bounded)
 
     # Tight scalar budget trims gloss without exceeding budget
     tight = select_domain_knowledge_candidates("冷凝测试", [candidates[1]], max_scalars=20)
     assert len(tight) == 1
-    assert candidate_scalar_length(tight[0]) <= 20
+    assert scalar_length(tight[0]) <= 20
 
 
 def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
