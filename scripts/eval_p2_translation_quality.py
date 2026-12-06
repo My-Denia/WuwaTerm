@@ -879,10 +879,12 @@ def _name_consistency(runs: Sequence[ParagraphRun]) -> tuple[float | None, int, 
     for ((_doc_id, pair), paragraphs) in by_key.items():
         if len(paragraphs) < 2:
             continue
-        eligible += 1
+        # A pair with no target form cannot be checked for consistency; it is
+        # not a failure and not a measured miss, so it stays out of the rate.
         target = normalize_text(pair[paragraphs[0].target_index])
         if not target:
             continue
+        eligible += 1
         if all(target in normalize_text(run.translation) for run in paragraphs):
             consistent += 1
     return _rate(consistent, eligible), eligible, consistent
@@ -1478,6 +1480,15 @@ def _validate(args: argparse.Namespace) -> tuple[list[Manuscript], tuple[float, 
     if len(set(specs)) != len(specs):
         raise Refused("--manuscripts repeats a manuscript")
     manuscripts = resolve_manuscripts(args.corpus_dir, specs)
+    # A short name and a full directory name both resolve to one directory, so
+    # distinct specs can still name the same document. Per-document results are
+    # keyed by ``doc_id``, so a repeat would overwrite instead of compare.
+    resolved_ids = [manuscript.doc_id for manuscript in manuscripts]
+    duplicates = sorted({i for i in resolved_ids if resolved_ids.count(i) > 1})
+    if duplicates:
+        raise Refused(
+            f"--manuscripts resolves the same document twice: {', '.join(duplicates)}"
+        )
     return manuscripts, (args.price_input_per_1m, args.price_output_per_1m)
 
 
@@ -1530,15 +1541,17 @@ async def _run(args: argparse.Namespace) -> int:
             "knowledge_revision": status.knowledge_revision,
             "terms_db_revision": status.terms_db_revision,
         }
-        # A live run spends money to compare two arms. If the companion KB is
-        # unusable, ``lexical`` silently becomes ``off`` and the spend buys two
-        # identical arms, so refuse here, while nothing has been sent.
-        if not args.fake_transport and not status.available:
-            raise Refused(
-                "companion knowledge db is unavailable "
-                f"({status.reason}); a live comparison would measure one arm twice"
-            )
         try:
+            # A live run spends money to compare two arms. If the companion KB
+            # is unusable, ``lexical`` silently becomes ``off`` and the spend
+            # buys two identical arms, so refuse here, while nothing has been
+            # sent. It sits inside the ``try`` so the client is closed on this
+            # path exactly like every other one.
+            if not args.fake_transport and not status.available:
+                raise Refused(
+                    "companion knowledge db is unavailable "
+                    f"({status.reason}); a live comparison would measure one arm twice"
+                )
             # Both arms are always visited: a budget stop in ``off`` leaves
             # ``lexical`` empty and recorded as such, never silently skipped.
             for arm in ARMS:

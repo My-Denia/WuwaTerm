@@ -344,9 +344,7 @@ def test_control_sentence_injection_fails_the_integrity_gate(
     assert cases["ctl_zh_baizhi_soup"]["false_injection"] is False
 
 
-def test_lock_eligible_violations_report_fail_not_unmeasured(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_lock_eligible_violations_report_fail_not_unmeasured() -> None:
     """A real violation on a measured run is FAIL, not UNMEASURED.
 
     ``measured`` answers "was there anything to conclude from"; ``passed``
@@ -915,6 +913,25 @@ def test_duplicate_manuscript_specs_are_refused(
             str(corpus),
             "--manuscripts",
             "T1:zh,T1:zh",
+            "--fake-transport",
+            "--json-out",
+            str(tmp_path / "never.json"),
+        ]
+    )
+    assert exit_code == 2
+
+    # A short name and its full directory name are one document, so the spec
+    # list is distinct while the resolved ``doc_id`` is not.
+    exit_code = run_harness(
+        [
+            "--terms-db",
+            str(terms_path),
+            "--knowledge-db",
+            str(knowledge_path),
+            "--corpus-dir",
+            str(corpus),
+            "--manuscripts",
+            "T1:zh,T1-fixture-manuscript:zh",
             "--fake-transport",
             "--json-out",
             str(tmp_path / "never.json"),
