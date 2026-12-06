@@ -737,6 +737,21 @@ def _is_everyday_latin_fragment(fragment: str) -> bool:
     return is_homograph_risk_surface(stripped) and not has_cjk(stripped)
 
 
+def _has_everyday_latin_token(text: str) -> bool:
+    """Return True when ``text`` contains a whole everyday English word.
+
+    Complements :func:`_is_everyday_latin_fragment`, which judges the text a
+    candidate matched. This one judges the query as a whole, so a tier whose
+    evidence is shared prose can tell "the user typed an everyday word that is
+    also a KB surface" apart from "the user described something in neutral
+    words".
+    """
+    for match in _LATIN_WORD_RE.finditer(text):
+        if _is_everyday_latin_fragment(match.group(0)):
+            return True
+    return False
+
+
 def _is_domain_supporting_official_surface(surface: str) -> bool:
     stripped = surface.strip()
     if not stripped:
@@ -952,13 +967,18 @@ def _evaluate_tier_admission(
         )
         if not (bm25_ok or candidate.graph_anchor_count >= 1):
             return "evidence"
-        # The gloss column is shared prose, so a query with no game vocabulary
-        # and no 1-hop anchor can reach any entity through a coincidence in a
-        # long description ("We moved the group chat to Discord last week"
-        # matched Calcharo's "summon a special Tacet Discord"). Generic prose
-        # overlap is not evidence of intent, so it needs a real domain anchor.
+        # The gloss column is shared lore prose, so any sentence that names a
+        # game concept can legitimately reach an entity it did not name ("nebula
+        # observatory" -> a celestial-observatory chronicle). That recall stays.
+        # What makes a hit a homograph instead is the query carrying an everyday
+        # word that is itself a KB surface: "Discord" is both a chat app and a
+        # Wuthering Waves concept, so the sentence matches Calcharo's "summon a
+        # special Tacet Discord" and Tacet Discord's own gloss without the user
+        # meaning the game at all. Such a query is explanation, not evidence of
+        # intent, unless context or a 1-hop anchor says otherwise.
         if not has_domain_context and candidate.graph_anchor_count < 1:
-            return "homograph"
+            if _has_everyday_latin_token(text):
+                return "homograph"
         return "admit"
 
     # Tier D ("graph_neighbor") and "dense_semantic" pass directly after
