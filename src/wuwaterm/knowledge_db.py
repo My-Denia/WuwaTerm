@@ -587,6 +587,170 @@ _MAX_FTS_PHRASES = 240
 _SQL_IN_CHUNK = 200
 _EVIDENCE_UNION_CHUNK = 50
 
+# Deterministic lightweight context-disambiguation cues & moderate score nudges.
+# All adjustments are additive ranking signals and never hard-filter candidates.
+_ENTITY_TRUST_BONUS: dict[str, float] = {
+    "official_authoritative": 0.0040,
+    "official_derived": 0.0010,
+    "community_curated": 0.0,
+}
+_MATCH_TRUST_BONUS: dict[str, float] = {
+    "official_authoritative": 0.0020,
+    "official_derived": 0.0005,
+    "community_curated": 0.0,
+}
+
+_WEAPON_CUE_CJK: tuple[str, ...] = (
+    "武器",
+    "专武",
+    "长刃",
+    "迅刀",
+    "佩枪",
+    "音感仪",
+    "臂铠",
+    "法器",
+    "拳套",
+)
+_WEAPON_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:weapon|weapons|signature|rectifier|rectifiers|"
+    r"broadblade|broadblades|sword|swords|pistol|pistols|gauntlet|gauntlets)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_RESONATOR_CUE_CJK: tuple[str, ...] = (
+    "角色",
+    "主C",
+    "副C",
+    "主c",
+    "副c",
+    "奶妈",
+    "共鸣者",
+    "配队",
+    "合轴",
+    "零加一",
+    "满链",
+    "共鸣链",
+)
+_RESONATOR_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:resonator|resonators|dps|sub-dps|healer|support|carry)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_ECHO_BOSS_CUE_CJK: tuple[str, ...] = (
+    "声骸",
+    "首位",
+    "四费",
+    "4费",
+    "4C",
+    "三费",
+    "3费",
+    "梦魇",
+)
+_ECHO_BOSS_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:boss|bosses|echo|echoes|4-cost|overlord|calamity)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_AREA_COUNTRY_CUE_CJK: tuple[str, ...] = (
+    "地图",
+    "区域",
+    "城",
+    "山",
+    "岛",
+    "港",
+    "地区",
+    "探索",
+    "遗址",
+    "金库",
+)
+_AREA_COUNTRY_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:area|region|city|country|nation|map|mountain|island|"
+    r"port|vault|ruins|archipelago)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_SONATA_GENERAL_CUE_CJK: tuple[str, ...] = ("套装", "声骸套")
+_SONATA_GENERAL_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sonata|set)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_SONATA_2PC_CUE_CJK: tuple[str, ...] = ("二件套", "两件套", "2件套")
+_SONATA_2PC_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:2pc|2-pc|2-piece|2\s+piece)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_SONATA_5PC_CUE_CJK: tuple[str, ...] = ("五件套", "5件套")
+_SONATA_5PC_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:5pc|5-pc|5-piece|5\s+piece)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_ELEMENT_CUES: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
+    ("element:1", "冷凝", "glacio", re.compile(r"(?<![A-Za-z0-9])glacio(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("element:2", "热熔", "fusion", re.compile(r"(?<![A-Za-z0-9])fusion(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("element:3", "导电", "electro", re.compile(r"(?<![A-Za-z0-9])electro(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("element:4", "气动", "aero", re.compile(r"(?<![A-Za-z0-9])aero(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("element:5", "衍射", "spectro", re.compile(r"(?<![A-Za-z0-9])spectro(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("element:6", "湮灭", "havoc", re.compile(r"(?<![A-Za-z0-9])havoc(?![A-Za-z0-9])", re.IGNORECASE)),
+)
+
+
+@dataclass(frozen=True)
+class _QueryDisambiguationCues:
+    weapon: bool
+    resonator: bool
+    echo_boss: bool
+    area_country: bool
+    sonata_general: bool
+    sonata_2pc: bool
+    sonata_5pc: bool
+    elements: frozenset[str]
+    element_labels: tuple[tuple[str, str], ...]
+
+
+def _extract_disambiguation_cues(text: str) -> _QueryDisambiguationCues:
+    has_weapon = any(tok in text for tok in _WEAPON_CUE_CJK) or (
+        _WEAPON_CUE_LATIN_RE.search(text) is not None
+    )
+    has_resonator = any(tok in text for tok in _RESONATOR_CUE_CJK) or (
+        _RESONATOR_CUE_LATIN_RE.search(text) is not None
+    )
+    has_echo_boss = any(tok in text for tok in _ECHO_BOSS_CUE_CJK) or (
+        _ECHO_BOSS_CUE_LATIN_RE.search(text) is not None
+    )
+    has_area_country = any(tok in text for tok in _AREA_COUNTRY_CUE_CJK) or (
+        _AREA_COUNTRY_CUE_LATIN_RE.search(text) is not None
+    )
+    has_2pc = any(tok in text for tok in _SONATA_2PC_CUE_CJK) or (
+        _SONATA_2PC_CUE_LATIN_RE.search(text) is not None
+    )
+    has_5pc = any(tok in text for tok in _SONATA_5PC_CUE_CJK) or (
+        _SONATA_5PC_CUE_LATIN_RE.search(text) is not None
+    )
+    has_sonata = (
+        has_2pc
+        or has_5pc
+        or any(tok in text for tok in _SONATA_GENERAL_CUE_CJK)
+        or (_SONATA_GENERAL_CUE_LATIN_RE.search(text) is not None)
+    )
+    matched_elements: set[str] = set()
+    matched_labels: list[tuple[str, str]] = []
+    for elem_id, zh_cue, en_cue, en_re in _ELEMENT_CUES:
+        if zh_cue in text or en_re.search(text) is not None:
+            matched_elements.add(elem_id)
+            matched_labels.append((zh_cue, en_cue))
+    return _QueryDisambiguationCues(
+        weapon=has_weapon,
+        resonator=has_resonator,
+        echo_boss=has_echo_boss,
+        area_country=has_area_country,
+        sonata_general=has_sonata,
+        sonata_2pc=has_2pc,
+        sonata_5pc=has_5pc,
+        elements=frozenset(matched_elements),
+        element_labels=tuple(matched_labels),
+    )
+
 
 def initialize_knowledge_db(conn: sqlite3.Connection) -> None:
     """Create the companion knowledge base schema on ``conn``."""
@@ -1074,6 +1238,8 @@ class KnowledgeBaseReader:
         self._expected_terms_db_revision = expected_terms_db_revision.strip()
         self._conn = connect_knowledge_db_read_only(self._db_path)
         self._entity_graph: EntityGraph | None = None
+        self._sonata_piece_by_entity: dict[str, int] | None = None
+        self._entity_elements: dict[str, frozenset[str]] | None = None
         try:
             self._metadata = self._load_and_validate_metadata()
             self._entity_count = self.entity_count()
@@ -1147,7 +1313,93 @@ class KnowledgeBaseReader:
 
     def close(self) -> None:
         self._entity_graph = None
+        self._sonata_piece_by_entity = None
+        self._entity_elements = None
         self._conn.close()
+
+    def _get_sonata_piece_map(self) -> dict[str, int]:
+        """Lazily load 2pc/5pc role per ``sonata_fetter`` from ``same_sonata_group``."""
+        if self._sonata_piece_by_entity is None:
+            mapping: dict[str, int] = {}
+            rows = self._conn.execute(
+                "SELECT src_entity_id, dst_entity_id FROM kb_relations "
+                "WHERE relation_type = 'same_sonata_group'"
+            ).fetchall()
+            for row in rows:
+                mapping[str(row["src_entity_id"])] = 2
+                mapping[str(row["dst_entity_id"])] = 5
+            self._sonata_piece_by_entity = mapping
+        return self._sonata_piece_by_entity
+
+    def _get_entity_element_map(self) -> dict[str, frozenset[str]]:
+        """Lazily load ``has_element`` targets per entity for elemental disambiguation."""
+        if self._entity_elements is None:
+            grouped: dict[str, set[str]] = {}
+            rows = self._conn.execute(
+                "SELECT src_entity_id, dst_entity_id FROM kb_relations "
+                "WHERE relation_type = 'has_element'"
+            ).fetchall()
+            for row in rows:
+                grouped.setdefault(str(row["src_entity_id"]), set()).add(
+                    str(row["dst_entity_id"])
+                )
+            self._entity_elements = {
+                eid: frozenset(elems) for eid, elems in grouped.items()
+            }
+        return self._entity_elements
+
+    def _disambiguation_bonus(
+        self,
+        *,
+        entity_id: str,
+        entity_type: str,
+        entity_trust_tier: str,
+        match_trust_tier: str,
+        context_gloss: str,
+        cues: _QueryDisambiguationCues,
+    ) -> float:
+        """Compute moderate deterministic disambiguation bonus for one candidate."""
+        bonus = _ENTITY_TRUST_BONUS.get(entity_trust_tier, 0.0) + _MATCH_TRUST_BONUS.get(
+            match_trust_tier, 0.0
+        )
+        if cues.weapon:
+            if entity_type == "weapon":
+                bonus += 0.0045
+            elif entity_type == "weapon_passive":
+                bonus += 0.0025
+        if cues.resonator and entity_type == "resonator":
+            bonus += 0.0045
+        if cues.echo_boss:
+            if entity_type == "monster":
+                bonus += 0.0045
+            elif entity_type == "echo_skill":
+                bonus += 0.0035
+        if cues.area_country and entity_type in ("area", "country"):
+            bonus += 0.0040
+        if entity_type == "sonata_fetter":
+            if cues.sonata_general:
+                bonus += 0.0030
+            piece_kind = self._get_sonata_piece_map().get(entity_id)
+            if piece_kind == 2 and cues.sonata_2pc and not cues.sonata_5pc:
+                bonus += 0.0060
+            elif piece_kind == 5 and cues.sonata_5pc and not cues.sonata_2pc:
+                bonus += 0.0060
+            elif piece_kind == 5 and not cues.sonata_2pc:
+                # Default to signature 5pc set effect unless 2pc was explicitly requested.
+                bonus += 0.0020
+        if cues.elements:
+            if entity_type in ("resonator", "monster"):
+                entity_elems = self._get_entity_element_map().get(entity_id)
+                if entity_elems and (entity_elems & cues.elements):
+                    bonus += 0.0045
+            elif entity_type == "sonata_fetter" and context_gloss:
+                gloss_cf = context_gloss.casefold()
+                if any(
+                    zh_cue in context_gloss or en_cue in gloss_cf
+                    for zh_cue, en_cue in cues.element_labels
+                ):
+                    bonus += 0.0035
+        return bonus
 
     def __enter__(self) -> KnowledgeBaseReader:
         return self
@@ -1201,7 +1453,15 @@ class KnowledgeBaseReader:
                 FROM kb_aliases
                 WHERE alias_norm IN ({placeholders})
                   AND lock_eligible = 0
-                ORDER BY LENGTH(alias_surface) DESC, entity_id, alias_surface
+                ORDER BY
+                  CASE trust_tier
+                    WHEN 'official_authoritative' THEN 0
+                    WHEN 'official_derived' THEN 1
+                    ELSE 2
+                  END,
+                  LENGTH(alias_surface) DESC,
+                  entity_id,
+                  alias_surface
                 """,
                 chunk,
             ).fetchall()
@@ -1225,7 +1485,13 @@ class KnowledgeBaseReader:
                 SELECT entity_id, zh, en, zh_norm, en_norm, trust_tier
                 FROM kb_entities
                 WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders})
-                ORDER BY entity_id
+                ORDER BY
+                  CASE trust_tier
+                    WHEN 'official_authoritative' THEN 0
+                    WHEN 'official_derived' THEN 1
+                    ELSE 2
+                  END,
+                  entity_id
                 """,
                 [*chunk, *chunk],
             ).fetchall()
@@ -1846,20 +2112,26 @@ class KnowledgeBaseReader:
             elif hit.channel == "short_ngram":
                 has_short_ngram_by_key[key] = True
 
-        # Stage 4: Build structured candidates, apply gated 1-hop graph boost, then unified admission gate.
+        # Stage 4: Build structured candidates with deterministic context disambiguation,
+        # apply degree-damped 1-hop graph boost and controlled 1-hop neighbor recall,
+        # then pass through the unified admission gate.
         entities = self._load_entities({entity_id for entity_id, _ in fused_scores})
+        cues = _extract_disambiguation_cues(text)
         candidates: list[DomainKnowledgeCandidate] = []
         pre_boost_scores: dict[tuple[str, str], float] = {}
         for (entity_id, surface), score in fused_scores.items():
             row = entities.get(entity_id)
             if row is None:
                 continue
-            tier_raw = tier_overrides.get((entity_id, surface), str(row["trust_tier"]))
+            entity_tier_raw = str(row["trust_tier"])
+            tier_raw = tier_overrides.get((entity_id, surface), entity_tier_raw)
             if tier_raw not in TRUST_TIERS:
                 continue
             key = (entity_id, surface)
             zh_text = str(row["zh"])
             en_text = str(row["en"])
+            entity_type = str(row["entity_type"])
+            context_gloss = str(row["context_gloss"])
             primary_channel = best_channel[key][1]
             entity_tier_rank = best_tier_by_entity.get(entity_id, 0)
             key_probes = matched_probes_by_key.get(key, set())
@@ -1911,18 +2183,26 @@ class KnowledgeBaseReader:
                 ak.endswith("_ctx") for ak in key_alias_kinds
             )
 
-            pre_boost_scores[key] = score
+            disambiguated_score = score + self._disambiguation_bonus(
+                entity_id=entity_id,
+                entity_type=entity_type,
+                entity_trust_tier=entity_tier_raw,
+                match_trust_tier=tier_raw,
+                context_gloss=context_gloss,
+                cues=cues,
+            )
+            pre_boost_scores[key] = disambiguated_score
             candidates.append(
                 DomainKnowledgeCandidate(
                     entity_id=entity_id,
                     source_surface=surface,
                     zh=zh_text,
                     en=en_text,
-                    entity_type=str(row["entity_type"]),
+                    entity_type=entity_type,
                     trust_tier=_as_trust_tier(tier_raw),
                     retrieval_channel=primary_channel,
-                    score=score,
-                    context_gloss=str(row["context_gloss"]),
+                    score=disambiguated_score,
+                    context_gloss=context_gloss,
                     lock_eligible=False,
                     matched_source_spans=tuple(
                         sorted(matched_spans_by_key.get(key, ()))
@@ -1972,7 +2252,38 @@ class KnowledgeBaseReader:
                         enriched.append(replace(cand, graph_anchor_count=anchor_cnt))
                     else:
                         enriched.append(cand)
-                ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = tuple(enriched)
+                neighbor_cands = self.entity_graph.generate_neighbor_candidates(
+                    text,
+                    enriched,
+                    has_domain_context=query_has_ctx,
+                    locked_surfaces=locked_surfaces,
+                    reference_surfaces=reference_surfaces,
+                )
+                if neighbor_cands:
+                    missing_nb_ids = [
+                        nc.entity_id
+                        for nc in neighbor_cands
+                        if nc.entity_id not in entities
+                    ]
+                    if missing_nb_ids:
+                        entities.update(self._load_entities(missing_nb_ids))
+                    for nc in neighbor_cands:
+                        nb_key = (nc.entity_id, nc.source_surface)
+                        channel_contributions.setdefault(nb_key, {})["graph_neighbor"] = (
+                            nc.score
+                        )
+                        pre_boost_scores.setdefault(nb_key, 0.0)
+                    ranked_candidates = (*enriched, *neighbor_cands)
+                    graph_outcome = GraphBoostOutcome(
+                        candidates=ranked_candidates,
+                        anchor_entity_ids=graph_outcome.anchor_entity_ids,
+                        boosted_entity_ids=graph_outcome.boosted_entity_ids
+                        | {nc.entity_id for nc in neighbor_cands},
+                        triggered_count=graph_outcome.triggered_count
+                        + len(neighbor_cands),
+                    )
+                else:
+                    ranked_candidates = tuple(enriched)
             else:
                 ranked_candidates = tuple(candidates)
                 graph_outcome = GraphBoostOutcome(
@@ -2164,17 +2475,21 @@ class KnowledgeBaseReader:
             )
 
             pre_score = details.pre_boost_scores.get(key, candidate.score)
-            if (
-                use_graph
-                and candidate.entity_id in details.graph_outcome.boosted_entity_ids
-                and candidate.score > pre_score
+            if use_graph and (
+                candidate.retrieval_channel == "graph_neighbor"
+                or (
+                    candidate.entity_id in details.graph_outcome.boosted_entity_ids
+                    and candidate.score > pre_score
+                )
             ):
                 links = self.entity_graph.connecting_anchors(
                     candidate.entity_id,
                     details.graph_outcome.anchor_entity_ids,
                 )
                 direct_anchors = tuple(sorted({node.entity_id for node, _edge in links}))
-                graph_boosted = bool(direct_anchors)
+                graph_boosted = bool(direct_anchors) or (
+                    candidate.retrieval_channel == "graph_neighbor"
+                )
             else:
                 direct_anchors = ()
                 graph_boosted = False

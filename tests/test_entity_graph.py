@@ -701,3 +701,200 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
             to_chinese=True,
         )
     )
+
+
+def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation():
+    import math
+    from wuwaterm.entity_graph import DEFAULT_GRAPH_BOOST_PER_ANCHOR
+
+    # Build a graph with both a low-degree specific anchor (deg=2) and a
+    # high-degree hub anchor (deg=40), plus all whitelisted and forbidden edge types.
+    nodes = [
+        EntityNode("resonator:1304", "resonator", "今汐", "Jinhsi", "official_authoritative"),
+        EntityNode("skill:130401", "skill", "岁主降临", "Incarnation Strike", "official_authoritative"),
+        EntityNode("resonant_chain:13041", "resonant_chain", "龙吟初鸣", "Dragon's Chant", "official_authoritative"),
+        EntityNode("weapon:21010026", "weapon", "时和岁稔", "Ages of Harvest", "official_authoritative"),
+        EntityNode("weapon_reson:21010026", "weapon_passive", "岁时丰稔", "Bountiful Harvest", "official_authoritative"),
+        EntityNode("area:3", "area", "今州城", "Jinzhou", "official_authoritative"),
+        EntityNode("area:301", "area", "今州边城", "Jinzhou Outskirts", "official_authoritative"),
+        EntityNode("area:35", "area", "今州中枢", "Jinzhou Central", "official_authoritative"),
+        EntityNode("country:1", "country", "瑝珑", "Huanglong", "official_authoritative"),
+        EntityNode("sonata_fetter:102", "sonata_fetter", "凌冽决断之心", "Frosty Resolve", "official_authoritative"),
+        EntityNode("sonata_fetter:105", "sonata_fetter", "凌冽决断之心", "Frosty Resolve", "official_authoritative"),
+        EntityNode("element:5", "element", "衍射", "Spectro", "official_authoritative"),
+        EntityNode("role_tag:2", "role_tag", "主力输出", "Main Damage Dealer", "official_authoritative"),
+        EntityNode("term:850002", "term", "韶光", "Incandescence", "official_authoritative"),
+        EntityNode("monster:310000010", "monster", "啸叫种残象", "Whisperin TD", "official_authoritative"),
+        EntityNode("weapon:discord", "weapon", "异响空灵", "Discord", "official_authoritative"),
+        EntityNode("weapon_reson:discord", "weapon_passive", "空灵回响", "Discordant Note", "official_authoritative"),
+    ]
+    edges = [
+        ("skill:130401", "skill_of", "resonator:1304"),
+        ("resonant_chain:13041", "chain_of", "resonator:1304"),
+        ("weapon_reson:21010026", "passive_of", "weapon:21010026"),
+        ("weapon_reson:discord", "passive_of", "weapon:discord"),
+        ("area:301", "child_of_area", "area:3"),
+        ("area:3", "child_of_area", "area:35"),
+        ("area:3", "in_country", "country:1"),
+        ("sonata_fetter:102", "same_sonata_group", "sonata_fetter:105"),
+        # Forbidden edges for neighbor generation:
+        ("resonator:1304", "has_element", "element:5"),
+        ("resonator:1304", "has_role_tag", "role_tag:2"),
+        ("skill:130401", "mentions_term", "term:850002"),
+        ("monster:310000010", "inhabits_area", "area:3"),
+    ]
+    # Add 39 dummy resonators attached to element:5 so element:5 has degree 40.
+    for idx in range(39):
+        eid = f"resonator:9{idx:03d}"
+        nodes.append(EntityNode(eid, "resonator", f"测试角色{idx}", f"Dummy {idx}", "official_authoritative"))
+        edges.append((eid, "has_element", "element:5"))
+
+    graph = EntityGraph.from_edges(nodes=nodes, edges=edges)
+    assert graph.node_degree("element:5") == 40
+    assert graph.node_degree("skill:130401") == 2
+
+    # 1. Degree damping: low-degree anchor gets full boost; high-degree hub is damped.
+    target_cand = DomainKnowledgeCandidate(
+        entity_id="resonator:1304",
+        source_surface="今汐",
+        zh="今汐",
+        en="Jinhsi",
+        entity_type="resonator",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.05,
+        evidence_tier="exact_surface",
+    )
+    low_deg_out = graph.boost_candidates(
+        "今汐和岁主降临", [target_cand], anchor_entity_ids=("skill:130401",)
+    )
+    hub_out = graph.boost_candidates(
+        "今汐和衍射", [target_cand], anchor_entity_ids=("element:5",)
+    )
+    low_delta = low_deg_out.candidates[0].score - target_cand.score
+    hub_delta = hub_out.candidates[0].score - target_cand.score
+    assert low_delta == pytest.approx(DEFAULT_GRAPH_BOOST_PER_ANCHOR)
+    assert hub_delta == pytest.approx(
+        DEFAULT_GRAPH_BOOST_PER_ANCHOR / math.log2(2 + max(0, 40 - 4))
+    )
+    assert hub_delta < low_delta
+
+    # 2. skill_of -> resonator works, while mentions_term is forbidden.
+    skill_anchor = DomainKnowledgeCandidate(
+        entity_id="skill:130401",
+        source_surface="岁主降临",
+        zh="岁主降临",
+        en="Incarnation Strike",
+        entity_type="skill",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+    )
+    skill_nbs = graph.generate_neighbor_candidates("岁主降临的效果是什么", [skill_anchor])
+    assert [c.entity_id for c in skill_nbs] == ["resonator:1304"]
+    assert skill_nbs[0].retrieval_channel == "graph_neighbor"
+    assert skill_nbs[0].evidence_tier == "graph_neighbor"
+    assert skill_nbs[0].lock_eligible is False
+    assert skill_nbs[0].matched_source_spans == ()
+    assert skill_nbs[0].graph_anchor_count == 1
+    assert skill_nbs[0].score < skill_anchor.score
+
+    # 3. Reverse skill_of / forbidden has_element / has_role_tag NEVER expand from resonator.
+    res_nbs = graph.generate_neighbor_candidates("今汐配队攻略", [target_cand])
+    assert res_nbs == ()
+
+    # 4. Bidirectional passive_of (weapon <-> weapon_passive).
+    wp_anchor = DomainKnowledgeCandidate(
+        entity_id="weapon:21010026",
+        source_surface="时和岁稔",
+        zh="时和岁稔",
+        en="Ages of Harvest",
+        entity_type="weapon",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+    )
+    wp_nbs = graph.generate_neighbor_candidates("时和岁稔的被动效果", [wp_anchor])
+    assert [c.entity_id for c in wp_nbs] == ["weapon_reson:21010026"]
+
+    passive_anchor = DomainKnowledgeCandidate(
+        entity_id="weapon_reson:21010026",
+        source_surface="岁时丰稔",
+        zh="岁时丰稔",
+        en="Bountiful Harvest",
+        entity_type="weapon_passive",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+    )
+    passive_nbs = graph.generate_neighbor_candidates("岁时丰稔是哪把武器", [passive_anchor])
+    assert [c.entity_id for c in passive_nbs] == ["weapon:21010026"]
+
+    # 5. Area upward child_of_area + unique-parent 1-step in_country fallback (never downward).
+    sub_area_anchor = DomainKnowledgeCandidate(
+        entity_id="area:301",
+        source_surface="今州边城",
+        zh="今州边城",
+        en="Jinzhou Outskirts",
+        entity_type="area",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+    )
+    sub_area_nbs = graph.generate_neighbor_candidates("今州边城在哪个国家", [sub_area_anchor])
+    assert [c.entity_id for c in sub_area_nbs] == ["area:3", "country:1"]
+
+    # Parent area:35 must NOT expand downward to area:3 or area:301.
+    parent_anchor = DomainKnowledgeCandidate(
+        entity_id="area:35",
+        source_surface="今州中枢",
+        zh="今州中枢",
+        en="Jinzhou Central",
+        entity_type="area",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+    )
+    assert graph.generate_neighbor_candidates("今州中枢在哪里", [parent_anchor]) == ()
+
+    # 6. Bidirectional same_sonata_group (2pc <-> 5pc).
+    sonata_2pc = DomainKnowledgeCandidate(
+        entity_id="sonata_fetter:102",
+        source_surface="凌冽决断之心",
+        zh="凌冽决断之心",
+        en="Frosty Resolve",
+        entity_type="sonata_fetter",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+    )
+    sonata_nbs = graph.generate_neighbor_candidates("凌冽决断之心套装效果", [sonata_2pc])
+    assert [c.entity_id for c in sonata_nbs] == ["sonata_fetter:105"]
+
+    # 7. Homograph-suppressed everyday sentence triggers 0 neighbor candidates.
+    homograph_weapon = DomainKnowledgeCandidate(
+        entity_id="weapon:discord",
+        source_surface="Discord",
+        zh="异响空灵",
+        en="Discord",
+        entity_type="weapon",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    assert (
+        graph.generate_neighbor_candidates(
+            "Hop into the Discord voice call.",
+            [homograph_weapon],
+            has_domain_context=False,
+        )
+        == ()
+    )

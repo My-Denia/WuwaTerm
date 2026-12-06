@@ -18,6 +18,7 @@ Invariants:
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from array import array
 from collections.abc import Collection, Iterable
@@ -33,6 +34,8 @@ from .domain_knowledge import (
     TrustTier,
     build_normalized_index,
     find_normalized_spans,
+    has_query_domain_context,
+    is_homograph_risk_surface,
     is_rejected_lowercase_single_latin_candidate,
     is_single_cjk_char,
     is_single_latin_word,
@@ -44,9 +47,28 @@ EdgeDirection = Literal["out", "in"]
 
 DEFAULT_GRAPH_BOOST_PER_ANCHOR = 0.012
 DEFAULT_MAX_GRAPH_BOOST = 0.036
+DEFAULT_NEIGHBOR_SCORE_FACTOR = 0.78
+DEFAULT_NEIGHBOR_MAX_PER_ANCHOR = 2
+DEFAULT_NEIGHBOR_MAX_TOTAL = 4
 _MAX_GLOSS_SCALARS = 180
 _MAX_ANCHOR_LABELS_IN_GLOSS = 2
 _DIRECT_ANCHOR_CHANNELS = frozenset({"lexical_alias", "short_ngram"})
+
+# Strict functional / low-fanout edge whitelist for controlled 1-hop
+# ``graph_neighbor`` candidate generation:
+# (anchor_entity_type, relation_type, direction, neighbor_entity_type) -> priority.
+# Explicitly excludes high-fanout edges such as ``has_element``, ``has_role_tag``,
+# ``mentions_term``, ``inhabits_area``, and reverse ``child_of_area``.
+_NEIGHBOR_GENERATION_RULES: dict[tuple[str, str, EdgeDirection, str], int] = {
+    ("skill", "skill_of", "out", "resonator"): 0,
+    ("resonant_chain", "chain_of", "out", "resonator"): 0,
+    ("weapon_passive", "passive_of", "out", "weapon"): 0,
+    ("weapon", "passive_of", "in", "weapon_passive"): 0,
+    ("area", "child_of_area", "out", "area"): 0,
+    ("area", "in_country", "out", "country"): 1,
+    ("sonata_fetter", "same_sonata_group", "out", "sonata_fetter"): 0,
+    ("sonata_fetter", "same_sonata_group", "in", "sonata_fetter"): 0,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,6 +496,8 @@ class EntityGraph:
             alias_rows = conn.execute(
                 f"SELECT entity_id, alias_surface "
                 f"FROM kb_aliases WHERE lock_eligible = 0 "
+                f"AND trust_tier != 'community_curated' "
+                f"AND alias_kind NOT LIKE '%\\_ctx' ESCAPE '\\' "
                 f"AND entity_id IN ({placeholders})",
                 chunk,
             ).fetchall()
@@ -513,6 +537,13 @@ class EntityGraph:
     def node(self, entity_id: str) -> EntityNode | None:
         idx = self._id_to_idx.get(entity_id)
         return None if idx is None else self._node_at(idx)
+
+    def node_degree(self, entity_id: str) -> int:
+        """Return O(1) total CSR incidence degree for ``entity_id``."""
+        idx = self._id_to_idx.get(entity_id)
+        if idx is None:
+            return 0
+        return int(self._adj_offsets[idx + 1] - self._adj_offsets[idx])
 
     def one_hop_edges(self, entity_id: str) -> tuple[RelationEdge, ...]:
         idx = self._id_to_idx.get(entity_id)
@@ -698,7 +729,23 @@ class EntityGraph:
                 boosted.append(candidate)
                 continue
 
-            boost = min(len(links) * float(boost_per_anchor), float(max_boost))
+            cand_idx = self._id_to_idx.get(candidate.entity_id)
+            cand_deg = (
+                int(self._adj_offsets[cand_idx + 1] - self._adj_offsets[cand_idx])
+                if cand_idx is not None
+                else 0
+            )
+            boost = 0.0
+            for node, _edge in links:
+                a_idx = self._id_to_idx.get(node.entity_id)
+                anchor_deg = (
+                    int(self._adj_offsets[a_idx + 1] - self._adj_offsets[a_idx])
+                    if a_idx is not None
+                    else 0
+                )
+                eff_deg = max(anchor_deg, cand_deg)
+                boost += float(boost_per_anchor) / math.log2(2 + max(0, eff_deg - 4))
+            boost = min(boost, float(max_boost))
             anchor_labels = tuple(
                 node.zh or node.en for node, _edge in links if (node.zh or node.en)
             )
@@ -722,3 +769,261 @@ class EntityGraph:
             boosted_entity_ids=frozenset(boosted_ids),
             triggered_count=triggered_count,
         )
+
+    def _neighbor_source_surface(
+        self,
+        neighbor: EntityNode,
+        anchor: DomainKnowledgeCandidate,
+    ) -> str:
+        """Pick a non-homograph surface label for a generated 1-hop neighbor."""
+        if (
+            neighbor.zh
+            and not is_single_cjk_char(neighbor.zh)
+            and not is_single_latin_word(neighbor.zh)
+        ):
+            return neighbor.zh
+        if (
+            neighbor.en
+            and not is_single_cjk_char(neighbor.zh)
+            and not is_single_latin_word(neighbor.en)
+        ):
+            return neighbor.en
+        if anchor.source_surface and not is_single_cjk_char(anchor.source_surface):
+            return anchor.source_surface
+        return neighbor.zh or neighbor.en or neighbor.entity_id
+
+    def generate_neighbor_candidates(
+        self,
+        text: str,
+        candidates: Iterable[DomainKnowledgeCandidate],
+        *,
+        has_domain_context: bool | None = None,
+        locked_surfaces: Collection[str] = (),
+        reference_surfaces: Collection[str] = (),
+        max_per_anchor: int = DEFAULT_NEIGHBOR_MAX_PER_ANCHOR,
+        max_total: int = DEFAULT_NEIGHBOR_MAX_TOTAL,
+        score_factor: float = DEFAULT_NEIGHBOR_SCORE_FACTOR,
+    ) -> tuple[DomainKnowledgeCandidate, ...]:
+        """Generate bounded 1-hop ``graph_neighbor`` candidates from Tier A anchors.
+
+        Guarantees:
+        - Seeds ONLY from high-confidence, domain-context-vetted Tier A exact
+          ``official_authoritative`` anchors (0 triggers on everyday sentences).
+        - Traverses strictly whitelisted functional / low-fanout directed edges
+          (``skill_of``, ``chain_of``, ``passive_of``, upward ``child_of_area``,
+          ``in_country`` with at-most-1 unique-parent fallback, and
+          ``same_sonata_group``).
+        - Every generated candidate carries ``retrieval_channel="graph_neighbor"``,
+          ``evidence_tier="graph_neighbor"``, ``lock_eligible=False``,
+          ``matched_source_spans=()``, ``graph_anchor_count >= 1``, and a score
+          strictly below its seeding anchor.
+        """
+        candidate_list = tuple(candidates)
+        if (
+            not text
+            or not candidate_list
+            or not self._entity_ids
+            or max_per_anchor <= 0
+            or max_total <= 0
+            or score_factor <= 0.0
+        ):
+            return ()
+
+        domain_ctx = (
+            bool(has_domain_context)
+            if has_domain_context is not None
+            else has_query_domain_context(
+                text,
+                candidate_list,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=reference_surfaces,
+            )
+        )
+
+        existing_entity_ids = {cand.entity_id for cand in candidate_list}
+        ordered_candidates = sorted(
+            candidate_list,
+            key=lambda item: (
+                -float(item.score),
+                item.entity_id,
+                item.source_surface,
+            ),
+        )
+
+        seeding_anchors: list[DomainKnowledgeCandidate] = []
+        seen_anchor_ids: set[str] = set()
+        for cand in ordered_candidates:
+            if cand.entity_id in seen_anchor_ids:
+                continue
+            if cand.lock_eligible is not False:
+                continue
+            if cand.evidence_tier not in ("exact_surface", "exact_alias"):
+                continue
+            if cand.trust_tier != "official_authoritative":
+                continue
+            if cand.entity_id not in self._id_to_idx:
+                continue
+            if not _is_high_confidence_candidate_anchor(text, cand):
+                continue
+            if (
+                cand.requires_domain_context
+                or is_homograph_risk_surface(cand.source_surface)
+            ) and not domain_ctx:
+                continue
+            seen_anchor_ids.add(cand.entity_id)
+            seeding_anchors.append(cand)
+
+        if not seeding_anchors:
+            return ()
+
+        # Ensure inferred 1-hop neighbors never outrank directly matched exact
+        # entities already present in the query.
+        direct_exact_scores = [
+            float(cand.score)
+            for cand in candidate_list
+            if cand.evidence_tier in ("exact_surface", "exact_alias")
+            and not (
+                (cand.requires_domain_context or is_homograph_risk_surface(cand.source_surface))
+                and not domain_ctx
+            )
+        ]
+        direct_score_ceiling = (
+            min(direct_exact_scores) * 0.92 if direct_exact_scores else None
+        )
+
+        # neighbor_id -> [best_score, neighbor_node, anchor_ids, anchor_labels, primary_anchor]
+        aggregated: dict[
+            str,
+            tuple[float, EntityNode, list[str], list[str], DomainKnowledgeCandidate],
+        ] = {}
+
+        for anchor in seeding_anchors:
+            a_idx = self._id_to_idx[anchor.entity_id]
+            a_type = self._node_type_vocab[self._node_type_idx[a_idx]]
+            start = self._adj_offsets[a_idx]
+            end = self._adj_offsets[a_idx + 1]
+
+            best_prio_by_nb: dict[int, int] = {}
+            has_direct_in_country = False
+            parent_area_indices: list[int] = []
+
+            for pos in range(start, end):
+                nb_idx = self._adj_neighbors[pos]
+                rel_type = self._rel_types[self._adj_rel_idx[pos]]
+                direction: EdgeDirection = "out" if self._adj_dir_out[pos] else "in"
+                nb_type = self._node_type_vocab[self._node_type_idx[nb_idx]]
+
+                if a_type == "area" and direction == "out":
+                    if rel_type == "in_country" and nb_type == "country":
+                        has_direct_in_country = True
+                    elif rel_type == "child_of_area" and nb_type == "area":
+                        if nb_idx not in parent_area_indices:
+                            parent_area_indices.append(nb_idx)
+
+                prio = _NEIGHBOR_GENERATION_RULES.get(
+                    (a_type, rel_type, direction, nb_type)
+                )
+                if prio is None:
+                    continue
+                nb_id = self._entity_ids[nb_idx]
+                if nb_id == anchor.entity_id or nb_id in existing_entity_ids:
+                    continue
+                prev_prio = best_prio_by_nb.get(nb_idx)
+                if prev_prio is None or prio < prev_prio:
+                    best_prio_by_nb[nb_idx] = prio
+
+            # Fallback: if an area has no direct in_country edge, follow at most
+            # 1 step via its unique child_of_area parent's outgoing in_country edge.
+            if (
+                a_type == "area"
+                and not has_direct_in_country
+                and len(parent_area_indices) == 1
+            ):
+                p_idx = parent_area_indices[0]
+                p_start = self._adj_offsets[p_idx]
+                p_end = self._adj_offsets[p_idx + 1]
+                for p_pos in range(p_start, p_end):
+                    if not self._adj_dir_out[p_pos]:
+                        continue
+                    if self._rel_types[self._adj_rel_idx[p_pos]] != "in_country":
+                        continue
+                    c_idx = self._adj_neighbors[p_pos]
+                    if self._node_type_vocab[self._node_type_idx[c_idx]] != "country":
+                        continue
+                    c_id = self._entity_ids[c_idx]
+                    if c_id == anchor.entity_id or c_id in existing_entity_ids:
+                        continue
+                    prev_prio = best_prio_by_nb.get(c_idx)
+                    if prev_prio is None or 1 < prev_prio:
+                        best_prio_by_nb[c_idx] = 1
+
+            selected_nb = sorted(
+                best_prio_by_nb.items(),
+                key=lambda item: (item[1], self._entity_ids[item[0]]),
+            )[:max_per_anchor]
+
+            anchor_label = anchor.zh or anchor.en or anchor.source_surface
+            cand_score = float(anchor.score) * float(score_factor)
+            if direct_score_ceiling is not None:
+                cand_score = min(cand_score, direct_score_ceiling)
+            for nb_idx, _prio in selected_nb:
+                nb_id = self._entity_ids[nb_idx]
+                existing = aggregated.get(nb_id)
+                if existing is None:
+                    nb_node = self._node_at(nb_idx)
+                    aggregated[nb_id] = (
+                        cand_score,
+                        nb_node,
+                        [anchor.entity_id],
+                        [anchor_label] if anchor_label else [],
+                        anchor,
+                    )
+                else:
+                    prev_score, nb_node, a_ids, a_labels, primary_anchor = existing
+                    if anchor.entity_id not in a_ids:
+                        a_ids.append(anchor.entity_id)
+                    if anchor_label and anchor_label not in a_labels:
+                        a_labels.append(anchor_label)
+                    if cand_score > prev_score:
+                        aggregated[nb_id] = (
+                            cand_score,
+                            nb_node,
+                            a_ids,
+                            a_labels,
+                            anchor,
+                        )
+
+        if not aggregated:
+            return ()
+
+        ordered_neighbors = sorted(
+            aggregated.values(),
+            key=lambda item: (-item[0], item[1].entity_id),
+        )[:max_total]
+
+        generated: list[DomainKnowledgeCandidate] = []
+        for best_score, nb_node, a_ids, a_labels, primary_anchor in ordered_neighbors:
+            source_surface = self._neighbor_source_surface(nb_node, primary_anchor)
+            gloss = _append_relation_gloss("", tuple(a_labels))
+            generated.append(
+                DomainKnowledgeCandidate(
+                    entity_id=nb_node.entity_id,
+                    source_surface=source_surface,
+                    zh=nb_node.zh,
+                    en=nb_node.en,
+                    entity_type=nb_node.entity_type,
+                    trust_tier=nb_node.trust_tier,
+                    retrieval_channel="graph_neighbor",
+                    score=best_score,
+                    context_gloss=gloss,
+                    lock_eligible=False,
+                    matched_source_spans=(),
+                    evidence_tier="graph_neighbor",
+                    surface_coverage=0.0,
+                    matched_char_len=0,
+                    matched_probe_count=0,
+                    graph_anchor_count=max(1, len(a_ids)),
+                    requires_domain_context=False,
+                )
+            )
+        return tuple(generated)

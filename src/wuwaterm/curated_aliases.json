@@ -1,0 +1,3741 @@
+{
+  "schema_version": "1",
+  "source_commit": "9218d612ad815e398e064e577e42aaf878899968",
+  "entries": [
+    {
+      "entity_id": "area:1301",
+      "alias_surface": "ToA",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Tower of Adversity English acronym"
+    },
+    {
+      "entity_id": "area:1301",
+      "alias_surface": "深塔",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "逆境深塔/原点科考站中文俗称"
+    },
+    {
+      "entity_id": "area:1301",
+      "alias_surface": "逆境深塔",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "原点科考站高难玩法名称"
+    },
+    {
+      "entity_id": "area:14",
+      "alias_surface": "Firmament",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Mt. Firmament short name"
+    },
+    {
+      "entity_id": "area:17",
+      "alias_surface": "金库",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "埃弗拉德金库简称"
+    },
+    {
+      "entity_id": "country:900",
+      "alias_surface": "Black Shores",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "The Black Shores without leading article"
+    },
+    {
+      "entity_id": "echo_skill:280001",
+      "alias_surface": "云闪",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "云闪之鳞中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280002",
+      "alias_surface": "Rider",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Inferno Rider English short name"
+    },
+    {
+      "entity_id": "echo_skill:280002",
+      "alias_surface": "摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "燎照之骑中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280002",
+      "alias_surface": "火摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "燎照之骑热熔声骸俗称"
+    },
+    {
+      "entity_id": "echo_skill:280002",
+      "alias_surface": "老摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "燎照之骑（非梦魇版）中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280003",
+      "alias_surface": "Bell Turtle",
+      "lang": "en",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Bell-Borne Geochelone English community nickname"
+    },
+    {
+      "entity_id": "echo_skill:280003",
+      "alias_surface": "Geochelone",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Bell-Borne Geochelone short name"
+    },
+    {
+      "entity_id": "echo_skill:280003",
+      "alias_surface": "乌龟",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鸣钟之龟中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280003",
+      "alias_surface": "钟龟",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鸣钟之龟中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280003",
+      "alias_surface": "龟龟",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鸣钟之龟常见中文玩家俗称"
+    },
+    {
+      "entity_id": "echo_skill:280004",
+      "alias_surface": "朔雷",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "朔雷之鳞中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280005",
+      "alias_surface": "老无冠",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无冠者（非梦魇版）中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280006",
+      "alias_surface": "Beringal",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Feilian Beringal English short name"
+    },
+    {
+      "entity_id": "echo_skill:280006",
+      "alias_surface": "大猩猩",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "飞廉之猩中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280006",
+      "alias_surface": "风猩猩",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "飞廉之猩气动声骸俗称"
+    },
+    {
+      "entity_id": "echo_skill:280007",
+      "alias_surface": "Lampy",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lampylumen Myriad English short name"
+    },
+    {
+      "entity_id": "echo_skill:280007",
+      "alias_surface": "冰蚊子",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "辉萤军势中文玩家俗称"
+    },
+    {
+      "entity_id": "echo_skill:280007",
+      "alias_surface": "辉萤",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "辉萤军势中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280008",
+      "alias_surface": "Aix",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Mourning Aix English short name"
+    },
+    {
+      "entity_id": "echo_skill:280008",
+      "alias_surface": "光鸟",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "哀声鸷衍射鸟俗称"
+    },
+    {
+      "entity_id": "echo_skill:280009",
+      "alias_surface": "Mech",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Mech Abomination English short name"
+    },
+    {
+      "entity_id": "echo_skill:280009",
+      "alias_surface": "机偶",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "聚械机偶中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280010",
+      "alias_surface": "Heron",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Impermanence Heron English short name"
+    },
+    {
+      "entity_id": "echo_skill:280010",
+      "alias_surface": "凶鹭",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无常凶鹭中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280012",
+      "alias_surface": "Jue",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Jué ASCII spelling"
+    },
+    {
+      "entity_id": "echo_skill:280012",
+      "alias_surface": "白龙",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "岁主角中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280013",
+      "alias_surface": "Fallacy",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Fallacy of No Return English short name"
+    },
+    {
+      "entity_id": "echo_skill:280013",
+      "alias_surface": "谬误",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无归的谬误中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280014",
+      "alias_surface": "Sentry",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Sentry Construct English short name"
+    },
+    {
+      "entity_id": "echo_skill:280014",
+      "alias_surface": "异构",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "异构武装中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280015",
+      "alias_surface": "Dirge",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Dragon of Dirge English short name"
+    },
+    {
+      "entity_id": "echo_skill:280015",
+      "alias_surface": "古龙",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "叹息古龙中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280016",
+      "alias_surface": "赫卡特",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "赫卡忒常见中文异写"
+    },
+    {
+      "entity_id": "echo_skill:280018",
+      "alias_surface": "NM Beringal",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Feilian Beringal English shorthand"
+    },
+    {
+      "entity_id": "echo_skill:280018",
+      "alias_surface": "梦魇猩猩",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·飞廉之猩中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280019",
+      "alias_surface": "NM Heron",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Impermanence Heron English shorthand"
+    },
+    {
+      "entity_id": "echo_skill:280019",
+      "alias_surface": "Nightmare Heron",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Impermanence Heron English short name"
+    },
+    {
+      "entity_id": "echo_skill:280019",
+      "alias_surface": "梦魇凶鹭",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·无常凶鹭中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280020",
+      "alias_surface": "梦魇云闪",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·云闪之鳞中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280021",
+      "alias_surface": "梦魇朔雷",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·朔雷之鳞中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280022",
+      "alias_surface": "NM Crownless",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Crownless English shorthand"
+    },
+    {
+      "entity_id": "echo_skill:280022",
+      "alias_surface": "梦魇无冠",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·无冠者中文简称"
+    },
+    {
+      "entity_id": "echo_skill:280023",
+      "alias_surface": "NM Rider",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Inferno Rider English shorthand"
+    },
+    {
+      "entity_id": "echo_skill:280023",
+      "alias_surface": "Nightmare Rider",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Inferno Rider English short name"
+    },
+    {
+      "entity_id": "echo_skill:280023",
+      "alias_surface": "新摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·燎照之骑俗称"
+    },
+    {
+      "entity_id": "echo_skill:280023",
+      "alias_surface": "梦魇摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·燎照之骑中文俗称"
+    },
+    {
+      "entity_id": "echo_skill:280024",
+      "alias_surface": "NM Aix",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Mourning Aix English shorthand"
+    },
+    {
+      "entity_id": "echo_skill:280024",
+      "alias_surface": "梦魇哀声鸷",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·哀声鸷简称"
+    },
+    {
+      "entity_id": "monster:330000010",
+      "alias_surface": "朔雷",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "朔雷之鳞中文简称"
+    },
+    {
+      "entity_id": "monster:330000020",
+      "alias_surface": "Rider",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Inferno Rider English short name"
+    },
+    {
+      "entity_id": "monster:330000020",
+      "alias_surface": "摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "燎照之骑中文俗称"
+    },
+    {
+      "entity_id": "monster:330000020",
+      "alias_surface": "火摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "燎照之骑热熔声骸俗称"
+    },
+    {
+      "entity_id": "monster:330000020",
+      "alias_surface": "老摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "燎照之骑（非梦魇版）中文俗称"
+    },
+    {
+      "entity_id": "monster:330000030",
+      "alias_surface": "Heron",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Impermanence Heron English short name"
+    },
+    {
+      "entity_id": "monster:330000030",
+      "alias_surface": "凶鹭",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无常凶鹭中文简称"
+    },
+    {
+      "entity_id": "monster:330000040",
+      "alias_surface": "Lampy",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lampylumen Myriad English short name"
+    },
+    {
+      "entity_id": "monster:330000040",
+      "alias_surface": "冰蚊子",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "辉萤军势中文玩家俗称"
+    },
+    {
+      "entity_id": "monster:330000040",
+      "alias_surface": "辉萤",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "辉萤军势中文简称"
+    },
+    {
+      "entity_id": "monster:330000050",
+      "alias_surface": "Beringal",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Feilian Beringal English short name"
+    },
+    {
+      "entity_id": "monster:330000050",
+      "alias_surface": "大猩猩",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "飞廉之猩中文俗称"
+    },
+    {
+      "entity_id": "monster:330000050",
+      "alias_surface": "风猩猩",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "飞廉之猩气动声骸俗称"
+    },
+    {
+      "entity_id": "monster:330000060",
+      "alias_surface": "Aix",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Mourning Aix English short name"
+    },
+    {
+      "entity_id": "monster:330000060",
+      "alias_surface": "光鸟",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "哀声鸷衍射鸟俗称"
+    },
+    {
+      "entity_id": "monster:330000070",
+      "alias_surface": "Fallacy",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Fallacy of No Return English short name"
+    },
+    {
+      "entity_id": "monster:330000070",
+      "alias_surface": "谬误",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无归的谬误中文简称"
+    },
+    {
+      "entity_id": "monster:330000120",
+      "alias_surface": "Sentry",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Sentry Construct English short name"
+    },
+    {
+      "entity_id": "monster:330000120",
+      "alias_surface": "异构",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "异构武装中文简称"
+    },
+    {
+      "entity_id": "monster:330000130",
+      "alias_surface": "Dirge",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Dragon of Dirge English short name"
+    },
+    {
+      "entity_id": "monster:330000130",
+      "alias_surface": "古龙",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "叹息古龙中文简称"
+    },
+    {
+      "entity_id": "monster:330000140",
+      "alias_surface": "NM Beringal",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Feilian Beringal English shorthand"
+    },
+    {
+      "entity_id": "monster:330000140",
+      "alias_surface": "梦魇猩猩",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·飞廉之猩中文俗称"
+    },
+    {
+      "entity_id": "monster:330000150",
+      "alias_surface": "NM Heron",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Impermanence Heron English shorthand"
+    },
+    {
+      "entity_id": "monster:330000150",
+      "alias_surface": "Nightmare Heron",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Impermanence Heron English short name"
+    },
+    {
+      "entity_id": "monster:330000150",
+      "alias_surface": "梦魇凶鹭",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·无常凶鹭中文简称"
+    },
+    {
+      "entity_id": "monster:330000160",
+      "alias_surface": "梦魇云闪",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·云闪之鳞中文简称"
+    },
+    {
+      "entity_id": "monster:330000170",
+      "alias_surface": "梦魇朔雷",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·朔雷之鳞中文简称"
+    },
+    {
+      "entity_id": "monster:330000180",
+      "alias_surface": "NM Crownless",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Crownless English shorthand"
+    },
+    {
+      "entity_id": "monster:330000180",
+      "alias_surface": "梦魇无冠",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·无冠者中文简称"
+    },
+    {
+      "entity_id": "monster:330000190",
+      "alias_surface": "NM Rider",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Inferno Rider English shorthand"
+    },
+    {
+      "entity_id": "monster:330000190",
+      "alias_surface": "Nightmare Rider",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Inferno Rider English short name"
+    },
+    {
+      "entity_id": "monster:330000190",
+      "alias_surface": "新摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·燎照之骑俗称"
+    },
+    {
+      "entity_id": "monster:330000190",
+      "alias_surface": "梦魇摩托",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·燎照之骑中文俗称"
+    },
+    {
+      "entity_id": "monster:330000200",
+      "alias_surface": "NM Aix",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Nightmare: Mourning Aix English shorthand"
+    },
+    {
+      "entity_id": "monster:330000200",
+      "alias_surface": "梦魇哀声鸷",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "梦魇·哀声鸷简称"
+    },
+    {
+      "entity_id": "monster:340000010",
+      "alias_surface": "老无冠",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无冠者（非梦魇版）中文俗称"
+    },
+    {
+      "entity_id": "monster:340000020",
+      "alias_surface": "Bell Turtle",
+      "lang": "en",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Bell-Borne Geochelone English community nickname"
+    },
+    {
+      "entity_id": "monster:340000020",
+      "alias_surface": "Geochelone",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Bell-Borne Geochelone short name"
+    },
+    {
+      "entity_id": "monster:340000020",
+      "alias_surface": "乌龟",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鸣钟之龟中文俗称"
+    },
+    {
+      "entity_id": "monster:340000020",
+      "alias_surface": "钟龟",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鸣钟之龟中文简称"
+    },
+    {
+      "entity_id": "monster:340000020",
+      "alias_surface": "龟龟",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鸣钟之龟常见中文玩家俗称"
+    },
+    {
+      "entity_id": "monster:340000060",
+      "alias_surface": "Mech",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Mech Abomination English short name"
+    },
+    {
+      "entity_id": "monster:340000060",
+      "alias_surface": "机偶",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "聚械机偶中文简称"
+    },
+    {
+      "entity_id": "monster:340000080",
+      "alias_surface": "云闪",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "云闪之鳞中文简称"
+    },
+    {
+      "entity_id": "monster:340000090",
+      "alias_surface": "Jue",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Jué ASCII spelling"
+    },
+    {
+      "entity_id": "monster:340000090",
+      "alias_surface": "白龙",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "岁主角中文俗称"
+    },
+    {
+      "entity_id": "monster:340000100",
+      "alias_surface": "赫卡特",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "赫卡忒常见中文异写"
+    },
+    {
+      "entity_id": "monster:340000120",
+      "alias_surface": "Fleur",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Fleurdelys boss English short name"
+    },
+    {
+      "entity_id": "monster:340000140",
+      "alias_surface": "Lioness",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lioness of Glory English short name"
+    },
+    {
+      "entity_id": "monster:340000140",
+      "alias_surface": "狮像",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "荣耀狮像中文简称"
+    },
+    {
+      "entity_id": "resonator:1102",
+      "alias_surface": "SH",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Sanhua English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1102",
+      "alias_surface": "散华姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "散华中文社区称呼"
+    },
+    {
+      "entity_id": "resonator:1103",
+      "alias_surface": "BZ",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Baizhi English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1103",
+      "alias_surface": "白芷姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "白芷中文社区称呼"
+    },
+    {
+      "entity_id": "resonator:1104",
+      "alias_surface": "LY",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lingyang English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1104",
+      "alias_surface": "狮子头",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凌阳舞狮形象玩家外号"
+    },
+    {
+      "entity_id": "resonator:1104",
+      "alias_surface": "雪豹",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凌阳常见中文玩家外号"
+    },
+    {
+      "entity_id": "resonator:1105",
+      "alias_surface": "ZZ",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Zhezhi English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1105",
+      "alias_surface": "小画家",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "折枝中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1105",
+      "alias_surface": "画师",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "折枝职业形象俗称"
+    },
+    {
+      "entity_id": "resonator:1106",
+      "alias_surface": "YH",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Youhu English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1107",
+      "alias_surface": "Carly",
+      "lang": "en",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Carlotta English nickname"
+    },
+    {
+      "entity_id": "resonator:1107",
+      "alias_surface": "二小姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "莫塔里二小姐珂莱塔常见中文俗称"
+    },
+    {
+      "entity_id": "resonator:1107",
+      "alias_surface": "小土豆",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "珂莱塔社区玩梗昵称"
+    },
+    {
+      "entity_id": "resonator:1107",
+      "alias_surface": "珂姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "珂莱塔中文简称"
+    },
+    {
+      "entity_id": "resonator:1107",
+      "alias_surface": "莫塔里二小姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "珂莱塔家族称号俗称"
+    },
+    {
+      "entity_id": "resonator:1202",
+      "alias_surface": "CX",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Chixia English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1202",
+      "alias_surface": "马小芳",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "炽霞本名/社区俗称"
+    },
+    {
+      "entity_id": "resonator:1203",
+      "alias_surface": "小安可",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "安可中文昵称"
+    },
+    {
+      "entity_id": "resonator:1203",
+      "alias_surface": "羊咩",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "安可羊咩伙伴代称"
+    },
+    {
+      "entity_id": "resonator:1204",
+      "alias_surface": "Mort",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Mortefi English short name"
+    },
+    {
+      "entity_id": "resonator:1204",
+      "alias_surface": "莫哥",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "莫特斐中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1204",
+      "alias_surface": "莫特",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "莫特斐中文简称"
+    },
+    {
+      "entity_id": "resonator:1205",
+      "alias_surface": "CL",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Changli English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1205",
+      "alias_surface": "师傅",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "长离师承身份俗称"
+    },
+    {
+      "entity_id": "resonator:1205",
+      "alias_surface": "火凤",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "长离热熔凤凰形象俗称"
+    },
+    {
+      "entity_id": "resonator:1205",
+      "alias_surface": "离姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "长离常见中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1205",
+      "alias_surface": "长离姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "长离中文昵称"
+    },
+    {
+      "entity_id": "resonator:1206",
+      "alias_surface": "海盗",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "布兰特海盗形象俗称"
+    },
+    {
+      "entity_id": "resonator:1206",
+      "alias_surface": "船长",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "布兰特常见中文俗称"
+    },
+    {
+      "entity_id": "resonator:1207",
+      "alias_surface": "狼女",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "露帕社区形象俗称"
+    },
+    {
+      "entity_id": "resonator:1208",
+      "alias_surface": "Galb",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Galbrena English short name"
+    },
+    {
+      "entity_id": "resonator:1208",
+      "alias_surface": "嘉贝",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "嘉贝莉娜中文简称"
+    },
+    {
+      "entity_id": "resonator:1301",
+      "alias_surface": "Calc",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Calcharo English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1301",
+      "alias_surface": "Calch",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Calcharo English short name"
+    },
+    {
+      "entity_id": "resonator:1301",
+      "alias_surface": "Calculator",
+      "lang": "en",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Calcharo classic English community meme nickname"
+    },
+    {
+      "entity_id": "resonator:1301",
+      "alias_surface": "卡哥",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "卡卡罗中文昵称"
+    },
+    {
+      "entity_id": "resonator:1301",
+      "alias_surface": "牢卡",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "卡卡罗经典中文社区俗称"
+    },
+    {
+      "entity_id": "resonator:1302",
+      "alias_surface": "YL",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Yinlin English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1302",
+      "alias_surface": "雷妈",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "吟霖常见中文玩家俗称"
+    },
+    {
+      "entity_id": "resonator:1302",
+      "alias_surface": "霖姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "吟霖中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1303",
+      "alias_surface": "YW",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Yuanwu English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1303",
+      "alias_surface": "雷叔",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "渊武中文玩家俗称"
+    },
+    {
+      "entity_id": "resonator:1304",
+      "alias_surface": "JH",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Jinhsi English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1304",
+      "alias_surface": "今令尹",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "今汐职务称呼"
+    },
+    {
+      "entity_id": "resonator:1304",
+      "alias_surface": "小龙女",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "今汐常见中文玩家俗称"
+    },
+    {
+      "entity_id": "resonator:1304",
+      "alias_surface": "汐宝",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "今汐中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1304",
+      "alias_surface": "汐汐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "今汐中文叠字昵称"
+    },
+    {
+      "entity_id": "resonator:1305",
+      "alias_surface": "XLY",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Xiangli Yao English acronym"
+    },
+    {
+      "entity_id": "resonator:1305",
+      "alias_surface": "Yao",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Xiangli Yao English short name"
+    },
+    {
+      "entity_id": "resonator:1305",
+      "alias_surface": "牢要",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "相里要社区俗称"
+    },
+    {
+      "entity_id": "resonator:1305",
+      "alias_surface": "相里",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "相里要中文简称"
+    },
+    {
+      "entity_id": "resonator:1305",
+      "alias_surface": "要哥",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "相里要常见中文玩家俗称"
+    },
+    {
+      "entity_id": "resonator:1306",
+      "alias_surface": "Aug",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Augusta English short name"
+    },
+    {
+      "entity_id": "resonator:1306",
+      "alias_surface": "奥古",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "奥古斯塔中文简称"
+    },
+    {
+      "entity_id": "resonator:1309",
+      "alias_surface": "E-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Electro hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1309",
+      "alias_surface": "ERover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Electro English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1309",
+      "alias_surface": "Electro Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Electro natural English order"
+    },
+    {
+      "entity_id": "resonator:1309",
+      "alias_surface": "导电主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·导电属性简称"
+    },
+    {
+      "entity_id": "resonator:1309",
+      "alias_surface": "雷主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·导电中文俗称"
+    },
+    {
+      "entity_id": "resonator:1310",
+      "alias_surface": "E-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Electro hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1310",
+      "alias_surface": "ERover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Electro English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1310",
+      "alias_surface": "Electro Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Electro natural English order"
+    },
+    {
+      "entity_id": "resonator:1310",
+      "alias_surface": "导电主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·导电属性简称"
+    },
+    {
+      "entity_id": "resonator:1310",
+      "alias_surface": "雷主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·导电中文俗称"
+    },
+    {
+      "entity_id": "resonator:1402",
+      "alias_surface": "YY",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Yangyang English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1402",
+      "alias_surface": "秧宝",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "秧秧中文昵称"
+    },
+    {
+      "entity_id": "resonator:1403",
+      "alias_surface": "雾男",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "秋水社区形象俗称"
+    },
+    {
+      "entity_id": "resonator:1404",
+      "alias_surface": "JY",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Jiyan English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1404",
+      "alias_surface": "将军",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "忌炎夜归将军称呼"
+    },
+    {
+      "entity_id": "resonator:1404",
+      "alias_surface": "牢忌",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "忌炎中文社区俗称"
+    },
+    {
+      "entity_id": "resonator:1405",
+      "alias_surface": "JX",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Jianxin English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1405",
+      "alias_surface": "道姑",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "鉴心社区形象俗称"
+    },
+    {
+      "entity_id": "resonator:1406",
+      "alias_surface": "A-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Aero hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1406",
+      "alias_surface": "ARover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Aero English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1406",
+      "alias_surface": "Aero Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Aero natural English order"
+    },
+    {
+      "entity_id": "resonator:1406",
+      "alias_surface": "气动主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·气动属性简称"
+    },
+    {
+      "entity_id": "resonator:1406",
+      "alias_surface": "风主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·气动中文俗称"
+    },
+    {
+      "entity_id": "resonator:1407",
+      "alias_surface": "Ciac",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Ciaccona English short name"
+    },
+    {
+      "entity_id": "resonator:1408",
+      "alias_surface": "A-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Aero hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1408",
+      "alias_surface": "ARover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Aero English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1408",
+      "alias_surface": "Aero Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Aero natural English order"
+    },
+    {
+      "entity_id": "resonator:1408",
+      "alias_surface": "气动主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·气动属性简称"
+    },
+    {
+      "entity_id": "resonator:1408",
+      "alias_surface": "风主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·气动中文俗称"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "Cart",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Cartethyia short English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "Carte",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Cartethyia English short name"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "Fleur",
+      "lang": "en",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Cartethyia Fleurdelys form English short name"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "卡提",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "卡提希娅中文简称"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "卡提希亚",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "卡提希娅常见异写"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "大卡",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "卡提希娅常见中文玩家俗称"
+    },
+    {
+      "entity_id": "resonator:1409",
+      "alias_surface": "小卡",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "卡提希娅常态形态中文俗称"
+    },
+    {
+      "entity_id": "resonator:1501",
+      "alias_surface": "S-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Spectro hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1501",
+      "alias_surface": "SRover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Spectro English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1501",
+      "alias_surface": "Spectro Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Spectro natural English order"
+    },
+    {
+      "entity_id": "resonator:1501",
+      "alias_surface": "光主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·衍射中文俗称"
+    },
+    {
+      "entity_id": "resonator:1501",
+      "alias_surface": "衍射主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·衍射属性简称"
+    },
+    {
+      "entity_id": "resonator:1502",
+      "alias_surface": "S-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Spectro hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1502",
+      "alias_surface": "SRover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Spectro English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1502",
+      "alias_surface": "Spectro Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Spectro natural English order"
+    },
+    {
+      "entity_id": "resonator:1502",
+      "alias_surface": "光主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·衍射中文俗称"
+    },
+    {
+      "entity_id": "resonator:1502",
+      "alias_surface": "衍射主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·衍射属性简称"
+    },
+    {
+      "entity_id": "resonator:1503",
+      "alias_surface": "光奶",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "维里奈衍射奶妈俗称"
+    },
+    {
+      "entity_id": "resonator:1503",
+      "alias_surface": "小维",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "维里奈中文昵称"
+    },
+    {
+      "entity_id": "resonator:1503",
+      "alias_surface": "维神",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "维里奈常见中文玩家俗称"
+    },
+    {
+      "entity_id": "resonator:1503",
+      "alias_surface": "草奶",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "维里奈植物奶妈俗称"
+    },
+    {
+      "entity_id": "resonator:1505",
+      "alias_surface": "SK",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Shorekeeper English acronym"
+    },
+    {
+      "entity_id": "resonator:1505",
+      "alias_surface": "守岸",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "守岸人中文简称"
+    },
+    {
+      "entity_id": "resonator:1505",
+      "alias_surface": "岸宝",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "守岸人常见中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1506",
+      "alias_surface": "Peeb",
+      "lang": "en",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Phoebe English community nickname"
+    },
+    {
+      "entity_id": "resonator:1506",
+      "alias_surface": "Peebs",
+      "lang": "en",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Phoebe English community nickname variant"
+    },
+    {
+      "entity_id": "resonator:1506",
+      "alias_surface": "小菲比",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "菲比中文昵称"
+    },
+    {
+      "entity_id": "resonator:1507",
+      "alias_surface": "盾姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "赞妮盾剑形态俗称"
+    },
+    {
+      "entity_id": "resonator:1507",
+      "alias_surface": "社畜",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "赞妮银行职员社区俗称"
+    },
+    {
+      "entity_id": "resonator:1510",
+      "alias_surface": "Luuk",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Luuk Herssen English short name"
+    },
+    {
+      "entity_id": "resonator:1510",
+      "alias_surface": "赫斯",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "陆·赫斯中文简称"
+    },
+    {
+      "entity_id": "resonator:1601",
+      "alias_surface": "TQ",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Taoqi English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1601",
+      "alias_surface": "桃姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "桃祈中文昵称"
+    },
+    {
+      "entity_id": "resonator:1602",
+      "alias_surface": "DJ",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Danjin English abbreviation"
+    },
+    {
+      "entity_id": "resonator:1602",
+      "alias_surface": "丹姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "丹瑾中文昵称"
+    },
+    {
+      "entity_id": "resonator:1603",
+      "alias_surface": "Cam",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Camellya English short name"
+    },
+    {
+      "entity_id": "resonator:1603",
+      "alias_surface": "Camy",
+      "lang": "en",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Camellya English nickname"
+    },
+    {
+      "entity_id": "resonator:1603",
+      "alias_surface": "椿宝",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "椿中文玩家昵称"
+    },
+    {
+      "entity_id": "resonator:1604",
+      "alias_surface": "H-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Havoc hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1604",
+      "alias_surface": "HRover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Havoc English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1604",
+      "alias_surface": "Havoc Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Havoc natural English order"
+    },
+    {
+      "entity_id": "resonator:1604",
+      "alias_surface": "暗主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·湮灭中文俗称"
+    },
+    {
+      "entity_id": "resonator:1604",
+      "alias_surface": "湮灭主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·湮灭属性简称"
+    },
+    {
+      "entity_id": "resonator:1605",
+      "alias_surface": "H-Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Havoc hyphenated shorthand"
+    },
+    {
+      "entity_id": "resonator:1605",
+      "alias_surface": "HRover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Havoc English community shorthand"
+    },
+    {
+      "entity_id": "resonator:1605",
+      "alias_surface": "Havoc Rover",
+      "lang": "en",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rover: Havoc natural English order"
+    },
+    {
+      "entity_id": "resonator:1605",
+      "alias_surface": "暗主",
+      "lang": "zh",
+      "alias_kind": "community_form_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·湮灭中文俗称"
+    },
+    {
+      "entity_id": "resonator:1605",
+      "alias_surface": "湮灭主",
+      "lang": "zh",
+      "alias_kind": "community_form",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "漂泊者·湮灭属性简称"
+    },
+    {
+      "entity_id": "resonator:1606",
+      "alias_surface": "Roc",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Roccia English short name"
+    },
+    {
+      "entity_id": "resonator:1607",
+      "alias_surface": "Canta",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Cantarella English short name"
+    },
+    {
+      "entity_id": "resonator:1607",
+      "alias_surface": "坎姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "坎特蕾拉中文昵称"
+    },
+    {
+      "entity_id": "resonator:1607",
+      "alias_surface": "坎特",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "坎特蕾拉中文简称"
+    },
+    {
+      "entity_id": "resonator:1607",
+      "alias_surface": "水母姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "坎特蕾拉水母形象俗称"
+    },
+    {
+      "entity_id": "resonator:1608",
+      "alias_surface": "Phro",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Phrolova English short name"
+    },
+    {
+      "entity_id": "resonator:1608",
+      "alias_surface": "弗姐",
+      "lang": "zh",
+      "alias_kind": "community_nickname",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "弗洛洛中文昵称"
+    },
+    {
+      "entity_id": "resonator:1610",
+      "alias_surface": "玄翎",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "秧秧·玄翎简称"
+    },
+    {
+      "entity_id": "sonata_fetter:1",
+      "alias_surface": "冰套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "冷凝声骸套装俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:1",
+      "alias_surface": "白霜套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凝夜白霜中文玩家俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:1",
+      "alias_surface": "老冰套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凝夜白霜1.x冰套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:10",
+      "alias_surface": "光套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "浮星祛暗衍射套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:10",
+      "alias_surface": "老光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "浮星祛暗1.x光套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:10",
+      "alias_surface": "衍射套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "浮星祛暗属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:102",
+      "alias_surface": "Frosty",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Frosty Resolve English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:102",
+      "alias_surface": "决断套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凌冽决断之心简称"
+    },
+    {
+      "entity_id": "sonata_fetter:102",
+      "alias_surface": "新冰套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凌冽决断之心2.0新冰套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:105",
+      "alias_surface": "Frosty",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Frosty Resolve English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:105",
+      "alias_surface": "决断套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凌冽决断之心简称"
+    },
+    {
+      "entity_id": "sonata_fetter:105",
+      "alias_surface": "新冰套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凌冽决断之心2.0新冰套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:11",
+      "alias_surface": "Eclipse",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Havoc Eclipse English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:11",
+      "alias_surface": "暗套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "沉日劫明湮灭套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:11",
+      "alias_surface": "湮灭套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "沉日劫明属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:11",
+      "alias_surface": "老暗套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "沉日劫明1.x暗套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:112",
+      "alias_surface": "光噪套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "此间永驻之光光噪体系套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:112",
+      "alias_surface": "新光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "此间永驻之光2.0新光套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:112",
+      "alias_surface": "永驻套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "此间永驻之光简称"
+    },
+    {
+      "entity_id": "sonata_fetter:115",
+      "alias_surface": "光噪套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "此间永驻之光光噪体系套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:115",
+      "alias_surface": "新光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "此间永驻之光2.0新光套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:115",
+      "alias_surface": "永驻套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "此间永驻之光简称"
+    },
+    {
+      "entity_id": "sonata_fetter:12",
+      "alias_surface": "Eclipse",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Havoc Eclipse English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:12",
+      "alias_surface": "暗套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "沉日劫明湮灭套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:12",
+      "alias_surface": "湮灭套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "沉日劫明属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:12",
+      "alias_surface": "老暗套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "沉日劫明1.x暗套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:122",
+      "alias_surface": "Veil",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Midnight Veil English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:122",
+      "alias_surface": "新暗套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "幽夜隐匿之帷2.0新暗套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:122",
+      "alias_surface": "暗辅套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "幽夜隐匿之帷暗副C套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:125",
+      "alias_surface": "Veil",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Midnight Veil English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:125",
+      "alias_surface": "新暗套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "幽夜隐匿之帷2.0新暗套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:125",
+      "alias_surface": "暗辅套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "幽夜隐匿之帷暗副C套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:13",
+      "alias_surface": "Rejuv",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rejuvenating Glow English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:13",
+      "alias_surface": "Rejuv Glow",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rejuvenating Glow English community abbreviation"
+    },
+    {
+      "entity_id": "sonata_fetter:13",
+      "alias_surface": "回光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "隐世回光中文简称"
+    },
+    {
+      "entity_id": "sonata_fetter:13",
+      "alias_surface": "奶套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "隐世回光奶妈套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:13",
+      "alias_surface": "治疗套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "隐世回光治疗套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:132",
+      "alias_surface": "Empyrean",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Empyrean Anthem English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:132",
+      "alias_surface": "共奏套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "高天共奏之曲简称"
+    },
+    {
+      "entity_id": "sonata_fetter:132",
+      "alias_surface": "协同套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "高天共奏之曲协同攻击套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:135",
+      "alias_surface": "Empyrean",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Empyrean Anthem English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:135",
+      "alias_surface": "共奏套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "高天共奏之曲简称"
+    },
+    {
+      "entity_id": "sonata_fetter:135",
+      "alias_surface": "协同套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "高天共奏之曲协同攻击套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:14",
+      "alias_surface": "Rejuv",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rejuvenating Glow English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:14",
+      "alias_surface": "Rejuv Glow",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rejuvenating Glow English community abbreviation"
+    },
+    {
+      "entity_id": "sonata_fetter:14",
+      "alias_surface": "回光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "隐世回光中文简称"
+    },
+    {
+      "entity_id": "sonata_fetter:14",
+      "alias_surface": "奶套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "隐世回光奶妈套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:14",
+      "alias_surface": "治疗套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "隐世回光治疗套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:142",
+      "alias_surface": "Tidebreaking",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Tidebreaking Courage English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:142",
+      "alias_surface": "浪涛套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无惧浪涛之勇常见中文简称"
+    },
+    {
+      "entity_id": "sonata_fetter:142",
+      "alias_surface": "船长套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无惧浪涛之勇布兰特专属套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:145",
+      "alias_surface": "Tidebreaking",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Tidebreaking Courage English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:145",
+      "alias_surface": "浪涛套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无惧浪涛之勇常见中文简称"
+    },
+    {
+      "entity_id": "sonata_fetter:145",
+      "alias_surface": "船长套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "无惧浪涛之勇布兰特专属套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:15",
+      "alias_surface": "MC",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Moonlit Clouds English acronym"
+    },
+    {
+      "entity_id": "sonata_fetter:15",
+      "alias_surface": "Moonlit",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Moonlit Clouds English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:16",
+      "alias_surface": "MC",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Moonlit Clouds English acronym"
+    },
+    {
+      "entity_id": "sonata_fetter:16",
+      "alias_surface": "Moonlit",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Moonlit Clouds English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:162",
+      "alias_surface": "Welkin",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Gusts of Welkin English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:162",
+      "alias_surface": "风蚀套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "流云逝尽之空风蚀套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:165",
+      "alias_surface": "Welkin",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Gusts of Welkin English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:165",
+      "alias_surface": "风蚀套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "流云逝尽之空风蚀套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:17",
+      "alias_surface": "余音套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "不绝余音中文玩家简称"
+    },
+    {
+      "entity_id": "sonata_fetter:17",
+      "alias_surface": "攻击套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "不绝余音攻击套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:172",
+      "alias_surface": "Windward",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Windward Pilgrimage English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:172",
+      "alias_surface": "新风套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "愿戴荣光之旅新风套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:172",
+      "alias_surface": "荣光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "愿戴荣光之旅简称"
+    },
+    {
+      "entity_id": "sonata_fetter:175",
+      "alias_surface": "Windward",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Windward Pilgrimage English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:175",
+      "alias_surface": "新风套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "愿戴荣光之旅新风套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:175",
+      "alias_surface": "荣光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "愿戴荣光之旅简称"
+    },
+    {
+      "entity_id": "sonata_fetter:18",
+      "alias_surface": "余音套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "不绝余音中文玩家简称"
+    },
+    {
+      "entity_id": "sonata_fetter:18",
+      "alias_surface": "攻击套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "不绝余音攻击套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:182",
+      "alias_surface": "Clawprint",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Flaming Clawprint English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:182",
+      "alias_surface": "燎原套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "奔狼燎原之焰简称"
+    },
+    {
+      "entity_id": "sonata_fetter:185",
+      "alias_surface": "Clawprint",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Flaming Clawprint English short name"
+    },
+    {
+      "entity_id": "sonata_fetter:185",
+      "alias_surface": "燎原套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "奔狼燎原之焰简称"
+    },
+    {
+      "entity_id": "sonata_fetter:192",
+      "alias_surface": "彼岸套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "失序彼岸之梦简称"
+    },
+    {
+      "entity_id": "sonata_fetter:2",
+      "alias_surface": "冰套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "冷凝声骸套装俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:2",
+      "alias_surface": "白霜套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凝夜白霜中文玩家俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:2",
+      "alias_surface": "老冰套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "凝夜白霜1.x冰套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:203",
+      "alias_surface": "铸锋套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "荣斗铸锋之冠简称"
+    },
+    {
+      "entity_id": "sonata_fetter:3",
+      "alias_surface": "火套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "熔山裂谷热熔套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:3",
+      "alias_surface": "热熔套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "熔山裂谷属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:4",
+      "alias_surface": "火套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "熔山裂谷热熔套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:4",
+      "alias_surface": "热熔套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "熔山裂谷属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:5",
+      "alias_surface": "VT",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Void Thunder English acronym"
+    },
+    {
+      "entity_id": "sonata_fetter:5",
+      "alias_surface": "导电套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "彻空冥雷属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:5",
+      "alias_surface": "雷套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "彻空冥雷导电套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:6",
+      "alias_surface": "VT",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Void Thunder English acronym"
+    },
+    {
+      "entity_id": "sonata_fetter:6",
+      "alias_surface": "导电套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "彻空冥雷属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:6",
+      "alias_surface": "雷套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "彻空冥雷导电套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:7",
+      "alias_surface": "气动套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "啸谷长风属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:7",
+      "alias_surface": "老风套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "啸谷长风1.x风套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:7",
+      "alias_surface": "风套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "啸谷长风气动套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:8",
+      "alias_surface": "气动套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "啸谷长风属性套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:8",
+      "alias_surface": "老风套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "啸谷长风1.x风套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:8",
+      "alias_surface": "风套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "啸谷长风气动套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:9",
+      "alias_surface": "光套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "浮星祛暗衍射套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:9",
+      "alias_surface": "老光套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "浮星祛暗1.x光套俗称"
+    },
+    {
+      "entity_id": "sonata_fetter:9",
+      "alias_surface": "衍射套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "浮星祛暗属性套俗称"
+    },
+    {
+      "entity_id": "term:850006",
+      "alias_surface": "Concerto",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Concerto Energy English short name"
+    },
+    {
+      "entity_id": "term:850006",
+      "alias_surface": "协奏",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "协奏能量中文简称"
+    },
+    {
+      "entity_id": "term:850008",
+      "alias_surface": "Frazzle",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Spectro Frazzle English short name"
+    },
+    {
+      "entity_id": "term:850008",
+      "alias_surface": "光噪",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "光噪效应中文简称"
+    },
+    {
+      "entity_id": "term:850009",
+      "alias_surface": "Erosion",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Aero Erosion English short name"
+    },
+    {
+      "entity_id": "term:850009",
+      "alias_surface": "风蚀",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "风蚀效应中文简称"
+    },
+    {
+      "entity_id": "term:850010",
+      "alias_surface": "Chafe",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Glacio Chafe English short name"
+    },
+    {
+      "entity_id": "term:850010",
+      "alias_surface": "霜渐",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "霜渐效应中文简称"
+    },
+    {
+      "entity_id": "term:850011",
+      "alias_surface": "聚爆",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "聚爆效应中文简称"
+    },
+    {
+      "entity_id": "term:850012",
+      "alias_surface": "虚湮",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "虚湮效应中文简称"
+    },
+    {
+      "entity_id": "term:850078",
+      "alias_surface": "TF",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Tacet Field English acronym"
+    },
+    {
+      "entity_id": "term:850081",
+      "alias_surface": "TD",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Tacet Discord English acronym"
+    },
+    {
+      "entity_id": "term:850081",
+      "alias_surface": "TDs",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Tacet Discords plural English acronym"
+    },
+    {
+      "entity_id": "term:850109",
+      "alias_surface": "Black Shores",
+      "lang": "en",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "The Black Shores organization without leading article"
+    },
+    {
+      "entity_id": "weapon:21010015",
+      "alias_surface": "LR",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lustrous Razor English acronym"
+    },
+    {
+      "entity_id": "weapon:21010015",
+      "alias_surface": "Razor",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lustrous Razor short name"
+    },
+    {
+      "entity_id": "weapon:21010015",
+      "alias_surface": "常驻长刃",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星长刃浩境粼光俗称"
+    },
+    {
+      "entity_id": "weapon:21010016",
+      "alias_surface": "VS",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Verdant Summit English acronym"
+    },
+    {
+      "entity_id": "weapon:21010016",
+      "alias_surface": "Verdant",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Verdant Summit English short name"
+    },
+    {
+      "entity_id": "weapon:21010026",
+      "alias_surface": "AoH",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Ages of Harvest English acronym"
+    },
+    {
+      "entity_id": "weapon:21010026",
+      "alias_surface": "Harvest",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Ages of Harvest English short name"
+    },
+    {
+      "entity_id": "weapon:21010026",
+      "alias_surface": "岁稔",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "时和岁稔常见中文简称"
+    },
+    {
+      "entity_id": "weapon:21010036",
+      "alias_surface": "Wildfire",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Wildfire Mark English short name"
+    },
+    {
+      "entity_id": "weapon:21010046",
+      "alias_surface": "Thunderflare",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Thunderflare Dominion English short name"
+    },
+    {
+      "entity_id": "weapon:21010046",
+      "alias_surface": "驭冕",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "驭冕铸雷之权中文简称"
+    },
+    {
+      "entity_id": "weapon:21020015",
+      "alias_surface": "EoG",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Emerald of Genesis English acronym"
+    },
+    {
+      "entity_id": "weapon:21020015",
+      "alias_surface": "千古",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "千古洑流常见中文简称"
+    },
+    {
+      "entity_id": "weapon:21020015",
+      "alias_surface": "常驻迅刀",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星迅刀千古洑流俗称"
+    },
+    {
+      "entity_id": "weapon:21020016",
+      "alias_surface": "BB",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Blazing Brilliance English acronym"
+    },
+    {
+      "entity_id": "weapon:21020026",
+      "alias_surface": "RS",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Red Spring English acronym"
+    },
+    {
+      "entity_id": "weapon:21020036",
+      "alias_surface": "UV",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Unflickering Valor English acronym"
+    },
+    {
+      "entity_id": "weapon:21020036",
+      "alias_surface": "Valor",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Unflickering Valor English short name"
+    },
+    {
+      "entity_id": "weapon:21020036",
+      "alias_surface": "航路",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "不灭航路中文简称"
+    },
+    {
+      "entity_id": "weapon:21020046",
+      "alias_surface": "Bloodpact",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Bloodpact's Pledge English short name"
+    },
+    {
+      "entity_id": "weapon:21020056",
+      "alias_surface": "Defier",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Defier's Thorn English short name"
+    },
+    {
+      "entity_id": "weapon:21020056",
+      "alias_surface": "命定之冠",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "不屈命定之冠中文简称"
+    },
+    {
+      "entity_id": "weapon:21030015",
+      "alias_surface": "SMist",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Static Mist English shorthand"
+    },
+    {
+      "entity_id": "weapon:21030015",
+      "alias_surface": "Static",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Static Mist English short name"
+    },
+    {
+      "entity_id": "weapon:21030015",
+      "alias_surface": "常驻佩枪",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星佩枪停驻之烟俗称"
+    },
+    {
+      "entity_id": "weapon:21030015",
+      "alias_surface": "常驻枪",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星佩枪俗称"
+    },
+    {
+      "entity_id": "weapon:21030016",
+      "alias_surface": "Last Dance",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "The Last Dance English short name"
+    },
+    {
+      "entity_id": "weapon:21030016",
+      "alias_surface": "TLD",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "The Last Dance English acronym"
+    },
+    {
+      "entity_id": "weapon:21030026",
+      "alias_surface": "Woodland",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Woodland Aria English short name"
+    },
+    {
+      "entity_id": "weapon:21030026",
+      "alias_surface": "咏叹调",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "林间的咏叹调中文简称"
+    },
+    {
+      "entity_id": "weapon:21040015",
+      "alias_surface": "Abyss",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Abyss Surges English short name"
+    },
+    {
+      "entity_id": "weapon:21040015",
+      "alias_surface": "常驻拳套",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星臂铠俗称"
+    },
+    {
+      "entity_id": "weapon:21040015",
+      "alias_surface": "常驻臂铠",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星臂铠擎渊怒涛俗称"
+    },
+    {
+      "entity_id": "weapon:21040016",
+      "alias_surface": "VH",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Verity's Handle English acronym"
+    },
+    {
+      "entity_id": "weapon:21040016",
+      "alias_surface": "Verity",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Verity's Handle English short name"
+    },
+    {
+      "entity_id": "weapon:21040016",
+      "alias_surface": "玄枢",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "诸方玄枢中文简称"
+    },
+    {
+      "entity_id": "weapon:21040036",
+      "alias_surface": "BJ",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Blazing Justice English acronym"
+    },
+    {
+      "entity_id": "weapon:21040046",
+      "alias_surface": "Moongazer",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Moongazer's Sigil English short name"
+    },
+    {
+      "entity_id": "weapon:21050015",
+      "alias_surface": "Cosmic",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Cosmic Ripples English short name"
+    },
+    {
+      "entity_id": "weapon:21050015",
+      "alias_surface": "常驻音感仪",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "常驻五星音感仪漪澜浮录俗称"
+    },
+    {
+      "entity_id": "weapon:21050016",
+      "alias_surface": "SM",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Stringmaster English acronym"
+    },
+    {
+      "entity_id": "weapon:21050016",
+      "alias_surface": "String",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Stringmaster English short name"
+    },
+    {
+      "entity_id": "weapon:21050016",
+      "alias_surface": "傀儡手",
+      "lang": "zh",
+      "alias_kind": "community_slang",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "掣傀之手中文俗称"
+    },
+    {
+      "entity_id": "weapon:21050024",
+      "alias_surface": "变奏",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "奇幻变奏中文简称"
+    },
+    {
+      "entity_id": "weapon:21050026",
+      "alias_surface": "RDS",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rime-Draped Sprouts English acronym"
+    },
+    {
+      "entity_id": "weapon:21050026",
+      "alias_surface": "Rime",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Rime-Draped Sprouts English short name"
+    },
+    {
+      "entity_id": "weapon:21050036",
+      "alias_surface": "SS",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Stellar Symphony English acronym"
+    },
+    {
+      "entity_id": "weapon:21050036",
+      "alias_surface": "Stellar",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Stellar Symphony English short name"
+    },
+    {
+      "entity_id": "weapon:21050046",
+      "alias_surface": "Hymn",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Luminous Hymn English short name"
+    },
+    {
+      "entity_id": "weapon:21050046",
+      "alias_surface": "LH",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Luminous Hymn English acronym"
+    },
+    {
+      "entity_id": "weapon:21050056",
+      "alias_surface": "Sirens",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Whispers of Sirens English short name"
+    },
+    {
+      "entity_id": "weapon:21050056",
+      "alias_surface": "WoS",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Whispers of Sirens English acronym"
+    },
+    {
+      "entity_id": "weapon:21050056",
+      "alias_surface": "呢喃",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "海的呢喃中文简称"
+    },
+    {
+      "entity_id": "weapon:21050066",
+      "alias_surface": "Elegy",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lethean Elegy English short name"
+    },
+    {
+      "entity_id": "weapon:21050066",
+      "alias_surface": "Lethean",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "Lethean Elegy English short name"
+    },
+    {
+      "entity_id": "weapon:21050066",
+      "alias_surface": "忘忧章",
+      "lang": "zh",
+      "alias_kind": "community_abbrev",
+      "requires_domain_context": false,
+      "provenance": "community_curated:wutheringwaves-v3.7",
+      "note": "幽冥的忘忧章中文简称"
+    }
+  ]
+}
