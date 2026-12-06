@@ -2280,12 +2280,21 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     assert enforce_alias_domain_context_kind("船长", "community_nickname") == "community_nickname_ctx"
     assert enforce_alias_domain_context_kind("SK", "community_abbrev") == "community_abbrev_ctx"
     assert enforce_alias_domain_context_kind("Calculator", "community_nickname") == "community_nickname_ctx"
+    assert enforce_alias_domain_context_kind("Carte", "community_abbrev") == "community_abbrev_ctx"
     assert enforce_alias_domain_context_kind("岸宝", "community_nickname") == "community_nickname"
 
     # Packaged curated_aliases.json loads cleanly with valid entries.
     packaged = load_curated_aliases()
     assert len(packaged) >= 200
     assert any(e.entity_id == "resonator:1505" and e.alias_surface == "岸宝" for e in packaged)
+    assert not any(e.entity_id == "weapon:21050024" and e.alias_surface == "变奏" for e in packaged)
+    assert any(
+        e.entity_id == "resonator:1409"
+        and e.alias_surface == "Carte"
+        and e.alias_kind == "community_abbrev_ctx"
+        and e.requires_domain_context is True
+        for e in packaged
+    )
 
     # 2. Build a synthetic WutheringData exercising RoleType==1 vs RoleType==2,
     # phantomfettergroup 2pc/5pc, 4-char weapon derivation, and curated alias guards.
@@ -2430,6 +2439,8 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     custom_curated = (
         CuratedAliasEntry("resonator:1505", "SK", "en", "community_abbrev", False, "test", ""),
         CuratedAliasEntry("resonator:1505", "岸宝", "zh", "community_nickname", False, "test", ""),
+        CuratedAliasEntry("resonator:1505", "Carte", "en", "community_abbrev", False, "test", ""),
+        CuratedAliasEntry("monster:340000120", "Fallacy", "en", "community_abbrev", False, "test", ""),
         # Shared ambiguous alias across resonator and monster for type-cue disambiguation:
         CuratedAliasEntry("resonator:1505", "星灵", "zh", "community_nickname", False, "test", ""),
         CuratedAliasEntry("monster:340000120", "星灵", "zh", "community_nickname", False, "test", ""),
@@ -2442,7 +2453,7 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     entities, aliases, contexts, relations = extract_knowledge_records(
         root, curated_aliases=custom_curated, stats_out=extract_stats
     )
-    assert extract_stats["curated_aliases"] == 4
+    assert extract_stats["curated_aliases"] == 6
     assert extract_stats["skipped_curated_aliases"] == 2
 
     kb_path = tmp_path / "pr3_kb.db"
@@ -2457,8 +2468,9 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
         source_provenance=_provenance(),
         skipped_curated_aliases=extract_stats["skipped_curated_aliases"],
     )
-    assert build_stats.curated_aliases == 4
+    assert build_stats.curated_aliases == 6
     assert build_stats.skipped_curated_aliases == 2
+    verify_knowledge_database(kb_path, expected_terms_db_revision=rev)
 
     with closing(sqlite3.connect(kb_path)) as conn:
         # RoleType==1 gets official_authoritative, RoleType==2 gets official_derived.
@@ -2511,14 +2523,34 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
         # 千古 is an ordinary CJK word in cjk_words.txt and must NOT be auto-derived.
         assert ("weapon:21020015", "千古") not in alias_map
 
+        # community_curated and *_ctx aliases must NEVER enter kb_fts_trigram or kb_short_ngrams.
+        fts_surfaces = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT entity_id, surface FROM kb_fts_trigram")
+        }
+        short_surfaces = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT entity_id, surface FROM kb_short_ngrams")
+        }
+        assert ("resonator:1505", "SK") not in short_surfaces
+        assert ("resonator:1505", "岸宝") not in short_surfaces
+        assert ("weapon:21050036", "星序") not in short_surfaces
+        assert ("resonator:1505", "Carte") not in fts_surfaces
+        assert ("monster:340000120", "Fallacy") not in fts_surfaces
+        assert ("sonata_fetter:102", "凌冽套") in fts_surfaces
+
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Auto-_ctx protects everyday sentences from short acronym SK and derived 星序.
-        everyday_sk = reader.query_with_evidence(
-            "My SK Hynix drive works great.", include_decision=True
-        )
-        assert everyday_sk.hits == ()
-        assert everyday_sk.abstained is True
-        assert everyday_sk.decision_reason == "homograph_suppressed"
+        # Auto-_ctx & index exclusion protect everyday English/Chinese sentences.
+        for everyday_sentence in (
+            "My SK Hynix drive works great.",
+            "Fall leaves are turning orange.",
+            "Carte blanche was given to the committee.",
+        ):
+            everyday_out = reader.query_with_evidence(
+                everyday_sentence, include_decision=True
+            )
+            assert everyday_out.hits == (), (everyday_sentence, everyday_out)
+            assert everyday_out.abstained is True, (everyday_sentence, everyday_out)
 
         everyday_weapon = reader.query_with_evidence(
             "天文观测记录了星序排列规律。", include_decision=True

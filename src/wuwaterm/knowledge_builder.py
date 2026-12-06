@@ -109,88 +109,44 @@ _DERIVED_WEAPON_FORBIDDEN_CHARS: frozenset[str] = frozenset("的之")
 _ORDINARY_ENGLISH_ALIAS_WORDS: frozenset[str] = HOMOGRAPH_ENGLISH_WORDS | frozenset(
     {
         "abyss",
-        "anchor",
-        "anthem",
-        "aria",
         "aug",
-        "bell",
-        "blaster",
-        "brilliance",
         "calc",
         "calculator",
-        "calibrator",
         "cam",
         "cart",
+        "carte",
         "chafe",
-        "ciphers",
-        "clouds",
         "concerto",
         "cosmic",
-        "courage",
-        "crown",
-        "dance",
         "defier",
-        "deliverance",
         "dirge",
-        "dominion",
-        "dream",
         "eclipse",
         "elegy",
-        "emerald",
         "erosion",
         "fallacy",
         "firmament",
-        "frame",
         "frazzle",
-        "frost",
         "frosty",
-        "glow",
-        "handle",
         "harvest",
-        "herald",
         "heron",
         "hymn",
-        "justice",
         "lioness",
-        "lustrous",
         "mech",
-        "molten",
         "moonlit",
         "mort",
-        "oath",
-        "pebble",
-        "pledge",
-        "polestar",
-        "radiance",
         "razor",
-        "resolve",
         "rider",
         "rime",
-        "ripples",
         "roc",
-        "sentence",
         "sentry",
-        "sierra",
-        "sigil",
         "sirens",
-        "spine",
-        "spring",
-        "sprouts",
         "static",
         "stellar",
         "string",
-        "surges",
-        "symphony",
-        "thorn",
-        "trigger",
-        "tunes",
-        "turtle",
         "valor",
         "veil",
         "verdant",
         "verity",
-        "void",
-        "whispers",
         "wildfire",
         "woodland",
     }
@@ -1108,7 +1064,6 @@ def extract_knowledge_records(
                     )
 
     # 14. Deterministic structural abbreviations (official_derived, lock_eligible = 0)
-    derived_alias_count = 0
     for sonata_eid, sonata_zh in extracted_sonatas:
         if len(sonata_zh) >= 4 and _CJK_ONLY_RE.fullmatch(sonata_zh):
             short_surface = f"{sonata_zh[:2]}套"
@@ -1122,7 +1077,6 @@ def extract_knowledge_records(
                         trust_tier="official_derived",
                     )
                 )
-                derived_alias_count += 1
 
     all_canonical_zh = {spec.zh for spec in entities.values()}
     four_char_weapons = [
@@ -1148,7 +1102,6 @@ def extract_knowledge_records(
                     trust_tier="official_derived",
                 )
             )
-            derived_alias_count += 1
 
     # 15. Curated community aliases (community_curated, lock_eligible = 0, auto _ctx guard)
     curated_entries = (
@@ -1199,7 +1152,6 @@ def extract_knowledge_records(
     if stats_out is not None:
         stats_out["curated_aliases"] = added_curated_count
         stats_out["skipped_curated_aliases"] = skipped_curated_count
-        stats_out["derived_aliases"] = derived_alias_count
 
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     valid_ids = set(entities)
@@ -1447,7 +1399,13 @@ def create_knowledge_database(
             for spec in entity_by_id.values():
                 index_surface(spec, spec.zh, _detect_lang(spec.zh))
                 index_surface(spec, spec.en, _detect_lang(spec.en))
-            for entity_id, alias_surface, _norm, lang, *_ in alias_rows:
+            for entity_id, alias_surface, _norm, lang, alias_kind, trust_tier, _lock in alias_rows:
+                # Never index community_curated or domain-gated (*_ctx) aliases into
+                # kb_short_ngrams / kb_fts_trigram because those index tables do not
+                # carry alias_kind or trust_tier metadata; exact alias lookup in
+                # kb_aliases preserves both constraints.
+                if trust_tier == "community_curated" or alias_kind.endswith("_ctx"):
+                    continue
                 index_surface(entity_by_id[entity_id], alias_surface, lang)
 
             conn.executemany(

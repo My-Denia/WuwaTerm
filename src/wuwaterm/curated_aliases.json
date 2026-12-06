@@ -1716,8 +1716,8 @@
       "entity_id": "resonator:1409",
       "alias_surface": "Carte",
       "lang": "en",
-      "alias_kind": "community_abbrev",
-      "requires_domain_context": false,
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
       "provenance": "community_curated:wutheringwaves-v3.7",
       "note": "Cartethyia English short name"
     },
@@ -3619,15 +3619,6 @@
       "requires_domain_context": false,
       "provenance": "community_curated:wutheringwaves-v3.7",
       "note": "掣傀之手中文俗称"
-    },
-    {
-      "entity_id": "weapon:21050024",
-      "alias_surface": "变奏",
-      "lang": "zh",
-      "alias_kind": "community_abbrev_ctx",
-      "requires_domain_context": true,
-      "provenance": "community_curated:wutheringwaves-v3.7",
-      "note": "奇幻变奏中文简称"
     },
     {
       "entity_id": "weapon:21050026",

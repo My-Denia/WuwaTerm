@@ -729,20 +729,10 @@ class EntityGraph:
                 boosted.append(candidate)
                 continue
 
-            cand_idx = self._id_to_idx.get(candidate.entity_id)
-            cand_deg = (
-                int(self._adj_offsets[cand_idx + 1] - self._adj_offsets[cand_idx])
-                if cand_idx is not None
-                else 0
-            )
+            cand_deg = self.node_degree(candidate.entity_id)
             boost = 0.0
             for node, _edge in links:
-                a_idx = self._id_to_idx.get(node.entity_id)
-                anchor_deg = (
-                    int(self._adj_offsets[a_idx + 1] - self._adj_offsets[a_idx])
-                    if a_idx is not None
-                    else 0
-                )
+                anchor_deg = self.node_degree(node.entity_id)
                 eff_deg = max(anchor_deg, cand_deg)
                 boost += float(boost_per_anchor) / math.log2(2 + max(0, eff_deg - 4))
             boost = min(boost, float(max_boost))
