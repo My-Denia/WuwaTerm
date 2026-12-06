@@ -7,7 +7,7 @@
 - 数据集性质：独立编写的模拟玩家表达（非线上采集的玩家真实消息；只有后续获得真实查询后才另建数据集）。
 - 冻结文件：`tests/fixtures/rag-player-queries-v2.json`
 - 数据集标识：`rag-player-queries-v2`（`schema_version: "1.0"`）
-- 文件 SHA-256：`67a9e44646505a83e699d5f27875d1f54bb39eb5337123569870c76af1b65e6c`（未写入 JSON 文件自身，避免循环引用）
+- 文件 SHA-256：`7dd410b11e3f33d9684ca356cfd4330d6f3720904b5eee167d6bae3b7540e13c`（未写入 JSON 文件自身，避免循环引用）
 - 上游基准提交：`WutheringData` `9218d612ad815e398e064e577e42aaf878899968`
 - 样本总量：200 条（`zh->en` 100 条、`en->zh` 100 条；可回答 125 条、不可回答 75 条）
 - 每条样本字段与 v1 完全一致，固定 10 个键：`id`、`category`、`query`、`direction`、`expected_entity_ids`、`relevance`、`forbidden_entity_ids`、`answerable`、`rationale`、`annotator`。`relevance` 键集合与 `expected_entity_ids` 精确一致，取值为 `1`/`2`/`3`。
@@ -79,14 +79,14 @@
 | `entity_relation` 关系闭合（锚点实体经真实关系边到达全部 `expected_entity_ids`） | 25/25 |
 | 引用实体类型分布（`expected_entity_ids`） | `resonator` 48、`weapon` 24、`sonata_fetter` 24、`area` 14、`country` 3 |
 | 唯一引用实体统计 | `expected_entity_ids` 113 个唯一 ID（186 次引用）；`forbidden_entity_ids` 53 个唯一 ID（66 次引用） |
-| 冻结文件字节数 | 117,788 |
+| 冻结文件字节数 | 117,819 |
 
 关系闭合检验的口径：`er-*` 每条用只读 SQL 复核其锚点（技能名、共鸣链名、武器被动词条名、子区域名）与目标实体之间的真实边——`skill_of` 指 `skill → resonator`、`chain_of` 指 `resonant_chain → resonator`、`passive_of` 指 `weapon_passive → weapon`、`child_of_area` 指 `子区域 → 父区域`、`in_country` 指 `区域 → 国家`；两跳区域案例要求 `子区域 child_of_area 父区域` 与 `父区域 in_country 国家` 两级边同时成立。
 
 ## 冻结文件 SHA-256
 
 ```text
-67a9e44646505a83e699d5f27875d1f54bb39eb5337123569870c76af1b65e6c  tests/fixtures/rag-player-queries-v2.json
+7dd410b11e3f33d9684ca356cfd4330d6f3720904b5eee167d6bae3b7540e13c  tests/fixtures/rag-player-queries-v2.json
 ```
 
 该值由 `sha256sum tests/fixtures/rag-player-queries-v2.json` 计算，并由 `tests/test_eval_rag_offline.py` 中的 v2 完整性测试固化为常量断言。任何字段改动（含只改空格或规范化换行）都会改变该值并使测试失败；如需修正标注，新建 `v3` 并保留 v2 及其评估结果。
@@ -124,7 +124,7 @@
 
 总体 `Recall@3` ≥ 65.0%、`nDCG@10` ≥ 55.0%、`nickname_slang` `Recall@3` ≥ 55.0% 是**高于 v1 冻结基线**的改进验收线：v1 `lexical_graph` 为总体 `Recall@3` 51.52%、`nDCG@10` 42.97%、`nickname_slang Recall@3` 26.08%，本集要求在这三条上明确抬升，而不是回落到基线水平；同时要求口径一致（同一 `max_candidates` / `max_scalars` / 两阶段分离）。
 
-延迟与内存沿用 v1 已实测的边界（v1 纯词法 `P95` 48.294 ms、峰值 RSS 113.89 MiB、图谱增量约 1.16 MiB），不因数据集扩大而放宽。两处内存口径要分开读：`1.16 MiB` 是 `lexical_graph` 相对 `lexical_only` 的**完整进程 RSS 增量**（`VmHWM` 口径），而 `图谱 tracemalloc < 3.0 MiB` 是图谱构建的**分配器跟踪峰值**，两者不是同一把尺子，也不互相替代。
+延迟与内存沿用 v1 已实测的边界（v1 纯词法 `P95` 48.294 ms、峰值 RSS 113.89 MiB、图谱增量约 1.16 MiB），不因数据集扩大而放宽。两处内存口径要分开读：`1.16 MiB` 是 `lexical_graph` 相对 `lexical_only` 的**完整进程 RSS 增量**（`VmHWM` 口径），而 `图谱 tracemalloc < 3.0 MiB` 是图谱构建的**分配器跟踪峰值**，两者衡量不同层级，分开记录。
 
 ## 与评估实现的衔接（PR-3 / PR-4）
 

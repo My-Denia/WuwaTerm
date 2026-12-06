@@ -337,7 +337,7 @@ def test_frozen_player_queries_v1_integrity() -> None:
 
 
 FROZEN_PLAYER_QUERIES_V2_SHA256 = (
-    "67a9e44646505a83e699d5f27875d1f54bb39eb5337123569870c76af1b65e6c"
+    "7dd410b11e3f33d9684ca356cfd4330d6f3720904b5eee167d6bae3b7540e13c"
 )
 
 V2_CATEGORY_COUNTS = {

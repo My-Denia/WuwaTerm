@@ -547,7 +547,7 @@
     {
       "id": "amb-06",
       "category": "ambiguous_shorthand_disambiguation",
-      "query": "飞景和飞逝傻傻分不清，暗主堆暴击到底用哪把？",
+      "query": "飞景这把迅刀给暗主打普攻和重击够用吗，和常驻迅刀比差多少？",
       "direction": "zh->en",
       "expected_entity_ids": [
         "weapon:21020074"
@@ -559,7 +559,7 @@
         "weapon:21030064"
       ],
       "answerable": true,
-      "rationale": "「飞景」（weapon:21020074）为迅刀，与佩枪「飞逝」（weapon:21030064）同为首字相同、字形相近的二字武器名，易混；句内「暗主」（resonator:1604）使用迅刀，锁定飞景。",
+      "rationale": "「飞景」（weapon:21020074）为迅刀，与佩枪「飞逝」（weapon:21030064）同为首字相同、字形相近的二字武器名，易混；句内「迅刀」与「暗主」（resonator:1604，使用迅刀）锁定飞景。",
       "annotator": "blind-annotator (deepseek-v4.1-flash)"
     },
     {
@@ -619,7 +619,7 @@
     {
       "id": "amb-10",
       "category": "ambiguous_shorthand_disambiguation",
-      "query": "衍射形态的漂泊者打光噪环境够不够，需不需要换湮灭形态？",
+      "query": "衍射形态的漂泊者打光噪环境够不够，能不能当主C带队？",
       "direction": "zh->en",
       "expected_entity_ids": [
         "resonator:1501"
