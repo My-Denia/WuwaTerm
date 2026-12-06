@@ -1,0 +1,3149 @@
+{
+  "schema_version": "1.0",
+  "dataset": "rag-player-queries-v2",
+  "label": "独立编写的模拟玩家表达",
+  "wutheringdata_commit": "9218d612ad815e398e064e577e42aaf878899968",
+  "cases": [
+    {
+      "id": "ns-01",
+      "category": "nickname_slang",
+      "query": "苍鳞给忌炎当毕业长刃够不够，景燃是不是也能直接拿来用？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21010016",
+        "resonator:1404",
+        "resonator:1212"
+      ],
+      "relevance": {
+        "weapon:21010016": 3,
+        "resonator:1404": 2,
+        "resonator:1212": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「苍鳞」是苍鳞千嶂（weapon:21010016）的简称；忌炎（resonator:1404）与景燃（resonator:1212）的武器类型均为长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-02",
+      "category": "nickname_slang",
+      "query": "浩境给桃祈当过渡长刃够不够用，副词条会不会浪费？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21010015",
+        "resonator:1601"
+      ],
+      "relevance": {
+        "weapon:21010015": 3,
+        "resonator:1601": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「浩境」是浩境粼光（weapon:21010015）的简称，属长刃；桃祈（resonator:1601）的武器类型为长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-03",
+      "category": "nickname_slang",
+      "query": "千古现在练了还保值吗，暗主拿千古跟四星迅刀比差多少？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21020015",
+        "resonator:1604"
+      ],
+      "relevance": {
+        "weapon:21020015": 3,
+        "resonator:1604": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「千古」是千古洑流（weapon:21020015）的简称；「暗主」为漂泊者·湮灭（resonator:1604）的社区俗称，使用迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-04",
+      "category": "nickname_slang",
+      "query": "和光给洛瑟菈当过渡音感仪够不够，还是要等专属那把？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21050046",
+        "resonator:1109"
+      ],
+      "relevance": {
+        "weapon:21050046": 3,
+        "resonator:1109": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「和光」是和光回唱（weapon:21050046）的简称，属音感仪；洛瑟菈（resonator:1109）使用音感仪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-05",
+      "category": "nickname_slang",
+      "query": "掣傀我想留给坎特蕾拉，别的音感仪没有这么高的攻击加成吧？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21050016",
+        "resonator:1607"
+      ],
+      "relevance": {
+        "weapon:21050016": 3,
+        "resonator:1607": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「掣傀」是掣傀之手（weapon:21050016）的简称，属音感仪；坎特蕾拉（resonator:1607）使用音感仪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-06",
+      "category": "nickname_slang",
+      "query": "凌冽套五件套的冷凝和共鸣技能加伤叠起来，给珂莱塔吃满划算吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:105",
+        "resonator:1107"
+      ],
+      "relevance": {
+        "sonata_fetter:105": 3,
+        "resonator:1107": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「凌冽套」指凌冽决断之心，sonata_fetter:105 是五件套效果条目（施放共鸣技能/共鸣解放时增伤叠层），珂莱塔（resonator:1107）为冷凝主C。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-07",
+      "category": "nickname_slang",
+      "query": "此间套给菲比刷光噪够不够，衍射词条还得另配吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:115",
+        "resonator:1506"
+      ],
+      "relevance": {
+        "sonata_fetter:115": 3,
+        "resonator:1506": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「此间套」指此间永驻之光，sonata_fetter:115 为五件套效果条目（添加光噪效应时提升暴击与衍射伤害）；菲比（resonator:1506）以光噪效应输出。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-08",
+      "category": "nickname_slang",
+      "query": "海渊套那套生命上限，给桃祈和坎特蕾拉哪个更值？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:155",
+        "resonator:1601",
+        "resonator:1607"
+      ],
+      "relevance": {
+        "sonata_fetter:155": 3,
+        "resonator:1601": 2,
+        "resonator:1607": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「海渊套」指海渊孽生之威，sonata_fetter:155 为五件套效果条目（护盾时提高生命上限等）；桃祈（resonator:1601）与坎特蕾拉（resonator:1607）都是生存兼伤害加深定位。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-09",
+      "category": "nickname_slang",
+      "query": "幽夜套的湮灭加成配洛可可够不够？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:125",
+        "resonator:1606"
+      ],
+      "relevance": {
+        "sonata_fetter:125": 3,
+        "resonator:1606": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「幽夜套」指幽夜隐匿之帷，sonata_fetter:125 为五件套效果条目；洛可可（resonator:1606）为湮灭臂铠角色。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-10",
+      "category": "nickname_slang",
+      "query": "千咲走湮灭副C，沉日套和幽夜套哪套词条更好刷？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:12",
+        "sonata_fetter:125",
+        "resonator:1508"
+      ],
+      "relevance": {
+        "sonata_fetter:12": 3,
+        "sonata_fetter:125": 2,
+        "resonator:1508": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「沉日套」指沉日劫明，sonata_fetter:12 为五件套效果条目；「幽夜套」指幽夜隐匿之帷，sonata_fetter:125 为五件套条目；千咲（resonator:1508）为湮灭长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-11",
+      "category": "nickname_slang",
+      "query": "奔狼套和熔山套，露帕这种热熔主C更该刷哪套？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:185",
+        "sonata_fetter:4",
+        "resonator:1207"
+      ],
+      "relevance": {
+        "sonata_fetter:185": 3,
+        "sonata_fetter:4": 2,
+        "resonator:1207": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「奔狼套」指奔狼燎原之焰，sonata_fetter:185 为五件套条目；「熔山套」指熔山裂谷，sonata_fetter:4 为五件套条目；露帕（resonator:1207）为热熔长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-12",
+      "category": "nickname_slang",
+      "query": "白霜套是不是被新套装挤下去了，散华还值得刷满吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:2",
+        "resonator:1102"
+      ],
+      "relevance": {
+        "sonata_fetter:2": 3,
+        "resonator:1102": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「白霜套」是凝夜白霜的口语简称，sonata_fetter:2 为五件套效果条目（普攻/重击叠加冷凝增伤）；散华（resonator:1102）为冷凝迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-13",
+      "category": "nickname_slang",
+      "query": "雷妈是导电音感仪吧，现在导电队还带她当拐吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1302"
+      ],
+      "relevance": {
+        "resonator:1302": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「雷妈」是吟霖（resonator:1302）的社区俗称；该角色 has_element 导电、uses_weapon 音感仪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-14",
+      "category": "nickname_slang",
+      "query": "Is Moonlit still the default set for a support that swaps out after Outro?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:16"
+      ],
+      "relevance": {
+        "sonata_fetter:16": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Moonlit」为 Moonlit Clouds（轻云出月）的简称；sonata_fetter:16 是五件套条目（延奏离场后提升下一个登场角色攻击）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-15",
+      "category": "nickname_slang",
+      "query": "For a Glacio resonance-skill carry, does Frosty actually beat Havoc?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:105",
+        "sonata_fetter:12"
+      ],
+      "relevance": {
+        "sonata_fetter:105": 3,
+        "sonata_fetter:12": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Frosty」指 Frosty Resolve（凌冽决断之心，五件套 sonata_fetter:105）；「Havoc」为 Havoc Eclipse（沉日劫明，五件套 sonata_fetter:12）的简称。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-16",
+      "category": "nickname_slang",
+      "query": "Radiance two-piece is just Spectro DMG, right?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:112"
+      ],
+      "relevance": {
+        "sonata_fetter:112": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Radiance」为 Eternal Radiance（此间永驻之光）的简称；sonata_fetter:112 是二件套条目（衍射伤害提升），五件套为 sonata_fetter:115。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-17",
+      "category": "nickname_slang",
+      "query": "Celestial five-piece after an Intro Skill - does the Spectro buff apply right away?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:10"
+      ],
+      "relevance": {
+        "sonata_fetter:10": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Celestial」为 Celestial Light（浮星祛暗）的简称；sonata_fetter:10 是五件套条目（变奏技能登场时衍射伤害提升）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-18",
+      "category": "nickname_slang",
+      "query": "Lingering on a long-fight carry - does the stacking ATK actually matter?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:18"
+      ],
+      "relevance": {
+        "sonata_fetter:18": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Lingering」为 Lingering Tunes（不绝余音）的简称；sonata_fetter:18 是五件套条目（在场时攻击叠加、延奏技能增伤）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-19",
+      "category": "nickname_slang",
+      "query": "Elegy on Cantarella - does the echo-skill line fit her?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21050066",
+        "resonator:1607"
+      ],
+      "relevance": {
+        "weapon:21050066": 3,
+        "resonator:1607": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Elegy」是幽冥的忘忧章（Lethean Elegy，weapon:21050066）的简称，属音感仪；坎特蕾拉（resonator:1607）使用音感仪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-20",
+      "category": "nickname_slang",
+      "query": "Rime versus Cosmic Ripples on a basic-attack rectifier carry - which one lines up better?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21050026",
+        "weapon:21050015"
+      ],
+      "relevance": {
+        "weapon:21050026": 3,
+        "weapon:21050015": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Rime」为琼枝冰绡（Rime-Draped Sprouts，weapon:21050026）的简称，「Cosmic Ripples」即漪澜浮录（weapon:21050015）；两者都是音感仪，被动分别围绕施放共鸣技能后的普攻增伤与共鸣效率加普攻增伤。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-21",
+      "category": "nickname_slang",
+      "query": "Ages or Verdant for Jiyan - which broadblade scales better?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21010026",
+        "weapon:21010016",
+        "resonator:1404"
+      ],
+      "relevance": {
+        "weapon:21010026": 3,
+        "weapon:21010016": 2,
+        "resonator:1404": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Ages」为时和岁稔（Ages of Harvest，weapon:21010026）的简称；「Verdant」为苍鳞千嶂（Verdant Summit，weapon:21010016）的简称；忌炎（resonator:1404）使用长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-22",
+      "category": "nickname_slang",
+      "query": "Valor for Cartethyia - does the crit line beat the standard sword?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21020036",
+        "resonator:1409"
+      ],
+      "relevance": {
+        "weapon:21020036": 3,
+        "resonator:1409": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Valor」是不灭航路（Unflickering Valor，weapon:21020036）的简称，属迅刀；卡提希娅（resonator:1409）使用迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-23",
+      "category": "nickname_slang",
+      "query": "Daybreaker on Luuk Herssen - does the basic-attack line fit his kit?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21040056",
+        "resonator:1510"
+      ],
+      "relevance": {
+        "weapon:21040056": 3,
+        "resonator:1510": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Daybreaker」是白昼之脊（Daybreaker's Spine，weapon:21040056）的简称，属臂铠；陆·赫斯（resonator:1510）使用臂铠，带普攻伤害定位。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-24",
+      "category": "nickname_slang",
+      "query": "Meditations for Jiyan - does the debuff-based ATK buff matter in his rotation?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21010094",
+        "resonator:1404"
+      ],
+      "relevance": {
+        "weapon:21010094": 3,
+        "resonator:1404": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Meditations」是容赦的沉思录（Meditations on Mercy，weapon:21010094）的简称，属长刃；忌炎（resonator:1404）使用长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "ns-25",
+      "category": "nickname_slang",
+      "query": "Brilliance for Changli - is the stacking worth it over the standard sword?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21020016",
+        "resonator:1205"
+      ],
+      "relevance": {
+        "weapon:21020016": 3,
+        "resonator:1205": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "「Brilliance」是赫奕流明（Blazing Brilliance，weapon:21020016）的简称，属迅刀；长离（resonator:1205）使用迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-01",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "雾隐阁上层的门厅里那个宝箱到底在哪一格？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:44051"
+      ],
+      "relevance": {
+        "area:44051": 3
+      },
+      "forbidden_entity_ids": [
+        "area:44061"
+      ],
+      "answerable": true,
+      "rationale": "「门厅」在 area 表中有两条同名记录；句内「雾隐阁上层」指向 area:44051（父区域为雾隐阁·上层 area:44045），竞争条目 area:44061 属雾隐阁下层。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-02",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "雾隐阁下层的门厅是不是直接通到傀儡囿间？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:44061"
+      ],
+      "relevance": {
+        "area:44061": 3
+      },
+      "forbidden_entity_ids": [
+        "area:44051"
+      ],
+      "answerable": true,
+      "rationale": "同为「门厅」的两条记录靠父区域区分：area:44061 属雾隐阁·下层 area:44046（其子区域含傀儡囿间），area:44051 属上层。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-03",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "白霜套先只凑二件套，那点冷凝增伤够用吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:1"
+      ],
+      "relevance": {
+        "sonata_fetter:1": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:2"
+      ],
+      "answerable": true,
+      "rationale": "凝夜白霜有两条同名条目：sonata_fetter:1 是二件套（冷凝伤害提升 10%），sonata_fetter:2 是五件套（普攻或重击叠加冷凝增伤）；句内「只凑二件套」锁定 1。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-04",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "熔山套五件套要共鸣技能起手才给热熔，露帕吃得到吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:4"
+      ],
+      "relevance": {
+        "sonata_fetter:4": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:3"
+      ],
+      "answerable": true,
+      "rationale": "熔山裂谷两条同名：sonata_fetter:3 为二件套（热熔伤害提升 10%），sonata_fetter:4 为五件套（施放共鸣技能时热熔伤害提升 30%）；露帕（resonator:1207）为热熔主C。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-05",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "金穹这把长刃给景燃用怎么样，和常驻比提升大吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21010104"
+      ],
+      "relevance": {
+        "weapon:21010104": 3
+      },
+      "forbidden_entity_ids": [
+        "weapon:21040074"
+      ],
+      "answerable": true,
+      "rationale": "「金穹」是长刃（weapon:21010104），与臂铠「金掌」（weapon:21040074）同为首字相同、字形相近的二字武器名，易混；句内「长刃」锁定 21010104，景燃（resonator:1212）也使用长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-06",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "飞景这把迅刀给暗主打普攻和重击够用吗，和常驻迅刀比差多少？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21020074"
+      ],
+      "relevance": {
+        "weapon:21020074": 3
+      },
+      "forbidden_entity_ids": [
+        "weapon:21030064"
+      ],
+      "answerable": true,
+      "rationale": "「飞景」（weapon:21020074）为迅刀，与佩枪「飞逝」（weapon:21030064）同为首字相同、字形相近的二字武器名，易混；句内「迅刀」与「暗主」（resonator:1604，使用迅刀）锁定飞景。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-07",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "此间套二件套那点衍射提升，先把菲比凑上够不够？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:112"
+      ],
+      "relevance": {
+        "sonata_fetter:112": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:115"
+      ],
+      "answerable": true,
+      "rationale": "此间永驻之光两条同名：sonata_fetter:112 为二件套（衍射伤害提升），sonata_fetter:115 为五件套（光噪效应相关暴击与衍射加成）；句内「二件套」锁定 112。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-08",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "拉古那城的广场区离银行街远不远？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:1692"
+      ],
+      "relevance": {
+        "area:1692": 3
+      },
+      "forbidden_entity_ids": [
+        "area:36170"
+      ],
+      "answerable": true,
+      "rationale": "「广场区」两条同名：area:1692 父区域为拉古那城（area:16，其子区域含银行街），area:36170 属星炬学院；句内「拉古那城」与「银行街」共同锁定 1692。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-09",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "星炬学院的广场区旁边是不是文献中心？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:36170"
+      ],
+      "relevance": {
+        "area:36170": 3
+      },
+      "forbidden_entity_ids": [
+        "area:1692"
+      ],
+      "answerable": true,
+      "rationale": "area:36170 父区域为星炬学院（area:36110）且下挂文献中心·休憩区；area:1692 属拉古那城。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-10",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "衍射形态的漂泊者打光噪环境够不够，能不能当主C带队？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1501"
+      ],
+      "relevance": {
+        "resonator:1501": 3
+      },
+      "forbidden_entity_ids": [
+        "resonator:1604",
+        "resonator:1406"
+      ],
+      "answerable": true,
+      "rationale": "「漂泊者」对应多种属性形态，均为独立实体：衍射形态是 resonator:1501（has_element 衍射），湮灭形态 resonator:1604、气动形态 resonator:1406 为竞争形态；句内「衍射形态」锁定 1501。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-11",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "气动形态的漂泊者带牵引，做风蚀副手能顶替夏空的位置吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1406"
+      ],
+      "relevance": {
+        "resonator:1406": 3
+      },
+      "forbidden_entity_ids": [
+        "resonator:1501",
+        "resonator:1604"
+      ],
+      "answerable": true,
+      "rationale": "「漂泊者」的气动形态是 resonator:1406（has_element 气动，带风蚀与牵引定位），衍射 1501、湮灭 1604 为竞争形态；句内「气动形态」「风蚀」锁定 1406。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-12",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "远涉这条谐振效果我用长刃打，吃得到增益吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21010043"
+      ],
+      "relevance": {
+        "weapon:21010043": 3
+      },
+      "forbidden_entity_ids": [
+        "weapon:21020043",
+        "weapon:21030043",
+        "weapon:21040043",
+        "weapon:21050043"
+      ],
+      "answerable": true,
+      "rationale": "「远涉」在 kb_entities 中是五把远行者武器的同名词条被动，分属长刃 21010043、迅刀 21020043、佩枪 21030043、臂铠 21040043、音感仪 21050043；英文译名在 Long Journey / Crusade 之间不一致，句内「长刃」锁定 weapon:21010043。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-13",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "达妮娅的聚爆叠层怎么算，值不值得练起来？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1211"
+      ],
+      "relevance": {
+        "resonator:1211": 3
+      },
+      "forbidden_entity_ids": [
+        "monster:340000280"
+      ],
+      "answerable": true,
+      "rationale": "「达妮娅」同时是共鸣者（resonator:1211，热熔音感仪，带聚爆定位）与敌人（monster:340000280）；句内「练起来/聚爆」指向可培养角色。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-14",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Where exactly is the Foyer on the upper floor of Fogveil Pagoda?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:44051"
+      ],
+      "relevance": {
+        "area:44051": 3
+      },
+      "forbidden_entity_ids": [
+        "area:44061"
+      ],
+      "answerable": true,
+      "rationale": "「Foyer」有两条同名区域；「upper floor of Fogveil Pagoda」指向 area:44051（父区域 Fogveil Pagoda: Upper Tier），竞争条目 area:44061 属下层。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-15",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Which Square sits inside Startorch Academy?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:36170"
+      ],
+      "relevance": {
+        "area:36170": 3
+      },
+      "forbidden_entity_ids": [
+        "area:1692"
+      ],
+      "answerable": true,
+      "rationale": "「Square」对应两条同名中文区域：area:36170 父区域为星炬学院，area:1692 属拉古那城；句内 Startorch Academy 锁定 36170。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-16",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "I only have the Voyager sword - is its Crusade passive worth keeping?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21020043"
+      ],
+      "relevance": {
+        "weapon:21020043": 3
+      },
+      "forbidden_entity_ids": [
+        "weapon:21010043",
+        "weapon:21030043",
+        "weapon:21040043",
+        "weapon:21050043"
+      ],
+      "answerable": true,
+      "rationale": "「Crusade」是远涉这条被动在迅刀 21020043、臂铠 21040043、音感仪 21050043 上的英文译名，而长刃 21010043 与佩枪 21030043 译作 Long Journey；句内 Voyager sword 锁定 weapon:21020043。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-17",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Frosty Resolve two-piece - is it only Resonance Skill DMG?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:102"
+      ],
+      "relevance": {
+        "sonata_fetter:102": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:105"
+      ],
+      "answerable": true,
+      "rationale": "凌冽决断之心有两条同名条目：sonata_fetter:102 为二件套（共鸣技能伤害提升），sonata_fetter:105 为五件套叠层效果；句内 two-piece 锁定 102。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-18",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Empyrean Anthem five-piece - how does the coordinated-attack ATK buff stack?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:135"
+      ],
+      "relevance": {
+        "sonata_fetter:135": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:132"
+      ],
+      "answerable": true,
+      "rationale": "高天共奏之曲有两条同名条目：sonata_fetter:132 为二件套（共鸣效率），sonata_fetter:135 为协同攻击增伤与全队攻击提升；句内 five-piece 锁定 135。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-19",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Havoc Eclipse five-piece stacking - does it need normal or heavy attacks?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:12"
+      ],
+      "relevance": {
+        "sonata_fetter:12": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:11"
+      ],
+      "answerable": true,
+      "rationale": "沉日劫明两条同名：sonata_fetter:11 为二件套（湮灭伤害提升 10%），sonata_fetter:12 为五件套（普攻或重击叠加湮灭增伤）；句内 five-piece 锁定 12。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-20",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Moonlit five-piece swaps in a 22.5% ATK buff after Outro, right?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:16"
+      ],
+      "relevance": {
+        "sonata_fetter:16": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:15"
+      ],
+      "answerable": true,
+      "rationale": "轻云出月两条同名：sonata_fetter:15 为二件套（共鸣效率），sonata_fetter:16 为五件套（延奏离场后提升登场角色攻击）；句内 five-piece 锁定 16。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-21",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Long Journey on a broadblade - does it still beat the standard option?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21010043"
+      ],
+      "relevance": {
+        "weapon:21010043": 3
+      },
+      "forbidden_entity_ids": [
+        "weapon:21020043",
+        "weapon:21030043",
+        "weapon:21040043",
+        "weapon:21050043"
+      ],
+      "answerable": true,
+      "rationale": "「Long Journey」是远涉这条被动在长刃 21010043 与佩枪 21030043 上的英文译名，其余三把译作 Crusade；句内 broadblade 锁定 weapon:21010043。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-22",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Fleurdelys was the old name of the wandering knight - not the boss fight, right?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1409"
+      ],
+      "relevance": {
+        "resonator:1409": 3
+      },
+      "forbidden_entity_ids": [
+        "monster:340000120",
+        "monster:340000122"
+      ],
+      "answerable": true,
+      "rationale": "「Fleurdelys / 芙露德莉斯」既是两位同名敌人（monster:340000120、monster:340000122），也是卡提希娅（resonator:1409）背景设定里的旧名（context_gloss 写明「她曾被唤作芙露德莉斯」）；句内「the old name of the wandering knight」锁定角色。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-23",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Midnight Veil five-piece - does the Outro detonation hit nearby enemies?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:125"
+      ],
+      "relevance": {
+        "sonata_fetter:125": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:122"
+      ],
+      "answerable": true,
+      "rationale": "幽夜隐匿之帷两条同名：sonata_fetter:122 为二件套（湮灭属性伤害提升），sonata_fetter:125 为五件套（延奏离场时对周围敌人造成湮灭伤害并给登场角色加成）；句内 five-piece 锁定 125。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-24",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Wrath of the Deep two-piece is just flat HP, right?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:152"
+      ],
+      "relevance": {
+        "sonata_fetter:152": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:155"
+      ],
+      "answerable": true,
+      "rationale": "海渊孽生之威两条同名：sonata_fetter:152 为二件套（生命值提升），sonata_fetter:155 为五件套（护盾时提升生命上限、掉血时叠暴击）；句内 two-piece 锁定 152。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "amb-25",
+      "category": "ambiguous_shorthand_disambiguation",
+      "query": "Flaming Clawprint five-piece on Liberation - does the team Fusion buff apply?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "sonata_fetter:185"
+      ],
+      "relevance": {
+        "sonata_fetter:185": 3
+      },
+      "forbidden_entity_ids": [
+        "sonata_fetter:182"
+      ],
+      "answerable": true,
+      "rationale": "奔狼燎原之焰两条同名：sonata_fetter:182 为二件套（热熔伤害提升），sonata_fetter:185 为五件套（施放共鸣解放时提升队伍热熔与自身解放伤害）；句内 five-piece 锁定 185。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-01",
+      "category": "code_switched",
+      "query": "给 Sanhua 凑 凝夜白霜 的时候，五件套的冷凝叠层好触发吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1102",
+        "sonata_fetter:2"
+      ],
+      "relevance": {
+        "resonator:1102": 3,
+        "sonata_fetter:2": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Sanhua 即散华（resonator:1102，冷凝迅刀）；凝夜白霜五件套条目为 sonata_fetter:2。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-02",
+      "category": "code_switched",
+      "query": "Zhezhi 用 高天共奏之曲 的协同攻击加成，和 Moonlit Clouds 比哪个更适合她？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1105",
+        "sonata_fetter:135",
+        "sonata_fetter:16"
+      ],
+      "relevance": {
+        "resonator:1105": 3,
+        "sonata_fetter:135": 2,
+        "sonata_fetter:16": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Zhezhi 为折枝（resonator:1105，冷凝音感仪，带协同攻击定位）；高天共奏之曲五件套条目 sonata_fetter:135 提升协同攻击伤害并给全队加攻，Moonlit Clouds 五件套为 sonata_fetter:16。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-03",
+      "category": "code_switched",
+      "query": "Chisa 带 沉日劫明 打 Havoc 弱点的怪是不是最优解？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1508",
+        "sonata_fetter:12"
+      ],
+      "relevance": {
+        "resonator:1508": 3,
+        "sonata_fetter:12": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Chisa 为千咲（resonator:1508，湮灭长刃）；沉日劫明五件套条目为 sonata_fetter:12。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-04",
+      "category": "code_switched",
+      "query": "Roccia 的 幽夜隐匿之帷 五件套，延奏离场那段湮灭伤害能吃到吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1606",
+        "sonata_fetter:125"
+      ],
+      "relevance": {
+        "resonator:1606": 3,
+        "sonata_fetter:125": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Roccia 为洛可可（resonator:1606，湮灭臂铠，带牵引定位）；幽夜隐匿之帷五件套 sonata_fetter:125 的效果正是延奏离场时追加湮灭伤害。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-05",
+      "category": "code_switched",
+      "query": "Lupa 用 熔山裂谷 叠 Fusion 伤害，共鸣技能起手就行吧？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1207",
+        "sonata_fetter:4"
+      ],
+      "relevance": {
+        "resonator:1207": 3,
+        "sonata_fetter:4": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Lupa 为露帕（resonator:1207，热熔长刃）；熔山裂谷五件套（共鸣技能触发热熔增伤）为 sonata_fetter:4。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-06",
+      "category": "code_switched",
+      "query": "Mornye 的 奔狼燎原之焰 靠共鸣解放触发，配热熔长刃对吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1209",
+        "sonata_fetter:185"
+      ],
+      "relevance": {
+        "resonator:1209": 3,
+        "sonata_fetter:185": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Mornye 为莫宁（resonator:1209，热熔长刃）；奔狼燎原之焰五件套为 sonata_fetter:185。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-07",
+      "category": "code_switched",
+      "query": "Augusta 拿 彻空冥雷 打 Electro 弱点的怪够不够？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1306",
+        "sonata_fetter:6"
+      ],
+      "relevance": {
+        "resonator:1306": 3,
+        "sonata_fetter:6": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Augusta 为奥古斯塔（resonator:1306，导电长刃）；彻空冥雷五件套为 sonata_fetter:6。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-08",
+      "category": "code_switched",
+      "query": "Buling 配 镜影流电之瞬 的电磁效应增伤，Electro 队里够吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1307",
+        "sonata_fetter:375"
+      ],
+      "relevance": {
+        "resonator:1307": 3,
+        "sonata_fetter:375": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Buling 为卜灵（resonator:1307，导电音感仪，带电磁定位）；镜影流电之瞬五件套 sonata_fetter:375 在添加电磁效应后提升导电伤害并强化下一个登场角色导电伤害。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-09",
+      "category": "code_switched",
+      "query": "Qingxiao 走 啸谷长风 的 Aero 加成，变奏登场要接吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1413",
+        "sonata_fetter:8"
+      ],
+      "relevance": {
+        "resonator:1413": 3,
+        "sonata_fetter:8": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Qingxiao 为清宵（resonator:1413，气动迅刀）；啸谷长风五件套（变奏登场触发气动增伤）为 sonata_fetter:8。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-10",
+      "category": "code_switched",
+      "query": "Aemeath 用 长路启航之星 的聚爆暴击加成，热熔队里够不够？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1210",
+        "sonata_fetter:275"
+      ],
+      "relevance": {
+        "resonator:1210": 3,
+        "sonata_fetter:275": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Aemeath 为爱弥斯（resonator:1210，热熔迅刀，带聚爆定位）；长路启航之星五件套 sonata_fetter:275 在添加聚爆效应或震谐·偏移时提升暴击与热熔伤害。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-11",
+      "category": "code_switched",
+      "query": "Taoqi 用 失序彼岸之梦 的声骸技能加成，配 Havoc 长刃合适吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1601",
+        "sonata_fetter:192"
+      ],
+      "relevance": {
+        "resonator:1601": 3,
+        "sonata_fetter:192": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Taoqi 为桃祈（resonator:1601，湮灭长刃）；失序彼岸之梦的效果条目为 sonata_fetter:192（共鸣能量条件提升暴击与声骸技能伤害）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-12",
+      "category": "code_switched",
+      "query": "Luuk Herssen 带 荣斗铸锋之冠，护盾一上就有 Attack 加成？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1510",
+        "sonata_fetter:203"
+      ],
+      "relevance": {
+        "resonator:1510": 3,
+        "sonata_fetter:203": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Luuk Herssen 为陆·赫斯（resonator:1510，衍射臂铠）；荣斗铸锋之冠的效果条目为 sonata_fetter:203（获得护盾时提升攻击与暴击伤害）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-13",
+      "category": "code_switched",
+      "query": "Verina 带 隐世回光 的五件套，全队攻击加成能吃到吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1503",
+        "sonata_fetter:14"
+      ],
+      "relevance": {
+        "resonator:1503": 3,
+        "sonata_fetter:14": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Verina 为维里奈（resonator:1503，衍射音感仪，带生存治疗定位）；隐世回光五件套 sonata_fetter:14 在提供治疗时提升全队攻击。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-14",
+      "category": "code_switched",
+      "query": "Chixia on Molten Rift with her pistols - is the Fusion stack worth it?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1202",
+        "sonata_fetter:4"
+      ],
+      "relevance": {
+        "resonator:1202": 3,
+        "sonata_fetter:4": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Chixia 为炽霞（resonator:1202，热熔佩枪）；Molten Rift（熔山裂谷）五件套条目为 sonata_fetter:4。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-15",
+      "category": "code_switched",
+      "query": "Lucilla with 琼枝冰绡 - does the basic-attack line fit a rectifier carry?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1109",
+        "weapon:21050026"
+      ],
+      "relevance": {
+        "resonator:1109": 3,
+        "weapon:21050026": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Lucilla 为洛瑟菈（resonator:1109，冷凝音感仪）；琼枝冰绡 weapon:21050026 的被动围绕施放共鸣技能后的普攻增伤。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-16",
+      "category": "code_switched",
+      "query": "Qiuyuan on Sierra Gale - does the Aero buff trigger on Intro?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1411",
+        "sonata_fetter:8"
+      ],
+      "relevance": {
+        "resonator:1411": 3,
+        "sonata_fetter:8": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Qiuyuan 为仇远（resonator:1411，气动迅刀）；Sierra Gale（啸谷长风）五件套为 sonata_fetter:8。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-17",
+      "category": "code_switched",
+      "query": "Iuno with 擎渊怒涛 - is it still a reasonable pick over the standard gauntlets?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1410",
+        "weapon:21040015"
+      ],
+      "relevance": {
+        "resonator:1410": 3,
+        "weapon:21040015": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Iuno 为尤诺（resonator:1410，气动臂铠）；擎渊怒涛 weapon:21040015 属臂铠，可与常驻臂铠对比。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-18",
+      "category": "code_switched",
+      "query": "Ciaccona using 林间的咏叹调 in a coordinated-attack team?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1407",
+        "weapon:21030026"
+      ],
+      "relevance": {
+        "resonator:1407": 3,
+        "weapon:21030026": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Ciaccona 为夏空（resonator:1407，气动佩枪）；林间的咏叹调即 weapon:21030026，属佩枪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-19",
+      "category": "code_switched",
+      "query": "Luuk Herssen with 白昼之脊 - do the basic-attack Spectro bonuses fit his kit?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1510",
+        "weapon:21040056"
+      ],
+      "relevance": {
+        "resonator:1510": 3,
+        "weapon:21040056": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Luuk Herssen 为陆·赫斯（resonator:1510，衍射臂铠，带普攻伤害与集谐响应定位）；白昼之脊 weapon:21040056 的被动围绕普攻衍射加成与集谐·偏移后的普攻无视防御。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-20",
+      "category": "code_switched",
+      "query": "Suisui with 漪澜浮录 - is the resonance efficiency line enough?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1110",
+        "weapon:21050015"
+      ],
+      "relevance": {
+        "resonator:1110": 3,
+        "weapon:21050015": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Suisui 为穗穗（resonator:1110，冷凝音感仪）；漪澜浮录 weapon:21050015 的被动提供共鸣效率与普攻增伤。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-21",
+      "category": "code_switched",
+      "query": "Jingran on 奔狼燎原之焰 - does the Fusion DMG trigger on Resonance Liberation?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1212",
+        "sonata_fetter:185"
+      ],
+      "relevance": {
+        "resonator:1212": 3,
+        "sonata_fetter:185": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Jingran 为景燃（resonator:1212，热熔长刃）；奔狼燎原之焰五件套为 sonata_fetter:185（施放共鸣解放触发）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-22",
+      "category": "code_switched",
+      "query": "Denia with 奇幻变奏 - does the resonance regen fit her Fusion Burst kit?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1211",
+        "weapon:21050024"
+      ],
+      "relevance": {
+        "resonator:1211": 3,
+        "weapon:21050024": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Denia 为达妮娅（resonator:1211，热熔音感仪，带聚爆定位）；奇幻变奏即 weapon:21050024，属音感仪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-23",
+      "category": "code_switched",
+      "query": "Hiyuki on 凝夜白霜 two-piece - is the flat Glacio bonus enough before the five-piece?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1108",
+        "sonata_fetter:1"
+      ],
+      "relevance": {
+        "resonator:1108": 3,
+        "sonata_fetter:1": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Hiyuki 为绯雪（resonator:1108，冷凝迅刀）；凝夜白霜二件套 sonata_fetter:1 为冷凝伤害提升，五件套为 sonata_fetter:2 的普攻/重击叠层。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-24",
+      "category": "code_switched",
+      "query": "Youhu stacking 海渊孽生之威 - does the shield-conditional HP line fit a healer?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1106",
+        "sonata_fetter:155"
+      ],
+      "relevance": {
+        "resonator:1106": 3,
+        "sonata_fetter:155": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Youhu 为釉瑚（resonator:1106，冷凝臂铠，带生存治疗定位）；海渊孽生之威五件套 sonata_fetter:155 在拥有护盾时提升生命上限。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "cs-25",
+      "category": "code_switched",
+      "query": "Aemeath on 焚羽猎魔之影 - does the Fusion echo set suit her?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1210",
+        "sonata_fetter:223"
+      ],
+      "relevance": {
+        "resonator:1210": 3,
+        "sonata_fetter:223": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "Aemeath 为爱弥斯（resonator:1210，热熔迅刀，带聚爆与共鸣解放伤害定位）；焚羽猎魔之影的效果条目为 sonata_fetter:223。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-01",
+      "category": "indirect_description",
+      "query": "黑海岸那位被人叫作执花、自由随性的育种者，主线里到底帮哪边？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1603"
+      ],
+      "relevance": {
+        "resonator:1603": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_entities.context_gloss：椿是「黑海岸的执花，自由随性、危险迷人的育种者」，故指向 resonator:1603。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-02",
+      "category": "indirect_description",
+      "query": "深空联合研究院那位装了人造双腿的工程师，同时在学院教隧者工程的是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1209"
+      ],
+      "relevance": {
+        "resonator:1209": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：莫宁是「深空联合研究院的工程师……使用人造的双腿踏足大地」，对应 resonator:1209。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-03",
+      "category": "indirect_description",
+      "query": "星炬学院虚质科学部那位成天打瞌睡、笑容总是很温柔的学生是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1211"
+      ],
+      "relevance": {
+        "resonator:1211": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：达妮娅是「星炬学院虚质科学部学生，终日懒散摸鱼打瞌睡」，对应 resonator:1211。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-04",
+      "category": "indirect_description",
+      "query": "梦州华亭出身、为解故乡恶瘴立下禁锁十契、后来做了州监的那位",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1312"
+      ],
+      "relevance": {
+        "resonator:1312": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：锁暝「为解故乡『恶瘴』之厄……创立禁锁十契；后奉『岁主』之命，任职州监」，对应 resonator:1312。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-05",
+      "category": "indirect_description",
+      "query": "从夜之城来的边缘行者里，那个当黑客、从不跟人说自己过去的姑娘是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1511"
+      ],
+      "relevance": {
+        "resonator:1511": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：露西「来自夜之城……在团队中承担着黑客的职能……不愿与他人深交」，对应 resonator:1511。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-06",
+      "category": "indirect_description",
+      "query": "同样来自夜之城、情绪反复无常、习惯用霰弹枪替你收尾的那位叫什么？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1308"
+      ],
+      "relevance": {
+        "resonator:1308": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：丽贝卡「与露西同为边缘行者……乐意用手中的霰弹枪帮你解决任何麻烦」，对应 resonator:1308。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-07",
+      "category": "indirect_description",
+      "query": "明庭世家出身、当上昭明商会年轻理事，用水扇牵丝做生意的千金是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1110"
+      ],
+      "relevance": {
+        "resonator:1110": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：穗穗「出身明庭的世家大小姐，昭明商会的年轻理事。以水扇牵丝」，对应 resonator:1110。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-08",
+      "category": "indirect_description",
+      "query": "从苇原来的灼樱巫女是谁？听说她现在挂着特别对策组唯一成员的名头。",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1108"
+      ],
+      "relevance": {
+        "resonator:1108": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：绯雪「来自苇原的灼樱巫女，现今以特别对策组唯一成员的身份在拉海洛停留」，对应 resonator:1108。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-09",
+      "category": "indirect_description",
+      "query": "生于梦州、在蜃境与遗墟之间行走，靠一双眼睛看破万物余响的寻幽客是谁？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1212"
+      ],
+      "relevance": {
+        "resonator:1212": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：景燃「生于梦州的寻幽客，行走于蜃境与遗墟之间，以双目窥破万物余响与旧世遗痕」，对应 resonator:1212。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-10",
+      "category": "indirect_description",
+      "query": "挂名玄方城镇玄司骑的隐世剑修，琴剑双绝、被人称作剑仙的是哪位？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1413"
+      ],
+      "relevance": {
+        "resonator:1413": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：清宵「隐世剑修，挂名玄方城镇玄司骑……她亦是世人口中的『剑仙』」，对应 resonator:1413。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-11",
+      "category": "indirect_description",
+      "query": "被动是全属性伤害提升、每次变奏或共鸣解放后再叠重击伤害，出鞘有龙吟的是哪把长刃？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21010016"
+      ],
+      "relevance": {
+        "weapon:21010016": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_contexts.weapon_desc：苍鳞千嶂「全属性伤害加成提升……每次施放变奏技能或共鸣解放时，自身重击伤害加成提升」，对应 weapon:21010016。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-12",
+      "category": "indirect_description",
+      "query": "被动是攻击提升、普攻命中叠普攻增伤、消耗协奏能量再叠一层的是哪把迅刀？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21020026"
+      ],
+      "relevance": {
+        "weapon:21020026": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_contexts.weapon_desc：裁春「攻击提升。造成普攻伤害时，自身普攻伤害加成提升……自身的协奏能量消耗时，自身普攻伤害加成提升」，对应 weapon:21020026。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-13",
+      "category": "indirect_description",
+      "query": "触发延奏技能离场时补一段湮灭伤害、还给下一个登场角色叠湮灭加成的是哪套套装？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "sonata_fetter:125"
+      ],
+      "relevance": {
+        "sonata_fetter:125": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_contexts.fetter_effect：幽夜隐匿之帷五件套（sonata_fetter:125）正是延奏离场追加湮灭伤害并提升下一个登场角色湮灭加成。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-14",
+      "category": "indirect_description",
+      "query": "Who is the academy president who quietly watches students reach for the sky?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1109"
+      ],
+      "relevance": {
+        "resonator:1109": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：洛瑟菈是「星炬学院的校长……默默守护学生，见证他们挑战天空」，对应 resonator:1109。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-15",
+      "category": "indirect_description",
+      "query": "Who is the magistrate's guard from Jinzhou who once pierced everything as a disaster-bringing Asura?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1102"
+      ],
+      "relevance": {
+        "resonator:1102": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：散华「曾是带来灾难、可洞穿世间万物的修罗，如今将肆虐风雪化为守护的力量」，对应 resonator:1102。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-16",
+      "category": "indirect_description",
+      "query": "Who is the Huaxu researcher who studies echo resonance states and turns unfulfilled wishes into healing?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1103"
+      ],
+      "relevance": {
+        "resonator:1103": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：白芷「主攻回音声态的华胥研究员……赋予她疗愈生命的能力」，对应 resonator:1103。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-17",
+      "category": "indirect_description",
+      "query": "Who is the otherfolk guest of Jinzhou's lion dance troupe with unusual strength and a love for humans?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1104"
+      ],
+      "relevance": {
+        "resonator:1104": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：凌阳「今州瑞狮团成员，善良灵性的异族来客……拥有极强的体能与力量」，对应 resonator:1104。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-18",
+      "category": "indirect_description",
+      "query": "Which sharp-tongued appraiser writes doggerel and runs a street stall for old relics?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1106"
+      ],
+      "relevance": {
+        "resonator:1106": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：釉瑚「伶牙俐齿、古灵精怪的鉴宝师……正在街头摆摊鉴宝」，对应 resonator:1106。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-19",
+      "category": "indirect_description",
+      "query": "Who is the Exostrider candidate from the academy's Rabelle faculty, now a singing electronic ghost?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1210"
+      ],
+      "relevance": {
+        "resonator:1210": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：爱弥斯「星炬学院拉贝尔学部的隧者适格者，如今已成为在星海轻歌的电子幽灵」，对应 resonator:1210。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-20",
+      "category": "indirect_description",
+      "query": "Who is the official in charge of border defense at the Ministry of Development, always lazy but never dropping the ball?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1601"
+      ],
+      "relevance": {
+        "resonator:1601": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：桃祈是「the director of border defense at the Ministry of Development……seemingly laid-back」，对应 resonator:1601。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-21",
+      "category": "indirect_description",
+      "query": "Who is the wandering ranger who turns her own blood into a crimson blade of revenge?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1602"
+      ],
+      "relevance": {
+        "resonator:1602": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：丹瑾「能将自身血液凝结成绯色的复仇之刃」，英文设定为女性代词（With a vengeful blade of condensed blood in hand），对应 resonator:1602。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-22",
+      "category": "indirect_description",
+      "query": "Who is the mist-like information broker who is also tangled up with the Black Shores?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1403"
+      ],
+      "relevance": {
+        "resonator:1403": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：秋水「在雾的一面，他是笑脸相迎的情报商人，而另一面又与黑海岸有千丝万缕的联系」，对应 resonator:1403。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-23",
+      "category": "indirect_description",
+      "query": "Who owns the boxing gym that teaches Thunderous Fist and health-preserving drills?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1303"
+      ],
+      "relevance": {
+        "resonator:1303": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：渊武「拳馆老板……精通雷煌拳和养生术」，对应 resonator:1303。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-24",
+      "category": "indirect_description",
+      "query": "Who is the academy's youngest chief researcher, fixated on mechanism design?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1305"
+      ],
+      "relevance": {
+        "resonator:1305": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "context_gloss：相里要「今州华胥研究院首席研究员，最年轻的全科学者……对机关术研究有独特的见解与执著的追求」，对应 resonator:1305。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "id-25",
+      "category": "indirect_description",
+      "query": "Which pistol raises ATK and turns Intro Skill or Resonance Liberation casts into extra Resonance Skill DMG?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21030016"
+      ],
+      "relevance": {
+        "weapon:21030016": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_contexts.weapon_desc：死与舞「Increases ATK……Every time Intro Skill or Resonance Liberation is cast, Resonance Skill DMG Bonus increases」，对应 weapon:21030016。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-01",
+      "category": "entity_relation",
+      "query": "「流光夕影」属于哪位衍射长刃共鸣者？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1304"
+      ],
+      "relevance": {
+        "resonator:1304": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1002002（流光夕影）skill_of resonator:1304；该角色 has_element 衍射、uses_weapon 长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-02",
+      "category": "entity_relation",
+      "query": "「赫羽三相」是哪位热熔迅刀角色的技能？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1205"
+      ],
+      "relevance": {
+        "resonator:1205": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1002102（赫羽三相）skill_of resonator:1205；该角色 has_element 热熔、uses_weapon 迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-03",
+      "category": "entity_relation",
+      "query": "「芳华绽烬」挂在哪个湮灭迅刀角色身上？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1603"
+      ],
+      "relevance": {
+        "resonator:1603": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1001303（芳华绽烬）skill_of resonator:1603；该角色 has_element 湮灭、uses_weapon 迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-04",
+      "category": "entity_relation",
+      "query": "「此剑以人之名」是哪位气动迅刀角色的技能？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1409"
+      ],
+      "relevance": {
+        "resonator:1409": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1003502（此剑以人之名）skill_of resonator:1409；该角色 has_element 气动、uses_weapon 迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-05",
+      "category": "entity_relation",
+      "query": "「黯夜将明」是哪位衍射臂铠角色的技能？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1507"
+      ],
+      "relevance": {
+        "resonator:1507": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1003307（黯夜将明）skill_of resonator:1507；该角色 has_element 衍射、uses_weapon 臂铠。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-06",
+      "category": "entity_relation",
+      "query": "共鸣链里的「因命运戴上冠冕」对应哪位气动迅刀角色？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1409"
+      ],
+      "relevance": {
+        "resonator:1409": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：resonant_chain:211（因命运戴上冠冕）chain_of resonator:1409。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-07",
+      "category": "entity_relation",
+      "query": "「铁腕外交」这条共鸣链属于哪位导电长刃角色？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1301"
+      ],
+      "relevance": {
+        "resonator:1301": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：resonant_chain:81（铁腕外交）chain_of resonator:1301；该角色 has_element 导电、uses_weapon 长刃。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-08",
+      "category": "entity_relation",
+      "query": "「跟随洋流和信风」是哪位热熔迅刀角色的共鸣链？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "resonator:1206"
+      ],
+      "relevance": {
+        "resonator:1206": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：resonant_chain:175（跟随洋流和信风）chain_of resonator:1206；该角色 has_element 热熔、uses_weapon 迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-09",
+      "category": "entity_relation",
+      "query": "武器被动「缄默悼词」绑在哪一把五星佩枪上？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21030016"
+      ],
+      "relevance": {
+        "weapon:21030016": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：weapon_reson:21030016（缄默悼词）passive_of weapon:21030016（死与舞），武器类型为佩枪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-10",
+      "category": "entity_relation",
+      "query": "谐振效果「终始之外」对应哪把迅刀？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "weapon:21020026"
+      ],
+      "relevance": {
+        "weapon:21020026": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：weapon_reson:21020026（终始之外）passive_of weapon:21020026（裁春），武器类型为迅刀。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-11",
+      "category": "entity_relation",
+      "query": "「隙光滩」挂在哪片大区域下面，又属于哪个国家？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:1611",
+        "area:14",
+        "country:1"
+      ],
+      "relevance": {
+        "area:1611": 3,
+        "area:14": 2,
+        "country:1": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：area:1611 child_of_area area:14（乘霄山），area:14 in_country country:1（瑝珑）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-12",
+      "category": "entity_relation",
+      "query": "「荣耀之间」是挂在拉古那下面还是卡庇托山下面，最后归哪个国家？",
+      "direction": "zh->en",
+      "expected_entity_ids": [
+        "area:33105",
+        "area:33004",
+        "country:3"
+      ],
+      "relevance": {
+        "area:33105": 3,
+        "area:33004": 2,
+        "country:3": 2
+      },
+      "forbidden_entity_ids": [
+        "area:24"
+      ],
+      "answerable": true,
+      "rationale": "kb_relations：area:33105 child_of_area area:33004（卡庇托山），area:33004 in_country country:3（黎那汐塔）；句内另一候选 area:24（拉古那）不在该子区域链上，作为干扰项保留在 forbidden。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-13",
+      "category": "entity_relation",
+      "query": "Which Resonator owns the Resonance Skill 'Slash of Breaking Dawn'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1304"
+      ],
+      "relevance": {
+        "resonator:1304": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1002001（Slash of Breaking Dawn）skill_of resonator:1304。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-14",
+      "category": "entity_relation",
+      "query": "Whose skill is 'Blazing Enlightment', and which element does that Resonator use?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1205"
+      ],
+      "relevance": {
+        "resonator:1205": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1002101（Blazing Enlightment）skill_of resonator:1205；has_element 热熔。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-15",
+      "category": "entity_relation",
+      "query": "Which Resonator has the skill 'Chaos Theory'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1505"
+      ],
+      "relevance": {
+        "resonator:1505": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1002502（Chaos Theory）skill_of resonator:1505。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-16",
+      "category": "entity_relation",
+      "query": "Which Resonator uses 'Fear No Pain', and what weapon type does she wield?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1507"
+      ],
+      "relevance": {
+        "resonator:1507": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：skill:1003305（Fear No Pain）skill_of resonator:1507；uses_weapon 臂铠。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-17",
+      "category": "entity_relation",
+      "query": "Which Resonator does the Resonance Chain node 'Somewhere No One Travelled' belong to?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1603"
+      ],
+      "relevance": {
+        "resonator:1603": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：resonant_chain:73（Somewhere No One Travelled）chain_of resonator:1603。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-18",
+      "category": "entity_relation",
+      "query": "Whose Resonance Chain node is 'Zero-Sum Game'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1301"
+      ],
+      "relevance": {
+        "resonator:1301": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：resonant_chain:80（Zero-Sum Game）chain_of resonator:1301。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-19",
+      "category": "entity_relation",
+      "query": "Which Resonator owns the Resonance Chain node 'Through Storms I Sail'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "resonator:1206"
+      ],
+      "relevance": {
+        "resonator:1206": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：resonant_chain:177（Through Storms I Sail）chain_of resonator:1206。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-20",
+      "category": "entity_relation",
+      "query": "Which weapon carries the passive 'Crimson Phoenix'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21020016"
+      ],
+      "relevance": {
+        "weapon:21020016": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：weapon_reson:21020016（Crimson Phoenix）passive_of weapon:21020016（赫奕流明）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-21",
+      "category": "entity_relation",
+      "query": "'Thread of Fate' is the passive of which weapon?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21010056"
+      ],
+      "relevance": {
+        "weapon:21010056": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：weapon_reson:21010056（Thread of Fate）passive_of weapon:21010056（昙切）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-22",
+      "category": "entity_relation",
+      "query": "Which pistol has the passive 'Sunken Dream'?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "weapon:21030056"
+      ],
+      "relevance": {
+        "weapon:21030056": 3
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：weapon_reson:21030056（Sunken Dream）passive_of weapon:21030056（蜃影），武器类型佩枪。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-23",
+      "category": "entity_relation",
+      "query": "Is 'Keystone' a sub-area of Dimmr Deep or of Bjartr Woods, and which country owns it?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:42022",
+        "area:42004",
+        "country:4"
+      ],
+      "relevance": {
+        "area:42022": 3,
+        "area:42004": 2,
+        "country:4": 2
+      },
+      "forbidden_entity_ids": [
+        "area:36106"
+      ],
+      "answerable": true,
+      "rationale": "kb_relations：area:42022 child_of_area area:42004（Dimmr Deep），area:42004 in_country country:4；area:36106（Bjartr Woods）为错误区域候选。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-24",
+      "category": "entity_relation",
+      "query": "Which region contains 'Solisylum', and what country is that region in?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:36120",
+        "area:36106",
+        "country:4"
+      ],
+      "relevance": {
+        "area:36120": 3,
+        "area:36106": 2,
+        "country:4": 2
+      },
+      "forbidden_entity_ids": [],
+      "answerable": true,
+      "rationale": "kb_relations：area:36120 child_of_area area:36106（Bjartr Woods），area:36106 in_country country:4（Roya Frostlands）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "er-25",
+      "category": "entity_relation",
+      "query": "Is 'Murmurstown' inside Sanguis Plateaus or inside Oak Hollow?",
+      "direction": "en->zh",
+      "expected_entity_ids": [
+        "area:36008",
+        "area:36",
+        "country:3"
+      ],
+      "relevance": {
+        "area:36008": 3,
+        "area:36": 2,
+        "country:3": 2
+      },
+      "forbidden_entity_ids": [
+        "area:36012"
+      ],
+      "answerable": true,
+      "rationale": "kb_relations：area:36008 child_of_area area:36（Sanguis Plateaus），area:36 in_country country:3；area:36012（Oak Hollow）实为呓语镇的下级区域，不是它的父区域。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-01",
+      "category": "homograph_common_word",
+      "query": "他心里的计划还没说出口，先别急着表态。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "resonator:1311"
+      ],
+      "answerable": false,
+      "rationale": "日常句中的「心」指心思、想法；单字「心」与共鸣者心（resonator:1311）表面同形。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-02",
+      "category": "homograph_common_word",
+      "query": "别生气了，晚点我请你喝奶茶。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850042"
+      ],
+      "answerable": false,
+      "rationale": "日常句中的「气」指情绪；term:850042（气 / Chi）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-03",
+      "category": "homograph_common_word",
+      "query": "这张桌子角撞到腿了，得贴个防撞条。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "monster:340000090"
+      ],
+      "answerable": false,
+      "rationale": "日常句中的「角」指桌角；monster:340000090 的规范名称为「角 / Jué」，构成单字同形碰撞。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-04",
+      "category": "homograph_common_word",
+      "query": "空礼堂里说话的回音绕了好久才散。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850076"
+      ],
+      "answerable": false,
+      "rationale": "日常句中的「回音」是声学现象；term:850076（回音 / Remnant Energy）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-05",
+      "category": "homograph_common_word",
+      "query": "能抢到票纯属幸运，别太当真。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:853706"
+      ],
+      "answerable": false,
+      "rationale": "日常形容词「幸运」；term:853706（幸运 / Luck）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-06",
+      "category": "homograph_common_word",
+      "query": "我们学校的电竞战队今年进了全国八强。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850155"
+      ],
+      "answerable": false,
+      "rationale": "日常语境「战队」指电竞队；term:850155（战队 / Team）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-07",
+      "category": "homograph_common_word",
+      "query": "第一次见面留下的印象比自我介绍重要多了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:110901"
+      ],
+      "answerable": false,
+      "rationale": "日常语境「印象」；term:110901（印象 / Trace）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-08",
+      "category": "homograph_common_word",
+      "query": "会员积分可以换取咖啡券，月底就过期。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:851007"
+      ],
+      "answerable": false,
+      "rationale": "日常动词「换取」；term:851007（换取 / Exchange）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-09",
+      "category": "homograph_common_word",
+      "query": "这段宣传片的剪辑拖了三天还没交。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "skill:1005006"
+      ],
+      "answerable": false,
+      "rationale": "影视剪辑的「剪辑」；skill:1005006 的规范名称为「剪辑 / Clip It」，与日常词同形。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-10",
+      "category": "homograph_common_word",
+      "query": "老相机还剩两卷胶卷，冲洗店快关门了。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:110903"
+      ],
+      "answerable": false,
+      "rationale": "胶片摄影的「胶卷」；term:110903（胶卷 / Film Roll）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-11",
+      "category": "homograph_common_word",
+      "query": "水彩颜料干在调色盘上，得泡一晚上。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:150904"
+      ],
+      "answerable": false,
+      "rationale": "美术用品「颜料」；term:150904（颜料 / Spray Paint）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-12",
+      "category": "homograph_common_word",
+      "query": "谢幕时全场喝彩，演员只好又加演一段。",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850050"
+      ],
+      "answerable": false,
+      "rationale": "现场叫好的「喝彩」；term:850050（喝彩 / Bravo）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-13",
+      "category": "homograph_common_word",
+      "query": "Drop the summary in the group Channel so everyone can read it.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:800007"
+      ],
+      "answerable": false,
+      "rationale": "办公语境中的 Channel 指聊天频道；term:800007（信道 / Channel）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-14",
+      "category": "homograph_common_word",
+      "query": "This laptop is already running at its Core limit during the render.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:750031"
+      ],
+      "answerable": false,
+      "rationale": "硬件语境中的 Core 指 CPU 核心；term:750031（核心 / Core）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-15",
+      "category": "homograph_common_word",
+      "query": "Leave the parcels on the Counter next to the door.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:853704"
+      ],
+      "answerable": false,
+      "rationale": "家居语境中的 Counter 指柜台；term:853704（反伤 / Counter）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-16",
+      "category": "homograph_common_word",
+      "query": "Add one more ice Cube to the glass, it is too warm.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:800004"
+      ],
+      "answerable": false,
+      "rationale": "饮食语境中的 Cube 指冰块；term:800004（团子 / Cube）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-17",
+      "category": "homograph_common_word",
+      "query": "Check the Exchange rate before you convert the money.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:851007"
+      ],
+      "answerable": false,
+      "rationale": "金融语境中的 Exchange 指汇兑；term:851007（换取 / Exchange）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-18",
+      "category": "homograph_common_word",
+      "query": "Focus on the last slide before the review starts.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "skill:1002305"
+      ],
+      "answerable": false,
+      "rationale": "日常动词 Focus 指集中注意；skill:1002305 的规范名称为「潜心 / Focus」。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-19",
+      "category": "homograph_common_word",
+      "query": "Good Luck with the interview tomorrow.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:853706"
+      ],
+      "answerable": false,
+      "rationale": "日常祝福语 Luck；term:853706（幸运 / Luck）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-20",
+      "category": "homograph_common_word",
+      "query": "Her online Presence matters more than the resume for this role.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "skill:1003004"
+      ],
+      "answerable": false,
+      "rationale": "职场语境中的 Presence 指曝光度；skill:1003004 的规范名称为「临在 / Presence」。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-21",
+      "category": "homograph_common_word",
+      "query": "Lower the screen Resolution, the projector cannot handle 4K.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "skill:1004402",
+        "resonant_chain:65"
+      ],
+      "answerable": false,
+      "rationale": "显示语境中的 Resolution 指分辨率；同形碰撞有两处：skill:1004402（解算 / Resolution）与 resonant_chain:65（明断 / Resolution）。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-22",
+      "category": "homograph_common_word",
+      "query": "Remove the old badge from the profile before you print it.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:851041"
+      ],
+      "answerable": false,
+      "rationale": "软件操作中的 Remove 指删除；term:851041（移除 / Remove）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-23",
+      "category": "homograph_common_word",
+      "query": "The car's Speed dropped on the wet road, so we arrived late.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:853702"
+      ],
+      "answerable": false,
+      "rationale": "驾驶语境中的 Speed 指车速；term:853702（迅捷 / Speed）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-24",
+      "category": "homograph_common_word",
+      "query": "Our Team shipped the feature a day early.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:850155"
+      ],
+      "answerable": false,
+      "rationale": "职场语境中的 Team 指团队；term:850155（战队 / Team）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hw-25",
+      "category": "homograph_common_word",
+      "query": "We have to Upgrade the office printer driver again.",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [
+        "term:852000"
+      ],
+      "answerable": false,
+      "rationale": "IT 语境中的 Upgrade 指升级；term:852000（升级 / Upgrade）为同形词条。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-01",
+      "category": "hard_negative_unanswerable",
+      "query": "限定池大保底歪了以后会不会继承到下一个池子，还是直接归零？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "包含抽卡与保底等高频游戏词，但知识库只收录实体与设定，没有卡池保底继承规则。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-02",
+      "category": "hard_negative_unanswerable",
+      "query": "首充双倍返利什么时候重置，充值记录还算不算数？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "充值返利属于运营与付费规则，知识库无对应实体或词条答案。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-03",
+      "category": "hard_negative_unanswerable",
+      "query": "体力上限是多少，离线的时候会不会溢出？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "体力系统数值与离线规则不在知识库覆盖范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-04",
+      "category": "hard_negative_unanswerable",
+      "query": "数据坞吸收率刷满以后，金色胚子是不是必出？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "掉落概率属于服务端数值，知识库只有实体与设定条目，无掉率答案。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-05",
+      "category": "hard_negative_unanswerable",
+      "query": "这次平衡性调整削弱了哪个主C，强度榜现在怎么排？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "平衡性与强度榜是版本变动与社区结论，知识库无对应实体答案。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-06",
+      "category": "hard_negative_unanswerable",
+      "query": "下个版本的活动什么时候开，复刻池的轮换顺序公布了吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "活动时间与复刻排期属于运营日历，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-07",
+      "category": "hard_negative_unanswerable",
+      "query": "每周结算的爬塔玩法什么时候刷新，刷新后从第几层重打？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "周期副本的刷新规则与奖励结算不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-08",
+      "category": "hard_negative_unanswerable",
+      "query": "联觉等级六十级以后还有新的上限吗，经验怎么算？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "等级上限与经验曲线属于账号成长系统，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-09",
+      "category": "hard_negative_unanswerable",
+      "query": "共鸣效率堆到多少算毕业，有没有阈值对照表？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "配装阈值表是玩家经验总结，知识库没有属性阈值实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-10",
+      "category": "hard_negative_unanswerable",
+      "query": "限定池和武器池的保底共用吗，歪了会跨池继承吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "双池保底共用与继承规则属于付费与概率规则，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-11",
+      "category": "hard_negative_unanswerable",
+      "query": "月卡加通行证一个月能攒多少抽，值得续吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "付费礼包收益计算不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-12",
+      "category": "hard_negative_unanswerable",
+      "query": "把一个装备强化到满级要多少素材，刷材料本哪一关最划算？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "养成素材需求与刷本效率属于数值攻略，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-13",
+      "category": "hard_negative_unanswerable",
+      "query": "How many pulls does soft pity need on the limited banner again?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "Pity 属于抽卡概率规则，知识库不收录卡池参数。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-14",
+      "category": "hard_negative_unanswerable",
+      "query": "Is the top-up bonus reset at anniversary or after every major patch?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "充值返利重置属于运营与付费规则，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-15",
+      "category": "hard_negative_unanswerable",
+      "query": "How long until stamina refills, and does it cap out while offline?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "Stamina 恢复与离线上限属于体力系统，不在知识库覆盖范围。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-16",
+      "category": "hard_negative_unanswerable",
+      "query": "Does the collection absorption rate guarantee gold-tier drops at max level?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "吸收率与掉落品质属于服务端数值，库内无掉率实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-17",
+      "category": "hard_negative_unanswerable",
+      "query": "Who is at the top of the tier list after the latest balance patch?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "强度榜与平衡性结论是版本与社区产物，知识库无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-18",
+      "category": "hard_negative_unanswerable",
+      "query": "When does the next event window open, and what is the rerun schedule?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "活动时间与复刻顺序属于运营日历，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-19",
+      "category": "hard_negative_unanswerable",
+      "query": "What day does the weekly endgame rotation reset, and which floor is cleared?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "周期终局玩法的刷新与奖励结算不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-20",
+      "category": "hard_negative_unanswerable",
+      "query": "Is there another level cap after the current maximum?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "账号等级上限属于成长系统参数，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-21",
+      "category": "hard_negative_unanswerable",
+      "query": "What energy regeneration number counts as finished for this build?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "配装毕业阈值是玩家经验总结，知识库没有属性阈值条目。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-22",
+      "category": "hard_negative_unanswerable",
+      "query": "Do weapon banners share pity with the character banner?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "双池保底共用属于抽卡概率规则，库内无实体答案。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-23",
+      "category": "hard_negative_unanswerable",
+      "query": "How much premium currency does the monthly pass plus battle pass give per cycle?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "礼包与通行证收益计算不在知识库覆盖范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-24",
+      "category": "hard_negative_unanswerable",
+      "query": "How many tuners and sealed tubes does one piece take to max out?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "养成素材消耗与刷取效率属于数值攻略，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "hn-25",
+      "category": "hard_negative_unanswerable",
+      "query": "Which farming node is the most efficient for leveling fodder?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "副本效率结论属于玩家攻略，知识库不收录刷本收益数据。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-01",
+      "category": "out_of_domain_unanswerable",
+      "query": "原神里那维莱特配队该带什么圣遗物？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏（原神）角色与配装问题，本知识库只覆盖 WuwaTerm 对应游戏。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-02",
+      "category": "out_of_domain_unanswerable",
+      "query": "崩坏星穹铁道的差分宇宙这期怎么打？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏（星穹铁道）玩法问题，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-03",
+      "category": "out_of_domain_unanswerable",
+      "query": "绝区零的抽卡保底和这边一样吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏（绝区零）抽卡规则，不在本知识库覆盖范围。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-04",
+      "category": "out_of_domain_unanswerable",
+      "query": "显卡驱动更新后着色器编译一直崩，回滚到哪个版本？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "硬件驱动与客户端崩溃排障，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-05",
+      "category": "out_of_domain_unanswerable",
+      "query": "手机玩半小时就发热掉帧，要不要开性能模式？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "移动端性能与散热排障，不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-06",
+      "category": "out_of_domain_unanswerable",
+      "query": "账号能不能从亚服转到美服，进度会保留吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "账号跨区迁移属于平台运营规则，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-07",
+      "category": "out_of_domain_unanswerable",
+      "query": "客户端更新包一直卡在百分之八十七，重装能解决吗？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "客户端更新排障，知识库不收录安装与网络问题。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-08",
+      "category": "out_of_domain_unanswerable",
+      "query": "手柄蓝牙连电脑延迟太高，怎么改成有线连接？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "外设连接排障，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-09",
+      "category": "out_of_domain_unanswerable",
+      "query": "启动时报 0xc000007b 错误要怎么修？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "客户端启动错误，不在知识库覆盖范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-10",
+      "category": "out_of_domain_unanswerable",
+      "query": "PS5 和手机之间的跨平台存档怎么绑定？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨平台存档绑定属于账号与平台机制，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-11",
+      "category": "out_of_domain_unanswerable",
+      "query": "路由器开了加速器以后延迟还是三百，是不是该换节点？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "网络加速与节点选择排障，不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-12",
+      "category": "out_of_domain_unanswerable",
+      "query": "系统更新完声音输出变成杂音，声卡驱动在哪回滚？",
+      "direction": "zh->en",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "系统与声卡驱动排障，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-13",
+      "category": "out_of_domain_unanswerable",
+      "query": "Does the Elden Ring patch change the boss AI in the DLC?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏（Elden Ring）版本改动问题，不在本知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-14",
+      "category": "out_of_domain_unanswerable",
+      "query": "What is the best Minecraft addon for automatic crop farms?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏（Minecraft）模组问题，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-15",
+      "category": "out_of_domain_unanswerable",
+      "query": "Can I refund a Genshin top-up through the Google store?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏付费退款规则，不属于本知识库覆盖范围。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-16",
+      "category": "out_of_domain_unanswerable",
+      "query": "My NVIDIA driver keeps crashing in DX12 titles after the update - which version is stable?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "GPU 驱动与客户端崩溃排障，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-17",
+      "category": "out_of_domain_unanswerable",
+      "query": "How do I set up a Minecraft server on a Raspberry Pi?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏服务器搭建与硬件问题，不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-18",
+      "category": "out_of_domain_unanswerable",
+      "query": "Is the anti-cheat compatible with the handheld Proton layer?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "反作弊与 Proton 兼容性属于客户端平台问题，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-19",
+      "category": "out_of_domain_unanswerable",
+      "query": "Where do I change the voice pack download size on iOS?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "iOS 客户端语音包下载设置，不在知识库覆盖范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-20",
+      "category": "out_of_domain_unanswerable",
+      "query": "Why does my laptop throttle to 30 fps after twenty minutes?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "笔记本散热与降频排障，知识库不收录硬件性能问题。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-21",
+      "category": "out_of_domain_unanswerable",
+      "query": "Can I move my account from the console to PC and keep the same ID?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "账号跨平台迁移属于平台规则，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-22",
+      "category": "out_of_domain_unanswerable",
+      "query": "What is the correct VPN MTU setting to stop packet loss on the router?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "网络层排障与路由设置，不在知识库范围内。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-23",
+      "category": "out_of_domain_unanswerable",
+      "query": "How do I remap controller paddles with the built-in input mapper?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "手柄映射属于客户端外设问题，库内无实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-24",
+      "category": "out_of_domain_unanswerable",
+      "query": "Which relic set suits Firefly in Honkai's space-fantasy title?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "跨游戏（星穹铁道）遗器搭配问题，不在本知识库覆盖范围。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    },
+    {
+      "id": "od-25",
+      "category": "out_of_domain_unanswerable",
+      "query": "Why do letters double up when I press a key on my mechanical keyboard?",
+      "direction": "en->zh",
+      "expected_entity_ids": [],
+      "relevance": {},
+      "forbidden_entity_ids": [],
+      "answerable": false,
+      "rationale": "键盘硬件与固件排障，库内无对应实体。",
+      "annotator": "blind-annotator (deepseek-v4.1-flash)"
+    }
+  ]
+}
