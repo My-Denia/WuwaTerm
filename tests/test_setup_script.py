@@ -2120,7 +2120,8 @@ def test_an_unusable_web_version_is_refused(install_root, version):
     )
 
     assert result.returncode == 1
-    assert "WUWATERM_WEB_VERSION must be latest or a tag like v0.3.0" in result.stderr
+    example = _constants()["DEFAULT_WEB_VERSION"]
+    assert f"WUWATERM_WEB_VERSION must be latest or a tag like {example}" in result.stderr
     assert not (install_root / "data" / "terms.db").exists()
 
 

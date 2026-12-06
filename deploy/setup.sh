@@ -278,7 +278,7 @@ ensure_layout() {
 
 # Read WUWATERM_API_KNOWLEDGE_DB_PATH from .env as plain data (without shell
 # evaluation), stripping optional quotes, leading `export `, and unquoted
-# trailing `#` comments (aligned with scripts/full_update.py::_parse_env_var).
+# trailing `#` comments (aligned with scripts/deployment_manifest.py::_parse_env_var).
 env_kb_raw_value() {
     [ -f "$code_root/.env" ] || return 1
     awk '
@@ -1454,7 +1454,7 @@ enable_windows() {
     [ "$with_windows" = 1 ] || return 0
     case "$windows_product_release" in
         v[0-9]*) ;;
-        *) fail "WUWATERM_WINDOWS_VERSION must look like v0.9.0, not: $windows_product_release" ;;
+        *) fail "WUWATERM_WINDOWS_VERSION must look like $DEFAULT_WINDOWS_VERSION, not: $windows_product_release" ;;
     esac
     win_token_file="$code_root/state-api/windows-device.token"
     issue_device "windows" "translate,meta" "$win_token_file"
@@ -1578,7 +1578,7 @@ resolve_web_package() {
         case "$web_product_release" in
             latest) base="$web_product_repo/releases/latest/download" ;;
             v[0-9]*) base="$web_product_repo/releases/download/$web_product_release" ;;
-            *) fail "WUWATERM_WEB_VERSION must be latest or a tag like v0.3.0, not: $web_product_release" ;;
+            *) fail "WUWATERM_WEB_VERSION must be latest or a tag like $DEFAULT_WEB_VERSION, not: $web_product_release" ;;
         esac
         manifest_url="$base/manifest-$variant.json"
         sums_url="$base/SHA256SUMS-$variant"

@@ -503,16 +503,6 @@ def is_rejected_lowercase_single_latin_candidate(
     )
 
 
-def candidate_scalar_length(candidate: DomainKnowledgeCandidate) -> int:
-    """Return the Unicode scalar budget consumed by one candidate."""
-    return (
-        len(candidate.source_surface)
-        + len(candidate.zh)
-        + len(candidate.en)
-        + len(candidate.context_gloss)
-    )
-
-
 @dataclass(frozen=True)
 class NormalizedTextIndex:
     """Normalized text aligned back to original ``(start, end)`` spans."""
