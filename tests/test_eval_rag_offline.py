@@ -706,4 +706,377 @@ def test_rag_offline_bench_workflow_manual_cases_support() -> None:
     raw_text = wf_path.read_text(encoding="utf-8")
     assert '--cases "$CASES_FILE"' in raw_text
 
+    # Three-arm hybrid cases run with the gated dense profile flags.
+    assert "--mode hybrid" in raw_text
+    for flag in (
+        "--dense-abs-floor",
+        "--dense-margin-floor",
+        "--dense-margin-scale",
+        "--dense-solo-abs-floor",
+        "--dense-solo-margin-floor",
+    ):
+        assert flag in raw_text
+    assert "hybrid_lex_graph_dense" in raw_text  # telemetry step reads the arm
 
+    # WutheringData is pinned to the commit the cases dataset declares.
+    assert "wutheringdata_commit" in raw_text
+    assert "git checkout --detach" in raw_text
+    assert "ACTIVE_SOURCE_PROFILE" in raw_text
+
+    # Per-model gate presets live in the matrix so the report can record them.
+    assert "dense_solo_margin_floor" in raw_text
+    assert "0.84" in raw_text  # e5-small absolute cosine floor preset
+
+
+
+
+def _player_case(
+    *,
+    case_id: str,
+    category: str,
+    expected: tuple[str, ...] = (),
+    forbidden: tuple[str, ...] = (),
+    answerable: bool = True,
+) -> eval_rag_offline.PlayerQueryCase:
+    relevance = {entity_id: 3 for entity_id in expected}
+    return eval_rag_offline.PlayerQueryCase(
+        case_id=case_id,
+        category=category,
+        query="query",
+        direction="zh->en",
+        expected_entity_ids=expected,
+        relevance=relevance,
+        forbidden_entity_ids=forbidden,
+        answerable=answerable,
+        rationale="unit-test",
+        annotator="synthetic-test (unit)",
+    )
+
+
+def test_prompt_precision_and_disambiguation_helpers() -> None:
+    """Prompt precision and Top-1 disambiguation have explicit positive and negative cases."""
+    # prompt_precision = |P ∩ E| / |P|, None when nothing was injected.
+    assert eval_rag_offline.prompt_candidate_precision([], ["a"]) is None
+    assert eval_rag_offline.prompt_candidate_precision(["a"], ["a"]) == 1.0
+    assert eval_rag_offline.prompt_candidate_precision(["a", "b"], ["a"]) == 0.5
+    assert eval_rag_offline.prompt_candidate_precision(["a", "b", "c"], ["a"]) == pytest.approx(
+        1 / 3
+    )
+    assert eval_rag_offline.prompt_candidate_precision(["x"], ["a"]) == 0.0
+
+    # Top-1 disambiguation: the target must outrank every forbidden entity.
+    assert (
+        eval_rag_offline.disambiguation_target_ranked_first(
+            ["resonator:1", "resonator:2"], ["resonator:1"], ["resonator:2"]
+        )
+        is True
+    )
+    assert (
+        eval_rag_offline.disambiguation_target_ranked_first(
+            ["resonator:2", "resonator:1"], ["resonator:1"], ["resonator:2"]
+        )
+        is False
+    )
+    # Absent forbidden entity does not penalise the case.
+    assert (
+        eval_rag_offline.disambiguation_target_ranked_first(
+            ["resonator:1"], ["resonator:1"], ["resonator:2"]
+        )
+        is True
+    )
+    # Absent target fails even with no forbidden entity injected.
+    assert (
+        eval_rag_offline.disambiguation_target_ranked_first(
+            [], ["resonator:1"], ["resonator:2"]
+        )
+        is False
+    )
+
+    # Bucket rules hold for both the v1 and the v2 category shapes.
+    v1_unanswerable = _player_case(
+        case_id="ua-01", category="unanswerable", answerable=False
+    )
+    assert eval_rag_offline.is_unanswerable_bucket_case(v1_unanswerable) is True
+    v2_hard_negative = _player_case(
+        case_id="hn-01", category="hard_negative_unanswerable", answerable=False
+    )
+    assert eval_rag_offline.is_unanswerable_bucket_case(v2_hard_negative) is True
+    v1_homograph = _player_case(
+        case_id="hw-01",
+        category="homograph_common_word",
+        forbidden=("resonator:5050",),
+        answerable=False,
+    )
+    assert eval_rag_offline.is_unanswerable_bucket_case(v1_homograph) is False
+    assert eval_rag_offline.is_disambiguation_case(v1_homograph) is False
+
+    v2_ambiguity = _player_case(
+        case_id="ad-01",
+        category="ambiguous_shorthand_disambiguation",
+        expected=("resonator:1",),
+        forbidden=("resonator:2",),
+    )
+    assert eval_rag_offline.is_disambiguation_case(v2_ambiguity) is True
+    # A v1 answerable case that pins both sets is a disambiguation case too.
+    v1_relation = _player_case(
+        case_id="er-06",
+        category="entity_relation",
+        expected=("area:1",),
+        forbidden=("area:2",),
+    )
+    assert eval_rag_offline.is_disambiguation_case(v1_relation) is True
+    plain_answerable = _player_case(
+        case_id="ns-01", category="nickname_slang", expected=("resonator:1",)
+    )
+    assert eval_rag_offline.is_disambiguation_case(plain_answerable) is False
+
+
+def test_cases_hybrid_three_arm_isolated_end_to_end(tmp_path: Path) -> None:
+    """--cases --mode hybrid runs three isolated arms and reports the new metrics."""
+    terms_db, kb_db = eval_rag_offline._build_synthetic_fixture(tmp_path / "db")
+    cases_path = _write_synthetic_cases_file(tmp_path / "cases.json")
+    json_out = tmp_path / "cases_hybrid.json"
+    md_out = tmp_path / "cases_hybrid.md"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--terms-db",
+            str(terms_db),
+            "--knowledge-db",
+            str(kb_db),
+            "--cases",
+            str(cases_path),
+            "--mode",
+            "hybrid",
+            "--fake-encoder",
+            "--vec-dim",
+            "64",
+            "--iterations",
+            "1",
+            "--min-latency-samples",
+            "10",
+            "--strict",
+            "--format",
+            "json",
+            "--json-out",
+            str(json_out),
+            "--markdown-out",
+            str(md_out),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert proc.stderr == ""
+    report = json.loads(proc.stdout)
+    assert report == json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["retrieval_mode"] == "hybrid"
+    assert report["schema_version"] == eval_rag_offline.CASES_SCHEMA_VERSION
+    assert report["gates_passed"] is True
+    assert report["arms_order"] == [
+        "lexical_only",
+        "lexical_graph",
+        "hybrid_lex_graph_dense",
+    ]
+    assert set(report["arms"]) == set(report["arms_order"])
+
+    arms = report["arms"]
+    hybrid = arms["hybrid_lex_graph_dense"]
+
+    # Three genuinely separate processes.
+    pids = {name: arm["memory_mib"]["pid"] for name, arm in arms.items()}
+    assert len(set(pids.values())) == 3
+    assert os.getpid() not in pids.values()
+    assert all(arm["memory_mib"]["isolated_process"] is True for arm in arms.values())
+    assert arms["lexical_only"]["memory_mib"]["graph_loaded"] is False
+    assert arms["lexical_graph"]["memory_mib"]["graph_loaded"] is True
+    assert hybrid["memory_mib"]["graph_loaded"] is True
+
+    # Only the hybrid arm carries dense telemetry and a vector index.
+    assert arms["lexical_only"]["dense_gate"] is None
+    assert arms["lexical_graph"]["dense_gate"] is None
+    dense = hybrid["dense_gate"]
+    assert dense["profile"]["abs_floor"] > 0.0
+    assert dense["background_top_k"] == eval_rag_offline.DEFAULT_DENSE_BACKGROUND_TOP_K
+    assert dense["vector"]["model_id"] == "fake-hash-ngram-v1"
+    assert dense["vector"]["dim"] == 64
+    assert dense["cases_with_any_dense_hit"] > 0
+    # Every dense candidate is scored against the query's own background median.
+    for case_record in dense["cases"]:
+        assert case_record["top_margin"] == pytest.approx(
+            case_record["top_cosine"] - case_record["background_median"], abs=1e-5
+        )
+    assert report["dense_gate"]["enabled"] is True
+    assert report["dense_gate"]["encoder"]["kind"] == "fake"
+
+    # Prompt precision and injection coverage on the answerable cases.
+    for arm in arms.values():
+        precision = arm["ir_metrics"]["prompt_precision"]
+        assert 0.0 <= precision["mean"] <= 1.0
+        assert 0.0 <= precision["ci95_low"] <= precision["mean"] <= precision["ci95_high"] <= 1.0
+        coverage = precision["injection_coverage"]
+        assert coverage["total"] == 4  # four answerable cases in the fixture
+        assert coverage["hits"] <= coverage["total"]
+        assert precision["scored_cases"] == coverage["hits"]
+
+        # The fixture's entity_relation case pins an expected and a forbidden
+        # entity, so it triggers the disambiguation metric.
+        disambiguation = arm["disambiguation"]
+        assert disambiguation["total"] == 1
+        assert disambiguation["top1_accuracy"]["rate"] in (0.0, 1.0)
+        assert disambiguation["forbidden_prompt_rate"]["rate"] in (0.0, 1.0)
+        assert len(disambiguation["cases"]) == 1
+
+        # Unanswerable bucket vs forbidden bucket stay separated.
+        assert arm["safety"]["unanswerable"]["total"] == 1
+        assert arm["safety"]["forbidden_entity"]["total"] == 2
+
+        # Latency and memory are collected per arm.
+        assert arm["latency_ms"]["query_p95_ms"] >= arm["latency_ms"]["query_p50_ms"] >= 0.0
+        assert arm["memory_mib"]["peak_rss_mib"] > 0.0
+
+    # Hybrid-vs-lexical deltas are reported next to the lexical-vs-graph ones.
+    comparison = report["comparison"]
+    assert "hybrid_minus_lexical_graph" in comparison
+    assert "hybrid_minus_lexical_only" in comparison
+    assert set(comparison["hybrid_minus_lexical_graph"]["ir_mean_delta"]) == {
+        "recall_at_1",
+        "recall_at_3",
+        "recall_at_5",
+        "recall_at_10",
+        "mrr",
+        "ndcg_at_10",
+    }
+    assert "prompt_precision_mean_delta" in comparison["hybrid_minus_lexical_graph"]
+
+    # Markdown report names all three arms plus the new sections.
+    md = md_out.read_text(encoding="utf-8")
+    assert "lexical_only" in md and "lexical_graph" in md
+    assert "hybrid_lex_graph_dense" in md
+    assert "prompt_precision" in md
+    assert "消歧" in md
+    assert "稠密门禁分布" in md
+    assert "P50" in md and "P95" in md and "RSS" in md
+
+
+def test_cases_hybrid_rejects_missing_encoder_spec(tmp_path: Path) -> None:
+    """--mode hybrid without an encoder flag fails closed with exit code 2."""
+    terms_db, kb_db = eval_rag_offline._build_synthetic_fixture(tmp_path / "db")
+    cases_path = _write_synthetic_cases_file(tmp_path / "cases.json")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--terms-db",
+            str(terms_db),
+            "--knowledge-db",
+            str(kb_db),
+            "--cases",
+            str(cases_path),
+            "--mode",
+            "hybrid",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "fake-encoder" in proc.stderr.lower() or "onnx-model" in proc.stderr.lower()
+
+    with pytest.raises(ValueError):
+        eval_rag_offline.evaluate_cases_offline(
+            terms_db_path=terms_db,
+            knowledge_db_path=kb_db,
+            cases_path=cases_path,
+            retrieval_mode="hybrid",
+            min_latency_samples=5,
+        )
+
+
+def test_cases_encoder_spec_round_trips_cli_flags(tmp_path: Path) -> None:
+    """The child process rebuilds the encoder from CLI flags, not live handles."""
+    fake_args = [
+        "--cases",
+        str(tmp_path / "cases.json"),
+        "--mode",
+        "hybrid",
+        "--fake-encoder",
+        "--vec-dim",
+        "64",
+        "--model-id",
+        "custom-hash",
+    ]
+    args = eval_rag_offline._parse_args(fake_args)
+    spec = eval_rag_offline.CasesEncoderSpec.from_namespace(args)
+    assert spec.use_fake_encoder is True
+    assert spec.resolved_model_id() == "custom-hash"
+    cli = spec.to_cli_args()
+    assert "--fake-encoder" in cli
+    assert cli[cli.index("--vec-dim") + 1] == "64"
+    rebuilt = eval_rag_offline.CasesEncoderSpec.from_namespace(
+        eval_rag_offline._parse_args(["--cases", "x.json", *cli])
+    )
+    assert rebuilt == spec
+    assert rebuilt.build().dim == 64
+
+    with pytest.raises(ValueError):
+        eval_rag_offline.CasesEncoderSpec()
+    with pytest.raises(ValueError):
+        eval_rag_offline.CasesEncoderSpec(
+            use_fake_encoder=True, onnx_model=tmp_path / "model.onnx"
+        )
+
+    # Dense profile resolution: preset by model family, overridden per floor.
+    preset_args = eval_rag_offline._parse_args(
+        ["--cases", "x.json", "--mode", "hybrid", "--fake-encoder"]
+    )
+    assert (
+        eval_rag_offline._resolve_dense_profile_from_args(preset_args).abs_floor
+        == eval_rag_offline.DENSE_GATE_PROFILES["fake_hash"].abs_floor
+    )
+    e5_args = eval_rag_offline._parse_args(
+        [
+            "--cases",
+            "x.json",
+            "--mode",
+            "hybrid",
+            "--onnx-model",
+            str(tmp_path / "model.int8.onnx"),
+            "--model-id",
+            "intfloat/multilingual-e5-small",
+        ]
+    )
+    assert (
+        eval_rag_offline._resolve_dense_profile_from_args(e5_args).abs_floor
+        == eval_rag_offline.DENSE_GATE_PROFILES["e5"].abs_floor
+    )
+    overridden = eval_rag_offline._resolve_dense_profile_from_args(
+        eval_rag_offline._parse_args(
+            [
+                "--cases",
+                "x.json",
+                "--mode",
+                "hybrid",
+                "--fake-encoder",
+                "--dense-abs-floor",
+                "0.42",
+                "--dense-solo-margin-floor",
+                "0.33",
+                "--dense-top-k",
+                "24",
+            ]
+        )
+    )
+    assert overridden.abs_floor == 0.42
+    assert overridden.solo_margin_floor == 0.33
+    assert (
+        eval_rag_offline._parse_args(
+            ["--cases", "x.json", "--dense-top-k", "24"]
+        ).dense_top_k
+        == 24
+    )

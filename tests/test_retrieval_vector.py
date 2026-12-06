@@ -17,7 +17,9 @@ from scripts.eval_rag_offline import _build_synthetic_fixture
 from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
 from wuwaterm.knowledge_db import compute_terms_db_revision
 from wuwaterm.retrieval_vector import (
+    DENSE_GATE_PROFILES,
     VEC_SCHEMA_VERSION,
+    DenseGateProfile,
     DeterministicHashEncoder,
     FaissVectorBackend,
     Int8MemmapVectorBackend,
@@ -26,6 +28,7 @@ from wuwaterm.retrieval_vector import (
     VectorBackendUnavailableError,
     VectorHit,
     VectorIndexMetadataError,
+    assess_dense_hits,
     compute_file_sha256,
     hybrid_fuse_candidates,
     open_vector_backend,
@@ -1066,3 +1069,420 @@ def test_build_knowledge_vectors_cli_forwards_onnx_pooling(
     assert rc == 0
     assert captured["pooling"] == "last_token"
     assert captured["dim"] == 8
+
+
+def _dense_candidate(
+    *,
+    entity_id: str,
+    surface: str,
+    zh: str,
+    en: str,
+    entity_type: str,
+    score: float,
+) -> DomainKnowledgeCandidate:
+    return DomainKnowledgeCandidate(
+        entity_id=entity_id,
+        source_surface=surface,
+        zh=zh,
+        en=en,
+        entity_type=entity_type,
+        trust_tier="official_authoritative",
+        retrieval_channel="dense_semantic",
+        evidence_tier="dense_semantic",
+        score=score,
+        lock_eligible=False,
+    )
+
+
+def test_dense_gate_profile_presets_floors_and_validation() -> None:
+    default = DENSE_GATE_PROFILES["default"]
+    assert default.floors(lex_abstained=False) == (
+        default.abs_floor,
+        default.margin_floor,
+    )
+    assert default.floors(lex_abstained=True) == (
+        default.solo_abs_floor,
+        default.solo_margin_floor,
+    )
+    # Solo floors are never looser than the fused floors.
+    for profile in DENSE_GATE_PROFILES.values():
+        assert profile.solo_abs_floor >= profile.abs_floor
+        assert profile.solo_margin_floor >= profile.margin_floor
+        assert profile.margin_scale > 0.0
+
+    # Anisotropic e5-family models need the highest absolute floor.
+    assert (
+        DenseGateProfile.for_model_family("intfloat/multilingual-e5-small").abs_floor
+        > DENSE_GATE_PROFILES["bge_m3"].abs_floor
+    )
+    assert (
+        DenseGateProfile.for_model_family("Qwen/Qwen3-Embedding-0.6B")
+        is DENSE_GATE_PROFILES["qwen3"]
+    )
+    assert (
+        DenseGateProfile.for_model_family("BAAI/bge-m3")
+        is DENSE_GATE_PROFILES["bge_m3"]
+    )
+    assert (
+        DenseGateProfile.for_model_family("fake-hash-ngram-v1")
+        is DENSE_GATE_PROFILES["fake_hash"]
+    )
+    assert (
+        DenseGateProfile.for_model_family("some/unknown-encoder")
+        is DENSE_GATE_PROFILES["default"]
+    )
+
+    # Round-trips through dict form (the report and CLI-override shape).
+    assert DenseGateProfile.from_dict(default.to_dict()) == default
+    assert DenseGateProfile.from_dict({"abs_floor": 0.4}).abs_floor == 0.4
+    assert (
+        DenseGateProfile.from_dict({"abs_floor": "0.5"}).abs_floor == 0.5
+    )
+
+    for bad in (
+        {"margin_scale": 0.0},
+        {"margin_scale": -0.1},
+        {"margin_floor": -0.01},
+        {"solo_margin_floor": -0.01},
+        {"abs_floor": 1.5},
+        {"solo_abs_floor": -2.0},
+    ):
+        with pytest.raises(ValueError):
+            DenseGateProfile(**bad)
+    with pytest.raises(ValueError):
+        DenseGateProfile.from_dict({"abs_floor": "not-a-number"})
+
+
+def test_dense_gate_uses_background_median_and_peak_margin() -> None:
+    # Descending raw cosines; the background median comes from ranks 2..m.
+    hits = [
+        VectorHit(entity_id="e:top", score=0.62, source_surface="top"),
+        VectorHit(entity_id="e:2", score=0.40, source_surface="two"),
+        VectorHit(entity_id="e:3", score=0.30, source_surface="three"),
+        VectorHit(entity_id="e:4", score=0.20, source_surface="four"),
+    ]
+    assessment = assess_dense_hits(hits, profile=DenseGateProfile())
+    assert assessment.background_median == pytest.approx(0.30, abs=1e-9)
+    top = assessment.hits[0]
+    assert top.rank == 1
+    assert top.margin == pytest.approx(0.32, abs=1e-9)
+    # clip((margin - margin_floor) / margin_scale, 0, 1)
+    assert top.weight == pytest.approx(min(1.0, (0.32 - 0.10) / 0.25), abs=1e-9)
+    assert top.accepted is True
+    assert assessment.accepted_count == 1
+    assert assessment.rejected_count == 3
+    assert set(assessment.accepted_weights) == {"e:top"}
+    assert assessment.accepted_ranks == {"e:top": 1}
+
+    # A single hit has no background distribution, so its margin is its cosine.
+    solo_single = assess_dense_hits(hits[:1], profile=DenseGateProfile())
+    assert solo_single.background_median == 0.0
+    assert solo_single.hits[0].margin == pytest.approx(0.62, abs=1e-9)
+    assert solo_single.hits[0].accepted is True
+
+    # Duplicate entity ids keep the best score and appear once.
+    deduped = assess_dense_hits(
+        [
+            VectorHit(entity_id="e:dup", score=0.30),
+            VectorHit(entity_id="e:dup", score=0.65),
+            VectorHit(entity_id="e:other", score=0.10),
+        ]
+    )
+    assert [stat.entity_id for stat in deduped.hits] == ["e:dup", "e:other"]
+    assert deduped.hits[0].cosine == pytest.approx(0.65)
+
+    # Empty input is a safe no-op.
+    empty = assess_dense_hits([])
+    assert empty.accepted_count == 0
+    assert empty.top_cosine == 0.0
+    assert empty.to_dict()["accepted_count"] == 0
+
+
+def test_dense_gate_rejects_flat_anisotropic_hits_and_keeps_peaks() -> None:
+    """e5-small returns ~0.72-0.82 for unrelated sentences; flat peaks must not ride in."""
+    e5 = DenseGateProfile.for_model_family("intfloat/multilingual-e5-small")
+    flat = [
+        VectorHit(entity_id=f"resonator:90{i}", score=score, source_surface="")
+        for i, score in enumerate((0.81, 0.80, 0.795, 0.79, 0.78))
+    ]
+    flat_assessment = assess_dense_hits(flat, profile=e5, lex_abstained=False)
+    assert flat_assessment.accepted_count == 0
+    assert flat_assessment.top_cosine > 0.8  # high cosine alone is not enough
+
+    # Same query shape with a real peak clears both floors.
+    peaked = [
+        VectorHit(entity_id="resonator:1505", score=0.93, source_surface="守岸人"),
+        *flat[1:],
+    ]
+    peaked_assessment = assess_dense_hits(peaked, profile=e5, lex_abstained=False)
+    assert [stat.entity_id for stat in peaked_assessment.accepted_hits] == [
+        "resonator:1505"
+    ]
+
+    # Solo (lexical+graph abstained) floors are stricter than the fused ones.
+    borderline = [
+        VectorHit(entity_id="resonator:1505", score=0.86, source_surface="守岸人"),
+        VectorHit(entity_id="resonator:1", score=0.79, source_surface=""),
+        VectorHit(entity_id="resonator:2", score=0.78, source_surface=""),
+    ]
+    assert assess_dense_hits(borderline, profile=e5, lex_abstained=False).accepted_count == 1
+    assert assess_dense_hits(borderline, profile=e5, lex_abstained=True).accepted_count == 0
+
+
+def test_hybrid_fuse_applies_dense_gate_without_legacy_behaviour_change() -> None:
+    lex_glacio = DomainKnowledgeCandidate(
+        entity_id="element:1",
+        source_surface="冷凝",
+        zh="冷凝",
+        en="Glacio",
+        entity_type="element",
+        trust_tier="official_authoritative",
+        retrieval_channel="short_ngram",
+        score=0.02,
+        lock_eligible=False,
+    )
+    profile = DenseGateProfile(
+        abs_floor=0.50,
+        margin_floor=0.10,
+        margin_scale=0.20,
+        solo_abs_floor=0.60,
+        solo_margin_floor=0.15,
+    )
+    text = "千古、东方既白、秋水、霜天与冷凝都在讨论范围里。"
+
+    def dense(entity_id: str, surface: str, score: float) -> DomainKnowledgeCandidate:
+        return _dense_candidate(
+            entity_id=entity_id,
+            surface=surface,
+            zh=surface,
+            en=f"Translation {surface}",
+            entity_type="weapon",
+            score=score,
+        )
+
+    peak = dense("weapon:21020011", "千古", 0.96)
+    flat = dense("weapon:21020012", "东方既白", 0.85)
+    flat_2 = dense("weapon:21020013", "秋水", 0.84)
+
+    # Legacy behaviour is untouched: without a profile every dense candidate
+    # that the isolation layer accepts is still fused.
+    legacy_ids = {
+        cand.entity_id
+        for cand in hybrid_fuse_candidates([lex_glacio], [peak, flat, flat_2], text=text)
+    }
+    assert legacy_ids == {"element:1", "weapon:21020011", "weapon:21020012", "weapon:21020013"}
+
+    gated_ids = {
+        cand.entity_id
+        for cand in hybrid_fuse_candidates(
+            [lex_glacio],
+            [peak, flat, flat_2],
+            text=text,
+            dense_gate=profile,
+        )
+    }
+    # Background median is 0.845: only the genuine peak clears the floors.
+    assert gated_ids == {"element:1", "weapon:21020011"}
+
+    # The margin-derived blend weight decides dense-vs-dense order, while
+    # lexical+graph evidence still outranks any dense-only candidate.
+    weights_call = hybrid_fuse_candidates(
+        [lex_glacio],
+        [
+            dense("weapon:21020011", "千古", 0.98),
+            dense("weapon:21020012", "东方既白", 0.96),
+            dense("weapon:21020013", "秋水", 0.70),
+            dense("weapon:21020014", "霜天", 0.68),
+        ],
+        text=text,
+        dense_gate=profile,
+    )
+    by_id = {cand.entity_id: cand.score for cand in weights_call}
+    assert set(by_id) == {"element:1", "weapon:21020011", "weapon:21020012"}
+    assert by_id["weapon:21020011"] > by_id["weapon:21020012"]
+    assert by_id["element:1"] > by_id["weapon:21020011"]
+    assert all(cand.lock_eligible is False for cand in weights_call)
+
+
+def test_dense_gate_solo_recovery_stays_inside_the_admission_gate() -> None:
+    """A dense hit may only revive an abstained query when the unified gate admits it."""
+    profile = DenseGateProfile(
+        abs_floor=0.40,
+        margin_floor=0.08,
+        margin_scale=0.15,
+        solo_abs_floor=0.55,
+        solo_margin_floor=0.12,
+    )
+    peak = _dense_candidate(
+        entity_id="element:1",
+        surface="冷凝",
+        zh="冷凝",
+        en="Glacio",
+        entity_type="element",
+        score=0.92,
+    )
+
+    # Solo mode + peak + surface present in text + lexical abstained => admitted.
+    recovered = hybrid_fuse_candidates(
+        [],
+        [peak],
+        text="冷凝伤害提升明显。",
+        dense_gate=profile,
+        lex_abstained=True,
+    )
+    assert [cand.entity_id for cand in recovered] == ["element:1"]
+    assert recovered[0].retrieval_channel == "dense_semantic"
+    assert recovered[0].evidence_tier == "dense_semantic"
+    assert recovered[0].lock_eligible is False
+
+    # Same peak, but the lexical channel did NOT abstain => fused path, still fine.
+    fused = hybrid_fuse_candidates(
+        [],
+        [peak],
+        text="冷凝伤害提升明显。",
+        dense_gate=profile,
+        lex_abstained=False,
+    )
+    assert [cand.entity_id for cand in fused] == ["element:1"]
+
+    # Solo mode with a mostly-flat distribution: no revival, zero prompt injection.
+    flat = [
+        _dense_candidate(
+            entity_id=f"resonator:8{i}",
+            surface=surface,
+            zh=surface,
+            en=f"Flat {i}",
+            entity_type="resonator",
+            score=score,
+        )
+        for i, (surface, score) in enumerate(
+            (("守岸人", 0.62), ("相里要", 0.61), ("长离", 0.605), ("忌炎", 0.60))
+        )
+    ]
+    assert (
+        hybrid_fuse_candidates(
+            [],
+            flat,
+            text="守岸人 相里要 长离 忌炎",
+            dense_gate=profile,
+            lex_abstained=True,
+        )
+        == ()
+    )
+
+    # Solo mode with a high peak whose surface is absent from the text: the
+    # unified admission gate still rejects it (no semantic-only revival).
+    absent_surface = _dense_candidate(
+        entity_id="resonator:1505",
+        surface="守岸人",
+        zh="守岸人",
+        en="Shorekeeper",
+        entity_type="resonator",
+        score=0.97,
+    )
+    assert (
+        hybrid_fuse_candidates(
+            [],
+            [absent_surface],
+            text="限定唤取小保底多少抽？",
+            dense_gate=profile,
+            lex_abstained=True,
+        )
+        == ()
+    )
+
+
+def test_dense_gate_keeps_ordinary_word_homograph_and_lock_isolation() -> None:
+    """PR-1 admission gates still run in front of gated dense candidates."""
+    profile = DenseGateProfile(
+        abs_floor=0.40,
+        margin_floor=0.08,
+        margin_scale=0.15,
+        solo_abs_floor=0.55,
+        solo_margin_floor=0.12,
+    )
+    vec_encore = _dense_candidate(
+        entity_id="resonator:1203",
+        surface="Encore",
+        zh="安可",
+        en="Encore",
+        entity_type="resonator",
+        score=0.93,
+    )
+    # Lowercase everyday "encore" is still blocked, even at solo-mode peak score.
+    assert (
+        hybrid_fuse_candidates(
+            [],
+            [vec_encore],
+            text="The audience asked for an encore.",
+            dense_gate=profile,
+            lex_abstained=True,
+        )
+        == ()
+    )
+    # Capitalized proper-noun use is admitted.
+    capitalized = hybrid_fuse_candidates(
+        [],
+        [vec_encore],
+        text="Encore enters the field.",
+        dense_gate=profile,
+        lex_abstained=True,
+    )
+    assert [cand.entity_id for cand in capitalized] == ["resonator:1203"]
+
+    # Single-character CJK homograph still blocked by the unified gate.
+    vec_chun = _dense_candidate(
+        entity_id="resonator:1603",
+        surface="椿",
+        zh="椿",
+        en="Camellya",
+        entity_type="resonator",
+        score=0.95,
+    )
+    assert (
+        hybrid_fuse_candidates(
+            [],
+            [vec_chun],
+            text="今天晚饭吃香椿炒蛋。",
+            dense_gate=profile,
+            lex_abstained=True,
+        )
+        == ()
+    )
+
+    # Official locked surfaces are never re-introduced by a gated dense hit.
+    locked = hybrid_fuse_candidates(
+        [],
+        [
+            _dense_candidate(
+                entity_id="element:1",
+                surface="冷凝",
+                zh="冷凝",
+                en="Glacio",
+                entity_type="element",
+                score=0.94,
+            )
+        ],
+        text="冷凝伤害提升。",
+        locked_surfaces=("冷凝",),
+        dense_gate=profile,
+        lex_abstained=True,
+    )
+    assert locked == ()
+
+    # vector_hits_to_candidates tags dense candidates with the dense evidence tier.
+    converted = vector_hits_to_candidates(
+        [VectorHit(entity_id="element:1", score=0.9, source_surface="冷凝")],
+        {
+            "element:1": {
+                "entity_type": "element",
+                "zh": "冷凝",
+                "en": "Glacio",
+                "trust_tier": "official_authoritative",
+                "context_gloss": "冷凝属性",
+            }
+        },
+        text="冷凝伤害提升。",
+    )
+    assert converted[0].evidence_tier == "dense_semantic"
+    assert converted[0].lock_eligible is False

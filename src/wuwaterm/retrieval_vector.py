@@ -18,6 +18,12 @@ environment with zero extra ML packages installed:
   (RRF) and passes every candidate through ``domain_knowledge`` hard isolation
   so ``lock_eligible`` is always ``False`` and ordinary words / locked spans are
   never injected.
+- ``DenseGateProfile`` + ``assess_dense_hits`` implement the cosine/peak-margin
+  gate that keeps anisotropic embedding models from injecting unrelated dense
+  hits when the lexical+graph channel already abstained: a hit survives only
+  when its raw cosine and its margin over the query's own background median
+  both clear the profile floors, and surviving hits are blended into RRF by a
+  margin-derived weight instead of their raw cosine.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal, Protocol, TypeGuard, runtime_checkable
 
 from .domain_knowledge import (
@@ -63,6 +70,8 @@ LOGGER = logging.getLogger(__name__)
 VEC_SCHEMA_VERSION = "1"
 DEFAULT_VECTOR_DIM = 512
 DEFAULT_RRF_K = 60
+DEFAULT_DENSE_BACKGROUND_TOP_K = 16
+_DENSE_GATE_EPSILON = 1e-9
 SUPPORTED_QUANTIZATIONS: frozenset[str] = frozenset({"int8", "fp32"})
 QuantizationMode = Literal["int8", "fp32"]
 SUPPORTED_ONNX_POOLINGS: frozenset[str] = frozenset({"mean", "cls", "last_token"})
@@ -1499,9 +1508,312 @@ def vector_hits_to_candidates(
                 context_gloss=gloss,
                 lock_eligible=False,
                 matched_source_spans=(),
+                evidence_tier="dense_semantic",
             )
         )
     return tuple(candidates)
+
+
+@dataclass(frozen=True)
+class DenseGateProfile:
+    """Cosine/peak-margin floors for admitting dense hits into hybrid fusion.
+
+    ``abs_floor`` and ``margin_floor`` apply when the lexical+graph channel
+    produced candidates: a dense hit must clear an absolute cosine floor *and*
+    stand ``margin_floor`` above the query's own background cosine median, so a
+    model whose unrelated-sentence cosine sits at 0.80 cannot ride its anisotropy
+    into the prompt. ``solo_abs_floor`` and ``solo_margin_floor`` apply when the
+    lexical+graph channel already abstained; they are deliberately stricter,
+    because a sole dense channel is the only remaining way to resurrect an
+    answer the lexical side declined to give.
+
+    ``margin_scale`` turns the surplus margin into the RRF blend weight
+    ``clip((margin - margin_floor) / margin_scale, 0, 1)``, so a barely-passing
+    hit contributes almost nothing next to a clear one.
+    """
+
+    abs_floor: float = 0.55
+    margin_floor: float = 0.10
+    margin_scale: float = 0.25
+    solo_abs_floor: float = 0.70
+    solo_margin_floor: float = 0.18
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("abs_floor", self.abs_floor),
+            ("margin_floor", self.margin_floor),
+            ("margin_scale", self.margin_scale),
+            ("solo_abs_floor", self.solo_abs_floor),
+            ("solo_margin_floor", self.solo_margin_floor),
+        ):
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise ValueError(f"DenseGateProfile.{name} must be a number")
+            if not math.isfinite(float(value)):
+                raise ValueError(f"DenseGateProfile.{name} must be finite")
+        if not -1.0 <= float(self.abs_floor) <= 1.0:
+            raise ValueError("DenseGateProfile.abs_floor must be within [-1, 1]")
+        if not -1.0 <= float(self.solo_abs_floor) <= 1.0:
+            raise ValueError("DenseGateProfile.solo_abs_floor must be within [-1, 1]")
+        if float(self.margin_floor) < 0.0:
+            raise ValueError("DenseGateProfile.margin_floor must be non-negative")
+        if float(self.solo_margin_floor) < 0.0:
+            raise ValueError("DenseGateProfile.solo_margin_floor must be non-negative")
+        if float(self.margin_scale) <= 0.0:
+            raise ValueError("DenseGateProfile.margin_scale must be positive")
+
+    def floors(self, *, lex_abstained: bool) -> tuple[float, float]:
+        """Return the ``(absolute_cosine_floor, peak_margin_floor)`` pair in force."""
+        if lex_abstained:
+            return float(self.solo_abs_floor), float(self.solo_margin_floor)
+        return float(self.abs_floor), float(self.margin_floor)
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "abs_floor": float(self.abs_floor),
+            "margin_floor": float(self.margin_floor),
+            "margin_scale": float(self.margin_scale),
+            "solo_abs_floor": float(self.solo_abs_floor),
+            "solo_margin_floor": float(self.solo_margin_floor),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, object]) -> DenseGateProfile:
+        base = DENSE_GATE_PROFILES["default"]
+        values: dict[str, float] = {}
+        for field_name in (
+            "abs_floor",
+            "margin_floor",
+            "margin_scale",
+            "solo_abs_floor",
+            "solo_margin_floor",
+        ):
+            raw_value = raw.get(field_name)
+            if raw_value is None:
+                values[field_name] = float(getattr(base, field_name))
+                continue
+            if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float, str)):
+                raise ValueError(
+                    f"DenseGateProfile.{field_name} must be a number: {raw_value!r}"
+                )
+            try:
+                values[field_name] = float(raw_value)
+            except ValueError as exc:
+                raise ValueError(
+                    f"DenseGateProfile.{field_name} must be a number: {raw_value!r}"
+                ) from exc
+        return cls(**values)
+
+    @classmethod
+    def for_model_family(cls, model_id: str) -> DenseGateProfile:
+        """Return the calibration preset for an embedding model family.
+
+        Anisotropic families (``e5``) sit near cosine 0.8 for unrelated
+        sentences, so they need a high absolute floor with a small peak margin;
+        spread-out families (``bge-m3``) keep a low floor. Unknown models get the
+        conservative default.
+        """
+        key = model_id.strip().casefold()
+        if "fake" in key or "hash" in key:
+            return DENSE_GATE_PROFILES["fake_hash"]
+        if "e5" in key:
+            return DENSE_GATE_PROFILES["e5"]
+        if "qwen3" in key or "qwen" in key:
+            return DENSE_GATE_PROFILES["qwen3"]
+        if "bge-m3" in key or "bgem3" in key:
+            return DENSE_GATE_PROFILES["bge_m3"]
+        return DENSE_GATE_PROFILES["default"]
+
+
+DENSE_GATE_PROFILES: Mapping[str, DenseGateProfile] = MappingProxyType(
+    {
+        # Deterministic hash encoder / unknown models: mid-range cosine spread.
+        "default": DenseGateProfile(),
+        # Deterministic character n-gram hash encoder: short-feature cosines stay
+        # low even for real matches, so the absolute floor is only a liveness check.
+        "fake_hash": DenseGateProfile(
+            abs_floor=0.20,
+            margin_floor=0.06,
+            margin_scale=0.18,
+            solo_abs_floor=0.35,
+            solo_margin_floor=0.12,
+        ),
+        # intfloat/multilingual-e5-small: unrelated-sentence cosine 0.72-0.82.
+        "e5": DenseGateProfile(
+            abs_floor=0.84,
+            margin_floor=0.035,
+            margin_scale=0.08,
+            solo_abs_floor=0.88,
+            solo_margin_floor=0.06,
+        ),
+        # Qwen/Qwen3-Embedding-0.6B: instruction-tuned, wider spread than e5.
+        "qwen3": DenseGateProfile(
+            abs_floor=0.55,
+            margin_floor=0.06,
+            margin_scale=0.15,
+            solo_abs_floor=0.68,
+            solo_margin_floor=0.10,
+        ),
+        # BAAI/bge-m3: low unrelated-sentence cosine, clear peaks.
+        "bge_m3": DenseGateProfile(
+            abs_floor=0.50,
+            margin_floor=0.05,
+            margin_scale=0.12,
+            solo_abs_floor=0.62,
+            solo_margin_floor=0.08,
+        ),
+    }
+)
+
+
+@dataclass(frozen=True)
+class DenseHitGateStat:
+    """Per-hit gate decision: raw cosine, peak margin, blend weight and verdict."""
+
+    entity_id: str
+    rank: int
+    cosine: float
+    margin: float
+    weight: float
+    accepted: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "entity_id": self.entity_id,
+            "rank": self.rank,
+            "cosine": round(self.cosine, 6),
+            "margin": round(self.margin, 6),
+            "weight": round(self.weight, 6),
+            "accepted": self.accepted,
+        }
+
+
+@dataclass(frozen=True)
+class DenseGateAssessment:
+    """Distribution-aware verdict for one query's dense hit list."""
+
+    profile: DenseGateProfile
+    lex_abstained: bool
+    background_median: float
+    hits: tuple[DenseHitGateStat, ...]
+
+    @property
+    def top_cosine(self) -> float:
+        return self.hits[0].cosine if self.hits else 0.0
+
+    @property
+    def accepted_hits(self) -> tuple[DenseHitGateStat, ...]:
+        return tuple(stat for stat in self.hits if stat.accepted)
+
+    @property
+    def accepted_count(self) -> int:
+        return len(self.accepted_hits)
+
+    @property
+    def rejected_count(self) -> int:
+        return len(self.hits) - self.accepted_count
+
+    @property
+    def accepted_weights(self) -> Mapping[str, float]:
+        """Blend weight per accepted entity id (empty when nothing survived)."""
+        return MappingProxyType(
+            {stat.entity_id: stat.weight for stat in self.accepted_hits}
+        )
+
+    @property
+    def accepted_ranks(self) -> Mapping[str, int]:
+        """Dense rank per accepted entity id, renumbered over survivors only."""
+        return MappingProxyType(
+            {
+                stat.entity_id: rank
+                for rank, stat in enumerate(self.accepted_hits, start=1)
+            }
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        abs_floor, margin_floor = self.profile.floors(lex_abstained=self.lex_abstained)
+        return {
+            "lex_abstained": self.lex_abstained,
+            "profile": self.profile.to_dict(),
+            "effective_abs_floor": abs_floor,
+            "effective_margin_floor": margin_floor,
+            "background_median": round(self.background_median, 6),
+            "top_cosine": round(self.top_cosine, 6),
+            "top_margin": round(
+                self.top_cosine - self.background_median, 6
+            ),
+            "hit_count": len(self.hits),
+            "accepted_count": self.accepted_count,
+            "rejected_count": self.rejected_count,
+            "hits": [stat.to_dict() for stat in self.hits],
+        }
+
+
+def _dense_background_median(sorted_desc_cosines: Sequence[float]) -> float:
+    """Median of the *background* tail (rank 2..m) of a descending cosine list."""
+    if len(sorted_desc_cosines) < 2:
+        return 0.0
+    tail = sorted(float(value) for value in sorted_desc_cosines[1:])
+    mid = len(tail) // 2
+    if len(tail) % 2 == 1:
+        return tail[mid]
+    return (tail[mid - 1] + tail[mid]) / 2.0
+
+
+def assess_dense_hits(
+    hits: Sequence[VectorHit],
+    *,
+    profile: DenseGateProfile | None = None,
+    lex_abstained: bool = False,
+) -> DenseGateAssessment:
+    """Apply the cosine/peak-margin gate to one query's raw dense hits.
+
+    ``hits`` is the raw ``top_k`` backend output (deduplicated by ``entity_id``,
+    best score wins). The background median is taken over ranks 2..m so the
+    single best hit cannot define its own baseline; with ``m <= 1`` the median is
+    0.0. A hit is accepted when both the effective absolute cosine floor and the
+    peak margin floor are cleared. The same function backs
+    ``hybrid_fuse_candidates``, so report numbers and fusion decisions agree.
+    """
+    active_profile = profile if profile is not None else DENSE_GATE_PROFILES["default"]
+    deduped: dict[str, VectorHit] = {}
+    for hit in hits:
+        if not isinstance(hit, VectorHit):
+            continue
+        existing = deduped.get(hit.entity_id)
+        if existing is None or float(hit.score) > float(existing.score):
+            deduped[hit.entity_id] = hit
+    ordered = sorted(
+        deduped.values(),
+        key=lambda item: (-float(item.score), item.entity_id, item.source_surface),
+    )
+    cosines = [float(hit.score) for hit in ordered]
+    background_median = _dense_background_median(cosines)
+    abs_floor, margin_floor = active_profile.floors(lex_abstained=lex_abstained)
+
+    stats: list[DenseHitGateStat] = []
+    for rank, cosine in enumerate(cosines, start=1):
+        margin = cosine - background_median
+        accepted = (
+            cosine >= abs_floor - _DENSE_GATE_EPSILON
+            and margin >= margin_floor - _DENSE_GATE_EPSILON
+        )
+        weight = (margin - margin_floor) / float(active_profile.margin_scale)
+        stats.append(
+            DenseHitGateStat(
+                entity_id=ordered[rank - 1].entity_id,
+                rank=rank,
+                cosine=cosine,
+                margin=margin,
+                weight=min(1.0, max(0.0, weight)),
+                accepted=accepted,
+            )
+        )
+    return DenseGateAssessment(
+        profile=active_profile,
+        lex_abstained=bool(lex_abstained),
+        background_median=background_median,
+        hits=tuple(stats),
+    )
 
 
 def hybrid_fuse_candidates(
@@ -1516,12 +1828,26 @@ def hybrid_fuse_candidates(
     max_scalars: int = DEFAULT_MAX_SCALARS,
     lexical_weight: float = 1.0,
     vector_weight: float = 0.85,
+    dense_gate: DenseGateProfile | None = None,
+    lex_abstained: bool | None = None,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Deterministic RRF fusion of lexical and vector candidates.
 
     Strictly preserves ``lock_eligible=False`` and delegates final isolation,
     ordinary-word (single-char CJK + lowercase Latin overlap), lock-collision,
     and scalar-budget enforcement to ``domain_knowledge``.
+
+    With ``dense_gate`` set, the dense channel is gated before fusion:
+    ``S_hybrid(e) = S_lex+graph(e) + vector_weight * margin_weight(e) /
+    (k + dense_rank(e))``, where ``margin_weight`` is
+    ``clip((margin - margin_floor) / margin_scale, 0, 1)`` from
+    ``assess_dense_hits``. Hits below the profile floors are dropped, so a dense
+    hit can never outrank the lexical+graph channel on raw cosine alone.
+    ``lex_abstained=True`` switches to the stricter solo floors and survives only
+    so the surviving dense candidates still pass through
+    ``evaluate_knowledge_admission`` via the isolation helpers below. When
+    ``lex_abstained`` is ``None`` it is inferred as "the lexical+graph channel
+    produced no candidates".
     """
     if k <= 0:
         raise ValueError("RRF k must be positive")
@@ -1556,14 +1882,37 @@ def hybrid_fuse_candidates(
         if cand.entity_id not in chosen_base:
             chosen_base[cand.entity_id] = cand
 
-    for rank, cand in enumerate(valid_vec, start=1):
+    dense_terms: list[tuple[int, float, DomainKnowledgeCandidate]]
+    if dense_gate is None:
+        dense_terms = [
+            (rank, 1.0, cand) for rank, cand in enumerate(valid_vec, start=1)
+        ]
+    else:
+        assessment = assess_dense_hits(
+            [
+                VectorHit(entity_id=cand.entity_id, score=float(cand.score))
+                for cand in valid_vec
+            ],
+            profile=dense_gate,
+            lex_abstained=(not valid_lex if lex_abstained is None else lex_abstained),
+        )
+        weights = assessment.accepted_weights
+        ranks = assessment.accepted_ranks
+        dense_terms = [
+            (ranks[cand.entity_id], weights[cand.entity_id], cand)
+            for cand in valid_vec
+            if cand.entity_id in ranks
+        ]
+
+    for dense_rank, margin_weight, cand in dense_terms:
         rrf_scores[cand.entity_id] = rrf_scores.get(cand.entity_id, 0.0) + (
-            vector_weight / (k + rank)
+            vector_weight * margin_weight / (k + dense_rank)
         )
         if cand.entity_id not in chosen_base:
             chosen_base[cand.entity_id] = replace(
                 cand,
                 retrieval_channel="dense_semantic",
+                evidence_tier="dense_semantic",
                 lock_eligible=False,
             )
 

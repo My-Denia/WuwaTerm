@@ -33,8 +33,9 @@ import sys
 import tempfile
 import time
 import tracemalloc
+from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -55,7 +56,10 @@ from wuwaterm.constants import (  # noqa: E402
 from wuwaterm.data_source import SourceProvenance  # noqa: E402
 from wuwaterm.db import connect, initialize, insert_records  # noqa: E402
 from wuwaterm.domain_knowledge import (  # noqa: E402
+    DEFAULT_MAX_CANDIDATES,
+    DEFAULT_MAX_SCALARS,
     build_normalized_index,
+    evaluate_knowledge_admission,
     find_normalized_spans,
     prepare_prompt_domain_knowledge_candidates,
 )
@@ -72,12 +76,17 @@ from wuwaterm.knowledge_db import (  # noqa: E402
 from wuwaterm.models import TermRecord  # noqa: E402
 from wuwaterm.normalize import normalize_text  # noqa: E402
 from wuwaterm.retrieval_vector import (  # noqa: E402
+    DEFAULT_DENSE_BACKGROUND_TOP_K,
     DEFAULT_VECTOR_DIM,
+    DENSE_GATE_PROFILES,
+    DenseGateAssessment,
+    DenseGateProfile,
     DeterministicHashEncoder,
     OnnxInt8TextEncoder,
     QuantizationMode,
     VectorEncoder,
     VectorIndexBackend,
+    assess_dense_hits,
     compute_file_sha256,
     hybrid_fuse_candidates,
     open_vector_backend,
@@ -106,6 +115,21 @@ EXPECTED_PLAYER_QUERY_CATEGORIES: tuple[str, ...] = (
     "entity_relation",
     "unanswerable",
 )
+# Categories that only exist in later dataset revisions (v2+); absence from a
+# frozen dataset is not an error, it just means the metric is not applicable.
+OPTIONAL_PLAYER_QUERY_CATEGORIES: tuple[str, ...] = (
+    "ambiguous_shorthand_disambiguation",
+    "hard_negative_unanswerable",
+    "out_of_domain_unanswerable",
+)
+DISAMBIGUATION_CATEGORY = "ambiguous_shorthand_disambiguation"
+UNANSWERABLE_SUBCATEGORY_ORDER: tuple[str, ...] = (
+    "hard_negative_unanswerable",
+    "out_of_domain_unanswerable",
+    "homograph_common_word",
+)
+CASES_ARM_NAMES_LEXICAL: tuple[str, ...] = ("lexical_only", "lexical_graph")
+CASES_ARM_NAME_HYBRID = "hybrid_lex_graph_dense"
 _CASE_REQUIRED_KEYS: frozenset[str] = frozenset(
     {
         "id",
@@ -399,6 +423,120 @@ class CasesDataset:
     cases: tuple[PlayerQueryCase, ...]
 
 
+@dataclass(frozen=True)
+class CasesEncoderSpec:
+    """How to build the dense encoder for a hybrid cases arm.
+
+    Holds plain data so an isolated child process can rebuild the very same
+    encoder from CLI flags instead of inheriting live ONNX/tokenizer handles.
+    """
+
+    use_fake_encoder: bool = False
+    model_id: str | None = None
+    vec_dim: int = DEFAULT_VECTOR_DIM
+    onnx_model: Path | None = None
+    onnx_tokenizer: Path | None = None
+    onnx_pooling: str = "mean"
+    query_prefix: str = ""
+    passage_prefix: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.use_fake_encoder and self.onnx_model is None:
+            raise ValueError(
+                "--mode hybrid requires either --fake-encoder or --onnx-model"
+            )
+        if self.use_fake_encoder and self.onnx_model is not None:
+            raise ValueError(
+                "--fake-encoder and --onnx-model are mutually exclusive"
+            )
+        if self.onnx_pooling not in ("mean", "cls", "last_token"):
+            raise ValueError(f"unsupported onnx pooling: {self.onnx_pooling!r}")
+        if int(self.vec_dim) <= 0:
+            raise ValueError("vector dim must be positive")
+
+    def build(self) -> VectorEncoder:
+        if self.use_fake_encoder:
+            return DeterministicHashEncoder(
+                dim=int(self.vec_dim),
+                model_id=self.model_id or "fake-hash-ngram-v1",
+            )
+        assert self.onnx_model is not None
+        model_id = self.model_id or self.onnx_model.stem
+        return OnnxInt8TextEncoder(
+            model_path=self.onnx_model,
+            tokenizer_path=self.onnx_tokenizer,
+            model_id=model_id,
+            dim=int(self.vec_dim),
+            query_prefix=self.query_prefix,
+            passage_prefix=self.passage_prefix,
+            pooling=self.onnx_pooling,  # type: ignore[arg-type]
+        )
+
+    def resolved_model_id(self) -> str:
+        if self.model_id:
+            return self.model_id
+        if self.use_fake_encoder:
+            return "fake-hash-ngram-v1"
+        assert self.onnx_model is not None
+        return self.onnx_model.stem
+
+    def to_cli_args(self) -> list[str]:
+        """CLI fragment that rebuilds this encoder in an isolated child process."""
+        args = ["--mode", "hybrid", "--vec-dim", str(int(self.vec_dim))]
+        if self.use_fake_encoder:
+            args.append("--fake-encoder")
+        else:
+            assert self.onnx_model is not None
+            args.extend(["--onnx-model", str(self.onnx_model)])
+            if self.onnx_tokenizer is not None:
+                args.extend(["--onnx-tokenizer", str(self.onnx_tokenizer)])
+            args.extend(["--onnx-pooling", self.onnx_pooling])
+            args.extend(["--query-prefix", self.query_prefix])
+            args.extend(["--passage-prefix", self.passage_prefix])
+        if self.model_id:
+            args.extend(["--model-id", self.model_id])
+        return args
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "fake" if self.use_fake_encoder else "onnx",
+            "model_id": self.resolved_model_id(),
+            "vec_dim": int(self.vec_dim),
+            "onnx_pooling": self.onnx_pooling,
+            "query_prefix": self.query_prefix,
+            "passage_prefix": self.passage_prefix,
+        }
+
+    @classmethod
+    def from_namespace(cls, args: argparse.Namespace) -> CasesEncoderSpec:
+        return cls(
+            use_fake_encoder=bool(getattr(args, "fake_encoder", False)),
+            model_id=getattr(args, "model_id", None),
+            vec_dim=int(getattr(args, "vec_dim", DEFAULT_VECTOR_DIM)),
+            onnx_model=getattr(args, "onnx_model", None),
+            onnx_tokenizer=getattr(args, "onnx_tokenizer", None),
+            onnx_pooling=str(getattr(args, "onnx_pooling", "mean")),
+            query_prefix=str(getattr(args, "query_prefix", "") or ""),
+            passage_prefix=str(getattr(args, "passage_prefix", "") or ""),
+        )
+
+
+def _dense_profile_cli_args(profile: DenseGateProfile) -> list[str]:
+    """Fully spell out a resolved gate profile so a child process uses it verbatim."""
+    return [
+        "--dense-abs-floor",
+        repr(float(profile.abs_floor)),
+        "--dense-margin-floor",
+        repr(float(profile.margin_floor)),
+        "--dense-margin-scale",
+        repr(float(profile.margin_scale)),
+        "--dense-solo-abs-floor",
+        repr(float(profile.solo_abs_floor)),
+        "--dense-solo-margin-floor",
+        repr(float(profile.solo_margin_floor)),
+    ]
+
+
 def load_cases_dataset(path: Path) -> CasesDataset:
     """Load and strictly validate a frozen simulated player query cases JSON file."""
     if not path.is_file():
@@ -639,6 +777,74 @@ def _wilson_ci95(
         "ci95_low": round(max(0.0, center - half), 6),
         "ci95_high": round(min(1.0, center + half), 6),
     }
+
+
+def is_unanswerable_bucket_case(case: PlayerQueryCase) -> bool:
+    """No-answer bucket: unanswerable *and* no forbidden entity to false-hit.
+
+    Cases that name forbidden entities are counted by the forbidden-entity
+    safety bucket instead, so one query cannot be reported in both. This holds
+    for ``v1`` (``unanswerable`` category, empty forbidden lists) and for ``v2``
+    (``hard_negative_unanswerable`` / ``out_of_domain_unanswerable``).
+    """
+    return (not case.answerable) and not case.forbidden_entity_ids
+
+
+def is_disambiguation_case(case: PlayerQueryCase) -> bool:
+    """Cases where the target and a decoy both compete for the same surface.
+
+    Triggered by the v2 ``ambiguous_shorthand_disambiguation`` category, or by
+    any answerable case that pins both an expected and a forbidden entity.
+    """
+    return case.category == DISAMBIGUATION_CATEGORY or (
+        case.answerable
+        and bool(case.expected_entity_ids)
+        and bool(case.forbidden_entity_ids)
+    )
+
+
+def prompt_candidate_precision(
+    prompt_entity_ids: Sequence[str], expected_entity_ids: Sequence[str]
+) -> float | None:
+    """Share of prompt-injected candidates that are actually expected.
+
+    ``|P_q ∩ E_q| / |P_q|``, computed per case. ``None`` when nothing was
+    injected: such a case is excluded from the macro mean and surfaced through
+    the injection-coverage rate instead, so padding the prompt cannot buy recall
+    without being visible here.
+    """
+    if not prompt_entity_ids:
+        return None
+    expected = set(expected_entity_ids)
+    return sum(1 for eid in prompt_entity_ids if eid in expected) / len(
+        prompt_entity_ids
+    )
+
+
+def disambiguation_target_ranked_first(
+    prompt_entity_ids: Sequence[str],
+    expected_entity_ids: Sequence[str],
+    forbidden_entity_ids: Sequence[str],
+) -> bool:
+    """True when an expected entity outranks every forbidden entity.
+
+    ``prompt_entity_ids`` is the injected order. An absent forbidden entity does
+    not count against the case; an absent expected entity does, because nothing
+    useful reached the prompt.
+    """
+    expected = set(expected_entity_ids)
+    forbidden = set(forbidden_entity_ids)
+    expected_positions = [
+        idx for idx, eid in enumerate(prompt_entity_ids) if eid in expected
+    ]
+    if not expected_positions:
+        return False
+    forbidden_positions = [
+        idx for idx, eid in enumerate(prompt_entity_ids) if eid in forbidden
+    ]
+    if not forbidden_positions:
+        return True
+    return min(expected_positions) < min(forbidden_positions)
 
 
 def _build_synthetic_fixture(root: Path) -> tuple[Path, Path]:
@@ -1090,7 +1296,8 @@ def evaluate_offline_rag(
     vector_dim: int = DEFAULT_VECTOR_DIM,
     vector_quantization: QuantizationMode = "int8",
     vector_index_dir: Path | None = None,
-    min_vector_score: float = 0.15,
+    dense_profile: DenseGateProfile | None = None,
+    dense_top_k: int = DEFAULT_DENSE_BACKGROUND_TOP_K,
     negative_cases: tuple[NegativeCase, ...] | None = None,
     positive_cases: tuple[PositiveCase, ...] | None = None,
     graph_cases: tuple[GraphDisambiguationCase, ...] | None = None,
@@ -1210,13 +1417,28 @@ def evaluate_offline_rag(
         )
         if retrieval_mode != "hybrid" or vec_backend is None or active_encoder is None:
             return lex_cands, graph_outcome
+        active_profile = (
+            dense_profile
+            if dense_profile is not None
+            else DENSE_GATE_PROFILES["default"]
+        )
+        lex_abstained = evaluate_knowledge_admission(
+            prepared_text,
+            lex_cands,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+        ).abstained
         q_vecs = active_encoder.encode_queries([prepared_text])
-        hits = vec_backend.search(q_vecs[0], top_k=16) if q_vecs else []
+        hits = (
+            vec_backend.search(q_vecs[0], top_k=max(2, int(dense_top_k)))
+            if q_vecs
+            else []
+        )
         vec_cands = vector_hits_to_candidates(
             hits,
             entity_rows_map,
             text=prepared_text,
-            min_score=min_vector_score,
+            min_score=0.0,
         )
         fused = hybrid_fuse_candidates(
             lex_cands,
@@ -1224,6 +1446,8 @@ def evaluate_offline_rag(
             text=prepared_text,
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
+            dense_gate=active_profile,
+            lex_abstained=lex_abstained,
         )
         return fused, graph_outcome
 
@@ -1629,6 +1853,15 @@ def evaluate_offline_rag(
                 "index_size_mib": vec_index_size_mib,
                 "build_ms": vec_build_ms,
             }
+            report["dense_gate"] = {
+                "profile": (
+                    dense_profile
+                    if dense_profile is not None
+                    else DENSE_GATE_PROFILES["default"]
+                ).to_dict(),
+                "background_top_k": int(dense_top_k),
+                "model_id": vec_meta_dict.get("model_id", ""),
+            }
         return report
     finally:
         if vec_backend is not None:
@@ -1647,6 +1880,8 @@ def run_synthetic_eval(
     vector_backend_name: str = "memmap",
     vector_dim: int = DEFAULT_VECTOR_DIM,
     vector_quantization: QuantizationMode = "int8",
+    dense_profile: DenseGateProfile | None = None,
+    dense_top_k: int = DEFAULT_DENSE_BACKGROUND_TOP_K,
 ) -> dict[str, Any]:
     """Run the self-contained synthetic offline RAG evaluation benchmark."""
     with tempfile.TemporaryDirectory(prefix="wuwaterm-eval-rag-") as tmp:
@@ -1661,6 +1896,8 @@ def run_synthetic_eval(
             vector_backend_name=vector_backend_name,
             vector_dim=vector_dim,
             vector_quantization=vector_quantization,
+            dense_profile=dense_profile,
+            dense_top_k=dense_top_k,
         )
 
 
@@ -1691,10 +1928,27 @@ def _run_cases_arm_in_process(
     dataset: CasesDataset,
     iterations: int = 5,
     min_latency_samples: int = DEFAULT_MIN_LATENCY_SAMPLES,
+    retrieval_mode: str = "lexical",
+    encoder: VectorEncoder | None = None,
+    vector_backend_name: str = "memmap",
+    vector_dim: int = DEFAULT_VECTOR_DIM,
+    vector_quantization: QuantizationMode = "int8",
+    vector_index_dir: Path | None = None,
+    dense_profile: DenseGateProfile | None = None,
+    dense_top_k: int = DEFAULT_DENSE_BACKGROUND_TOP_K,
 ) -> dict[str, Any]:
     """Run one retrieval arm inside a fresh isolated process and collect full-process RSS."""
     iterations = max(1, int(iterations))
     min_latency_samples = max(1, int(min_latency_samples))
+    if retrieval_mode not in ("lexical", "hybrid"):
+        raise ValueError(f"unsupported retrieval_mode: {retrieval_mode!r}")
+    hybrid = retrieval_mode == "hybrid"
+    if hybrid and encoder is None:
+        raise ValueError("a hybrid cases arm requires a vector encoder")
+    active_dense_profile = (
+        dense_profile if dense_profile is not None else DENSE_GATE_PROFILES["default"]
+    )
+    dense_top_k = max(2, int(dense_top_k))
     startup_mem = _process_memory_mib()
 
     translator = SentenceTranslator(terms_db_path)
@@ -1704,6 +1958,10 @@ def _run_cases_arm_in_process(
     kb_reader = KnowledgeBaseReader(
         knowledge_db_path, expected_terms_db_revision=expected_revision
     )
+    vec_temp_dir: tempfile.TemporaryDirectory[str] | None = None
+    vec_backend: VectorIndexBackend | None = None
+    entity_rows_map: dict[str, dict[str, object]] = {}
+    vector_summary: dict[str, Any] | None = None
     try:
         graph_node_count = 0
         graph_edge_count = 0
@@ -1711,6 +1969,164 @@ def _run_cases_arm_in_process(
             graph = kb_reader.entity_graph
             graph_node_count = graph.node_count
             graph_edge_count = graph.edge_count
+
+        if hybrid:
+            from scripts.build_knowledge_vectors import build_knowledge_vectors
+
+            assert encoder is not None
+            kb_sha256 = compute_file_sha256(knowledge_db_path)
+            vec_build_ms = 0.0
+            if vector_index_dir is None:
+                vec_temp_dir = tempfile.TemporaryDirectory(
+                    prefix=f"wuwaterm-cases-vec-{arm_name}-"
+                )
+                resolved_vec_dir = Path(vec_temp_dir.name)
+                t_vec0 = time.perf_counter()
+                build_knowledge_vectors(
+                    knowledge_db_path,
+                    out_dir=resolved_vec_dir,
+                    backend=vector_backend_name,
+                    encoder=encoder,
+                    dim=encoder.dim,
+                    quantization=vector_quantization,
+                )
+                vec_build_ms = round((time.perf_counter() - t_vec0) * 1000.0, 3)
+            else:
+                resolved_vec_dir = vector_index_dir
+            vec_backend = open_vector_backend(
+                resolved_vec_dir,
+                backend=vector_backend_name,
+                expected_knowledge_db_sha256=kb_sha256,
+                expected_terms_db_revision=expected_revision,
+                expected_model_id=encoder.model_id,
+                expected_dim=encoder.dim,
+                expected_quantization=vector_quantization,
+            )
+            if vec_backend is None:
+                raise RuntimeError(
+                    "hybrid cases arm requested but the vector index failed validation"
+                )
+            entity_rows_map = _load_entity_rows_map(knowledge_db_path)
+            vector_summary = {
+                "metadata": vec_backend.metadata.to_dict(),
+                "backend": vector_backend_name,
+                "quantization": vector_quantization,
+                "dim": int(encoder.dim),
+                "model_id": encoder.model_id,
+                "background_top_k": dense_top_k,
+                "index_size_bytes": _vector_artifact_size_bytes(
+                    resolved_vec_dir, vector_backend_name
+                ),
+                "build_ms": vec_build_ms,
+                "dense_gate_profile": active_dense_profile.to_dict(),
+            }
+
+        def dense_stage(
+            text: str,
+            lex_cands: Sequence[Any],
+            *,
+            locked_surfaces: tuple[str, ...],
+            reference_surfaces: tuple[str, ...],
+            max_candidates: int,
+            max_scalars: int,
+        ) -> tuple[tuple[Any, ...], DenseGateAssessment | None]:
+            """Lexical+graph candidates, optionally gated-and-fused with dense hits."""
+            if not hybrid or vec_backend is None or encoder is None:
+                return tuple(lex_cands), None
+            lex_abstained = evaluate_knowledge_admission(
+                text,
+                lex_cands,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=reference_surfaces,
+                max_candidates=max_candidates,
+                max_scalars=max_scalars,
+            ).abstained
+            q_vecs = encoder.encode_queries([text])
+            hits = vec_backend.search(q_vecs[0], top_k=dense_top_k) if q_vecs else []
+            assessment = assess_dense_hits(
+                hits,
+                profile=active_dense_profile,
+                lex_abstained=lex_abstained,
+            )
+            vec_cands = vector_hits_to_candidates(
+                hits, entity_rows_map, text=text, min_score=0.0
+            )
+            fused = hybrid_fuse_candidates(
+                lex_cands,
+                vec_cands,
+                text=text,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=reference_surfaces,
+                max_candidates=max_candidates,
+                max_scalars=max_scalars,
+                dense_gate=active_dense_profile,
+                lex_abstained=lex_abstained,
+            )
+            return fused, assessment
+
+        def run_query_stage(
+            raw_query: str,
+        ) -> tuple[tuple[Any, ...], Any, DenseGateAssessment | None]:
+            """Stage 1: standalone knowledge query retrieval (no official lock suppression)."""
+            cleaned = raw_query.strip()
+            lex_cands, query_graph_out = kb_reader.query_with_diagnostics(
+                cleaned,
+                use_graph=use_graph,
+                max_candidates=CASES_QUERY_TOP_K,
+                max_scalars=CASES_QUERY_MAX_SCALARS,
+            )
+            candidates, assessment = dense_stage(
+                cleaned,
+                lex_cands,
+                locked_surfaces=(),
+                reference_surfaces=(),
+                max_candidates=CASES_QUERY_TOP_K,
+                max_scalars=CASES_QUERY_MAX_SCALARS,
+            )
+            return candidates, query_graph_out, assessment
+
+        def run_prompt_stage(
+            raw_query: str, to_chinese: bool
+        ) -> tuple[tuple[Any, ...], str, tuple[str, ...], DenseGateAssessment | None]:
+            """Stage 2: translation prompt preparation + prompt-level filtering."""
+            prepared = translator.prepare_text(raw_query)
+            locked = translator._lock_terms_with_references(
+                prepared,
+                to_chinese=to_chinese,
+                allow_plural_inflection=to_chinese,
+                allow_nfkc_spelling=True,
+                single_newline_paragraphs=True,
+            )
+            lock_idx = 2 if to_chinese else 1
+            locked_surfaces = tuple(
+                lock[lock_idx]
+                for lock in locked.locks
+                if len(lock) > lock_idx and lock[lock_idx]
+            )
+            ref_surfaces = official_source_surfaces(
+                locked.locks, locked.references, to_chinese=to_chinese
+            )
+            lex_prompt_cands, _prompt_graph_out = kb_reader.query_with_diagnostics(
+                prepared,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=ref_surfaces,
+                use_graph=use_graph,
+            )
+            fused_prompt, assessment = dense_stage(
+                prepared,
+                lex_prompt_cands,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=ref_surfaces,
+                max_candidates=DEFAULT_MAX_CANDIDATES,
+                max_scalars=DEFAULT_MAX_SCALARS,
+            )
+            prompt_candidates = prepare_prompt_domain_knowledge_candidates(
+                prepared,
+                fused_prompt,
+                locked_surfaces=locked_surfaces,
+                reference_surfaces=ref_surfaces,
+            )
+            return prompt_candidates, prepared, locked_surfaces, assessment
 
         answerable_scores: list[dict[str, float]] = []
         scores_by_category: dict[str, list[dict[str, float]]] = {}
@@ -1734,6 +2150,26 @@ def _run_cases_arm_in_process(
         lock_span_conflicts = 0
         per_case_records: list[dict[str, Any]] = []
 
+        # Prompt precision / disambiguation: additive precision metrics that
+        # cannot be bought back by stuffing more candidates into the prompt.
+        answerable_prompt_precisions: list[float] = []
+        answerable_prompt_injection_cases = 0
+        disambiguation_total = 0
+        disambiguation_top1_hits = 0
+        disambiguation_forbidden_prompt_hits = 0
+        disambiguation_details: list[dict[str, Any]] = []
+
+        # Dense gate telemetry (hybrid arm only): raw cosine + peak distribution.
+        dense_cases_with_hits = 0
+        dense_lex_abstained_cases = 0
+        dense_solo_accepted_cases = 0
+        dense_accepted_total = 0
+        dense_rejected_total = 0
+        dense_top_cosines: list[float] = []
+        dense_background_medians: list[float] = []
+        dense_top_margins: list[float] = []
+        dense_case_records: list[dict[str, Any]] = []
+
         for case in dataset.cases:
             if case.category not in category_stats:
                 category_order.append(case.category)
@@ -1752,13 +2188,7 @@ def _run_cases_arm_in_process(
             cat_bucket["total"] += 1
 
             # Stage 1: Standalone knowledge query retrieval (top-10, no official lock suppression).
-            cleaned = case.query.strip()
-            query_candidates, query_graph_out = kb_reader.query_with_diagnostics(
-                cleaned,
-                use_graph=use_graph,
-                max_candidates=CASES_QUERY_TOP_K,
-                max_scalars=CASES_QUERY_MAX_SCALARS,
-            )
+            query_candidates, query_graph_out, query_dense = run_query_stage(case.query)
             for cand in query_candidates:
                 total_query_candidates_checked += 1
                 if cand.lock_eligible is not False:
@@ -1776,38 +2206,8 @@ def _run_cases_arm_in_process(
 
             # Stage 2: Translation prompt preparation + existing prompt filter (no K2 dependency).
             to_chinese = case.direction == "en->zh"
-            prepared = translator.prepare_text(case.query)
-            locked = translator._lock_terms_with_references(
-                prepared,
-                to_chinese=to_chinese,
-                allow_plural_inflection=to_chinese,
-                allow_nfkc_spelling=True,
-                single_newline_paragraphs=True,
-            )
-            lock_idx = 2 if to_chinese else 1
-            locked_surfaces = tuple(
-                lock[lock_idx]
-                for lock in locked.locks
-                if len(lock) > lock_idx and lock[lock_idx]
-            )
-            ref_surfaces = official_source_surfaces(
-                locked.locks, locked.references, to_chinese=to_chinese
-            )
-            raw_prompt_cands, _prompt_graph_out = kb_reader.query_with_diagnostics(
-                prepared,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=ref_surfaces,
-                use_graph=use_graph,
-            )
-            for cand in raw_prompt_cands:
-                if cand.lock_eligible is not False:
-                    lock_eligible_violations += 1
-
-            prompt_candidates = prepare_prompt_domain_knowledge_candidates(
-                prepared,
-                raw_prompt_cands,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=ref_surfaces,
+            prompt_candidates, prepared, locked_surfaces, prompt_dense = run_prompt_stage(
+                case.query, to_chinese
             )
             for cand in prompt_candidates:
                 total_prompt_candidates_checked += 1
@@ -1836,10 +2236,7 @@ def _run_cases_arm_in_process(
                 cat_bucket["unanswerable_count"] += 1
 
             # Separate unanswerable false hits from forbidden-entity false hits.
-            is_unanswerable_bucket = (
-                case.category == "unanswerable"
-                or (not case.answerable and not case.forbidden_entity_ids)
-            )
+            is_unanswerable_bucket = is_unanswerable_bucket_case(case)
             if is_unanswerable_bucket:
                 unanswerable_total += 1
                 if any_query_hit:
@@ -1891,6 +2288,90 @@ def _run_cases_arm_in_process(
                         }
                     )
 
+            if case.answerable:
+                precision = prompt_candidate_precision(
+                    prompt_ids, case.expected_entity_ids
+                )
+                if precision is not None:
+                    answerable_prompt_precisions.append(precision)
+                    answerable_prompt_injection_cases += 1
+
+            if is_disambiguation_case(case):
+                disambiguation_total += 1
+                ranked_first = disambiguation_target_ranked_first(
+                    prompt_ids,
+                    case.expected_entity_ids,
+                    case.forbidden_entity_ids,
+                )
+                if ranked_first:
+                    disambiguation_top1_hits += 1
+                if prompt_forbidden_ids:
+                    disambiguation_forbidden_prompt_hits += 1
+                disambiguation_details.append(
+                    {
+                        "case_id": case.case_id,
+                        "category": case.category,
+                        "expected_entity_ids": list(case.expected_entity_ids),
+                        "forbidden_entity_ids": list(case.forbidden_entity_ids),
+                        "prompt_injected_ids": prompt_ids,
+                        "target_ranked_first": ranked_first,
+                        "forbidden_prompt_ids": prompt_forbidden_ids,
+                    }
+                )
+
+            if prompt_dense is not None:
+                accepted_ids = [
+                    stat.entity_id for stat in prompt_dense.accepted_hits
+                ]
+                rejected_ids = [
+                    stat.entity_id
+                    for stat in prompt_dense.hits
+                    if not stat.accepted
+                ]
+                dense_accepted_total += prompt_dense.accepted_count
+                dense_rejected_total += prompt_dense.rejected_count
+                if prompt_dense.hits:
+                    dense_cases_with_hits += 1
+                    dense_top_cosines.append(prompt_dense.top_cosine)
+                    dense_background_medians.append(
+                        prompt_dense.background_median
+                    )
+                    dense_top_margins.append(
+                        prompt_dense.top_cosine - prompt_dense.background_median
+                    )
+                if prompt_dense.lex_abstained:
+                    dense_lex_abstained_cases += 1
+                    if prompt_dense.accepted_count:
+                        dense_solo_accepted_cases += 1
+                dense_case_records.append(
+                    {
+                        "case_id": case.case_id,
+                        "category": case.category,
+                        "lex_abstained": prompt_dense.lex_abstained,
+                        "top_cosine": round(prompt_dense.top_cosine, 6),
+                        "background_median": round(
+                            prompt_dense.background_median, 6
+                        ),
+                        "top_margin": round(
+                            prompt_dense.top_cosine
+                            - prompt_dense.background_median,
+                            6,
+                        ),
+                        "accepted_ids": accepted_ids,
+                        "rejected_ids": rejected_ids,
+                        "query_stage_lex_abstained": (
+                            query_dense.lex_abstained
+                            if query_dense is not None
+                            else None
+                        ),
+                        "query_stage_accepted_count": (
+                            query_dense.accepted_count
+                            if query_dense is not None
+                            else None
+                        ),
+                    }
+                )
+
             per_case_records.append(
                 {
                     "case_id": case.case_id,
@@ -1912,17 +2393,16 @@ def _run_cases_arm_in_process(
 
         # Latency measurement: deterministic order, single-thread sequential,
         # 1 full-dataset warmup pass + >= min_latency_samples timed samples.
+        # Both stages go through the same closures the metric loop uses, so a
+        # hybrid arm times its own encode/search/gate/fuse work instead of the
+        # lexical-only path.
         samples = [
             (case.query.strip(), case.query, case.direction == "en->zh")
             for case in dataset.cases
         ]
-        for cleaned, _raw_text, _to_zh in samples:
-            _ = kb_reader.query_with_diagnostics(
-                cleaned,
-                use_graph=use_graph,
-                max_candidates=CASES_QUERY_TOP_K,
-                max_scalars=CASES_QUERY_MAX_SCALARS,
-            )
+        for _cleaned, raw_text, to_zh in samples:
+            _ = run_query_stage(raw_text)
+            _ = run_prompt_stage(raw_text, to_zh)
 
         effective_passes = max(
             iterations, math.ceil(min_latency_samples / max(1, len(samples)))
@@ -1930,47 +2410,14 @@ def _run_cases_arm_in_process(
         query_latencies_ms: list[float] = []
         prompt_pipeline_latencies_ms: list[float] = []
         for _ in range(effective_passes):
-            for cleaned, raw_text, to_chinese in samples:
+            for _cleaned, raw_text, to_chinese in samples:
                 tq0 = time.perf_counter()
-                _ = kb_reader.query_with_diagnostics(
-                    cleaned,
-                    use_graph=use_graph,
-                    max_candidates=CASES_QUERY_TOP_K,
-                    max_scalars=CASES_QUERY_MAX_SCALARS,
-                )
+                _ = run_query_stage(raw_text)
                 tq1 = time.perf_counter()
                 query_latencies_ms.append((tq1 - tq0) * 1000.0)
 
                 tp0 = time.perf_counter()
-                prepared = translator.prepare_text(raw_text)
-                locked = translator._lock_terms_with_references(
-                    prepared,
-                    to_chinese=to_chinese,
-                    allow_plural_inflection=to_chinese,
-                    allow_nfkc_spelling=True,
-                    single_newline_paragraphs=True,
-                )
-                lock_idx = 2 if to_chinese else 1
-                locked_surfaces = tuple(
-                    lock[lock_idx]
-                    for lock in locked.locks
-                    if len(lock) > lock_idx and lock[lock_idx]
-                )
-                ref_surfaces = official_source_surfaces(
-                    locked.locks, locked.references, to_chinese=to_chinese
-                )
-                raw_cands, _ = kb_reader.query_with_diagnostics(
-                    prepared,
-                    locked_surfaces=locked_surfaces,
-                    reference_surfaces=ref_surfaces,
-                    use_graph=use_graph,
-                )
-                _ = prepare_prompt_domain_knowledge_candidates(
-                    prepared,
-                    raw_cands,
-                    locked_surfaces=locked_surfaces,
-                    reference_surfaces=ref_surfaces,
-                )
+                _ = run_prompt_stage(raw_text, to_chinese)
                 tp1 = time.perf_counter()
                 prompt_pipeline_latencies_ms.append((tp1 - tp0) * 1000.0)
 
@@ -2028,16 +2475,112 @@ def _run_cases_arm_in_process(
                 "prompt_false_injection_ci95": [p_ci["ci95_low"], p_ci["ci95_high"]],
             }
 
+        unanswerable_by_category: dict[str, Any] = {}
+        for cat in category_order:
+            bucket = category_stats[cat]
+            cat_cases = [c for c in dataset.cases if c.category == cat]
+            if not any(is_unanswerable_bucket_case(c) for c in cat_cases):
+                continue
+            unanswerable_by_category[cat] = {
+                "total": sum(
+                    1 for c in cat_cases if is_unanswerable_bucket_case(c)
+                ),
+                "query_false_hits": bucket["query_any_hit_count"],
+                "prompt_false_injections": bucket["prompt_any_injection_count"],
+            }
+
+        answerable_total = len(answerable_scores)
+        prompt_precision_ci = _bootstrap_mean_ci95(answerable_prompt_precisions)
+        prompt_injection_coverage = _wilson_ci95(
+            answerable_prompt_injection_cases, answerable_total
+        )
+        disambig_top1_ci = _wilson_ci95(disambiguation_top1_hits, disambiguation_total)
+        disambig_forbidden_ci = _wilson_ci95(
+            disambiguation_forbidden_prompt_hits, disambiguation_total
+        )
+
         return {
             "arm": arm_name,
             "use_graph": use_graph,
+            "retrieval_mode": retrieval_mode,
             "cases_evaluated": len(dataset.cases),
             "ir_metrics": {
                 "answerable_count": len(answerable_scores),
                 "ci_method": f"deterministic_bootstrap_percentile_95(seed={BOOTSTRAP_SEED},resamples={BOOTSTRAP_RESAMPLES})",
                 "overall": _aggregate_ir_metrics(answerable_scores),
                 "by_category": ir_by_category,
+                "prompt_precision": {
+                    "definition": "macro_mean_over_answerable_cases_with_non_empty_prompt_injection_of_|P_q_inter_E_q|/|P_q|",
+                    "mean": prompt_precision_ci["mean"],
+                    "ci95_low": prompt_precision_ci["ci95_low"],
+                    "ci95_high": prompt_precision_ci["ci95_high"],
+                    "scored_cases": len(answerable_prompt_precisions),
+                    "injection_coverage": {
+                        "hits": answerable_prompt_injection_cases,
+                        "total": answerable_total,
+                        "rate": prompt_injection_coverage["rate"],
+                        "ci95": [
+                            prompt_injection_coverage["ci95_low"],
+                            prompt_injection_coverage["ci95_high"],
+                        ],
+                    },
+                },
             },
+            "disambiguation": {
+                "ci_method": "wilson_score_95",
+                "total": disambiguation_total,
+                "trigger": (
+                    f"category == {DISAMBIGUATION_CATEGORY!r} or "
+                    "(answerable and expected_entity_ids and forbidden_entity_ids)"
+                ),
+                "top1_accuracy": {
+                    "hits": disambiguation_top1_hits,
+                    "rate": disambig_top1_ci["rate"],
+                    "ci95": [
+                        disambig_top1_ci["ci95_low"],
+                        disambig_top1_ci["ci95_high"],
+                    ],
+                },
+                "forbidden_prompt_rate": {
+                    "hits": disambiguation_forbidden_prompt_hits,
+                    "rate": disambig_forbidden_ci["rate"],
+                    "ci95": [
+                        disambig_forbidden_ci["ci95_low"],
+                        disambig_forbidden_ci["ci95_high"],
+                    ],
+                },
+                "cases": disambiguation_details,
+            },
+            "dense_gate": (
+                {
+                    "profile": active_dense_profile.to_dict(),
+                    "background_top_k": dense_top_k,
+                    "vector": vector_summary,
+                    "cases_with_any_dense_hit": dense_cases_with_hits,
+                    "lex_abstained_cases": dense_lex_abstained_cases,
+                    "solo_accepted_cases": dense_solo_accepted_cases,
+                    "accepted_hits": dense_accepted_total,
+                    "rejected_hits": dense_rejected_total,
+                    "top_cosine_mean": round(
+                        sum(dense_top_cosines) / max(1, len(dense_top_cosines)), 6
+                    ),
+                    "background_median_mean": round(
+                        sum(dense_background_medians)
+                        / max(1, len(dense_background_medians)),
+                        6,
+                    ),
+                    "top_margin_mean": round(
+                        sum(dense_top_margins) / max(1, len(dense_top_margins)), 6
+                    ),
+                    "top_cosine_p50": round(
+                        _percentile(dense_top_cosines, 50.0), 6
+                    ),
+                    "top_margin_p50": round(_percentile(dense_top_margins, 50.0), 6),
+                    "cases": dense_case_records,
+                }
+                if hybrid
+                else None
+            ),
             "safety": {
                 "ci_method": "wilson_score_95",
                 "unanswerable": {
@@ -2054,6 +2597,7 @@ def _run_cases_arm_in_process(
                         unans_prompt_ci["ci95_low"],
                         unans_prompt_ci["ci95_high"],
                     ],
+                    "by_category": unanswerable_by_category,
                     "cases": unanswerable_hit_details,
                 },
                 "forbidden_entity": {
@@ -2132,6 +2676,10 @@ def _run_cases_arm_in_process(
             "cases": per_case_records,
         }
     finally:
+        if vec_backend is not None:
+            vec_backend.close()
+        if vec_temp_dir is not None:
+            vec_temp_dir.cleanup()
         kb_reader.close()
 
 
@@ -2143,6 +2691,13 @@ def _spawn_cases_arm_worker(
     cases_path: Path,
     iterations: int,
     min_latency_samples: int,
+    retrieval_mode: str = "lexical",
+    encoder_spec: CasesEncoderSpec | None = None,
+    vector_backend_name: str = "memmap",
+    vector_quantization: str = "int8",
+    vector_index_dir: Path | None = None,
+    dense_profile: DenseGateProfile | None = None,
+    dense_top_k: int = DEFAULT_DENSE_BACKGROUND_TOP_K,
 ) -> dict[str, Any]:
     """Run one cases evaluation arm in a fresh isolated Python subprocess."""
     with tempfile.TemporaryDirectory(prefix=f"wuwaterm-cases-{arm_name}-") as tmp:
@@ -2160,11 +2715,27 @@ def _spawn_cases_arm_worker(
             str(iterations),
             "--min-latency-samples",
             str(min_latency_samples),
+            "--vec-backend",
+            vector_backend_name,
+            "--vec-quantization",
+            vector_quantization,
             "--_cases-worker-arm",
             arm_name,
             "--_cases-worker-out",
             str(out_path),
         ]
+        if retrieval_mode == "hybrid":
+            if encoder_spec is None:
+                raise ValueError("a hybrid cases arm requires an encoder spec")
+            cmd.extend(encoder_spec.to_cli_args())
+            cmd.extend(
+                _dense_profile_cli_args(
+                    dense_profile or DENSE_GATE_PROFILES["default"]
+                )
+            )
+            cmd.extend(["--dense-top-k", str(int(dense_top_k))])
+            if vector_index_dir is not None:
+                cmd.extend(["--vector-index-dir", str(vector_index_dir)])
         proc = subprocess.run(
             cmd,
             cwd=ROOT,
@@ -2180,50 +2751,13 @@ def _spawn_cases_arm_worker(
         return json.loads(out_path.read_text(encoding="utf-8"))
 
 
-def evaluate_cases_offline(
-    *,
-    terms_db_path: Path,
-    knowledge_db_path: Path,
-    cases_path: Path,
-    mode: str = "real",
-    retrieval_mode: str = "lexical",
-    iterations: int = 5,
-    min_latency_samples: int = DEFAULT_MIN_LATENCY_SAMPLES,
-) -> dict[str, Any]:
-    """Evaluate a frozen simulated player query cases file with process-isolated arms."""
-    if retrieval_mode != "lexical":
-        raise ValueError(
-            f"--cases currently supports --mode lexical only (got {retrieval_mode!r})"
-        )
-    dataset = load_cases_dataset(cases_path)
-    run_timestamp_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    terms_sha256 = compute_file_sha256(terms_db_path)
-    kb_sha256 = compute_file_sha256(knowledge_db_path)
-    terms_revision = compute_terms_db_revision(terms_db_path)
-    with KnowledgeBaseReader(
-        knowledge_db_path, expected_terms_db_revision=terms_revision
-    ) as reader:
-        kb_metadata = reader.metadata
-
-    arms: dict[str, dict[str, Any]] = {}
-    for arm_name in ("lexical_only", "lexical_graph"):
-        arms[arm_name] = _spawn_cases_arm_worker(
-            arm_name=arm_name,
-            terms_db_path=terms_db_path,
-            knowledge_db_path=knowledge_db_path,
-            cases_path=cases_path,
-            iterations=iterations,
-            min_latency_samples=min_latency_samples,
-        )
-
-    lex_only = arms["lexical_only"]
-    lex_graph = arms["lexical_graph"]
-    comparison: dict[str, Any] = {
-        "ir_delta_graph_minus_lexical": {
+def _arm_delta(new_arm: dict[str, Any], base_arm: dict[str, Any]) -> dict[str, Any]:
+    """Paired deltas between two arms (same dataset, separate processes)."""
+    return {
+        "ir_mean_delta": {
             key: round(
-                lex_graph["ir_metrics"]["overall"][key]["mean"]
-                - lex_only["ir_metrics"]["overall"][key]["mean"],
+                new_arm["ir_metrics"]["overall"][key]["mean"]
+                - base_arm["ir_metrics"]["overall"][key]["mean"],
                 6,
             )
             for key in (
@@ -2235,53 +2769,197 @@ def evaluate_cases_offline(
                 "ndcg_at_10",
             )
         },
+        "prompt_precision_mean_delta": round(
+            new_arm["ir_metrics"]["prompt_precision"]["mean"]
+            - base_arm["ir_metrics"]["prompt_precision"]["mean"],
+            6,
+        ),
+        "disambiguation_top1_accuracy_delta": round(
+            new_arm["disambiguation"]["top1_accuracy"]["rate"]
+            - base_arm["disambiguation"]["top1_accuracy"]["rate"],
+            6,
+        ),
+        "disambiguation_forbidden_prompt_rate_delta": round(
+            new_arm["disambiguation"]["forbidden_prompt_rate"]["rate"]
+            - base_arm["disambiguation"]["forbidden_prompt_rate"]["rate"],
+            6,
+        ),
         "unanswerable_query_false_hit_rate_delta": round(
-            lex_graph["safety"]["unanswerable"]["query_false_hit_rate"]
-            - lex_only["safety"]["unanswerable"]["query_false_hit_rate"],
+            new_arm["safety"]["unanswerable"]["query_false_hit_rate"]
+            - base_arm["safety"]["unanswerable"]["query_false_hit_rate"],
             6,
         ),
         "unanswerable_prompt_false_injection_rate_delta": round(
-            lex_graph["safety"]["unanswerable"]["prompt_false_injection_rate"]
-            - lex_only["safety"]["unanswerable"]["prompt_false_injection_rate"],
+            new_arm["safety"]["unanswerable"]["prompt_false_injection_rate"]
+            - base_arm["safety"]["unanswerable"]["prompt_false_injection_rate"],
             6,
         ),
         "forbidden_query_false_hit_rate_delta": round(
-            lex_graph["safety"]["forbidden_entity"]["query_false_hit_rate"]
-            - lex_only["safety"]["forbidden_entity"]["query_false_hit_rate"],
+            new_arm["safety"]["forbidden_entity"]["query_false_hit_rate"]
+            - base_arm["safety"]["forbidden_entity"]["query_false_hit_rate"],
             6,
         ),
         "forbidden_prompt_false_injection_rate_delta": round(
-            lex_graph["safety"]["forbidden_entity"]["prompt_false_injection_rate"]
-            - lex_only["safety"]["forbidden_entity"]["prompt_false_injection_rate"],
+            new_arm["safety"]["forbidden_entity"][
+                "prompt_false_injection_rate"
+            ]
+            - base_arm["safety"]["forbidden_entity"][
+                "prompt_false_injection_rate"
+            ],
             6,
         ),
         "query_p50_ms_delta": round(
-            lex_graph["latency_ms"]["query_p50_ms"]
-            - lex_only["latency_ms"]["query_p50_ms"],
+            new_arm["latency_ms"]["query_p50_ms"]
+            - base_arm["latency_ms"]["query_p50_ms"],
             3,
         ),
         "query_p95_ms_delta": round(
-            lex_graph["latency_ms"]["query_p95_ms"]
-            - lex_only["latency_ms"]["query_p95_ms"],
+            new_arm["latency_ms"]["query_p95_ms"]
+            - base_arm["latency_ms"]["query_p95_ms"],
             3,
         ),
         "peak_rss_mib_delta": round(
-            lex_graph["memory_mib"]["peak_rss_mib"]
-            - lex_only["memory_mib"]["peak_rss_mib"],
+            new_arm["memory_mib"]["peak_rss_mib"]
+            - base_arm["memory_mib"]["peak_rss_mib"],
             4,
         ),
         "steady_state_rss_mib_delta": round(
-            lex_graph["memory_mib"]["steady_state_rss_mib"]
-            - lex_only["memory_mib"]["steady_state_rss_mib"],
+            new_arm["memory_mib"]["steady_state_rss_mib"]
+            - base_arm["memory_mib"]["steady_state_rss_mib"],
             4,
         ),
     }
 
+
+def evaluate_cases_offline(
+    *,
+    terms_db_path: Path,
+    knowledge_db_path: Path,
+    cases_path: Path,
+    mode: str = "real",
+    retrieval_mode: str = "lexical",
+    iterations: int = 5,
+    min_latency_samples: int = DEFAULT_MIN_LATENCY_SAMPLES,
+    encoder_spec: CasesEncoderSpec | None = None,
+    vector_backend_name: str = "memmap",
+    vector_quantization: str = "int8",
+    vector_index_dir: Path | None = None,
+    dense_profile: DenseGateProfile | None = None,
+    dense_top_k: int = DEFAULT_DENSE_BACKGROUND_TOP_K,
+) -> dict[str, Any]:
+    """Evaluate a frozen simulated player query cases file with process-isolated arms.
+
+    ``--mode lexical`` runs ``lexical_only`` and ``lexical_graph``;
+    ``--mode hybrid`` adds a third ``hybrid_lex_graph_dense`` arm that encodes,
+    gates and fuses dense hits on top of the graph arm. Each arm is its own
+    process, so RSS, P50/P95 and quality metrics never leak between arms.
+    """
+    if retrieval_mode not in ("lexical", "hybrid"):
+        raise ValueError(f"unsupported retrieval_mode: {retrieval_mode!r}")
+    if retrieval_mode == "hybrid" and encoder_spec is None:
+        raise ValueError("hybrid cases mode requires an encoder spec")
+    active_dense_profile = (
+        dense_profile if dense_profile is not None else DENSE_GATE_PROFILES["default"]
+    )
+    dataset = load_cases_dataset(cases_path)
+    run_timestamp_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    terms_sha256 = compute_file_sha256(terms_db_path)
+    kb_sha256 = compute_file_sha256(knowledge_db_path)
+    terms_revision = compute_terms_db_revision(terms_db_path)
+    with KnowledgeBaseReader(
+        knowledge_db_path, expected_terms_db_revision=terms_revision
+    ) as reader:
+        kb_metadata = reader.metadata
+
+    arm_names = list(CASES_ARM_NAMES_LEXICAL)
+    if retrieval_mode == "hybrid":
+        arm_names.append(CASES_ARM_NAME_HYBRID)
+
+    arms: dict[str, dict[str, Any]] = {}
+    for arm_name in arm_names:
+        arm_retrieval_mode = (
+            "hybrid" if arm_name == CASES_ARM_NAME_HYBRID else "lexical"
+        )
+        arms[arm_name] = _spawn_cases_arm_worker(
+            arm_name=arm_name,
+            terms_db_path=terms_db_path,
+            knowledge_db_path=knowledge_db_path,
+            cases_path=cases_path,
+            iterations=iterations,
+            min_latency_samples=min_latency_samples,
+            retrieval_mode=arm_retrieval_mode,
+            encoder_spec=encoder_spec,
+            vector_backend_name=vector_backend_name,
+            vector_quantization=vector_quantization,
+            vector_index_dir=vector_index_dir,
+            dense_profile=active_dense_profile,
+            dense_top_k=dense_top_k,
+        )
+
+    lex_only = arms["lexical_only"]
+    lex_graph = arms["lexical_graph"]
+    graph_delta = _arm_delta(lex_graph, lex_only)
+    comparison: dict[str, Any] = {
+        "ir_delta_graph_minus_lexical": graph_delta["ir_mean_delta"],
+        "prompt_precision_mean_delta": graph_delta[
+            "prompt_precision_mean_delta"
+        ],
+        "disambiguation_top1_accuracy_delta": graph_delta[
+            "disambiguation_top1_accuracy_delta"
+        ],
+        "disambiguation_forbidden_prompt_rate_delta": graph_delta[
+            "disambiguation_forbidden_prompt_rate_delta"
+        ],
+        "unanswerable_query_false_hit_rate_delta": graph_delta[
+            "unanswerable_query_false_hit_rate_delta"
+        ],
+        "unanswerable_prompt_false_injection_rate_delta": graph_delta[
+            "unanswerable_prompt_false_injection_rate_delta"
+        ],
+        "forbidden_query_false_hit_rate_delta": graph_delta[
+            "forbidden_query_false_hit_rate_delta"
+        ],
+        "forbidden_prompt_false_injection_rate_delta": graph_delta[
+            "forbidden_prompt_false_injection_rate_delta"
+        ],
+        "query_p50_ms_delta": graph_delta["query_p50_ms_delta"],
+        "query_p95_ms_delta": graph_delta["query_p95_ms_delta"],
+        "peak_rss_mib_delta": graph_delta["peak_rss_mib_delta"],
+        "steady_state_rss_mib_delta": graph_delta[
+            "steady_state_rss_mib_delta"
+        ],
+    }
+    if CASES_ARM_NAME_HYBRID in arms:
+        hybrid_arm = arms[CASES_ARM_NAME_HYBRID]
+        comparison["hybrid_minus_lexical_graph"] = _arm_delta(hybrid_arm, lex_graph)
+        comparison["hybrid_minus_lexical_only"] = _arm_delta(hybrid_arm, lex_only)
+
     category_counts: dict[str, int] = {}
     direction_counts: dict[str, int] = {}
+    disambiguation_cases = 0
+    unanswerable_bucket_cases = 0
+    unanswerable_subcategory_counts: dict[str, int] = {}
     for case in dataset.cases:
         category_counts[case.category] = category_counts.get(case.category, 0) + 1
         direction_counts[case.direction] = direction_counts.get(case.direction, 0) + 1
+        if is_disambiguation_case(case):
+            disambiguation_cases += 1
+        if is_unanswerable_bucket_case(case):
+            unanswerable_bucket_cases += 1
+            unanswerable_subcategory_counts[case.category] = (
+                unanswerable_subcategory_counts.get(case.category, 0) + 1
+            )
+    unanswerable_subcategory_counts = {
+        cat: unanswerable_subcategory_counts[cat]
+        for cat in (
+            *UNANSWERABLE_SUBCATEGORY_ORDER,
+            *sorted(
+                set(unanswerable_subcategory_counts) - set(UNANSWERABLE_SUBCATEGORY_ORDER)
+            ),
+        )
+        if cat in unanswerable_subcategory_counts
+    }
 
     gates_passed = all(
         arm["lock_isolation_integrity"]["all_lock_eligible_false"]
@@ -2306,6 +2984,14 @@ def evaluate_cases_offline(
             "forbidden_cases": sum(
                 1 for c in dataset.cases if bool(c.forbidden_entity_ids)
             ),
+            "unanswerable_bucket_cases": unanswerable_bucket_cases,
+            "unanswerable_subcategory_counts": unanswerable_subcategory_counts,
+            "disambiguation_cases": disambiguation_cases,
+            "optional_category_counts": {
+                cat: category_counts[cat]
+                for cat in OPTIONAL_PLAYER_QUERY_CATEGORIES
+                if cat in category_counts
+            },
             "category_counts": category_counts,
             "direction_counts": direction_counts,
         },
@@ -2315,6 +3001,16 @@ def evaluate_cases_offline(
             "knowledge_db_sha256": kb_sha256,
             "knowledge_db_metadata": kb_metadata,
         },
+        "dense_gate": {
+            "enabled": retrieval_mode == "hybrid",
+            "profile": active_dense_profile.to_dict(),
+            "background_top_k": int(dense_top_k),
+            "vector_backend": vector_backend_name,
+            "vector_quantization": vector_quantization,
+            "encoder": (
+                encoder_spec.to_dict() if encoder_spec is not None else None
+            ),
+        },
         "environment": {
             "python_version": platform.python_version(),
             "platform": platform.platform(),
@@ -2322,6 +3018,7 @@ def evaluate_cases_offline(
             "cpu_count": os.cpu_count(),
         },
         "arms": arms,
+        "arms_order": arm_names,
         "comparison": comparison,
     }
 
@@ -2340,16 +3037,34 @@ def _fmt_rate_ci(hits: int, total: int, rate: float, ci95: list[float]) -> str:
     )
 
 
+def _arm_columns(report: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """(label, arm) pairs in evaluation order, hybrid arm last when present."""
+    labels = {
+        "lexical_only": "纯词法 (`lexical_only`)",
+        "lexical_graph": "词法 + 图谱 (`lexical_graph`)",
+        CASES_ARM_NAME_HYBRID: "词法 + 图谱 + 门禁稠密 (`hybrid_lex_graph_dense`)",
+    }
+    arms = report["arms"]
+    order = report.get("arms_order") or [
+        name for name in labels if name in arms
+    ]
+    return [(labels[name], arms[name]) for name in order if name in arms]
+
+
 def format_cases_markdown_report(report: dict[str, Any]) -> str:
     """Format a --cases offline RAG evaluation report as Markdown."""
     ds = report["dataset"]
     dbs = report["databases"]
     env = report["environment"]
-    arms = report["arms"]
-    lex = arms["lexical_only"]
-    gr = arms["lexical_graph"]
+    columns = _arm_columns(report)
+    lex = report["arms"]["lexical_only"]
     status = "PASS" if report["gates_passed"] else "FAIL"
+    dense_cfg = report.get("dense_gate") or {}
 
+    isolation_notes = ", ".join(
+        f"{label} 违规 `{arm['lock_isolation_integrity']['lock_eligible_violations']}`"
+        for label, arm in columns
+    )
     lines = [
         f"# WuwaTerm 离线检索评估报告 — {ds['label']}（{report['mode']} / {status}）",
         "",
@@ -2360,18 +3075,41 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
         f"- `terms.db` SHA-256：`{dbs['terms_db_sha256']}`（revision: `{dbs['terms_db_revision']}`）",
         f"- `knowledge.db` SHA-256：`{dbs['knowledge_db_sha256']}`",
         f"- 运行环境：Python `{env['python_version']}` / `{env['platform']}` / CPU `{env['cpu_count']}`",
-        (
-            f"- 锁词隔离硬门禁（`lock_eligible == False`）："
-            f"纯词法违规 `{lex['lock_isolation_integrity']['lock_eligible_violations']}`，"
-            f"词法 + 图谱违规 `{gr['lock_isolation_integrity']['lock_eligible_violations']}`"
-        ),
-        "",
-        "## 总体检索质量对比（可回答样本，含 95% 自助法置信区间）",
-        "",
-        "| 指标 | 纯词法 (`lexical_only`) | 词法 + 图谱 (`lexical_graph`) | 差值 (图谱 - 纯词法) |",
-        "| --- | --- | --- | --- |",
+        f"- 锁词隔离硬门禁（`lock_eligible == False`）：{isolation_notes}",
     ]
+    if dense_cfg.get("enabled"):
+        profile = dense_cfg["profile"]
+        encoder = dense_cfg.get("encoder") or {}
+        lines.append(
+            "- 稠密余弦/峰度门禁：模型 "
+            f"`{encoder.get('model_id', 'unknown')}`（dim {encoder.get('vec_dim', 0)}，"
+            f"后端 `{dense_cfg.get('vector_backend', 'memmap')}`，"
+            f"量化 `{dense_cfg.get('vector_quantization', '')}`），"
+            f"背景分布 top-{dense_cfg.get('background_top_k', 0)}，"
+            f"`abs_floor={profile['abs_floor']}`、`margin_floor={profile['margin_floor']}`、"
+            f"`margin_scale={profile['margin_scale']}`、"
+            f"`solo_abs_floor={profile['solo_abs_floor']}`、"
+            f"`solo_margin_floor={profile['solo_margin_floor']}`"
+        )
+    lines.append("")
 
+    # --- Overall retrieval quality -------------------------------------
+    header = "| 指标 | " + " | ".join(label for label, _ in columns) + " |"
+    sep = "| --- | " + " | ".join("---" for _ in columns) + " |"
+    lines.extend(
+        [
+            "## 总体检索质量对比（可回答样本，含 95% 自助法置信区间）",
+            "",
+            (
+                "口径说明：`lexical_only` / `lexical_graph` 的查询阶段是未经准入门禁的原始检索排名；"
+                "`hybrid_lex_graph_dense` 的查询阶段因融合必须执行隔离与准入门禁，"
+                "其排名是门禁后的排名。提示词阶段三个臂都经过同一准入门禁。"
+            ),
+            "",
+            header,
+            sep,
+        ]
+    )
     metric_labels = (
         ("recall_at_1", "Recall@1"),
         ("recall_at_3", "Recall@3"),
@@ -2380,26 +3118,66 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
         ("mrr", "MRR"),
         ("ndcg_at_10", "nDCG@10"),
     )
-    deltas = report["comparison"]["ir_delta_graph_minus_lexical"]
     for key, label in metric_labels:
-        lines.append(
-            f"| {label} | {_fmt_metric_ci(lex['ir_metrics']['overall'][key])} | "
-            f"{_fmt_metric_ci(gr['ir_metrics']['overall'][key])} | "
-            f"{deltas[key] * 100:+.2f}pp |"
+        cells = [
+            _fmt_metric_ci(arm["ir_metrics"]["overall"][key]) for _, arm in columns
+        ]
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    prompt_precision_cells = []
+    for _, arm in columns:
+        pp = arm["ir_metrics"]["prompt_precision"]
+        cov = pp["injection_coverage"]
+        prompt_precision_cells.append(
+            f"{pp['mean'] * 100:.2f}% "
+            f"[{pp['ci95_low'] * 100:.2f}%, {pp['ci95_high'] * 100:.2f}%] "
+            f"({pp['scored_cases']} 条)"
         )
+    lines.append("| 提示词精准率 `prompt_precision` | " + " | ".join(prompt_precision_cells) + " |")
+    coverage_cells = []
+    for _, arm in columns:
+        cov = arm["ir_metrics"]["prompt_precision"]["injection_coverage"]
+        coverage_cells.append(
+            f"{cov['hits']}/{cov['total']} ({cov['rate'] * 100:.2f}%)"
+        )
+    lines.append("| 提示词注入覆盖率（可回答样本） | " + " | ".join(coverage_cells) + " |")
 
+    deltas = report["comparison"]["ir_delta_graph_minus_lexical"]
     lines.extend(
         [
             "",
-            "## 分类别检索质量（纯词法 vs 词法 + 图谱）",
+            "图谱臂相对纯词法的差值："
+            + "，".join(
+                f"{label} {deltas[key] * 100:+.2f}pp"
+                for key, label in metric_labels
+            ),
+        ]
+    )
+    if "hybrid_minus_lexical_graph" in report["comparison"]:
+        hybrid_delta = report["comparison"]["hybrid_minus_lexical_graph"]
+        lines.append(
+            "稠密臂相对图谱臂的差值："
+            + "，".join(
+                f"{label} {hybrid_delta['ir_mean_delta'][key] * 100:+.2f}pp"
+                for key, label in metric_labels
+            )
+            + f"，提示词精准率 {hybrid_delta['prompt_precision_mean_delta'] * 100:+.2f}pp"
+        )
+
+    # --- Per-category quality -----------------------------------------
+    lines.extend(
+        [
+            "",
+            "## 分类别检索质量",
             "",
             "| 类别 | 模式 | 样本数 | Recall@1 | Recall@3 | Recall@5 | Recall@10 | MRR | nDCG@10 | 图谱触发条数 |",
             "| --- | --- | ---: | --- | --- | --- | --- | --- | --- | ---: |",
         ]
     )
     for cat in lex["by_category"]:
-        for arm_label, arm in (("纯词法", lex), ("词法 + 图谱", gr)):
-            entry = arm["by_category"][cat]
+        for arm_label, arm in columns:
+            entry = arm["by_category"].get(cat)
+            if entry is None:
+                continue
             ir = entry["ir_metrics"]
             if ir is None:
                 lines.append(
@@ -2418,16 +3196,21 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
                     f"{entry['graph_triggered_cases']} |"
                 )
 
+    # --- Safety --------------------------------------------------------
     lines.extend(
         [
             "",
             "## 误命中与错误注入（无答案 vs 禁止实体；查询结果 vs 提示词筛选后）",
             "",
+            "无答案桶口径：`answerable == false` 且 `forbidden_entity_ids` 为空"
+            "（自然覆盖 v1 的 `unanswerable` 与 v2 的 `hard_negative_unanswerable` / "
+            "`out_of_domain_unanswerable`）。",
+            "",
             "| 口径 | 模式 | 查询结果误命中 | 提示词筛选后错误注入 |",
             "| --- | --- | --- | --- |",
         ]
     )
-    for arm_label, arm in (("纯词法 (`lexical_only`)", lex), ("词法 + 图谱 (`lexical_graph`)", gr)):
+    for arm_label, arm in columns:
         u = arm["safety"]["unanswerable"]
         f = arm["safety"]["forbidden_entity"]
         lines.append(
@@ -2435,6 +3218,14 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
             f"{_fmt_rate_ci(u['query_false_hits'], u['total'], u['query_false_hit_rate'], u['query_false_hit_ci95'])} | "
             f"{_fmt_rate_ci(u['prompt_false_injections'], u['total'], u['prompt_false_injection_rate'], u['prompt_false_injection_ci95'])} |"
         )
+        for ucat, ub in (u.get("by_category") or {}).items():
+            uq = _wilson_ci95(ub["query_false_hits"], ub["total"])
+            up = _wilson_ci95(ub["prompt_false_injections"], ub["total"])
+            lines.append(
+                f"| 无答案（`{ucat}`） | {arm_label} | "
+                f"{_fmt_rate_ci(ub['query_false_hits'], ub['total'], uq['rate'], [uq['ci95_low'], uq['ci95_high']])} | "
+                f"{_fmt_rate_ci(ub['prompt_false_injections'], ub['total'], up['rate'], [up['ci95_low'], up['ci95_high']])} |"
+            )
         lines.append(
             f"| 禁止实体（`forbidden_entity` 全部） | {arm_label} | "
             f"{_fmt_rate_ci(f['query_false_hits'], f['total'], f['query_false_hit_rate'], f['query_false_hit_ci95'])} | "
@@ -2447,6 +3238,60 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
                 f"{_fmt_rate_ci(fc['prompt_false_injections'], fc['total'], fc['prompt_false_injection_rate'], fc['prompt_false_injection_ci95'])} |"
             )
 
+    # --- Disambiguation ------------------------------------------------
+    lines.extend(
+        [
+            "",
+            "## 简称消歧（目标实体是否排在全部禁止实体之前）",
+            "",
+            "只有数据集包含消歧样本时才计算；`—` 表示该数据集没有这一类样本。",
+            "",
+            "| 模式 | 消歧样本 | Top-1 消歧准确率 | 禁止实体进入提示词比例 |",
+            "| --- | ---: | --- | --- |",
+        ]
+    )
+    for arm_label, arm in columns:
+        dis = arm["disambiguation"]
+        if dis["total"] <= 0:
+            lines.append(f"| {arm_label} | 0 | — | — |")
+            continue
+        top1 = dis["top1_accuracy"]
+        forb = dis["forbidden_prompt_rate"]
+        lines.append(
+            f"| {arm_label} | {dis['total']} | "
+            f"{_fmt_rate_ci(top1['hits'], dis['total'], top1['rate'], top1['ci95'])} | "
+            f"{_fmt_rate_ci(forb['hits'], dis['total'], forb['rate'], forb['ci95'])} |"
+        )
+
+    # --- Dense gate telemetry -----------------------------------------
+    hybrid_arm = report["arms"].get(CASES_ARM_NAME_HYBRID)
+    if hybrid_arm is not None:
+        dense = hybrid_arm["dense_gate"] or {}
+        lines.extend(
+            [
+                "",
+                "## 稠密门禁分布（原始余弦与峰度差，供复盘校准）",
+                "",
+                "| 项 | 值 |",
+                "| --- | --- |",
+                f"| 有稠密命中的样本 | {dense.get('cases_with_any_dense_hit', 0)} |",
+                f"| 词法+图谱已拒答样本 | {dense.get('lex_abstained_cases', 0)} |",
+                f"| 已拒答样本中经单独下限恢复 | {dense.get('solo_accepted_cases', 0)} |",
+                f"| 通过门禁命中 | {dense.get('accepted_hits', 0)} |",
+                f"| 被门禁丢弃命中 | {dense.get('rejected_hits', 0)} |",
+                f"| 首位余弦均值 / P50 | {dense.get('top_cosine_mean', 0.0):.4f} / {dense.get('top_cosine_p50', 0.0):.4f} |",
+                f"| 背景中位数均值 | {dense.get('background_median_mean', 0.0):.4f} |",
+                f"| 首位峰度差均值 / P50 | {dense.get('top_margin_mean', 0.0):.4f} / {dense.get('top_margin_p50', 0.0):.4f} |",
+            ]
+        )
+        vector = dense.get("vector") or {}
+        if vector:
+            lines.append(
+                f"| 向量索引 | {vector.get('index_size_bytes', 0)} bytes，"
+                f"构建 {vector.get('build_ms', 0.0):.2f} ms |"
+            )
+
+    # --- Latency & memory ---------------------------------------------
     lines.extend(
         [
             "",
@@ -2456,7 +3301,7 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
             "| --- | ---: | --- | --- | --- | --- | --- | --- |",
         ]
     )
-    for arm_label, arm in (("纯词法 (`lexical_only`)", lex), ("词法 + 图谱 (`lexical_graph`)", gr)):
+    for arm_label, arm in columns:
         lat = arm["latency_ms"]
         mem = arm["memory_mib"]
         lines.append(
@@ -2471,8 +3316,6 @@ def format_cases_markdown_report(report: dict[str, Any]) -> str:
 
     lines.append("")
     return "\n".join(lines)
-
-
 def format_markdown_report(report: dict[str, Any]) -> str:
     """Format an offline RAG evaluation report as a concise Markdown summary."""
     if report.get("schema_version") == CASES_SCHEMA_VERSION:
@@ -2550,6 +3393,18 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"model={vmeta.get('model_id', '')}, dim={vmeta.get('dim', 0)}, "
             f"quant={vmeta.get('quantization', '')}, build={vec_info.get('build_ms', 0.0):.2f} ms |"
         )
+    gate_info = report.get("dense_gate")
+    if isinstance(gate_info, dict):
+        profile = gate_info.get("profile", {})
+        lines.append(
+            f"| 8. Dense cosine/peak gate | N/A | "
+            f"abs_floor={profile.get('abs_floor')}, margin_floor={profile.get('margin_floor')}, "
+            f"margin_scale={profile.get('margin_scale')}, "
+            f"solo_abs_floor={profile.get('solo_abs_floor')}, "
+            f"solo_margin_floor={profile.get('solo_margin_floor')} | "
+            f"background_top_k={gate_info.get('background_top_k')}, "
+            f"model={gate_info.get('model_id', '')} |"
+        )
     lines.append("")
     return "\n".join(lines)
 
@@ -2583,7 +3438,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=(
             "Path to frozen simulated player query cases JSON file. When provided, "
             "skips synthetic/template case generation and runs isolated lexical-only "
-            "vs lexical+graph evaluation."
+            "vs lexical+graph arms (plus a third hybrid arm under --mode hybrid)."
         ),
     )
     parser.add_argument(
@@ -2597,7 +3452,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--_cases-worker-arm",
-        choices=("lexical_only", "lexical_graph"),
+        choices=("lexical_only", "lexical_graph", CASES_ARM_NAME_HYBRID),
         default=None,
         help=argparse.SUPPRESS,
     )
@@ -2679,6 +3534,54 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional pre-built vector index directory (otherwise built temporarily).",
     )
     parser.add_argument(
+        "--dense-profile",
+        choices=("auto", "default", "fake_hash", "e5", "qwen3", "bge_m3"),
+        default="auto",
+        help=(
+            "Dense cosine/peak-margin gate preset; 'auto' picks the preset from the "
+            "embedding model id (default: auto)."
+        ),
+    )
+    parser.add_argument(
+        "--dense-abs-floor",
+        type=float,
+        default=None,
+        help="Override the absolute cosine floor for a query with lexical evidence.",
+    )
+    parser.add_argument(
+        "--dense-margin-floor",
+        type=float,
+        default=None,
+        help="Override the peak-margin floor over the query's background cosine median.",
+    )
+    parser.add_argument(
+        "--dense-margin-scale",
+        type=float,
+        default=None,
+        help="Margin range that ramps the dense RRF blend weight from 0 to 1.",
+    )
+    parser.add_argument(
+        "--dense-solo-abs-floor",
+        type=float,
+        default=None,
+        help="Override the cosine floor when the lexical+graph channel abstained.",
+    )
+    parser.add_argument(
+        "--dense-solo-margin-floor",
+        type=float,
+        default=None,
+        help="Override the peak-margin floor when the lexical+graph channel abstained.",
+    )
+    parser.add_argument(
+        "--dense-top-k",
+        type=int,
+        default=DEFAULT_DENSE_BACKGROUND_TOP_K,
+        help=(
+            "Dense hits retrieved per query for peak-margin gating and the "
+            f"background distribution (default: {DEFAULT_DENSE_BACKGROUND_TOP_K})."
+        ),
+    )
+    parser.add_argument(
         "--iterations",
         type=int,
         default=5,
@@ -2710,27 +3613,47 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _resolve_dense_profile_from_args(args: argparse.Namespace) -> DenseGateProfile:
+    """Resolve the gate preset plus explicit per-floor CLI overrides."""
+    preset = str(getattr(args, "dense_profile", "auto") or "auto")
+    if preset == "auto":
+        model_id = getattr(args, "model_id", None)
+        if not model_id:
+            onnx_model = getattr(args, "onnx_model", None)
+            model_id = onnx_model.stem if onnx_model is not None else "fake-hash-ngram-v1"
+        base = DenseGateProfile.for_model_family(str(model_id))
+    elif preset in DENSE_GATE_PROFILES:
+        base = DENSE_GATE_PROFILES[preset]
+    else:
+        raise ValueError(f"unknown dense gate preset: {preset!r}")
+
+    overrides: dict[str, float] = {}
+    for field_name in (
+        "abs_floor",
+        "margin_floor",
+        "margin_scale",
+        "solo_abs_floor",
+        "solo_margin_floor",
+    ):
+        value = getattr(args, f"dense_{field_name}", None)
+        if value is not None:
+            overrides[field_name] = float(value)
+    return replace(base, **overrides) if overrides else base
+
+
+def _resolve_quantization(args: argparse.Namespace) -> QuantizationMode:
+    raw_quant = (
+        args.vec_quantization
+        if args.vec_quantization is not None
+        else ("fp32" if args.vec_backend == "sqlite-vec" else "int8")
+    )
+    return "int8" if raw_quant == "int8" else "fp32"
+
+
 def _resolve_encoder_from_args(args: argparse.Namespace) -> VectorEncoder | None:
     if args.mode != "hybrid":
         return None
-    if args.fake_encoder:
-        return DeterministicHashEncoder(
-            dim=args.vec_dim,
-            model_id=args.model_id or "fake-hash-ngram-v1",
-        )
-    if args.onnx_model is not None:
-        return OnnxInt8TextEncoder(
-            model_path=args.onnx_model,
-            tokenizer_path=args.onnx_tokenizer,
-            model_id=args.model_id or args.onnx_model.stem,
-            dim=args.vec_dim,
-            query_prefix=args.query_prefix,
-            passage_prefix=args.passage_prefix,
-            pooling=args.onnx_pooling,
-        )
-    raise ValueError(
-        "--mode hybrid requires either --fake-encoder or --onnx-model"
-    )
+    return CasesEncoderSpec.from_namespace(args).build()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2747,12 +3670,20 @@ def main(argv: list[str] | None = None) -> int:
             dataset = load_cases_dataset(args.cases)
             arm_report = _run_cases_arm_in_process(
                 arm_name=args._cases_worker_arm,
-                use_graph=(args._cases_worker_arm == "lexical_graph"),
+                use_graph=(args._cases_worker_arm != "lexical_only"),
                 terms_db_path=args.terms_db,
                 knowledge_db_path=args.knowledge_db,
                 dataset=dataset,
                 iterations=args.iterations,
                 min_latency_samples=args.min_latency_samples,
+                retrieval_mode=args.mode,
+                encoder=_resolve_encoder_from_args(args),
+                vector_backend_name=args.vec_backend,
+                vector_dim=args.vec_dim,
+                vector_quantization=_resolve_quantization(args),
+                vector_index_dir=args.vector_index_dir,
+                dense_profile=_resolve_dense_profile_from_args(args),
+                dense_top_k=args.dense_top_k,
             )
         except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -2766,17 +3697,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cases is not None:
-        if args.mode != "lexical":
-            print(
-                f"error: --cases currently supports --mode lexical only (got {args.mode!r})",
-                file=sys.stderr,
-            )
-            return 2
         try:
             _ = load_cases_dataset(args.cases)
         except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        if args.mode == "hybrid":
+            try:
+                cases_encoder_spec: CasesEncoderSpec | None = (
+                    CasesEncoderSpec.from_namespace(args)
+                )
+                cases_dense_profile = _resolve_dense_profile_from_args(args)
+            except Exception as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+        else:
+            cases_encoder_spec = None
+            cases_dense_profile = None
+        cases_kwargs: dict[str, Any] = {
+            "encoder_spec": cases_encoder_spec,
+            "vector_backend_name": args.vec_backend,
+            "vector_quantization": _resolve_quantization(args),
+            "vector_index_dir": args.vector_index_dir,
+            "dense_profile": cases_dense_profile,
+            "dense_top_k": args.dense_top_k,
+        }
 
         if args.synthetic:
             with tempfile.TemporaryDirectory(prefix="wuwaterm-eval-cases-syn-") as tmp:
@@ -2789,6 +3734,7 @@ def main(argv: list[str] | None = None) -> int:
                     retrieval_mode=args.mode,
                     iterations=args.iterations,
                     min_latency_samples=args.min_latency_samples,
+                    **cases_kwargs,
                 )
         else:
             terms_path = args.terms_db or (ROOT / "data" / "terms.db")
@@ -2813,16 +3759,13 @@ def main(argv: list[str] | None = None) -> int:
                 retrieval_mode=args.mode,
                 iterations=args.iterations,
                 min_latency_samples=args.min_latency_samples,
+                **cases_kwargs,
             )
     else:
-        raw_quant = (
-            args.vec_quantization
-            if args.vec_quantization is not None
-            else ("fp32" if args.vec_backend == "sqlite-vec" else "int8")
-        )
-        quant: QuantizationMode = "int8" if raw_quant == "int8" else "fp32"
+        quant = _resolve_quantization(args)
         try:
             encoder = _resolve_encoder_from_args(args)
+            offline_dense_profile = _resolve_dense_profile_from_args(args)
         except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -2835,6 +3778,8 @@ def main(argv: list[str] | None = None) -> int:
                 vector_backend_name=args.vec_backend,
                 vector_dim=args.vec_dim,
                 vector_quantization=quant,
+                dense_profile=offline_dense_profile,
+                dense_top_k=args.dense_top_k,
             )
         else:
             terms_path = args.terms_db or (ROOT / "data" / "terms.db")
@@ -2862,6 +3807,8 @@ def main(argv: list[str] | None = None) -> int:
                 vector_dim=args.vec_dim,
                 vector_quantization=quant,
                 vector_index_dir=args.vector_index_dir,
+                dense_profile=offline_dense_profile,
+                dense_top_k=args.dense_top_k,
             )
 
     json_text = json.dumps(report, ensure_ascii=False, indent=2)

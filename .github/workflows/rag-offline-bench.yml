@@ -1,8 +1,10 @@
 name: RAG Offline Benchmark (CPU)
 
 # Manual workflow_dispatch only — never runs on push or pull_request and never
-# invokes any paid LLM API. Compares Lexical RAG vs optional CPU ONNX + INT8
-# vector RRF retrieval on free GitHub-hosted ubuntu-latest CPU runners.
+# invokes any paid LLM API. Compares isolated Lexical / Lexical+Graph /
+# Lexical+Graph+gated-dense arms on free GitHub-hosted ubuntu-latest CPU
+# runners, and pins the WutheringData checkout to the commit a frozen cases
+# file declares so runs months apart stay comparable.
 on:
   workflow_dispatch:
     inputs:
@@ -19,7 +21,7 @@ on:
           - BAAI/bge-m3
           - all
       cases_file:
-        description: Optional frozen simulated player query cases JSON for real-DB lexical evaluation (empty to skip)
+        description: Optional frozen simulated player query cases JSON for three-arm evaluation (empty to skip)
         required: false
         default: "tests/fixtures/rag-player-queries-v1.json"
         type: string
@@ -72,62 +74,98 @@ jobs:
           import json, os
           preset = os.environ["PRESET"]
           dataset = os.environ["DATASET"]
+
+          # Dense cosine/peak-margin gate presets, mirroring
+          # wuwaterm.retrieval_vector.DENSE_GATE_PROFILES. e5-family models sit
+          # near cosine 0.8 for unrelated sentences, so they need a high
+          # absolute floor with a small peak margin; bge-m3 and Qwen3 spread
+          # wider and keep lower floors. Every per-case raw cosine, background
+          # median and peak margin is recorded in the JSON report so these
+          # numbers can be recalibrated from evidence.
+          gate_fake = {
+              "dense_abs_floor": 0.20,
+              "dense_margin_floor": 0.06,
+              "dense_margin_scale": 0.18,
+              "dense_solo_abs_floor": 0.35,
+              "dense_solo_margin_floor": 0.12,
+          }
+          gate_e5 = {
+              "dense_abs_floor": 0.84,
+              "dense_margin_floor": 0.035,
+              "dense_margin_scale": 0.08,
+              "dense_solo_abs_floor": 0.88,
+              "dense_solo_margin_floor": 0.06,
+          }
+          gate_qwen3 = {
+              "dense_abs_floor": 0.55,
+              "dense_margin_floor": 0.06,
+              "dense_margin_scale": 0.15,
+              "dense_solo_abs_floor": 0.68,
+              "dense_solo_margin_floor": 0.10,
+          }
+          gate_bge = {
+              "dense_abs_floor": 0.50,
+              "dense_margin_floor": 0.05,
+              "dense_margin_scale": 0.12,
+              "dense_solo_abs_floor": 0.62,
+              "dense_solo_margin_floor": 0.08,
+          }
+
+          def entry(name, repo, use_fake, skip_hybrid, dim, native_dim, pooling,
+                    query_prefix, passage_prefix, gate):
+              item = {
+                  "name": name,
+                  "repo": repo,
+                  "use_fake": use_fake,
+                  "skip_hybrid": skip_hybrid,
+                  "dim": dim,
+                  "native_dim": native_dim,
+                  "pooling": pooling,
+                  "query_prefix": query_prefix,
+                  "passage_prefix": passage_prefix,
+              }
+              item.update(gate)
+              return item
+
           all_models = [
-              {
-                  "name": "lexical-only",
-                  "repo": "",
-                  "use_fake": True,
-                  "skip_hybrid": True,
-                  "dim": 512,
-                  "native_dim": 512,
-                  "pooling": "mean",
-                  "query_prefix": "",
-                  "passage_prefix": "",
-              },
-              {
-                  "name": "fake-encoder",
-                  "repo": "",
-                  "use_fake": True,
-                  "skip_hybrid": False,
-                  "dim": 512,
-                  "native_dim": 512,
-                  "pooling": "mean",
-                  "query_prefix": "",
-                  "passage_prefix": "",
-              },
-              {
-                  "name": "multilingual-e5-small",
-                  "repo": "intfloat/multilingual-e5-small",
-                  "use_fake": False,
-                  "skip_hybrid": False,
-                  "dim": 384,
-                  "native_dim": 384,
-                  "pooling": "mean",
-                  "query_prefix": "query: ",
-                  "passage_prefix": "passage: ",
-              },
-              {
-                  "name": "qwen3-embedding-0.6b-mrl512",
-                  "repo": "Qwen/Qwen3-Embedding-0.6B",
-                  "use_fake": False,
-                  "skip_hybrid": False,
-                  "dim": 512,
-                  "native_dim": 1024,
-                  "pooling": "last_token",
-                  "query_prefix": "Instruct: Retrieve Wuthering Waves terminology\nQuery: ",
-                  "passage_prefix": "",
-              },
-              {
-                  "name": "bge-m3",
-                  "repo": "BAAI/bge-m3",
-                  "use_fake": False,
-                  "skip_hybrid": False,
-                  "dim": 1024,
-                  "native_dim": 1024,
-                  "pooling": "cls",
-                  "query_prefix": "",
-                  "passage_prefix": "",
-              },
+              entry("lexical-only", "", True, True, 512, 512, "mean", "", "", gate_fake),
+              entry("fake-encoder", "", True, False, 512, 512, "mean", "", "", gate_fake),
+              entry(
+                  "multilingual-e5-small",
+                  "intfloat/multilingual-e5-small",
+                  False,
+                  False,
+                  384,
+                  384,
+                  "mean",
+                  "query: ",
+                  "passage: ",
+                  gate_e5,
+              ),
+              entry(
+                  "qwen3-embedding-0.6b-mrl512",
+                  "Qwen/Qwen3-Embedding-0.6B",
+                  False,
+                  False,
+                  512,
+                  1024,
+                  "last_token",
+                  "Instruct: Retrieve Wuthering Waves terminology\nQuery: ",
+                  "",
+                  gate_qwen3,
+              ),
+              entry(
+                  "bge-m3",
+                  "BAAI/bge-m3",
+                  False,
+                  False,
+                  1024,
+                  1024,
+                  "cls",
+                  "",
+                  "",
+                  gate_bge,
+              ),
           ]
           if preset == "all":
               selected = [dict(m) for m in all_models if not m["skip_hybrid"]]
@@ -139,12 +177,20 @@ jobs:
               selected = [dict(m) for m in all_models if m["repo"] == preset]
           if not selected:
               raise SystemExit(f"unknown preset: {preset}")
-          for item in selected:
-              if dataset == "real":
+          if dataset == "real":
+              for item in selected:
                   item["use_real"] = True
-              elif dataset == "synthetic":
+          elif dataset == "synthetic":
+              for item in selected:
                   item["use_real"] = False
-              else:
+          elif preset == "all":
+              # A full benchmark always measures the real corpus, including the
+              # deterministic fake-encoder baseline arm that carries the frozen
+              # cases comparison.
+              for item in selected:
+                  item["use_real"] = True
+          else:
+              for item in selected:
                   item["use_real"] = bool(item["skip_hybrid"]) or (not item["use_fake"])
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("matrix=" + json.dumps({"include": selected}) + "\n")
@@ -180,11 +226,34 @@ jobs:
             python -m pip install -e ".[build,rag-onnx,rag-vec]" huggingface-hub "optimum[onnxruntime]"
           fi
 
+      - name: Prepare WutheringData checkout (pin to the cases dataset commit)
+        if: matrix.use_real == true
+        env:
+          CASES_FILE: ${{ inputs.cases_file }}
+        run: |
+          set -euo pipefail
+          python -m wuwaterm.cli refresh-data --dest data/wutheringdata
+          if [ -z "$CASES_FILE" ]; then
+            exit 0
+          fi
+          target=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["wutheringdata_commit"])' "$CASES_FILE")
+          pinned=$(python3 -c 'from wuwaterm.constants import ACTIVE_SOURCE_PROFILE; print(ACTIVE_SOURCE_PROFILE.pinned_commit)')
+          echo "cases dataset pins WutheringData $target; active source profile pins $pinned"
+          if [ "$target" != "$pinned" ]; then
+            echo "::error::dataset pins $target but the active source profile pins $pinned; align them in the same change before benchmarking"
+            exit 1
+          fi
+          cd data/wutheringdata
+          git fetch --depth 1 origin "$target" || git fetch --no-tags origin "$target"
+          git checkout --detach "$target"
+          actual=$(git rev-parse HEAD)
+          echo "checked out $actual"
+          test "$actual" = "$target"
+
       - name: Build real terms.db and knowledge.db from WutheringData
         if: matrix.use_real == true
         run: |
           set -euo pipefail
-          python -m wuwaterm.cli refresh-data --dest data/wutheringdata
           python -m wuwaterm.cli build-db --data-dir data/wutheringdata --db data/terms.db --profile arikatsu --atomic
           python -m wuwaterm.cli build-kb --data-dir data/wutheringdata --db data/knowledge.db --terms-db data/terms.db --profile arikatsu --atomic
           python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db
@@ -231,6 +300,113 @@ jobs:
               (out_dir / "tokenizer.json").write_bytes(tok_src.read_bytes())
           PY
 
+      - name: Run isolated three-arm offline comparison on the frozen cases file
+        if: matrix.use_real == true && inputs.cases_file != ''
+        env:
+          CASE_NAME: ${{ matrix.name }}
+          USE_FAKE: ${{ matrix.use_fake }}
+          SKIP_HYBRID: ${{ matrix.skip_hybrid }}
+          CASES_FILE: ${{ inputs.cases_file }}
+          TARGET_DIM: ${{ matrix.dim }}
+          REQUESTED_DIM: ${{ inputs.dim }}
+          QUANT: ${{ inputs.quantization }}
+          ITERS: ${{ inputs.iterations }}
+          MODEL_REPO: ${{ matrix.repo }}
+          POOLING: ${{ matrix.pooling }}
+          Q_PREFIX: ${{ matrix.query_prefix }}
+          P_PREFIX: ${{ matrix.passage_prefix }}
+          D_ABS: ${{ matrix.dense_abs_floor }}
+          D_MARGIN: ${{ matrix.dense_margin_floor }}
+          D_SCALE: ${{ matrix.dense_margin_scale }}
+          D_SOLO_ABS: ${{ matrix.dense_solo_abs_floor }}
+          D_SOLO_MARGIN: ${{ matrix.dense_solo_margin_floor }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          eff_dim="$TARGET_DIM"
+          if [ -n "$REQUESTED_DIM" ] && [ "$REQUESTED_DIM" != "auto" ]; then
+            eff_dim="$REQUESTED_DIM"
+          fi
+          if [ "$SKIP_HYBRID" = "true" ]; then
+            MODE_ARGS=(--mode lexical)
+            ENCODER_ARGS=()
+            GATE_ARGS=()
+          else
+            MODE_ARGS=(--mode hybrid)
+            GATE_ARGS=(
+              --dense-abs-floor "$D_ABS"
+              --dense-margin-floor "$D_MARGIN"
+              --dense-margin-scale "$D_SCALE"
+              --dense-solo-abs-floor "$D_SOLO_ABS"
+              --dense-solo-margin-floor "$D_SOLO_MARGIN"
+            )
+            if [ "$USE_FAKE" = "true" ]; then
+              ENCODER_ARGS=(--fake-encoder --vec-dim "$eff_dim")
+            else
+              ENCODER_ARGS=(
+                --onnx-model "$RUNNER_TEMP/onnx-model/model.int8.onnx"
+                --onnx-tokenizer "$RUNNER_TEMP/onnx-model/tokenizer.json"
+                --onnx-pooling "$POOLING"
+                --model-id "$MODEL_REPO"
+                --vec-dim "$eff_dim"
+                --query-prefix "$Q_PREFIX"
+                --passage-prefix "$P_PREFIX"
+              )
+            fi
+          fi
+          python scripts/eval_rag_offline.py \
+            --terms-db data/terms.db \
+            --knowledge-db data/knowledge.db \
+            "${MODE_ARGS[@]}" \
+            "${ENCODER_ARGS[@]}" \
+            "${GATE_ARGS[@]}" \
+            --cases "$CASES_FILE" \
+            --vec-quantization "$QUANT" \
+            --iterations "$ITERS" \
+            --strict \
+            --format markdown \
+            --json-out "reports/${CASE_NAME}-cases.json" \
+            --markdown-out "reports/${CASE_NAME}-cases.md"
+
+      - name: Record dense cosine / peak-margin telemetry
+        if: matrix.use_real == true && inputs.cases_file != '' && matrix.skip_hybrid != true
+        env:
+          CASE_NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          python3 - "reports/${CASE_NAME}-cases.json" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          dense = (report["arms"].get("hybrid_lex_graph_dense") or {}).get("dense_gate")
+          if not dense:
+              raise SystemExit("no hybrid arm in the cases report")
+          cfg = report["dense_gate"]
+          print(f"model={cfg['encoder']['model_id']} dim={cfg['encoder']['vec_dim']}")
+          print(f"profile={cfg['profile']} background_top_k={cfg['background_top_k']}")
+          print(
+              "cases_with_any_dense_hit={cases_with_any_dense_hit} "
+              "lex_abstained_cases={lex_abstained_cases} "
+              "solo_accepted_cases={solo_accepted_cases} "
+              "accepted_hits={accepted_hits} rejected_hits={rejected_hits}".format(**dense)
+          )
+          print(
+              f"top_cosine mean/p50={dense['top_cosine_mean']}/{dense['top_cosine_p50']} "
+              f"top_margin mean/p50={dense['top_margin_mean']}/{dense['top_margin_p50']} "
+              f"background_median_mean={dense['background_median_mean']}"
+          )
+          ranked = sorted(
+              dense["cases"], key=lambda row: row["top_margin"], reverse=True
+          )
+          print("highest peak margins:")
+          for row in ranked[:10]:
+              print(
+                  f"  {row['case_id']} cos={row['top_cosine']} "
+                  f"med={row['background_median']} margin={row['top_margin']} "
+                  f"accepted={row['accepted_ids']}"
+              )
+          PY
+
       - name: Run Lexical vs Hybrid offline comparison (zero LLM calls)
         env:
           CASE_NAME: ${{ matrix.name }}
@@ -247,6 +423,11 @@ jobs:
           POOLING: ${{ matrix.pooling }}
           Q_PREFIX: ${{ matrix.query_prefix }}
           P_PREFIX: ${{ matrix.passage_prefix }}
+          D_ABS: ${{ matrix.dense_abs_floor }}
+          D_MARGIN: ${{ matrix.dense_margin_floor }}
+          D_SCALE: ${{ matrix.dense_margin_scale }}
+          D_SOLO_ABS: ${{ matrix.dense_solo_abs_floor }}
+          D_SOLO_MARGIN: ${{ matrix.dense_solo_margin_floor }}
         run: |
           set -euo pipefail
           mkdir -p reports
@@ -256,19 +437,8 @@ jobs:
             CORPUS_ARGS=(--synthetic)
           fi
 
-          if [ "$USE_REAL" = "true" ] && [ -n "$CASES_FILE" ]; then
-            python scripts/eval_rag_offline.py \
-              "${CORPUS_ARGS[@]}" \
-              --mode lexical \
-              --cases "$CASES_FILE" \
-              --iterations "$ITERS" \
-              --strict \
-              --format markdown \
-              --json-out "reports/${CASE_NAME}-cases-lexical.json" \
-              --markdown-out "reports/${CASE_NAME}-cases-lexical.md"
-            if [ "$SKIP_HYBRID" = "true" ]; then
-              exit 0
-            fi
+          if [ "$USE_REAL" = "true" ] && [ -n "$CASES_FILE" ] && [ "$SKIP_HYBRID" = "true" ]; then
+            exit 0
           fi
 
           python scripts/eval_rag_offline.py \
@@ -295,6 +465,11 @@ jobs:
               --fake-encoder \
               --vec-dim "$eff_dim" \
               --vec-quantization "$QUANT" \
+              --dense-abs-floor "$D_ABS" \
+              --dense-margin-floor "$D_MARGIN" \
+              --dense-margin-scale "$D_SCALE" \
+              --dense-solo-abs-floor "$D_SOLO_ABS" \
+              --dense-solo-margin-floor "$D_SOLO_MARGIN" \
               --iterations "$ITERS" \
               --strict \
               --format markdown \
@@ -320,6 +495,11 @@ jobs:
               --vec-quantization "$QUANT" \
               --query-prefix "$Q_PREFIX" \
               --passage-prefix "$P_PREFIX" \
+              --dense-abs-floor "$D_ABS" \
+              --dense-margin-floor "$D_MARGIN" \
+              --dense-margin-scale "$D_SCALE" \
+              --dense-solo-abs-floor "$D_SOLO_ABS" \
+              --dense-solo-margin-floor "$D_SOLO_MARGIN" \
               --iterations "$ITERS" \
               --strict \
               --format markdown \
