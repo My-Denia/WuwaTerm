@@ -122,6 +122,11 @@ ORDINARY_ENGLISH_OVERLAP_WORDS: frozenset[str] = frozenset(
 # Everyday English words, acronyms, and tech/brand names that collide with
 # single-word game entities and therefore require game domain context or a
 # verified 1-hop graph anchor before admission.
+#
+# This list is the *curated* homograph set. It is not confined to whole-word
+# matches: the same entries also authorise rejection of the bare word inside a
+# longer official title (``Discord`` is one token of ``Tacet Discord``), because
+# the ambiguity is a property of the English word, not of the entity it hits.
 HOMOGRAPH_ENGLISH_WORDS: frozenset[str] = ORDINARY_ENGLISH_OVERLAP_WORDS | frozenset(
     {
         "adjacent",
@@ -149,18 +154,24 @@ HOMOGRAPH_ENGLISH_WORDS: frozenset[str] = ORDINARY_ENGLISH_OVERLAP_WORDS | froze
         "cruise",
         "crusade",
         "currie",
+        "cube",
         "discipline",
         "discord",
+        "exchange",
+        "focus",
         "foyer",
         "glacier",
         "imagination",
+        "luck",
         "mist",
         "montage",
         "order",
         "overture",
         "photo",
         "play",
+        "presence",
         "remove",
+        "resolution",
         "speed",
         "sql",
         "star",
@@ -712,6 +723,20 @@ def is_homograph_risk_surface(surface: str) -> bool:
     return False
 
 
+def _is_everyday_latin_fragment(fragment: str) -> bool:
+    """Return True when ``fragment`` is a single Latin word on the homograph list.
+
+    A multilingual fragment (``Tacet Discord``) is not itself an everyday word,
+    but the English noun a query contains (``Discord``) is. Callers check the
+    matched *text* with this helper so an ordinary word smuggled in as one token
+    of an official title is judged on the word, not on the title.
+    """
+    stripped = fragment.strip()
+    if not stripped or " " in stripped:
+        return False
+    return is_homograph_risk_surface(stripped) and not has_cjk(stripped)
+
+
 def _is_domain_supporting_official_surface(surface: str) -> bool:
     stripped = surface.strip()
     if not stripped:
@@ -875,6 +900,18 @@ def _evaluate_tier_admission(
             return "evidence"
         if candidate.matched_probe_count <= 0:
             return "evidence"
+        # An everyday word that matched only as one token of a multi-word
+        # official title ("Discord" in "Tacet Discord", "Remove" -> "Removed")
+        # carries the same everyday sense as the bare surface, so it needs
+        # domain context or a 1-hop graph anchor exactly like the curated
+        # whole-word homographs.
+        if not has_domain_context and candidate.graph_anchor_count < 1:
+            if any(
+                _is_everyday_latin_fragment(text[s:e])
+                for s, e in uncovered_spans
+                if 0 <= s < e <= len(text)
+            ):
+                return "homograph"
         # Lowercase Latin partial hits against a capitalized official title
         # (e.g. "final" -> "Final Act", "bank"+"street" -> "Bank Street")
         # require either a 1-hop graph anchor or domain context plus strong
@@ -915,6 +952,13 @@ def _evaluate_tier_admission(
         )
         if not (bm25_ok or candidate.graph_anchor_count >= 1):
             return "evidence"
+        # The gloss column is shared prose, so a query with no game vocabulary
+        # and no 1-hop anchor can reach any entity through a coincidence in a
+        # long description ("We moved the group chat to Discord last week"
+        # matched Calcharo's "summon a special Tacet Discord"). Generic prose
+        # overlap is not evidence of intent, so it needs a real domain anchor.
+        if not has_domain_context and candidate.graph_anchor_count < 1:
+            return "homograph"
         return "admit"
 
     # Tier D ("graph_neighbor") and "dense_semantic" pass directly after
