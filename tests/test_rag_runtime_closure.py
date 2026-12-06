@@ -1897,7 +1897,7 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
                 "BinData/role/" + ("path_" * 40) + f"{i}.json",
                 "SID_" + ("9" * 160) + f"_{i}",
                 f"超长名{i:02d}共鸣者实体",
-                f"{token} ResonatorUnit",
+                f"{token} Resonator",
                 "official_authoritative",
                 f"Gloss{i:02d} " + ("星" * 170),
             )

@@ -15,9 +15,11 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from .cjk_span import (
+    SINGLE_CHAR_AMBIGUOUS_MENTION,
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
+    has_single_char_name_honorific,
     is_ordinary_cjk_word,
 )
 from .normalize import SPACE_RE, has_cjk, normalize_text
@@ -688,11 +690,12 @@ def _has_uncovered_name_mention_single_cjk(
         ]
     )
     for start, end in check_spans:
-        if (
-            end - start == 1
-            and text[start:end] == char
-            and classify_single_character_mention(text, start, end)
-            == SINGLE_CHAR_NAME_MENTION
+        if end - start != 1 or text[start:end] != char:
+            continue
+        mention_kind = classify_single_character_mention(text, start, end)
+        if mention_kind == SINGLE_CHAR_NAME_MENTION or (
+            mention_kind == SINGLE_CHAR_AMBIGUOUS_MENTION
+            and has_single_char_name_honorific(text, end)
         ):
             return True
     return False
@@ -789,6 +792,8 @@ def has_query_domain_context(
     for cand in candidates:
         if cand.entity_id in excluded:
             continue
+        if cand.retrieval_channel == "dense_semantic":
+            continue
         if cand.evidence_tier not in ("exact_surface", "exact_alias"):
             continue
         if cand.requires_domain_context:
@@ -842,7 +847,11 @@ def _evaluate_tier_admission(
     corpus_size: int | None,
 ) -> Literal["admit", "homograph", "evidence"]:
     """Evaluate per-tier cross-query admission thresholds for one candidate."""
-    tier = candidate.evidence_tier
+    tier: EvidenceTier = (
+        "dense_semantic"
+        if candidate.retrieval_channel == "dense_semantic"
+        else candidate.evidence_tier
+    )
 
     if tier in ("exact_surface", "exact_alias"):
         needs_context = candidate.requires_domain_context or is_homograph_risk_surface(

@@ -1720,18 +1720,18 @@ def test_two_phase_fts_evidence_completion_avoids_limit_32_truncation(tmp_path: 
             zh="Blade",
             en="Blade",
         ),
-        # Target 1: Bladebound (en="Bladebound" ranks past row 80 on "Blade",
-        # while context_gloss="Use ..." ranks #1 on "Use").
+        # Target 1: Blade Relic (en="Blade Relic" ranks past row 80 on "Blade",
+        # while context_gloss="Ancient ..." ranks #1 on "Ancient").
         EntitySpec(
             entity_id="weapon:9991",
             entity_type="weapon",
             source_file="BinData/weapon/weaponconf.json",
             source_id="9991",
             zh="剑缚长锋",
-            en="Bladebound",
-            context_gloss="Use this ancient relic to cleave shadows.",
+            en="Blade Relic",
+            context_gloss="Ancient relic to cleave shadows.",
         ),
-        # Target 2: Winterbound Long Blade (unique hit on "Winter" ranks #1,
+        # Target 2: Frost Blade (unique hit on "Frost" ranks #1,
         # while "Blade" hit ranks past row 80 beyond LIMIT 32).
         EntitySpec(
             entity_id="weapon:9992",
@@ -1739,7 +1739,7 @@ def test_two_phase_fts_evidence_completion_avoids_limit_32_truncation(tmp_path: 
             source_file="BinData/weapon/weaponconf.json",
             source_id="9992",
             zh="冬缚长剑",
-            en="Winterbound Long Blade",
+            en="Frost Blade",
         ),
     ]
     aliases: list[AliasSpec] = [
@@ -1765,27 +1765,28 @@ def test_two_phase_fts_evidence_completion_avoids_limit_32_truncation(tmp_path: 
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Case 1 (default max_candidates=8): without lock, Bladebound is recalled;
-        # when "Blade boost" is locked, Phase 2 must still recover Bladebound's
-        # Tier-0 "Blade" match past row 80 so its Tier-1 gloss "Use" hit is
-        # discarded and Bladebound is filtered out (returning empty).
+        # Case 1 (default max_candidates=8): without lock, Blade Relic is recalled;
+        # when "Blade boost" is locked, Phase 2 must still recover Blade Relic's
+        # Tier-0 "Blade" match past row 80 so its Tier-1 gloss "Ancient" hit is
+        # discarded and Blade Relic is filtered out (returning empty).
         assert any(
-            c.entity_id == "weapon:9991" for c in reader.query("Use Blade boost now")
+            c.entity_id == "weapon:9991"
+            for c in reader.query("Ancient Blade boost now")
         )
         hits_case1 = reader.query(
-            "Use Blade boost now", locked_surfaces=("Blade boost",)
+            "Ancient Blade boost now", locked_surfaces=("Blade boost",)
         )
         assert not any(c.entity_id == "weapon:9991" for c in hits_case1), hits_case1
 
-        # Case 2 (default max_candidates=8): "Use Winter gear or Blade" locked
-        # "Winter gear" — Phase 2 must recover Winterbound Longblade's uncovered
-        # Tier-0 "Blade" match past row 80 so Winterbound Longblade is retained.
+        # Case 2 (default max_candidates=8): "Frost gear or Blade" locked
+        # "Frost gear" — Phase 2 must recover Frost Blade's uncovered
+        # Tier-0 "Blade" match past row 80 so Frost Blade is retained.
         hits_case2 = reader.query(
-            "Use Winter gear or Blade", locked_surfaces=("Winter gear",)
+            "Frost gear or Blade", locked_surfaces=("Frost gear",)
         )
         assert any(
             c.entity_id == "weapon:9992"
-            and (19, 24) in c.matched_source_spans
+            and (14, 19) in c.matched_source_spans
             and c.lock_eligible is False
             for c in hits_case2
         ), hits_case2
