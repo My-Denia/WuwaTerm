@@ -2266,3 +2266,318 @@ def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjace
         assert "weapon:latin_mid_blade" not in by_id, hits
 
 
+def test_curated_aliases_structural_derivations_and_context_disambiguation(
+    tmp_path: Path,
+):
+    from wuwaterm.knowledge_builder import (
+        CuratedAliasEntry,
+        enforce_alias_domain_context_kind,
+        load_curated_aliases,
+    )
+
+    # 1. Auto _ctx enforcement catches single CJK, ordinary CJK, <=3 Latin, ordinary EN.
+    assert enforce_alias_domain_context_kind("椿", "community_nickname") == "community_nickname_ctx"
+    assert enforce_alias_domain_context_kind("船长", "community_nickname") == "community_nickname_ctx"
+    assert enforce_alias_domain_context_kind("SK", "community_abbrev") == "community_abbrev_ctx"
+    assert enforce_alias_domain_context_kind("Calculator", "community_nickname") == "community_nickname_ctx"
+    assert enforce_alias_domain_context_kind("Carte", "community_abbrev") == "community_abbrev_ctx"
+    assert enforce_alias_domain_context_kind("岸宝", "community_nickname") == "community_nickname"
+
+    # Packaged curated_aliases.json loads cleanly with valid entries.
+    packaged = load_curated_aliases()
+    assert len(packaged) >= 200
+    assert any(e.entity_id == "resonator:1505" and e.alias_surface == "岸宝" for e in packaged)
+    assert not any(e.entity_id == "weapon:21050024" and e.alias_surface == "变奏" for e in packaged)
+    assert any(
+        e.entity_id == "resonator:1409"
+        and e.alias_surface == "Carte"
+        and e.alias_kind == "community_abbrev_ctx"
+        and e.requires_domain_context is True
+        for e in packaged
+    )
+
+    # 2. Build a synthetic WutheringData exercising RoleType==1 vs RoleType==2,
+    # phantomfettergroup 2pc/5pc, 4-char weapon derivation, and curated alias guards.
+    root = tmp_path / "wd_pr3"
+    bin_root = root / "BinData"
+    _write_json(
+        bin_root / "element_info" / "elementinfo.json",
+        [
+            {"Id": 1, "Name": "Elem_1", "Describe": "Elem_1_Desc"},
+            {"Id": 5, "Name": "Elem_5", "Describe": "Elem_5_Desc"},
+        ],
+    )
+    _write_json(
+        bin_root / "role" / "roleinfo.json",
+        [
+            {
+                "Id": 1505,
+                "RoleType": 1,
+                "Name": "Role_1505_Name",
+                "NickName": "",
+                "Introduction": "Role_1505_Intro",
+                "ElementId": 5,
+                "Tag": [],
+                "PartyId": 0,
+                "InitWeaponItemId": 0,
+            },
+            {
+                "Id": 5099,
+                "RoleType": 2,
+                "Name": "Role_1505_Name",
+                "NickName": "",
+                "Introduction": "",
+                "ElementId": 5,
+                "Tag": [],
+                "PartyId": 0,
+                "InitWeaponItemId": 0,
+            },
+        ],
+    )
+    _write_json(
+        bin_root / "weapon" / "weaponconf.json",
+        [
+            {
+                "ItemId": 21050036,
+                "WeaponName": "W_21050036_Name",
+                "ResonId": 21050036,
+                "Desc": "W_21050036_Desc",
+                "BgDescription": "",
+            },
+            {
+                "ItemId": 21020015,
+                "WeaponName": "W_21020015_Name",
+                "ResonId": 21020015,
+                "Desc": "W_21020015_Desc",
+                "BgDescription": "",
+            },
+        ],
+    )
+    _write_json(
+        bin_root / "phantom" / "phantomfetter.json",
+        [
+            {
+                "Id": 102,
+                "Name": "PF_102_Name",
+                "EffectDescription": "PF_102_Desc",
+                "SimplyEffectDesc": "",
+            },
+            {
+                "Id": 105,
+                "Name": "PF_102_Name",
+                "EffectDescription": "PF_105_Desc",
+                "SimplyEffectDesc": "",
+            },
+        ],
+    )
+    _write_json(
+        bin_root / "phantom" / "phantomfettergroup.json",
+        [
+            {
+                "Id": 10,
+                "FetterMap": [{"Key": 2, "Value": 102}, {"Key": 5, "Value": 105}],
+                "FetterGroupName": "PF_102_Name",
+            },
+        ],
+    )
+    _write_json(
+        bin_root / "monster_Info" / "monsterinfo.json",
+        [
+            {
+                "Id": 340000120,
+                "Name": "M_340000120_Name",
+                "ElementIdArray": [],
+                "DiscoveredDes": "M_340000120_Desc",
+                "UndiscoveredDes": "",
+                "PerchId": [],
+            },
+        ],
+    )
+    zh_entries = {
+        "Elem_1": "冷凝",
+        "Elem_1_Desc": "冷凝属性伤害。",
+        "Elem_5": "衍射",
+        "Elem_5_Desc": "衍射属性伤害。",
+        "Role_1505_Name": "守岸人",
+        "Role_1505_Intro": "黑海岸守岸人共鸣者。",
+        "W_21050036_Name": "星序协响",
+        "W_21050036_Desc": "提升共鸣效率的五星音感仪。",
+        "W_21020015_Name": "千古洑流",
+        "W_21020015_Desc": "提升暴击率的五星迅刀。",
+        "PF_102_Name": "凌冽决断之心",
+        "PF_102_Desc": "冷凝伤害提升10%。",
+        "PF_105_Desc": "施放共鸣技能后冷凝伤害大幅提升。",
+        "M_340000120_Name": "芙露德莉斯",
+        "M_340000120_Desc": "高难强敌。",
+    }
+    en_entries = {
+        "Elem_1": "Glacio",
+        "Elem_1_Desc": "Glacio DMG.",
+        "Elem_5": "Spectro",
+        "Elem_5_Desc": "Spectro DMG.",
+        "Role_1505_Name": "Shorekeeper",
+        "Role_1505_Intro": "Guardian of the Black Shores.",
+        "W_21050036_Name": "Stellar Symphony",
+        "W_21050036_Desc": "5-star rectifier boosting Energy Regen.",
+        "W_21020015_Name": "Emerald of Genesis",
+        "W_21020015_Desc": "5-star sword boosting Crit Rate.",
+        "PF_102_Name": "Frosty Resolve",
+        "PF_102_Desc": "Glacio DMG +10%.",
+        "PF_105_Desc": "Casting Resonance Skill boosts Glacio DMG.",
+        "M_340000120_Name": "Fleurdelys",
+        "M_340000120_Desc": "Formidable boss.",
+    }
+    _write_json(
+        root / "Textmaps" / "zh-Hans" / "multi_text" / "MultiText.json",
+        [{"Id": k, "Content": v} for k, v in zh_entries.items()],
+    )
+    _write_json(
+        root / "Textmaps" / "en" / "multi_text" / "MultiText.json",
+        [{"Id": k, "Content": v} for k, v in en_entries.items()],
+    )
+
+    custom_curated = (
+        CuratedAliasEntry("resonator:1505", "SK", "en", "community_abbrev", False, "test", ""),
+        CuratedAliasEntry("resonator:1505", "岸宝", "zh", "community_nickname", False, "test", ""),
+        CuratedAliasEntry("resonator:1505", "Carte", "en", "community_abbrev", False, "test", ""),
+        CuratedAliasEntry("monster:340000120", "Fallacy", "en", "community_abbrev", False, "test", ""),
+        # Shared ambiguous alias across resonator and monster for type-cue disambiguation:
+        CuratedAliasEntry("resonator:1505", "星灵", "zh", "community_nickname", False, "test", ""),
+        CuratedAliasEntry("monster:340000120", "星灵", "zh", "community_nickname", False, "test", ""),
+        # Non-playable RoleType==2 clone MUST be skipped:
+        CuratedAliasEntry("resonator:5099", "克隆体别名", "zh", "community_nickname", False, "test", ""),
+        # Missing entity ID MUST be skipped safely and counted:
+        CuratedAliasEntry("resonator:999999", "不存在角色", "zh", "community_nickname", False, "test", ""),
+    )
+    extract_stats: dict[str, int] = {}
+    entities, aliases, contexts, relations = extract_knowledge_records(
+        root, curated_aliases=custom_curated, stats_out=extract_stats
+    )
+    assert extract_stats["curated_aliases"] == 6
+    assert extract_stats["skipped_curated_aliases"] == 2
+
+    kb_path = tmp_path / "pr3_kb.db"
+    rev = "e" * 64
+    build_stats = create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=aliases,
+        contexts=contexts,
+        relations=relations,
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+        skipped_curated_aliases=extract_stats["skipped_curated_aliases"],
+    )
+    assert build_stats.curated_aliases == 6
+    assert build_stats.skipped_curated_aliases == 2
+    verify_knowledge_database(kb_path, expected_terms_db_revision=rev)
+
+    with closing(sqlite3.connect(kb_path)) as conn:
+        # RoleType==1 gets official_authoritative, RoleType==2 gets official_derived.
+        role_tiers = dict(
+            conn.execute(
+                "SELECT entity_id, trust_tier FROM kb_entities WHERE entity_type = 'resonator'"
+            ).fetchall()
+        )
+        assert role_tiers == {
+            "resonator:1505": "official_authoritative",
+            "resonator:5099": "official_derived",
+        }
+
+        # same_sonata_group edge links 2pc -> 5pc.
+        sonata_rels = conn.execute(
+            "SELECT src_entity_id, dst_entity_id FROM kb_relations "
+            "WHERE relation_type = 'same_sonata_group'"
+        ).fetchall()
+        assert sonata_rels == [("sonata_fetter:102", "sonata_fetter:105")]
+
+        # Derived & curated aliases obey trust_tier, lock_eligible=0, and auto _ctx.
+        alias_map = {
+            (str(r[0]), str(r[1])): (str(r[2]), str(r[3]), int(r[4]))
+            for r in conn.execute(
+                "SELECT entity_id, alias_surface, alias_kind, trust_tier, lock_eligible "
+                "FROM kb_aliases"
+            )
+        }
+        assert alias_map[("resonator:1505", "SK")] == (
+            "community_abbrev_ctx",
+            "community_curated",
+            0,
+        )
+        assert alias_map[("resonator:1505", "岸宝")] == (
+            "community_nickname",
+            "community_curated",
+            0,
+        )
+        assert ("resonator:5099", "克隆体别名") not in alias_map
+        assert alias_map[("sonata_fetter:102", "凌冽套")] == (
+            "derived_sonata_short",
+            "official_derived",
+            0,
+        )
+        assert alias_map[("weapon:21050036", "星序")] == (
+            "derived_short_ctx",
+            "official_derived",
+            0,
+        )
+        # 千古 is an ordinary CJK word in cjk_words.txt and must NOT be auto-derived.
+        assert ("weapon:21020015", "千古") not in alias_map
+
+        # community_curated and *_ctx aliases must NEVER enter kb_fts_trigram or kb_short_ngrams.
+        fts_surfaces = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT entity_id, surface FROM kb_fts_trigram")
+        }
+        short_surfaces = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT entity_id, surface FROM kb_short_ngrams")
+        }
+        assert ("resonator:1505", "SK") not in short_surfaces
+        assert ("resonator:1505", "岸宝") not in short_surfaces
+        assert ("weapon:21050036", "星序") not in short_surfaces
+        assert ("resonator:1505", "Carte") not in fts_surfaces
+        assert ("monster:340000120", "Fallacy") not in fts_surfaces
+        assert ("sonata_fetter:102", "凌冽套") in fts_surfaces
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        # Auto-_ctx & index exclusion protect everyday English/Chinese sentences.
+        for everyday_sentence in (
+            "My SK Hynix drive works great.",
+            "Fall leaves are turning orange.",
+            "Carte blanche was given to the committee.",
+        ):
+            everyday_out = reader.query_with_evidence(
+                everyday_sentence, include_decision=True
+            )
+            assert everyday_out.hits == (), (everyday_sentence, everyday_out)
+            assert everyday_out.abstained is True, (everyday_sentence, everyday_out)
+
+        everyday_weapon = reader.query_with_evidence(
+            "天文观测记录了星序排列规律。", include_decision=True
+        )
+        assert everyday_weapon.hits == ()
+        assert everyday_weapon.abstained is True
+
+        # With domain context, SK and 星序 recall cleanly, and RoleType==1 beats RoleType==2.
+        sk_game = reader.query("Is SK worth equipping with a rectifier?")
+        assert any(c.entity_id == "resonator:1505" for c in sk_game), sk_game
+        assert not any(c.entity_id == "resonator:5099" for c in sk_game), sk_game
+
+        weapon_game = reader.query("岸宝带专卫星序好用吗？")
+        assert {c.entity_id for c in weapon_game} >= {"resonator:1505", "weapon:21050036"}
+
+        # 2pc vs 5pc sonata context disambiguation.
+        two_pc = reader.query("凌冽套二件套效果")
+        assert any(c.entity_id == "sonata_fetter:102" for c in two_pc), two_pc
+        five_pc = reader.query("凌冽套五件套效果")
+        assert any(c.entity_id == "sonata_fetter:105" for c in five_pc), five_pc
+        default_set = reader.query("凌冽套强度怎么样")
+        assert any(c.entity_id == "sonata_fetter:105" for c in default_set), default_set
+
+        # Entity-type cue disambiguation between resonator and monster sharing an alias.
+        as_resonator = reader.query("星灵当主C角色怎么配队？")
+        assert as_resonator[0].entity_id == "resonator:1505", as_resonator
+        as_boss = reader.query("星灵这个声骸Boss怎么打？")
+        assert as_boss[0].entity_id == "monster:340000120", as_boss
+
+
