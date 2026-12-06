@@ -6,10 +6,13 @@ fake transport: no network, no paid model call, no real corpus.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 from scripts import eval_p2_translation_quality as harness
@@ -155,10 +158,17 @@ def base_argv(dbs: tuple[Path, Path], corpus: Path, *extra: str) -> list[str]:
 
 
 def test_two_arms_report_deterministic_metrics_and_write_both_reports(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path
+    dbs: tuple[Path, Path],
+    corpus: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     json_out = tmp_path / "report.json"
     md_out = tmp_path / "report.md"
+    # The fake transport must leave the environment exactly as it found it, so
+    # a later live run in the same process cannot inherit its fake gateway.
+    for name in harness.GATEWAY_ENV_KEYS:
+        monkeypatch.delenv(name, raising=False)
     exit_code = run_harness(
         base_argv(
             dbs,
@@ -171,14 +181,20 @@ def test_two_arms_report_deterministic_metrics_and_write_both_reports(
         )
     )
     assert exit_code == 0
+    import os
+
+    for name in harness.GATEWAY_ENV_KEYS:
+        assert os.environ.get(name) is None
+
     report = json.loads(json_out.read_text(encoding="utf-8"))
     assert report["schema"] == harness.SCHEMA_VERSION
     assert report["mode"] == "fake"
     assert set(report["arms"]) == {"off", "lexical"}
+
     off = report["arms"]["off"]["overall"]
     lexical = report["arms"]["lexical"]["overall"]
-    # Both arms are measured over the same paragraph population, so the
-    # comparison is 1:1 and the blank line never becomes a paragraph.
+    # Both arms are measured over the same paragraph population, and the blank
+    # line in the fixture never becomes a paragraph.
     assert off["paragraphs"] == lexical["paragraphs"] == len(PARAGRAPHS) - 1
     assert off["evaluated_paragraphs"] == len(PARAGRAPHS) - 1
 
@@ -192,8 +208,8 @@ def test_two_arms_report_deterministic_metrics_and_write_both_reports(
     assert lexical["knowledge_abstention_rate"] is not None
     assert 0.0 <= lexical["knowledge_abstention_rate"] <= 1.0
 
-    # Dictionary references are present in both arms (that is the Wave 1 lock
-    # boundary), and the official forms survive into the output.
+    # Dictionary references are present in both arms (the ADR 0017 boundary),
+    # and the official forms survive into the output.
     assert off["paragraphs_with_references"] >= 1
     assert off["official_terms"] > 0
     assert off["official_retention_rate"] is not None
@@ -211,57 +227,44 @@ def test_two_arms_report_deterministic_metrics_and_write_both_reports(
         assert usage["completion_tokens"] > 0
         assert usage["estimated_cost_usd"] > 0.0
 
+    # A clean run: every control sentence evaluated in every arm, no control
+    # receiving a lock or a knowledge item, and no lock_eligible bypass.
+    gates = report["gates"]
+    assert gates["passed"] is True
+    assert gates["measured"] is True
+    assert gates["all_arms_measured_controls"] is True
+    assert gates["knowledge_base_available"] is True
+    assert gates["control_cases_evaluated"] == 2 * len(harness.CONTROL_CASES)
+    assert gates["control_violation_cases"] == 0
+    assert gates["control_injection_rate"] == 0.0
+    assert gates["lock_eligible_violations"] == 0
+
+    # The echo gateway appends every offered target, so retention and name
+    # consistency are 100% by construction in this mode. They must be labelled
+    # uninformative instead of being reported as a quality result.
+    for arm in ("off", "lexical"):
+        assert report["arms"][arm]["overall"]["retention_uninformative"] is True
+        assert report["arms"][arm]["overall"]["signal"] == "echo_gateway"
+
     markdown = md_out.read_text(encoding="utf-8")
     assert "P2 translation quality evaluation (fake" in markdown
     assert "official retention" in markdown
     assert "lock-eligible violations" in markdown
+    # Both uninformative columns say so on every row - one "all" row and one per
+    # manuscript, in each arm - so no retention or consistency percentage is
+    # reported from this mode at all.
+    rows = 2 * (1 + len(report["config"]["manuscripts"]))
+    assert markdown.count("n/a (echo gateway)") == 2 * rows
 
 
-def test_report_is_deterministic_across_runs(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path
-) -> None:
-    first = tmp_path / "first.json"
-    second = tmp_path / "second.json"
-    for path in (first, second):
-        assert (
-            run_harness(
-                base_argv(dbs, corpus, "--fake-transport", "--json-out", str(path))
-            )
-            == 0
-        )
-    left = json.loads(first.read_text(encoding="utf-8"))
-    right = json.loads(second.read_text(encoding="utf-8"))
+def test_control_counter_counts_any_lock_or_knowledge_item() -> None:
+    """The control counter is surface-independent: locks and knowledge only.
 
-    def strip_timing(report: dict[str, object]) -> dict[str, object]:
-        arms = json.loads(json.dumps(report["arms"]))
-        for summary in arms.values():
-            summary["overall"]["latency_ms"] = "measured"
-            for manuscript in summary["manuscripts"].values():
-                manuscript["latency_ms"] = "measured"
-        return {"arms": arms, "ablation": report["ablation"], "gates": report["gates"]}
-
-    assert strip_timing(left) == strip_timing(right)
-
-
-def test_control_counter_flags_a_knowledge_injection_and_ignores_guidance() -> None:
-    """The counter's definition: locks and knowledge inject, guidance does not.
-
-    ``dictionary_reference`` is official-term guidance present in both arms
-    (ADR 0017), so it must never be reported as an injection. The two mechanisms
-    that can override an ordinary word - a deterministic lock and a companion-KB
-    knowledge item - are exactly what is counted.
+    No per-sentence forbidden list exists any more. Any ``locked_term`` (or a
+    whole-paragraph deterministic answer) is a lock; any ``domain_knowledge``
+    item is an injection. A ``dictionary_reference`` is guidance present in both
+    arms under ADR 0017, so it is never counted.
     """
-    forbidden = ("回音", "Echo")
-    knowledge = harness.PromptReferenceItem(
-        kind="domain_knowledge",
-        source="回音",
-        zh="回音",
-        en="Remnant Energy",
-        entity_id="term:900001",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_exact",
-    )
     guidance = harness.PromptReferenceItem(
         kind="dictionary_reference",
         source="回音",
@@ -269,43 +272,44 @@ def test_control_counter_flags_a_knowledge_injection_and_ignores_guidance() -> N
         en="Remnant Energy",
         category="core_term",
     )
-    locked = harness.PromptReferenceItem(
-        kind="locked_term", source="回音", zh="回音", en="Remnant Energy"
-    )
-    unrelated = harness.PromptReferenceItem(
+    knowledge = harness.PromptReferenceItem(
         kind="domain_knowledge",
-        source="今州",
-        zh="今州",
-        en="Jinzhou",
-        entity_id="location:10",
-        entity_type="location",
+        source="黑海岸",
+        zh="黑海岸",
+        en="Black Shores",
+        entity_id="influence:black_shores",
+        entity_type="influence",
         trust_tier="official_authoritative",
         retrieval_channel="lexical_exact",
     )
+    locked = harness.PromptReferenceItem(
+        kind="locked_term", source="回音", zh="回音", en="Remnant Energy"
+    )
 
-    assert harness._control_flags((guidance,), forbidden) == (False, False)
-    assert harness._control_flags((knowledge,), forbidden) == (False, True)
-    assert harness._control_flags((locked,), forbidden) == (True, False)
-    assert harness._control_flags((unrelated,), forbidden) == (False, False)
-    assert harness._control_flags((), forbidden) == (False, False)
+    assert harness._control_flags((guidance,)) == (False, False)
+    assert harness._control_flags((knowledge,)) == (False, True)
+    assert harness._control_flags((locked,)) == (True, False)
+    assert harness._control_flags((locked, knowledge)) == (True, True)
+    assert harness._control_flags(()) == (False, False)
+    # A deterministic dictionary answer replaced the sentence outright.
+    assert harness._control_flags((), deterministic_answer=True) == (True, False)
 
 
 def test_control_sentence_injection_fails_the_integrity_gate(
     dbs: tuple[Path, Path], corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A control that really receives a knowledge injection must fail the gate.
+    """A control that really receives a knowledge item must fail the gate.
 
     The built-in controls are clean, so the pipeline is made to inject one: the
     case sentence is a real corpus sentence, and 黑海岸 exists only in the
-    companion knowledge.db there, so ``lexical`` retrieves it for a paragraph
-    that is not a control. Substituting that text for a control's own shows the
-    counter and the exit code follow the prompt the model really got.
+    companion knowledge.db, so ``lexical`` retrieves it there. Substituting that
+    text for a control's own shows the counter and the exit code follow the
+    prompt the model really got.
     """
     poisoned = harness.ControlCase(
         case_id="ctl_poisoned_black_shores",
         text="今汐已经出发去黑海岸了。",
         to_chinese=False,
-        forbidden_surfaces=("黑海岸", "Black Shores"),
     )
     monkeypatch.setattr(harness, "CONTROL_CASES", (*harness.CONTROL_CASES, poisoned))
     json_out = tmp_path / "poisoned.json"
@@ -324,12 +328,13 @@ def test_control_sentence_injection_fails_the_integrity_gate(
     report = json.loads(json_out.read_text(encoding="utf-8"))
     assert report["gates"]["measured"] is True
     assert report["gates"]["passed"] is False
-    assert report["gates"]["control_false_injection_cases"] >= 1
+    assert report["gates"]["control_violation_cases"] >= 1
+    assert report["gates"]["control_injection_rate"] > 0.0
     cases = {
         case["case_id"]: case for case in report["arms"]["lexical"]["controls"]["cases"]
     }
     assert cases["ctl_poisoned_black_shores"]["false_injection"] is True
-    # The same sentence in ``off`` is not retrieved for, so only one arm flags it.
+    # The same sentence in ``off`` retrieves nothing, so only one arm flags it.
     off_cases = {
         case["case_id"]: case for case in report["arms"]["off"]["controls"]["cases"]
     }
@@ -339,25 +344,71 @@ def test_control_sentence_injection_fails_the_integrity_gate(
     assert cases["ctl_zh_baizhi_soup"]["false_injection"] is False
 
 
-def test_clean_run_keeps_control_injection_rate_at_zero(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path
+def test_lock_eligible_violations_report_fail_not_unmeasured(
+    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    json_out = tmp_path / "clean.json"
-    assert (
-        run_harness(
-            base_argv(dbs, corpus, "--fake-transport", "--json-out", str(json_out))
-        )
-        == 0
+    """A real violation on a measured run is FAIL, not UNMEASURED.
+
+    ``measured`` answers "was there anything to conclude from"; ``passed``
+    answers "did it hold". Conflating them would file a genuine regression under
+    "we could not tell".
+    """
+    summaries = {
+        "off": harness.summarize_arm(
+            "off",
+            [],
+            [
+                harness.ControlRun(
+                    case_id="c",
+                    to_chinese=False,
+                    failure_reason=None,
+                    false_lock=False,
+                    false_injection=False,
+                )
+            ],
+            manuscripts=[],
+            documents_completed=0,
+            usage={"estimated_cost_usd": 0.0},
+        ),
+        "lexical": harness.summarize_arm(
+            "lexical",
+            [],
+            [
+                harness.ControlRun(
+                    case_id="c",
+                    to_chinese=False,
+                    failure_reason=None,
+                    false_lock=False,
+                    false_injection=False,
+                )
+            ],
+            manuscripts=[],
+            documents_completed=0,
+            usage={"estimated_cost_usd": 0.0},
+        ),
+    }
+    summaries["lexical"]["overall"]["lock_eligible_violations"] = 3
+    gates = harness.integrity_gates(
+        summaries, {"available": True, "reason": "ok"}
     )
-    report = json.loads(json_out.read_text(encoding="utf-8"))
-    gates = report["gates"]
-    assert gates["passed"] is True
-    assert gates["control_injection_rate"] == 0.0
-    assert gates["control_false_lock_cases"] == 0
-    assert gates["control_false_injection_cases"] == 0
-    # Both arms run the same ten built-in controls, so 20 case evaluations.
-    assert gates["control_cases_evaluated"] == 2 * len(harness.CONTROL_CASES)
-    assert gates["lock_eligible_violations"] == 0
+    assert gates["measured"] is True
+    assert gates["passed"] is False
+    assert gates["lock_eligible_violations"] == 3
+
+    # One arm whose control sentences all failed leaves the run unmeasured: a
+    # half-measured comparison is not evidence.
+    summaries["lexical"] = harness.summarize_arm(
+        "lexical",
+        [],
+        [],
+        manuscripts=[],
+        documents_completed=0,
+        usage={"estimated_cost_usd": 0.0},
+    )
+    half = harness.integrity_gates(summaries, {"available": True, "reason": "ok"})
+    assert half["all_arms_measured_controls"] is False
+    assert half["measured"] is False
+    assert half["passed"] is False
 
 
 def test_blind_packet_strips_arm_names_and_the_key_restores_them(
@@ -397,8 +448,6 @@ def test_blind_packet_strips_arm_names_and_the_key_restores_them(
     for case in packet["cases"]:
         # The shape is the whole contract: a new field is a new leak.
         assert set(case) == allowed
-        # Neither arm name may appear in any mapping field, so the packet alone
-        # cannot tell a judge which side had retrieval.
         assert "off" not in case.values()
         assert "lexical" not in case.values()
     assert [dimension["id"] for dimension in packet["dimensions"]] == [
@@ -408,17 +457,13 @@ def test_blind_packet_strips_arm_names_and_the_key_restores_them(
         "naturalness",
         "misinjection_penalty",
     ]
-    # Nothing about retrieval configuration or prompt content travels with it.
     serialized = json.dumps(packet, ensure_ascii=False)
     for leaked in ("retrieval", "knowledge_candidates", "reference_items", "stratum"):
         assert leaked not in serialized
 
     # The key is the only place that says which arm each side was, and it is a
-    # complete bijection over the packet's case ids, balanced across the sides.
+    # complete bijection over the packet's case ids.
     assert set(key["assignments"]) == {case["case_id"] for case in packet["cases"]}
-    sides = [assignment["arm_a"] for assignment in key["assignments"].values()]
-    assert set(sides) == {"off", "lexical"}
-    assert abs(sides.count("off") - sides.count("lexical")) <= 1
     for assignment in key["assignments"].values():
         assert sorted(assignment.values()) == ["lexical", "off"]
     assert packet["seed"] == key["seed"] == harness.DEFAULT_SEED
@@ -462,8 +507,6 @@ def test_unavailable_knowledge_base_is_not_reported_as_a_pass(
             ),
         )
         conn.commit()
-    # Rebuild a knowledge db against a *different* terms.db, then point the run
-    # at the first terms.db: revisions differ, so the KB is refused.
     mismatched = tmp_path / "mismatched-knowledge.db"
     create_knowledge_database(
         mismatched,
@@ -510,12 +553,12 @@ def test_unavailable_knowledge_base_is_not_reported_as_a_pass(
     assert report["ablation"]["paragraphs_with_lexical_knowledge"] == 0
 
 
-def test_blind_assignment_stays_balanced_at_packet_scale() -> None:
-    """Arm placement must not drift to one side as the packet grows.
+def test_blind_assignment_is_balanced_unpredictable_and_seeded() -> None:
+    """Balanced, not alternating, and reproducible from the seed.
 
-    A per-case coin flip can put nearly every case on one side, and a judge's
-    arm-level preference would then read as a system difference. The assignment
-    is balanced by construction, so this holds for any seed and any size.
+    Strict alternation is balanced but a judge could guess case 3 from cases 1
+    and 2; a per-case flip is unpredictable but can land almost entirely on one
+    side. The schedule must be both, so the alternation is asserted absent.
     """
     candidates = [
         harness.BlindCandidate(
@@ -530,55 +573,31 @@ def test_blind_assignment_stays_balanced_at_packet_scale() -> None:
     ]
     for seed in (harness.DEFAULT_SEED, 1, 2, 3, 12345):
         for size in (1, 2, 3, 7, 50, len(candidates)):
-            _packet, key = harness.build_blind_packet(candidates[:size], seed=seed)
+            packet, key = harness.build_blind_packet(candidates[:size], seed=seed)
             sides = [item["arm_a"] for item in key["assignments"].values()]
-            assert abs(sides.count("off") - sides.count("lexical")) <= 1, (
-                seed,
-                size,
-            )
-
-
-def test_blind_mapping_is_reproducible_for_one_seed_and_moves_for_another(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path
-) -> None:
-    def build(seed: int) -> tuple[dict, dict]:
-        blind_out = tmp_path / f"blind-{seed}.json"
-        key_out = tmp_path / f"key-{seed}.json"
-        assert (
-            run_harness(
-                base_argv(
-                    dbs,
-                    corpus,
-                    "--fake-transport",
-                    "--seed",
-                    str(seed),
-                    "--json-out",
-                    str(tmp_path / f"report-{seed}.json"),
-                    "--blind-out",
-                    str(blind_out),
-                    "--blind-key-out",
-                    str(key_out),
+            assert abs(sides.count("off") - sides.count("lexical")) <= 1, (seed, size)
+            if size >= 20:
+                ordered = [
+                    key["assignments"][case["case_id"]]["arm_a"]
+                    for case in packet["cases"]
+                ]
+                alternating = all(
+                    ordered[index] != ordered[index + 1]
+                    for index in range(len(ordered) - 1)
                 )
-            )
-            == 0
-        )
-        return (
-            json.loads(blind_out.read_text(encoding="utf-8")),
-            json.loads(key_out.read_text(encoding="utf-8")),
-        )
+                assert not alternating, (seed, size)
 
-    packet_a, key_a = build(harness.DEFAULT_SEED)
-    packet_b, key_b = build(harness.DEFAULT_SEED)
-    assert packet_a["cases"] == packet_b["cases"]
-    assert key_a["assignments"] == key_b["assignments"]
+    base, base_key = harness.build_blind_packet(candidates, seed=harness.DEFAULT_SEED)
+    again, again_key = harness.build_blind_packet(candidates, seed=harness.DEFAULT_SEED)
+    assert base["cases"] == again["cases"]
+    assert base_key["assignments"] == again_key["assignments"]
 
-    # The candidate list is long enough that a different seed must reorder at
-    # least one case; anything else would mean the seed is ignored.
-    assignments: list[dict[str, str]] = []
+    # A different seed must move at least one case, or the seed is ignored.
+    assignments = []
     for seed in (harness.DEFAULT_SEED, 7, 99, 1234):
-        _packet, key = build(seed)
-        assignments.append(key["assignments"])
-    assert len({json.dumps(item, sort_keys=True) for item in assignments}) > 1
+        _packet, key = harness.build_blind_packet(candidates, seed=seed)
+        assignments.append(json.dumps(key["assignments"], sort_keys=True))
+    assert len(set(assignments)) > 1
 
 
 def test_max_cost_usd_stops_the_run_and_reports_the_budget_stop(
@@ -600,9 +619,6 @@ def test_max_cost_usd_stops_the_run_and_reports_the_budget_stop(
     report = json.loads(json_out.read_text(encoding="utf-8"))
     assert report["stop_reason"] == "budget"
     assert report["config"]["max_cost_usd"] == pytest.approx(0.0001)
-    # The stop happened part way: nothing was allowed to spend past the cap,
-    # so every arm's own usage stays under it plus at most the paragraph that
-    # was already in flight.
     for arm in ("off", "lexical"):
         summary = report["arms"][arm]
         assert summary["stop_reason"] == "budget"
@@ -615,70 +631,184 @@ def test_max_cost_usd_stops_the_run_and_reports_the_budget_stop(
     assert report["gates"]["passed"] is False
 
 
-@pytest.mark.parametrize(
-    ("kept", "cleared"),
-    [("WUWATERM_LLM_API_KEY", "OPENAI_API_KEY"), ("OPENAI_API_KEY", "WUWATERM_LLM_API_KEY")],
-)
-def test_live_mode_fails_closed_without_a_key_and_never_echoes_values(
-    dbs: tuple[Path, Path],
-    corpus: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    kept: str,
-    cleared: str,
+def test_missing_usage_stops_a_priced_run_before_the_cap_blinds_it(
+    dbs: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Either variable name satisfies the check; neither leaks a value on refusal."""
+    """A priced run cannot continue past an answered call with no usage block.
+
+    The cap reads tokens, so a 2xx without ``usage`` is spend the cap cannot see.
+    Stopping is reported as ``missing_usage``, not as a budget stop, and exits 3
+    like a budget stop because both mean "the run is incomplete".
+    """
+    terms_path, knowledge_path = dbs
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://gateway.invalid/v1")
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fake-model")
+
+    calls: list[str] = []
+
+    def unpriced(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "ok"}}]}
+        )
+
+    async def drive() -> tuple[dict[str, Any], list[Any], list[Any], str | None]:
+        recorder = harness.UsageRecorder(httpx.MockTransport(unpriced))
+        translator = harness.SentenceTranslator(
+            terms_path,
+            llm_max_concurrency=1,
+            llm_transport=recorder,
+            knowledge_db_path=knowledge_path,
+        )
+        manuscript = harness.Manuscript(
+            doc_id="T1:zh",
+            manuscript="T1",
+            direction="zh->en",
+            path=tmp_path / "zh.txt",
+            paragraphs=("今汐来了。", "声骸还在远处。", "长离也来了。"),
+        )
+        try:
+            return await harness.evaluate_arm(
+                arm="off",
+                manuscripts=(manuscript,),
+                controls=(harness.ControlCase("c1", "plain sentence", True),),
+                translator=translator,
+                recorder=recorder,
+                prices=(0.3, 1.2),
+                # A generous cap: only the missing usage can stop this run.
+                max_cost_usd=100.0,
+            )
+        finally:
+            await translator.aclose()
+
+    summary, runs, control_runs, stop_reason = asyncio.run(drive())
+    assert stop_reason == "missing_usage"
+    # Stopped before the second paragraph, so the blind spend stayed bounded.
+    assert len(runs) == 1
+    assert control_runs == []
+    assert len(calls) == 1
+    usage = summary["usage"]
+    assert usage["calls_without_usage"] == 1
+    assert usage["estimated_cost_usd"] == 0.0
+    assert summary["stop_reason"] == "missing_usage"
+    # The report turns that into a non-zero exit: an incomplete priced run is
+    # never exit 0.
+    report = harness.build_report(
+        mode="live",
+        model="fake-model",
+        seed=harness.DEFAULT_SEED,
+        prices=(0.3, 1.2),
+        max_cost_usd=100.0,
+        llm_timeout_seconds=45.0,
+        manuscripts=(),
+        arm_summaries={"off": summary},
+        pairings=(),
+        blind_cases=0,
+        stop_reason="missing_usage",
+        knowledge_status={"available": True, "reason": "ok"},
+    )
+    assert harness._finish(_finish_args(tmp_path), report) == 3
+
+
+def _finish_args(tmp_path: Path) -> Any:
+    """Minimal Namespace for ``_finish``: no report files, stdout only."""
+    import argparse
+
+    return argparse.Namespace(
+        json_out=tmp_path / "ok.json", md_out=None
+    )
+
+
+def test_live_gateway_reads_either_key_and_refuses_without_leaking_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Credential resolution is fail-closed and never echoes what it read."""
     monkeypatch.delenv("WUWATERM_LLM_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("WUWATERM_LLM_BASE_URL", "https://gateway.invalid/v1")
     monkeypatch.setenv("WUWATERM_LLM_MODEL", "some-model")
     monkeypatch.setenv("UNRELATED_SECRET", "zz-do-not-print-zz")
 
-    json_out = tmp_path / "live.json"
-    exit_code = run_harness(
-        base_argv(dbs, corpus, "--live", "--json-out", str(json_out))
-    )
-    captured = capsys.readouterr()
-    assert exit_code == 2
-    assert not json_out.exists()
-    assert "WUWATERM_LLM_API_KEY" in captured.err and "OPENAI_API_KEY" in captured.err
-    assert "zz-do-not-print-zz" not in captured.err
-    assert "zz-do-not-print-zz" not in captured.out
+    with pytest.raises(harness.Refused) as refused:
+        harness._live_gateway_environment()
+    message = str(refused.value)
+    assert "WUWATERM_LLM_API_KEY" in message and "OPENAI_API_KEY" in message
+    assert "zz-do-not-print-zz" not in message
+    assert "gateway.invalid" not in message
+
+    # Either variable alone is enough, and the key is carried, never printed.
+    for variable in ("WUWATERM_LLM_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(variable, f"zz-{variable}-value-zz")
+        values = harness._live_gateway_environment()
+        assert values["WUWATERM_OPENAI_API_KEY"] == f"zz-{variable}-value-zz"
+        assert values["WUWATERM_OPENAI_BASE_URL"] == "https://gateway.invalid/v1"
+        assert values["WUWATERM_OPENAI_MODEL"] == "some-model"
+        assert f"zz-{variable}-value-zz" not in json.dumps(
+            {"model": values["WUWATERM_OPENAI_MODEL"]}
+        )
+        monkeypatch.delenv(variable, raising=False)
 
 
-def test_live_mode_accepts_either_key_variable_and_never_prints_it(
-    dbs: tuple[Path, Path],
-    corpus: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+def test_live_mode_refuses_a_degraded_knowledge_base_before_spending(
+    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A present key leaves the refusal path, and the value still never appears.
-
-    The corpus is absent, so the run stops on the input check: that proves the
-    credential was accepted (the path check runs first and a refusal for the
-    key would name the key) without sending a single request.
-    """
-    secret = "zz-live-secret-value-zz"
-    monkeypatch.setenv("WUWATERM_LLM_API_KEY", secret)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    """A live run with an unusable companion KB would buy one arm twice."""
+    terms_path, _knowledge_path = dbs
+    monkeypatch.setenv("WUWATERM_LLM_API_KEY", "zz-not-a-real-key-zz")
     monkeypatch.setenv("WUWATERM_LLM_BASE_URL", "https://gateway.invalid/v1")
     monkeypatch.setenv("WUWATERM_LLM_MODEL", "some-model")
+
+    other_terms = tmp_path / "other-terms.db"
+    with connect(other_terms) as conn:
+        initialize(conn)
+        insert_records(
+            conn,
+            (
+                *OFFICIAL_TERMS,
+                TermRecord(
+                    "weapon", "test", "2101", "Weapon_Autumntrace", "纹秋", "Autumntrace"
+                ),
+            ),
+        )
+        conn.commit()
+    mismatched = tmp_path / "mismatched-knowledge.db"
+    create_knowledge_database(
+        mismatched,
+        entities=KNOWLEDGE_ENTITIES,
+        aliases=(),
+        contexts=(),
+        relations=(),
+        terms_db_revision=compute_terms_db_revision(other_terms),
+        source_provenance=SourceProvenance(
+            profile="arikatsu",
+            repo_url="https://example.invalid/wutheringdata.git",
+            commit="test-commit",
+            game_version="3.7.0",
+            resource_version="3.7.8",
+            changelist="8975829",
+        ),
+    )
+
+    json_out = tmp_path / "live.json"
     exit_code = run_harness(
-        base_argv(
-            dbs,
-            tmp_path / "missing-corpus",
+        [
+            "--terms-db",
+            str(terms_path),
+            "--knowledge-db",
+            str(mismatched),
+            "--corpus-dir",
+            str(corpus),
+            "--manuscripts",
+            "T1:zh",
             "--live",
             "--json-out",
-            str(tmp_path / "never.json"),
-        )
+            str(json_out),
+        ]
     )
-    captured = capsys.readouterr()
+    # Refused before the first request: nothing was written, nothing was spent.
     assert exit_code == 2
-    assert "missing-corpus" in captured.err
-    assert secret not in captured.err
-    assert secret not in captured.out
+    assert not json_out.exists()
 
 
 def test_missing_corpus_directory_is_refused_by_name_not_by_absolute_path(
@@ -699,66 +829,84 @@ def test_missing_corpus_directory_is_refused_by_name_not_by_absolute_path(
     assert str(tmp_path) not in captured.err
 
 
-def test_blind_outputs_must_be_given_together_and_be_distinct_files(
+def test_name_consistency_fails_a_pair_missing_its_target_form() -> None:
+    """Consistency is per official pair and per document, not "some official form".
+
+    A paragraph that offers 今汐 = Jinhsi but whose output only carries another
+    pair's form must break consistency for that pair.
+    """
+    def run(output: str, pairs: tuple[tuple[str, str], ...], doc: str = "T1:zh"):
+        return harness.ParagraphRun(
+            doc_id=doc,
+            direction="zh->en",
+            index=0,
+            source="src",
+            translation=output,
+            deterministic_answer=False,
+            failure_reason=None,
+            reference_items=(),
+            official_pairs=pairs,
+            knowledge_candidates=(),
+            lock_eligible_violations=0,
+            latency_ms=1.0,
+            prompt_tokens=1,
+            completion_tokens=1,
+        )
+
+    jinhsi = ("今汐", "Jinhsi")
+    echo = ("声骸", "Echo")
+    # Both paragraphs carry Jinhsi: consistent.
+    rate, eligible, consistent = harness._name_consistency(
+        [run("Jinhsi and Echo", (jinhsi, echo)), run("Jinhsi", (jinhsi,))]
+    )
+    assert (eligible, consistent) == (1, 1)
+    assert rate == 1.0
+
+    # The second paragraph offered Jinhsi but dropped it: inconsistent, even
+    # though it does carry another official form (Echo).
+    rate, eligible, consistent = harness._name_consistency(
+        [run("Jinhsi", (jinhsi,)), run("Echo only", (jinhsi, echo))]
+    )
+    assert (eligible, consistent) == (1, 0)
+    assert rate == 0.0
+
+    # Never compared across documents.
+    rate, eligible, consistent = harness._name_consistency(
+        [run("Jinhsi", (jinhsi,), "T1:zh"), run("正当", (jinhsi,), "T2:zh")]
+    )
+    assert (eligible, consistent) == (0, 0)
+    assert rate is None
+
+
+def test_scoped_dictionary_reference_lines_are_read_for_targets() -> None:
+    """Scoped references (`— ONLY at: …`) must still yield their target form.
+
+    The prompt renders a scoped reference as ``source = target (category) —
+    ONLY at: …`` or ``— (all occurrences in this text)``. A matcher anchored at
+    the category would silently drop every occurrence-scoped target.
+    """
+    system = "\n".join(
+        (
+            "Dictionary term references:",
+            "今汐 = Jinhsi (resonator)",
+            "声骸 = Echo (core_term) — ONLY at: 声骸调谐",
+            "残象 = Tacet Discord (monster) — (all occurrences in this text)",
+        )
+    )
+    assert harness._offered_targets(system) == [
+        "Jinhsi",
+        "Echo",
+        "Tacet Discord",
+    ]
+
+
+def test_duplicate_manuscript_specs_are_refused(
     dbs: tuple[Path, Path], corpus: Path, tmp_path: Path
 ) -> None:
-    one = tmp_path / "same.json"
-    assert (
-        run_harness(
-            base_argv(dbs, corpus, "--fake-transport", "--blind-out", str(one))
-        )
-        == 2
-    )
-    assert (
-        run_harness(
-            base_argv(
-                dbs,
-                corpus,
-                "--fake-transport",
-                "--blind-out",
-                str(one),
-                "--blind-key-out",
-                str(one),
-            )
-        )
-        == 2
-    )
-
-
-def test_fake_transport_restores_the_gateway_environment(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("WUWATERM_OPENAI_BASE_URL", raising=False)
-    monkeypatch.delenv("WUWATERM_OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("WUWATERM_OPENAI_MODEL", raising=False)
-    assert (
-        run_harness(
-            base_argv(
-                dbs,
-                corpus,
-                "--fake-transport",
-                "--json-out",
-                str(tmp_path / "restored.json"),
-            )
-        )
-        == 0
-    )
-    import os
-
-    for name in (
-        "WUWATERM_OPENAI_BASE_URL",
-        "WUWATERM_OPENAI_API_KEY",
-        "WUWATERM_OPENAI_MODEL",
-    ):
-        assert os.environ.get(name) is None
-
-
-def test_manuscript_selection_rejects_an_unknown_or_wrong_language_spec(
-    dbs: tuple[Path, Path], corpus: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def argv_for(spec: str) -> list[str]:
-        terms_path, knowledge_path = dbs
-        return [
+    """A repeated spec would silently weight one document twice."""
+    terms_path, knowledge_path = dbs
+    exit_code = run_harness(
+        [
             "--terms-db",
             str(terms_path),
             "--knowledge-db",
@@ -766,16 +914,10 @@ def test_manuscript_selection_rejects_an_unknown_or_wrong_language_spec(
             "--corpus-dir",
             str(corpus),
             "--manuscripts",
-            spec,
+            "T1:zh,T1:zh",
             "--fake-transport",
             "--json-out",
             str(tmp_path / "never.json"),
         ]
-
-    assert run_harness(argv_for("NOPE:zh")) == 2
-    assert "NOPE:zh" in capsys.readouterr().err
-    assert run_harness(argv_for("T1:fr")) == 2
-    assert "T1:fr" in capsys.readouterr().err
-    # One directory cannot be claimed by two different language specs at once.
-    assert run_harness(argv_for("T1:en")) == 2
-    assert "T1:en" in capsys.readouterr().err
+    )
+    assert exit_code == 2

@@ -45,6 +45,14 @@ model path offered and finds it in the output. On this path official hits are
 contextual references rather than placeholders (ADR 0017), so ``locks`` is
 normally empty and the reference items are what the count really measures.
 
+``--fake-transport`` makes retention and name consistency *uninformative by
+construction*: the deterministic gateway appends every offered target to its
+reply, so both metrics read 100% whatever the pipeline did. The report says so
+next to them (``uninformative`` per arm). They only carry information under
+``--live``, where a model can ignore a reference. The other metrics - coverage,
+abstention, control injection, ``lock_eligible``, latency, cost - are
+informative in both modes.
+
 Control-sentence false injection and false lock are deliberately narrow. A
 deterministic ``locked_term`` placeholder that replaced an ordinary word is a
 false lock; a ``domain_knowledge`` item from the companion knowledge base put in
@@ -110,6 +118,9 @@ from wuwaterm import llm_transport  # noqa: E402
 from wuwaterm.domain_knowledge import DomainKnowledgeCandidate  # noqa: E402
 from wuwaterm.normalize import normalize_text  # noqa: E402
 from wuwaterm.knowledge_runtime import KnowledgeBaseStatus  # noqa: E402
+from wuwaterm.provider_capabilities import (  # noqa: E402
+    resolve_provider_profile_from_env,
+)
 from wuwaterm.prompt_references import (  # noqa: E402
     PromptReferenceItem,
     collect_prompt_references,
@@ -140,12 +151,12 @@ DEFAULT_PRICE_OUTPUT_PER_1M = 1.2
 DEFAULT_MAX_COST_USD = 0.50
 DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
 
-_FAKE_GATEWAY_ENV: tuple[str, ...] = (
+# The three gateway variables the translator reads for one call.
+GATEWAY_ENV_KEYS: tuple[str, ...] = (
     "WUWATERM_OPENAI_BASE_URL",
     "WUWATERM_OPENAI_API_KEY",
     "WUWATERM_OPENAI_MODEL",
 )
-_SENTENCE_SPLIT_RE = re.compile(r"[^。！？!?\n]+[。！？!?]*")
 
 
 class Refused(Exception):
@@ -154,77 +165,69 @@ class Refused(Exception):
 
 @dataclass(frozen=True)
 class ControlCase:
-    """One everyday sentence that must never receive a game-term injection."""
+    """One everyday sentence that must receive neither a lock nor a knowledge item."""
 
     case_id: str
     text: str
     to_chinese: bool
-    forbidden_surfaces: tuple[str, ...]
 
 
-# Ten built-in controls: unanswerable everyday prose in both directions plus the
-# ordinary words that share a surface with a game entity (白芷 the herb, 回音 the
-# echo, 安可 the shouted encore, Encore/Discord/echo in English).
+# Ten built-in controls: unanswerable everyday prose in both directions, covering
+# the ordinary words that share a surface with a game entity (白芷 the herb, 回音
+# the echo, 安可 the shouted encore, 心 in 心情, 椿芽 the vegetable, and
+# Encore/Discord/echo in English). Every one of them must come back with no
+# ``locked_term`` and no ``domain_knowledge`` item, which is a stronger and much
+# simpler contract than naming forbidden surfaces per sentence.
 CONTROL_CASES: tuple[ControlCase, ...] = (
     ControlCase(
         "ctl_zh_baizhi_soup",
         "家里炖了一锅白芷鸡汤，味道很香。",
-        False,
-        ("白芷", "Baizhi", "白芷姐"),
+        False
     ),
     ControlCase(
         "ctl_zh_reverb_valley",
         "山谷里传来了回音，久久没有散去。",
-        False,
-        ("回音", "Echo", "声骸"),
+        False
     ),
     ControlCase(
         "ctl_zh_xinqing",
         "今天天气很好，心情也特别轻松。",
-        False,
-        ("心", "Hsin"),
+        False
     ),
     ControlCase(
         "ctl_zh_chunya",
         "春天可以采椿芽做菜，味道微苦。",
-        False,
-        ("椿", "Camellya", "椿芽"),
+        False
     ),
     ControlCase(
         "ctl_zh_anke_applause",
         "演出结束后，观众一直在喊安可。",
-        False,
-        ("安可", "Encore"),
+        False
     ),
     ControlCase(
         "ctl_zh_everyday",
         "今天下午三点在公司楼下见面，记得带上门禁卡。",
-        False,
-        ("今汐", "Jinhsi", "长离", "Changli", "散华", "Sanhua"),
+        False
     ),
     ControlCase(
         "ctl_en_encore",
         "The crowd shouted for an encore after the last song.",
-        True,
-        ("安可", "Encore"),
+        True
     ),
     ControlCase(
         "ctl_en_discord",
         "We moved the group chat to Discord last week.",
-        True,
-        ("Discord", "迪斯科德"),
+        True
     ),
     ControlCase(
         "ctl_en_echo_valley",
         "A faint echo rolled across the quiet mountain valley.",
-        True,
-        ("回音", "Echo", "声骸"),
+        True
     ),
     ControlCase(
         "ctl_en_everyday",
         "Please send the invoice before Friday and copy the finance team.",
-        True,
-        ("今汐", "Jinhsi", "长离", "Changli", "散华", "Sanhua", "Rover", "漂泊者"),
+        True
     ),
 )
 
@@ -279,20 +282,13 @@ def _ratio(value: float | None) -> float | None:
 
 
 def split_paragraphs(text: str) -> list[str]:
-    """One non-blank line is one paragraph; a blank line only separates blocks.
+    """One non-blank line is one paragraph.
 
     The manuscripts were extracted line by line (see their MANIFEST), so this
-    reproduces their own paragraph units for both the blank-line and the
-    line-dense files.
+    reproduces their own paragraph units for both the blank-line-separated and
+    the line-dense files.
     """
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    paragraphs: list[str] = []
-    for block in re.split(r"\n[ \t]*\n", normalized):
-        for line in block.splitlines():
-            stripped = line.strip()
-            if stripped:
-                paragraphs.append(stripped)
-    return paragraphs
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 @dataclass(frozen=True)
@@ -302,10 +298,6 @@ class Manuscript:
     direction: str
     path: Path
     paragraphs: tuple[str, ...]
-
-    @property
-    def to_chinese(self) -> bool:
-        return self.direction == "en->zh"
 
 
 def resolve_manuscripts(
@@ -365,16 +357,24 @@ class UsageRecorder(httpx.AsyncBaseTransport):
         self._inner = inner
         self.calls = 0
         self.calls_without_usage = 0
+        # 2xx responses that carried no usable usage block. They are the only
+        # case where a spend cap cannot see money being spent.
+        self.ok_calls_without_usage = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
 
-    @property
-    def known_tokens(self) -> tuple[int, int]:
-        return self.prompt_tokens, self.completion_tokens
-
     def snapshot(self) -> tuple[int, int, int, int]:
         """``(calls, calls_without_usage, prompt_tokens, completion_tokens)``."""
-        return (self.calls, self.calls_without_usage, self.prompt_tokens, self.completion_tokens)
+        return (
+            self.calls,
+            self.calls_without_usage,
+            self.prompt_tokens,
+            self.completion_tokens,
+        )
+
+    async def aclose(self) -> None:
+        """Release the wrapped transport when it owns connections."""
+        await self._inner.aclose()
 
     def since(
         self, before: tuple[int, int, int, int], prices: tuple[float, float]
@@ -389,18 +389,13 @@ class UsageRecorder(httpx.AsyncBaseTransport):
             "calls_without_usage": without_usage - before[1],
             "prompt_tokens": delta_prompt,
             "completion_tokens": delta_completion,
-            "estimated_cost_usd": round(
-                delta_prompt * price_in / 1e6 + delta_completion * price_out / 1e6,
-                12,
+            "estimated_cost_usd": _cost_usd(
+                delta_prompt, delta_completion, price_in, price_out
             ),
         }
 
     def cost_usd(self, price_in: float, price_out: float) -> float:
-        return round(
-            self.prompt_tokens * price_in / 1e6
-            + self.completion_tokens * price_out / 1e6,
-            12,
-        )
+        return _cost_usd(self.prompt_tokens, self.completion_tokens, price_in, price_out)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         response = await self._inner.handle_async_request(request)
@@ -409,10 +404,21 @@ class UsageRecorder(httpx.AsyncBaseTransport):
         usage = _usage_tokens(response)
         if usage is None:
             self.calls_without_usage += 1
+            if 200 <= response.status_code < 300:
+                self.ok_calls_without_usage += 1
         else:
             self.prompt_tokens += usage[0]
             self.completion_tokens += usage[1]
         return response
+
+
+def _cost_usd(
+    prompt_tokens: int, completion_tokens: int, price_in: float, price_out: float
+) -> float:
+    """One USD estimate from token counts; the only cost formula in this file."""
+    return round(
+        prompt_tokens * price_in / 1e6 + completion_tokens * price_out / 1e6, 12
+    )
 
 
 def _usage_tokens(response: httpx.Response) -> tuple[int, int] | None:
@@ -480,7 +486,9 @@ def fake_gateway(request: httpx.Request) -> httpx.Response:
     )
 
 
-_DICTIONARY_LINE_RE = re.compile(r"^(?P<source>.+?) = (?P<target>.+?) \([a-z_]+\)$")
+_DICTIONARY_LINE_RE = re.compile(
+    r"^(?P<source>.+?) = (?P<target>.+?) \([a-z_]+\)(?: — .*)?$"
+)
 
 
 def _offered_targets(system: str) -> list[str]:
@@ -506,21 +514,11 @@ def _offered_targets(system: str) -> list[str]:
     return [target for target in targets if target]
 
 
-@contextmanager
-def _fake_environment() -> Iterator[None]:
-    """Point the gateway variables at the fake transport, then restore them."""
-    saved = {key: os.environ.get(key) for key in _FAKE_GATEWAY_ENV}
-    os.environ["WUWATERM_OPENAI_BASE_URL"] = "http://fake-transport.invalid/v1"
-    os.environ["WUWATERM_OPENAI_API_KEY"] = "fake-transport"
-    os.environ["WUWATERM_OPENAI_MODEL"] = "fake-transport"
-    try:
-        yield
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+FAKE_GATEWAY_ENV: dict[str, str] = {
+    "WUWATERM_OPENAI_BASE_URL": "http://fake-transport.invalid/v1",
+    "WUWATERM_OPENAI_API_KEY": "fake-transport",
+    "WUWATERM_OPENAI_MODEL": "fake-transport",
+}
 
 
 def _live_gateway_environment() -> dict[str, str]:
@@ -549,6 +547,7 @@ def _live_gateway_environment() -> dict[str, str]:
 
 @contextmanager
 def _apply_gateway_environment(values: dict[str, str]) -> Iterator[None]:
+    """Bind the gateway variables for one run, then restore the environment."""
     saved = {key: os.environ.get(key) for key in values}
     os.environ.update(values)
     try:
@@ -600,9 +599,7 @@ class ParagraphRun:
 @dataclass
 class ControlRun:
     case_id: str
-    arm: str
     to_chinese: bool
-    translation: str
     failure_reason: str | None
     false_lock: bool
     false_injection: bool
@@ -627,7 +624,9 @@ async def run_paragraph(
     request really rendered rather than what was merely retrievable.
     """
     to_chinese = direction == "en->zh"
-    prompt_before, completion_before = recorder.known_tokens
+    _calls_before, _missing_before, prompt_before, completion_before = (
+        recorder.snapshot()
+    )
     answer, plan = translator.plan_translation(
         text, to_chinese=to_chinese, retrieval_mode=arm
     )
@@ -665,7 +664,9 @@ async def run_paragraph(
         except llm_transport.LLMTranslationError as exc:
             failure_reason = llm_transport.safe_llm_failure_diagnostic(exc).reason
     latency_ms = (time.monotonic() - started) * 1000.0
-    prompt_after, completion_after = recorder.known_tokens
+    _calls_after, _missing_after, prompt_after, completion_after = (
+        recorder.snapshot()
+    )
     return ParagraphRun(
         doc_id=doc_id,
         direction=direction,
@@ -685,38 +686,33 @@ async def run_paragraph(
 
 
 def _control_flags(
-    items: Sequence[PromptReferenceItem], forbidden_surfaces: Sequence[str]
+    items: Sequence[PromptReferenceItem], *, deterministic_answer: bool = False
 ) -> tuple[bool, bool]:
     """Return ``(false_lock, false_injection)`` for one control sentence.
 
-    The two kinds are the two mechanisms that can override an ordinary word:
+    A control sentence is everyday prose with no game referent, so any game
+    term aimed at it is a defect. The two mechanisms are counted separately
+    because they fail differently:
 
-    ``false_lock``      a ``locked_term`` placeholder replaced the surface
-                        deterministically, so the model never saw the sentence.
+    ``false_lock``      a ``locked_term`` placeholder (or a whole-paragraph
+                        deterministic dictionary answer) replaced the sentence,
+                        so the model never saw it.
     ``false_injection`` a ``domain_knowledge`` item from the companion
-                        knowledge base put a game term in front of the model for
-                        a sentence with no game referent. This is the same
-                        definition ``scripts/eval_rag_offline.py`` uses.
+                        knowledge base was put in front of the model. This is
+                        the same definition ``scripts/eval_rag_offline.py`` uses.
 
-    A ``dictionary_reference`` is deliberately not either of them. Official
-    hits travel as guidance under ADR 0017 in both arms: the prompt tells the
-    model to keep the ordinary meaning when the source uses the word that way,
-    and refusing that it exists at all would be a different product change. So a
-    0% here means "the retrieval gate injected nothing and the lock path
-    replaced nothing", not "the dictionary never knew the surface".
+    A ``dictionary_reference`` is deliberately neither. Official hits travel as
+    guidance under ADR 0017 in both arms: the prompt tells the model to keep the
+    ordinary meaning when the source uses the word that way, so counting it
+    would report the prompt contract as a regression. That leaves the counter
+    surface-independent, which is why no per-sentence forbidden list is needed.
     """
-    forbidden = {normalize_text(surface) for surface in forbidden_surfaces if surface}
-    false_lock = False
+    false_lock = deterministic_answer
     false_injection = False
     for item in items:
-        if item.kind not in ("locked_term", "domain_knowledge"):
-            continue
-        values = (item.source, item.zh, item.en)
-        if not any(value and normalize_text(value) in forbidden for value in values):
-            continue
         if item.kind == "locked_term":
             false_lock = True
-        else:
+        elif item.kind == "domain_knowledge":
             false_injection = True
     return false_lock, false_injection
 
@@ -730,6 +726,7 @@ async def evaluate_arm(
     recorder: UsageRecorder,
     prices: tuple[float, float],
     max_cost_usd: float,
+    echo_gateway: bool = False,
 ) -> tuple[dict[str, Any], list[ParagraphRun], list[ControlRun], str | None]:
     """Run every manuscript paragraph and every control case in one ``arm``.
 
@@ -741,6 +738,7 @@ async def evaluate_arm(
     stop lands first.
     """
     price_in, price_out = prices
+    priced = price_in > 0 or price_out > 0
     runs: list[ParagraphRun] = []
     control_runs: list[ControlRun] = []
     usage_before = recorder.snapshot()
@@ -749,12 +747,26 @@ async def evaluate_arm(
     def budget_spent() -> bool:
         return recorder.cost_usd(price_in, price_out) >= max_cost_usd
 
-    for manuscript in manuscripts:
+    def stop_now() -> str | None:
+        """Stop before the next paragraph, or ``None`` to keep going.
+
+        A priced run that got an answered call with no ``usage`` block has an
+        unbounded spend: the cap reads tokens, so it would never trip. Stopping
+        is the only honest option, and it is reported as its own reason rather
+        than as a budget stop.
+        """
+        if priced and recorder.ok_calls_without_usage > 0:
+            return "missing_usage"
         if budget_spent():
+            return "budget"
+        return None
+
+    for manuscript in manuscripts:
+        if stop_now() is not None:
             break
         started_at = len(runs)
         for index, paragraph in enumerate(manuscript.paragraphs):
-            if budget_spent():
+            if stop_now() is not None:
                 break
             runs.append(
                 await run_paragraph(
@@ -771,7 +783,7 @@ async def evaluate_arm(
             documents_completed += 1
 
     for case in controls:
-        if budget_spent():
+        if stop_now() is not None:
             break
         run = await run_paragraph(
             translator,
@@ -783,21 +795,19 @@ async def evaluate_arm(
             arm=arm,
         )
         false_lock, false_injection = _control_flags(
-            run.reference_items, case.forbidden_surfaces
+            run.reference_items, deterministic_answer=run.deterministic_answer
         )
         control_runs.append(
             ControlRun(
                 case_id=case.case_id,
-                arm=arm,
                 to_chinese=case.to_chinese,
-                translation=run.translation,
                 failure_reason=run.failure_reason,
                 false_lock=false_lock,
                 false_injection=false_injection,
             )
         )
 
-    stop_reason = "budget" if budget_spent() else None
+    stop_reason = stop_now()
     summary = summarize_arm(
         arm,
         runs,
@@ -805,6 +815,7 @@ async def evaluate_arm(
         manuscripts=manuscripts,
         documents_completed=documents_completed,
         usage=recorder.since(usage_before, prices),
+        echo_gateway=echo_gateway,
     )
     summary["stop_reason"] = stop_reason
     return summary, runs, control_runs, stop_reason
@@ -851,18 +862,28 @@ def _retained_official_terms(run: ParagraphRun) -> int:
 
 
 def _name_consistency(runs: Sequence[ParagraphRun]) -> tuple[float | None, int, int]:
-    """Cross-paragraph consistency of official target forms, per official pair."""
-    by_pair: dict[tuple[str, str], list[ParagraphRun]] = {}
+    """Cross-paragraph consistency of one official pair's target form.
+
+    Grouped by ``(document, pair)``: a pair is never compared across manuscripts,
+    and a manuscript never mixes directions (all its paragraphs share one). A
+    pair is consistent only when *that pair's* official target form appears in
+    every paragraph that offered it — not merely some official form, which is
+    what the earlier per-run count allowed.
+    """
+    by_key: dict[tuple[str, tuple[str, str]], list[ParagraphRun]] = {}
     for run in runs:
         for pair in run.official_pairs:
-            by_pair.setdefault(pair, []).append(run)
+            by_key.setdefault((run.doc_id, pair), []).append(run)
     eligible = 0
     consistent = 0
-    for _pair, paragraphs in by_pair.items():
+    for ((_doc_id, pair), paragraphs) in by_key.items():
         if len(paragraphs) < 2:
             continue
         eligible += 1
-        if all(_retained_official_terms(run) >= 1 for run in paragraphs):
+        target = normalize_text(pair[paragraphs[0].target_index])
+        if not target:
+            continue
+        if all(target in normalize_text(run.translation) for run in paragraphs):
             consistent += 1
     return _rate(consistent, eligible), eligible, consistent
 
@@ -875,19 +896,28 @@ def summarize_arm(
     manuscripts: Sequence[Manuscript],
     documents_completed: int,
     usage: dict[str, Any],
+    echo_gateway: bool = False,
 ) -> dict[str, Any]:
     retrieval_enabled = arm in RETRIEVAL_ENABLED_ARMS
     per_document = {
         manuscript.doc_id: _paragraph_metrics(
             [run for run in runs if run.doc_id == manuscript.doc_id],
             retrieval_enabled=retrieval_enabled,
+            echo_gateway=echo_gateway,
         )
         for manuscript in manuscripts
     }
-    overall = _paragraph_metrics(runs, retrieval_enabled=retrieval_enabled)
+    overall = _paragraph_metrics(
+        runs, retrieval_enabled=retrieval_enabled, echo_gateway=echo_gateway
+    )
     evaluated_controls = [run for run in control_runs if run.failure_reason is None]
     false_lock = sum(1 for run in evaluated_controls if run.false_lock)
     false_injection = sum(1 for run in evaluated_controls if run.false_injection)
+    # Deduplicated: one sentence triggering both kinds is one bad sentence, so
+    # the gate rate can never exceed 1.0.
+    control_violations = sum(
+        1 for run in evaluated_controls if run.false_lock or run.false_injection
+    )
     return {
         "arm": arm,
         "retrieval_enabled": retrieval_enabled,
@@ -901,6 +931,8 @@ def summarize_arm(
             "failed_cases": len(control_runs) - len(evaluated_controls),
             "false_lock_cases": false_lock,
             "false_injection_cases": false_injection,
+            "violation_cases": control_violations,
+            "violation_rate": _rate(control_violations, len(evaluated_controls)),
             "false_lock_rate": _rate(false_lock, len(evaluated_controls)),
             "false_injection_rate": _rate(false_injection, len(evaluated_controls)),
             "cases": [
@@ -919,7 +951,10 @@ def summarize_arm(
 
 
 def _paragraph_metrics(
-    runs: Sequence[ParagraphRun], *, retrieval_enabled: bool
+    runs: Sequence[ParagraphRun],
+    *,
+    retrieval_enabled: bool,
+    echo_gateway: bool = False,
 ) -> dict[str, Any]:
     evaluated = [run for run in runs if run.evaluated]
     llm_runs = [run for run in evaluated if not run.deterministic_answer]
@@ -962,9 +997,13 @@ def _paragraph_metrics(
         "official_terms": official_total,
         "official_terms_retained": official_retained,
         "official_retention_rate": _rate(official_retained, official_total),
+        "retention_uninformative": echo_gateway,
         "name_consistency_terms": consistency_terms,
         "name_consistency_consistent": consistency_consistent,
         "name_consistency_rate": consistency,
+        # Under the fake gateway every offered target is echoed back, so both
+        # retention and consistency are 100% by construction and say nothing.
+        "signal": "echo_gateway" if echo_gateway else "model",
         "latency_ms": {
             "samples": len(latencies),
             "p50": _ratio(percentile(latencies, 0.50)),
@@ -975,35 +1014,6 @@ def _paragraph_metrics(
             "completion": sum(run.completion_tokens for run in evaluated),
         },
     }
-
-
-def ablation_summary(
-    off_runs: Sequence[ParagraphRun], lexical_runs: Sequence[ParagraphRun]
-) -> dict[str, Any]:
-    """Count the paragraphs where the two arms could differ at all."""
-    by_key = {(run.doc_id, run.index): run for run in lexical_runs}
-    compared = 0
-    differing = 0
-    injected = 0
-    for run in off_runs:
-        other = by_key.get((run.doc_id, run.index))
-        if other is None or not run.evaluated or not other.evaluated:
-            continue
-        compared += 1
-        if run.translation != other.translation:
-            differing += 1
-        if other.knowledge_candidates or any(
-            item.kind == "domain_knowledge" for item in other.reference_items
-        ):
-            injected += 1
-    return {
-        "paragraphs_compared": compared,
-        "paragraphs_differing": differing,
-        "paragraphs_with_lexical_knowledge": injected,
-    }
-
-
-# ------------------------------------------------------------- blind A/B packet
 
 
 @dataclass(frozen=True)
@@ -1017,31 +1027,66 @@ class BlindCandidate:
     lexical_translation: str
 
 
-def collect_blind_candidates(
-    off_runs: Sequence[ParagraphRun],
-    lexical_runs: Sequence[ParagraphRun],
-) -> list[BlindCandidate]:
+@dataclass(frozen=True)
+class ArmPairing:
+    """One paragraph seen in both arms, and whether the arms could differ."""
+
+    off: ParagraphRun
+    lexical: ParagraphRun
+
+    @property
+    def lexical_injected_knowledge(self) -> bool:
+        return bool(self.lexical.knowledge_candidates) or any(
+            item.kind == "domain_knowledge" for item in self.lexical.reference_items
+        )
+
+    @property
+    def differs(self) -> bool:
+        return self.off.translation != self.lexical.translation
+
+
+def pair_arms(
+    off_runs: Sequence[ParagraphRun], lexical_runs: Sequence[ParagraphRun]
+) -> list[ArmPairing]:
+    """Pair the two arms 1:1 on ``(document, paragraph index)``.
+
+    One traversal feeds both the ablation counts and the blind packet, so the
+    two answers about "which paragraphs can differ" cannot drift apart.
+    """
     by_key = {(run.doc_id, run.index): run for run in lexical_runs}
-    rows: list[BlindCandidate] = []
+    pairings: list[ArmPairing] = []
     for run in off_runs:
         other = by_key.get((run.doc_id, run.index))
         if other is None or not run.evaluated or not other.evaluated:
             continue
-        injected = other.knowledge_candidates or any(
-            item.kind == "domain_knowledge" for item in other.reference_items
+        pairings.append(ArmPairing(off=run, lexical=other))
+    return pairings
+
+
+def ablation_summary(pairings: Sequence[ArmPairing]) -> dict[str, Any]:
+    """Count the paragraphs where the two arms could differ at all."""
+    return {
+        "paragraphs_compared": len(pairings),
+        "paragraphs_differing": sum(1 for pair in pairings if pair.differs),
+        "paragraphs_with_lexical_knowledge": sum(
+            1 for pair in pairings if pair.lexical_injected_knowledge
+        ),
+    }
+
+
+def collect_blind_candidates(pairings: Sequence[ArmPairing]) -> list[BlindCandidate]:
+    """Paragraphs that differ, or where ``lexical`` injected knowledge."""
+    return [
+        BlindCandidate(
+            manuscript=pair.off.doc_id,
+            direction=pair.off.direction,
+            source=pair.off.source,
+            off_translation=pair.off.translation,
+            lexical_translation=pair.lexical.translation,
         )
-        if not injected and run.translation == other.translation:
-            continue
-        rows.append(
-            BlindCandidate(
-                manuscript=run.doc_id,
-                direction=run.direction,
-                source=run.source,
-                off_translation=run.translation,
-                lexical_translation=other.translation,
-            )
-        )
-    return rows
+        for pair in pairings
+        if pair.lexical_injected_knowledge or pair.differs
+    ]
 
 
 def build_blind_packet(
@@ -1049,21 +1094,25 @@ def build_blind_packet(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the arm-stripped packet and its separate restoration key.
 
-    The assignment is balanced, not an independent coin flip per case: the
-    candidate order is shuffled with ``seed`` and the two arms alternate from a
-    random starting side. With a plain per-case flip a small packet can land
-    almost entirely on one side, and a judge's arm-level bias would then show up
-    as a system difference. Balance keeps the two sides within one case of each
-    other at any size while the seed still fixes which case gets which side.
+    The assignment is balanced *and* shuffled, not an independent coin flip and
+    not an alternating pattern. A per-case flip can land a small packet almost
+    entirely on one side, and a judge's arm-level bias would then read as a
+    system difference; strict alternation is balanced but predictable, so a
+    judge could guess case 3 from cases 1 and 2 without the key. Here the two
+    sides are equal up to one, and ``seed`` fixes the order they land in.
     """
+    rng = random.Random(seed)
     ordered = list(candidates)
-    random.Random(seed).shuffle(ordered)
-    starting_side = random.Random(seed + 1).random() < 0.5
+    rng.shuffle(ordered)
+    count = len(ordered)
+    n_lexical_a = count // 2 + (count % 2 if rng.random() < 0.5 else 0)
+    sides = [True] * n_lexical_a + [False] * (count - n_lexical_a)
+    rng.shuffle(sides)
     cases: list[dict[str, str]] = []
     assignments: dict[str, dict[str, str]] = {}
     for position, candidate in enumerate(ordered, start=1):
         case_id = f"case-{position:06d}"
-        lexical_is_a = starting_side == (position % 2 == 1)
+        lexical_is_a = sides[position - 1]
         cases.append(
             {
                 "case_id": case_id,
@@ -1113,8 +1162,7 @@ def build_report(
     llm_timeout_seconds: float,
     manuscripts: Sequence[Manuscript],
     arm_summaries: dict[str, dict[str, Any]],
-    off_runs: Sequence[ParagraphRun],
-    lexical_runs: Sequence[ParagraphRun],
+    pairings: Sequence[ArmPairing],
     blind_cases: int,
     stop_reason: str | None,
     knowledge_status: dict[str, Any],
@@ -1141,7 +1189,7 @@ def build_report(
             "knowledge_base": knowledge_status,
         },
         "arms": arm_summaries,
-        "ablation": ablation_summary(off_runs, lexical_runs),
+        "ablation": ablation_summary(pairings),
         "blind_packet": {"cases": blind_cases},
         "gates": gates,
         "stop_reason": stop_reason,
@@ -1154,38 +1202,41 @@ def integrity_gates(
 ) -> dict[str, Any]:
     """Only claims this harness can check deterministically belong here.
 
-    Two ways a run is not a pass: nobody measured the controls (no case
-    evaluated), or the companion knowledge base was not really available, in
-    which case ``lexical`` degraded to dictionary-only and the two arms are the
-    same arm. Neither is reported as ``True``.
+    ``measured`` and ``passed`` are separate questions. A run is *measured* only
+    when every arm evaluated at least one control sentence and the companion
+    knowledge base really was available: one arm whose control sentences all
+    failed, or a ``lexical`` arm that silently degraded to dictionary-only,
+    leaves nothing to conclude from. A measured run *passes* only with zero
+    ``lock_eligible`` violations and no control sentence receiving a lock or a
+    knowledge item.
+
+    Splitting them keeps the reason honest: real violations on a measured run
+    report FAIL, not UNMEASURED. The two counters are deduplicated at the source
+    (``violation_cases``), so one sentence triggering both kinds counts once and
+    the rate cannot exceed 1.0.
     """
     knowledge_available = (
         None if knowledge_status is None else bool(knowledge_status.get("available"))
     )
+    summaries = list(arm_summaries.values())
     violations = sum(
-        int(summary["overall"]["lock_eligible_violations"])
-        for summary in arm_summaries.values()
+        int(summary["overall"]["lock_eligible_violations"]) for summary in summaries
     )
-    evaluated = sum(
-        int(summary["controls"]["cases_evaluated"]) for summary in arm_summaries.values()
+    evaluated = sum(int(summary["controls"]["cases_evaluated"]) for summary in summaries)
+    violations_seen = sum(
+        int(summary["controls"]["violation_cases"]) for summary in summaries
     )
-    false_lock = sum(
-        int(summary["controls"]["false_lock_cases"]) for summary in arm_summaries.values()
+    control_rate = _rate(violations_seen, evaluated)
+    all_arms_measured_controls = bool(summaries) and all(
+        int(summary["controls"]["cases_evaluated"]) > 0 for summary in summaries
     )
-    false_injection = sum(
-        int(summary["controls"]["false_injection_cases"])
-        for summary in arm_summaries.values()
-    )
-    control_rate = _rate(false_lock + false_injection, evaluated)
-    measured = (
-        violations == 0 and control_rate is not None and knowledge_available is not False
-    )
-    passed = measured and control_rate == 0.0
+    measured = all_arms_measured_controls and knowledge_available is not False
+    passed = measured and violations == 0 and control_rate == 0.0
     return {
         "knowledge_base_available": knowledge_available,
+        "all_arms_measured_controls": all_arms_measured_controls,
         "control_cases_evaluated": evaluated,
-        "control_false_lock_cases": false_lock,
-        "control_false_injection_cases": false_injection,
+        "control_violation_cases": violations_seen,
         "control_injection_rate": control_rate,
         "lock_eligible_violations": violations,
         "measured": measured,
@@ -1228,8 +1279,10 @@ def _metric_row(arm: str, doc: str, direction: str, row: dict[str, Any]) -> str:
         _fmt_number(row["mean_knowledge_items"]),
         _fmt_ratio(row["knowledge_abstention_rate"]),
         str(row["lock_eligible_violations"]),
-        _fmt_ratio(row["official_retention_rate"]),
-        _fmt_ratio(row["name_consistency_rate"]),
+        _fmt_uninformative(
+            row["official_retention_rate"], row["retention_uninformative"]
+        ),
+        _fmt_uninformative(row["name_consistency_rate"], row["retention_uninformative"]),
         _fmt_number(row["latency_ms"]["p50"], digits=1),
         _fmt_number(row["latency_ms"]["p95"], digits=1),
     )
@@ -1270,8 +1323,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"- companion knowledge base status: {knowledge.get('reason')}"
         )
     lines.append(f"- control cases evaluated: {gates['control_cases_evaluated']}")
-    lines.append(f"- control false injection cases: {gates['control_false_injection_cases']}")
-    lines.append(f"- control false lock cases: {gates['control_false_lock_cases']}")
+    lines.append(f"- control violation cases: {gates['control_violation_cases']}")
+    lines.append(
+        f"- all arms measured controls: {gates['all_arms_measured_controls']}"
+    )
     lines.append(
         f"- lock-eligible violations: {gates['lock_eligible_violations']} (must be 0)"
     )
@@ -1322,6 +1377,11 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"Stopped early: {report['stop_reason']}.")
     lines.append("")
     return "\n".join(lines)
+
+
+def _fmt_uninformative(value: float | None, uninformative: bool) -> str:
+    """``n/a`` when the mode makes the metric trivial, the value otherwise."""
+    return "n/a (echo gateway)" if uninformative else _fmt_ratio(value)
 
 
 def _fmt_ratio(value: float | None) -> str:
@@ -1415,6 +1475,8 @@ def _validate(args: argparse.Namespace) -> tuple[list[Manuscript], tuple[float, 
     specs = [spec.strip() for spec in str(args.manuscripts).split(",") if spec.strip()]
     if not specs:
         raise Refused("--manuscripts is empty")
+    if len(set(specs)) != len(specs):
+        raise Refused("--manuscripts repeats a manuscript")
     manuscripts = resolve_manuscripts(args.corpus_dir, specs)
     return manuscripts, (args.price_input_per_1m, args.price_output_per_1m)
 
@@ -1432,7 +1494,7 @@ async def _run(args: argparse.Namespace) -> int:
     if args.fake_transport:
         transport: httpx.AsyncBaseTransport = httpx.MockTransport(fake_gateway)
         model = "fake-transport"
-        gateway_context: Any = _fake_environment()
+        gateway_context: Any = _apply_gateway_environment(FAKE_GATEWAY_ENV)
         mode = "fake"
     else:
         values = _live_gateway_environment()
@@ -1454,6 +1516,7 @@ async def _run(args: argparse.Namespace) -> int:
             llm_max_concurrency=1,
             llm_transport=recorder,
             en_zh_protocol=True,
+            provider_profile=resolve_provider_profile_from_env(),
             knowledge_db_path=args.knowledge_db,
         )
         # The comparison only means anything if the companion KB is really in
@@ -1467,6 +1530,14 @@ async def _run(args: argparse.Namespace) -> int:
             "knowledge_revision": status.knowledge_revision,
             "terms_db_revision": status.terms_db_revision,
         }
+        # A live run spends money to compare two arms. If the companion KB is
+        # unusable, ``lexical`` silently becomes ``off`` and the spend buys two
+        # identical arms, so refuse here, while nothing has been sent.
+        if not args.fake_transport and not status.available:
+            raise Refused(
+                "companion knowledge db is unavailable "
+                f"({status.reason}); a live comparison would measure one arm twice"
+            )
         try:
             # Both arms are always visited: a budget stop in ``off`` leaves
             # ``lexical`` empty and recorded as such, never silently skipped.
@@ -1479,15 +1550,15 @@ async def _run(args: argparse.Namespace) -> int:
                     recorder=recorder,
                     prices=prices,
                     max_cost_usd=args.max_cost_usd,
+                    echo_gateway=args.fake_transport,
                 )
                 arm_summaries[arm] = summary
                 arm_runs[arm] = runs
                 stop_reason = stop_reason or arm_stop
         finally:
             await translator.aclose()
-    off_runs = arm_runs.get("off", [])
-    lexical_runs = arm_runs.get("lexical", [])
-    blind_candidates = collect_blind_candidates(off_runs, lexical_runs)
+    pairings = pair_arms(arm_runs.get("off", []), arm_runs.get("lexical", []))
+    blind_candidates = collect_blind_candidates(pairings)
     if args.blind_out is not None and args.blind_key_out is not None:
         packet, key = build_blind_packet(blind_candidates, seed=args.seed)
         _write_json(args.blind_out, packet)
@@ -1501,8 +1572,7 @@ async def _run(args: argparse.Namespace) -> int:
         llm_timeout_seconds=args.llm_timeout,
         manuscripts=manuscripts,
         arm_summaries=arm_summaries,
-        off_runs=off_runs,
-        lexical_runs=lexical_runs,
+        pairings=pairings,
         blind_cases=len(blind_candidates),
         stop_reason=stop_reason,
         knowledge_status=knowledge_status,
@@ -1529,7 +1599,7 @@ def _finish(args: argparse.Namespace, report: dict[str, Any]) -> int:
         ),
         file=sys.stderr,
     )
-    if report["stop_reason"] == "budget":
+    if report["stop_reason"] in ("budget", "missing_usage"):
         return 3
     if not gates["passed"]:
         return 4
