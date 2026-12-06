@@ -336,6 +336,115 @@ def test_frozen_player_queries_v1_integrity() -> None:
     assert by_direction == {"zh->en": 60, "en->zh": 60}
 
 
+FROZEN_PLAYER_QUERIES_V2_SHA256 = (
+    "8438ad58e94b667960af32b83c43830091d0aedc0fb70ab9235604e3dc7fa07e"
+)
+
+V2_CATEGORY_COUNTS = {
+    "nickname_slang": 25,
+    "ambiguous_shorthand_disambiguation": 25,
+    "code_switched": 25,
+    "indirect_description": 25,
+    "entity_relation": 25,
+    "homograph_common_word": 25,
+    "hard_negative_unanswerable": 25,
+    "out_of_domain_unanswerable": 25,
+}
+
+V2_ANSWERABLE_CATEGORIES = frozenset(
+    {
+        "nickname_slang",
+        "ambiguous_shorthand_disambiguation",
+        "code_switched",
+        "indirect_description",
+        "entity_relation",
+    }
+)
+
+V2_FORBIDDEN_REQUIRED_CATEGORIES = frozenset(
+    {"ambiguous_shorthand_disambiguation", "homograph_common_word"}
+)
+
+
+def test_frozen_player_queries_v2_integrity() -> None:
+    """Validate frozen v2 dataset structure, per-layer counts, and exact SHA-256."""
+    fixture_path = ROOT / "tests" / "fixtures" / "rag-player-queries-v2.json"
+    assert fixture_path.is_file()
+    raw_bytes = fixture_path.read_bytes()
+    actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    assert actual_sha256 == FROZEN_PLAYER_QUERIES_V2_SHA256
+    assert FROZEN_PLAYER_QUERIES_V2_SHA256 not in raw_bytes.decode("utf-8")
+
+    dataset = eval_rag_offline.load_cases_dataset(fixture_path)
+    assert dataset.sha256 == FROZEN_PLAYER_QUERIES_V2_SHA256
+    assert dataset.dataset == "rag-player-queries-v2"
+    assert dataset.schema_version == "1.0"
+    assert dataset.label == "独立编写的模拟玩家表达"
+    assert "真实玩家查询" not in raw_bytes.decode("utf-8")
+    assert dataset.wutheringdata_commit == "9218d612ad815e398e064e577e42aaf878899968"
+    assert len(dataset.cases) == 200
+
+    by_category: dict[str, int] = {}
+    by_direction: dict[str, int] = {}
+    by_answerable: dict[bool, int] = {}
+    seen_ids: set[str] = set()
+    for case in dataset.cases:
+        assert case.case_id not in seen_ids
+        seen_ids.add(case.case_id)
+        assert case.category in V2_CATEGORY_COUNTS
+        assert case.annotator.startswith("blind-annotator (")
+        assert set(case.relevance.keys()) == set(case.expected_entity_ids)
+        assert all(1 <= level <= 3 for level in case.relevance.values())
+        assert not (set(case.expected_entity_ids) & set(case.forbidden_entity_ids))
+        assert len(set(case.expected_entity_ids)) == len(case.expected_entity_ids)
+        assert len(set(case.forbidden_entity_ids)) == len(case.forbidden_entity_ids)
+        assert case.rationale.strip()
+
+        by_category[case.category] = by_category.get(case.category, 0) + 1
+        by_direction[case.direction] = by_direction.get(case.direction, 0) + 1
+        by_answerable[case.answerable] = by_answerable.get(case.answerable, 0) + 1
+
+        if case.category in V2_ANSWERABLE_CATEGORIES:
+            assert case.answerable is True
+            assert len(case.expected_entity_ids) >= 1
+        else:
+            assert case.answerable is False
+            assert case.expected_entity_ids == ()
+            assert case.relevance == {}
+        if case.category in V2_FORBIDDEN_REQUIRED_CATEGORIES:
+            assert len(case.forbidden_entity_ids) >= 1
+
+    assert by_category == V2_CATEGORY_COUNTS
+    assert by_direction == {"zh->en": 100, "en->zh": 100}
+    assert by_answerable == {True: 125, False: 75}
+
+
+def test_frozen_player_queries_v2_leaves_v1_untouched() -> None:
+    """v2 is a separate frozen file: v1 keeps its own bytes, id and query texts."""
+    v1_path = ROOT / "tests" / "fixtures" / "rag-player-queries-v1.json"
+    v2_path = ROOT / "tests" / "fixtures" / "rag-player-queries-v2.json"
+
+    v1_bytes = v1_path.read_bytes()
+    assert hashlib.sha256(v1_bytes).hexdigest() == (
+        eval_rag_offline.FROZEN_PLAYER_QUERIES_V1_SHA256
+    )
+
+    v1_dataset = eval_rag_offline.load_cases_dataset(v1_path)
+    v2_dataset = eval_rag_offline.load_cases_dataset(v2_path)
+    assert len(v1_dataset.cases) == 120
+    assert v2_dataset.dataset != v1_dataset.dataset
+
+    v1_queries = {case.query for case in v1_dataset.cases}
+    v2_queries = {case.query for case in v2_dataset.cases}
+    assert v2_queries.isdisjoint(v1_queries)
+    assert len(v2_queries) == len(v2_dataset.cases)
+
+    v1_ids = {case.case_id for case in v1_dataset.cases}
+    v2_ids = {case.case_id for case in v2_dataset.cases}
+    assert len(v1_ids) == 120
+    assert len(v2_ids) == 200
+
+
 def test_cases_ranking_metrics_and_confidence_intervals() -> None:
     """Verify Recall@K, MRR, graded nDCG@10, bootstrap CI, and Wilson CI math."""
     relevance = {"e1": 3, "e2": 1}
