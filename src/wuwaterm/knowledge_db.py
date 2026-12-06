@@ -815,8 +815,12 @@ def _latin_probe_matches_column_with_word_boundary(
     for start, end in spans:
         if not (0 <= start < end <= col_len):
             continue
-        left_ok = start == 0 or not column_text[start - 1].isalnum()
-        right_ok = end == col_len or not column_text[end].isalnum()
+        left_ok = start == 0 or not (
+            column_text[start - 1].isalnum() and not has_cjk(column_text[start - 1])
+        )
+        right_ok = end == col_len or not (
+            column_text[end].isalnum() and not has_cjk(column_text[end])
+        )
         if left_ok and right_ok:
             return True
         if left_ok and probe_starts_upper and len(probe) >= 3:
@@ -847,7 +851,7 @@ def _compute_partial_surface_coverage(
     if not stripped:
         return 0, 0.0
     surface_cf = stripped.casefold()
-    surf_len = len(stripped)
+    surf_len = len(surface_cf)
     intervals: list[tuple[int, int]] = []
     for probe in {p.strip() for p in matched_probes if p.strip()}:
         probe_cf = probe.casefold()
@@ -864,8 +868,12 @@ def _compute_partial_surface_coverage(
             if is_cjk_probe:
                 intervals.append((pos, end))
                 break
-            left_ok = pos == 0 or not stripped[pos - 1].isalnum()
-            right_ok = end == surf_len or not stripped[end].isalnum()
+            left_ok = pos == 0 or not (
+                surface_cf[pos - 1].isalnum() and not has_cjk(surface_cf[pos - 1])
+            )
+            right_ok = end == surf_len or not (
+                surface_cf[end].isalnum() and not has_cjk(surface_cf[end])
+            )
             if (left_ok and right_ok) or (left_ok and probe_starts_upper and len(probe) >= 3):
                 intervals.append((pos, end))
                 break
@@ -1853,9 +1861,6 @@ class KnowledgeBaseReader:
             zh_text = str(row["zh"])
             en_text = str(row["en"])
             primary_channel = best_channel[key][1]
-            contrib_channels = _ordered_channels(
-                primary_channel, channel_contributions.get(key, {})
-            )
             entity_tier_rank = best_tier_by_entity.get(entity_id, 0)
             key_probes = matched_probes_by_key.get(key, set())
             key_fts_probes = fts_probes_by_key.get(key, set())
@@ -1927,7 +1932,6 @@ class KnowledgeBaseReader:
                     surface_coverage=surface_coverage,
                     matched_char_len=matched_char_len,
                     matched_probe_count=matched_probe_count,
-                    contributing_channels=contrib_channels,
                     graph_anchor_count=0,
                     requires_domain_context=requires_ctx,
                 )

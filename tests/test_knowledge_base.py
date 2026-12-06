@@ -2209,3 +2209,60 @@ def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_absten
     assert adm.abstained is True
     assert adm.decision_reason == "below_evidence_threshold"
 
+
+def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(
+    tmp_path: Path,
+):
+    kb_path = tmp_path / "casefold_cjk_boundary_kb.db"
+    rev = "d" * 64
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec(
+                entity_id="weapon:gross_blade",
+                entity_type="weapon",
+                source_file="BinData/weapon/weaponconf.json",
+                source_id="9101",
+                zh="大刃",
+                en="Groß Blade",
+            ),
+            EntitySpec(
+                entity_id="weapon:cjk_blade",
+                entity_type="weapon",
+                source_file="BinData/weapon/weaponconf.json",
+                source_id="9102",
+                zh="中文Blade测试",
+                en="CjkBladeTerm",
+            ),
+            EntitySpec(
+                entity_id="weapon:latin_mid_blade",
+                entity_type="weapon",
+                source_file="BinData/weapon/weaponconf.json",
+                source_id="9103",
+                zh="子串剑",
+                en="fooBladebar",
+            ),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        hits = reader.query("看看Blade效果")
+        by_id = {c.entity_id: c for c in hits}
+        # Groß -> "gross" expands under casefold() without IndexError;
+        # CJK-adjacent "中文Blade测试" is admitted while Latin-embedded "fooBladebar" stays rejected.
+        assert "weapon:gross_blade" in by_id, hits
+        assert by_id["weapon:gross_blade"].surface_coverage == pytest.approx(5 / 11)
+        assert by_id["weapon:gross_blade"].lock_eligible is False
+
+        assert "weapon:cjk_blade" in by_id, hits
+        assert by_id["weapon:cjk_blade"].surface_coverage == pytest.approx(5 / 9)
+        assert by_id["weapon:cjk_blade"].lock_eligible is False
+
+        assert "weapon:latin_mid_blade" not in by_id, hits
+
+

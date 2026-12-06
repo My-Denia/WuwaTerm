@@ -85,14 +85,6 @@ KnowledgeDecisionReason = Literal[
     "below_evidence_threshold",
     "homograph_suppressed",
 ]
-KNOWLEDGE_DECISION_REASONS: frozenset[str] = frozenset(
-    {
-        "matched",
-        "no_candidates",
-        "below_evidence_threshold",
-        "homograph_suppressed",
-    }
-)
 
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
@@ -356,7 +348,6 @@ class DomainKnowledgeCandidate:
     surface_coverage: float = 1.0
     matched_char_len: int = 0
     matched_probe_count: int = 0
-    contributing_channels: tuple[RetrievalChannel, ...] = ()
     graph_anchor_count: int = 0
     requires_domain_context: bool = False
 
@@ -772,7 +763,6 @@ def has_query_domain_context(
     *,
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
-    exclude_entity_ids: Collection[str] = (),
 ) -> bool:
     """Return True when the query carries explicit Wuthering Waves domain context.
 
@@ -788,10 +778,7 @@ def has_query_domain_context(
     for surface in (*locked_surfaces, *reference_surfaces):
         if _is_domain_supporting_official_surface(surface):
             return True
-    excluded = set(exclude_entity_ids)
     for cand in candidates:
-        if cand.entity_id in excluded:
-            continue
         if cand.retrieval_channel == "dense_semantic":
             continue
         if cand.evidence_tier not in ("exact_surface", "exact_alias"):
@@ -799,8 +786,6 @@ def has_query_domain_context(
         if cand.requires_domain_context:
             continue
         if is_homograph_risk_surface(cand.source_surface):
-            continue
-        if is_single_cjk_char(cand.zh) and is_single_cjk_char(cand.source_surface):
             continue
         if is_rejected_lowercase_single_latin_candidate(
             text, cand, uncovered_spans=cand.matched_source_spans
@@ -1221,7 +1206,6 @@ def select_domain_knowledge_candidates(
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
-    corpus_size: int | None = None,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Filter and budget-truncate domain knowledge candidates deterministically.
 
@@ -1236,7 +1220,6 @@ def select_domain_knowledge_candidates(
         categories=categories,
         max_candidates=max_candidates,
         max_scalars=max_scalars,
-        corpus_size=corpus_size,
     ).candidates
 
 
@@ -1248,7 +1231,6 @@ def prepare_prompt_domain_knowledge_candidates(
     reference_surfaces: Collection[str] = (),
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
-    corpus_size: int | None = None,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Secondary render-time gate enforcing ``lock_eligible is False``, lock isolation, and caps.
 
@@ -1275,7 +1257,6 @@ def prepare_prompt_domain_knowledge_candidates(
             reference_surfaces=reference_surfaces,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
-            corpus_size=corpus_size,
         ).candidates
 
     # Fallback when rendered without segment text: still enforce lock/reference

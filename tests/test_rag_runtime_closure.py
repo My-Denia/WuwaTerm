@@ -1426,7 +1426,6 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
         "surface_coverage",
         "matched_char_len",
         "matched_probe_count",
-        "contributing_channels",
         "graph_anchor_count",
         "requires_domain_context",
     ]
