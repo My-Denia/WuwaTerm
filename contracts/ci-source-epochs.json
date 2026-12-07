@@ -9,7 +9,7 @@
   "consumers": {
     "web_repository": "My-Denia/WuwaTerm-Web",
     "legacy_web_revision": "6cbba41bb934d44d1dde1b94f1b50d6d845af599",
-    "split_web_revision": "5df50ed9ed9aa49336e0035b8c11c9ad67ef347c",
+    "split_web_revision": "0f220b3fcc64eabfecd97b1b42272213abfae3e7",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
     "split_windows_revision": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
     "historical_split_pins": [

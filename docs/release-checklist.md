@@ -220,7 +220,7 @@ release. That boundary has not moved.
   `products.telegram` entry on its published release.
   `products.telegram` records the published Telegram `v0.8.0`, because the
   installer takes its default Telegram release from that entry.
-  `products.web` records the published Web `v0.9.0`, because the installer
+  `products.web` records the published Web `v0.9.1`, because the installer
   takes its default Web release from that entry; `products.windows` records the
   published Windows `v0.11.0`.
 - The Telegram release a checkout of this tag prints comes from
@@ -251,7 +251,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` records and installs Web `v0.9.0`, the `v0.17.0` tag
+  they differ. `main` records and installs Web `v0.9.1`, the `v0.17.0` tag
   records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
   records and installs Web `v0.5.1`, the `v0.14.1` tag records
@@ -262,7 +262,7 @@ release. That boundary has not moved.
   `v0.10.2` tags' frozen snapshots record and install `v0.4.1`,
   so those tag checkouts need no Web override; the `v0.10.0` tag's frozen
   snapshot records `v0.3.1`, so an install from that tag passes
-  `WUWATERM_WEB_VERSION=v0.9.0` or runs from `main`. A clone of `v0.9.0`
+  `WUWATERM_WEB_VERSION=v0.9.1` or runs from `main`. A clone of `v0.9.0`
   records Web `v0.2.0`, which rejects manuscript v3 files, and needs
   `WUWATERM_WEB_VERSION=v0.3.1` to pair the tagged Core with a manuscript-v3
   Web. `docs/self-hosting.md` and `README.md` say the same.
@@ -421,7 +421,7 @@ The 0.8.0 capability checks still apply to this release:
   `v0.9.0` (`e6835f38dfcc0ac217bc0cc8c608ad6570668428`), the `v0.17.0` tag
   through `5d1435a3` pinned Web `v0.8.0` (`c3c64e07d67c64adedaa551e53e1b0e31a898e0e`)
   and Windows `v0.10.0` (`866b6c4efc0730e19b70a2d35bbc4ecd8612af47`), and `main`
-  pins Web `v0.9.0` (`5df50ed9ed9aa49336e0035b8c11c9ad67ef347c`) and Windows
+  pins Web `v0.9.1` (`0f220b3fcc64eabfecd97b1b42272213abfae3e7`) and Windows
   `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in

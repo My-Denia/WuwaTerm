@@ -116,7 +116,10 @@ does not distribute generated game data or generated SQLite databases.
   (`scripts/eval_p2_translation_quality.py`, #392; accounting fixes in #395)
   and record the live-model validation on 6 manuscripts (448 paragraphs) in
   [docs/eval/p2-translation-quality-validation.md](docs/eval/p2-translation-quality-validation.md)
-  (#396).
+  (#396; cross-family blind evaluation over 260 paired segments: hit group
+  `n=149` decisive win rate `65.7%`, `p = 0.0139`; negative control group
+  `n=111` `46.8%`, `p = 0.77`; 0 false locks and 0 false injections across 10
+  everyday control sentences).
 
 ### Consumer Releases & Release Alignment
 
@@ -124,7 +127,7 @@ does not distribute generated game data or generated SQLite databases.
   `docs/api/openapi.json`, and converge consumer snapshots, contract pins,
   installer defaults, and status documentation on published consumer releases:
   - `My-Denia/WuwaTerm-Telegram`: `v0.8.0` (#54, #55, #56, #57)
-  - `My-Denia/WuwaTerm-Web`: `v0.9.0` (#87–#90, #92–#96; `contracts/backend-ref.txt` moved to `d417fc88`)
+  - `My-Denia/WuwaTerm-Web`: `v0.9.1` (#87–#90, #92–#97; `contracts/backend-ref.txt` moved to `5d1435a3` and `contracts/windows-ref.txt` moved to Windows `v0.11.0` `649624c1`)
   - `My-Denia/WuwaTerm-Windows`: `v0.11.0` (#72, #74–#81)
   - `contracts/products.json` keeps Core's recorded published snapshot at
     `v0.17.0` until Core `v0.18.0` is published and its real release asset and
