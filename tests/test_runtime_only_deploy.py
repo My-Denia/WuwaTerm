@@ -2419,4 +2419,101 @@ def test_runtime_only_rejects_env_enabling_kb_mid_transaction(runtime_harness, t
     assert recovered_journal["phase"] == "recovered"
 
 
+def test_runtime_only_hot_backups_devices_db_and_prunes_to_five(
+    runtime_harness,
+):
+    from contextlib import closing
+
+    root, env, _old_hash, _new_hash = runtime_harness
+    devices_db = root / "state-api" / "devices.db"
+    backup_dir = root / "state-api" / "backups"
+    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    sha = "a" * 64
+    old_ids = [f"2026010{day}T120000Z-{day}" for day in range(1, 7)]
+    for snap_id in old_ids:
+        (backup_dir / f"devices.{snap_id}.{sha}.db").write_text(snap_id, encoding="ascii")
+
+    writer = sqlite3.connect(devices_db, timeout=5.0)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE devices (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-rt-1", "active"))
+        writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-rt-2", "revoked"))
+        writer.commit()
+
+        result = _run_runtime(root, env)
+    finally:
+        writer.close()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list((root / "data" / "deployment-backups").glob("devices.*.db"))
+    kept = sorted(backup_dir.iterdir())
+    assert len(kept) == 5
+    assert (backup_dir.stat().st_mode & 0o777) == 0o700
+    old_names = {f"devices.{snap_id}.{sha}.db" for snap_id in old_ids}
+    new_files = [p for p in kept if p.name not in old_names]
+    assert len(new_files) == 1
+    assert (new_files[0].stat().st_mode & 0o777) == 0o600
+    assert {p.name for p in kept} == {
+        f"devices.{snap_id}.{sha}.db" for snap_id in old_ids[2:]
+    } | {new_files[0].name}
+    with closing(
+        sqlite3.connect(f"{new_files[0].resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    ) as conn:
+        assert conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [
+            ("dev-rt-1", "active"),
+            ("dev-rt-2", "revoked"),
+        ]
+
+
+def test_runtime_only_rollback_preserves_live_devices_db(runtime_harness):
+    from contextlib import closing
+
+    root, env, _old_hash, _new_hash = runtime_harness
+    devices_db = root / "state-api" / "devices.db"
+    backup_dir = root / "state-api" / "backups"
+    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    sha = "a" * 64
+    (backup_dir / f"devices.20260101T120000Z-1.{sha}.db").write_text("old", encoding="ascii")
+
+    writer = sqlite3.connect(devices_db, timeout=5.0)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE devices (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-rt-1", "active"))
+        writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-rt-2", "revoked"))
+        writer.commit()
+    finally:
+        writer.close()
+
+    before_stat = devices_db.stat()
+    env["RUNTIME_FAKE_START"] = "api"
+    failed = _run_runtime(root, env)
+    assert failed.returncode != 0
+    assert (
+        json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="ascii"))[
+            "status"
+        ]
+        == "rolled_back"
+    )
+    after_stat = devices_db.stat()
+    assert (after_stat.st_ino, after_stat.st_mtime_ns) == (
+        before_stat.st_ino,
+        before_stat.st_mtime_ns,
+    )
+    with closing(sqlite3.connect(f"{devices_db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+        assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [
+            ("dev-rt-1", "active"),
+            ("dev-rt-2", "revoked"),
+        ]
+    # Pre-switch backup was taken (1 old + 1 new = 2) and not pruned on failed deploy.
+    assert len(list(backup_dir.glob("devices.*.db"))) == 2
+
+
+
 

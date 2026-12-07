@@ -34,6 +34,7 @@ from scripts import deployment_admission  # noqa: E402
 from scripts.deployment_manifest import (  # noqa: E402
     DataIdentity,
     ManifestError,
+    backup_sqlite,
     build_manifest,
     file_stat_identity,
     has_sqlite_sidecars,
@@ -1349,6 +1350,56 @@ def _publish_pointer(commit: str) -> None:
     )
 
 
+def _backup_device_db(deployment_id: str) -> None:
+    source_path = ROOT / "state-api" / "devices.db"
+    backup_dir = ROOT / "state-api" / "backups"
+    try:
+        deployment_admission.require_root_paths(ROOT, source_path, backup_dir)
+        backup_sqlite(
+            source=source_path,
+            backup_dir=backup_dir,
+            deployment_id=deployment_id,
+        )
+    except (deployment_admission.AdmissionError, ManifestError, OSError) as exc:
+        _human(f"device backup failed: {exc}")
+        raise RuntimeUpdateError("device_backup_failed") from None
+
+
+def _prune_device_backups(deployment_id: str) -> None:
+    backup_dir = (
+        "state-api/backups"
+        if ROOT == CODE_ROOT
+        else str(ROOT / "state-api" / "backups")
+    )
+    retention_script = CODE_ROOT / "deploy" / "backup-retention.sh"
+    if not retention_script.is_file():
+        print(
+            "warning: device backup retention did not finish; older snapshots were left in place",
+            file=sys.stderr,
+        )
+        return
+    try:
+        returncode, _stdout, _stderr = _execute(
+            [
+                "sh",
+                "-c",
+                '. "$1"; backup_retention_prune "$2" 5 "$3"',
+                "sh",
+                str(retention_script),
+                backup_dir,
+                deployment_id,
+            ],
+            timeout=60.0,
+        )
+    except (OSError, RuntimeUpdateError):
+        returncode = 1
+    if returncode != 0:
+        print(
+            "warning: device backup retention did not finish; older snapshots were left in place",
+            file=sys.stderr,
+        )
+
+
 def _verify_pointer(commit: str) -> None:
     try:
         verify_commit_pointer(ROOT / ".deploy_commit", commit)
@@ -1806,6 +1857,10 @@ def _new_deployment() -> int:
         journal["target_image_revision"] = target_revision
         _set_journal(journal, phase="image_ready")
         _assert_env_kb_binding_unchanged(old_manifest, journal)
+        device_backup_id = (
+            datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + f"-{os.getpid()}"
+        )
+        _backup_device_db(device_backup_id)
         _set_journal(journal, phase="stopping")
         activation_attempted = True
         _compose("stop", *SERVICES)
@@ -1841,7 +1896,6 @@ def _new_deployment() -> int:
         _verify_pointer(source_commit)
         _assert_database_unchanged(db_snapshot)
         _set_journal(journal, phase="committed", status="committed")
-        return 0
     except RuntimeUpdateError:
         if not activation_attempted:
             _handle_pre_activation_failure(
@@ -1876,6 +1930,8 @@ def _new_deployment() -> int:
                 _set_journal(journal, phase="unresolved", status="unresolved")
                 raise RuntimeUpdateError("internal_error") from None
         raise RuntimeUpdateError("internal_error") from None
+    _prune_device_backups(device_backup_id)
+    return 0
 
 
 def _human(text: str) -> None:
