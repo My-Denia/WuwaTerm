@@ -409,6 +409,69 @@ administration channel, used for the deployment and credential commands on
 this page. It is not a path for the desktop client and is never required for
 using it.
 
+### Container Health And Log Rotation
+
+The Compose file declares two things for `wuwaterm-api` that the image must not
+carry, and it declares them there rather than in `deploy/Dockerfile` on purpose.
+
+The probe is a **liveness** check, not readiness:
+
+```yaml
+healthcheck:
+  test: [CMD-SHELL, python -c "… open('http://127.0.0.1:' + <port> + '/healthz') …"]
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 15s
+```
+
+It asks `GET /healthz`, never `GET /readyz`. `readyz` reads the terminology
+database, so a `terms.db` rotation that leaves the dictionary unreadable for a
+few seconds would mark the container unhealthy and turn an ordinary update into
+what looks like a broken service. Readiness is the deploy gate and is asked once
+by the updater; health is a standing question and is asked by the daemon. The
+probe uses the image's own interpreter and the port the container was actually
+given (`WUWATERM_API_PORT`), so neither default is restated in the Compose file,
+and it opens the connection through an explicitly empty proxy handler: this
+service inherits the operator's `.env`, and a host that sets `HTTP_PROXY` would
+otherwise send a loopback probe through the proxy and fail it.
+
+`deploy/Dockerfile` must not gain a `HEALTHCHECK` line. The image-configuration
+gate in `scripts/component_artifact.py` refuses an image whose config declares a
+`Healthcheck`, and an image-level probe would also apply to the builder and to
+every `device` one-shot container that legitimately exits immediately. The
+probe therefore belongs to the service, which is the only thing with a port.
+
+Logging is bounded rotation:
+
+```yaml
+logging:
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+```
+
+Without a cap the daemon keeps this service's records — including one completion
+record per request — until the host disk or Docker's own budget runs out, and
+the first thing to break on a full disk is the credential store write. About
+30 MB is kept.
+
+Neither setting is in the replayable component recipe, because neither changes
+anything the process answers and recording them would invalidate every
+deployment record written before they existed. Two consequences worth knowing:
+
+- The component tools observe them instead of refusing them: a container with
+the declared health check and rotation is accepted, and anything that would not
+be a bounded probe (a disabled check, a non-argv test, junk timings) or that
+does not rotate is still refused. `refresh-runtime-options` is **not** needed for
+these two settings — that command exists for the memory reservation and the OOM
+score, which *are* recorded.
+- A container that a component transaction recreates from the recorded recipe
+carries them forward from the container it replaces, exactly as it carries its
+labels. A container created by Compose carries them from this file. Neither path
+drops the rotation silently.
+
 ### Publishing the API
 
 The endpoint is a **path route on an HTTPS site the host already serves**, not
@@ -715,6 +778,7 @@ of which covers quite everything:
 | a handled failure's envelope (`400`, `401`, `403`, `404`, `405`, `413`, `422`, `429`, `503`, `504`) | yes | yes |
 | an **unhandled** failure's envelope (`500`) | yes | **no** — assembled after the middleware that attaches the header has unwound |
 | `/healthz`, `/readyz` | **no** — those bodies are `status` and nothing else | yes |
+| `/metrics` | **no** — that body is exposition text | yes |
 | `/openapi.json` | **no** — that body is the schema | yes |
 | an automatic trailing-slash `307` | **no** — that response has no body at all | yes |
 
@@ -834,6 +898,77 @@ configured with. (The chat adapter pins that one flat at `WARNING`; here a
 quieter setting stays quiet.) It is separate from `wuwaterm-api serve
 --log-level`, which is the web server's own startup and socket logging and is
 not passed by the Compose `command:` at all.
+
+### The /metrics Endpoint
+
+`GET /metrics` answers Prometheus text format 0.0.4 for a **local** scraper. It
+is off unless `WUWATERM_API_METRICS_ENABLED` is set, and there is no third-party
+client library behind it: the body is rendered from numbers this process already
+counts.
+
+```bash
+# On the host, with the service running and the switch on:
+curl -sS "http://127.0.0.1:$WUWATERM_API_PORT/metrics"
+```
+
+Three properties are the whole design.
+
+**Off is indistinguishable from absent.** With the switch off the route answers
+the same `404` and the same envelope as a path that was never routed, so a
+scanner learns nothing about the host from a refusal. `WUWATERM_API_METRICS_ENABLED`
+takes `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`, case-insensitive; an empty
+value means "not configured" and stays off, and any other word refuses to serve
+rather than silently omitting the endpoint, so a typo cannot leave you
+scraping a `404` and blaming the network.
+
+**The address and the absence of a forwarding header are the entire
+authorization.** A scrape cannot present a device credential, so there is none
+to present: the endpoint answers only a loopback peer (`127.0.0.0/8`, `::1`, or
+the IPv4-mapped form) that carries none of `X-Forwarded-For`,
+`X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`, `X-Real-IP` or
+`X-WuwaTerm-Edge`, matched case-insensitively and refused on presence alone
+(an empty value counts). A forwarding header is exactly what the reverse proxy
+in [Publishing the API](#publishing-the-api) adds — the minimal nginx example in
+[self-hosting](self-hosting.md#publish-it-over-https) sets only
+`Host` and `X-Forwarded-Proto`, which is why the scheme and host variants are
+refused as well — and that check is what keeps a published route from turning
+into a published counter feed. Everything else — a routable peer, a hostname
+that merely resolves to loopback, no peer address at all — is `403`, and with
+the switch off the path is not registered at all, so every method gets the same
+routing `404`. Turning the endpoint on does **not** publish it: a scraper
+outside the host still cannot reach it through that route.
+
+**The contract does not move.** The route is excluded from the OpenAPI document,
+so `docs/api/openapi.json` is byte-identical with the switch on and off, and the
+advertised surfaces stay the `/v1` ones. Nothing in the body is caller-supplied:
+every value is a counter this process kept or a boolean it measured, and there is
+no path that copies a request, a translation, an id or a credential into it.
+
+What it reports, all low-cardinality — one series per family, and the only label
+is a two-valued cache result:
+
+| Family | Type | Source |
+|---|---|---|
+| `wuwaterm_up`, `wuwaterm_ready` | gauge | the process, and the same database probe `readyz` reads |
+| `wuwaterm_requests_total` and the `…_succeeded`, `…_client_error`, `…_server_error`, `…_timed_out`, `…_client_gone` counters | counter | the recording middleware's per-request records, the same ones behind the completion log |
+| `wuwaterm_llm_requests_*`, `wuwaterm_llm_calls_total` | counter | requests that reached the model, and the POST attempts they cost |
+| `wuwaterm_llm_transient_retry_attempts_total`, `…_succeeded_total` | counter | the bounded transient retry |
+| `wuwaterm_translation_cache_lookups_total{result=…}` | counter | the bounded translation cache, labelled `hit` or `miss` |
+| `wuwaterm_translation_cache_evictions_total`, `…_entries`, `…_bytes` | counter, gauge | the bounded translation cache |
+
+Rates are deliberately absent: a rate exported as a gauge is the rate over the
+process lifetime rather than over the scrape interval, and a scraper computes it
+from two samples either way. The per-request latency summaries are absent too —
+they describe a bounded window of the last requests, so they are not cumulative
+and cannot be added up across processes. The thinking-mode breakdown is absent
+because one of its values is a fingerprint whose value space is open, and this
+endpoint keeps a fixed number of series forever.
+
+Every scrape is a request, so it appears in `wuwaterm_requests_total` and in the
+completion log like any other. Keep the interval modest (30 s matches the
+container's own health interval); nothing in the body is expensive to produce,
+and only readiness touches the term service, through its already-loaded row
+count rather than a query against the file.
 
 ### Cost Topology
 

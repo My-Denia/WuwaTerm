@@ -196,6 +196,72 @@ _SUPPORTED_FIELDS = frozenset({
     "ReadonlyRootfs", "RestartPolicy", "Runtime", "SecurityOpt", "ShmSize", "Tmpfs", "AutoRemove",
 })
 
+# Two settings deploy/docker-compose.yml declares for the API container are not
+# part of the replayable recipe: a health check is nothing the process does, and
+# json-file rotation is a daemon-side writer, so neither changes what a
+# container replayed from a recipe would answer. Recording them would also
+# invalidate every deployment record written before they existed. They are
+# observed and allowed here instead of being refused, and they are not accepted
+# blindly: a disabled check, an unbounded single-string command, junk timings or
+# a log driver that does not rotate would all have to be replayable to be
+# reproducible. The values this product declares are pinned by
+# tests/test_component_observe.py, which renders the real Compose file.
+_HEALTHCHECK_FIELDS = frozenset(
+    {"Test", "Interval", "Timeout", "StartPeriod", "StartInterval", "Retries"}
+)
+_MAX_HEALTHCHECK_TEXT = 1024
+_MAX_HEALTHCHECK_NS = 300 * 10**9
+_MAX_HEALTHCHECK_RETRIES = 10
+_DECLARED_LOG_DRIVER = "json-file"
+_DECLARED_LOG_OPTIONS = {"max-size": "10m", "max-file": "3"}
+
+
+def _healthcheck_replayable(value: Any) -> bool:
+    """Whether a container health check is a bounded probe this product declares.
+
+    Docker fills the timings in nanoseconds; a Compose declaration that sets no
+    health check at all is ``None``.
+    """
+    if value in (None, ""):
+        return True
+    if type(value) is not dict or set(value) - _HEALTHCHECK_FIELDS:
+        return False
+    test = value.get("Test")
+    if type(test) is not list or len(test) < 2:
+        return False
+    if any(type(item) is not str or not item or len(item) > _MAX_HEALTHCHECK_TEXT for item in test):
+        return False
+    kind = test[0]
+    if kind not in ("CMD", "CMD-SHELL") or (kind == "CMD-SHELL" and len(test) != 2):
+        return False
+    # Docker's own spelling for "no check". An image or container that disables
+    # the probe is a state a replayed recipe could not reproduce.
+    if test[1] == "NONE":
+        return False
+    for name in ("Interval", "Timeout", "StartPeriod", "StartInterval"):
+        if name in value and (type(value[name]) is not int
+                              or not 0 < value[name] <= _MAX_HEALTHCHECK_NS):
+            return False
+    if "Retries" in value and (type(value["Retries"]) is not int
+                               or not 1 <= value["Retries"] <= _MAX_HEALTHCHECK_RETRIES):
+        return False
+    return True
+
+
+def _log_config_replayable(value: Any) -> bool:
+    """Whether a container log configuration is the daemon default or bounded rotation.
+
+    The alternative to rotation is an unbounded json-file per container, which
+    is the failure this product stopped declaring for itself; any other driver
+    would change where records go and has no replay path here.
+    """
+    if type(value) is not dict or set(value) != {"Type", "Config"}:
+        return False
+    if value["Type"] != _DECLARED_LOG_DRIVER:
+        return False
+    options = value["Config"]
+    return options == {} or options == _DECLARED_LOG_OPTIONS
+
 
 def _check_unsupported(host: dict[str, Any]) -> None:
     known = _ZERO_FIELDS | _RESOURCE_FIELDS | _EMPTY_STRING_FIELDS | _EMPTY_ARRAY_FIELDS | _SUPPORTED_FIELDS
@@ -215,7 +281,7 @@ def _check_unsupported(host: dict[str, Any]) -> None:
             host["PublishAllPorts"] is not False or host["MemorySwappiness"] is not None or
             host["PidsLimit"] is not None or host["ShmSize"] != 67108864 or
             host["ConsoleSize"] != [0, 0] or host["CgroupnsMode"] != "private" or
-            host["Runtime"] != "runc" or host["LogConfig"] != {"Type": "json-file", "Config": {}} or
+            host["Runtime"] != "runc" or not _log_config_replayable(host["LogConfig"]) or
             frozenset(_sequence(host["MaskedPaths"])) != _DEFAULT_MASKED or
             frozenset(_sequence(host["ReadonlyPaths"])) != _DEFAULT_READONLY):
         raise ObservationError("container host settings cannot be replayed")
@@ -361,8 +427,10 @@ def _extract(raw: dict[str, Any], *, container_id: str, expected_image_id: str, 
     host_default = host.get("NetworkMode") == "host" and daemon_hostname is not None and hostname == daemon_hostname
     if (hostname not in ("", container_id[:12]) and not host_default) or config.get("Domainname") not in (None, ""):
         raise ObservationError("custom container hostname is unsupported")
-    if any(config.get(name) not in (None, "") for name in ("MacAddress", "StopSignal", "StopTimeout", "Healthcheck")):
+    if any(config.get(name) not in (None, "") for name in ("MacAddress", "StopSignal", "StopTimeout")):
         raise ObservationError("container config overrides are unsupported")
+    if not _healthcheck_replayable(config.get("Healthcheck")):
+        raise ObservationError("container health check cannot be replayed")
     if (state.get("Paused") is not False or state.get("Restarting") is not False or
             state.get("Dead") is not False or state.get("Error") not in (None, "") or
             state.get("Status") not in ("created", "exited", "running")):
