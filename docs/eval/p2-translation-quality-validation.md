@@ -20,12 +20,12 @@
 | 知识库规模 | 3,076 实体 / 2,013 别名 / 5,930 上下文 / 3,676 关系 |
 | 知识库状态 | `available: true`、`reason: ok`（`terms_db_revision` 与词库一致，未被降级成纯词典） |
 | 模型 | `deepseek-flash`（生产同款，`https://api.deepseek.com`） |
-| 思考档 | `zh->en` 走 `WUWATERM_TRANSLATION_THINKING_ZH_EN=auto`（ADR 0021 按段选择，上限 `high`）；`en->zh` 用生产默认 `omit` |
+| 思考档 | `zh->en` 用生产默认 `disabled`（`WUWATERM_TRANSLATION_THINKING_ZH_EN=disabled`）；`en->zh` 走 `WUWATERM_TRANSLATION_THINKING_EN_ZH=auto`（按段选择，上限 `high`；`report.json` 未单独记录该环境变量，由运行环境继承） |
 | 随机种子 | `20261207`（用于盲包抽取顺序与 A/B 侧位分配） |
 | 预算硬上限 | `$0.50` |
 | 并发 | 1（`llm_max_concurrency=1`，延迟是单请求延迟） |
 
-两个库都从 `9218d61` 在 `222a59f4` 上重建。`terms_db_revision` 与 `knowledge.db` 的 SHA-256 都是内容指纹：本页的 `knowledge.db` 与 [Wave 1 对比页](./rag-wave1-comparison.md) 记录的 `f3168da8…` 不是同一份文件（两次构建之间合入了 #391），按本页指纹重建才能复现本页数值。
+两个库都从 `9218d61` 在 `222a59f4` 上重建。`terms_db_revision` 与 [Wave 1 对比页](./rag-wave1-comparison.md) 一致（`735111904…`），但本地构建的 `terms.db` / `knowledge.db` 文件 SHA-256 与 CI runner 产物（`c2f5b196…` / `f3168da8…`）不同，且两次运行之间合入了 #394（`domain_knowledge.py` 准入门槛）；按本页提交与指纹重建才能复现本页数值。
 
 ### 1.2 两臂
 
@@ -57,7 +57,8 @@
 ```bash
 export WUWATERM_LLM_BASE_URL=https://api.deepseek.com
 export WUWATERM_LLM_MODEL=deepseek-flash
-export WUWATERM_TRANSLATION_THINKING_ZH_EN=auto   # ADR 0021 的按段选择，思考上限 high
+export WUWATERM_TRANSLATION_THINKING_ZH_EN=disabled
+export WUWATERM_TRANSLATION_THINKING_EN_ZH=auto
 # WUWATERM_LLM_API_KEY 由环境注入，不落盘、不进仓库
 
 .venv/bin/python scripts/eval_p2_translation_quality.py \
@@ -95,14 +96,14 @@ export WUWATERM_TRANSLATION_THINKING_ZH_EN=auto   # ADR 0021 的按段选择，�
 | 官方译名保留 | 408 / 418（97.61%） | 408 / 418（97.61%） | 0 |
 | 跨段专名一致 | 71 / 74（95.95%） | 70 / 74（94.59%） | −1.35pp |
 | `lock_eligible` 违规 | 0 | 0 | 0 |
-| 延迟 P50 | 454.3 ms | 451.3 ms | −0.66% |
+| 延迟 P50 | 454.3 ms | 451.3 ms | −0.65% |
 | 延迟 P95 | 2159.7 ms | 2450.7 ms | +13.5% |
 | 提示词 token（请求） | 82,985 | 129,246 | +55.7% |
 | 补全 token（请求） | 71,513 | 75,041 | +4.9% |
 | 计费提示词 / 补全 token | 84,286 / 72,046 | 130,547 / 75,600 | — |
 | 估算费用 USD | 0.111741 | 0.1298841 | +16.2% |
 
-读法：知识注入只改提示词侧（提示词 token +55.7%），补全侧几乎不变（+4.9%），所以 P50 持平（−0.66%）、P95 抬高 13.5%——长提示词把尾部推长，不是模型变慢。官方译名保留率两臂都是 408/418，说明软知识没有挤掉锁词；跨段专名一致少 1 条（74 条里 71→70），见 3.6 第 3 条。
+读法：知识注入只改提示词侧（提示词 token +55.7%），补全侧几乎不变（+4.9%），所以 P50 持平（−0.65%）、P95 抬高 13.5%——长提示词把尾部推长，不是模型变慢。官方译名保留率两臂都是 408/418，说明软知识没有挤掉锁词；跨段专名一致少 1 条（74 条里 71→70），见 3.6 第 3 条。
 
 ### 2.2 分稿件（`off` → `lexical`；单值列两臂相同）
 
@@ -184,7 +185,7 @@ export WUWATERM_TRANSLATION_THINKING_ZH_EN=auto   # ADR 0021 的按段选择，�
 
 ### 3.3 核心因果分组
 
-分层依据取自运行记录本身——`lexical` 臂每段的 `domain_knowledge_candidates` 是否非空，与评分无关，所以不是按结果挑子集：
+分层由同指纹库上的确定性 `plan_translation` 还原——`lexical` 臂每段的 `domain_knowledge_candidates` 是否非空，与评分无关，所以不是按结果挑子集：
 
 - **命中组（`n = 149`）**：`lexical` 的提示词里真的带了软知识。
 - **阴性对照组（`n = 111`）**：两臂提示词相同，任何差异都只能来自 LLM 采样方差。
@@ -223,12 +224,12 @@ export WUWATERM_TRANSLATION_THINKING_ZH_EN=auto   # ADR 0021 的按段选择，�
 1. **`case-000002`**（`A1:en`）`Waveworn Phenomenon`：`off` 意译成「残象潮」（另一类游戏机制），`lexical` 用官方名「海蚀现象」（2/4/3/4/1 → 5/5/5/4/0）。
 2. **`case-000059`**（`A3:en`）`Waking Moon`：`off` 直译「醒月之礼」，`lexical` 用官方名「朝月赠礼」（2/3/4/4/0 → 5/5/5/5/0）。
 3. **`case-000119`**（`A3:en`）`Simulacrum Nexus`：`off` 直译「幻象枢纽」，`lexical` 还原「梦枢天罗」；同段 `Tacet Discord Nest` 也从「残象巢穴」收敛到「残象巢」（2/2/4/4/0 → 5/5/5/5/0）。
-4. **`case-000026`**（`B1`）词条规范化：「暴击率」→ `Crit. Rate`、「攻击力」→ `ATK`、「普攻伤害」→ `Basic Attack DMG`，`off` 混用小写非正式写法（`crit rate` / `attack` / `basic attack damage`），`lexical` 与全稿英文词条一致。
-5. **`case-000168`**（`B1`）「红椿·蕾」：`off` 译成 `Red Spring Buds`（把「椿」当「春」）且出现 `removes increases` 的语法错误，`lexical` 作 `Red Camellia·Bud`，句法通顺。
+4. **`case-000026`**（`B1`）词条规范化：「暴击率」→ `Crit. Rate`、「攻击力」→ `ATK`、「普攻伤害」→ `Basic Attack DMG`，`off` 混用小写非正式写法（`crit rate` / `attack` / `basic attack damage`），`lexical` 与全稿英文词条一致（4/3/4/4/0 → 5/5/5/5/0）。
+5. **`case-000168`**（`B1`）「红椿·蕾」：`off` 译成 `Red Spring Buds`（把「椿」当「春」）且出现 `removes increases` 的语法错误，`lexical` 作 `Red Camellia·Bud`，句法通顺（2/3/3/3/0 → 4/4/4/4/0）。
 
 ### 3.6 真实失分与待改进
 
-1. **`case-000085`**（`A1:en`）`Forte` 被套成技能栏术语。「Forte」在角色设定里指「共鸣能力」，`lexical` 译成「共鸣回路」（`Forte Circuit` 的官方名），评审判 `off` 胜：2/3/3/4/1 对 5/5/5/5/0，`misinjection_penalty` 记 1 分。该段的准入候选只有 `Avalanche → 瀑雪`，与本句无关，所以这是模型在软上下文更长的提示词下自己挑错词条，不是注入候选直接造成的。
+1. **`case-000085`**（`A1:en`）`Forte` 被套成技能栏术语。「Forte」在角色设定里指「共鸣能力」，`lexical` 译成「共鸣回路」（`Forte Circuit` 的官方名），评审判 `off` 胜（`off` 5/5/5/5/0 对 `lexical` 2/3/3/4/1），`misinjection_penalty` 记 1 分。该段的准入候选只有 `Avalanche → 瀑雪`，与本句无关，所以这是模型在软上下文更长的提示词下自己挑错词条，不是注入候选直接造成的。
 2. **`case-000077`**（`A3:en`）系统名被翻译。`Android 7.0` 被译成「安卓 7.0」，同时 `[RAM]` 译成「[内存]」而不是「[运行内存]」；`off` 保留了 `Android` 原名。在配置清单这类文本里，专名保留比通顺更值钱。
 3. **`Simulacrum of the Heart` 的跨段一致性没被修好。** 该专名在 `A3:en` 出现 3 段（`case-000030`、`case-000150`、`case-000250`），两臂都翻面：`off` 用了「心之幻影 / 心之幻象 / 心之摹本」三种，`lexical` 用了「心之拟像 / 心之摹本 / 心之摹本」两种。知识库里没有这个章节名可直接锁，而该段准入的三条候选（`Heartpour → 饮心`、`Qin Heart → 琴心`、`Heart Realm → 心域`）是按 `Heart` 这个词面命中的近邻实体，与任务名无关；模型忽略了它们（`misinjection_penalty` 全为 0），但提示词确实被塞进了三条无关知识。这是 `A3:en` 专名一致从 93.75% 掉到 87.50% 的同类形态，也是本页唯一的机制性缺口：**部分词面命中会把同名近邻实体带进提示词**。它没有造成可判失分，但吃 token，Wave 4 前应作为独立课题处理（不要在这一轮里改准入阈值）。
 4. **中文源稿的命中率低一个量级。** `A3:zh` 的知识命中率 12.41%，同篇英文源稿 41.73%；`A3:zh` 的带参考段在两臂之间完全没变（39.42%），盲评胜率 47.1%。同一篇公告的中英文版本召回形态不同，原因需要单独定位（见第四节跟进 2），但结果很明确：中文稿没吃到这一轮的增益。
