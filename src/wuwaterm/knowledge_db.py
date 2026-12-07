@@ -567,6 +567,15 @@ class _RawChannelHit:
     alias_kind: str | None = None
 
 
+@dataclass
+class _PendingPrefixHit:
+    """A prefix-only Latin Tier 0 hit awaiting query-shape or multi-probe proof."""
+
+    rank_score: float
+    spans: set[tuple[int, int]]
+    probes: set[str]
+
+
 def _is_whitespace_gap(text: str, left_end: int, right_start: int) -> bool:
     """True only when ``text[left_end:right_start]`` is non-empty pure whitespace."""
     return (
@@ -958,25 +967,46 @@ def _highlighted_spans(highlighted: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _latin_probe_matches_column_with_word_boundary(
+# A short, unpunctuated query is player shorthand typed by hand (``Rejuv``,
+# ``Firm``, ``Rejuv set``), where a capitalized word-start prefix really does
+# mean the abbreviation of the official word. Full announcement prose or a
+# dialogue line is never that, so a prefix-only hit there needs a second probe
+# on the same candidate to count as evidence.
+_LATIN_PREFIX_ONLY_QUERY_MAX_CHARS = 40
+_SENTENCE_END_PUNCTUATION: frozenset[str] = frozenset({".", ";", "。", "；"})
+
+
+def _allows_prefix_only_probe(text: str) -> bool:
+    """Return True when ``text`` reads as a short typed query, not as prose."""
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > _LATIN_PREFIX_ONLY_QUERY_MAX_CHARS:
+        return False
+    return not any(ch in _SENTENCE_END_PUNCTUATION for ch in stripped)
+
+
+def _classify_latin_probe_column_match(
     column_text: str,
     highlighted: str,
     probe: str,
-) -> bool:
-    """Validate that a Latin FTS5 ``{surface zh en}`` hit respects word boundaries.
+) -> Literal["full", "prefix", "none"]:
+    """Classify a Latin FTS5 hit on one column as a word or a word-start prefix.
 
-    Allows full-word matches (both edges non-alphanumeric) and capitalized
-    word-start prefix abbreviations (e.g. ``Rejuv`` -> ``Rejuvenating``,
-    ``Firm`` -> ``Firmament``). Rejects mid-word/suffix substrings (e.g.
-    ``server`` -> ``Observer``, ``limited`` -> ``Unlimited``, ``iOS`` ->
-    ``Helios``, ``UID`` -> ``Guide``) and lowercase prefix noise (e.g.
-    ``for`` -> ``Forest``, ``can`` -> ``Cantarella``, ``share`` -> ``Shared``).
+    ``"full"`` means both edges are word boundaries (``Heart`` in ``Qin Heart``).
+    ``"prefix"`` means the match is only anchored at its left edge, which is the
+    shape a capitalized abbreviation produces (``Rejuv`` -> ``Rejuvenating``,
+    ``Firm`` -> ``Firmament``) and also the shape a full word produces inside a
+    longer compound (``Heart`` -> ``Heartpour``). ``"none"`` rejects mid-word
+    and suffix substrings (``server`` -> ``Observer``, ``limited`` ->
+    ``Unlimited``, ``iOS`` -> ``Helios``, ``UID`` -> ``Guide``) and lowercase
+    prefix noise (``for`` -> ``Forest``, ``can`` -> ``Cantarella``, ``share`` ->
+    ``Shared``).
     """
     spans = _highlighted_spans(highlighted)
     if not spans:
-        return False
+        return "none"
     col_len = len(column_text)
     probe_starts_upper = bool(probe) and probe[0].isupper()
+    prefix_seen = False
     for start, end in spans:
         if not (0 <= start < end <= col_len):
             continue
@@ -987,10 +1017,32 @@ def _latin_probe_matches_column_with_word_boundary(
             column_text[end].isalnum() and not has_cjk(column_text[end])
         )
         if left_ok and right_ok:
-            return True
+            return "full"
         if left_ok and probe_starts_upper and len(probe) >= 3:
-            return True
-    return False
+            prefix_seen = True
+    return "prefix" if prefix_seen else "none"
+
+
+def _latin_probe_matches_column_with_word_boundary(
+    column_text: str,
+    highlighted: str,
+    probe: str,
+) -> bool:
+    """Validate that a Latin FTS5 hit respects word boundaries (prefix allowed).
+
+    Allows full-word matches (both edges non-alphanumeric) and capitalized
+    word-start prefix abbreviations (e.g. ``Rejuv`` -> ``Rejuvenating``,
+    ``Firm`` -> ``Firmament``). Rejects mid-word/suffix substrings (e.g.
+    ``server`` -> ``Observer``, ``limited`` -> ``Unlimited``, ``iOS`` ->
+    ``Helios``, ``UID`` -> ``Guide``) and lowercase prefix noise (e.g.
+    ``for`` -> ``Forest``, ``can`` -> ``Cantarella``, ``share`` -> ``Shared``).
+
+    ``{surface zh en}`` recall no longer treats the prefix shape as evidence on
+    its own: :meth:`_complete_fts_evidence` separates the two shapes with
+    :func:`_classify_latin_probe_column_match` and defers prefix-only hits to
+    the query-shape/multi-probe rule.
+    """
+    return _classify_latin_probe_column_match(column_text, highlighted, probe) != "none"
 
 
 def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1622,6 +1674,14 @@ class KnowledgeBaseReader:
         scored: dict[tuple[str, str, int], float] = {}
         hit_spans: dict[tuple[str, str, int], set[tuple[int, int]]] = {}
         hit_probes: dict[tuple[str, str, int], set[str]] = {}
+        # Prefix-only Latin hits on their own are ambiguous: the same shape is a
+        # player abbreviation (``Rejuv``) and an ordinary word sitting inside a
+        # longer compound surface (``Heart`` -> ``Heartpour``). They are held
+        # back here and only admitted when the query itself is a short typed
+        # query or when another probe of this query independently hits the same
+        # candidate surface.
+        pending_prefix: dict[tuple[str, str, int], _PendingPrefixHit] = {}
+        prefix_only_ok = _allows_prefix_only_probe(text)
 
         # Tier 0: complete direct matches on {surface zh en} for all discovered entities.
         for probe_raw, probe_spans in extracted:
@@ -1666,17 +1726,21 @@ class KnowledgeBaseReader:
                     h_en = str(row["h_en"])
 
                     matched_surface: str | None = None
+                    match_kind: Literal["full", "prefix"] = "full"
                     if is_latin_probe:
                         for col_text, h_col in (
                             (surface, h_surface),
                             (zh, h_zh),
                             (en, h_en),
                         ):
-                            if _latin_probe_matches_column_with_word_boundary(
+                            col_kind = _classify_latin_probe_column_match(
                                 col_text, h_col, probe_raw
-                            ):
-                                matched_surface = col_text
-                                break
+                            )
+                            if col_kind == "none":
+                                continue
+                            matched_surface = col_text
+                            match_kind = col_kind
+                            break
                         if matched_surface is None:
                             continue
                     else:
@@ -1691,11 +1755,32 @@ class KnowledgeBaseReader:
 
                     key = (entity_id, matched_surface, 0)
                     rank_score = float(row["rank_score"])
+                    if match_kind == "prefix" and not prefix_only_ok:
+                        pending = pending_prefix.setdefault(
+                            key, _PendingPrefixHit(rank_score, set(), set())
+                        )
+                        if rank_score < pending.rank_score:
+                            pending.rank_score = rank_score
+                        pending.spans.update(probe_spans)
+                        pending.probes.add(probe_raw)
+                        continue
                     prev = scored.get(key)
                     if prev is None or rank_score < prev:
                         scored[key] = rank_score
                     hit_spans.setdefault(key, set()).update(probe_spans)
                     hit_probes.setdefault(key, set()).add(probe_raw)
+
+        # Resolve deferred prefix-only hits: keep them only when at least one
+        # other probe of this query hits the same candidate surface.
+        for pending_key, pending in pending_prefix.items():
+            confirming_probes = pending.probes | hit_probes.get(pending_key, set())
+            if len(confirming_probes) <= 1:
+                continue
+            prev_rank = scored.get(pending_key)
+            if prev_rank is None or pending.rank_score < prev_rank:
+                scored[pending_key] = pending.rank_score
+            hit_spans.setdefault(pending_key, set()).update(pending.spans)
+            hit_probes.setdefault(pending_key, set()).update(pending.probes)
 
         tier0_entities = existing_tier0_entities | {
             entity_id for entity_id, _surface, _tier in scored
