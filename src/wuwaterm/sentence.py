@@ -328,6 +328,11 @@ class SentenceTranslator:
     def knowledge_runtime(self) -> KnowledgeRuntime:
         return self._knowledge_runtime
 
+    @property
+    def provider_profile(self) -> ProviderProfile:
+        """Configured provider capability profile for this translator."""
+        return self._provider_profile
+
     def knowledge_base_status(self) -> KnowledgeBaseStatus:
         """Return live revision-verified companion ``knowledge.db`` status."""
         return self._knowledge_runtime.status(self.service)
@@ -461,6 +466,11 @@ class SentenceTranslator:
             "metadata": tuple(sorted(snapshot.metadata.items())),
         }
         return sha256_bytes(canonical_json(payload))
+
+    def llm_endpoint_digest(self) -> str:
+        """Non-secret SHA-256 digest of the configured LLM endpoint and model."""
+        base_url, _api_key, model = llm_transport.resolve_llm_config()
+        return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
     def plan_translation(
         self,

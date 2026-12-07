@@ -252,6 +252,8 @@ class RequestTrace:
         "_transient_retry_succeeded",
         "_timed_out",
         "_llm_outcomes",
+        "_cache_hits",
+        "_cache_misses",
     )
 
     def __init__(self) -> None:
@@ -283,6 +285,8 @@ class RequestTrace:
         self._transient_retry_succeeded = 0
         self._timed_out = False
         self._llm_outcomes: dict[str, int] = {}
+        self._cache_hits = 0
+        self._cache_misses = 0
 
     # -- what a record is written from -------------------------------------
 
@@ -402,6 +406,14 @@ class RequestTrace:
     @property
     def llm_outcomes(self) -> dict[str, int]:
         return dict(self._llm_outcomes)
+
+    @property
+    def cache_hits(self) -> int:
+        return self._cache_hits
+
+    @property
+    def cache_misses(self) -> int:
+        return self._cache_misses
 
     @property
     def llm_involved(self) -> bool:
@@ -556,6 +568,12 @@ class RequestTrace:
 
     def _mark_timed_out(self) -> None:
         self._timed_out = True
+
+    def _note_cache_hit(self, hit: bool) -> None:
+        if hit:
+            self._cache_hits += 1
+        else:
+            self._cache_misses += 1
 
 
 _active: contextvars.ContextVar[RequestTrace | None] = contextvars.ContextVar(
@@ -827,6 +845,13 @@ def mark_timed_out() -> None:
         trace._mark_timed_out()
 
 
+def note_cache_hit(hit: bool) -> None:
+    """Record a translation cache hit or miss on the active request trace."""
+    trace = _active.get()
+    if trace is not None:
+        trace._note_cache_hit(hit)
+
+
 def strategy_fields(trace: RequestTrace | None) -> str:
     """Render fixed-vocabulary strategy counters for structured logging."""
     if trace is None:
@@ -933,6 +958,8 @@ class RuntimeMetrics:
         self._budget_exhausted_count = 0
         self._transient_retry_attempts = 0
         self._transient_retry_succeeded = 0
+        self._cache_hits = 0
+        self._cache_misses = 0
 
     def record_request(
         self,
@@ -1028,6 +1055,8 @@ class RuntimeMetrics:
             self._budget_exhausted_count += trace.budget_exhausted
             self._transient_retry_attempts += trace.transient_retry_attempts
             self._transient_retry_succeeded += trace.transient_retry_succeeded
+            self._cache_hits += trace.cache_hits
+            self._cache_misses += trace.cache_misses
 
     def snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of aggregated metrics."""
@@ -1115,5 +1144,13 @@ class RuntimeMetrics:
                             self._transient_retry_attempts,
                         ),
                     },
+                },
+                "cache": {
+                    "hits": self._cache_hits,
+                    "misses": self._cache_misses,
+                    "hit_rate": _rate(
+                        self._cache_hits,
+                        self._cache_hits + self._cache_misses,
+                    ),
                 },
             }

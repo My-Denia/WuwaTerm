@@ -1,0 +1,702 @@
+"""Behavioral tests for bounded in-memory translation cache."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.test_api import bearer, build_settings, call, issue_device, run
+from wuwaterm.application import (
+    KIND_DICTIONARY_FALLBACK,
+    KIND_ERROR,
+    KIND_LLM,
+    LlmCallBudget,
+    ProtectedStructure,
+    ProtectedTranslationJob,
+    TranslationContext,
+    TranslationJob,
+    collect_prompt_references,
+    project_prompt_references,
+    translate_protected_request_async,
+    translate_request_async,
+)
+from wuwaterm.data_source import SourceProvenance
+from wuwaterm.db import connect, initialize, insert_records
+from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
+from wuwaterm.knowledge_db import compute_terms_db_revision
+from wuwaterm.knowledge_runtime import KnowledgeRuntime
+from wuwaterm.models import TermRecord
+from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.translation_cache import (
+    DEFAULT_MAX_BYTES,
+    DEFAULT_MAX_ENTRY_BYTES,
+    TranslationCache,
+    build_translation_cache_key,
+)
+from wuwaterm_api.app import create_app
+from wuwaterm_api.auth import DeviceStore
+from wuwaterm_api.settings import (
+    ApiConfigError,
+    ApiSettings,
+    validate_serve_numeric_settings,
+)
+
+
+def _provenance(commit: str = "commit-cache-v1", game_version: str = "2.4") -> SourceProvenance:
+    return SourceProvenance(
+        profile="arikatsu",
+        repo_url="https://example.invalid/wutheringdata",
+        commit=commit,
+        game_version=game_version,
+        resource_version=f"{game_version}.0",
+        changelist="300001",
+    )
+
+
+def _create_terms_db(
+    db_path: Path,
+    *,
+    extra_records: tuple[TermRecord, ...] = (),
+    commit: str = "commit-cache-v1",
+) -> str:
+    records = [
+        TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
+        TermRecord("item", "fixture", "103", "Item_103", "星声", "Astrite"),
+        TermRecord("echo", "fixture", "104", "Echo_104", "声骸", "Echo"),
+        *extra_records,
+    ]
+    with closing(connect(db_path)) as conn:
+        initialize(conn)
+        conn.executemany(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            (
+                ("schema_version", "2"),
+                ("source_profile", "arikatsu"),
+                ("source_commit", commit),
+                ("source_game_version", "2.4"),
+                ("source_resource_version", "2.4.0"),
+                ("source_changelist", "300001"),
+            ),
+        )
+        insert_records(conn, records)
+        conn.commit()
+    return compute_terms_db_revision(db_path)
+
+
+def _create_kb_db(
+    kb_path: Path,
+    *,
+    terms_db_revision: str,
+    gloss_suffix: str = "",
+) -> None:
+    entities = [
+        EntitySpec(
+            "element:glacio",
+            "element",
+            "BinData/element.json",
+            "1",
+            "冷凝",
+            "Glacio",
+            "official_authoritative",
+            f"Ice-aligned Resonator damage attribute.{gloss_suffix}",
+        ),
+    ]
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=[],
+        contexts=[],
+        relations=[],
+        source_provenance=_provenance(),
+        terms_db_revision=terms_db_revision,
+    )
+
+
+def _configure_llm(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    base_url: str = "https://llm.invalid/v1",
+    api_key: str = "sk-secret-value-never-in-key",
+    model: str = "model-v1",
+) -> None:
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", base_url)
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", api_key)
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", model)
+    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_ZH_EN", "disabled")
+    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "disabled")
+
+
+def _ok_json(text: str) -> httpx.Response:
+    return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+
+def test_exact_hit_skips_upstream_llm_before_llm_call_and_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+
+    llm_calls = 0
+    guard_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llm_calls
+        llm_calls += 1
+        return _ok_json("Jinhsi gathered Astrite on the shore.")
+
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(handler),
+    )
+    service = translator.service
+    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+    budget = LlmCallBudget(1)
+
+    def before_llm_call() -> None:
+        nonlocal guard_calls
+        guard_calls += 1
+        budget()
+
+    async def exercise() -> tuple[Any, Any]:
+        job = TranslationJob(text="今汐在岸边收集星声。")
+        first = await translate_request_async(
+            service,
+            translator,
+            job,
+            before_llm_call=before_llm_call,
+            translation_cache=cache,
+        )
+        second = await translate_request_async(
+            service,
+            translator,
+            job,
+            before_llm_call=before_llm_call,
+            translation_cache=cache,
+        )
+        return first, second
+
+    first, second = asyncio.run(exercise())
+    assert first.kind == KIND_LLM
+    assert second == first
+    assert llm_calls == 1
+    assert guard_calls == 1
+    assert budget.in_window() == 1
+    assert cache.stats()["hits"] == 1
+    assert cache.stats()["misses"] == 1
+    assert cache.stats()["entries"] == 1
+
+
+def test_ttl_expiration_evicts_and_triggers_retranslation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+
+    now = 1000.0
+    llm_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llm_calls
+        llm_calls += 1
+        return _ok_json(f"Translation #{llm_calls}.")
+
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(handler),
+    )
+    cache = TranslationCache(max_entries=16, ttl_seconds=30.0, clock=lambda: now)
+    job = TranslationJob(text="这是一句需要过期重译的文本。")
+
+    first = asyncio.run(
+        translate_request_async(
+            translator.service, translator, job, translation_cache=cache
+        )
+    )
+    now = 1029.0
+    second = asyncio.run(
+        translate_request_async(
+            translator.service, translator, job, translation_cache=cache
+        )
+    )
+    now = 1030.0  # monotonic() < expires_at fails at exact expiry
+    third = asyncio.run(
+        translate_request_async(
+            translator.service, translator, job, translation_cache=cache
+        )
+    )
+
+    assert first.text == "Translation #1."
+    assert second.text == "Translation #1."
+    assert third.text == "Translation #2."
+    assert llm_calls == 2
+    assert cache.stats()["evictions"] == 1
+
+
+def test_lru_eviction_by_entries_and_4mib_byte_cap_and_oversized_entry_skip() -> None:
+    cache_small = TranslationCache(max_entries=2, ttl_seconds=60.0)
+    assert cache_small.put("k1", text="one", to_chinese=False)
+    assert cache_small.put("k2", text="two", to_chinese=False)
+    assert cache_small.get("k1") is not None  # refresh k1; k2 becomes LRU
+    assert cache_small.put("k3", text="three", to_chinese=False)
+    assert cache_small.get("k2") is None
+    assert cache_small.get("k1") is not None
+    assert cache_small.get("k3") is not None
+    assert cache_small.stats()["evictions"] == 1
+
+    # Single entry > 256 KiB is skipped without evicting existing entries.
+    cache_default = TranslationCache()
+    assert cache_default.max_bytes == DEFAULT_MAX_BYTES == 4 * 1024 * 1024
+    assert cache_default.max_entry_bytes == DEFAULT_MAX_ENTRY_BYTES == 256 * 1024
+    assert cache_default.put("keep", text="short entry", to_chinese=False)
+    oversized_text = "x" * (257 * 1024)
+    assert not cache_default.put("huge", text=oversized_text, to_chinese=False)
+    assert cache_default.get("huge") is None
+    assert cache_default.get("keep") is not None
+
+    # 4 MiB total byte cap evicts LRU entries even when max_entries=256 is not reached.
+    chunk_text = "a" * (200 * 1024)  # < 256 KiB each; ~25 entries would exceed 4 MiB
+    for idx in range(30):
+        assert cache_default.put(f"item-{idx}", text=chunk_text, to_chinese=False)
+    stats = cache_default.stats()
+    assert stats["bytes"] <= DEFAULT_MAX_BYTES
+    assert stats["entries"] < 30
+    assert stats["evictions"] > 0
+    assert cache_default.get("item-0") is None
+    assert cache_default.get("item-29") is not None
+
+
+def test_prompt_references_replay_matches_initial_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = _create_terms_db(db_path)
+    _create_kb_db(kb_path, terms_db_revision=rev)
+
+    llm_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llm_calls
+        llm_calls += 1
+        return _ok_json("Jinhsi uses Glacio damage.")
+
+    kb_runtime = KnowledgeRuntime(kb_path)
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(handler),
+        knowledge_runtime=kb_runtime,
+    )
+    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+    job = TranslationJob(text="今汐造成冷凝伤害。")
+
+    async def run_once() -> tuple[Any, dict[str, Any]]:
+        with collect_prompt_references() as collector:
+            outcome = await translate_request_async(
+                translator.service,
+                translator,
+                job,
+                translation_cache=cache,
+            )
+            snapshot = collector.snapshot()
+        projected = project_prompt_references(snapshot)
+        return outcome, projected
+
+    out1, refs1 = asyncio.run(run_once())
+    out2, refs2 = asyncio.run(run_once())
+
+    assert llm_calls == 1
+    assert out1 == out2
+    assert refs1 == refs2
+    assert len(refs2["calls"]) == 1
+    assert any(item["kind"] == "dictionary_reference" for item in refs2["items"])
+    assert any(item["kind"] == "domain_knowledge" for item in refs2["items"])
+
+    # A request without include_prompt_references must not hit the snapshot-bearing entry
+    # and must not reuse a non-reference cache entry for include_prompt_references=true.
+    out3 = asyncio.run(
+        translate_request_async(
+            translator.service, translator, job, translation_cache=cache
+        )
+    )
+    assert out3 == out1
+    assert llm_calls == 2
+
+
+def test_cache_key_dimensions_and_privacy_invariants(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch, api_key="sk-secret-one")
+    db_path_a = tmp_path / "terms_a.db"
+    db_path_b = tmp_path / "terms_b.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev_a = _create_terms_db(db_path_a, commit="commit-a")
+    _create_terms_db(
+        db_path_b,
+        commit="commit-b",
+        extra_records=(TermRecord("item", "fixture", "999", "Item_999", "新词", "NewTerm"),),
+    )
+    _create_kb_db(kb_path, terms_db_revision=rev_a)
+
+    translator_a = SentenceTranslator(
+        db_path_a, en_zh_protocol=True, knowledge_runtime=KnowledgeRuntime(kb_path)
+    )
+    translator_b = SentenceTranslator(
+        db_path_b, en_zh_protocol=True, knowledge_runtime=KnowledgeRuntime(kb_path)
+    )
+
+    source = "今汐在测试缓存键唯一性。"
+    prepared = translator_a.prepare_text(source)
+    base_key = build_translation_cache_key(
+        translator_a,
+        request_kind="plain",
+        to_chinese=False,
+        retrieval_mode="auto",
+        include_prompt_references=False,
+        source_text=source,
+        prepared_text=prepared,
+        context=None,
+    )
+    assert len(base_key) == 64
+    assert all(ch in "0123456789abcdef" for ch in base_key)
+    assert "sk-secret" not in base_key
+    assert source not in base_key
+
+    # Rotating API key does not invalidate the cache key.
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "sk-secret-two")
+    assert (
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        )
+        == base_key
+    )
+
+    # Every dimension change produces a distinct key.
+    variants = [
+        # Direction
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=True,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        ),
+        # Terms DB identity
+        build_translation_cache_key(
+            translator_b,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        ),
+        # retrieval_mode: auto vs off
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        ),
+        # context is None vs empty TranslationContext()
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=TranslationContext(),
+        ),
+        # include_prompt_references
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=True,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        ),
+        # request_kind
+        build_translation_cache_key(
+            translator_a,
+            request_kind="long_plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        ),
+    ]
+    assert len(set(variants) | {base_key}) == len(variants) + 1
+
+    # KB version change invalidates key when retrieval_mode != "off".
+    _create_kb_db(kb_path, terms_db_revision=rev_a, gloss_suffix=" v2")
+    assert (
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        )
+        != base_key
+    )
+
+    # Model change invalidates key.
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "model-v2")
+    assert (
+        build_translation_cache_key(
+            translator_a,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        )
+        != base_key
+    )
+
+
+def test_errors_fallbacks_markup_and_disabled_cache_never_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+
+    # 1. Error response never enters cache.
+    _configure_llm(monkeypatch)
+    attempts = 0
+
+    def flaky_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(500, json={"error": "upstream down"})
+        return _ok_json("Recovered answer.")
+
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(flaky_handler),
+    )
+    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+    job = TranslationJob(text="这句第一次会失败。")
+
+    err_out = asyncio.run(
+        translate_request_async(
+            translator.service, translator, job, translation_cache=cache
+        )
+    )
+    assert err_out.kind == KIND_ERROR
+    assert cache.stats()["entries"] == 0
+
+    ok_out = asyncio.run(
+        translate_request_async(
+            translator.service, translator, job, translation_cache=cache
+        )
+    )
+    assert ok_out.kind == KIND_LLM
+    assert ok_out.text == "Recovered answer."
+    assert cache.stats()["entries"] == 1
+    assert attempts == 2
+
+    # 2. Dictionary fallback when LLM is not configured never enters cache.
+    monkeypatch.delenv("WUWATERM_OPENAI_API_KEY", raising=False)
+    fallback_out = asyncio.run(
+        translate_request_async(
+            translator.service,
+            translator,
+            TranslationJob(text="今汐前往星声之地。"),
+            allow_dictionary_fallback=True,
+            translation_cache=cache,
+        )
+    )
+    assert fallback_out.kind == KIND_DICTIONARY_FALLBACK
+    assert cache.stats()["entries"] == 1
+
+    # 3. markup_translator path bypasses cache completely.
+    _configure_llm(monkeypatch)
+    markup_calls = 0
+
+    async def fake_markup(markup: str, *, to_chinese: bool, before_llm_call=None):
+        nonlocal markup_calls
+        markup_calls += 1
+        from wuwaterm.application import MarkupTranslation
+
+        return MarkupTranslation(text="<b>Markup</b>")
+
+    markup_job = TranslationJob(text="Markup text", markup="<b>Markup text</b>")
+    asyncio.run(
+        translate_request_async(
+            translator.service,
+            translator,
+            markup_job,
+            markup_translator=fake_markup,
+            translation_cache=cache,
+        )
+    )
+    asyncio.run(
+        translate_request_async(
+            translator.service,
+            translator,
+            markup_job,
+            markup_translator=fake_markup,
+            translation_cache=cache,
+        )
+    )
+    assert markup_calls == 2
+
+    # 4. max_entries=0 disables caching.
+    disabled_cache = TranslationCache(max_entries=0, ttl_seconds=60.0)
+    assert not disabled_cache.enabled
+    assert not disabled_cache.put("k", text="v", to_chinese=False)
+    assert disabled_cache.get("k") is None
+    assert disabled_cache.stats()["entries"] == 0
+    asyncio.run(
+        translate_request_async(
+            translator.service,
+            translator,
+            TranslationJob(text="这句不应进入禁用缓存。"),
+            translation_cache=disabled_cache,
+        )
+    )
+    assert disabled_cache.stats()["entries"] == 0
+    assert attempts == 3
+
+
+def test_protected_translation_and_api_end_to_end_cache_and_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+
+    llm_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llm_calls
+        llm_calls += 1
+        payload = request.read().decode("utf-8")
+        if "__WUWA_HTML_" in payload:
+            # Echo structure placeholder token back intact.
+            import re
+
+            tokens = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_\d{4,}__", payload)
+            content = f"Hello {tokens[0]} world" if tokens else "Hello world"
+            return _ok_json(content)
+        return _ok_json("Plain cached response.")
+
+    settings = build_settings(
+        tmp_path,
+        db_path,
+        llm_calls_per_minute=1,
+        rate_limit_per_minute=20,
+    )
+    store = DeviceStore(settings.device_db_path)
+    store.initialize()
+    _, token = issue_device(store, "cache-test-device")
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(handler),
+    )
+    app = create_app(settings, device_store=store, translator=translator)
+
+    # First plain API call uses the single llm_calls_per_minute slot; second identical call hits cache.
+    r1 = run(
+        call(
+            app,
+            "POST",
+            "/v1/translations",
+            json={"text": "今汐在测试接口缓存。"},
+            headers=bearer(token),
+        )
+    )
+    r2 = run(
+        call(
+            app,
+            "POST",
+            "/v1/translations",
+            json={"text": "今汐在测试接口缓存。"},
+            headers=bearer(token),
+        )
+    )
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r1.json()["text"] == r2.json()["text"] == "Plain cached response."
+    assert set(r2.json()) == {"kind", "text", "direction", "dictionary_miss", "request_id"}
+    assert "X-WuwaTerm-Cache" not in r2.headers
+    assert llm_calls == 1
+
+    # Protected translation cache hit directly via application layer.
+    p_cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+    p_job = ProtectedTranslationJob(
+        visible_segments=("你好 ", " 世界"),
+        structures=(ProtectedStructure(original="<b>", visible_context=""),),
+    )
+    p1 = asyncio.run(
+        translate_protected_request_async(
+            translator.service, translator, p_job, translation_cache=p_cache
+        )
+    )
+    p2 = asyncio.run(
+        translate_protected_request_async(
+            translator.service, translator, p_job, translation_cache=p_cache
+        )
+    )
+    assert p1.kind == KIND_LLM
+    assert p1.protected_used is True
+    assert p2 == p1
+    assert llm_calls == 2
+
+    metrics_snap = app.state.metrics.snapshot()
+    assert metrics_snap["cache"] == {"hits": 1, "misses": 1, "hit_rate": 0.5}
+    assert metrics_snap["llm"]["requests"] == 1
+
+    # ApiSettings validation for cache env vars.
+    monkeypatch.setenv("WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES", "0")
+    monkeypatch.setenv("WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS", "60")
+    valid_settings = ApiSettings.from_env()
+    validate_serve_numeric_settings(valid_settings)
+    assert valid_settings.translation_cache_max_entries == 0
+    assert valid_settings.translation_cache_ttl_seconds == 60
+
+    monkeypatch.setenv("WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES", "9999")
+    bad_settings = ApiSettings.from_env()
+    with pytest.raises(ApiConfigError):
+        validate_serve_numeric_settings(bad_settings)

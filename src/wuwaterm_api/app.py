@@ -114,6 +114,7 @@ from wuwaterm.application import (
     TranslationJob,
     build_knowledge_runtime,
     build_term_service,
+    build_translation_cache,
     build_translator,
     check_structure,
     collect_prompt_references,
@@ -2957,6 +2958,10 @@ def create_app(
         limit=DEFAULT_AUTH_STATUS_RATE_LIMIT_PER_MINUTE
     )
     app.state.llm_budget = LlmCallBudget(resolved.llm_calls_per_minute)
+    app.state.translation_cache = build_translation_cache(
+        max_entries=resolved.translation_cache_max_entries,
+        ttl_seconds=float(resolved.translation_cache_ttl_seconds),
+    )
     app.state.metrics = RuntimeMetrics()
     # Two halves of one mechanism, both sized by auth_max_concurrency:
     # `auth_slots` decides ADMISSION without queuing (full -> 429, and no
@@ -3187,6 +3192,7 @@ def _register_routes(app: FastAPI) -> None:
                     ),
                     before_llm_call=_device_llm_guard(request, device),
                     offload=asyncio.to_thread,
+                    translation_cache=state.translation_cache,
                 )
                 protected_prompt_snapshot = (
                     prompt_ref_collector.snapshot()
@@ -3254,6 +3260,7 @@ def _register_routes(app: FastAPI) -> None:
                 # the request time budget) while it runs.
                 offload=asyncio.to_thread,
                 allow_dictionary_fallback=use_dictionary_fallback,
+                translation_cache=state.translation_cache,
             )
             plain_prompt_snapshot = (
                 prompt_ref_collector.snapshot()
