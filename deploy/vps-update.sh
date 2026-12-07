@@ -886,10 +886,11 @@ fi
 devices_db_path="state-api/devices.db"
 devices_backup_dir="state-api/backups"
 devices_backup="$(
-  python3 scripts/deployment_manifest.py backup-sqlite \
-    --source "$devices_db_path" \
-    --backup-dir "$devices_backup_dir" \
-    --deployment-id "$deployment_id"
+  WUWATERM_RUNTIME_IMAGE="$new_image_ref" \
+    python3 scripts/deployment_manifest.py backup-sqlite \
+      --source "$devices_db_path" \
+      --backup-dir "$devices_backup_dir" \
+      --deployment-id "$deployment_id"
 )"
 fail_if backup
 

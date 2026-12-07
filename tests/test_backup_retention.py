@@ -365,3 +365,58 @@ def test_full_deploy_hot_backups_devices_db_isolated_and_rollback_does_not_overw
             ("dev-live", "revoked-in-window"),
         ]
     assert len(list((rb_root / "state-api" / "backups").glob("devices.*.db"))) == 1
+
+
+def test_backup_sqlite_falls_back_to_container_when_host_lacks_read_permission(
+    monkeypatch, tmp_path
+):
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses POSIX 0000 read checks")
+    root, env, *_ = _make_deploy_harness(tmp_path)
+    devices_db = root / "state-api" / "devices.db"
+    writer = _create_wal_devices_db(devices_db)
+    writer.close()
+
+    shadow_copy = tmp_path / "container-devices.db"
+    shutil.copy2(devices_db, shadow_copy)
+    devices_db.chmod(0o000)
+
+    fake_bin = Path(env["PATH"].split(os.pathsep)[0])
+    fake_docker = fake_bin / "docker"
+    fake_docker.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        'if [ "$1" = inspect ]; then\n'
+        f"  printf 'true\\twuwaterm-runtime:old\\t[{{\"Type\":\"bind\",\"Source\":\"{devices_db.parent}\",\"Destination\":\"/app/state-api\"}}]\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = exec ] && [ "$2" = wuwaterm-api ]; then\n'
+        "  shift 4\n"
+        '  script="$1"\n'
+        f'  exec "{sys.executable}" -c "$script" "{shadow_copy}"\n'
+        "fi\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    fake_docker.chmod(0o755)
+    monkeypatch.setenv("PATH", env["PATH"])
+
+    try:
+        backup_path = backup_sqlite(
+            devices_db,
+            root / "state-api" / "backups",
+            "20261207T120000Z-55",
+        )
+    finally:
+        devices_db.chmod(0o600)
+
+    assert backup_path is not None and backup_path.is_file()
+    assert (backup_path.stat().st_mode & 0o777) == 0o600
+    with closing(
+        sqlite3.connect(f"{backup_path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+    ) as conn:
+        assert conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+        assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [
+            ("dev-1", "active"),
+            ("dev-2", "revoked"),
+        ]

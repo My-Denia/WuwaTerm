@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -122,6 +123,143 @@ def _reject_symlink(path: Path, *, label: str) -> None:
         raise ManifestError(f"{label} must not be or traverse a symlink: {path}")
 
 
+_CONTAINER_SQLITE_BACKUP_SCRIPT = """
+from contextlib import closing
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+source = Path(sys.argv[1])
+if not source.is_file() or source.is_symlink():
+    raise SystemExit(2)
+fd, tmp_name = tempfile.mkstemp(prefix=".sqlite-bak-", suffix=".db")
+os.close(fd)
+tmp_path = Path(tmp_name)
+try:
+    os.chmod(tmp_path, 0o600)
+    src_uri = f"{source.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(src_uri, uri=True, timeout=30.0)) as src_conn:
+        with closing(sqlite3.connect(tmp_path, timeout=30.0)) as dst_conn:
+            src_conn.backup(dst_conn)
+    check_uri = f"{tmp_path.resolve().as_uri()}?mode=ro&immutable=1"
+    with closing(sqlite3.connect(check_uri, uri=True)) as verify_conn:
+        if verify_conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise SystemExit(3)
+    with tmp_path.open("rb") as stream:
+        shutil.copyfileobj(stream, sys.stdout.buffer)
+    sys.stdout.buffer.flush()
+finally:
+    tmp_path.unlink(missing_ok=True)
+    for suffix in ("-wal", "-shm", "-journal"):
+        tmp_path.with_name(tmp_path.name + suffix).unlink(missing_ok=True)
+""".strip()
+
+
+def _source_requires_container_backup(source: Path) -> bool:
+    if not os.access(source, os.R_OK):
+        return True
+    return any(
+        sidecar.exists() and not os.access(sidecar, os.R_OK)
+        for sidecar in sqlite_sidecars(source)
+    )
+
+
+def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
+    source_dir = source.parent.resolve()
+    inspect_proc = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.State.Running}}\t{{.Config.Image}}\t{{json .Mounts}}",
+            "wuwaterm-api",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    command: list[str] | None = None
+    if inspect_proc.returncode == 0:
+        parts = inspect_proc.stdout.strip().split("\t", 2)
+        if len(parts) == 3:
+            running_raw, container_image, mounts_raw = parts
+            try:
+                mounts = json.loads(mounts_raw)
+            except (TypeError, json.JSONDecodeError):
+                mounts = []
+            has_matching_mount = isinstance(mounts, list) and any(
+                isinstance(item, dict)
+                and item.get("Destination") == "/app/state-api"
+                and item.get("Type") == "bind"
+                and item.get("Source")
+                and Path(str(item["Source"])).resolve() == source_dir
+                for item in mounts
+            )
+            if running_raw == "true" and has_matching_mount:
+                command = [
+                    "docker",
+                    "exec",
+                    "wuwaterm-api",
+                    "python",
+                    "-c",
+                    _CONTAINER_SQLITE_BACKUP_SCRIPT,
+                    f"/app/state-api/{source.name}",
+                ]
+            elif container_image:
+                command = [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--entrypoint",
+                    "python",
+                    "-v",
+                    f"{source_dir}:/backup-src",
+                    container_image,
+                    "-c",
+                    _CONTAINER_SQLITE_BACKUP_SCRIPT,
+                    f"/backup-src/{source.name}",
+                ]
+    if command is None:
+        image_ref = os.environ.get("WUWATERM_RUNTIME_IMAGE", "").strip()
+        if not image_ref:
+            raise ManifestError(
+                f"sqlite source is not readable on host and no runtime container/image is available: {source}"
+            )
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--entrypoint",
+            "python",
+            "-v",
+            f"{source_dir}:/backup-src",
+            image_ref,
+            "-c",
+            _CONTAINER_SQLITE_BACKUP_SCRIPT,
+            f"/backup-src/{source.name}",
+        ]
+    try:
+        with destination_file.open("wb") as dst_stream:
+            proc = subprocess.run(
+                command,
+                stdout=dst_stream,
+                stderr=subprocess.PIPE,
+                timeout=60.0,
+                check=False,
+            )
+    except OSError as exc:
+        raise ManifestError(f"sqlite container backup failed: {exc}") from exc
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ManifestError(
+            "sqlite container backup failed" + (f": {err}" if err else "")
+        )
+
+
 def backup_sqlite(
     source: Path,
     backup_dir: Path,
@@ -179,14 +317,17 @@ def backup_sqlite(
     tmp_path = Path(tmp_name)
     try:
         os.chmod(tmp_path, 0o600)
-        source_uri = f"{source.resolve().as_uri()}?mode=ro"
-        old_umask = os.umask(0o177)
-        try:
-            with closing(sqlite3.connect(source_uri, uri=True, timeout=30.0)) as src_conn:
-                with closing(sqlite3.connect(tmp_path, timeout=30.0)) as dst_conn:
-                    src_conn.backup(dst_conn)
-        finally:
-            os.umask(old_umask)
+        if _source_requires_container_backup(source):
+            _docker_sqlite_backup_to_file(source, tmp_path)
+        else:
+            source_uri = f"{source.resolve().as_uri()}?mode=ro"
+            old_umask = os.umask(0o177)
+            try:
+                with closing(sqlite3.connect(source_uri, uri=True, timeout=30.0)) as src_conn:
+                    with closing(sqlite3.connect(tmp_path, timeout=30.0)) as dst_conn:
+                        src_conn.backup(dst_conn)
+            finally:
+                os.umask(old_umask)
         os.chmod(tmp_path, 0o600)
         _fsync_file(tmp_path)
         check_uri = f"{tmp_path.resolve().as_uri()}?mode=ro&immutable=1"
