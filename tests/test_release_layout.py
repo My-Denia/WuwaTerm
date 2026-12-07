@@ -107,6 +107,23 @@ def test_publish_records_what_it_replaces_and_a_redeploy_keeps_it(tmp_path):
     assert (base / "releases/r2/.release-previous").read_text() == "r1\n"
 
 
+def test_writing_the_exclude_twice_leaves_one_copy_of_each_pattern(tmp_path):
+    """One rename of the whole list, and a rerun adds nothing a second time."""
+
+    info = tmp_path / ".git" / "info"
+    info.mkdir(parents=True)
+    (info / "exclude").write_text("# template\n", encoding="ascii")
+    for _ in range(2):
+        done = lib(f'release_exclude "{tmp_path}" "/data"', tmp_path)
+        assert done.returncode == 0, done.stderr
+    lines = (info / "exclude").read_text(encoding="ascii").splitlines()
+    assert lines[0] == "# template"
+    for pattern in ("/.release-commit", "/.release-previous", "/data"):
+        assert lines.count(pattern) == 1
+    # Written beside the file and renamed onto it: no temporary outlives a run.
+    assert sorted(entry.name for entry in info.iterdir()) == ["exclude"]
+
+
 def test_publish_of_a_missing_release_leaves_current_alone(tmp_path):
     base = make_base(tmp_path, ["r1"], current="r1")
     assert lib(f'release_publish "{base}" r2', tmp_path).returncode != 0
@@ -479,9 +496,15 @@ def test_a_dry_run_in_the_cut_off_marker_window_changes_nothing(host):
     assert host.tree() == before
 
 
-@pytest.mark.parametrize("foreign", ["other-content", "extra-file"])
-def test_a_cut_off_migration_still_refuses_what_it_did_not_create(host, foreign):
-    """Only the marker holding HEAD is overlooked; any other untracked path refuses."""
+@pytest.mark.parametrize(
+    ("foreign", "expected"),
+    [
+        ("other-content", ".release-commit does not hold"),
+        ("extra-file", "has modifications or untracked files"),
+    ],
+)
+def test_a_cut_off_migration_still_refuses_what_it_did_not_create(host, foreign, expected):
+    """Only the marker holding HEAD is overlooked; any other path refuses by name."""
 
     interrupted(host, "marker")
     path = host.base / "releases/r1" / (".release-commit" if foreign == "other-content" else "notes.txt")
@@ -490,9 +513,115 @@ def test_a_cut_off_migration_still_refuses_what_it_did_not_create(host, foreign)
     for args in ((), ("--dry-run",)):
         result = host.migrate(*args)
         assert result.returncode == 1, result.stdout + result.stderr
-        assert "has modifications or untracked files" in result.stderr
+        assert expected in result.stderr
         assert host.tree() == before
         assert path.read_text(encoding="utf-8") == "not mine\n"
+
+
+# The exclude a finished migration installs. The migration's compatibility
+# links to the shared directories are untracked without it.
+EXCLUDE = "/.release-commit\n/.release-previous\n/data\n/state\n/state-api\n/state-web\n"
+
+
+def cut_off_after_the_marker(host: Host) -> Path:
+    """The host as a run stopped at the marker left it; returns the release."""
+
+    interrupted(host, "marker")
+    return host.base / "releases/r1"
+
+
+@pytest.mark.parametrize("written", [False, True])
+@pytest.mark.parametrize("content", ["", "0" * 40 + "\n"])
+def test_a_marker_that_does_not_hold_head_is_refused_by_name(host, content, written):
+    """A marker holding anything but the checkout's HEAD is named, never kept.
+
+    The empty file is what a write cut off between the truncation and the
+    content leaves. With the exclude already written, `git status` cannot
+    report the path at all, so the clean-checkout gate is not the only guard
+    the rerun needs.
+    """
+
+    release = cut_off_after_the_marker(host)
+    marker = release / ".release-commit"
+    marker.write_text(content, encoding="ascii")
+    if written:
+        (release / ".git/info/exclude").write_text(EXCLUDE, encoding="utf-8")
+    before = host.tree()
+    for args in ((), ("--dry-run",)):
+        result = host.migrate(*args)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert str(marker) in result.stderr
+        assert host.tree() == before
+        assert marker.read_text(encoding="ascii") == content
+
+
+def test_a_marker_directory_is_refused_before_anything_moves(host):
+    """An empty directory named `.release-commit` is invisible to `git status`.
+
+    The clean-checkout gate sees nothing at all, so a run that trusted it moved
+    the checkout and state and then failed writing into the directory, leaving
+    the host without `current`. It is named and refused before the first step.
+    """
+
+    marker = host.current / ".release-commit"
+    marker.mkdir()
+    before = host.tree()
+    for args in ((), ("--dry-run",)):
+        result = host.migrate(*args)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert str(marker) in result.stderr
+        assert host.tree() == before
+    assert host.current.is_dir() and not host.current.is_symlink()
+
+
+@pytest.mark.parametrize("target", ["foreign", "dangling"])
+def test_a_marker_link_is_refused_and_never_written_through(host, target):
+    """A link is not this migration's marker, even when it reads as HEAD.
+
+    With the exclude already written, `git status` cannot report the path, and
+    the write lands in whatever the link names - here the shared data
+    directory, outside the release.
+    """
+
+    release = cut_off_after_the_marker(host)
+    (release / ".git/info/exclude").write_text(EXCLUDE, encoding="utf-8")
+    marker = release / ".release-commit"
+    marker.unlink()
+    outside = host.base / "data" / ".release-commit"
+    if target == "foreign":
+        outside.write_text(host.head + "\n", encoding="ascii")
+    marker.symlink_to(outside)
+    before = host.tree()
+    for args in ((), ("--dry-run",)):
+        result = host.migrate(*args)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"{marker} is not a regular file" in result.stderr
+        assert host.tree() == before
+    assert marker.is_symlink()
+
+
+def test_a_migration_cut_off_inside_the_exclude_rerun_completes_it(host):
+    """A list holding only its first line is completed, not taken as done.
+
+    When `/.release-commit` alone skipped the whole list, a run cut off inside
+    the append left `/data` and `/state` unignored: the rerun then made the
+    compatibility links untracked and refused at its own final check, with
+    `current` already gone.
+    """
+
+    release = cut_off_after_the_marker(host)
+    exclude = release / ".git/info/exclude"
+    exclude.write_text("/.release-commit\n", encoding="ascii")
+
+    resumed = host.migrate()
+
+    assert resumed.returncode == 0, resumed.stderr
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    for pattern in EXCLUDE.splitlines():
+        assert lines.count(pattern) == 1
+    assert os.readlink(host.base / "current") == "releases/r1"
+    assert os.readlink(release / "data") == "../../data"
+    assert host.git(release, "status", "--porcelain", "--untracked-files=all") == ""
 
 
 def test_migrating_again_after_later_updates_is_still_a_no_op(host):
