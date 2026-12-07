@@ -1513,11 +1513,6 @@ class SentenceTranslator:
                 guarded = before_llm_call()
                 if inspect.isawaitable(guarded):
                     await guarded
-            retry_kwargs = (
-                {"max_transient_retries": self.llm_max_transient_retries}
-                if self.llm_max_transient_retries > 0
-                else {}
-            )
             if op_budget is None:
                 return await llm_transport.post_chat_completion(
                     client,
@@ -1528,7 +1523,7 @@ class SentenceTranslator:
                     model_env=model_env,
                     extra_body=extra_body,
                     timeout_seconds=timeout_seconds,
-                    **retry_kwargs,
+                    max_transient_retries=self.llm_max_transient_retries,
                 )
             effective_timeout = timeout_seconds
             own_rem = op_budget.own_remaining_seconds()
@@ -1549,7 +1544,7 @@ class SentenceTranslator:
                     model_env=model_env,
                     extra_body=extra_body,
                     timeout_seconds=effective_timeout,
-                    **retry_kwargs,
+                    max_transient_retries=self.llm_max_transient_retries,
                 )
 
     def _call_llm_sync(
@@ -1895,11 +1890,6 @@ async def _call_llm_async(
     knowledge_revision: str | None = None,
     max_transient_retries: int = 0,
 ) -> str:
-    retry_kwargs = (
-        {"max_transient_retries": max_transient_retries}
-        if max_transient_retries > 0
-        else {}
-    )
     if client is not None:
         # The shared client already carries the translator's own timeout, so the
         # per-request override is sent only when this attempt's bound differs
@@ -1925,7 +1915,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            **retry_kwargs,
+            max_transient_retries=max_transient_retries,
         )
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_seconds), transport=transport
@@ -1948,7 +1938,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            **retry_kwargs,
+            max_transient_retries=max_transient_retries,
         )
 
 
@@ -2090,18 +2080,21 @@ async def _call_llm_async_with_client(
         with llm_transport.activate_call_metadata(
             spec.call_metadata(effective_timeout_seconds=effective_timeout)
         ):
-            retry_kwargs = (
-                {"max_transient_retries": max_transient_retries}
-                if max_transient_retries > 0
-                else {}
-            )
-            content = await llm_transport.post_chat_completion(
-                client,
-                [dict(message) for message in spec.messages],
-                purpose=spec.purpose,
-                **spec.transport_options(),
-                **retry_kwargs,
-            )
+            if max_transient_retries > 0:
+                content = await llm_transport.post_chat_completion(
+                    client,
+                    [dict(message) for message in spec.messages],
+                    purpose=spec.purpose,
+                    **spec.transport_options(),
+                    max_transient_retries=max_transient_retries,
+                )
+            else:
+                content = await llm_transport.post_chat_completion(
+                    client,
+                    [dict(message) for message in spec.messages],
+                    purpose=spec.purpose,
+                    **spec.transport_options(),
+                )
     except BaseException:
         if call_handle is not None:
             call_handle.mark_failed()
