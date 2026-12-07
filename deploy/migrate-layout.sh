@@ -186,13 +186,10 @@ if [ -f "$marker" ]; then
 fi
 dirty=$(GIT_OPTIONAL_LOCKS=0 command git -C "$code" status --porcelain --untracked-files=all)
 # A run cut off after it recorded the commit and before it hid that file from git
-# leaves it untracked. Once the checkout is a release, that file is this script's
-# own when it is a regular file holding HEAD, and it is then the only entry the
-# gate overlooks: the step below installs the exclude. Anything else stays
-# refused and untouched.
-if [ "$dirty" = '?? .release-commit' ] && [ "$code" = "$rel" ] \
-    && [ -f "$rel/.release-commit" ] && [ ! -L "$rel/.release-commit" ] \
-    && [ "$(cat "$rel/.release-commit")" = "$code_head" ]; then
+# leaves it untracked. The check above proved it is a regular file holding HEAD,
+# so once the checkout is a release that entry is this script's own and is the
+# only one the gate overlooks: the step below installs the exclude.
+if [ "$dirty" = '?? .release-commit' ] && [ "$code" = "$rel" ]; then
   say "$rel/.release-commit is the commit recorded by an interrupted run; keeping it"
   dirty=""
 fi

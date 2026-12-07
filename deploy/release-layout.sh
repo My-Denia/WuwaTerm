@@ -35,14 +35,19 @@ release_next_number() {
 # (the migration's compatibility symlinks) are passed after the directory. The
 # list is built beside the file and renamed onto it, and a pattern already
 # there is not written again: an interrupted run leaves the previous list
-# rather than half of one, and the next run completes whatever was missing.
+# rather than half of one, and the next run completes whatever was missing. A
+# last line without its newline is closed before anything is appended, so it
+# does not swallow the first pattern written after it.
 release_exclude() {
   re_dir=$1
   shift
   re_file="$re_dir/.git/info/exclude"
   mkdir -p "$re_dir/.git/info"
   {
-    if [ -f "$re_file" ]; then cat "$re_file"; fi
+    if [ -f "$re_file" ] && [ -s "$re_file" ]; then
+      cat "$re_file"
+      [ -z "$(tail -c 1 "$re_file")" ] || printf '\n'
+    fi
     for re_line in /.release-commit /.release-previous "$@"; do
       grep -qxF "$re_line" "$re_file" 2>/dev/null || echo "$re_line"
     done

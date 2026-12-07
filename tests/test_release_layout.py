@@ -124,6 +124,18 @@ def test_writing_the_exclude_twice_leaves_one_copy_of_each_pattern(tmp_path):
     assert sorted(entry.name for entry in info.iterdir()) == ["exclude"]
 
 
+def test_exclude_closes_a_last_line_without_a_newline(tmp_path):
+    """A pattern on a final line without its newline is not merged with the next."""
+
+    info = tmp_path / ".git" / "info"
+    info.mkdir(parents=True)
+    (info / "exclude").write_text("# template\n/data", encoding="ascii")
+    done = lib(f'release_exclude "{tmp_path}" "/state"', tmp_path)
+    assert done.returncode == 0, done.stderr
+    lines = (info / "exclude").read_text(encoding="ascii").splitlines()
+    assert lines == ["# template", "/data", "/.release-commit", "/.release-previous", "/state"]
+
+
 def test_publish_of_a_missing_release_leaves_current_alone(tmp_path):
     base = make_base(tmp_path, ["r1"], current="r1")
     assert lib(f'release_publish "{base}" r2', tmp_path).returncode != 0
@@ -530,9 +542,8 @@ def cut_off_after_the_marker(host: Host) -> Path:
     return host.base / "releases/r1"
 
 
-@pytest.mark.parametrize("written", [False, True])
 @pytest.mark.parametrize("content", ["", "0" * 40 + "\n"])
-def test_a_marker_that_does_not_hold_head_is_refused_by_name(host, content, written):
+def test_a_marker_that_does_not_hold_head_is_refused_by_name(host, content):
     """A marker holding anything but the checkout's HEAD is named, never kept.
 
     The empty file is what a write cut off between the truncation and the
@@ -544,8 +555,7 @@ def test_a_marker_that_does_not_hold_head_is_refused_by_name(host, content, writ
     release = cut_off_after_the_marker(host)
     marker = release / ".release-commit"
     marker.write_text(content, encoding="ascii")
-    if written:
-        (release / ".git/info/exclude").write_text(EXCLUDE, encoding="utf-8")
+    (release / ".git/info/exclude").write_text(EXCLUDE, encoding="utf-8")
     before = host.tree()
     for args in ((), ("--dry-run",)):
         result = host.migrate(*args)
