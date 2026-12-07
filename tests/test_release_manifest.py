@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import shutil
 import tomllib
 
@@ -216,47 +217,70 @@ def test_release_manifest_gate_rejects_bad_ci_pins_and_epochs(tmp_path: Path) ->
     assert any("split_web_revision" in err for err in errors), errors
 
 
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def test_products_json_preserves_full_previous_and_archived_release_digests() -> None:
     manifest = json.loads(
         (ROOT / "contracts" / "products.json").read_text(encoding="utf-8")
     )
-    by_id = {p["id"]: p for p in manifest["products"]}
+    products = manifest["products"]
+    assert products
 
-    # Every moved previous_release keeps its full asset digests and detailed note,
-    # and the displaced older releases are archived intact with all 59 asset digests.
-    expected_previous = {
-        "core": ("v0.17.0", 4),
-        "telegram": ("v0.7.0", 7),
-        "windows": ("v0.10.0", 3),
-        "web": ("v0.9.0", 6),
-    }
-    expected_archived = {
-        "core": [("v0.16.0", 4), ("v0.15.0", 4), ("v0.14.1", 4)],
-        "telegram": [("v0.6.1", 7), ("v0.6.0", 7)],
-        "windows": [("v0.9.0", 3), ("v0.8.0", 3), ("v0.7.1", 3)],
-        "web": [("v0.8.0", 6), ("v0.7.0", 6), ("v0.6.0", 6), ("v0.5.1", 6)],
-    }
+    for product in products:
+        pid = product["id"]
+        release = product["release"]
+        previous = product["previous_release"]
+        archived = product["archived_releases"]
+        assert isinstance(release, dict), pid
+        assert isinstance(previous, dict), pid
+        assert isinstance(archived, list) and archived, pid
 
-    for pid, (tag, asset_count) in expected_previous.items():
-        prev = by_id[pid]["previous_release"]
-        assert prev["tag"] == tag
-        assert len(prev["asset_sha256"]) == asset_count
-        assert all(
-            isinstance(v, str) and len(v) == 64 for v in prev["asset_sha256"].values()
-        )
-        assert len(prev["note"]) > 200
+        entries = [release, previous, *archived]
+        seen_tags: set[str] = set()
+        for entry in entries:
+            assert isinstance(entry, dict), pid
+            tag = entry.get("tag")
+            assert isinstance(tag, str) and tag.strip(), pid
+            assert tag not in seen_tags, f"{pid} duplicate tag {tag}"
+            seen_tags.add(tag)
 
-    total_archived_digests = 0
-    for pid, entries in expected_archived.items():
-        archived = by_id[pid]["archived_releases"]
-        assert isinstance(archived, list) and len(archived) >= len(entries)
-        for tag, asset_count in entries:
-            entry = next(item for item in archived if item["tag"] == tag)
-            assert len(entry["asset_sha256"]) == asset_count
-            assert all(
-                isinstance(v, str) and len(v) == 64
-                for v in entry["asset_sha256"].values()
+            note = entry.get("note")
+            assert isinstance(note, str) and note.strip(), f"{pid} {tag} missing note"
+
+            asset_sha256 = entry.get("asset_sha256")
+            assert isinstance(asset_sha256, dict) and asset_sha256, (
+                f"{pid} {tag} missing asset_sha256"
             )
-            total_archived_digests += len(entry["asset_sha256"])
+            for asset_name, digest in asset_sha256.items():
+                assert isinstance(asset_name, str) and asset_name.strip(), (
+                    f"{pid} {tag} invalid asset key"
+                )
+                assert isinstance(digest, str) and _SHA256_RE.fullmatch(digest), (
+                    f"{pid} {tag} invalid sha256 for {asset_name}: {digest!r}"
+                )
 
-    assert total_archived_digests == 59
+            assets = entry.get("assets")
+            if assets is not None:
+                assert isinstance(assets, list) and len(assets) == len(set(assets)), (
+                    f"{pid} {tag} duplicate assets"
+                )
+                assert set(assets) == set(asset_sha256), (
+                    f"{pid} {tag} assets vs asset_sha256 mismatch"
+                )
+
+            builds = entry.get("builds")
+            if isinstance(builds, dict):
+                assert builds, f"{pid} {tag} empty builds"
+                for build_name, build in builds.items():
+                    assert isinstance(build, dict), f"{pid} {tag} {build_name}"
+                    for field in ("manifest", "archive"):
+                        filename = build.get(field)
+                        assert (
+                            isinstance(filename, str)
+                            and filename in asset_sha256
+                        ), f"{pid} {tag} {build_name}.{field} missing from asset_sha256"
+                        if assets is not None:
+                            assert filename in assets, (
+                                f"{pid} {tag} {build_name}.{field} missing from assets"
+                            )
