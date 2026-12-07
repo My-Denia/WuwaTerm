@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from contextlib import nullcontext
 import fcntl
 import gzip
 import hashlib
@@ -13,12 +14,14 @@ import subprocess
 import tarfile
 import textwrap
 import time
+from typing import Any
 
 import pytest
 
 from scripts.component_build_isolation import (
-    IsolationError, ProducerSession, check_sealing_capability, parent_create_argv, parent_name, publish_oci_archive,
-    sealed_oci_input, validate_oci_archive, verify_image_revision, verify_imported_image, verify_parent_snapshot,
+    IsolationError, ProducerSession, check_sealing_capability, parent_create_argv, parent_name, probe_spec,
+    publish_oci_archive, sealed_oci_input, validate_oci_archive, verify_image_revision, verify_imported_image,
+    verify_parent_snapshot, worker_spec,
 )
 
 
@@ -482,3 +485,150 @@ print(request_live_cancel(root,'source',c['build_id'],c))
         if owner.poll() is None:
             owner.kill()
             owner.wait(timeout=10)
+
+
+@pytest.mark.parametrize(("returncode", "stderr", "expected_absent"), [
+    (1, b"Error response from daemon: no such container: cid\n", True),
+    (1, b"Error: No such container: cid\n", True),
+    (1, b"permission denied\n", False),
+    (2, b"Error response from daemon: no such container: cid\n", False),
+])
+def test_inspect_container_handles_missing_container_and_errors(
+    returncode: int, stderr: bytes, expected_absent: bool
+) -> None:
+    session = object.__new__(ProducerSession)
+    session.read_docker = lambda argv, timeout=30: subprocess.CompletedProcess(argv, returncode, b"", stderr)
+    if expected_absent:
+        assert session.inspect_container("cid") is None
+    else:
+        with pytest.raises(IsolationError, match="container inspection is unknown"):
+            session.inspect_container("cid")
+
+
+def _worker_container_inspect_payload(spec: dict[str, Any], container_id: str) -> bytes:
+    return json.dumps([{
+        "Id": container_id,
+        "Name": "/" + str(spec["name"]),
+        "Image": spec["image_id"],
+        "RestartCount": 0,
+        "Config": {
+            "Image": spec["image"],
+            "Entrypoint": spec["entrypoint"],
+            "Cmd": spec["command"],
+            "User": "",
+            "Volumes": {"/var/lib/buildkit": {}},
+            "Labels": {"org.wuwaterm.build-kind": spec["kind"], "org.wuwaterm.build-id": spec["build_id"]},
+        },
+        "HostConfig": {
+            "NetworkMode": spec["network"],
+            "CgroupParent": spec["slice"],
+            "PidMode": "private",
+            "CgroupnsMode": "private",
+            "Privileged": True,
+            "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+            "AutoRemove": False,
+        },
+        "State": {"Status": "created", "Pid": 0, "StartedAt": ""},
+        "Mounts": [
+            {"Type": "bind", "Source": m["source"], "Destination": m["target"], "RW": m["writable"],
+             "Propagation": "rprivate"}
+            for m in spec["mounts"]
+        ],
+    }]).encode()
+
+
+def _probe_container_inspect_payload(spec: dict[str, Any], container_id: str) -> bytes:
+    return json.dumps([{
+        "Id": container_id,
+        "Name": "/" + str(spec["name"]),
+        "Image": spec["image_id"],
+        "RestartCount": 0,
+        "Config": {
+            "Image": spec["image_id"],
+            "Entrypoint": spec["entrypoint"],
+            "Cmd": spec["command"],
+            "Volumes": None,
+            "Env": ["PYTHONDONTWRITEBYTECODE=1"],
+            "Labels": {
+                "org.wuwaterm.build-kind": spec["kind"],
+                "org.wuwaterm.build-id": spec["build_id"],
+                "org.wuwaterm.build-probe": "1",
+            },
+        },
+        "HostConfig": {
+            "NetworkMode": "none",
+            "CgroupParent": spec["slice"],
+            "PidMode": "private",
+            "CgroupnsMode": "private",
+            "Privileged": False,
+            "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+            "AutoRemove": False,
+            "ReadonlyRootfs": True,
+        },
+        "State": {"Status": "created", "Pid": 0, "StartedAt": ""},
+        "Mounts": [{
+            "Type": "bind",
+            "Source": spec["control"]["source"],
+            "Destination": "/wuwaterm-probe",
+            "RW": False,
+            "Propagation": "rprivate",
+        }],
+    }]).encode()
+
+
+@pytest.mark.parametrize(("stderr", "expect_absent"), [
+    (b"Error response from daemon: no such container: cid\n", True),
+    (b"Error: No such container: cid\n", True),
+    (b"permission denied\n", False),
+])
+def test_stop_worker_and_probe_handle_missing_container_errors_on_remove(
+    tmp_path: Path, stderr: bytes, expect_absent: bool
+) -> None:
+    build_id = "20261106T110000Z-0123456789abcdef0123456789abcdef"
+    context = tmp_path / ".deployments" / ("component-build-context-" + build_id)
+    for sub in ("worker-output", "worker-cache", "probe-control"):
+        (context / sub).mkdir(parents=True)
+    w_spec = worker_spec(tmp_path, "source", build_id)
+    p_spec = probe_spec(tmp_path, "source", build_id, "sha256:" + "a" * 64, "print('ok')")
+    worker_id, probe_id = "1" * 64, "2" * 64
+    worker_payload = _worker_container_inspect_payload(w_spec, worker_id)
+    probe_payload = _probe_container_inspect_payload(p_spec, probe_id)
+
+    session = object.__new__(ProducerSession)
+    session.transition = lambda *, phase=None: nullcontext()
+    session.ledger = {
+        "worker": {"create_intent": True, "create_outcome": "bound", "id": worker_id, "spec": w_spec,
+                   "stop_intent": False, "remove_intent": False, "absent": False},
+        "probe": {"create_intent": True, "create_outcome": "bound", "id": probe_id, "spec": p_spec,
+                  "stop_intent": False, "remove_intent": False, "absent": False},
+    }
+    inspect_calls: dict[str, int] = {worker_id: 0, probe_id: 0}
+
+    def fake_read_docker(argv: list[str], *, timeout: float = 30) -> subprocess.CompletedProcess[bytes]:
+        if argv[:2] == ["container", "inspect"]:
+            cid = argv[2]
+            inspect_calls[cid] += 1
+            if inspect_calls[cid] == 1:
+                payload = worker_payload if cid == worker_id else probe_payload
+                return subprocess.CompletedProcess(argv, 0, payload, b"")
+            return subprocess.CompletedProcess(argv, 1, b"", stderr if expect_absent else b"Error response from daemon: no such container: cid\n")
+        if argv[:2] == ["network", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, b"{}\n", b"")
+        raise AssertionError(f"unexpected docker call: {argv}")
+
+    session.read_docker = fake_read_docker
+    session.client = lambda op, argv, **kwargs: {"exit_code": 1, "generation": 1}
+    session.output = lambda generation, which, *, limit=4096: stderr
+
+    if expect_absent:
+        session.stop_worker()
+        session.stop_probe()
+        assert session.ledger["worker"]["absent"] is True
+        assert session.ledger["probe"]["absent"] is True
+    else:
+        with pytest.raises(IsolationError, match="worker removal response is unknown"):
+            session.stop_worker()
+        assert session.ledger["worker"]["absent"] is False
+        with pytest.raises(IsolationError, match="probe removal response is unknown"):
+            session.stop_probe()
+        assert session.ledger["probe"]["absent"] is False
