@@ -763,6 +763,8 @@ def test_a_translation_without_context_keeps_the_original_request_body(
     app, _, token = semantic_app(tmp_path, sample_db, model)
 
     assert translate(app, token).status_code == 200
+    # Bypass the exact-match cache so the second call also reaches the fake model.
+    app.state.translation_cache.clear()
     assert translate(app, token, context=None).status_code == 200
 
     omitted, explicit_null = model.requests[0].content, model.requests[1].content

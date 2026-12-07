@@ -64,6 +64,7 @@ from .review import (
     ReviewSpan,
     review_pair as _review_pair,
 )
+from . import request_trace
 from . import semantic_review_contract as _semantic_contract
 from .segmentation import WHITESPACE as _SEGMENT_WHITESPACE
 from .segmentation import segment_text as _segment_text
@@ -135,6 +136,12 @@ from .sentence import (
     log_llm_failure,
     resolve_provider_profile_from_env,
     safe_llm_failure_diagnostic,
+)
+from .translation_cache import (
+    DEFAULT_MAX_ENTRIES as DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
+    DEFAULT_TTL_SECONDS as DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
+    TranslationCache as TranslationCache,
+    build_translation_cache_key as build_translation_cache_key,
 )
 from .translation_plan import OperationExecutionBudget as OperationExecutionBudget
 from .termbase import TermbaseEntry as TermbaseEntry
@@ -829,6 +836,7 @@ async def translate_request_async(
     execution_budget: OperationExecutionBudget | None = None,
     allow_dictionary_fallback: bool = False,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
+    translation_cache: TranslationCache | None = None,
 ) -> TranslationOutcome:
     """Run the shared dictionary-first pipeline for one job."""
     effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
@@ -855,9 +863,59 @@ async def translate_request_async(
         return stage.outcome
     prepared, to_chinese = stage.prepared, stage.to_chinese
 
+    is_long_plain = len(prepared) > LLM_INPUT_CHAR_LIMIT
+    cache_key: str | None = None
+    collector: PromptReferenceCollector | None = None
+    if (
+        translation_cache is not None
+        and translation_cache.enabled
+        and markup_translator is None
+        and llm_configured()
+    ):
+        collector = current_prompt_reference_collector()
+        request_kind: Literal["plain", "long_plain"] = (
+            "long_plain" if is_long_plain else "plain"
+        )
+        if offload is None:
+            cache_key = build_translation_cache_key(
+                translator,
+                request_kind=request_kind,
+                to_chinese=to_chinese,
+                retrieval_mode=effective_mode,
+                include_prompt_references=collector is not None,
+                source_text=request.text,
+                prepared_text=prepared,
+                context=request.context,
+            )
+        else:
+            cache_key = await offload(
+                build_translation_cache_key,
+                translator,
+                request_kind=request_kind,
+                to_chinese=to_chinese,
+                retrieval_mode=effective_mode,
+                include_prompt_references=collector is not None,
+                source_text=request.text,
+                prepared_text=prepared,
+                context=request.context,
+            )
+        cached = translation_cache.get(cache_key)
+        if cached is not None:
+            if collector is not None and cached.prompt_references is not None:
+                collector.replay_snapshot(cached.prompt_references)
+            request_trace.note_cache_hit(True)
+            return TranslationOutcome(
+                kind=KIND_LLM,
+                text=cached.text,
+                to_chinese=cached.to_chinese,
+                dictionary_miss=cached.dictionary_miss,
+                markup_used=False,
+            )
+        request_trace.note_cache_hit(False)
+
     # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
     # Split internally so every LLM call keeps the public per-call bound.
-    if len(prepared) > LLM_INPUT_CHAR_LIMIT:
+    if is_long_plain:
         # ``splitter`` is ignored: segmentation-v1 is the one long-text rule.
         # It cuts the text as submitted, so every separator, blank lines
         # included, is the source's own; each core is prepared on its own.
@@ -877,6 +935,22 @@ async def translate_request_async(
                 to_chinese=outcome.to_chinese,
                 dictionary_miss=outcome.dictionary_miss,
                 markup_used=outcome.markup_used,
+            )
+        if (
+            cache_key is not None
+            and translation_cache is not None
+            and outcome.kind == KIND_LLM
+        ):
+            translation_cache.put(
+                cache_key,
+                text=outcome.text,
+                translated_segments=(),
+                to_chinese=outcome.to_chinese,
+                dictionary_miss=outcome.dictionary_miss,
+                protected_used=False,
+                prompt_references=(
+                    collector.snapshot() if collector is not None else None
+                ),
             )
         return outcome
 
@@ -966,6 +1040,22 @@ async def translate_request_async(
                 dictionary_miss=outcome.dictionary_miss,
                 markup_used=outcome.markup_used,
             )
+        if (
+            cache_key is not None
+            and translation_cache is not None
+            and outcome.kind == KIND_LLM
+        ):
+            translation_cache.put(
+                cache_key,
+                text=outcome.text,
+                translated_segments=(),
+                to_chinese=outcome.to_chinese,
+                dictionary_miss=outcome.dictionary_miss,
+                protected_used=False,
+                prompt_references=(
+                    collector.snapshot() if collector is not None else None
+                ),
+            )
         return outcome
 
 
@@ -996,6 +1086,7 @@ async def translate_protected_request_async(
     offload: Offload | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
+    translation_cache: TranslationCache | None = None,
 ) -> ProtectedTranslationOutcome:
     """Translate visible segments with opaque structural boundaries preserved."""
     if len(request.visible_segments) != len(request.structures) + 1:
@@ -1054,6 +1145,52 @@ async def translate_protected_request_async(
             protected_used=False,
             error_code=ERROR_LLM_UNAVAILABLE,
         )
+    cache_key: str | None = None
+    collector: PromptReferenceCollector | None = None
+    if translation_cache is not None and translation_cache.enabled:
+        collector = current_prompt_reference_collector()
+        visible_contexts = tuple(item.visible_context for item in request.structures)
+        if offload is None:
+            cache_key = build_translation_cache_key(
+                translator,
+                request_kind="protected",
+                to_chinese=to_chinese,
+                retrieval_mode=effective_mode,
+                include_prompt_references=collector is not None,
+                visible_segments=request.visible_segments,
+                visible_contexts=visible_contexts,
+                fallback_to_plain=request.fallback_to_plain,
+                fallback_text=request.fallback_text,
+                context=request.context,
+            )
+        else:
+            cache_key = await offload(
+                build_translation_cache_key,
+                translator,
+                request_kind="protected",
+                to_chinese=to_chinese,
+                retrieval_mode=effective_mode,
+                include_prompt_references=collector is not None,
+                visible_segments=request.visible_segments,
+                visible_contexts=visible_contexts,
+                fallback_to_plain=request.fallback_to_plain,
+                fallback_text=request.fallback_text,
+                context=request.context,
+            )
+        cached = translation_cache.get(cache_key)
+        if cached is not None:
+            if collector is not None and cached.prompt_references is not None:
+                collector.replay_snapshot(cached.prompt_references)
+            request_trace.note_cache_hit(True)
+            return ProtectedTranslationOutcome(
+                kind=KIND_LLM,
+                text=cached.text,
+                translated_segments=cached.translated_segments,
+                to_chinese=cached.to_chinese,
+                dictionary_miss=cached.dictionary_miss,
+                protected_used=cached.protected_used,
+            )
+        request_trace.note_cache_hit(False)
     protected = ProtectedText(request.visible_segments, request.structures)
     op_budget = (
         execution_budget
@@ -1126,7 +1263,7 @@ async def translate_protected_request_async(
                     execution_budget=op_budget,
                     retrieval_mode=effective_mode,
                 )
-                return ProtectedTranslationOutcome(
+                fallback_outcome = ProtectedTranslationOutcome(
                     kind=plain.kind,
                     text=plain.text,
                     translated_segments=(),
@@ -1136,6 +1273,23 @@ async def translate_protected_request_async(
                     error_code=plain.error_code,
                     llm_failure=plain.llm_failure,
                 )
+                if (
+                    cache_key is not None
+                    and translation_cache is not None
+                    and fallback_outcome.kind == KIND_LLM
+                ):
+                    translation_cache.put(
+                        cache_key,
+                        text=fallback_outcome.text,
+                        translated_segments=fallback_outcome.translated_segments,
+                        to_chinese=fallback_outcome.to_chinese,
+                        dictionary_miss=fallback_outcome.dictionary_miss,
+                        protected_used=fallback_outcome.protected_used,
+                        prompt_references=(
+                            collector.snapshot() if collector is not None else None
+                        ),
+                    )
+                return fallback_outcome
             failure = _llm_failure_outcome(exc, to_chinese)
             return ProtectedTranslationOutcome(
                 kind=KIND_ERROR,
@@ -1152,7 +1306,7 @@ async def translate_protected_request_async(
         )
     )
     prepared_plain = translator.prepare_text(combined_visible)
-    return ProtectedTranslationOutcome(
+    outcome = ProtectedTranslationOutcome(
         kind=KIND_LLM,
         text=rendered,
         translated_segments=translated_protected.visible_segments,
@@ -1162,6 +1316,23 @@ async def translate_protected_request_async(
         ),
         protected_used=True,
     )
+    if (
+        cache_key is not None
+        and translation_cache is not None
+        and outcome.kind == KIND_LLM
+    ):
+        translation_cache.put(
+            cache_key,
+            text=outcome.text,
+            translated_segments=outcome.translated_segments,
+            to_chinese=outcome.to_chinese,
+            dictionary_miss=outcome.dictionary_miss,
+            protected_used=outcome.protected_used,
+            prompt_references=(
+                collector.snapshot() if collector is not None else None
+            ),
+        )
+    return outcome
 
 
 def translate_request(
@@ -1215,6 +1386,18 @@ def translate_request(
 def build_term_service(db_path: str | Path) -> TermService:
     """Create the dictionary service for ``db_path``."""
     return TermService(db_path)
+
+
+def build_translation_cache(
+    *,
+    max_entries: int = DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
+    ttl_seconds: float = DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
+) -> TranslationCache:
+    """Create a bounded in-memory translation cache for adapter processes."""
+    return TranslationCache(
+        max_entries=max_entries,
+        ttl_seconds=ttl_seconds,
+    )
 
 
 def build_translator(
