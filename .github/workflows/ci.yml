@@ -398,7 +398,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [single-normal, single-recovery, dual-db]
+        shard: [single-normal, single-recovery, dual-db-lifecycle, dual-db-degrade]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -439,8 +439,11 @@ jobs:
             single-recovery)
               CASES="handoff-runtime-to-full,handoff-full-to-runtime,crash-promotion"
               ;;
-            dual-db)
-              CASES="dual-db-lifecycle,dual-db-crash-kb-only,dual-db-install-keep-degrade"
+            dual-db-lifecycle)
+              CASES="dual-db-lifecycle,dual-db-crash-kb-only"
+              ;;
+            dual-db-degrade)
+              CASES="dual-db-install-keep-degrade"
               ;;
             *)
               echo "unknown shard: $SHARD" >&2
@@ -484,11 +487,16 @@ jobs:
                 "tests/test_component_full_docker.py::test_promotion_interruption_recovers_saved_a_with_recorded_compose"
               )
               ;;
-            dual-db)
-              EXPECTED_TESTS=3
+            dual-db-lifecycle)
+              EXPECTED_TESTS=2
               TARGETS=(
                 "tests/test_component_full_docker.py::test_dual_db_lifecycle_swap_runtime_and_crash_rollback"
                 "tests/test_component_full_docker.py::test_dual_db_kb_only_promotion_crash_recovers_old_new"
+              )
+              ;;
+            dual-db-degrade)
+              EXPECTED_TESTS=1
+              TARGETS=(
                 "tests/test_component_full_docker.py::test_dual_db_degrade_runtime_null_install_rollback_and_keep"
               )
               ;;
