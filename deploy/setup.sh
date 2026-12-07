@@ -76,7 +76,7 @@ add any combination of client surfaces.
                         and HTTPS reverse-proxy pairing instructions from
                         contracts/products.json.
   --with-telegram       Also orchestrate standalone WuwaTerm-Telegram in HTTP
-                        mode against Core (requires >= v0.7.0, default v0.7.0,
+                        mode against Core (requires >= v0.7.0, default v0.8.0,
                         or an explicit compatible --telegram-package; older
                         releases such as v0.6.1 have no HTTP backend and fail
                         closed): issues a dedicated telegram
@@ -127,14 +127,14 @@ unset or empty, single-DB behaviour is unchanged. Missing or revision-mismatched
 knowledge.db at API runtime degrades safely to dictionary-only mode without
 blocking wuwaterm-api startup.
 WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
-(default: the tag contracts/products.json of this checkout records, v0.7.0 here;
+(default: the tag contracts/products.json of this checkout records, v0.8.0 here;
 the script's own constant when that file is absent).
 WUWATERM_WEB_VERSION picks the WuwaTerm-Web release the Web install downloads:
-v0.8.0, the current published release, or latest (default: the tag
-contracts/products.json records, v0.8.0 here; the script's own constant when
+v0.9.0, the current published release, or latest (default: the tag
+contracts/products.json records, v0.9.0 here; the script's own constant when
 that file is absent).
 WUWATERM_WINDOWS_VERSION selects the WuwaTerm-Windows release tag named in
-pairing instructions (default: the tag contracts/products.json records, v0.10.0
+pairing instructions (default: the tag contracts/products.json records, v0.11.0
 here; the script's own constant when that file is absent).
 EOF
 }
@@ -457,7 +457,7 @@ validate_config() {
     if [ "$with_windows" = 1 ]; then
         case "$windows_product_release" in
             v[0-9]*) ;;
-            *) fail "WUWATERM_WINDOWS_VERSION must look like v0.10.0, not: $windows_product_release" ;;
+            *) fail "WUWATERM_WINDOWS_VERSION must look like v0.11.0, not: $windows_product_release" ;;
         esac
     fi
 }
@@ -851,9 +851,9 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.7.0
-DEFAULT_WEB_VERSION=v0.8.0
-DEFAULT_WINDOWS_VERSION=v0.10.0
+DEFAULT_TELEGRAM_VERSION=v0.8.0
+DEFAULT_WEB_VERSION=v0.9.0
+DEFAULT_WINDOWS_VERSION=v0.11.0
 
 recorded_product_tag() {
     [ -f "$code_root/contracts/products.json" ] || return 1
@@ -1251,7 +1251,7 @@ resolve_telegram_package() {
     [ -z "$telegram_dir" ] || return 0
     case "$telegram_product_release" in
         v[0-9]*) ;;
-        *) fail "WUWATERM_TELEGRAM_VERSION must look like v0.7.0, not: $telegram_product_release" ;;
+        *) fail "WUWATERM_TELEGRAM_VERSION must look like v0.8.0, not: $telegram_product_release" ;;
     esac
     tg_state="$code_root/state-telegram"
     tg_cached_ref=
@@ -1366,7 +1366,7 @@ install_telegram() {
     [ "$with_telegram" = 1 ] || return 0
     case "$telegram_product_release" in
         v[0-9]*) ;;
-        *) fail "WUWATERM_TELEGRAM_VERSION must look like v0.7.0, not: $telegram_product_release" ;;
+        *) fail "WUWATERM_TELEGRAM_VERSION must look like v0.8.0, not: $telegram_product_release" ;;
     esac
     if [ -n "$telegram_dir" ]; then
         wheel="wuwaterm_telegram-${telegram_product_release#v}-py3-none-any.whl"

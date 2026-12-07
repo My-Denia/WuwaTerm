@@ -3,9 +3,17 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.18.0 - 2026-12-07
 
-### Knowledge Base & Translation Explainability
+### Upgrade Guidance
+
+- **Full update required from `v0.17.0`:** upgrading from `v0.17.0` to
+  `v0.18.0` requires a full update (`deploy/product-update.sh` with freshly
+  built `terms.db` and `knowledge.db` candidates, rather than `--runtime-only`)
+  to rebuild `knowledge.db` with the curated aliases, structural derivations,
+  and echo-set co-group graph edges introduced in `#389`.
+
+### Knowledge Base, RAG Recall & Translation Explainability
 
 - Enrich `POST /v1/knowledge/query` (`knowledge-retrieval-v1`) responses in
   place with top-level `source_provenance` (upstream profile, commit, game,
@@ -30,8 +38,28 @@ does not distribute generated game data or generated SQLite databases.
   `prompt_references` object on protected or long-text translations) without
   exposing lock placeholders, raw prompts, or scores. Requests without
   `include_prompt_references: true` remain byte-identical.
+- Compact `EntityGraph` construction (`src/wuwaterm/entity_graph.py`) and
+  remove global `sys.intern()` usage (`MY-620`, #386).
+- Add the shared evidence-tier admission gate, FTS5 probe denoising, and
+  explicit abstention contract (`abstained`, `decision_reason`: `matched`,
+  `no_candidates`, `below_evidence_threshold`, `homograph_suppressed`) on
+  `POST /v1/knowledge/query` (`MY-558`, #388).
+- Add curated aliases (`src/wuwaterm/curated_aliases.json`), structural
+  derivations, context disambiguation, echo-set co-group graph edges, and
+  controlled 1-hop graph recall in `knowledge_builder.py`, `knowledge_db.py`,
+  and `domain_knowledge.py` (#389), excluding curated/context aliases from
+  FTS and short-ngram indexes.
+- Require domain context or a 1-hop graph anchor before admitting everyday-word
+  `partial_surface` hits or `gloss` hits when the query contains an everyday
+  English word that matches a KB surface, and expand `HOMOGRAPH_ENGLISH_WORDS`
+  in `domain_knowledge.py` (#394).
+- Add gated dense cosine/peak-margin fusion (`DENSE_GATE_PROFILES` and dense
+  homograph gate in `src/wuwaterm/retrieval_vector.py`), three-arm hybrid
+  `--cases` evaluation, and pinned `.github/workflows/rag-offline-bench.yml`
+  (`MY-559`, #390). Production keeps `hybrid-rag-v1` disabled following the
+  Wave 1 three-arm No-Go decision (#393).
 
-### Deployment, Dual-DB Lifecycle & Installer
+### Deployment, Dual-DB Lifecycle, Cleanup & Installer
 
 - Bind and protect companion `knowledge.db` across
   `deploy/vps-update.sh --runtime-only` updates (`scripts/deployment_manifest.py`,
@@ -54,39 +82,53 @@ does not distribute generated game data or generated SQLite databases.
   `swap` / `install` / `keep` / `degrade` transitions, container-side KB
   probes, and reverse rollback ordering), exercised by 8 real-Docker acceptance
   suites in CI (`component-full-docker`) (`MY-534`, #382).
-- Remove code no production caller uses, after the dual-DB stage landed: the
-  superseded `component_full_db.verify_companion_knowledge_compatibility()`
-  (replaced by `plan_companion_knowledge()` in #382), the zero-reference
-  `full_update._KB_FORBIDDEN_SUBDIRS` copy of
-  `deployment_manifest.KB_FORBIDDEN_SUBDIRS`,
+- Remove code with no production caller after the dual-DB stage (#391): the
+  superseded `component_full_db.verify_companion_knowledge_compatibility()`,
+  `full_update._KB_FORBIDDEN_SUBDIRS`,
   `domain_knowledge.candidate_scalar_length()`, and
-  `product_manifest.validate_manifest_v2()`, along with the tests that existed
-  only for them. `deploy/setup.sh` names the current module in its
-  `_parse_env_var` comment and shows `$DEFAULT_WINDOWS_VERSION` /
-  `$DEFAULT_WEB_VERSION` in its version-error examples instead of two stale
-  literals.
+  `product_manifest.validate_manifest_v2()` along with tests that existed only
+  for them; align `deploy/setup.sh` error examples with
+  `$DEFAULT_WINDOWS_VERSION` / `$DEFAULT_WEB_VERSION`.
+- Align CI and validation documentation (`CONTRIBUTING.md`,
+  `docs/validation.md`, `AGENTS.md`, `docs/release-checklist.md`,
+  `docs/support-matrix.md`, `SUPPORT.md`, `README.md`, `README.zh-CN.md`,
+  #379) and close out P1 batch records (#374, #385).
 
-### Offline Evaluation
+### Offline Evaluation & Translation Quality Validation
 
 - Add the frozen 120-query blind-annotated simulated player expression dataset
   (`tests/fixtures/rag-player-queries-v1.json`,
   [docs/eval/rag-player-queries-v1.md](docs/eval/rag-player-queries-v1.md)) and
-  process-isolated `--cases` evaluation mode in `scripts/eval_rag_offline.py`,
-  recording the first real-DB `lexical_only` vs `lexical_graph` offline RAG
-  baseline (`Recall@1/3/5/10`, `MRR`, `nDCG@10`, query vs prompt-filter
-  false-hit rates, latency, and full-process RSS) with zero `lock_eligible`
-  violations (`MY-18`, #378).
+  process-isolated `--cases` evaluation mode in `scripts/eval_rag_offline.py`
+  (`MY-18`, #378).
+- Freeze the 200-query blind-labelled simulated player query dataset v2 with
+  preregistered quality and safety gates
+  (`tests/fixtures/rag-player-queries-v2.json`,
+  [docs/eval/rag-player-queries-v2.md](docs/eval/rag-player-queries-v2.md),
+  #387).
+- Record Wave 1 three-arm offline comparison (`lexical_only` vs `lexical_graph`
+  vs `hybrid_lex_graph_dense` across `fake-encoder` and three ONNX encoders)
+  on frozen v1 and v2 datasets in
+  [docs/eval/rag-wave1-comparison.md](docs/eval/rag-wave1-comparison.md)
+  (`MY-559`, #393), concluding **No-Go** for enabling `hybrid-rag-v1` in
+  production.
+- Add the Wave 3 full-manuscript translation-quality A/B evaluation harness
+  (`scripts/eval_p2_translation_quality.py`, #392; accounting fixes in #395)
+  and record the live-model validation on 6 manuscripts (448 paragraphs) in
+  [docs/eval/p2-translation-quality-validation.md](docs/eval/p2-translation-quality-validation.md)
+  (#396).
 
-### Consumer Repositories (Merged on Consumer `main`, Unreleased)
+### Consumer Releases & Release Alignment
 
-- Companion consumer PRs merged in the same batch (not yet tagged as new
-  releases; Core contract pins `contracts/web-ref.txt`,
-  `contracts/windows-ref.txt`, `contracts/products.json`,
-  `contracts/ci-source-epochs.json`, and `pyproject.toml` version `0.17.0`
-  remain unchanged until formal release):
-  - `My-Denia/WuwaTerm-Web`: #87, #89, #90
-  - `My-Denia/WuwaTerm-Windows`: #74, #75
-  - `My-Denia/WuwaTerm-Telegram`: #54, #55
+- Bump Core package version to `0.18.0` in `pyproject.toml`, `uv.lock`, and
+  `docs/api/openapi.json`, and converge consumer snapshots, contract pins,
+  installer defaults, and status documentation on published consumer releases:
+  - `My-Denia/WuwaTerm-Telegram`: `v0.8.0` (#54, #55, #56, #57)
+  - `My-Denia/WuwaTerm-Web`: `v0.9.0` (#87–#90, #92–#96; `contracts/backend-ref.txt` moved to `d417fc88`)
+  - `My-Denia/WuwaTerm-Windows`: `v0.11.0` (#72, #74–#81)
+  - `contracts/products.json` keeps Core's recorded published snapshot at
+    `v0.17.0` until Core `v0.18.0` is published and its real release asset and
+    GHCR digests are recorded in a follow-up snapshot PR.
 
 ### Release & Deployment Records Maintenance
 
