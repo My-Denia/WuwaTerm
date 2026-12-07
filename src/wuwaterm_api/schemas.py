@@ -56,7 +56,6 @@ from wuwaterm.application import (
     Precedent,
     TranslationContext,
     StructureSpan,
-    llm_configured,
 )
 
 
