@@ -3,6 +3,20 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+### Knowledge Base, RAG Recall & Translation Explainability
+
+- Keep one borrowed word from reaching unrelated entities in `knowledge_db.py`
+  and `domain_knowledge.py`. A capitalized word-start prefix hit is evidence
+  only in a short typed query (`Rejuv`, `Rejuv set`) or when another probe of
+  the same query hits the same candidate, and a `partial_surface` hit is
+  rejected when its single matched word sits inside a longer capitalized phrase
+  that carries none of the candidate's unmatched content words. An English
+  segment naming `Simulacrum of the Heart` no longer pulls `Heartpour`,
+  `Qin Heart`, or `Heart Realm` into the prompt, while multi-word partials,
+  alias hits, and 1-hop anchored partials keep their recall (`MY-689`).
+
 ## 0.18.0 - 2026-12-07
 
 ### Upgrade Guidance
