@@ -268,3 +268,116 @@ def test_invalid_resource_settings_are_refused(field, value) -> None:
     raw["HostConfig"][field] = value
     with pytest.raises(observe.ObservationError, match="resource settings"):
         extract(raw)
+
+
+def _nanoseconds(rendered: str) -> int:
+    """Compose renders Go durations; Docker reports the same value in ns."""
+    if rendered.endswith("ms"):
+        return int(float(rendered[:-2]) * 1_000_000)
+    if rendered.endswith("s"):
+        return int(float(rendered[:-1]) * 1_000_000_000)
+    raise AssertionError(f"unexpected duration {rendered!r}")
+
+
+def test_compose_health_check_and_log_rotation_are_observed_and_replayed(monkeypatch, tmp_path) -> None:
+    """The two settings Compose gives the API must neither be refused nor dropped.
+
+    deploy/docker-compose.yml declares a liveness probe and bounded json-file
+    rotation for wuwaterm-api. Observation used to refuse any Healthcheck and any
+    non-default LogConfig, which would have broken adoption and inspection of the
+    container Compose creates; and a replacement container that forgot them would
+    hand back unbounded logs. Neither is part of the recipe: the Compose file
+    re-applies them, and recording them would invalidate every deployment record
+    written before they existed.
+    """
+    service = _compose_api_resources(tmp_path)
+    healthcheck, logging_config = service["healthcheck"], service["logging"]
+    assert logging_config["driver"] == observe._DECLARED_LOG_DRIVER
+    assert logging_config["options"] == observe._DECLARED_LOG_OPTIONS
+
+    raw = observation()
+    raw["Config"]["Healthcheck"] = {
+        "Test": list(healthcheck["test"]),
+        "Interval": _nanoseconds(healthcheck["interval"]),
+        "Timeout": _nanoseconds(healthcheck["timeout"]),
+        "StartPeriod": _nanoseconds(healthcheck["start_period"]),
+        "Retries": healthcheck["retries"],
+    }
+    raw["HostConfig"]["LogConfig"] = {
+        "Type": logging_config["driver"], "Config": dict(logging_config["options"])}
+
+    recipe = extract(raw)["recipe"]
+    assert "healthcheck" not in recipe and "logging" not in recipe
+    snapshot = {**recipe, "schema_version": 1, "image_id": IMAGE, "env_files": [], "environment_overrides": []}
+    manifest.validate_recipe_snapshot(snapshot)
+
+    created: list[dict] = []
+    monkeypatch.setattr(operations.observe, "_inspect", lambda identifier: copy.deepcopy(raw))
+    monkeypatch.setattr(operations, "_docker", lambda method, path, body=None, **kw: (
+        created.append(body) or {"Id": "d" * 64}))
+    journal = {"transaction_id": "t" * 16, "before": {"containers": {"api": {"id": ID}}}}
+    operations._create_from_snapshot(journal, snapshot, {}, "api")
+    assert created[0]["Healthcheck"]["Test"] == healthcheck["test"]
+    assert created[0]["HostConfig"]["LogConfig"]["Config"] == logging_config["options"]
+
+
+@pytest.mark.parametrize("value", [
+    None, "",
+    {"Test": ["CMD", "python", "-c", "pass"], "Interval": 30_000_000_000, "Retries": 1},
+])
+def test_a_bounded_health_check_is_observed(value) -> None:
+    raw = observation()
+    raw["Config"]["Healthcheck"] = value
+    extract(raw)
+
+
+@pytest.mark.parametrize("value", [
+    {"Test": ["NONE"]},
+    {"Test": ["CMD-SHELL", "NONE"]},
+    {"Test": "python -c pass"},
+    {"Test": []},
+    {"Test": ["CMD-SHELL"]},
+    {"Test": ["CMD-SHELL", "python -c pass"], "Interval": 0},
+    {"Test": ["CMD-SHELL", "python -c pass"], "Timeout": -1},
+    {"Test": ["CMD-SHELL", "python -c pass"], "StartPeriod": 301 * 10**9},
+    {"Test": ["CMD-SHELL", "python -c pass"], "Retries": 0},
+    {"Test": ["CMD-SHELL", "python -c pass"], "Retries": 100},
+    {"Test": ["CMD-SHELL", "x" * 2000]},
+    {"Test": ["CMD-SHELL", "python -c pass"], "Shell": ["/bin/sh"]},
+    ["CMD-SHELL", "python -c pass"],
+])
+def test_a_health_check_the_product_does_not_declare_is_refused(value) -> None:
+    raw = observation()
+    raw["Config"]["Healthcheck"] = value
+    with pytest.raises(observe.ObservationError, match="health check"):
+        extract(raw)
+
+
+@pytest.mark.parametrize("value", [
+    {"Type": "json-file", "Config": {}},
+    {"Type": "json-file", "Config": {"max-size": "10m", "max-file": "3"}},
+    # The option mapping is compared as a mapping: Compose key order is not part
+    # of what the daemon records.
+    {"Type": "json-file", "Config": {"max-file": "3", "max-size": "10m"}},
+])
+def test_the_daemon_default_and_the_declared_rotation_are_observed(value) -> None:
+    raw = observation()
+    raw["HostConfig"]["LogConfig"] = value
+    extract(raw)
+
+
+@pytest.mark.parametrize("value", [
+    {"Type": "json-file", "Config": {"max-size": "10m"}},
+    {"Type": "json-file", "Config": {"max-size": "10m", "max-file": "3", "compress": "true"}},
+    {"Type": "local", "Config": {"max-size": "10m", "max-file": "3"}},
+    {"Type": "syslog", "Config": {}},
+    {"Type": "json-file"},
+    {"Config": {}},
+    "json-file",
+    None,
+])
+def test_a_log_configuration_that_does_not_rotate_is_refused(value) -> None:
+    raw = observation()
+    raw["HostConfig"]["LogConfig"] = value
+    with pytest.raises(observe.ObservationError, match="host settings"):
+        extract(raw)

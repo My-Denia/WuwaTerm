@@ -1594,10 +1594,22 @@ def _create_from_snapshot(journal: dict[str, Any], snapshot: dict[str, Any],
         key = f'{port["container_port"]}/{port["protocol"]}'
         ports.setdefault(key, []).append({"HostIp": port["host_ip"] or "", "HostPort": str(port["host_port"])})
     host["PortBindings"] = ports
+    # Neither a health check nor a log configuration is recorded in the recipe
+    # (see component_observe._healthcheck_replayable). A replacement container
+    # therefore takes them from the container it replaces, exactly as it takes
+    # its labels: without this an ordinary component update would quietly drop
+    # the operator's json-file rotation and hand back a container whose logs
+    # grow until the host disk fills.
+    log_config = original["HostConfig"].get("LogConfig")
+    if log_config not in (None, "", {}):
+        host["LogConfig"] = log_config
     body = {"Image": snapshot["image_id"], "Cmd": snapshot["command"], "Entrypoint": snapshot["entrypoint"],
             "User": snapshot["user"] or "", "WorkingDir": snapshot["working_dir"] or "",
             "Env": [name + "=" + value for name, value in sorted(environment.items())], "Labels": labels,
             "ExposedPorts": {name: {} for name in ports}, "HostConfig": host}
+    healthcheck = original["Config"].get("Healthcheck")
+    if healthcheck not in (None, "", {}):
+        body["Healthcheck"] = healthcheck
     result = _docker("POST", "/containers/create?" + urlencode({"name": _target_name(journal, snapshot, component)}),
                      body, accepted=(201,))
     if type(result) is not dict:

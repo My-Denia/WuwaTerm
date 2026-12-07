@@ -78,6 +78,32 @@ services:
     volumes:
       - ${WUWATERM_STATE_ROOT:-..}/data:/app/data:ro
       - ${WUWATERM_STATE_ROOT:-..}/state-api:/app/state-api
+    # Liveness only, and answered by the process itself: /readyz reads the
+    # terminology database, so a data-file rotation that makes the dictionary
+    # briefly unreadable must not be reported as an unhealthy container. The
+    # probe uses the image's own interpreter and the port this container was
+    # actually given, so neither is restated here. The empty ProxyHandler is
+    # deliberate: urlopen() honours HTTP_PROXY from the environment, and this
+    # file inherits the operator's .env, so a host that sets a proxy would
+    # otherwise send a loopback probe through it. See "Container Health And Log
+    # Rotation" in docs/deployment.md for why this is declared here rather than
+    # in the image.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import os, urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:' + os.environ.get('WUWATERM_API_PORT', '8788') + '/healthz', timeout=3).read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # Without a cap the daemon keeps this service's request records until the
+    # host disk or its own log budget gives out, and the first thing to fail on
+    # a full disk is the credential store write. Rotation keeps ~30 MB.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     command: ["api"]
 
   wuwaterm-builder:

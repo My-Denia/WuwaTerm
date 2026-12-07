@@ -122,6 +122,10 @@ def validate_port(value: int) -> int:
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_PORT = 8788
 DEFAULT_LOG_LEVEL = "INFO"
+# Off by default: a prometheus scraper is a local monitoring decision, and an
+# endpoint that is only ever reachable from loopback is still an endpoint the
+# operator did not ask for.
+DEFAULT_METRICS_ENABLED = False
 DEFAULT_DB_PATH = "data/terms.db"
 # A sibling of the bot's state directory, never a child of it: the bot
 # mounts the whole of state/ read-write.
@@ -201,6 +205,29 @@ def parse_float(
     except (TypeError, ValueError):
         return default
     return value if minimum <= value <= maximum else default
+
+
+def validate_metrics_enabled_setting(raw: str) -> None:
+    """Fail closed on serve if the metrics switch holds an unknown word.
+
+    ``from_env`` parses this leniently for the same reason it parses every other
+    serve-only value leniently: it runs for ``device revoke`` too, and a typo in
+    an observability knob must never block credential revocation. The strict
+    parse runs in ``create_app``, the one constructor every serving path goes
+    through: anything that is not one of the recognised words is refused there
+    instead of silently rendering as "off", because an operator who wrote
+    ``enabled`` would otherwise get a 404 on every scrape and go looking for a
+    network fault. An empty value means "not configured" and stays off. The raw
+    value is never echoed.
+    """
+    candidate = (raw or "").strip().lower()
+    if not candidate or candidate in _TRUE_WORDS or candidate in _FALSE_WORDS:
+        return
+    raise ApiConfigError(
+        "WUWATERM_API_METRICS_ENABLED must be one of "
+        + ", ".join(sorted(_TRUE_WORDS | _FALSE_WORDS))
+        + " (or empty to keep /metrics disabled)"
+    )
 
 
 def validate_retired_web_setting(raw: str) -> None:
@@ -299,6 +326,14 @@ class ApiSettings:
         default_factory=_ServeNumericRaw, repr=False, compare=False
     )
     log_level: str = DEFAULT_LOG_LEVEL
+    # Whether GET /metrics answers at all. Parsed leniently in from_env and
+    # validated strictly on the serve path (see
+    # validate_metrics_enabled_setting), so a typo cannot block `device revoke`.
+    metrics_enabled: bool = DEFAULT_METRICS_ENABLED
+    # Retained raw so serve/create_app can fail closed on a word neither the
+    # true nor the false vocabulary recognises, without blocking operator
+    # commands such as `device revoke`.
+    metrics_enabled_raw: str = field(default="", repr=False, compare=False)
     # Retained raw so serve/create_app can fail closed if an old .env still
     # tries to turn on the retired in-process Python Web UI, without blocking
     # operator commands such as `device revoke`.
@@ -446,6 +481,13 @@ class ApiSettings:
             or DEFAULT_LOG_LEVEL,
             retired_web_enabled_raw=(
                 os.getenv("WUWATERM_API_WEB_ENABLED") or ""
+            ).strip(),
+            metrics_enabled=parse_bool(
+                os.getenv("WUWATERM_API_METRICS_ENABLED") or "",
+                DEFAULT_METRICS_ENABLED,
+            ),
+            metrics_enabled_raw=(
+                os.getenv("WUWATERM_API_METRICS_ENABLED") or ""
             ).strip(),
         )
 
