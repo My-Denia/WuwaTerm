@@ -114,35 +114,6 @@ def _safe_diagnostic_count(value: object) -> int | None:
     return None
 
 
-FailureReason = Literal[
-    "budget",
-    "operation_budget",
-    "cancelled",
-    "rate_limit",
-    "upstream",
-    "timeout",
-    "connect",
-    "request",
-    "http",
-    "invalid_api_response",
-    "invalid_response",
-    "protected_text_integrity",
-    "html_integrity",
-    "stale_before_llm",
-    "authorization_changed_before_llm",
-    "translation_unavailable",
-    "unknown",
-]
-FailureDetail = Literal[
-    "empty_output",
-    "non_text_output",
-    "truncated_output",
-    "missing_placeholder",
-    "duplicate_placeholder",
-    "unsupported_thinking",
-    "unsupported_reasoning_effort",
-    "unspecified",
-]
 CallOutcome = Literal[
     "ok",
     "http_error",
@@ -379,9 +350,6 @@ def extract_llm_content(data: Any) -> str:
     return require_nonblank_llm_output(content)
 
 
-_extract_llm_content = extract_llm_content
-
-
 def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
     if response.status_code >= 500:
         return LLMTranslationError(
@@ -414,9 +382,6 @@ def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
     if has_structured_quota_exhaustion_signal(response):
         return LLMTranslationError(BUDGET_EXHAUSTED_NOTICE, reason="budget")
     return LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="http")
-
-
-_llm_error_from_response = llm_error_from_response
 
 
 def _unsupported_reasoning_parameter(response: httpx.Response) -> str | None:
@@ -480,9 +445,6 @@ def structured_llm_error_text(response: httpx.Response) -> str:
     else:
         collect(data)
     return " ".join(parts).casefold()
-
-
-_structured_llm_error_text = structured_llm_error_text
 
 
 def resolve_llm_config(model_env: str | None = None) -> tuple[str, str, str]:

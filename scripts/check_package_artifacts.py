@@ -74,12 +74,15 @@ REQUIRED_WHEEL_MEMBERS = (
     "wuwaterm/application.py",
     "wuwaterm/cjk_span.py",
     "wuwaterm/cjk_words.txt",
+    "wuwaterm/curated_aliases.json",
     "wuwaterm/protected_text.py",
     "wuwaterm_api/__init__.py",
     "wuwaterm_api/app.py",
     "wuwaterm_api/auth.py",
     "wuwaterm_api/cli.py",
     "wuwaterm_api/errors.py",
+    "wuwaterm_api/metrics.py",
+    "wuwaterm_api/schemas.py",
     "wuwaterm_api/settings.py",
 )
 REQUIRED_SDIST_MEMBERS = (
@@ -90,12 +93,15 @@ REQUIRED_SDIST_MEMBERS = (
     "src/wuwaterm/application.py",
     "src/wuwaterm/cjk_span.py",
     "src/wuwaterm/cjk_words.txt",
+    "src/wuwaterm/curated_aliases.json",
     "src/wuwaterm/protected_text.py",
     "src/wuwaterm_api/__init__.py",
     "src/wuwaterm_api/app.py",
     "src/wuwaterm_api/auth.py",
     "src/wuwaterm_api/cli.py",
     "src/wuwaterm_api/errors.py",
+    "src/wuwaterm_api/metrics.py",
+    "src/wuwaterm_api/schemas.py",
     "src/wuwaterm_api/settings.py",
 )
 ENTRY_POINT_LINES = (

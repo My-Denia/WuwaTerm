@@ -76,7 +76,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### 自建部署
 
-[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`./deploy/setup.sh --with-telegram` 不再启动本检出里的旧 bot，而是给出该产品自己的安装步骤。
+[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品（或用 `--telegram-dir` 准备一份它的检出），不再启动本检出里的旧 bot。
 
 ### Windows 客户端
 

@@ -157,10 +157,6 @@ from .schemas import (
     _precedents,
     _structure_span,
     _translation_context,
-    # Re-exported unchanged: these were published from ``wuwaterm_api.app``
-    # before the split and are read through it.
-    KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES as KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
-    _knowledge_response_wire_bytes as _knowledge_response_wire_bytes,
 )
 from .settings import DEFAULT_LONG_TEXT_INPUT_LIMIT
 

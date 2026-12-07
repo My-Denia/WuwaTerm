@@ -5,17 +5,118 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.19.0 - 2026-12-07
+
+### Upgrade Guidance
+
+- **Full update required from `v0.18.0`:** upgrading from `v0.18.0` to
+  `v0.19.0` requires a full update (`deploy/product-update.sh` with freshly
+  built `terms.db` and `knowledge.db` candidates, rather than `--runtime-only`)
+  because the pinned WutheringData source moved from `3.7.0` to `3.8.0` and both
+  databases have to be rebuilt from it. A `--runtime-only` update keeps the old
+  databases against the new code.
+
+### Pinned Upstream Data
+
+- Bump the pinned WutheringData source to `3.8.0` (`a96f6c6e`, resource
+  `3.8.9`, changelist `9436312`) in `src/wuwaterm/constants.py`, and refresh the
+  documented refresh checks and data guide (景燃 -> Jingran stays
+  single-valued in both directions on the new candidate) (#402). A full rebuild
+  of the pinned data yields `terms.db` with 12,026 entries and `knowledge.db`
+  with 3,111 entities, and all 414 curated aliases in
+  `src/wuwaterm/curated_aliases.json` still apply against the new revision
+  (414 of 414).
+
+### Reliability, Caching & Observability
+
+- Retry bounded transient model failures in `src/wuwaterm/llm_transport.py`
+  (#401): `502`/`503`/`504`, a `429` that is not a quota decision, and
+  connection or protocol drops are retried up to
+  `WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES` times (default `2` in the HTTP API,
+  `0` in the Core library; range `0`–`3`), each attempt inside the request
+  deadline and the shared budget, while a quota `429` keeps the budget notice
+  and is not retried. The shared `httpx` client now keeps connections alive for
+  `60` s instead of reconnecting per call.
+- Add a bounded in-memory LRU+TTL cache for repeated successful translations
+  (`src/wuwaterm/translation_cache.py`, #405), configured by
+  `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES` (default `256`, `0` disables,
+  maximum `2048`) and `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` (default
+  `1800`): never more than 4 MiB in total or 256 KiB for one entry, never
+  written to disk, and dropped on process restart. A changed source text,
+  dictionary revision or prompt template misses instead of serving a stale
+  translation, and `/metrics` reports the hit/miss/eviction counters.
+- Add `GET /metrics` (#408): a zero-dependency Prometheus 0.0.4 text body
+  rendered from counters the process already keeps, off unless
+  `WUWATERM_API_METRICS_ENABLED` is on. When on, it answers only a loopback
+  scraper (`127.0.0.0/8`, `::1` or the IPv4-mapped form) that carries none of
+  the six proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`,
+  `X-Forwarded-Host`, `Forwarded`, `X-Real-IP`, `X-WuwaTerm-Edge`), and it needs
+  no device credential. The route is excluded from `docs/api/openapi.json`, and
+  an unrecognized switch value refuses to serve instead of silently staying
+  off. `deploy/docker-compose.yml` gains a `/healthz` liveness probe and
+  bounded `json-file` rotation at `10m` × `3` files.
+
+### Deployment, Backup & Release Tooling
+
+- Hot-backup `state-api/devices.db` before the service switch of both full and
+  `--runtime-only` deployments and keep the newest five snapshots in
+  `state-api/backups` (`0700` directory, `0600` files), pruned by
+  `deploy/backup-retention.sh` after commit and never restored by a deployment
+  rollback (#404). A host that cannot read the root-owned database falls back
+  to a container-side SQLite backup.
+- Recognise Docker 29's lower-case `no such object` answer for a missing
+  container and image in the updater and installer, so a host whose legacy
+  `wuwaterm-bot` container was already removed reports absence instead of an
+  unreadable state and refuses a valid upgrade (#399). A missing image is
+  matched the same way in build isolation (#409). A permission, daemon or
+  connection failure still reaches the same refusal as before.
+- Write `releases/rN/.release-commit` and the release git `exclude` beside their
+  targets and rename them into place, refuse an existing marker that is not a
+  regular file holding the checkout's `HEAD`, and complete an exclude list
+  instead of trusting its first line (#400). A list whose last line had no
+  newline no longer swallows the next pattern (`/data/.release-commit`).
+- Split the `dual-db` Docker acceptance shard into two parallel shards (#407):
+  `dual-db-lifecycle` (lifecycle and crash kb-only suites) and `dual-db-degrade`
+  (install/keep/degrade), each with its own 15-minute budget, so a shard that
+  ran 887.73 s against a 900 s cap stops cancelling its third suite.
+
 ### Knowledge Base, RAG Recall & Translation Explainability
 
 - Keep one borrowed word from reaching unrelated entities in `knowledge_db.py`
-  and `domain_knowledge.py`. A capitalized word-start prefix hit is evidence
-  only in a short typed query (`Rejuv`, `Rejuv set`) or when another probe of
-  the same query hits the same candidate, and a `partial_surface` hit is
-  rejected when its single matched word sits inside a longer capitalized phrase
-  that carries none of the candidate's unmatched content words. An English
-  segment naming `Simulacrum of the Heart` no longer pulls `Heartpour`,
+  and `domain_knowledge.py` (#403). A capitalized word-start prefix hit is
+  evidence only in a short typed query (`Rejuv`, `Rejuv set`) or when another
+  probe of the same query hits the same candidate, and a `partial_surface` hit
+  is rejected when its single matched word sits inside a longer capitalized
+  phrase that carries none of the candidate's unmatched content words. An
+  English segment naming `Simulacrum of the Heart` no longer pulls `Heartpour`,
   `Qin Heart`, or `Heart Realm` into the prompt, while multi-word partials,
   alias hits, and 1-hop anchored partials keep their recall (`MY-689`).
+
+### API Package Structure & Cleanup
+
+- Move the published wire models, their validators, the enumerated wire
+  vocabularies, the OpenAPI error maps and the pure wire projection helpers into
+  `src/wuwaterm_api/schemas.py` (#406), taking `app.py` from 3,770 to 2,355
+  lines that stay about the HTTP surface. The new module imports only pydantic
+  and the allowlisted `wuwaterm.application` names, declares no route or
+  middleware, and never imports `wuwaterm_api.app`; `docs/api/openapi.json`
+  stays byte-identical and the architecture boundary guard stays green.
+- Subtraction audit follow-up: `scripts/check_package_artifacts.py` now requires
+  `wuwaterm_api/schemas.py`, `wuwaterm_api/metrics.py` and
+  `wuwaterm/curated_aliases.json` in both artifacts, so a packaging change that
+  drops them fails the gate instead of shipping a wheel that cannot import its
+  own modules; the `wuwaterm_api.app` re-exports of
+  `KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES` and
+  `_knowledge_response_wire_bytes` are gone, along with `llm_transport`'s unused
+  `FailureReason`/`FailureDetail` types and the `_extract_llm_content`,
+  `_llm_error_from_response` and `_structured_llm_error_text` private aliases in
+  `llm_transport.py` and `sentence.py`. Callers import the public names from
+  `wuwaterm.llm_transport` and `wuwaterm_api.schemas` directly. Documentation
+  drift is fixed alongside: the retired web views are no longer described in
+  `wuwaterm_api/__init__.py`, the Chinese README matches the English one on
+  `--with-telegram`, and the Core HTTP API variable table in
+  `docs/self-hosting.md` documents the retry, translation-cache and `/metrics`
+  switches.
 
 ## 0.18.0 - 2026-12-07
 

@@ -18,9 +18,9 @@ __all__ = ["API_VERSION", "TERM_QUERY_MAX_LENGTH"]
 
 API_VERSION = "v1"
 
-# Both presentation layers in this package (the JSON routes and the web
-# views) must reject over-long term queries at the same length, so the
-# constant lives here rather than in either layer. A previous local copy in
-# the web layer (120) disagreed with the JSON layer (200) - the exact drift
-# that importing instead of restating is meant to prevent.
+# The route check and the published OpenAPI `maxLength` both read this limit,
+# so the constant lives here rather than in the request models that carry the
+# field. A previous local copy in the retired web layer (120) disagreed with
+# the JSON layer (200) - the exact drift that importing instead of restating
+# is meant to prevent.
 TERM_QUERY_MAX_LENGTH = 200

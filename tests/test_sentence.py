@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from wuwaterm.db import connect, insert_records
+from wuwaterm.llm_transport import llm_error_from_response
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import (
     BUDGET_EXHAUSTED_NOTICE,
@@ -22,7 +23,6 @@ from wuwaterm.sentence import (
     LLMTranslationError,
     SentenceTranslator,
     _call_llm_async,
-    _llm_error_from_response,
 )
 from wuwaterm.term_preparation import format_scoped_reference_lines
 
@@ -1113,7 +1113,7 @@ def test_budget_exhaustion_returns_clean_user_notice(monkeypatch, sample_db):
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
 
-    error = _llm_error_from_response(
+    error = llm_error_from_response(
         httpx.Response(429, text='{"error":"max_budget exceeded"}')
     )
     assert error.user_message == BUDGET_EXHAUSTED_NOTICE
@@ -1154,7 +1154,7 @@ def test_budget_exhaustion_returns_clean_user_notice(monkeypatch, sample_db):
     ],
 )
 def test_llm_context_and_server_errors_do_not_report_budget(response):
-    error = _llm_error_from_response(response)
+    error = llm_error_from_response(response)
 
     assert error.user_message == TRANSLATION_UNAVAILABLE_NOTICE
 
@@ -1186,18 +1186,18 @@ def test_llm_context_and_server_errors_do_not_report_budget(response):
     ],
 )
 def test_llm_budget_and_quota_errors_keep_budget_notice(response):
-    error = _llm_error_from_response(response)
+    error = llm_error_from_response(response)
 
     assert error.user_message == BUDGET_EXHAUSTED_NOTICE
 
 
 def test_llm_errors_expose_safe_reason_codes() -> None:
-    assert _llm_error_from_response(
+    assert llm_error_from_response(
         httpx.Response(429, text='{"error":"max_budget exceeded"}')
     ).reason == "budget"
-    assert _llm_error_from_response(httpx.Response(429)).reason == "rate_limit"
-    assert _llm_error_from_response(httpx.Response(500)).reason == "upstream"
-    assert _llm_error_from_response(httpx.Response(400)).reason == "http"
+    assert llm_error_from_response(httpx.Response(429)).reason == "rate_limit"
+    assert llm_error_from_response(httpx.Response(500)).reason == "upstream"
+    assert llm_error_from_response(httpx.Response(400)).reason == "http"
 
 
 def test_generic_llm_failure_returns_bilingual_unavailable_notice(monkeypatch, sample_db):
@@ -1206,7 +1206,7 @@ def test_generic_llm_failure_returns_bilingual_unavailable_notice(monkeypatch, s
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
 
     # A non-budget failure (e.g. 500) routes to the unavailable notice, bilingual.
-    error = _llm_error_from_response(httpx.Response(500, text="internal server error"))
+    error = llm_error_from_response(httpx.Response(500, text="internal server error"))
     assert error.user_message == TRANSLATION_UNAVAILABLE_NOTICE
     assert TRANSLATION_UNAVAILABLE_NOTICE == (
         "翻译服务暂时不可用，请稍后再试。\n"
