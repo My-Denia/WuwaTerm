@@ -66,7 +66,7 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 
 <img src="docs/assets/readme/how-it-works-zh.png" alt="WuwaTerm 工作原理：命中词典时不调用模型、直接返回官方译名；自由文本先锁定术语，再交给 OpenAI 兼容模型翻译；词典在本地由固定版本的公开游戏文本数据构建">
 
-HTTP API 暴露词典优先的应用层，公测站、Windows 客户端以及独立仓库 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)（支持纯 HTTP 模式连接 Core API，或使用其固定版本的 Core wheel 与本地 `terms.db`）都经由 API 访问它；关联频道自动翻译在独立 bot 中编排，但使用同一套词典查询与术语锁定。术语数据库是一份本地 SQLite 文件，由你用固定版本的公开游戏文本数据自行构建，不随任何发布包或容器镜像分发。模型是可选的：没有模型时，词典查询照常可用。模块划分、信任边界与请求流程见[架构文档](docs/architecture.md)。
+HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及纯 HTTP 模式下的独立仓库 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 访问（`WuwaTerm-Telegram` 也可直接使用其固定版本的 Core wheel 与本地 `terms.db`）；关联频道自动翻译在独立 bot 中编排，但使用同一套词典查询与术语锁定。术语数据库是一份本地 SQLite 文件，由你用固定版本的公开游戏文本数据自行构建，不随任何发布包或容器镜像分发。模型是可选的：没有模型时，词典查询照常可用。模块划分、信任边界与请求流程见[架构文档](docs/architecture.md)。
 
 ## 开始使用
 
