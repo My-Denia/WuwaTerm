@@ -125,6 +125,11 @@ from wuwaterm.translation_policy import LLM_INPUT_CHAR_LIMIT
 from . import API_VERSION, TERM_QUERY_MAX_LENGTH
 from .auth import SCOPE_META, SCOPE_TRANSLATE, TOKEN_SCHEME, Device, DeviceStore
 from .errors import MESSAGE_BY_CODE, ApiError, error_body
+from .metrics import (
+    CONTENT_TYPE as METRICS_CONTENT_TYPE,
+    allow_scrape,
+    render_metrics,
+)
 from .schemas import (
     CapabilitiesResponseBody,
     DictionaryIdentityResponseBody,
@@ -1415,11 +1420,16 @@ def create_app(
     from .settings import (
         ApiSettings,
         DEFAULT_AUTH_STATUS_RATE_LIMIT_PER_MINUTE,
+        validate_metrics_enabled_setting,
         validate_retired_web_setting,
     )
 
     resolved = settings or ApiSettings.from_env()
     validate_retired_web_setting(resolved.retired_web_enabled_raw)
+    # Every path that serves constructs the application through here, so the
+    # strict parse of the observability switch belongs here rather than in
+    # from_env, which also runs for `device revoke`.
+    validate_metrics_enabled_setting(resolved.metrics_enabled_raw)
     app_owns_knowledge_runtime = False
 
     @asynccontextmanager
@@ -1677,6 +1687,49 @@ def _register_routes(app: FastAPI) -> None:
                 ERROR_INTERNAL, "dictionary is not readable", status_code=503
             )
         return HealthResponseBody(status="ready")
+
+    @app.get("/metrics", include_in_schema=False, response_class=Response)
+    async def metrics(request: Request) -> Response:
+        """Process counters for a local Prometheus scraper. No device credential.
+
+        Off unless ``WUWATERM_API_METRICS_ENABLED`` is set, and answered only to
+        a loopback peer that carries no proxy forwarding header; both checks are
+        the whole authorization, because a scrape cannot present a device
+        credential and a forwarding proxy is the one thing that can make a
+        remote caller look local. Nothing here is in the OpenAPI document: the
+        published contract is the ``/v1`` surface, and adding this route must be
+        invisible to every client that builds against it.
+        """
+        if not request.app.state.settings.metrics_enabled:
+            # Indistinguishable from a path that was never routed. Answering 403
+            # here would confirm the switch exists on a host that left it off.
+            raise ApiError(
+                ERROR_INVALID_REQUEST,
+                MESSAGE_BY_CODE[ERROR_INVALID_REQUEST],
+                status_code=404,
+            )
+        if not allow_scrape(
+            request.client.host if request.client is not None else None,
+            request.headers.keys(),
+        ):
+            raise ApiError(
+                ERROR_FORBIDDEN,
+                "metrics are served only to a loopback scraper without a"
+                " forwarding header",
+            )
+        # The same probe /readyz answers from: an in-memory row count, not a
+        # query against the file, so a 30 s scrape costs nothing measurable.
+        ready = await asyncio.to_thread(
+            probe_database, request.app.state.term_service
+        )
+        return Response(
+            content=render_metrics(
+                runtime=request.app.state.metrics.snapshot(),
+                cache=request.app.state.translation_cache.stats(),
+                ready=ready,
+            ),
+            headers={"Content-Type": METRICS_CONTENT_TYPE},
+        )
 
     @app.get(
         AUTH_STATUS_PATH,
