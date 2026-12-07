@@ -418,7 +418,7 @@ The probe is a **liveness** check, not readiness:
 
 ```yaml
 healthcheck:
-  test: [CMD-SHELL, python -c "… urlopen('http://127.0.0.1:' + <port> + '/healthz') …"]
+  test: [CMD-SHELL, python -c "… open('http://127.0.0.1:' + <port> + '/healthz') …"]
   interval: 30s
   timeout: 5s
   retries: 3
@@ -431,7 +431,10 @@ few seconds would mark the container unhealthy and turn an ordinary update into
 what looks like a broken service. Readiness is the deploy gate and is asked once
 by the updater; health is a standing question and is asked by the daemon. The
 probe uses the image's own interpreter and the port the container was actually
-given (`WUWATERM_API_PORT`), so neither default is restated in the Compose file.
+given (`WUWATERM_API_PORT`), so neither default is restated in the Compose file,
+and it opens the connection through an explicitly empty proxy handler: this
+service inherits the operator's `.env`, and a host that sets `HTTP_PROXY` would
+otherwise send a loopback probe through the proxy and fail it.
 
 `deploy/Dockerfile` must not gain a `HEALTHCHECK` line. The image-configuration
 gate in `scripts/component_artifact.py` refuses an image whose config declares a
@@ -921,14 +924,19 @@ scraping a `404` and blaming the network.
 **The address and the absence of a forwarding header are the entire
 authorization.** A scrape cannot present a device credential, so there is none
 to present: the endpoint answers only a loopback peer (`127.0.0.0/8`, `::1`, or
-the IPv4-mapped form) that carries no `X-Forwarded-For`, `Forwarded`,
-`X-Real-IP` or `X-WuwaTerm-Edge` header, matched case-insensitively and refused
-on presence alone. A forwarding header is exactly what the reverse proxy in
-[Publishing the API](#publishing-the-api) adds, which is what keeps a published
-route from turning into a published counter feed. Everything else — a routable
-peer, a hostname that merely resolves to loopback, no peer address at all — is
-`403`. Turning the endpoint on does **not** publish it: a scraper outside the
-host still cannot reach it through that route.
+the IPv4-mapped form) that carries none of `X-Forwarded-For`,
+`X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`, `X-Real-IP` or
+`X-WuwaTerm-Edge`, matched case-insensitively and refused on presence alone
+(an empty value counts). A forwarding header is exactly what the reverse proxy
+in [Publishing the API](#publishing-the-api) adds — the minimal nginx example in
+[self-hosting](self-hosting.md#publish-it-over-https) sets only
+`Host` and `X-Forwarded-Proto`, which is why the scheme and host variants are
+refused as well — and that check is what keeps a published route from turning
+into a published counter feed. Everything else — a routable peer, a hostname
+that merely resolves to loopback, no peer address at all — is `403`, and with
+the switch off the path is not registered at all, so every method gets the same
+routing `404`. Turning the endpoint on does **not** publish it: a scraper
+outside the host still cannot reach it through that route.
 
 **The contract does not move.** The route is excluded from the OpenAPI document,
 so `docs/api/openapi.json` is byte-identical with the switch on and off, and the

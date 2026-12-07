@@ -73,12 +73,14 @@ def run(coro):
     return asyncio.run(coro)
 
 
-async def request(app, path: str, *, headers=None, client=LOOPBACK_PEER):
+async def request(
+    app, path: str, *, headers=None, client=LOOPBACK_PEER, method: str = "GET"
+):
     transport = httpx.ASGITransport(app=app, client=client)
     async with httpx.AsyncClient(
         transport=transport, base_url="http://api.test"
     ) as http:
-        return await http.get(path, headers=headers or {})
+        return await http.request(method, path, headers=headers or {})
 
 
 def scrape(app, *, headers=None, client=LOOPBACK_PEER):
@@ -109,6 +111,16 @@ def test_off_by_default_and_indistinguishable_from_a_path_that_does_not_exist(
     # switch is observable from outside.
     assert refused.json()["error"] == unknown.json()["error"]
     assert "wuwaterm_requests_total" not in refused.text
+
+    # And the path is not registered at all, so no method reveals it: a route
+    # that answered 405 here would confirm that something is mounted there.
+    for method in ("POST", "HEAD", "OPTIONS", "PUT"):
+        response = run(request(app, "/metrics", method=method))
+        assert response.status_code == 404, method
+        # A HEAD response carries no body by definition; the others must show
+        # the routing envelope itself, not merely the same status.
+        if response.content:
+            assert response.json()["error"] == unknown.json()["error"], method
 
 
 def test_a_loopback_scrape_returns_counters_that_actually_moved(
@@ -167,7 +179,14 @@ def test_the_body_carries_nothing_a_caller_supplied(
 
 @pytest.mark.parametrize(
     "header",
-    ["X-Forwarded-For", "Forwarded", "X-Real-IP", "X-WuwaTerm-Edge"],
+    [
+        "X-Forwarded-For",
+        "X-Forwarded-Proto",
+        "X-Forwarded-Host",
+        "Forwarded",
+        "X-Real-IP",
+        "X-WuwaTerm-Edge",
+    ],
 )
 def test_any_forwarding_header_is_refused_even_from_loopback(
     tmp_path: Path, sample_db: Path, header: str
@@ -183,7 +202,15 @@ def test_any_forwarding_header_is_refused_even_from_loopback(
 
 @pytest.mark.parametrize(
     "header",
-    ["x-forwarded-for", "X-FORWARDED-FOR", "forwarded", "x-real-ip", "x-wuwATerm-edge"],
+    [
+        "x-forwarded-for",
+        "X-FORWARDED-FOR",
+        "X-Forwarded-Proto",
+        "x-forwarded-host",
+        "forwarded",
+        "x-real-ip",
+        "x-wuwATerm-edge",
+    ],
 )
 def test_forwarding_headers_are_matched_case_insensitively(
     tmp_path: Path, sample_db: Path, header: str
@@ -253,6 +280,11 @@ def test_the_address_and_header_tests_are_literal_and_independent() -> None:
     assert carries_edge_header(["accept", "x-forwarded-for"]) is True
     assert carries_edge_header(["ACCEPT", "Forwarded"]) is True
     assert carries_edge_header(["accept", "X-WuwaTerm-Edge"]) is True
+    # The scheme-only header a minimal reverse proxy sets, and the host one:
+    # a proxy that adds neither the address header nor this one would otherwise
+    # re-publish the endpoint without meaning to.
+    assert carries_edge_header(["accept", "X-Forwarded-Proto"]) is True
+    assert carries_edge_header(["accept", "X-Forwarded-Host"]) is True
     assert carries_edge_header(["accept", "x-forwarded-for-extra"]) is False
     # An almost-name is not the name: the check is on the exact header, not a
     # prefix of a family.

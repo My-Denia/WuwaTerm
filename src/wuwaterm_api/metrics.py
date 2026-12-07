@@ -11,9 +11,7 @@ Deliberate limits, in the order they matter:
 
 * **No third-party dependency.** ``prometheus_client`` would be another package
   in the runtime image, kept current for a few dozen series in a text format
-  that is a handful of lines each. The escaping is three replacements. Nothing
-  here runs when the endpoint is off, and nothing here is imported by a code
-  path that serves a request.
+  that is a handful of lines each. Nothing here runs when the endpoint is off.
 * **Integer counters only, no derived rates.** A rate exported as a gauge is the
   rate over the process lifetime, not over the scrape interval, and a scraper
   that computes it from two samples can never be talked into believing the
@@ -21,7 +19,7 @@ Deliberate limits, in the order they matter:
   left out: they describe a bounded ring of the last N requests, so they are not
   cumulative and cannot be aggregated across processes.
 * **Low cardinality or nothing.** Every series has a fixed name and at most a
-  label whose value is one of a module constant vocabulary. Two maps in the
+  label whose value is one of this module's own literals. Two maps in the
   runtime snapshot are deliberately NOT exported: the thinking-mode counts can
   hold a ``custom:<8 hex>`` fingerprint, whose value space is open, and the
   per-direction table adds a second label dimension for a number the aggregate
@@ -35,15 +33,15 @@ Deliberate limits, in the order they matter:
   a boolean it measured. There is no code path here that copies a request, a
   device id, a credential or a translation into the body.
 
-What the endpoint answers is decided in :mod:`wuwaterm_api.app`; whether it may
-answer at all is :func:`allow_scrape` here, next to the address test it depends
-on, so both can be exercised without building an application.
+What the endpoint answers is decided in :mod:`wuwaterm_api.app`, which registers
+the route only when the operator turns it on. Whether it may answer at all is
+:func:`allow_scrape` here, next to the address test it depends on, so both can be
+exercised without building an application.
 """
 
 from __future__ import annotations
 
 import ipaddress
-import re
 from typing import Any, Iterable, Mapping
 
 # Prometheus text exposition format 0.0.4. The charset is part of the required
@@ -51,20 +49,24 @@ from typing import Any, Iterable, Mapping
 # label, and there is no label here that is not pure ASCII anyway.
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
-PREFIX = "wuwaterm_"
-
 # The proxy headers this deployment can put in front of the API (ADR 0012: one
 # reverse proxy route, loopback target). A request that carries any of them did
 # not originate on this host's loopback stack by itself — something forwarded it
 # — and a forwarded request must never be able to read process counters. Matched
 # case-insensitively; presence alone is enough, so an empty value is refused
-# too.
+# too. The scheme and host variants are here for the same reason as the address
+# ones: a minimal reverse-proxy example that sets only X-Forwarded-Proto would
+# otherwise re-publish this endpoint without meaning to.
 EDGE_HEADERS = frozenset(
-    {"x-forwarded-for", "forwarded", "x-real-ip", "x-wuwaterm-edge"}
+    {
+        "x-forwarded-for",
+        "x-forwarded-proto",
+        "x-forwarded-host",
+        "forwarded",
+        "x-real-ip",
+        "x-wuwaterm-edge",
+    }
 )
-
-_METRIC_NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
-_LABEL_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 
 
 def client_is_loopback(host: object) -> bool:
@@ -130,26 +132,6 @@ def _count(source: Mapping[str, Any], *path: str) -> int:
     return value
 
 
-def _value(raw: object) -> str:
-    """Render one sample value in the exposition format."""
-    if type(raw) is bool or not isinstance(raw, (int, float)):
-        raise TypeError("metric value is not a number")
-    if isinstance(raw, float):
-        if raw != raw or raw in (float("inf"), float("-inf")):
-            raise ValueError("metric value is not finite")
-        return repr(raw)
-    return str(raw)
-
-
-def _escape_label_value(raw: str) -> str:
-    """Escape one label value as the exposition format requires.
-
-    Backslash, double quote and newline, in that order: the backslash first, so
-    the escape it introduces is not escaped again.
-    """
-    return raw.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-
-
 def render_metrics(
     *,
     runtime: Mapping[str, Any],
@@ -165,34 +147,23 @@ def render_metrics(
     requires to terminate the last sample.
     """
     lines: list[str] = []
-    declared: set[str] = set()
 
     def family(name: str, kind: str, help_text: str) -> None:
-        if not name.startswith(PREFIX) or not _METRIC_NAME.fullmatch(name):
-            raise ValueError("metric name is not a valid wuwaterm_ family")
-        if name in declared:
-            raise ValueError("metric family is declared twice")
-        if kind not in ("counter", "gauge"):
-            raise ValueError("metric family has an unsupported type")
-        if not help_text or "\n" in help_text:
-            raise ValueError("metric family help must be a single line")
-        declared.add(name)
         lines.append(f"# HELP {name} {help_text}")
         lines.append(f"# TYPE {name} {kind}")
 
-    def sample(name: str, value: object, *, labels: tuple[tuple[str, str], ...] = ()) -> None:
-        if name not in declared:
-            raise ValueError("metric sample has no declared family")
-        rendered = name
+    def sample(
+        name: str, value: int, *, labels: tuple[tuple[str, str], ...] = ()
+    ) -> None:
         if labels:
-            for key, _text in labels:
-                if not _LABEL_NAME.fullmatch(key):
-                    raise ValueError("metric label name is invalid")
-            rendered += "{" + ",".join(
-                f'{key}="{_escape_label_value(text)}"'
-                for key, text in labels
+            # Every label value below is a literal in this module, so the
+            # exposition format's escaping rules (backslash, quote, newline)
+            # have nothing to act on. A value that could hold caller text must
+            # not be added here without adding the escaping back.
+            name += "{" + ",".join(
+                f'{key}="{text}"' for key, text in labels
             ) + "}"
-        lines.append(f"{rendered} {_value(value)}")
+        lines.append(f"{name} {value}")
 
     family("wuwaterm_up", "gauge", "1 while this API process is serving.")
     sample("wuwaterm_up", 1)

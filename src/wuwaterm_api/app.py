@@ -1688,48 +1688,47 @@ def _register_routes(app: FastAPI) -> None:
             )
         return HealthResponseBody(status="ready")
 
-    @app.get("/metrics", include_in_schema=False, response_class=Response)
-    async def metrics(request: Request) -> Response:
-        """Process counters for a local Prometheus scraper. No device credential.
+    # Registered only when the operator turned it on. An unregistered path
+    # answers the routing 404 for every method, which is exactly what "this host
+    # does not serve metrics" should look like externally; leaving the route in
+    # place and refusing inside it would answer 405 to a POST and so confirm
+    # that something is mounted there.
+    if app.state.settings.metrics_enabled:
 
-        Off unless ``WUWATERM_API_METRICS_ENABLED`` is set, and answered only to
-        a loopback peer that carries no proxy forwarding header; both checks are
-        the whole authorization, because a scrape cannot present a device
-        credential and a forwarding proxy is the one thing that can make a
-        remote caller look local. Nothing here is in the OpenAPI document: the
-        published contract is the ``/v1`` surface, and adding this route must be
-        invisible to every client that builds against it.
-        """
-        if not request.app.state.settings.metrics_enabled:
-            # Indistinguishable from a path that was never routed. Answering 403
-            # here would confirm the switch exists on a host that left it off.
-            raise ApiError(
-                ERROR_INVALID_REQUEST,
-                MESSAGE_BY_CODE[ERROR_INVALID_REQUEST],
-                status_code=404,
+        @app.get("/metrics", include_in_schema=False, response_class=Response)
+        async def metrics(request: Request) -> Response:
+            """Process counters for a local Prometheus scraper. No device credential.
+
+            Answered only to a loopback peer that carries no proxy forwarding
+            header; that is the whole authorization, because a scrape cannot
+            present a device credential and a forwarding proxy is the one thing
+            that can make a remote caller look local. Nothing here is in the
+            OpenAPI document: the published contract is the ``/v1`` surface, and
+            adding this route must be invisible to every client that builds
+            against it.
+            """
+            if not allow_scrape(
+                request.client.host if request.client is not None else None,
+                request.headers.keys(),
+            ):
+                raise ApiError(
+                    ERROR_FORBIDDEN,
+                    "metrics are served only to a loopback scraper without a"
+                    " forwarding header",
+                )
+            # The same probe /readyz answers from: an in-memory row count, not a
+            # query against the file, so a 30 s scrape costs nothing measurable.
+            ready = await asyncio.to_thread(
+                probe_database, request.app.state.term_service
             )
-        if not allow_scrape(
-            request.client.host if request.client is not None else None,
-            request.headers.keys(),
-        ):
-            raise ApiError(
-                ERROR_FORBIDDEN,
-                "metrics are served only to a loopback scraper without a"
-                " forwarding header",
+            return Response(
+                content=render_metrics(
+                    runtime=request.app.state.metrics.snapshot(),
+                    cache=request.app.state.translation_cache.stats(),
+                    ready=ready,
+                ),
+                headers={"Content-Type": METRICS_CONTENT_TYPE},
             )
-        # The same probe /readyz answers from: an in-memory row count, not a
-        # query against the file, so a 30 s scrape costs nothing measurable.
-        ready = await asyncio.to_thread(
-            probe_database, request.app.state.term_service
-        )
-        return Response(
-            content=render_metrics(
-                runtime=request.app.state.metrics.snapshot(),
-                cache=request.app.state.translation_cache.stats(),
-                ready=ready,
-            ),
-            headers={"Content-Type": METRICS_CONTENT_TYPE},
-        )
 
     @app.get(
         AUTH_STATUS_PATH,
