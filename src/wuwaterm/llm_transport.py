@@ -21,11 +21,15 @@ import contextlib
 import contextvars
 import json
 import logging
+import math
 import os
+import random
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -384,7 +388,11 @@ def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
             TRANSLATION_UNAVAILABLE_NOTICE, reason="upstream"
         )
     if response.status_code == 429:
-        reason = "budget" if has_structured_budget_signal(response) else "rate_limit"
+        reason = (
+            "budget"
+            if has_structured_quota_exhaustion_signal(response)
+            else "rate_limit"
+        )
         return LLMTranslationError(BUDGET_EXHAUSTED_NOTICE, reason=reason)
     parameter = _unsupported_reasoning_parameter(response)
     if parameter is not None:
@@ -403,7 +411,7 @@ def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
             reason="http",
             detail=f"unsupported_{parameter}",
         )
-    if has_structured_budget_signal(response):
+    if has_structured_quota_exhaustion_signal(response):
         return LLMTranslationError(BUDGET_EXHAUSTED_NOTICE, reason="budget")
     return LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="http")
 
@@ -430,6 +438,30 @@ def _unsupported_reasoning_parameter(response: httpx.Response) -> str | None:
     return None
 
 
+_QUOTA_EXHAUSTION_MARKERS = (
+    "budget",
+    "max_budget",
+    "quota",
+    "insufficient_quota",
+    "billing",
+)
+_RATE_LIMIT_MARKERS = (
+    "rate limit",
+    "rate_limit",
+    "rate-limit",
+)
+
+
+def has_structured_quota_exhaustion_signal(response: httpx.Response) -> bool:
+    """Return True when the structured error payload indicates billing/quota exhaustion."""
+    text = structured_llm_error_text(response)
+    if not text:
+        return False
+    # Do not match generic "exceeded": context-length errors commonly use that
+    # word but are ordinary translation failures, not quota exhaustion.
+    return any(marker in text for marker in _QUOTA_EXHAUSTION_MARKERS)
+
+
 def has_structured_budget_signal(response: httpx.Response) -> bool:
     text = structured_llm_error_text(response)
     if not text:
@@ -438,16 +470,7 @@ def has_structured_budget_signal(response: httpx.Response) -> bool:
     # word but are ordinary translation failures, not quota exhaustion.
     return any(
         marker in text
-        for marker in (
-            "budget",
-            "max_budget",
-            "quota",
-            "insufficient_quota",
-            "billing",
-            "rate limit",
-            "rate_limit",
-            "rate-limit",
-        )
+        for marker in (*_QUOTA_EXHAUSTION_MARKERS, *_RATE_LIMIT_MARKERS)
     )
 
 
@@ -648,6 +671,175 @@ def activate_call_metadata(
         _ACTIVE_CALL_METADATA.reset(token)
 
 
+_MAX_RETRY_DELAY_SECONDS = 8.0
+_MIN_RETRY_REMAINING_SECONDS = 5.0
+_RETRY_BACKOFF_MIN_BASE_SECONDS = 0.25
+_RETRY_BACKOFF_MAX_BASE_SECONDS = 0.75
+_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
+
+
+def _parse_retry_after_seconds(
+    headers: httpx.Headers | Mapping[str, str] | None,
+) -> float | None:
+    """Parse non-negative integer seconds or RFC 7231 HTTP-date, capped at 8.0s."""
+    if headers is None:
+        return None
+    raw_value: str | None = None
+    if isinstance(headers, httpx.Headers):
+        raw_value = headers.get("retry-after")
+    else:
+        for key, value in headers.items():
+            if isinstance(key, str) and key.casefold() == "retry-after":
+                raw_value = value
+                break
+    if not isinstance(raw_value, str):
+        return None
+    candidate = raw_value.strip()
+    if not candidate:
+        return None
+    if candidate.isascii() and candidate.isdigit():
+        return min(_MAX_RETRY_DELAY_SECONDS, float(int(candidate)))
+    try:
+        dt = parsedate_to_datetime(candidate)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = (dt - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(delta) or delta < 0.0:
+        return None
+    return min(_MAX_RETRY_DELAY_SECONDS, delta)
+
+
+def _full_jitter_backoff_seconds(retry_number: int) -> float:
+    scale = 2 ** max(0, retry_number - 1)
+    low = min(_MAX_RETRY_DELAY_SECONDS, _RETRY_BACKOFF_MIN_BASE_SECONDS * scale)
+    high = min(_MAX_RETRY_DELAY_SECONDS, _RETRY_BACKOFF_MAX_BASE_SECONDS * scale)
+    return random.uniform(low, high)
+
+
+def _remaining_budget_seconds(
+    active_budget: ExecutionBudgetGuard | None,
+) -> float | None:
+    traced = request_trace.remaining_budget_seconds()
+    budget_rem = (
+        active_budget.remaining_seconds() if active_budget is not None else None
+    )
+    if budget_rem is None:
+        return traced
+    if traced is None:
+        return budget_rem
+    return min(budget_rem, traced)
+
+
+def _transient_retry_delay(
+    exc: LLMTranslationError,
+    *,
+    retry_number: int,
+    immediate_reconnect_used: bool,
+) -> tuple[float, bool] | None:
+    """Return ``(delay_seconds, used_immediate_reconnect)`` for retryable errors."""
+    if exc.reason == "cancelled":
+        return None
+    cause = exc.__cause__
+    if isinstance(cause, httpx.HTTPStatusError):
+        response = cause.response
+        if response.status_code in _RETRYABLE_STATUS_CODES or (
+            response.status_code == 429
+            and not has_structured_quota_exhaustion_signal(response)
+        ):
+            parsed = _parse_retry_after_seconds(response.headers)
+            delay = (
+                parsed
+                if parsed is not None
+                else _full_jitter_backoff_seconds(retry_number)
+            )
+            return delay, False
+        return None
+    if isinstance(cause, httpx.RemoteProtocolError):
+        if not immediate_reconnect_used:
+            return 0.0, True
+        return _full_jitter_backoff_seconds(retry_number), False
+    if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return _full_jitter_backoff_seconds(retry_number), False
+    return None
+
+
+async def _sleep_with_cancel(
+    delay: float,
+    active_budget: ExecutionBudgetGuard | None,
+) -> None:
+    """Sleep for ``delay`` seconds, waking immediately on budget cancellation."""
+    if delay <= 0.0:
+        if active_budget is not None and active_budget.is_cancelled:
+            request_trace.note_cancelled()
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+            )
+        return
+    add_cancel_callback = (
+        getattr(active_budget, "add_cancel_callback", None)
+        if active_budget is not None
+        else None
+    )
+    if active_budget is None or not callable(add_cancel_callback):
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            request_trace.note_cancelled()
+            raise
+        if active_budget is not None and active_budget.is_cancelled:
+            request_trace.note_cancelled()
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+            )
+        return
+
+    loop = asyncio.get_running_loop()
+    sleep_task = asyncio.create_task(asyncio.sleep(delay))
+
+    def _cancel_sleep() -> None:
+        if sleep_task.done():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            sleep_task.cancel()
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(sleep_task.cancel)
+
+    remove_cancel_cb = add_cancel_callback(_cancel_sleep)
+    try:
+        if active_budget.is_cancelled:
+            _cancel_sleep()
+        await sleep_task
+    except asyncio.CancelledError:
+        if not sleep_task.done():
+            sleep_task.cancel()
+            with contextlib.suppress(BaseException):
+                await sleep_task
+        request_trace.note_cancelled()
+        current = asyncio.current_task()
+        outer_cancelling = current is not None and current.cancelling() > 0
+        if not outer_cancelling and active_budget.is_cancelled:
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+            ) from None
+        raise
+    finally:
+        remove_cancel_cb()
+    if active_budget.is_cancelled:
+        request_trace.note_cancelled()
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+        )
+
+
 def _client_read_timeout(client: httpx.AsyncClient) -> float | None:
     timeout = getattr(client, "timeout", None)
     read_timeout = getattr(timeout, "read", None)
@@ -656,81 +848,26 @@ def _client_read_timeout(client: httpx.AsyncClient) -> float | None:
     return None
 
 
-async def post_chat_completion(
+async def _post_chat_completion_once(
     client: httpx.AsyncClient,
-    messages: list[dict],
     *,
+    base_url: str,
+    api_key: str,
+    payload: dict[str, Any],
     purpose: str,
-    model: str | None = None,
-    temperature: float = 0,
-    max_tokens: int | None = None,
-    response_format: dict | None = None,
-    model_env: str | None = None,
-    extra_body: dict | None = None,
-    timeout_seconds: float | None = None,
-    call_metadata: LlmCallMetadata | None = None,
+    attempt_timeout_seconds: float | None,
+    base_timeout: float | None,
+    requested_effort: str | None,
+    effective_effort: str | None,
+    provider_profile: str | None,
+    attempt_kind: str | None,
+    active_budget: ExecutionBudgetGuard | None,
 ) -> str:
-    """POST one chat completion and return the message content.
-
-    ``extra_body`` adds provider-specific top-level fields (for example
-    DeepSeek's ``thinking``); it may not replace the fields built here.
-    """
-    base_url, api_key, resolved_model = resolve_llm_config(model_env)
-    payload: dict[str, Any] = {
-        "model": model if model is not None else resolved_model,
-        "messages": messages,
-        "temperature": temperature,
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    if response_format is not None:
-        payload["response_format"] = response_format
-    for key, value in (extra_body or {}).items():
-        if key in payload:
-            raise ValueError(f"extra_body may not replace {key}")
-        payload[key] = value
-    meta = call_metadata if call_metadata is not None else current_call_metadata()
-    requested_effort = (
-        _safe_requested_effort(meta.requested_effort) if meta is not None else None
-    )
-    effective_effort = (
-        _safe_effective_effort(meta.effective_effort) if meta is not None else None
-    )
-    provider_profile = (
-        _safe_provider_profile(meta.provider_profile) if meta is not None else None
-    )
-    attempt_kind = (
-        _safe_attempt_kind(meta.attempt_kind) if meta is not None else None
-    )
     recorded_timeout = (
-        float(timeout_seconds)
-        if timeout_seconds is not None
-        else (
-            float(meta.timeout_seconds)
-            if meta is not None and meta.timeout_seconds is not None
-            else _client_read_timeout(client)
-        )
+        float(attempt_timeout_seconds)
+        if attempt_timeout_seconds is not None
+        else base_timeout
     )
-    # The last point before money is spent, and the one place the decision is
-    # made. A request whose own budget is already spent must not start a POST:
-    # the deadline normally stops it by cancelling the task, but a layer that
-    # swallows cancellation, a retry shaped as a new call, or a fallback that
-    # runs after the cancel arrived would each reach here with the answer
-    # already sent. Refusing HERE is what makes "no paid work after the 504" a
-    # property of the transport rather than of the chain above it. No-op
-    # outside an HTTP request, and no-op for a request with no deadline.
-    if request_trace.deadline_expired():
-        raise LLMTranslationError(
-            TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout"
-        )
-    active_budget = current_execution_budget()
-    if active_budget is not None:
-        try:
-            active_budget.ensure_transport_can_start()
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                request_trace.note_cancelled()
-            raise
     for hook in tuple(_PRE_SEND_HOOKS):
         hook(purpose)
     outcome: CallOutcome = "request"
@@ -749,9 +886,9 @@ async def post_chat_completion(
     request_trace.begin_llm_post()
     try:
         post_options: dict[str, Any] = {}
-        if timeout_seconds is not None:
+        if attempt_timeout_seconds is not None:
             # Overrides the client's timeout for this request only.
-            post_options["timeout"] = httpx.Timeout(timeout_seconds)
+            post_options["timeout"] = httpx.Timeout(attempt_timeout_seconds)
         add_cancel_callback = (
             getattr(active_budget, "add_cancel_callback", None)
             if active_budget is not None
@@ -982,4 +1119,162 @@ async def post_chat_completion(
         )
         for observer in tuple(_CALL_OBSERVERS):
             observer(record)
+
+
+async def post_chat_completion(
+    client: httpx.AsyncClient,
+    messages: list[dict],
+    *,
+    purpose: str,
+    model: str | None = None,
+    temperature: float = 0,
+    max_tokens: int | None = None,
+    response_format: dict | None = None,
+    model_env: str | None = None,
+    extra_body: dict | None = None,
+    timeout_seconds: float | None = None,
+    call_metadata: LlmCallMetadata | None = None,
+    max_transient_retries: int = 0,
+) -> str:
+    """POST one chat completion and return the message content.
+
+    ``extra_body`` adds provider-specific top-level fields (for example
+    DeepSeek's ``thinking``); it may not replace the fields built here.
+    ``max_transient_retries`` bounds automatic retries on transient upstream
+    statuses (502/503/504, transient 429) and connection/protocol errors.
+    """
+    base_url, api_key, resolved_model = resolve_llm_config(model_env)
+    payload: dict[str, Any] = {
+        "model": model if model is not None else resolved_model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    if response_format is not None:
+        payload["response_format"] = response_format
+    for key, value in (extra_body or {}).items():
+        if key in payload:
+            raise ValueError(f"extra_body may not replace {key}")
+        payload[key] = value
+    meta = call_metadata if call_metadata is not None else current_call_metadata()
+    requested_effort = (
+        _safe_requested_effort(meta.requested_effort) if meta is not None else None
+    )
+    effective_effort = (
+        _safe_effective_effort(meta.effective_effort) if meta is not None else None
+    )
+    provider_profile = (
+        _safe_provider_profile(meta.provider_profile) if meta is not None else None
+    )
+    attempt_kind = (
+        _safe_attempt_kind(meta.attempt_kind) if meta is not None else None
+    )
+    base_timeout = (
+        float(timeout_seconds)
+        if timeout_seconds is not None
+        else (
+            float(meta.timeout_seconds)
+            if meta is not None and meta.timeout_seconds is not None
+            else _client_read_timeout(client)
+        )
+    )
+    # The last point before money is spent, and the one place the decision is
+    # made. A request whose own budget is already spent must not start a POST:
+    # the deadline normally stops it by cancelling the task, but a layer that
+    # swallows cancellation, a retry shaped as a new call, or a fallback that
+    # runs after the cancel arrived would each reach here with the answer
+    # already sent. Refusing HERE is what makes "no paid work after the 504" a
+    # property of the transport rather than of the chain above it. No-op
+    # outside an HTTP request, and no-op for a request with no deadline.
+    if request_trace.deadline_expired():
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout"
+        )
+    active_budget = current_execution_budget()
+    if active_budget is not None:
+        try:
+            active_budget.ensure_transport_can_start()
+        except LLMTranslationError as exc:
+            if exc.reason == "cancelled":
+                request_trace.note_cancelled()
+            raise
+
+    max_retries = max(0, int(max_transient_retries))
+    immediate_reconnect_used = False
+    attempt_timeout_seconds = timeout_seconds
+    last_error: LLMTranslationError | None = None
+
+    for attempt_index in range(max_retries + 1):
+        if attempt_index > 0:
+            assert last_error is not None
+            if active_budget is not None and active_budget.is_cancelled:
+                request_trace.note_cancelled()
+                raise LLMTranslationError(
+                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+                ) from last_error
+            if request_trace.deadline_expired():
+                raise last_error
+            remaining = _remaining_budget_seconds(active_budget)
+            if remaining is not None:
+                if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                    raise last_error
+                tightened = max(0.05, remaining - 1.0)
+                attempt_timeout_seconds = (
+                    min(base_timeout, tightened)
+                    if base_timeout is not None
+                    else tightened
+                )
+        try:
+            content = await _post_chat_completion_once(
+                client,
+                base_url=base_url,
+                api_key=api_key,
+                payload=payload,
+                purpose=purpose,
+                attempt_timeout_seconds=attempt_timeout_seconds,
+                base_timeout=base_timeout,
+                requested_effort=requested_effort,
+                effective_effort=effective_effort,
+                provider_profile=provider_profile,
+                attempt_kind=attempt_kind,
+                active_budget=active_budget,
+            )
+        except LLMTranslationError as exc:
+            if attempt_index > 0:
+                request_trace.note_transient_retry(succeeded=False)
+            if attempt_index >= max_retries:
+                raise
+            if active_budget is not None and active_budget.is_cancelled:
+                raise
+            decision = _transient_retry_delay(
+                exc,
+                retry_number=attempt_index + 1,
+                immediate_reconnect_used=immediate_reconnect_used,
+            )
+            if decision is None:
+                raise
+            delay, used_immediate = decision
+            if used_immediate:
+                immediate_reconnect_used = True
+            if request_trace.deadline_expired():
+                raise
+            remaining = _remaining_budget_seconds(active_budget)
+            if remaining is not None and (
+                remaining < _MIN_RETRY_REMAINING_SECONDS
+                or delay > remaining - _MIN_RETRY_REMAINING_SECONDS
+            ):
+                raise
+            last_error = exc
+            await _sleep_with_cancel(delay, active_budget)
+        except BaseException:
+            if attempt_index > 0:
+                request_trace.note_transient_retry(succeeded=False)
+            raise
+        else:
+            if attempt_index > 0:
+                request_trace.note_transient_retry(succeeded=True)
+            return content
+
+    raise AssertionError("unreachable")  # pragma: no cover
 
