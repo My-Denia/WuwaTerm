@@ -75,8 +75,8 @@ product (`python-telegram-bot`, long polling — see
 ## Game data
 
 - Upstream: `https://github.com/Arikatsu/WutheringWaves_Data`
-- Pinned commit: `9218d612ad815e398e064e577e42aaf878899968`
-- Pinned version: `GameVer 3.7.0 / ResVer 3.7.8 / Changelist 8975829`
+- Pinned commit: `a96f6c6e87717d528a340de37374d9fc5a5ba563`
+- Pinned version: `GameVer 3.8.0 / ResVer 3.8.9 / Changelist 9436312`
 
 The pin is enforced, not documented: the refresh checks the remote, the commit
 and the upstream version-provenance file and stops rather than building from

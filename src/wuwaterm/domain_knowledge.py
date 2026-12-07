@@ -849,6 +849,232 @@ def _spans_are_all_lowercase_latin(
     return saw_alpha
 
 
+# English function words that may bridge two capitalized words of one proper
+# noun phrase (``Simulacrum of the Heart``). ``_PARTIAL_MISMATCH_STOPWORDS`` is
+# the wider set used to decide what counts as a content word of a surface.
+_PARTIAL_MISMATCH_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "with",
+    }
+)
+_PARTIAL_MISMATCH_BRIDGE_WORDS: frozenset[str] = frozenset(
+    {"of", "the", "in", "to", "for", "and", "on", "at"}
+)
+# A short, unpunctuated query reads as player shorthand typed by hand
+# (``Rejuv``, ``Ancient Blade boost now``), not announcement prose or dialogue.
+SHORT_TYPED_QUERY_MAX_CHARS = 40
+_SENTENCE_END_PUNCTUATION: frozenset[str] = frozenset({".", ";", "。", "；"})
+
+
+def is_short_typed_query(text: str) -> bool:
+    """Return True when ``text`` is a short typed query rather than prose."""
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > SHORT_TYPED_QUERY_MAX_CHARS:
+        return False
+    return not any(ch in _SENTENCE_END_PUNCTUATION for ch in stripped)
+
+
+def _latin_content_words(value: str) -> list[str]:
+    """Return the casefolded non-stopword Latin words of ``value``, in order."""
+    words: list[str] = []
+    for match in _LATIN_WORD_RE.finditer(value):
+        token = match.group(0).strip("'")
+        folded = token.casefold()
+        if len(folded) < 2 or folded in _PARTIAL_MISMATCH_STOPWORDS:
+            continue
+        words.append(folded)
+    return words
+
+
+def _is_capitalized_latin_word(token: str) -> bool:
+    cleaned = token.strip("'")
+    return bool(cleaned) and cleaned[0].isupper()
+
+
+def _is_capitalized_content_word(token: str) -> bool:
+    cleaned = token.strip("'")
+    return (
+        bool(cleaned)
+        and cleaned[0].isupper()
+        and cleaned.casefold() not in _PARTIAL_MISMATCH_STOPWORDS
+    )
+
+
+def _capitalized_phrase_tokens(
+    text: str, spans: Collection[tuple[int, int]]
+) -> tuple[tuple[str, int, int], ...] | None:
+    """Return the capitalized Latin proper-noun phrase each span sits inside.
+
+    A phrase is a run of capitalized Latin words bridged by at most 2 English
+    function words (``Simulacrum of the Heart``). Returns ``None`` when any span
+    is not embedded in a longer such phrase, i.e. the match stands alone in the
+    sentence or is only flanked by ordinary lowercase words.
+    """
+    tokens = [
+        (match.group(0), match.start(), match.end())
+        for match in _LATIN_WORD_RE.finditer(text)
+    ]
+    if not tokens:
+        return None
+
+    def gap_is_phrase_internal(left_end: int, right_start: int) -> bool:
+        # Only a plain space keeps two Latin words inside one name. Any other
+        # separator (CJK text, quotes, brackets, punctuation) ends the phrase,
+        # so mixed-script prose cannot glue unrelated words into one name.
+        gap = text[left_end:right_start]
+        return bool(gap) and gap.strip(" ") == ""
+
+    phrase_tokens: list[tuple[str, int, int]] = []
+    for start, end in spans:
+        index: int | None = None
+        for pos, (token, token_start, token_end) in enumerate(tokens):
+            if token_start <= start and end <= token_end:
+                index = pos
+                break
+        if index is None:
+            return None
+        token_text = tokens[index][0]
+        if not _is_capitalized_latin_word(token_text):
+            return None
+        token_folded = token_text.strip("'").casefold()
+
+        phrase_start = index
+        bridged = 0
+        while phrase_start > 0 and bridged <= 2:
+            prev_text, _prev_start, prev_end = tokens[phrase_start - 1]
+            if not gap_is_phrase_internal(prev_end, tokens[phrase_start][1]):
+                break
+            if _is_capitalized_content_word(prev_text):
+                phrase_start -= 1
+                bridged = 0
+                continue
+            if prev_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
+                phrase_start -= 1
+                bridged += 1
+                continue
+            break
+        while phrase_start < index and not _is_capitalized_content_word(
+            tokens[phrase_start][0]
+        ):
+            phrase_start += 1
+
+        phrase_end = index
+        bridged = 0
+        while phrase_end < len(tokens) - 1 and bridged <= 2:
+            next_text, next_start, _next_end = tokens[phrase_end + 1]
+            if not gap_is_phrase_internal(tokens[phrase_end][2], next_start):
+                break
+            if _is_capitalized_content_word(next_text):
+                phrase_end += 1
+                bridged = 0
+                continue
+            if next_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
+                phrase_end += 1
+                bridged += 1
+                continue
+            break
+        while phrase_end > index and not _is_capitalized_content_word(
+            tokens[phrase_end][0]
+        ):
+            phrase_end -= 1
+
+        run = tokens[phrase_start : phrase_end + 1]
+        if len(run) <= 1 or not any(
+            _is_capitalized_content_word(tok)
+            and tok.strip("'").casefold() != token_folded
+            for tok, _s, _e in run
+        ):
+            return None
+        phrase_tokens.extend(run)
+    return tuple(phrase_tokens)
+
+
+def _is_isolated_single_token_partial_mismatch(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    uncovered_spans: Collection[tuple[int, int]],
+) -> bool:
+    """Return True when a partial hit is one ordinary word borrowed from a name.
+
+    A single matched word can borrow a whole multi-word official title's
+    coverage (``Heart`` against ``Qin Heart`` / ``Heart Realm`` / ``Heartpour``)
+    while the title's own distinguishing word never appears. Requiring all of
+    the following keeps that shape out without touching genuinely partial
+    recall:
+
+    1. The candidate is a Latin-only surface with no 1-hop graph anchor.
+    2. Exactly one probe matched, and every matched fragment is a single word.
+    3. The surface carries at least 2 content words, so an unmatched
+       distinguishing word exists (``qin``, ``realm``, ``heartpour``).
+    4. Every matched word sits inside a longer adjacent capitalized phrase
+       (``Simulacrum of the Heart``), and none of that phrase's other
+       capitalized words is the unmatched content word of the candidate.
+
+    A short, unpunctuated query is exempt, because that is a player typing
+    words rather than prose: :func:`is_short_typed_query`, the same shape the
+    ``{surface zh en}`` prefix rule uses. Announcement text and dialogue lines
+    carry a sentence terminator or run longer than 40 characters, so the rule
+    still applies everywhere the borrowed-coverage shape actually occurs.
+
+    A surface whose own distinguishing word appears in the surrounding phrase
+    (``Order of the Deep`` -> ``Order of the Deep Acolyte``) keeps its recall,
+    as does a short typed abbreviation (``Rejuv``) and any multi-probe match.
+    """
+    if is_short_typed_query(text):
+        return False
+    surface = candidate.source_surface.strip()
+    if not surface or has_cjk(surface):
+        return False
+    if candidate.graph_anchor_count != 0:
+        return False
+    if candidate.matched_probe_count != 1:
+        return False
+    spans = [
+        (start, end)
+        for start, end in uncovered_spans
+        if 0 <= start < end <= len(text)
+    ]
+    if not spans:
+        return False
+    fragments: list[str] = []
+    for start, end in spans:
+        piece = text[start:end].strip()
+        if not _SINGLE_LATIN_WORD_RE.fullmatch(piece):
+            return False
+        fragments.append(piece.casefold())
+    surface_content = _latin_content_words(surface)
+    if len(surface_content) < 2:
+        return False
+    matched_words = set(fragments)
+    unmatched_content = {word for word in surface_content if word not in matched_words}
+    if not unmatched_content:
+        return False
+    phrase_tokens = _capitalized_phrase_tokens(text, spans)
+    if phrase_tokens is None:
+        return False
+    phrase_words = {
+        token.strip("'").casefold()
+        for token, _start, _end in phrase_tokens
+        if _is_capitalized_content_word(token)
+    } - matched_words
+    return not (phrase_words & unmatched_content)
+
+
 def _evaluate_tier_admission(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -912,6 +1138,13 @@ def _evaluate_tier_admission(
         if float(candidate.surface_coverage) < min_cov:
             return "evidence"
         if candidate.matched_probe_count <= 0:
+            return "evidence"
+        # One ordinary word borrowed from a longer official title carries none of
+        # the title's own distinguishing words (``Heart`` inside
+        # ``Simulacrum of the Heart`` against ``Qin Heart`` / ``Heart Realm`` /
+        # ``Heartpour``). Domain context in the surrounding announcement prose
+        # says nothing about that entity, so the match shape alone decides.
+        if _is_isolated_single_token_partial_mismatch(text, candidate, uncovered_spans):
             return "evidence"
         # An everyday word that matched only as one token of a multi-word
         # official title ("Discord" in "Tacet Discord", "Remove" -> "Removed")

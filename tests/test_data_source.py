@@ -36,9 +36,9 @@ def local_source(monkeypatch, tmp_path):
     _git("init", "-b", "main", cwd=source)
     (source / "README.md").write_text(
         "# Data\n\n"
-        "> Game Version: 3.7.0\n"
-        "> Resource Version: 3.7.8\n"
-        "> Changelist: 8975829\n",
+        "> Game Version: 3.8.0\n"
+        "> Resource Version: 3.8.9\n"
+        "> Changelist: 9436312\n",
         encoding="utf-8",
     )
     (source / "BinData").mkdir()
@@ -214,7 +214,7 @@ def test_inspect_data_source_rejects_dirty_or_wrong_version(local_source, tmp_pa
     _source, _profile = local_source
     checkout = refresh_data(tmp_path / "checkout", profile_name="arikatsu")
     readme = checkout / "README.md"
-    readme.write_text(readme.read_text().replace("3.7.8", "3.7.7"), encoding="utf-8")
+    readme.write_text(readme.read_text().replace("3.8.9", "3.8.8"), encoding="utf-8")
 
     with pytest.raises(DataSourceError, match="modifications or untracked files"):
         inspect_data_source(checkout, "arikatsu")
