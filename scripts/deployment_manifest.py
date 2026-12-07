@@ -169,20 +169,24 @@ def _source_requires_container_backup(source: Path) -> bool:
 
 def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
     source_dir = source.parent.resolve()
-    inspect_proc = subprocess.run(
-        [
-            "docker",
-            "inspect",
-            "--format",
-            "{{.State.Running}}\t{{.Config.Image}}\t{{json .Mounts}}",
-            "wuwaterm-api",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15.0,
-        check=False,
-    )
+    try:
+        inspect_proc = subprocess.run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.State.Running}}\t{{.Config.Image}}\t{{json .Mounts}}",
+                "wuwaterm-api",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ManifestError(f"sqlite container inspect failed: {exc}") from exc
     command: list[str] | None = None
+    fallback_image = ""
     if inspect_proc.returncode == 0:
         parts = inspect_proc.stdout.strip().split("\t", 2)
         if len(parts) == 3:
@@ -210,21 +214,9 @@ def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
                     f"/app/state-api/{source.name}",
                 ]
             elif container_image:
-                command = [
-                    "docker",
-                    "run",
-                    "--rm",
-                    "--entrypoint",
-                    "python",
-                    "-v",
-                    f"{source_dir}:/backup-src",
-                    container_image,
-                    "-c",
-                    _CONTAINER_SQLITE_BACKUP_SCRIPT,
-                    f"/backup-src/{source.name}",
-                ]
+                fallback_image = container_image
     if command is None:
-        image_ref = os.environ.get("WUWATERM_RUNTIME_IMAGE", "").strip()
+        image_ref = fallback_image or os.environ.get("WUWATERM_RUNTIME_IMAGE", "").strip()
         if not image_ref:
             raise ManifestError(
                 f"sqlite source is not readable on host and no runtime container/image is available: {source}"
@@ -251,7 +243,7 @@ def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
                 timeout=60.0,
                 check=False,
             )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ManifestError(f"sqlite container backup failed: {exc}") from exc
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()

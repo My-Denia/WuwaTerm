@@ -1175,11 +1175,21 @@ pointer it replaced). After a full deployment has committed,
 `deploy/backup-retention.sh` removes the files of every older snapshot, one
 `backup retention: removed <path>` line each, and always keeps the snapshot
 that deployment just wrote. Newest means the later time in the id, then the
-larger pid as a number; file mtimes are never read. Only those four name forms
-are ever removed: any other file, a symlink or a directory in that directory is
-left alone. A failed or rolled-back deployment prunes nothing (its own snapshot
-stays until a later success pushes it out), `--runtime-only` writes no snapshot
-and prunes nothing, and a prune that fails warns without failing the deployment.
+larger pid as a number; file mtimes are never read. Only recognized snapshot
+name forms (`terms.*.db`, `knowledge.*.db`, `devices.*.db`, `db-diff.*.json`,
+`*.deploy_commit`) are ever removed: any other file, a symlink or a directory in
+the target directory is left alone. A failed or rolled-back deployment prunes
+nothing (its own snapshot stays until a later success pushes it out), and a
+prune that fails warns without failing the deployment.
+
+`state-api/backups` (`0700` directory, `0600` files, isolated from
+`data/deployment-backups` and `/app/data`) stores independent SQLite WAL hot
+backups of `state-api/devices.db` (`devices.<id>.<sha256>.db`) taken before
+service switch in both full and `--runtime-only` deployments, and pruned to the
+newest five snapshots by `deploy/backup-retention.sh` after commit. These
+snapshots are audit/disaster-recovery copies only and are never restored during
+deployment rollback. `--runtime-only` still writes no snapshot and prunes
+nothing in `data/deployment-backups`.
 
 Rolling back to the previous release needs the database as it was before the
 deployment that made the current release. That is the snapshot that deployment
