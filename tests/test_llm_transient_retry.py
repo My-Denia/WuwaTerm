@@ -181,27 +181,34 @@ def test_transient_429_rate_limit_retries_with_integer_and_http_date_retry_after
 
 
 def test_parse_retry_after_seconds_handles_valid_invalid_negative_and_cap():
-    assert lt._parse_retry_after_seconds(None) is None
-    assert lt._parse_retry_after_seconds({}) is None
-    assert lt._parse_retry_after_seconds({"Retry-After": ""}) is None
-    assert lt._parse_retry_after_seconds({"Retry-After": "0"}) == 0.0
-    assert lt._parse_retry_after_seconds({"retry-after": "4"}) == 4.0
-    assert lt._parse_retry_after_seconds({"Retry-After": "99"}) == 8.0
-    assert lt._parse_retry_after_seconds({"Retry-After": "-3"}) is None
-    assert lt._parse_retry_after_seconds({"Retry-After": "NaN"}) is None
-    assert lt._parse_retry_after_seconds({"Retry-After": "inf"}) is None
-    assert lt._parse_retry_after_seconds({"Retry-After": "1.5"}) is None
-    assert lt._parse_retry_after_seconds({"Retry-After": "invalid-date"}) is None
+    assert lt._parse_retry_after_seconds(httpx.Headers({})) is None
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": ""})) is None
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "0"})) == 0.0
+    assert lt._parse_retry_after_seconds(httpx.Headers({"retry-after": "4"})) == 4.0
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "99"})) == 8.0
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "-3"})) is None
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "NaN"})) is None
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "inf"})) is None
+    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "1.5"})) is None
+    assert (
+        lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "invalid-date"}))
+        is None
+    )
 
     past_date = format_datetime(
         datetime.now(timezone.utc) - timedelta(seconds=5), usegmt=True
     )
-    assert lt._parse_retry_after_seconds({"Retry-After": past_date}) is None
+    assert (
+        lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": past_date})) is None
+    )
 
     far_future_date = format_datetime(
         datetime.now(timezone.utc) + timedelta(seconds=30), usegmt=True
     )
-    assert lt._parse_retry_after_seconds({"Retry-After": far_future_date}) == 8.0
+    assert (
+        lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": far_future_date}))
+        == 8.0
+    )
 
 
 def test_retry_after_exceeding_budget_or_low_remaining_abandons_immediately(
@@ -343,7 +350,6 @@ def test_rate_limit_429_vs_quota_429_classification():
         429, json={"error": {"code": "rate_limit_exceeded", "message": "rate limit"}}
     )
     assert lt.has_structured_quota_exhaustion_signal(rate_limit_resp) is False
-    assert lt.has_structured_budget_signal(rate_limit_resp) is True
     assert lt.llm_error_from_response(rate_limit_resp).reason == "rate_limit"
 
     quota_resp = httpx.Response(

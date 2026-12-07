@@ -25,7 +25,7 @@ import math
 import os
 import random
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -445,11 +445,6 @@ _QUOTA_EXHAUSTION_MARKERS = (
     "insufficient_quota",
     "billing",
 )
-_RATE_LIMIT_MARKERS = (
-    "rate limit",
-    "rate_limit",
-    "rate-limit",
-)
 
 
 def has_structured_quota_exhaustion_signal(response: httpx.Response) -> bool:
@@ -460,21 +455,6 @@ def has_structured_quota_exhaustion_signal(response: httpx.Response) -> bool:
     # Do not match generic "exceeded": context-length errors commonly use that
     # word but are ordinary translation failures, not quota exhaustion.
     return any(marker in text for marker in _QUOTA_EXHAUSTION_MARKERS)
-
-
-def has_structured_budget_signal(response: httpx.Response) -> bool:
-    text = structured_llm_error_text(response)
-    if not text:
-        return False
-    # Do not match generic "exceeded": context-length errors commonly use that
-    # word but are ordinary translation failures, not quota exhaustion.
-    return any(
-        marker in text
-        for marker in (*_QUOTA_EXHAUSTION_MARKERS, *_RATE_LIMIT_MARKERS)
-    )
-
-
-_has_structured_budget_signal = has_structured_budget_signal
 
 
 def structured_llm_error_text(response: httpx.Response) -> str:
@@ -678,20 +658,9 @@ _RETRY_BACKOFF_MAX_BASE_SECONDS = 0.75
 _RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
 
-def _parse_retry_after_seconds(
-    headers: httpx.Headers | Mapping[str, str] | None,
-) -> float | None:
+def _parse_retry_after_seconds(headers: httpx.Headers) -> float | None:
     """Parse non-negative integer seconds or RFC 7231 HTTP-date, capped at 8.0s."""
-    if headers is None:
-        return None
-    raw_value: str | None = None
-    if isinstance(headers, httpx.Headers):
-        raw_value = headers.get("retry-after")
-    else:
-        for key, value in headers.items():
-            if isinstance(key, str) and key.casefold() == "retry-after":
-                raw_value = value
-                break
+    raw_value = headers.get("retry-after")
     if not isinstance(raw_value, str):
         return None
     candidate = raw_value.strip()

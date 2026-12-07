@@ -48,7 +48,6 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
     LLMFailureDiagnostic,
     LLMTranslationError,
     extract_llm_content as _extract_llm_content,
-    has_structured_budget_signal as _has_structured_budget_signal,
     llm_error_from_response as _llm_error_from_response,
     log_llm_failure,
     require_nonblank_llm_output as _require_nonblank_llm_output,
