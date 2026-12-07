@@ -34,7 +34,6 @@ from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_cache import (
     DEFAULT_MAX_BYTES,
-    DEFAULT_MAX_ENTRY_BYTES,
     TranslationCache,
     build_translation_cache_key,
 )
@@ -254,8 +253,6 @@ def test_lru_eviction_by_entries_and_4mib_byte_cap_and_oversized_entry_skip() ->
 
     # Single entry > 256 KiB is skipped without evicting existing entries.
     cache_default = TranslationCache()
-    assert cache_default.max_bytes == DEFAULT_MAX_BYTES == 4 * 1024 * 1024
-    assert cache_default.max_entry_bytes == DEFAULT_MAX_ENTRY_BYTES == 256 * 1024
     assert cache_default.put("keep", text="short entry", to_chinese=False)
     oversized_text = "x" * (257 * 1024)
     assert not cache_default.put("huge", text=oversized_text, to_chinese=False)

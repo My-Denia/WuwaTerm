@@ -107,7 +107,7 @@ class TranslationCache:
     ) -> None:
         if max_entries < 0:
             raise ValueError("max_entries must be >= 0")
-        if ttl_seconds <= 0:
+        if not (ttl_seconds > 0):
             raise ValueError("ttl_seconds must be > 0")
         if max_bytes < 0:
             raise ValueError("max_bytes must be >= 0")
@@ -128,22 +128,6 @@ class TranslationCache:
     @property
     def enabled(self) -> bool:
         return self._max_entries > 0 and self._max_bytes > 0
-
-    @property
-    def max_entries(self) -> int:
-        return self._max_entries
-
-    @property
-    def ttl_seconds(self) -> float:
-        return self._ttl_seconds
-
-    @property
-    def max_bytes(self) -> int:
-        return self._max_bytes
-
-    @property
-    def max_entry_bytes(self) -> int:
-        return self._max_entry_bytes
 
     def _now(self) -> float:
         return monotonic() if self._clock is None else self._clock()
@@ -244,18 +228,6 @@ def _serialize_context_value(value: Any) -> Any:
         return {
             field.name: _serialize_context_value(getattr(value, field.name))
             for field in dataclasses.fields(value)
-        }
-    if hasattr(value, "source") and hasattr(value, "target"):
-        return {
-            "source": getattr(value, "source"),
-            "target": getattr(value, "target"),
-        }
-    if hasattr(value, "surface") and hasattr(value, "choice"):
-        return {
-            "surface": getattr(value, "surface"),
-            "choice": getattr(value, "choice"),
-            "rendering": getattr(value, "rendering", None),
-            "snippet": getattr(value, "snippet", ""),
         }
     return str(value)
 
