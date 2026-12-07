@@ -145,6 +145,12 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 90.0
 DEFAULT_LONG_TEXT_INPUT_LIMIT = 4096
 MIN_LONG_TEXT_INPUT_LIMIT = 2000
 MAX_LONG_TEXT_INPUT_LIMIT = 16384
+DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES = 256
+MIN_TRANSLATION_CACHE_MAX_ENTRIES = 0
+MAX_TRANSLATION_CACHE_MAX_ENTRIES = 2048
+DEFAULT_TRANSLATION_CACHE_TTL_SECONDS = 1800
+MIN_TRANSLATION_CACHE_TTL_SECONDS = 1
+MAX_TRANSLATION_CACHE_TTL_SECONDS = 86400
 # Verifying a presented credential costs a deliberate ~16 MiB scrypt
 # derivation, and it happens BEFORE any per-device limit can apply. Bound how
 # many of those can run at once so an unauthenticated caller cannot turn the
@@ -259,6 +265,8 @@ class _ServeNumericRaw:
     request_timeout_seconds: str = ""
     auth_max_concurrency: str = ""
     long_text_input_limit: str = ""
+    translation_cache_max_entries: str = ""
+    translation_cache_ttl_seconds: str = ""
 
 
 @dataclass(frozen=True)
@@ -281,6 +289,8 @@ class ApiSettings:
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
     auth_max_concurrency: int = DEFAULT_AUTH_MAX_CONCURRENCY
     long_text_input_limit: int = DEFAULT_LONG_TEXT_INPUT_LIMIT
+    translation_cache_max_entries: int = DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES
+    translation_cache_ttl_seconds: int = DEFAULT_TRANSLATION_CACHE_TTL_SECONDS
     # Every operator command constructs ApiSettings, so these serve-only raw
     # values cannot be validated until `_serve`. Keep them immutable and out of
     # repr/equality: raw environment input must not leak or change value
@@ -327,6 +337,12 @@ class ApiSettings:
             ).strip(),
             long_text_input_limit=(
                 os.getenv("WUWATERM_API_LONG_TEXT_INPUT_LIMIT") or ""
+            ).strip(),
+            translation_cache_max_entries=(
+                os.getenv("WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES") or ""
+            ).strip(),
+            translation_cache_ttl_seconds=(
+                os.getenv("WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS") or ""
             ).strip(),
         )
         return cls(
@@ -407,6 +423,18 @@ class ApiSettings:
                 minimum=MIN_LONG_TEXT_INPUT_LIMIT,
                 maximum=MAX_LONG_TEXT_INPUT_LIMIT,
             ),
+            translation_cache_max_entries=parse_int(
+                numeric_raw.translation_cache_max_entries,
+                DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
+                minimum=MIN_TRANSLATION_CACHE_MAX_ENTRIES,
+                maximum=MAX_TRANSLATION_CACHE_MAX_ENTRIES,
+            ),
+            translation_cache_ttl_seconds=parse_int(
+                numeric_raw.translation_cache_ttl_seconds,
+                DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
+                minimum=MIN_TRANSLATION_CACHE_TTL_SECONDS,
+                maximum=MAX_TRANSLATION_CACHE_TTL_SECONDS,
+            ),
             _serve_numeric_raw=numeric_raw,
             # Carried raw for the same reason as `bind`, and validated in the
             # same place: from_env() runs for EVERY subcommand, so a typo in a
@@ -443,6 +471,18 @@ def validate_serve_numeric_settings(settings: ApiSettings) -> None:
             raw.long_text_input_limit,
             MIN_LONG_TEXT_INPUT_LIMIT,
             MAX_LONG_TEXT_INPUT_LIMIT,
+        ),
+        (
+            "WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES",
+            raw.translation_cache_max_entries,
+            MIN_TRANSLATION_CACHE_MAX_ENTRIES,
+            MAX_TRANSLATION_CACHE_MAX_ENTRIES,
+        ),
+        (
+            "WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS",
+            raw.translation_cache_ttl_seconds,
+            MIN_TRANSLATION_CACHE_TTL_SECONDS,
+            MAX_TRANSLATION_CACHE_TTL_SECONDS,
         ),
     ):
         _validate_int(name, value, minimum=minimum, maximum=maximum)

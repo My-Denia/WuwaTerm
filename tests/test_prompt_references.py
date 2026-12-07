@@ -1228,6 +1228,7 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
     # 3. Ordinary translation whose translated text alone exceeds 60 KiB:
     # text must NOT be truncated; prompt_references becomes empty + truncated=True.
     return_huge = True
+    app.state.translation_cache.clear()
     r_huge = run(
         call(
             app,

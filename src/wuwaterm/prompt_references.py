@@ -191,6 +191,7 @@ class PromptReferenceCollector:
         self._calls: list[_MutableCallEntry] = []
         self._items: list[_MutableItemEntry] = []
         self._item_index_by_key: dict[tuple[object, ...], int] = {}
+        self._truncated = False
 
     def begin_call(
         self,
@@ -264,8 +265,52 @@ class PromptReferenceCollector:
                 calls=calls,
                 items=items,
                 knowledge_revisions=revisions,
-                truncated=False,
+                truncated=self._truncated,
             )
+
+    def replay_snapshot(self, snapshot: PromptReferencesSnapshot) -> None:
+        """Replay a previously captured snapshot into this collector."""
+        with self._lock:
+            call_index_map: dict[int, int] = {}
+            for call in snapshot.calls:
+                new_index = len(self._calls)
+                call_index_map[call.index] = new_index
+                self._calls.append(
+                    _MutableCallEntry(
+                        index=new_index,
+                        attempt_kind=call.attempt_kind,
+                        outcome=call.outcome,
+                        knowledge_revision=call.knowledge_revision,
+                    )
+                )
+            for item in snapshot.items:
+                record = PromptReferenceRecord(
+                    kind=item.kind,
+                    source=item.source,
+                    zh=item.zh,
+                    en=item.en,
+                    category=item.category,
+                    entity_id=item.entity_id,
+                    entity_type=item.entity_type,
+                    trust_tier=item.trust_tier,
+                    retrieval_channel=item.retrieval_channel,
+                    gloss=item.gloss,
+                )
+                key = record.dedupe_key()
+                existing_idx = self._item_index_by_key.get(key)
+                if existing_idx is None:
+                    existing_idx = len(self._items)
+                    self._item_index_by_key[key] = existing_idx
+                    self._items.append(_MutableItemEntry(record))
+                item_entry = self._items[existing_idx]
+                for old_idx in item.call_indexes:
+                    mapped_idx = call_index_map.get(old_idx)
+                    if mapped_idx is None:
+                        continue
+                    if mapped_idx not in item_entry.call_indexes:
+                        item_entry.call_indexes.append(mapped_idx)
+            if snapshot.truncated:
+                self._truncated = True
 
 
 _CURRENT_COLLECTOR: contextvars.ContextVar[PromptReferenceCollector | None] = (

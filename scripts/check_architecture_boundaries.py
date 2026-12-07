@@ -18,6 +18,7 @@ Intended layers (must stay aligned with docs/architecture.md):
                    and reasoning effort mappings),
                    translation_plan (immutable plan, policy, provider profile,
                    request/operation identity),
+                   translation_cache (bounded in-memory LRU+TTL translation cache),
                    llm_transport (HTTP transport for chat completions),
                    semantic_review (semantic-review-v1 engine)
   application:     application  (protocol-neutral API/CLI pipeline;
@@ -149,6 +150,7 @@ DOMAIN_LLM = frozenset(
         "sentence",
         "prompt_references",
         "provider_capabilities",
+        "translation_cache",
         "translation_plan",
         "llm_transport",
         "semantic_review",
