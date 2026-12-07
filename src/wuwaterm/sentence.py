@@ -47,12 +47,9 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
     TRANSLATION_UNAVAILABLE_NOTICE,
     LLMFailureDiagnostic,
     LLMTranslationError,
-    extract_llm_content as _extract_llm_content,
-    llm_error_from_response as _llm_error_from_response,
     log_llm_failure,
     require_nonblank_llm_output as _require_nonblank_llm_output,
     safe_llm_failure_diagnostic,
-    structured_llm_error_text as _structured_llm_error_text,
 )
 from .lookup import (
     LockableSnapshot,

@@ -525,9 +525,6 @@ def _parse_env_var(env_path: Path, key: str) -> str | None:
     return result
 
 
-parse_env_var = _parse_env_var
-
-
 def normalize_kb_env_path(raw: str) -> str:
     """Normalize ``WUWATERM_API_KNOWLEDGE_DB_PATH`` to a validated host-relative ``data/...`` path."""
     if raw.startswith("/app/data/"):

@@ -1990,7 +1990,7 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
         KnowledgeSourceProvenance,
     )
     from wuwaterm.knowledge_runtime import DomainKnowledgeQueryResult
-    from wuwaterm_api.app import (
+    from wuwaterm_api.schemas import (
         KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
         _build_bounded_knowledge_query_response,
         _knowledge_response_wire_bytes,
@@ -2421,7 +2421,7 @@ def test_knowledge_query_preserves_long_legacy_fields_under_48kib_and_caps_over_
         KnowledgeSourceProvenance,
     )
     from wuwaterm.knowledge_runtime import DomainKnowledgeQueryResult
-    from wuwaterm_api.app import (
+    from wuwaterm_api.schemas import (
         KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
         _build_bounded_knowledge_query_response,
         _knowledge_response_wire_bytes,
