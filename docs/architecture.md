@@ -261,7 +261,8 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes and models | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz` | `src/wuwaterm_api/app.py` |
+| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz` | `src/wuwaterm_api/app.py` |
+| Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
 | Middleware | Server-minted request id, body size/arrival cap, request time budget | `src/wuwaterm_api/app.py` |
 | Identity | Device store, scopes, revocation, credential pool | `src/wuwaterm_api/auth.py` |
 | Error vocabulary | Enumerated codes and their HTTP statuses | `src/wuwaterm_api/errors.py` |
@@ -278,7 +279,7 @@ Intended layers (modular monolith — [ADR 0002](adr/0002-modular-monolith.md)):
 
 ```
 cli (bootstrap)                    wuwaterm_api (separate top-level package)
-  |                                  |-> app / auth / errors / settings / cli
+  |                                  |-> app / schemas / auth / errors / settings / cli
   |                                  |     `-> application (allowlisted imports only)
   |                                  |           `-> lookup / review / sentence / normalize / translation_policy   domain
   |                                  |                             |-> term_preparation -> term_matching
