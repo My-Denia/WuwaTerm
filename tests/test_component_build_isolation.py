@@ -487,22 +487,33 @@ print(request_live_cancel(root,'source',c['build_id'],c))
             owner.wait(timeout=10)
 
 
-@pytest.mark.parametrize(("returncode", "stderr", "expected_absent"), [
-    (1, b"Error response from daemon: no such container: cid\n", True),
-    (1, b"Error: No such container: cid\n", True),
-    (1, b"permission denied\n", False),
-    (2, b"Error response from daemon: no such container: cid\n", False),
+@pytest.mark.parametrize(("kind", "returncode", "stderr", "expected_absent"), [
+    ("container", 1, b"Error response from daemon: no such container: cid\n", True),
+    ("container", 1, b"Error: No such container: cid\n", True),
+    ("container", 1, b"permission denied\n", False),
+    ("container", 2, b"Error response from daemon: no such container: cid\n", False),
+    ("image", 1, b"Error response from daemon: no such image: img:tag\n", True),
+    ("image", 1, b"Error: No such image: img:tag\n", True),
+    ("image", 1, b"permission denied\n", False),
+    ("image", 2, b"Error response from daemon: no such image: img:tag\n", False),
 ])
-def test_inspect_container_handles_missing_container_and_errors(
-    returncode: int, stderr: bytes, expected_absent: bool
+def test_inspect_container_and_reference_handle_missing_errors(
+    kind: str, returncode: int, stderr: bytes, expected_absent: bool
 ) -> None:
     session = object.__new__(ProducerSession)
     session.read_docker = lambda argv, timeout=30: subprocess.CompletedProcess(argv, returncode, b"", stderr)
-    if expected_absent:
-        assert session.inspect_container("cid") is None
+    if kind == "container":
+        if expected_absent:
+            assert session.inspect_container("cid") is None
+        else:
+            with pytest.raises(IsolationError, match="container inspection is unknown"):
+                session.inspect_container("cid")
     else:
-        with pytest.raises(IsolationError, match="container inspection is unknown"):
-            session.inspect_container("cid")
+        if expected_absent:
+            assert session.inspect_reference("img:tag", "sha256:" + "a" * 64) == "absent"
+        else:
+            with pytest.raises(IsolationError, match="candidate reference is unknown"):
+                session.inspect_reference("img:tag", "sha256:" + "a" * 64)
 
 
 def _worker_container_inspect_payload(spec: dict[str, Any], container_id: str) -> bytes:

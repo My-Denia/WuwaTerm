@@ -2105,9 +2105,9 @@ def prune_build_images(kind: str, keep_ref: str, run_docker: Callable[[list[str]
     return removed
 
 
-def _docker_stderr_reports_missing_container(stderr: bytes) -> bool:
-    """Return True when Docker stderr reports a missing container (case-insensitive for Docker 29+)."""
-    return b"no such container" in stderr.lower()
+def _docker_stderr_reports_missing(stderr: bytes, kind: bytes) -> bool:
+    """Return True when Docker stderr reports a missing object of `kind` (case-insensitive for Docker 29+)."""
+    return (b"no such " + kind) in stderr.lower()
 
 
 class ProducerSession:
@@ -2395,7 +2395,7 @@ class ProducerSession:
     def inspect_container(self, identifier: str) -> dict[str, Any] | None:
         result = self.read_docker(["container", "inspect", identifier])
         if result.returncode:
-            if result.returncode == 1 and _docker_stderr_reports_missing_container(result.stderr):
+            if result.returncode == 1 and _docker_stderr_reports_missing(result.stderr, b"container"):
                 return None
             raise IsolationError("container inspection is unknown")
         try:
@@ -2632,7 +2632,7 @@ class ProducerSession:
     def inspect_reference(self, reference: str, expected_id: str) -> str:
         inspected = self.read_docker(["image", "inspect", "--format", "{{.Id}}", reference])
         if inspected.returncode:
-            if inspected.returncode == 1 and b"No such image" in inspected.stderr:
+            if inspected.returncode == 1 and _docker_stderr_reports_missing(inspected.stderr, b"image"):
                 return "absent"
             raise IsolationError("candidate reference is unknown")
         try:
@@ -2787,8 +2787,8 @@ class ProducerSession:
         if remaining is not None:
             verify_worker(worker["spec"], remaining, worker_id=identifier)
             raise IsolationError("worker removal remains unresolved")
-        if result["exit_code"] and not _docker_stderr_reports_missing_container(
-                self.output(result["generation"], "stderr", limit=4096)):
+        if result["exit_code"] and not _docker_stderr_reports_missing(
+                self.output(result["generation"], "stderr", limit=4096), b"container"):
             raise IsolationError("worker removal response is unknown")
         self._endpoint_absent(identifier, "bridge")
         with self.transition():
@@ -2933,8 +2933,8 @@ class ProducerSession:
         if remaining is not None:
             verify_probe_container(probe["spec"], remaining, probe_id=identifier)
             raise IsolationError("probe removal remains unresolved")
-        if result["exit_code"] and not _docker_stderr_reports_missing_container(
-                self.output(result["generation"], "stderr", limit=4096)):
+        if result["exit_code"] and not _docker_stderr_reports_missing(
+                self.output(result["generation"], "stderr", limit=4096), b"container"):
             raise IsolationError("probe removal response is unknown")
         self._endpoint_absent(identifier, "none")
         with self.transition():
