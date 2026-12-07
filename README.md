@@ -58,7 +58,7 @@ A general-purpose translator sees game names as ordinary words, so an official n
 | Surface | What it does | What you need |
 | --- | --- | --- |
 | Public web beta | Lookup, translation, review, manuscript files | A browser |
-| Telegram bot | Lookup, translation, auto-translating a linked channel | Your own server and bot token |
+| Telegram bot ([WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)) | Lookup, translation, auto-translating a linked channel | Separate repo; your own server, bot token, and Core HTTP API (or local `terms.db`) |
 | Windows client | Lookup, translation, review, manuscript files | A server address and device token |
 | HTTP API | Lookup, translation, review | Your own server |
 
@@ -68,7 +68,7 @@ A general-purpose translator sees game names as ordinary words, so an official n
 
 <img src="docs/assets/readme/how-it-works-en.png" alt="How WuwaTerm works: dictionary hits return official strings without a model; free text is translated by an OpenAI-compatible model with the dictionary's terms supplied; the dictionary is built locally from pinned public game-text data">
 
-Telegram commands and the HTTP API share one dictionary-first application layer, and the public beta and the Windows client reach it through the API. Linked-channel auto-translation has its own orchestration over the same dictionary lookup and term selection. The terminology database is a local SQLite file you build from a pinned public copy of the game's text data; it is never shipped in a release or container image. The model is optional: without one, dictionary lookups still work. Modules, trust boundaries and request flows are mapped in [Architecture](docs/architecture.md).
+The HTTP API exposes the dictionary-first application layer, and the public beta, the Windows client, and the standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) bot (in pure HTTP Core mode, or with its pinned Core wheel and local `terms.db`) reach it through that API; linked-channel auto-translation has its own orchestration in `WuwaTerm-Telegram` over the same dictionary lookup and term selection. The terminology database is a local SQLite file you build from a pinned public copy of the game's text data; it is never shipped in a release or container image. The model is optional: without one, dictionary lookups still work. Modules, trust boundaries and request flows are mapped in [Architecture](docs/architecture.md).
 
 ## Get started
 

@@ -56,7 +56,7 @@ RECORDED = {
     "source_resource_version": "9.9-resource-test",
     "source_changelist": "123456-test",
 }
-PIN_TEXT = ("3.7.0", "3.7.8", "8975829")
+PIN_TEXT = ("3.8.0", "3.8.9", "9436312")
 BFF_SENTINELS = (
     "SYNTHETIC_SITE_PROVENANCE_TOKEN_74A1C9",
     "provenance-bff.invalid",
