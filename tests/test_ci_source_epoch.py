@@ -183,14 +183,24 @@ def test_strict_descendant_and_synchronized_pr_merge_select_split(config, tempor
     for source in (successor, synthetic_merge):
         result = epoch.resolve(source, config)
         assert result["source_epoch"] == "split"
-        assert result["web_revision"] == "c3c64e07d67c64adedaa551e53e1b0e31a898e0e"
-        assert result["windows_revision"] == "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+        assert result["web_revision"] == "0f220b3fcc64eabfecd97b1b42272213abfae3e7"
+        assert result["windows_revision"] == "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2"
         assert result["required_jobs"][-1] == "API to Windows contract"
     # Newer split CONTROL does not change the target's legacy source epoch.
     assert epoch.resolve(LAST, config)["source_epoch"] == "legacy"
 
 
 @pytest.mark.parametrize(("source", "expected_web", "expected_windows"), [
+    (
+        "5d1435a38d9661a732e7e812f7a9a83827ad328c",
+        "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "866b6c4efc0730e19b70a2d35bbc4ecd8612af47",
+    ),
+    (
+        "ca8984c85ec38c52758a683da7865b1dc42aca61",
+        "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "866b6c4efc0730e19b70a2d35bbc4ecd8612af47",
+    ),
     (
         "02c731e81c7c14e90ee7588a039b6ace43b2b552",
         "df0a4d0ca578f35c5cdbecf6ec9672bdbf74f5a0",
