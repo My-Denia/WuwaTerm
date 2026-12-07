@@ -875,55 +875,18 @@ _PARTIAL_MISMATCH_STOPWORDS: frozenset[str] = frozenset(
 _PARTIAL_MISMATCH_BRIDGE_WORDS: frozenset[str] = frozenset(
     {"of", "the", "in", "to", "for", "and", "on", "at"}
 )
-# Same shape the ``{surface zh en}`` prefix rule reads as a typed query: short
-# and unpunctuated. Kept as a local constant because ``domain_knowledge`` is the
-# pure matching module and does not import the storage layer.
-_PARTIAL_MISMATCH_TYPED_QUERY_MAX_CHARS = 40
-_PARTIAL_MISMATCH_SENTENCE_END: frozenset[str] = frozenset({".", ";", "。", "；"})
-# Punctuation and symbols that end a proper noun phrase. A neighboring word
-# across one of these is not part of the same name.
-_PARTIAL_MISMATCH_PHRASE_BREAKS: frozenset[str] = frozenset(
-    {
-        ",",
-        ";",
-        ":",
-        ".",
-        "!",
-        "?",
-        "(",
-        ")",
-        "[",
-        "]",
-        "{",
-        "}",
-        "/",
-        "\\",
-        "|",
-        "=",
-        "+",
-        "\n",
-        "\t",
-        "\u3002",
-        "\uff0c",
-        "\uff1b",
-        "\uff1a",
-        "\uff01",
-        "\uff1f",
-        "\u201c",
-        "\u201d",
-        "\u2018",
-        "\u2019",
-        "\u3001",
-    }
-)
+# A short, unpunctuated query reads as player shorthand typed by hand
+# (``Rejuv``, ``Ancient Blade boost now``), not announcement prose or dialogue.
+SHORT_TYPED_QUERY_MAX_CHARS = 40
+_SENTENCE_END_PUNCTUATION: frozenset[str] = frozenset({".", ";", "。", "；"})
 
 
-def _reads_as_typed_query(text: str) -> bool:
+def is_short_typed_query(text: str) -> bool:
     """Return True when ``text`` is a short typed query rather than prose."""
     stripped = (text or "").strip()
-    if not stripped or len(stripped) > _PARTIAL_MISMATCH_TYPED_QUERY_MAX_CHARS:
+    if not stripped or len(stripped) > SHORT_TYPED_QUERY_MAX_CHARS:
         return False
-    return not any(ch in _PARTIAL_MISMATCH_SENTENCE_END for ch in stripped)
+    return not any(ch in _SENTENCE_END_PUNCTUATION for ch in stripped)
 
 
 def _latin_content_words(value: str) -> list[str]:
@@ -939,7 +902,17 @@ def _latin_content_words(value: str) -> list[str]:
 
 
 def _is_capitalized_latin_word(token: str) -> bool:
-    return bool(token) and token[0].isupper()
+    cleaned = token.strip("'")
+    return bool(cleaned) and cleaned[0].isupper()
+
+
+def _is_capitalized_content_word(token: str) -> bool:
+    cleaned = token.strip("'")
+    return (
+        bool(cleaned)
+        and cleaned[0].isupper()
+        and cleaned.casefold() not in _PARTIAL_MISMATCH_STOPWORDS
+    )
 
 
 def _capitalized_phrase_tokens(
@@ -960,8 +933,11 @@ def _capitalized_phrase_tokens(
         return None
 
     def gap_is_phrase_internal(left_end: int, right_start: int) -> bool:
+        # Only a plain space keeps two Latin words inside one name. Any other
+        # separator (CJK text, quotes, brackets, punctuation) ends the phrase,
+        # so mixed-script prose cannot glue unrelated words into one name.
         gap = text[left_end:right_start]
-        return not any(ch in _PARTIAL_MISMATCH_PHRASE_BREAKS for ch in gap)
+        return bool(gap) and gap.strip(" ") == ""
 
     phrase_tokens: list[tuple[str, int, int]] = []
     for start, end in spans:
@@ -973,6 +949,9 @@ def _capitalized_phrase_tokens(
         if index is None:
             return None
         token_text = tokens[index][0]
+        if not _is_capitalized_latin_word(token_text):
+            return None
+        token_folded = token_text.strip("'").casefold()
 
         phrase_start = index
         bridged = 0
@@ -980,16 +959,16 @@ def _capitalized_phrase_tokens(
             prev_text, _prev_start, prev_end = tokens[phrase_start - 1]
             if not gap_is_phrase_internal(prev_end, tokens[phrase_start][1]):
                 break
-            if _is_capitalized_latin_word(prev_text):
+            if _is_capitalized_content_word(prev_text):
                 phrase_start -= 1
                 bridged = 0
                 continue
-            if prev_text.casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
+            if prev_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
                 phrase_start -= 1
                 bridged += 1
                 continue
             break
-        while phrase_start < index and not _is_capitalized_latin_word(
+        while phrase_start < index and not _is_capitalized_content_word(
             tokens[phrase_start][0]
         ):
             phrase_start += 1
@@ -1000,23 +979,24 @@ def _capitalized_phrase_tokens(
             next_text, next_start, _next_end = tokens[phrase_end + 1]
             if not gap_is_phrase_internal(tokens[phrase_end][2], next_start):
                 break
-            if _is_capitalized_latin_word(next_text):
+            if _is_capitalized_content_word(next_text):
                 phrase_end += 1
                 bridged = 0
                 continue
-            if next_text.casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
+            if next_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
                 phrase_end += 1
                 bridged += 1
                 continue
             break
-        while phrase_end > index and not _is_capitalized_latin_word(
+        while phrase_end > index and not _is_capitalized_content_word(
             tokens[phrase_end][0]
         ):
             phrase_end -= 1
 
         run = tokens[phrase_start : phrase_end + 1]
         if len(run) <= 1 or not any(
-            _is_capitalized_latin_word(tok) and tok != token_text
+            _is_capitalized_content_word(tok)
+            and tok.strip("'").casefold() != token_folded
             for tok, _s, _e in run
         ):
             return None
@@ -1046,16 +1026,16 @@ def _is_isolated_single_token_partial_mismatch(
        capitalized words is the unmatched content word of the candidate.
 
     A short, unpunctuated query is exempt, because that is a player typing
-    words rather than prose: the same shape the ``{surface zh en}`` prefix rule
-    treats as a typed query. Announcement text and dialogue lines carry a
-    sentence terminator or run longer than 40 characters, so the rule still
-    applies everywhere the borrowed-coverage shape actually occurs.
+    words rather than prose: :func:`is_short_typed_query`, the same shape the
+    ``{surface zh en}`` prefix rule uses. Announcement text and dialogue lines
+    carry a sentence terminator or run longer than 40 characters, so the rule
+    still applies everywhere the borrowed-coverage shape actually occurs.
 
     A surface whose own distinguishing word appears in the surrounding phrase
     (``Order of the Deep`` -> ``Order of the Deep Acolyte``) keeps its recall,
     as does a short typed abbreviation (``Rejuv``) and any multi-probe match.
     """
-    if _reads_as_typed_query(text):
+    if is_short_typed_query(text):
         return False
     surface = candidate.source_surface.strip()
     if not surface or has_cjk(surface):
@@ -1088,9 +1068,9 @@ def _is_isolated_single_token_partial_mismatch(
     if phrase_tokens is None:
         return False
     phrase_words = {
-        token.casefold()
+        token.strip("'").casefold()
         for token, _start, _end in phrase_tokens
-        if _is_capitalized_latin_word(token)
+        if _is_capitalized_content_word(token)
     } - matched_words
     return not (phrase_words & unmatched_content)
 

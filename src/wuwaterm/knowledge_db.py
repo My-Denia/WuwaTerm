@@ -31,6 +31,7 @@ from .domain_knowledge import (
     evaluate_knowledge_admission,
     has_query_domain_context,
     is_homograph_risk_surface,
+    is_short_typed_query,
     is_single_cjk_char,
 )
 from .entity_graph import EntityGraph, GraphBoostOutcome
@@ -967,23 +968,10 @@ def _highlighted_spans(highlighted: str) -> list[tuple[int, int]]:
     return spans
 
 
-# A short, unpunctuated query is player shorthand typed by hand (``Rejuv``,
-# ``Firm``, ``Rejuv set``), where a capitalized word-start prefix really does
-# mean the abbreviation of the official word. Full announcement prose or a
-# dialogue line is never that, so a prefix-only hit there needs a second probe
-# on the same candidate to count as evidence.
-_LATIN_PREFIX_ONLY_QUERY_MAX_CHARS = 40
-_SENTENCE_END_PUNCTUATION: frozenset[str] = frozenset({".", ";", "。", "；"})
-
-
-def _allows_prefix_only_probe(text: str) -> bool:
-    """Return True when ``text`` reads as a short typed query, not as prose."""
-    stripped = (text or "").strip()
-    if not stripped or len(stripped) > _LATIN_PREFIX_ONLY_QUERY_MAX_CHARS:
-        return False
-    return not any(ch in _SENTENCE_END_PUNCTUATION for ch in stripped)
-
-
+# A capitalized word-start prefix hit really does mean the abbreviation of the
+# official word in a short typed query (``Rejuv``, ``Firm``, ``Rejuv set``).
+# Full announcement prose or a dialogue line is never that, so a prefix-only hit
+# there needs a second probe on the same candidate to count as evidence.
 def _classify_latin_probe_column_match(
     column_text: str,
     highlighted: str,
@@ -1021,28 +1009,6 @@ def _classify_latin_probe_column_match(
         if left_ok and probe_starts_upper and len(probe) >= 3:
             prefix_seen = True
     return "prefix" if prefix_seen else "none"
-
-
-def _latin_probe_matches_column_with_word_boundary(
-    column_text: str,
-    highlighted: str,
-    probe: str,
-) -> bool:
-    """Validate that a Latin FTS5 hit respects word boundaries (prefix allowed).
-
-    Allows full-word matches (both edges non-alphanumeric) and capitalized
-    word-start prefix abbreviations (e.g. ``Rejuv`` -> ``Rejuvenating``,
-    ``Firm`` -> ``Firmament``). Rejects mid-word/suffix substrings (e.g.
-    ``server`` -> ``Observer``, ``limited`` -> ``Unlimited``, ``iOS`` ->
-    ``Helios``, ``UID`` -> ``Guide``) and lowercase prefix noise (e.g.
-    ``for`` -> ``Forest``, ``can`` -> ``Cantarella``, ``share`` -> ``Shared``).
-
-    ``{surface zh en}`` recall no longer treats the prefix shape as evidence on
-    its own: :meth:`_complete_fts_evidence` separates the two shapes with
-    :func:`_classify_latin_probe_column_match` and defers prefix-only hits to
-    the query-shape/multi-probe rule.
-    """
-    return _classify_latin_probe_column_match(column_text, highlighted, probe) != "none"
 
 
 def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1681,7 +1647,7 @@ class KnowledgeBaseReader:
         # query or when another probe of this query independently hits the same
         # candidate surface.
         pending_prefix: dict[tuple[str, str, int], _PendingPrefixHit] = {}
-        prefix_only_ok = _allows_prefix_only_probe(text)
+        prefix_only_ok = is_short_typed_query(text)
 
         # Tier 0: complete direct matches on {surface zh en} for all discovered entities.
         for probe_raw, probe_spans in extracted:
@@ -1816,10 +1782,13 @@ class KnowledgeBaseReader:
                         continue
 
                     for row in rows:
-                        if is_latin_probe and not _latin_probe_matches_column_with_word_boundary(
-                            str(row["context_gloss"]),
-                            str(row["h_gloss"]),
-                            probe_raw,
+                        if is_latin_probe and (
+                            _classify_latin_probe_column_match(
+                                str(row["context_gloss"]),
+                                str(row["h_gloss"]),
+                                probe_raw,
+                            )
+                            == "none"
                         ):
                             continue
                         entity_id = str(row["entity_id"])

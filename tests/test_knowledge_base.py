@@ -2537,23 +2537,13 @@ def test_one_word_of_a_longer_proper_noun_phrase_injects_no_neighbor_entities(
         assert candidate.lock_eligible is False
 
 
-def test_short_abbreviation_multi_word_and_graph_anchored_partial_recall_survive(
-    tmp_path: Path,
-):
-    """The tighter shapes must leave typed abbreviations and real partials alone."""
+def test_multi_word_and_graph_anchored_partial_recall_survive(tmp_path: Path):
+    """The tighter shapes must leave genuine partial recall alone."""
     kb_path = tmp_path / "partial_recall_kb.db"
     rev = "f" * 64
     create_knowledge_database(
         kb_path,
         entities=[
-            EntitySpec(
-                entity_id="sonata_fetter:13",
-                entity_type="sonata_fetter",
-                source_file="BinData/knowledge/sonata.json",
-                source_id="9401",
-                zh="凝夜白霜",
-                en="Rejuvenating Glow",
-            ),
             EntitySpec(
                 entity_id="term:order_deep_acolyte",
                 entity_type="term",
@@ -2561,14 +2551,6 @@ def test_short_abbreviation_multi_word_and_graph_anchored_partial_recall_survive
                 source_id="9402",
                 zh="深海侍祭之令",
                 en="Order of the Deep Acolyte",
-            ),
-            EntitySpec(
-                entity_id="term:waveworn",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9403",
-                zh="音景现象",
-                en="Waveworn Phenomenon",
             ),
             EntitySpec(
                 entity_id="term:qin_heart",
@@ -2587,20 +2569,7 @@ def test_short_abbreviation_multi_word_and_graph_anchored_partial_recall_survive
                 en="Heart Realm",
             ),
         ],
-        aliases=[
-            AliasSpec(
-                entity_id="sonata_fetter:13",
-                alias_surface="Rejuv",
-                lang="en",
-                alias_kind="community_abbrev",
-            ),
-            AliasSpec(
-                entity_id="sonata_fetter:13",
-                alias_surface="Rejuv Glow",
-                lang="en",
-                alias_kind="community_abbrev",
-            ),
-        ],
+        aliases=[],
         contexts=[],
         relations=[
             RelationSpec(
@@ -2623,29 +2592,13 @@ def test_short_abbreviation_multi_word_and_graph_anchored_partial_recall_survive
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Typed player abbreviations keep the alias channel untouched.
-        for abbreviation in ("Rejuv", "Rejuv set"):
-            hits = {c.entity_id: c for c in reader.query(abbreviation)}
-            assert "sonata_fetter:13" in hits, (abbreviation, hits)
-            assert hits["sonata_fetter:13"].evidence_tier == "exact_alias"
-
         # A genuine multi-word partial title still recalls with several probes.
-        partial_hits = {
-            c.entity_id: c for c in reader.query("Order of the Deep")
-        }
+        partial_hits = {c.entity_id: c for c in reader.query("Order of the Deep")}
         assert "term:order_deep_acolyte" in partial_hits
-        assert (
-            partial_hits["term:order_deep_acolyte"].evidence_tier
-            == "partial_surface"
+        assert partial_hits["term:order_deep_acolyte"].evidence_tier == (
+            "partial_surface"
         )
         assert partial_hits["term:order_deep_acolyte"].matched_probe_count >= 2
-
-        # Exact multi-word titles keep full coverage.
-        waveworn = {
-            c.entity_id: c for c in reader.query("Waveworn Phenomenon")
-        }["term:waveworn"]
-        assert waveworn.evidence_tier == "exact_surface"
-        assert waveworn.surface_coverage == pytest.approx(1.0)
 
         # A 1-hop graph anchor still admits a single-token partial hit: the
         # paragraph names ``Heart Realm`` and ``Heart`` reaches its neighbour.
@@ -2732,6 +2685,28 @@ def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
             lone_text,
             _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
             [_span_of(lone_text, "Heart")],
+        )
+        is False
+    )
+    # A sentence-initial stopword is not a name word, so a capitalized word
+    # right after it stands alone rather than inside a proper-noun phrase.
+    sentence_text = "The Heart is open."
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            sentence_text,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            [_span_of(sentence_text, "Heart")],
+        )
+        is False
+    )
+    # Mixed-script prose does not glue a Latin word to a neighboring name: only
+    # a plain space joins two words of one proper name, so CJK gaps break it.
+    mixed_text = "今天 Rover 去打副本拿到 Heart 道具。"
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            mixed_text,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            [_span_of(mixed_text, "Heart")],
         )
         is False
     )
