@@ -804,10 +804,28 @@ def _make_deploy_harness(tmp_path):
         "fi\n"
         "if [ \"${1:-}\" = inspect ]; then\n"
         # A host may run one surface and not the other: an absent container
-        # answers nothing at all and exits nonzero.
+        # answers nothing at all and exits nonzero. Docker 29 answers in lower
+        # case where earlier releases printed `No such object`, so both
+        # spellings are reachable from a test.
+        "  if [ \"${FAKE_BOT_INSPECT_ERROR:-}\" = permission ]; then\n"
+        "    case \"$*\" in *State.Running*wuwaterm-bot*)\n"
+        "      echo 'Error response from daemon: permission denied while trying to connect to the Docker daemon socket' >&2\n"
+        "      exit 1 ;; esac\n"
+        "  fi\n"
         "  if [ \"${FAKE_NO_BOT_CONTAINER:-0}\" = 1 ]; then\n"
         "    case \"$*\" in *wuwaterm-bot*)\n"
-        "      echo 'Error response from daemon: No such object: wuwaterm-bot' >&2\n"
+        "      if [ \"${FAKE_ABSENT_OBJECT_STYLE:-upper}\" = lower ]; then\n"
+        "        echo 'Error: no such object: wuwaterm-bot' >&2\n"
+        "      else\n"
+        "        echo 'Error response from daemon: No such object: wuwaterm-bot' >&2\n"
+        "      fi\n"
+        "      exit 1 ;; esac\n"
+        "  fi\n"
+        # The api was started and then left the daemon: certification reads a
+        # proven absence for a surface this deployment expected to be running.
+        "  if [ \"${FAKE_API_VANISHED_AFTER_START:-0}\" = 1 ] && [ -f \"$FAKE_DEPLOY_ROOT/api-started\" ]; then\n"
+        "    case \"$*\" in *State.Running*wuwaterm-api*)\n"
+        "      echo 'Error: no such object: wuwaterm-api' >&2\n"
         "      exit 1 ;; esac\n"
         "  fi\n"
         # A stopped container still answers `docker inspect`, so the fake has
@@ -956,6 +974,13 @@ def _make_deploy_harness(tmp_path):
         f"      *) image_id='{NEW_IMAGE}' ;;\n"
         "    esac\n"
         "    echo \"$image_id\" > \"$FAKE_DEPLOY_ROOT/running-image\"\n"
+        # A service that was started and then vanished from the daemon is the
+        # shape certification has to read, so the marker this writes is what
+        # makes the later inspect answer with a proven absence.
+        "    if [ \"${FAKE_API_VANISHED_AFTER_START:-0}\" = 1 ]; then\n"
+        "      case \"$*\" in *wuwaterm-api*)\n"
+        "        echo 1 > \"$FAKE_DEPLOY_ROOT/api-started\" ;; esac\n"
+        "    fi\n"
         # One image ref per deployment; the recovery record verifies the
         # observed Config.Image per surface, so only the named services move.
         "    for service in \"$@\"; do\n"
@@ -1543,6 +1568,73 @@ def test_vps_update_restores_an_api_only_host(deploy_harness):
     assert all(line.endswith("wuwaterm-api") for line in rollback_ups), rollback_ups
     # Restored from the API's own rollback tag, not the bot's.
     assert all("rollback-api-" in line for line in rollback_ups), rollback_ups
+
+
+@pytest.mark.parametrize("style", ["upper", "lower"])
+def test_vps_update_reads_an_absent_legacy_bot_in_any_case(deploy_harness, style):
+    """Docker 29 spells the missing-object answer in lower case.
+
+    A host whose legacy `wuwaterm-bot` was already removed answers
+    `Error: no such object: wuwaterm-bot` where earlier releases printed
+    `No such object`, and that proven absence is still not-running: the upgrade
+    proceeds instead of refusing a host that is already migrated.
+    """
+    root, env, _old_hash, _new_hash = deploy_harness
+    env["FAKE_NO_BOT_CONTAINER"] = "1"
+    env["FAKE_ABSENT_OBJECT_STYLE"] = style
+
+    result = _run_vps_update(root, env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "running state could not be confirmed" not in result.stderr
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+
+
+def test_vps_update_refuses_when_the_legacy_bot_inspect_stays_unreadable(deploy_harness):
+    """Only the missing-object phrase means absence; a daemon failure must not."""
+    root, env, old_hash, _new_hash = deploy_harness
+    env["FAKE_BOT_INSPECT_ERROR"] = "permission"
+
+    result = _run_vps_update(root, env)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "wuwaterm-bot running state could not be confirmed" in result.stderr
+    assert (
+        hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest()
+        == old_hash
+    )
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    commands = [
+        line.split("|", 1)[1]
+        for line in (root / "docker.log").read_text(encoding="utf-8").splitlines()
+        if "|" in line
+    ]
+    assert not [
+        command
+        for command in commands
+        if " build " in command
+        or " stop " in command
+        or " up -d " in command
+        or " create " in command
+        or command.startswith("rm ")
+    ], commands
+
+
+def test_vps_update_reads_a_lowercase_absence_when_certifying(deploy_harness):
+    """Certification reads the same answer the capture does.
+
+    A surface that left the daemon after it was started is a proven absence at
+    certification too, so the refusal names the absence instead of reporting an
+    unreadable state.
+    """
+    root, env, _old_hash, _new_hash = deploy_harness
+    env["FAKE_API_VANISHED_AFTER_START"] = "1"
+
+    result = _run_vps_update(root, env)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "refusing to certify: wuwaterm-api is absent" in result.stderr
+    assert "state could not be read" not in result.stderr
 
 
 def test_vps_update_keeps_rollback_image_for_api_surface():

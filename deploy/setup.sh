@@ -1697,15 +1697,27 @@ web_db_dir() {
     printf '%s' "$db_dir"
 }
 
+# Docker 29 answers a missing container with `Error: no such object: ...`
+# where earlier releases printed `No such object`, so the phrase is compared
+# without respect to case. Only a proven absence passes; a permission, daemon
+# or connection failure contains neither phrase and still stops the migration.
+docker_reports_missing_object() {
+    dmo_text=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    case "$dmo_text" in
+        *"no such object"*|*"no such container"*) return 0 ;;
+    esac
+    return 1
+}
+
 stop_web_container() {
     web_inspect=$(docker inspect -f '{{.State.Status}}' wuwaterm-web 2>&1) && {
         docker rm -f wuwaterm-web >/dev/null 2>&1 \
             || fail "could not stop existing wuwaterm-web container before migrating the Web admission database"
         return 0
     }
-    case "$web_inspect" in
-        *"No such object"*|*"No such container"*) return 0 ;;
-    esac
+    if docker_reports_missing_object "$web_inspect"; then
+        return 0
+    fi
     fail "could not inspect wuwaterm-web state before migrating the Web admission database: $web_inspect"
 }
 

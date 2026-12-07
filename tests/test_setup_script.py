@@ -168,7 +168,15 @@ case "$*" in
     printf '%s\\n' "${STUB_PRODUCT_LABEL_IDS:-}" ;;
   "inspect -f {{.State.Status}} wuwaterm-web")
     if [ "${STUB_WEB_ABSENT:-0}" = 1 ]; then
-      printf 'Error: No such object: wuwaterm-web\\n' >&2
+      if [ "${STUB_WEB_ABSENT_STYLE:-upper}" = lower ]; then
+        printf 'Error: no such object: wuwaterm-web\\n' >&2
+      else
+        printf 'Error: No such object: wuwaterm-web\\n' >&2
+      fi
+      exit 1
+    fi
+    if [ "${STUB_WEB_INSPECT_FAILURE:-0}" = 1 ]; then
+      printf 'Error response from daemon: permission denied while trying to connect to the Docker daemon socket\\n' >&2
       exit 1
     fi
     printf '%s\\n' "${STUB_WEB_STATE:-running}" ;;
@@ -1305,6 +1313,89 @@ def test_web_migration_aborts_without_backup_when_stopping_container_fails(insta
 
     assert result.returncode == 1
     assert "could not stop existing wuwaterm-web" in result.stderr
+    assert legacy_pool.exists()
+    assert not (data / "pool.sqlite3").exists()
+    assert (state / "web.env").read_text(encoding="utf-8") == original_env
+
+
+@pytest.mark.parametrize("style", ["upper", "lower"])
+def test_web_migration_treats_an_absent_container_as_stopped_in_any_case(
+    install_root, style
+):
+    """Docker 29 answers a missing container in lower case; absence is absence.
+
+    An installation whose Web container was never created, or was already
+    removed, still has to migrate its admission database. The daemon saying the
+    container does not exist is not a reason to stop, whichever case it is
+    spelled in.
+    """
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    state = install_root / "state-web"
+    data = state / "data"
+    data.mkdir(parents=True)
+    legacy_pool = data / "tm.sqlite3"
+    _create_legacy_pool_db(legacy_pool, second_key=777)
+    (state / "web.env").write_text(
+        "WUWATERM_RUNTIME_MODE=selfhost\n"
+        "WUWATERM_WEB_ORIGIN=https://wuwaterm.example\n"
+        f"WUWATERM_WEB_EDGE_SECRET={'b' * 64}\n"
+        "WUWATERM_WEB_BASE_PATH=\n"
+        "WUWATERM_LOCAL_DB_PATH=/var/lib/wuwaterm-web/tm.sqlite3\n",
+        encoding="utf-8",
+    )
+
+    result = run_setup(
+        install_root,
+        "--with-web",
+        "--web-package",
+        str(package),
+        "--web-origin",
+        "https://wuwaterm.example",
+        "--no-adopt",
+        env={"STUB_WEB_ABSENT": "1", "STUB_WEB_ABSENT_STYLE": style},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert web_env_values(install_root)["WUWATERM_LOCAL_DB_PATH"] == (
+        "/var/lib/wuwaterm-web/pool.sqlite3"
+    )
+    assert (data / "pool.sqlite3").is_file()
+    assert not legacy_pool.exists()
+    assert "could not inspect wuwaterm-web state" not in result.stderr
+
+
+def test_web_migration_aborts_when_the_container_state_cannot_be_read(install_root):
+    """Only the missing-object phrase means absence; a daemon failure stops."""
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    state = install_root / "state-web"
+    data = state / "data"
+    data.mkdir(parents=True)
+    legacy_pool = data / "tm.sqlite3"
+    _create_legacy_pool_db(legacy_pool, second_key=555)
+    original_env = (
+        "WUWATERM_RUNTIME_MODE=selfhost\n"
+        "WUWATERM_WEB_ORIGIN=https://wuwaterm.example\n"
+        f"WUWATERM_WEB_EDGE_SECRET={'b' * 64}\n"
+        "WUWATERM_WEB_BASE_PATH=\n"
+        "WUWATERM_LOCAL_DB_PATH=/var/lib/wuwaterm-web/tm.sqlite3\n"
+    )
+    (state / "web.env").write_text(original_env, encoding="utf-8")
+
+    result = run_setup(
+        install_root,
+        "--with-web",
+        "--web-package",
+        str(package),
+        "--web-origin",
+        "https://wuwaterm.example",
+        "--no-adopt",
+        env={"STUB_WEB_INSPECT_FAILURE": "1"},
+    )
+
+    assert result.returncode == 1
+    assert "could not inspect wuwaterm-web state" in result.stderr
     assert legacy_pool.exists()
     assert not (data / "pool.sqlite3").exists()
     assert (state / "web.env").read_text(encoding="utf-8") == original_env
