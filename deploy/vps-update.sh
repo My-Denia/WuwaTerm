@@ -883,6 +883,14 @@ if [ "$kb_enabled" -eq 1 ]; then
     kb_backup="none"
   fi
 fi
+devices_db_path="state-api/devices.db"
+devices_backup_dir="state-api/backups"
+devices_backup="$(
+  python3 scripts/deployment_manifest.py backup-sqlite \
+    --source "$devices_db_path" \
+    --backup-dir "$devices_backup_dir" \
+    --deployment-id "$deployment_id"
+)"
 fail_if backup
 
 runtime_stopped=0
@@ -1330,6 +1338,8 @@ python3 scripts/full_update.py confirm
 # The newest 5 snapshots stay, and this deployment's own is always one of them.
 backup_retention_prune "$backup_dir" 5 "$deployment_id" ||
   echo "warning: backup retention did not finish; older snapshots were left in place" >&2
+backup_retention_prune "$devices_backup_dir" 5 "$deployment_id" ||
+  echo "warning: device backup retention did not finish; older snapshots were left in place" >&2
 
 echo "deployment source commit: $source_commit"
 echo "deployment image id: $image_id"

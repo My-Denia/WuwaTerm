@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 from contextlib import closing
@@ -37,6 +38,7 @@ ROOT = deployment_admission.state_root(CODE_ROOT)
 MANIFEST_SCHEMA_VERSION = 1
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+BACKUP_DEPLOYMENT_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,128}$")
 KB_FORBIDDEN_SUBDIRS = frozenset({"candidates", "deployment-backups", "wutheringdata"})
 SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
@@ -76,6 +78,8 @@ def _fsync_directory(path: Path) -> None:
     flags = os.O_RDONLY
     if hasattr(os, "O_DIRECTORY"):
         flags |= os.O_DIRECTORY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
     fd = os.open(path, flags)
     try:
         os.fsync(fd)
@@ -111,6 +115,98 @@ def durable_remove(path: Path) -> None:
     except FileNotFoundError:
         return
     _fsync_directory(path.parent.resolve())
+
+
+def _reject_symlink(path: Path, *, label: str) -> None:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ManifestError(f"{label} must not be or traverse a symlink: {path}")
+
+
+def backup_sqlite(
+    source: Path,
+    backup_dir: Path,
+    deployment_id: str,
+) -> Path | None:
+    """Create a consistent hot backup of a SQLite database with mode 0600."""
+
+    if not BACKUP_DEPLOYMENT_ID_RE.fullmatch(deployment_id):
+        raise ManifestError("invalid deployment id for sqlite backup")
+    _reject_symlink(backup_dir, label="backup directory")
+    _reject_symlink(source, label="sqlite source")
+
+    try:
+        dir_stat = backup_dir.lstat()
+    except FileNotFoundError:
+        dir_stat = None
+    except OSError as exc:
+        raise ManifestError(f"cannot inspect backup directory {backup_dir}: {exc}") from exc
+    if dir_stat is not None:
+        if stat.S_ISLNK(dir_stat.st_mode):
+            raise ManifestError(f"backup directory must not be a symlink: {backup_dir}")
+        if not stat.S_ISDIR(dir_stat.st_mode):
+            raise ManifestError(f"backup directory is not a directory: {backup_dir}")
+
+    try:
+        src_stat = source.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ManifestError(f"cannot inspect sqlite source {source}: {exc}") from exc
+    if stat.S_ISLNK(src_stat.st_mode):
+        raise ManifestError(f"sqlite source must not be a symlink: {source}")
+    if not stat.S_ISREG(src_stat.st_mode):
+        raise ManifestError(f"sqlite source is not a regular file: {source}")
+    for sidecar in sqlite_sidecars(source):
+        if sidecar.is_symlink():
+            raise ManifestError(f"sqlite source sidecar must not be a symlink: {sidecar}")
+
+    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    post_dir_stat = backup_dir.lstat()
+    if stat.S_ISLNK(post_dir_stat.st_mode) or not stat.S_ISDIR(post_dir_stat.st_mode):
+        raise ManifestError(f"backup directory must be a regular directory: {backup_dir}")
+    os.chmod(backup_dir, 0o700)
+
+    old_umask = os.umask(0o177)
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".devices.{deployment_id}.",
+            suffix=".db.tmp",
+            dir=backup_dir,
+        )
+    finally:
+        os.umask(old_umask)
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        source_uri = f"{source.resolve().as_uri()}?mode=ro"
+        old_umask = os.umask(0o177)
+        try:
+            with closing(sqlite3.connect(source_uri, uri=True, timeout=30.0)) as src_conn:
+                with closing(sqlite3.connect(tmp_path, timeout=30.0)) as dst_conn:
+                    src_conn.backup(dst_conn)
+        finally:
+            os.umask(old_umask)
+        os.chmod(tmp_path, 0o600)
+        _fsync_file(tmp_path)
+        check_uri = f"{tmp_path.resolve().as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(check_uri, uri=True)) as verify_conn:
+            rows = verify_conn.execute("PRAGMA quick_check").fetchall()
+        if rows != [("ok",)]:
+            raise ManifestError(f"sqlite backup quick_check failed: {rows!r}")
+        digest = sha256_file(tmp_path)
+        destination = backup_dir / f"devices.{deployment_id}.{digest}.db"
+        if destination.exists() or destination.is_symlink():
+            raise ManifestError(f"refusing to overwrite existing sqlite backup: {destination}")
+        os.replace(tmp_path, destination)
+        _fsync_directory(backup_dir)
+        return destination
+    except sqlite3.Error as exc:
+        raise ManifestError(f"sqlite hot backup failed: {exc}") from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
+        for sidecar in sqlite_sidecars(tmp_path):
+            sidecar.unlink(missing_ok=True)
 
 
 PROVENANCE_KEYS = (
@@ -800,12 +896,27 @@ def main() -> int:
     verify_pointer.add_argument("--path", required=True, type=Path)
     verify_pointer.add_argument("--source-commit", required=True)
 
+    backup_sqlite_parser = subparsers.add_parser("backup-sqlite")
+    backup_sqlite_parser.add_argument("--source", required=True, type=Path)
+    backup_sqlite_parser.add_argument("--backup-dir", required=True, type=Path)
+    backup_sqlite_parser.add_argument("--deployment-id", required=True)
+
     args = parser.parse_args()
     try:
-        if args.command in ("create", "publish-pointer", "durable-replace", "durable-remove"):
+        if args.command in (
+            "create",
+            "publish-pointer",
+            "durable-replace",
+            "durable-remove",
+            "backup-sqlite",
+        ):
             deployment_admission.admit_legacy(ROOT)
-            paths = ((args.source, args.destination) if args.command == "durable-replace"
-                     else (args.path,))
+            if args.command == "durable-replace":
+                paths: tuple[Path, ...] = (args.source, args.destination)
+            elif args.command == "backup-sqlite":
+                paths = (args.source, args.backup_dir)
+            else:
+                paths = (args.path,)
             if args.command == "create" and not args.immutable:
                 # SQLite mode=ro can still write WAL shared memory. Treat its
                 # database and companion files as potential write paths.
@@ -871,6 +982,13 @@ def main() -> int:
             durable_replace(args.source, args.destination)
         elif args.command == "durable-remove":
             durable_remove(args.path)
+        elif args.command == "backup-sqlite":
+            result_path = backup_sqlite(
+                source=args.source,
+                backup_dir=args.backup_dir,
+                deployment_id=args.deployment_id,
+            )
+            print("none" if result_path is None else str(result_path))
         else:
             verify_commit_pointer(args.path, args.source_commit)
     except deployment_admission.AdmissionError as exc:
