@@ -248,6 +248,8 @@ class RequestTrace:
         "_paragraph_repair_succeeded",
         "_html_fallback_attempts",
         "_budget_exhausted",
+        "_transient_retry_attempts",
+        "_transient_retry_succeeded",
         "_timed_out",
         "_llm_outcomes",
     )
@@ -277,6 +279,8 @@ class RequestTrace:
         self._paragraph_repair_succeeded = 0
         self._html_fallback_attempts = 0
         self._budget_exhausted = 0
+        self._transient_retry_attempts = 0
+        self._transient_retry_succeeded = 0
         self._timed_out = False
         self._llm_outcomes: dict[str, int] = {}
 
@@ -384,6 +388,14 @@ class RequestTrace:
         return self._budget_exhausted
 
     @property
+    def transient_retry_attempts(self) -> int:
+        return self._transient_retry_attempts
+
+    @property
+    def transient_retry_succeeded(self) -> int:
+        return self._transient_retry_succeeded
+
+    @property
     def timed_out(self) -> bool:
         return self._timed_out
 
@@ -413,6 +425,8 @@ class RequestTrace:
             or self._paragraph_repair_succeeded > 0
             or self._html_fallback_attempts > 0
             or self._budget_exhausted > 0
+            or self._transient_retry_attempts > 0
+            or self._transient_retry_succeeded > 0
         )
 
     # -- the deadline guard ------------------------------------------------
@@ -526,6 +540,11 @@ class RequestTrace:
 
     def _note_budget_exhausted(self) -> None:
         self._budget_exhausted += 1
+
+    def _note_transient_retry(self, *, succeeded: bool) -> None:
+        self._transient_retry_attempts += 1
+        if succeeded:
+            self._transient_retry_succeeded += 1
 
     def _note_llm_outcome(self, outcome: str) -> None:
         token = (
@@ -787,6 +806,13 @@ def note_budget_exhausted() -> None:
         trace._note_budget_exhausted()
 
 
+def note_transient_retry(*, succeeded: bool) -> None:
+    """Record one transient transport retry attempt and whether it succeeded."""
+    trace = _active.get()
+    if trace is not None:
+        trace._note_transient_retry(succeeded=succeeded)
+
+
 def note_llm_outcome(outcome: str) -> None:
     """Record the outcome vocabulary token for one attempted LLM POST."""
     trace = _active.get()
@@ -811,7 +837,8 @@ def strategy_fields(trace: RequestTrace | None) -> str:
             "paragraph_regroup=0 "
             "paragraph_repair=0/0 "
             "html_fallback=0 "
-            "budget_exhausted=0"
+            "budget_exhausted=0 "
+            "transient_retry=0/0"
         )
     return (
         f"configured_thinking={trace.configured_thinking} "
@@ -820,7 +847,8 @@ def strategy_fields(trace: RequestTrace | None) -> str:
         f"paragraph_regroup={trace.paragraph_regroup_applied} "
         f"paragraph_repair={trace.paragraph_repair_succeeded}/{trace.paragraph_repair_attempts} "
         f"html_fallback={trace.html_fallback_attempts} "
-        f"budget_exhausted={trace.budget_exhausted}"
+        f"budget_exhausted={trace.budget_exhausted} "
+        f"transient_retry={trace.transient_retry_succeeded}/{trace.transient_retry_attempts}"
     )
 
 
@@ -903,6 +931,8 @@ class RuntimeMetrics:
         self._paragraph_repair_succeeded = 0
         self._html_fallback_attempts = 0
         self._budget_exhausted_count = 0
+        self._transient_retry_attempts = 0
+        self._transient_retry_succeeded = 0
 
     def record_request(
         self,
@@ -996,6 +1026,8 @@ class RuntimeMetrics:
             self._paragraph_repair_succeeded += trace.paragraph_repair_succeeded
             self._html_fallback_attempts += trace.html_fallback_attempts
             self._budget_exhausted_count += trace.budget_exhausted
+            self._transient_retry_attempts += trace.transient_retry_attempts
+            self._transient_retry_succeeded += trace.transient_retry_succeeded
 
     def snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of aggregated metrics."""
@@ -1075,5 +1107,13 @@ class RuntimeMetrics:
                     },
                     "html_fallback_attempts": self._html_fallback_attempts,
                     "budget_exhausted_count": self._budget_exhausted_count,
+                    "transient_retry": {
+                        "attempts": self._transient_retry_attempts,
+                        "succeeded": self._transient_retry_succeeded,
+                        "rescue_rate": _rate(
+                            self._transient_retry_succeeded,
+                            self._transient_retry_attempts,
+                        ),
+                    },
                 },
             }
