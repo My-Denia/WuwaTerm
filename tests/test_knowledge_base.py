@@ -2332,10 +2332,11 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
         assert quoted_admission.decision_reason == "homograph_suppressed", quoted_spans
 
     # A genuine multi-word partial title that happens to contain an everyday
-    # word is not a homograph: "Celestial Observatory" carries no ordinary-word
-    # sense in the game domain, and every matched fragment spans both words.
+    # word is not a homograph even when FTS also emits the single-token probe
+    # for that everyday word ("Celestial" at (18, 27)) alongside the multi-word
+    # title span ("Celestial Observatory" at (18, 39)) and "Observatory" (28, 39).
     title_sentence = "Tell me about the Celestial Observatory record."
-    title_spans = ((19, 40),)
+    title_spans = ((18, 27), (18, 39), (28, 39))
     title_admission = evaluate_knowledge_admission(
         title_sentence,
         [
