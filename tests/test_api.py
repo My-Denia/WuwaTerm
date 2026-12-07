@@ -1107,9 +1107,9 @@ def test_meta_exposes_provenance_without_paths_or_secrets(
     assert body["source_resource_version"] == "fixture-unavailable"
     assert body["source_changelist"] == "fixture-unavailable"
     text = response.text
-    assert "3.7.0" not in text
-    assert "3.7.8" not in text
-    assert "8975829" not in text
+    assert "3.8.0" not in text
+    assert "3.8.9" not in text
+    assert "9436312" not in text
     assert str(sample_db) not in text
     assert "terms.db" not in text
     assert "devices.db" not in text
@@ -1150,10 +1150,10 @@ def test_meta_versions_stay_null_when_the_database_did_not_record_them(
     assert body["source_resource_version"] is None
     assert body["source_changelist"] is None
     text = response.text
-    assert "3.7.0" not in text
-    assert "3.7.8" not in text
-    assert "8975829" not in text
-    assert "9218d612ad815e398e064e577e42aaf878899968" not in text
+    assert "3.8.0" not in text
+    assert "3.8.9" not in text
+    assert "9436312" not in text
+    assert "a96f6c6e87717d528a340de37374d9fc5a5ba563" not in text
 
 
 def test_meta_versions_round_trip_the_strings_stored_in_the_open_database(
@@ -1188,9 +1188,9 @@ def test_meta_versions_round_trip_the_strings_stored_in_the_open_database(
     assert body["source_changelist"] == "recorded-changelist-111"
     text = response.text
     assert "fixture-unavailable" not in text
-    assert "3.7.0" not in text
-    assert "3.7.8" not in text
-    assert "8975829" not in text
+    assert "3.8.0" not in text
+    assert "3.8.9" not in text
+    assert "9436312" not in text
 
 
 def test_dictionary_returns_authoritative_identity_matching_reviews_and_preserves_meta(

@@ -27,23 +27,17 @@ SOURCE_PROFILES = {
     "arikatsu": SourceProfile(
         name="arikatsu",
         repo_url="https://github.com/Arikatsu/WutheringWaves_Data.git",
-        pinned_commit="9218d612ad815e398e064e577e42aaf878899968",
+        pinned_commit="a96f6c6e87717d528a340de37374d9fc5a5ba563",
         layout="arikatsu_textmaps",
         sparse_paths=("README.md", "Textmaps", "BinData"),
         textmap_root="Textmaps",
         textmap_record_kind="id_content_arrays",
         version_file="README.md",
-        expected_game_version="3.7.0",
-        expected_resource_version="3.7.8",
-        expected_changelist="8975829",
-        # Re-measured on the built 3.7 candidate, not copied forward from the
-        # 3.6 note. 景燃 -> Jingran is still the only en for 景燃 and the only
-        # zh for "Jingran" (one resonator row and one speaker row). The retired
-        # 3.5 pair 穗穗 -> Suisui is still unusable: 穗穗（通讯中） -> Suisui
-        # keeps the reverse direction multi-valued. A new single-valued pair
-        # measured on this candidate, 棠宁 -> Tangning, is recorded in the
-        # data-refresh note; this check stays the pair that remained
-        # single-valued across the 3.6 to 3.7 build.
+        expected_game_version="3.8.0",
+        expected_resource_version="3.8.9",
+        expected_changelist="9436312",
+        # Re-measured on the built 3.8.0 candidate: 景燃 -> Jingran remains
+        # single-valued in both directions.
         representative_exact_hits=(("景燃", "Jingran"),),
     ),
     "dimbreath_legacy": SourceProfile(

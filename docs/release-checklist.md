@@ -287,11 +287,11 @@ release. That boundary has not moved.
 - Windows product: [v0.11.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.11.0), released independently.
 - Supported source profile: `arikatsu`
 - Supported game data version:
-  `GameVer 3.7.0 | ResVer 3.7.8 | Changelist 8975829`
+  `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
 - Pinned source repository:
   `https://github.com/Arikatsu/WutheringWaves_Data`
 - Pinned source commit:
-  `9218d612ad815e398e064e577e42aaf878899968`
+  `a96f6c6e87717d528a340de37374d9fc5a5ba563`
 - Fallback source profile: `dimbreath_legacy`
 - Fallback pinned commit:
   `e9234ffe094b2d944d16b222d31102e8ab32d954`
@@ -928,10 +928,10 @@ generated notes before publishing rather than assuming this page.
 
 - Source profile: arikatsu
 - Source repository: https://github.com/Arikatsu/WutheringWaves_Data
-- Pinned source commit: 9218d612ad815e398e064e577e42aaf878899968
-- GameVer: 3.7.0
-- ResVer: 3.7.8
-- Changelist: 8975829
+- Pinned source commit: a96f6c6e87717d528a340de37374d9fc5a5ba563
+- GameVer: 3.8.0
+- ResVer: 3.8.9
+- Changelist: 9436312
 
 ### Validation
 
