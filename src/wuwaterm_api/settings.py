@@ -131,6 +131,9 @@ DEVICE_DB_FILENAME = "devices.db"
 # Deliberately smaller than the bot's: the API is a single-owner surface and a
 # lower ceiling keeps the documented worst-case LLM concurrency small.
 DEFAULT_LLM_MAX_CONCURRENCY = 2
+DEFAULT_LLM_MAX_TRANSIENT_RETRIES = 2
+MIN_LLM_MAX_TRANSIENT_RETRIES = 0
+MAX_LLM_MAX_TRANSIENT_RETRIES = 3
 DEFAULT_LLM_CALLS_PER_MINUTE = 30
 DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
 DEFAULT_RATE_LIMIT_PER_MINUTE = 30
@@ -249,6 +252,7 @@ class _ServeNumericRaw:
     port: str = ""
     llm_timeout_seconds: str = ""
     llm_max_concurrency: str = ""
+    llm_max_transient_retries: str = ""
     llm_calls_per_minute: str = ""
     rate_limit_per_minute: str = ""
     max_body_bytes: str = ""
@@ -270,6 +274,7 @@ class ApiSettings:
     port: int = DEFAULT_PORT
     llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
     llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY
+    llm_max_transient_retries: int = DEFAULT_LLM_MAX_TRANSIENT_RETRIES
     llm_calls_per_minute: int = DEFAULT_LLM_CALLS_PER_MINUTE
     rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
@@ -301,6 +306,9 @@ class ApiSettings:
             ).strip(),
             llm_max_concurrency=(
                 os.getenv("WUWATERM_API_LLM_MAX_CONCURRENCY") or ""
+            ).strip(),
+            llm_max_transient_retries=(
+                os.getenv("WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES") or ""
             ).strip(),
             llm_calls_per_minute=(
                 os.getenv("WUWATERM_API_LLM_CALLS_PER_MINUTE") or ""
@@ -356,6 +364,12 @@ class ApiSettings:
                 DEFAULT_LLM_MAX_CONCURRENCY,
                 minimum=1,
                 maximum=64,
+            ),
+            llm_max_transient_retries=parse_int(
+                numeric_raw.llm_max_transient_retries,
+                DEFAULT_LLM_MAX_TRANSIENT_RETRIES,
+                minimum=MIN_LLM_MAX_TRANSIENT_RETRIES,
+                maximum=MAX_LLM_MAX_TRANSIENT_RETRIES,
             ),
             llm_calls_per_minute=parse_int(
                 numeric_raw.llm_calls_per_minute,
@@ -414,6 +428,12 @@ def validate_serve_numeric_settings(settings: ApiSettings) -> None:
     for name, value, minimum, maximum in (
         ("WUWATERM_API_PORT", raw.port, MIN_PORT, MAX_PORT),
         ("WUWATERM_API_LLM_MAX_CONCURRENCY", raw.llm_max_concurrency, 1, 64),
+        (
+            "WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES",
+            raw.llm_max_transient_retries,
+            MIN_LLM_MAX_TRANSIENT_RETRIES,
+            MAX_LLM_MAX_TRANSIENT_RETRIES,
+        ),
         ("WUWATERM_API_LLM_CALLS_PER_MINUTE", raw.llm_calls_per_minute, 1, 10000),
         ("WUWATERM_API_RATE_LIMIT_PER_MINUTE", raw.rate_limit_per_minute, 1, 10000),
         ("WUWATERM_API_MAX_BODY_BYTES", raw.max_body_bytes, 64, 1024 * 1024),

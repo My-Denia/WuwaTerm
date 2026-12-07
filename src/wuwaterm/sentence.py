@@ -48,7 +48,6 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
     LLMFailureDiagnostic,
     LLMTranslationError,
     extract_llm_content as _extract_llm_content,
-    has_structured_budget_signal as _has_structured_budget_signal,
     llm_error_from_response as _llm_error_from_response,
     log_llm_failure,
     require_nonblank_llm_output as _require_nonblank_llm_output,
@@ -276,6 +275,7 @@ class SentenceTranslator:
         service: TermService | None = None,
         llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
         llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
+        llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         provider_profile: ProviderProfile | None = None,
@@ -285,6 +285,7 @@ class SentenceTranslator:
         self.service = TermService(db_path) if service is None else service
         self.llm_timeout_seconds = max(0.1, float(llm_timeout_seconds))
         self.llm_max_concurrency = max(1, int(llm_max_concurrency))
+        self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
         self._en_zh_protocol = en_zh_protocol
         self._provider_profile = (
@@ -1445,6 +1446,8 @@ class SentenceTranslator:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
             if knowledge_revision is not None:
                 extra_kb_kwargs["knowledge_revision"] = knowledge_revision
+            if self.llm_max_transient_retries > 0:
+                extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
             if op_budget is None:
                 return await _call_llm_async(
                     locked_text,
@@ -1519,6 +1522,7 @@ class SentenceTranslator:
                     model_env=model_env,
                     extra_body=extra_body,
                     timeout_seconds=timeout_seconds,
+                    max_transient_retries=self.llm_max_transient_retries,
                 )
             effective_timeout = timeout_seconds
             own_rem = op_budget.own_remaining_seconds()
@@ -1539,6 +1543,7 @@ class SentenceTranslator:
                     model_env=model_env,
                     extra_body=extra_body,
                     timeout_seconds=effective_timeout,
+                    max_transient_retries=self.llm_max_transient_retries,
                 )
 
     def _call_llm_sync(
@@ -1594,6 +1599,11 @@ class SentenceTranslator:
         await self._close_llm_client()
         self._llm_client = httpx.AsyncClient(
             timeout=httpx.Timeout(self.llm_timeout_seconds),
+            limits=httpx.Limits(
+                max_connections=max(8, self.llm_max_concurrency * 2),
+                max_keepalive_connections=max(4, self.llm_max_concurrency * 2),
+                keepalive_expiry=60.0,
+            ),
             transport=self._llm_transport,
         )
         self._llm_client_loop = loop
@@ -1877,6 +1887,7 @@ async def _call_llm_async(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
+    max_transient_retries: int = 0,
 ) -> str:
     if client is not None:
         # The shared client already carries the translator's own timeout, so the
@@ -1903,6 +1914,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            max_transient_retries=max_transient_retries,
         )
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_seconds), transport=transport
@@ -1925,6 +1937,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            max_transient_retries=max_transient_retries,
         )
 
 
@@ -1982,6 +1995,7 @@ async def _call_llm_async_with_client(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
+    max_transient_retries: int = 0,
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
@@ -2065,12 +2079,21 @@ async def _call_llm_async_with_client(
         with llm_transport.activate_call_metadata(
             spec.call_metadata(effective_timeout_seconds=effective_timeout)
         ):
-            content = await llm_transport.post_chat_completion(
-                client,
-                [dict(message) for message in spec.messages],
-                purpose=spec.purpose,
-                **spec.transport_options(),
-            )
+            if max_transient_retries > 0:
+                content = await llm_transport.post_chat_completion(
+                    client,
+                    [dict(message) for message in spec.messages],
+                    purpose=spec.purpose,
+                    **spec.transport_options(),
+                    max_transient_retries=max_transient_retries,
+                )
+            else:
+                content = await llm_transport.post_chat_completion(
+                    client,
+                    [dict(message) for message in spec.messages],
+                    purpose=spec.purpose,
+                    **spec.transport_options(),
+                )
     except BaseException:
         if call_handle is not None:
             call_handle.mark_failed()

@@ -46,7 +46,6 @@ def test_reexports_are_the_same_objects():
         "BUDGET_EXHAUSTED_NOTICE",
         "TRANSLATION_UNAVAILABLE_NOTICE",
         "_llm_error_from_response",
-        "_has_structured_budget_signal",
         "_structured_llm_error_text",
         "_extract_llm_content",
     ):
