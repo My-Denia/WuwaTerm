@@ -9,10 +9,120 @@
   "consumers": {
     "web_repository": "My-Denia/WuwaTerm-Web",
     "legacy_web_revision": "6cbba41bb934d44d1dde1b94f1b50d6d845af599",
-    "split_web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+    "split_web_revision": "0f220b3fcc64eabfecd97b1b42272213abfae3e7",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
-    "split_windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47",
+    "split_windows_revision": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
     "historical_split_pins": [
+      {
+        "source_commit": "5d1435a38d9661a732e7e812f7a9a83827ad328c",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "222a59f42f5988d2e0847a403450e7a8eea3021d",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "bff23de1b2b5e140ca838bcb2f885246542fd6ca",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "c4049749b5822589a677a1b285e9ac3042d0e41b",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "2dd347829dba679fe58f5532c6625d956cdce812",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "e427847b33a7859f09e97dac703992d08178d194",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "3d61c0df7d11091712c8c57a6d357f9010386857",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "63a3ca0c09807a6300e9fd2ed11ad453e91edc29",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "1d07fcf306f2e779f7b63f74ae15c1b317f07928",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "ba1ee587ca2253ab0c8a6a77188765ea41f2dcc2",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "0b95138f2d3a6fc2c1ad06cf86b84062f8d8faa3",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "116f7fc66aa2ca681aff49e0715b2ed461279a80",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "fb658a0979e22cf4213522be46a90ef3ab3b80f2",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "6ebeacf385c4bfb59b1bf6bc27ac590ff5143757",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "ffcc74c660f478643a0197e70d21396428d96a48",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "d417fc88a19fe495418f9b2068ae2548f790df27",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "b09648e0ae79d7731484e4658740d3a430352bf0",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "5b49cd7d91f53424bd7744f842da43a78458b7f5",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "14eef7767bb844e1238b6af1daa4114e477c4123",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "25c75c4c26ff816f729f3931b4d593263e668c0e",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "532a72e2305f84ea37afd56f1866db695cf6cbfd",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
+      {
+        "source_commit": "ca8984c85ec38c52758a683da7865b1dc42aca61",
+        "web_revision": "c3c64e07d67c64adedaa551e53e1b0e31a898e0e",
+        "windows_revision": "866b6c4efc0730e19b70a2d35bbc4ecd8612af47"
+      },
       {
         "source_commit": "02c731e81c7c14e90ee7588a039b6ace43b2b552",
         "web_revision": "df0a4d0ca578f35c5cdbecf6ec9672bdbf74f5a0",
