@@ -170,19 +170,30 @@ fi
 [ -f "$code/deploy/release-layout.sh" ] \
   || refuse "$code has no deploy/release-layout.sh; advance it to a commit that has this layout first"
 code_head=$(command git -C "$code" rev-parse HEAD)
+# The release records its commit here, and the gate below only overlooks an
+# untracked one while it is a regular file holding HEAD. Anything else at that
+# path is not this migration's record and is named before any step runs: a
+# directory is invisible to `git status` and would be written into, a link
+# would be written through to whatever it names, and an empty file is what a
+# write cut off between the truncation and the content leaves.
+marker="$code/.release-commit"
+if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then
+  refuse "$marker is not a regular file; move it away and run again"
+fi
+if [ -f "$marker" ]; then
+  [ "$(cat "$marker")" = "$code_head" ] \
+    || refuse "$marker does not hold $code_head; remove it and run again"
+fi
 dirty=$(GIT_OPTIONAL_LOCKS=0 command git -C "$code" status --porcelain --untracked-files=all)
 # A run cut off after it recorded the commit and before it hid that file from git
-# leaves it untracked. Once the checkout is a release, that file is this script's
-# own when it is a regular file holding HEAD, and it is then the only entry the
-# gate overlooks: the step below installs the exclude. Anything else stays
-# refused and untouched.
-if [ "$dirty" = '?? .release-commit' ] && [ "$code" = "$rel" ] \
-    && [ -f "$rel/.release-commit" ] && [ ! -L "$rel/.release-commit" ] \
-    && [ "$(cat "$rel/.release-commit")" = "$code_head" ]; then
+# leaves it untracked. The check above proved it is a regular file holding HEAD,
+# so once the checkout is a release that entry is this script's own and is the
+# only one the gate overlooks: the step below installs the exclude.
+if [ "$dirty" = '?? .release-commit' ] && [ "$code" = "$rel" ]; then
   say "$rel/.release-commit is the commit recorded by an interrupted run; keeping it"
   dirty=""
 fi
-[ -z "$dirty" ] || refuse "$code has modifications or untracked files"
+[ -z "$dirty" ] || refuse "$code has modifications or untracked files: $dirty; move them away and run again"
 say "checkout is clean at $code_head"
 # Whatever else git ignores stays in the release and is deleted with it when it
 # is pruned. Only caches may go that way.
@@ -233,12 +244,17 @@ for item in $pending; do
   act "move shared state $item out of the release" "mv $base/$item $rel/$item" \
     mv -T "$rel/$item" "$base/$item"
 done
-# Before the links below, so git never sees them as untracked.
+# Before the links below, so git never sees them as untracked. The marker is
+# written beside it and renamed onto it, so an interruption leaves no marker
+# rather than an empty one; the exclude is merged rather than sent only when its
+# first line is missing, so a rerun completes a half-written list.
 say "record the commit in $rel/.release-commit and keep the links out of git status"
 if [ "$dry_run" -eq 0 ]; then
-  [ -f "$rel/.release-commit" ] || command git -C "$rel" rev-parse HEAD > "$rel/.release-commit"
-  grep -qx '/.release-commit' "$rel/.git/info/exclude" 2>/dev/null \
-    || release_exclude "$rel" "/data" "/state" "/state-api" "/state-web"
+  if [ ! -f "$rel/.release-commit" ]; then
+    printf '%s\n' "$code_head" > "$rel/.git/.release-commit.new"
+    mv -T "$rel/.git/.release-commit.new" "$rel/.release-commit"
+  fi
+  release_exclude "$rel" "/data" "/state" "/state-api" "/state-web"
 fi
 for item in $state_dirs; do
   if { in_pending "$item" || [ -d "$base/$item" ]; } && [ ! -L "$rel/$item" ]; then
