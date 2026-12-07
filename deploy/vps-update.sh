@@ -701,9 +701,24 @@ fi
 # it needs to know is whether each surface was RUNNING.
 #
 # A failed running-state inspect is not "known stopped". Proven absence is the
-# daemon's own "No such object" answer. Anything else is retried, and if it
-# stays unconfirmed the update refuses here, before prepare or stop, and does
-# not substitute false.
+# daemon's own missing-object answer. Anything else is retried, and if it stays
+# unconfirmed the update refuses here, before prepare or stop, and does not
+# substitute false.
+#
+# That answer is not spelled with a stable case: Docker 29 answers
+# `Error: no such object: <name>` where earlier releases printed `No such
+# object`, so a host whose legacy container had already been removed read its
+# absence as a broken daemon and refused a valid upgrade. Only the
+# missing-object phrase is folded to lower case here; a permission, daemon or
+# connection failure contains neither phrase and still reaches the refusal.
+docker_reports_missing_object() {
+  dmo_text=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$dmo_text" in
+    *"no such object"*|*"no such container"*) return 0 ;;
+  esac
+  return 1
+}
+
 capture_running_state() {
   cap_name="$1"
   cap_attempt=0
@@ -727,12 +742,10 @@ capture_running_state() {
     fi
     cap_err_text="$(cat "$cap_err" 2>/dev/null || true)"
     rm -f "$cap_err"
-    case "$cap_err_text" in
-      *"No such object"*)
-        printf '%s' false
-        return 0
-        ;;
-    esac
+    if docker_reports_missing_object "$cap_err_text"; then
+      printf '%s' false
+      return 0
+    fi
   done
   echo "refusing deployment: $cap_name running state could not be confirmed; not recording it as stopped" >&2
   exit 1
@@ -1209,17 +1222,15 @@ surface_state() {
   rm -f "$ss_err"
   set -e
   if [ "$ss_status" -ne 0 ]; then
-    case "$ss_error" in
-      *"No such object"*)
-        if [ "$ss_expected" = "absent" ]; then
-          printf '%s' absent
-          return 0
-        fi
-        echo "refusing to certify: $ss_name is absent; this deployment" >&2
-        echo "expected it $ss_expected" >&2
-        exit 1
-        ;;
-    esac
+    if docker_reports_missing_object "$ss_error"; then
+      if [ "$ss_expected" = "absent" ]; then
+        printf '%s' absent
+        return 0
+      fi
+      echo "refusing to certify: $ss_name is absent; this deployment" >&2
+      echo "expected it $ss_expected" >&2
+      exit 1
+    fi
     echo "refusing to certify: $ss_name state could not be read" >&2
     exit 1
   fi
