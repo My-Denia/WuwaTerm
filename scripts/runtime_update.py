@@ -34,6 +34,7 @@ from scripts import deployment_admission  # noqa: E402
 from scripts.deployment_manifest import (  # noqa: E402
     DataIdentity,
     ManifestError,
+    backup_sqlite,
     build_manifest,
     file_stat_identity,
     has_sqlite_sidecars,
@@ -1350,29 +1351,18 @@ def _publish_pointer(commit: str) -> None:
 
 
 def _backup_device_db(deployment_id: str) -> None:
-    source = (
-        "state-api/devices.db"
-        if ROOT == CODE_ROOT
-        else str(ROOT / "state-api" / "devices.db")
-    )
-    backup_dir = (
-        "state-api/backups"
-        if ROOT == CODE_ROOT
-        else str(ROOT / "state-api" / "backups")
-    )
-    _run(
-        [
-            os.environ.get("WUWATERM_DEPLOY_PYTHON") or "python3",
-            "scripts/deployment_manifest.py",
-            "backup-sqlite",
-            "--source",
-            source,
-            "--backup-dir",
-            backup_dir,
-            "--deployment-id",
-            deployment_id,
-        ]
-    )
+    source_path = ROOT / "state-api" / "devices.db"
+    backup_dir = ROOT / "state-api" / "backups"
+    try:
+        deployment_admission.require_root_paths(ROOT, source_path, backup_dir)
+        backup_sqlite(
+            source=source_path,
+            backup_dir=backup_dir,
+            deployment_id=deployment_id,
+        )
+    except (deployment_admission.AdmissionError, ManifestError, OSError) as exc:
+        _human(f"device backup failed: {exc}")
+        raise RuntimeUpdateError("device_backup_failed") from None
 
 
 def _prune_device_backups(deployment_id: str) -> None:
