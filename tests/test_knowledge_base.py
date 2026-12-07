@@ -2218,6 +2218,161 @@ def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_absten
     assert adm.decision_reason == "below_evidence_threshold"
 
 
+def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context():
+    """A generic English sentence must not reach lore through one everyday word.
+
+    The everyday noun ``Discord`` leaks into recall twice, from two different
+    evidence tiers, and neither used to need any game vocabulary:
+
+    1. ``partial_surface``: ``Discord`` is one token of the official title
+       ``Tacet Discord``. Trigram matching therefore reports coverage of the
+       whole title (7 of 13 chars) while the query only said the noun, so the
+       coverage/length thresholds pass on borrowed length.
+    2. ``gloss``: the same noun also appears in an unrelated entity's prose
+       description, so an FTS hit on the gloss column reaches a second entity
+       the query never named.
+
+    Both must be rejected as homographs without domain context, and both must
+    still be recallable once the query really does carry the title. The
+    everyday-word checks must also leave genuine multi-word partial titles and
+    neutral indirect descriptions alone.
+    """
+    from wuwaterm.domain_knowledge import evaluate_knowledge_admission
+
+    everyday_sentence = "We moved the group chat to Discord last week."
+    domain_sentence = "Tacet Discord spawns where Calcharo is fighting."
+
+    def partial_title_hit(
+        spans: tuple[tuple[int, int], ...],
+        *,
+        surface: str = "Tacet Discord",
+        entity_id: str = "term:tacet_discord",
+    ) -> DomainKnowledgeCandidate:
+        # "Discord" alone covers 7 of the 13 characters in "Tacet Discord".
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id,
+            source_surface=surface,
+            zh="残象",
+            en=surface,
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="fts5_trigram",
+            score=0.021,
+            matched_source_spans=spans,
+            evidence_tier="partial_surface",
+            raw_bm25=-7.9,
+            surface_coverage=7 / 13,
+            matched_char_len=7,
+            matched_probe_count=2,
+        )
+
+    def gloss_prose_hit(
+        spans: tuple[tuple[int, int], ...],
+        *,
+        surface: str = "Calcharo",
+        entity_id: str = "resonator:1301",
+        entity_type: str = "resonator",
+    ) -> DomainKnowledgeCandidate:
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id,
+            source_surface=surface,
+            zh="卡卡罗",
+            en=surface,
+            entity_type=entity_type,
+            trust_tier="official_authoritative",
+            retrieval_channel="fts5_trigram",
+            score=0.019,
+            matched_source_spans=spans,
+            evidence_tier="gloss",
+            raw_bm25=-4.4,
+            surface_coverage=0.0,
+            matched_char_len=12,
+            matched_probe_count=2,
+        )
+
+    # "group" (13, 18) plus "Discord" (27, 34) are the probes that hit Calcharo.
+    everyday_spans = ((27, 34),)
+    everyday_admission = evaluate_knowledge_admission(
+        everyday_sentence,
+        [
+            partial_title_hit(everyday_spans),
+            gloss_prose_hit(((13, 18), everyday_spans[0])),
+        ],
+    )
+    assert everyday_admission.candidates == (), everyday_admission.candidates
+    assert everyday_admission.abstained is True
+    assert everyday_admission.decision_reason == "homograph_suppressed"
+
+    # The same two tiers stay admissible when the query carries the title, and
+    # every admitted candidate remains non-locking soft context.
+    domain_spans = ((0, 13),)
+    domain_admission = evaluate_knowledge_admission(
+        domain_sentence,
+        [partial_title_hit(domain_spans), gloss_prose_hit(((27, 35), domain_spans[0]))],
+    )
+    assert domain_admission.abstained is False
+    assert {c.entity_id for c in domain_admission.candidates} == {
+        "term:tacet_discord",
+        "resonator:1301",
+    }
+    for candidate in domain_admission.candidates:
+        assert candidate.lock_eligible is False
+
+    # A quoted everyday word is still the everyday word. Both the gloss tier's
+    # whole-span scan and its individual fragments strip the quotes first, so
+    # neither "'Discord'" nor "Discord" escapes. (The partial tier judges the
+    # matched fragment alone and a quoted fragment arrives as "'Discord'", which
+    # is not a bare everyday word, so it is exercised on the gloss path.)
+    quoted_sentence = "We said 'Discord' in the standup yesterday."
+    for quoted_spans in (((8, 17),), ((9, 16),)):
+        quoted_admission = evaluate_knowledge_admission(
+            quoted_sentence, [gloss_prose_hit(quoted_spans)]
+        )
+        assert quoted_admission.abstained is True, quoted_spans
+        assert quoted_admission.decision_reason == "homograph_suppressed", quoted_spans
+
+    # A genuine multi-word partial title that happens to contain an everyday
+    # word is not a homograph even when FTS also emits the single-token probe
+    # for that everyday word ("Celestial" at (18, 27)) alongside the multi-word
+    # title span ("Celestial Observatory" at (18, 39)) and "Observatory" (28, 39).
+    title_sentence = "Tell me about the Celestial Observatory record."
+    title_spans = ((18, 27), (18, 39), (28, 39))
+    title_admission = evaluate_knowledge_admission(
+        title_sentence,
+        [
+            partial_title_hit(
+                title_spans,
+                surface="Celestial Observatory Chronicle",
+                entity_id="term:celestial_observatory_chronicle",
+            )
+        ],
+    )
+    assert title_admission.abstained is False
+    assert [c.entity_id for c in title_admission.candidates] == [
+        "term:celestial_observatory_chronicle"
+    ]
+
+    # An unrelated everyday word elsewhere in a neutral question must not
+    # suppress a gloss hit whose own matched span is a neutral description:
+    # the sentence contains "team", the matched 18 characters do not.
+    neutral_sentence = "Which team operates the nebula observatory?"
+    neutral_admission = evaluate_knowledge_admission(
+        neutral_sentence,
+        [
+            gloss_prose_hit(
+                ((24, 42),),
+                surface="Starlight Archive",
+                entity_id="lore:starlight_archive",
+                entity_type="lore",
+            )
+        ],
+    )
+    assert neutral_admission.abstained is False
+    assert [c.entity_id for c in neutral_admission.candidates] == [
+        "lore:starlight_archive"
+    ]
+
+
 def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(
     tmp_path: Path,
 ):
