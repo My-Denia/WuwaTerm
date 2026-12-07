@@ -875,6 +875,11 @@ _PARTIAL_MISMATCH_STOPWORDS: frozenset[str] = frozenset(
 _PARTIAL_MISMATCH_BRIDGE_WORDS: frozenset[str] = frozenset(
     {"of", "the", "in", "to", "for", "and", "on", "at"}
 )
+# Same shape the ``{surface zh en}`` prefix rule reads as a typed query: short
+# and unpunctuated. Kept as a local constant because ``domain_knowledge`` is the
+# pure matching module and does not import the storage layer.
+_PARTIAL_MISMATCH_TYPED_QUERY_MAX_CHARS = 40
+_PARTIAL_MISMATCH_SENTENCE_END: frozenset[str] = frozenset({".", ";", "。", "；"})
 # Punctuation and symbols that end a proper noun phrase. A neighboring word
 # across one of these is not part of the same name.
 _PARTIAL_MISMATCH_PHRASE_BREAKS: frozenset[str] = frozenset(
@@ -911,6 +916,14 @@ _PARTIAL_MISMATCH_PHRASE_BREAKS: frozenset[str] = frozenset(
         "\u3001",
     }
 )
+
+
+def _reads_as_typed_query(text: str) -> bool:
+    """Return True when ``text`` is a short typed query rather than prose."""
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > _PARTIAL_MISMATCH_TYPED_QUERY_MAX_CHARS:
+        return False
+    return not any(ch in _PARTIAL_MISMATCH_SENTENCE_END for ch in stripped)
 
 
 def _latin_content_words(value: str) -> list[str]:
@@ -1032,10 +1045,18 @@ def _is_isolated_single_token_partial_mismatch(
        (``Simulacrum of the Heart``), and none of that phrase's other
        capitalized words is the unmatched content word of the candidate.
 
+    A short, unpunctuated query is exempt, because that is a player typing
+    words rather than prose: the same shape the ``{surface zh en}`` prefix rule
+    treats as a typed query. Announcement text and dialogue lines carry a
+    sentence terminator or run longer than 40 characters, so the rule still
+    applies everywhere the borrowed-coverage shape actually occurs.
+
     A surface whose own distinguishing word appears in the surrounding phrase
     (``Order of the Deep`` -> ``Order of the Deep Acolyte``) keeps its recall,
     as does a short typed abbreviation (``Rejuv``) and any multi-probe match.
     """
+    if _reads_as_typed_query(text):
+        return False
     surface = candidate.source_surface.strip()
     if not surface or has_cjk(surface):
         return False

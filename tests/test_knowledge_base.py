@@ -2716,7 +2716,7 @@ def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
         is False
     )
     # The phrase's own capitalized words carry the distinguishing word.
-    qin_text = "Qin Heart trial"
+    qin_text = "Qin Heart trial began."
     assert (
         _is_isolated_single_token_partial_mismatch(
             qin_text,
@@ -2736,7 +2736,7 @@ def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
         is False
     )
     # A multi-word matched fragment is a real title match, not a borrowed word.
-    deep_text = "Order of the Deep"
+    deep_text = "Search the Order of the Deep for clues."
     assert (
         _is_isolated_single_token_partial_mismatch(
             deep_text,
@@ -2745,6 +2745,17 @@ def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
                 entity_id="term:order_deep_acolyte",
             ),
             [_span_of(deep_text, "Order of the Deep")],
+        )
+        is False
+    )
+    # A short, unpunctuated typed query is player input, not prose, and is
+    # judged by the same query shape the surface prefix rule uses.
+    typed_text = "Ancient Blade boost now"
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            typed_text,
+            _partial_surface_candidate("Blade Relic", entity_id="weapon:9991"),
+            [_span_of(typed_text, "Blade")],
         )
         is False
     )
