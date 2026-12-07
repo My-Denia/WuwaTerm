@@ -1280,7 +1280,7 @@ def test_build_database_excludes_cleaned_noise_and_keeps_schema_v2(
     }
     root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
     (root / "README.md").write_text(
-        "# WW_Data\n\n> Game Version: 3.7.0</br>\n> Resource Version: 3.7.8</br>\n> Changelist: 8975829\n",
+        "# WW_Data\n\n> Game Version: 3.8.0</br>\n> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n",
         encoding="utf-8",
     )
     (root / "BinData" / "speaker").mkdir()

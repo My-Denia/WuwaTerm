@@ -5,8 +5,8 @@
 Primary source:
 
 - `https://github.com/Arikatsu/WutheringWaves_Data`
-- pinned commit: `9218d612ad815e398e064e577e42aaf878899968`
-- pinned version: `GameVer 3.7.0 | ResVer 3.7.8 | Changelist 8975829`
+- pinned commit: `a96f6c6e87717d528a340de37374d9fc5a5ba563`
+- pinned version: `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
 
 Both source profiles, with their pinned commits, are defined in
 `src/wuwaterm/constants.py`.
@@ -114,13 +114,10 @@ remain ignored and are not distributed.
 ## Refresh Checks
 
 `景燃 -> Jingran` remains the required representative exact check. It was
-re-measured on the built 3.7 candidate and is still single-valued in both
-directions. The 3.5 pair `穗穗 -> Suisui` stays retired: `穗穗（通讯中） -> Suisui`
-still makes the reverse direction multi-valued. A pair that is new at 3.7 and
-single-valued both ways on that same candidate is `棠宁 -> Tangning`; it is the
-measured new-term sample, not a second required check. A representative pair
-must stay single-valued in both directions in the built database; pick or keep
-it by measuring the candidate, not by reading upstream release notes.
+re-measured on the built 3.8.0 candidate and is still single-valued in both
+directions, as is `棠宁 -> Tangning`. A representative pair must stay
+single-valued in both directions in the built database; pick or keep it by
+measuring the candidate, not by reading upstream release notes.
 Offline candidate verification proves the source and DB content; it does not
 prove that a VPS is running that DB. After a deployment, the
 immutable deployment manifest records the DB hash and provenance. A live

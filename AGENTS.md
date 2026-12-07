@@ -94,8 +94,9 @@ Full validation runs on CI.
   shipping low-value diffs.
 - Keep bot and API as separate processes. Do not add microservices,
   Kubernetes, Redis, Kafka, or PostgreSQL. Do not redo the v0.4.0 open-source
-  productization campaign. Do not bump game data unless production provenance
-  disagrees with the release.
+  productization campaign. Keep pinned game data up to date with verified
+  upstream WutheringData releases after validating DB integrity and curated
+  alias compatibility.
 - Do not send test messages to Telegram chats, groups, or channels; API/Web
   probes, `getMe`, and natural telemetry are allowed.
 - Do not assume a large Telegram channel fails translation because of rate
