@@ -1,11 +1,16 @@
-# Retention for data/deployment-backups. POSIX sh, sourced by deploy/vps-update.sh.
+# Retention for data/deployment-backups and state-api/backups. POSIX sh,
+# sourced by deploy/vps-update.sh.
 #
-# A full deployment writes up to four files there, each named by its deployment
-# id, <UTC time>-<pid> (YYYYmmddTHHMMSSZ-<pid>; `deployment_id` in vps-update.sh):
+# A full deployment writes up to four files in data/deployment-backups, each
+# named by its deployment id, <UTC time>-<pid> (YYYYmmddTHHMMSSZ-<pid>;
+# `deployment_id` in vps-update.sh):
 #   terms.<id>.<sha256>.db      the terminology database it replaced
 #   knowledge.<id>.<sha256>.db  the companion knowledge database it replaced (when active)
 #   db-diff.<id>.json           what its candidate changed in that database
 #   <id>.deploy_commit          the commit pointer it replaced
+# And state-api/backups stores independent disaster-recovery/audit hot-backup
+# snapshots of state-api/devices.db:
+#   devices.<id>.<sha256>.db    hot backup of state-api/devices.db
 # A snapshot is every such file that shares one id. Any other name, a symlink and
 # a directory are not snapshot files: they are never counted and never touched.
 
@@ -13,7 +18,7 @@
 # or fail when NAME is not one.
 backup_snapshot_id() {
   case "$1" in
-    terms.*.db|knowledge.*.db)
+    terms.*.db|knowledge.*.db|devices.*.db)
       bs_rest=${1#*.}
       bs_rest=${bs_rest%.db}
       bs_id=${bs_rest%.*}
