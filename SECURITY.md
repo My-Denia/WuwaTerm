@@ -12,11 +12,12 @@ deployed them. Security reports are read and handled best-effort — please read
 Fixes are made on `main` and ship in the next release. Only the latest published
 release line receives them; earlier tags are historical and get nothing.
 
-The latest published release is v0.18.0; 0.18.x is the currently supported line.
+The latest published release is v0.19.0; 0.19.x is the currently supported line.
 
 | Version | Supported |
 |---|---|
-| 0.18.x | Yes |
+| 0.19.x | Yes |
+| 0.18.x | No |
 | 0.17.x | No |
 | 0.16.x | No |
 | 0.15.x | No |
