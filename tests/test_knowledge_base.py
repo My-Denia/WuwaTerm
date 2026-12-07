@@ -27,6 +27,7 @@ from wuwaterm.knowledge_builder import (
     AliasSpec,
     EntitySpec,
     KnowledgeBuildError,
+    RelationSpec,
     build_knowledge_database,
     build_knowledge_database_atomic,
     clean_kb_text,
@@ -2427,6 +2428,328 @@ def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjace
         assert by_id["weapon:cjk_blade"].lock_eligible is False
 
         assert "weapon:latin_mid_blade" not in by_id, hits
+
+
+def _span_of(text: str, needle: str) -> tuple[int, int]:
+    start = text.index(needle)
+    return start, start + len(needle)
+
+
+def _partial_surface_candidate(
+    surface: str,
+    *,
+    entity_id: str,
+    zh: str = "占位",
+    matched_source_spans: tuple[tuple[int, int], ...] = (),
+    matched_probe_count: int = 1,
+    graph_anchor_count: int = 0,
+) -> DomainKnowledgeCandidate:
+    return DomainKnowledgeCandidate(
+        entity_id=entity_id,
+        source_surface=surface,
+        zh=zh,
+        en=surface,
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="fts5_trigram",
+        score=0.02,
+        matched_source_spans=matched_source_spans,
+        evidence_tier="partial_surface",
+        raw_bm25=-7.5,
+        surface_coverage=0.5,
+        matched_char_len=5,
+        matched_probe_count=matched_probe_count,
+        graph_anchor_count=graph_anchor_count,
+    )
+
+
+def test_one_word_of_a_longer_proper_noun_phrase_injects_no_neighbor_entities(
+    tmp_path: Path,
+):
+    """``Heart`` inside ``Simulacrum of the Heart`` must not reach other titles.
+
+    Three unrelated titles each contain the plain word the chapter name happens
+    to share: ``Heartpour``, ``Qin Heart``, ``Heart Realm``. A trigram hit on
+    the shared word reports coverage borrowed from those titles, while the title
+    words that would identify them (``pour``, ``qin``, ``realm``) never appear in
+    the paragraph. The real chapter name in the same paragraph keeps its recall.
+    """
+    kb_path = tmp_path / "proper_noun_phrase_kb.db"
+    rev = "e" * 64
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec(
+                entity_id="term:heartpour",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9301",
+                zh="饮心",
+                en="Heartpour",
+            ),
+            EntitySpec(
+                entity_id="term:qin_heart",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9302",
+                zh="琴心",
+                en="Qin Heart",
+            ),
+            EntitySpec(
+                entity_id="term:heart_realm",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9303",
+                zh="心域",
+                en="Heart Realm",
+            ),
+            EntitySpec(
+                entity_id="term:simulacrum_nexus",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9304",
+                zh="拟像中枢",
+                en="Simulacrum Nexus",
+            ),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+    )
+    paragraph = (
+        "Version 3.7 opens the Simulacrum of the Heart, a new chapter deep in the "
+        "Simulacrum Nexus. Resonators who clear it earn Echo drops during the "
+        "Waking Moon Festival."
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        hits = {c.entity_id: c for c in reader.query(paragraph)}
+
+    assert "term:heartpour" not in hits, hits
+    assert "term:qin_heart" not in hits, hits
+    assert "term:heart_realm" not in hits, hits
+    # The chapter the paragraph really names keeps its recall, and every
+    # admitted candidate stays non-locking soft context.
+    assert "term:simulacrum_nexus" in hits
+    for candidate in hits.values():
+        assert candidate.lock_eligible is False
+
+
+def test_multi_word_and_graph_anchored_partial_recall_survive(tmp_path: Path):
+    """The tighter shapes must leave genuine partial recall alone."""
+    kb_path = tmp_path / "partial_recall_kb.db"
+    rev = "f" * 64
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec(
+                entity_id="term:order_deep_acolyte",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9402",
+                zh="深海侍祭之令",
+                en="Order of the Deep Acolyte",
+            ),
+            EntitySpec(
+                entity_id="term:qin_heart",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9404",
+                zh="琴心",
+                en="Qin Heart",
+            ),
+            EntitySpec(
+                entity_id="term:heart_realm",
+                entity_type="term",
+                source_file="BinData/knowledge/story.json",
+                source_id="9405",
+                zh="心域",
+                en="Heart Realm",
+            ),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[
+            RelationSpec(
+                src_entity_id="term:qin_heart",
+                relation_type="related_to",
+                dst_entity_id="term:heart_realm",
+                source_file="BinData/knowledge/story.json",
+                evidence_key="rel:qin_heart",
+            ),
+            RelationSpec(
+                src_entity_id="term:heart_realm",
+                relation_type="related_to",
+                dst_entity_id="term:qin_heart",
+                source_file="BinData/knowledge/story.json",
+                evidence_key="rel:heart_realm",
+            ),
+        ],
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        # A genuine multi-word partial title still recalls with several probes.
+        partial_hits = {c.entity_id: c for c in reader.query("Order of the Deep")}
+        assert "term:order_deep_acolyte" in partial_hits
+        assert partial_hits["term:order_deep_acolyte"].evidence_tier == (
+            "partial_surface"
+        )
+        assert partial_hits["term:order_deep_acolyte"].matched_probe_count >= 2
+
+        # A 1-hop graph anchor still admits a single-token partial hit: the
+        # paragraph names ``Heart Realm`` and ``Heart`` reaches its neighbour.
+        anchored = {
+            c.entity_id: c
+            for c in reader.query(
+                "The Heart Realm anomalies returned, and the Simulacrum of the "
+                "Heart is next."
+            )
+        }
+        assert "term:heart_realm" in anchored
+        assert "term:qin_heart" in anchored, anchored
+        assert anchored["term:qin_heart"].graph_anchor_count >= 1
+        assert anchored["term:qin_heart"].lock_eligible is False
+
+
+def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
+    """The rejection shape is structural, not a word list."""
+    from wuwaterm.domain_knowledge import (
+        _is_isolated_single_token_partial_mismatch,
+        evaluate_knowledge_admission,
+    )
+
+    chapter = "The Simulacrum of the Heart chapter is open."
+    heart_span = (_span_of(chapter, "Heart"),)
+
+    # 1-4 all hold: one probe, two content words, one of them unmatched, and the
+    # matched word is only one token of a longer capitalized proper name.
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            chapter,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            list(heart_span),
+        )
+        is True
+    )
+    # No graph anchor in this shape.
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            chapter,
+            _partial_surface_candidate(
+                "Qin Heart",
+                entity_id="term:qin_heart",
+                graph_anchor_count=1,
+            ),
+            list(heart_span),
+        )
+        is False
+    )
+    # A second probe is cross-confirmation and keeps the hit.
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            chapter,
+            _partial_surface_candidate(
+                "Qin Heart", entity_id="term:qin_heart", matched_probe_count=2
+            ),
+            list(heart_span),
+        )
+        is False
+    )
+    # A single-content-word surface has no unmatched distinguishing word.
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            chapter,
+            _partial_surface_candidate("Heartpour", entity_id="term:heartpour"),
+            list(heart_span),
+        )
+        is False
+    )
+    # The phrase's own capitalized words carry the distinguishing word.
+    qin_text = "Qin Heart trial began."
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            qin_text,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            [_span_of(qin_text, "Heart")],
+        )
+        is False
+    )
+    # A lone capitalized word is not embedded in a longer proper name.
+    lone_text = "We finally reached the Heart."
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            lone_text,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            [_span_of(lone_text, "Heart")],
+        )
+        is False
+    )
+    # A sentence-initial stopword is not a name word, so a capitalized word
+    # right after it stands alone rather than inside a proper-noun phrase.
+    sentence_text = "The Heart is open."
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            sentence_text,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            [_span_of(sentence_text, "Heart")],
+        )
+        is False
+    )
+    # Mixed-script prose does not glue a Latin word to a neighboring name: only
+    # a plain space joins two words of one proper name, so CJK gaps break it.
+    mixed_text = "今天 Rover 去打副本拿到 Heart 道具。"
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            mixed_text,
+            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
+            [_span_of(mixed_text, "Heart")],
+        )
+        is False
+    )
+    # A multi-word matched fragment is a real title match, not a borrowed word.
+    deep_text = "Search the Order of the Deep for clues."
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            deep_text,
+            _partial_surface_candidate(
+                "Order of the Deep Acolyte",
+                entity_id="term:order_deep_acolyte",
+            ),
+            [_span_of(deep_text, "Order of the Deep")],
+        )
+        is False
+    )
+    # A short, unpunctuated typed query is player input, not prose, and is
+    # judged by the same query shape the surface prefix rule uses.
+    typed_text = "Ancient Blade boost now"
+    assert (
+        _is_isolated_single_token_partial_mismatch(
+            typed_text,
+            _partial_surface_candidate("Blade Relic", entity_id="weapon:9991"),
+            [_span_of(typed_text, "Blade")],
+        )
+        is False
+    )
+
+    # The same four conditions reject through the unified admission gate and
+    # report a non-homograph evidence decision.
+    admission = evaluate_knowledge_admission(
+        chapter,
+        [
+            _partial_surface_candidate(
+                "Qin Heart",
+                entity_id="term:qin_heart",
+                matched_source_spans=heart_span,
+            )
+        ],
+        reference_surfaces=("Resonator",),
+    )
+    assert admission.abstained is True
+    assert admission.decision_reason == "below_evidence_threshold"
 
 
 def test_curated_aliases_structural_derivations_and_context_disambiguation(
