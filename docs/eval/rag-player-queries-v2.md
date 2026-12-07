@@ -133,3 +133,53 @@
 - 现有 `scripts/eval_rag_offline.py` 的无答案口径按 `case.category == "unanswerable"` 或「`not answerable` 且 `forbidden_entity_ids` 为空」归类，因此 `hard_negative_unanswerable` 与 `out_of_domain_unanswerable` 会自然落入无答案口径；`homograph_common_word` 与 `ambiguous_shorthand_disambiguation` 因带禁止实体，会落入禁止实体口径。分层报告按 `category` 分组输出，无需改动脚本即可读出八层细分。
 - `ambiguous_shorthand_disambiguation` 的 Top-1 消歧率、`Prompt Precision` 与 v2 专用门槛的判定，由后续 PR 在评估脚本中补充；本 PR 不修改评估脚本，也不产生任何 v2 指标数字。
 - 本文档中的门槛在该首次运行之前保持冻结。首次运行完成后，真实数值与证据指纹（数据提交 SHA、评估实现 SHA、KB 指纹、运行环境）在同一文档的追加章节记录，不回改本预注册章节。
+
+## 首次运行记录与后续更新
+
+本节在预注册章节冻结之后追加，不回改上文任何门槛、分层定义、SHA-256 或构建协议。
+
+### 首次全矩阵运行
+
+同一 workflow `.github/workflows/rag-offline-bench.yml` 在 `main` 上手动触发，输入为 `model_preset=all`、`dataset=real`，其余取默认值（`dim=auto`、`quantization=int8`、`iterations=5`）；四个矩阵 job 与 `Resolve benchmark matrix` 全部成功，无重试、无跳过。
+
+| 项目 | 值 |
+| --- | --- |
+| GitHub Actions run | [47697725587](https://github.com/My-Denia/WuwaTerm/actions/runs/47697725587) |
+| 触发到结束（UTC） | `2026-12-06T20:27:13Z` → `21:28:29Z`（61 min） |
+| 基准 `main` SHA | `3d61c0df7d11091712c8c57a6d357f9010386857` |
+| 冻结用例文件 | `tests/fixtures/rag-player-queries-v2.json`（SHA-256 `7dd410b1…`，与上文冻结值一致） |
+| 样本 / 可回答 / 不可回答 | 200 / 125 / 75 |
+| `WutheringData` 提交 | `9218d612ad815e398e064e577e42aaf878899968` |
+| `terms_db_revision` | `735111904769eeb88aad01fb22f1928d5cf344caef2471f065885ccb8d96e990` |
+| 运行环境 | Python `3.11.18`，`ubuntu-latest`，4 vCPU |
+
+`lexical_graph` 臂在本集上的总体检索质量：
+
+| 指标 | 值 | 95% 区间 | 预注册门槛 | 结果 |
+| --- | ---: | --- | ---: | --- |
+| `Recall@3` | **75.87%** | [69.20%, 82.53%] | ≥ 65.0% | 达标 |
+| `nDCG@10` | **65.06%** | [59.49%, 70.36%] | ≥ 55.0% | 达标 |
+| `MRR` | **66.25%** | [59.53%, 72.89%] | — | — |
+| `Prompt Precision` | 28.60% | — | ≥ 75.0% | 未达标 |
+
+其余分桶、查询延迟、峰值 RSS 与逐条门槛的达标情况见 [Wave 1 离线三臂对比](./rag-wave1-comparison.md) 第四节（表 `4.1`–`4.4` 与节末门槛对照表）。首次运行在两条 0% 硬门禁上未达标：`homograph_common_word` 提示词误注入 `3/25`（12.00%，触发 `hw-18`、`hw-21`、`hw-22` 的 `Focus`、`Resolution`、`badge`）与 `ambiguous_shorthand_disambiguation` 禁止实体注入 `3/25`（12.00%）；无答案提示词误注入 `3/50`（6.00%）达标但未达 5% 目标值。
+
+### 后续更新：同形词硬门禁已归零
+
+[PR #394](https://github.com/My-Denia/WuwaTerm/pull/394)（合并提交 `222a59f4`）要求日常词的 `partial_surface` 与 `gloss` 命中必须带领域上下文，并在同一次改动里补齐六个日常英文词面。它在真实库上重跑了同一套离线评估，结果：
+
+| 指标 | #394 之前 | #394 之后 |
+| --- | ---: | ---: |
+| `homograph_common_word` 提示词误注入（25 条） | 3/25（12.00%） | **0/25（0.0%）** |
+| `homograph_common_word` 查询误命中（25 条） | 8/25（32.00%） | 1/25（4.00%） |
+| 禁止实体提示词注入 | 6/53（11.32%） | 3/53（5.66%） |
+| `Prompt Precision` | 28.60% | 28.99% |
+| 总体 `Recall@3` | 75.87% | **75.87%（不变）** |
+| 总体 `nDCG@10` | 65.06% | **65.06%（不变）** |
+| 总体 `MRR` | 66.25% | **66.25%（不变）** |
+| 无答案提示词误注入（50 条） | 3/50（6.00%） | 3/50（6.00%，不变） |
+
+同一改动在 v1 数据集上全部指标不变（`Recall@3` 73.10%、`nDCG@10` 70.23%、`MRR` 90.10%、同形词两阶段 0/20）。`hw-18`、`hw-21`、`hw-22` 现在全部拒答；剩下的一条 `homograph_common_word` 查询命中是 `hw-06`，属既有的 CJK `exact_alias`（`战队`），由查询自身的领域标记触发，与本次改动的两级证据无关。
+
+`ambiguous_shorthand_disambiguation` 不随这次改动变化：#394 的验证记录写的是 Top-1 与禁止实体提示词注入两项均与改动前相同；首次运行在 `lexical_graph` 上记的是 Top-1 消歧 `14/25`（56.00%，低于 80.0% 门槛）、禁止实体注入 `3/25`（12.00%，触发 `amb-12`、`amb-15`、`amb-21`，同名武器在长刃上的图谱近邻）。`Prompt Precision` 与 75.0% 门槛相差一个量级，该门槛在预注册时没有基线值，需要按指标定义重新标定，而不是当成某一臂的缺陷。这三项都还需要独立改动，不在本次记录范围内。
+
