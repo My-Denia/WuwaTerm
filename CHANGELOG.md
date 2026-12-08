@@ -28,9 +28,9 @@ does not distribute generated game data or generated SQLite databases.
   and `contracts/**`. The removed code and its documentation stay in git
   history at `v0.19.0` and earlier.
 - `docs/eval/` keeps its records and gains an index that marks which harnesses
-  are retired, which RAG baseline still runs, and what shipped from the retired
-  research (`wuwaterm.structural_checks`, `wuwaterm.attribution_candidates`) —
-  including the two frozen fixtures the accepted ADRs cite.
+  are retired and what shipped from the retired research
+  (`wuwaterm.structural_checks`, `wuwaterm.attribution_candidates`) — including
+  the two frozen fixtures the accepted ADRs cite.
 
 ### Dead Code Removal
 
