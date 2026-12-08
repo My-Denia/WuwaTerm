@@ -13,7 +13,7 @@ from wuwaterm.application import (
     review_pair,
 )
 from wuwaterm.db import connect, initialize, insert_records
-from wuwaterm.lookup import TermService
+from wuwaterm.lookup import ReviewSnapshot, TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.review import (
     CHOICE_NOT_A_TERM,
@@ -121,31 +121,28 @@ def test_review_classified_as_domain_core():
 
 def test_dictionary_fields_come_from_the_same_term_service_read(sample_db):
     inner = _service(sample_db)
+    base = inner.review_snapshot()
     calls: list[str] = []
 
     class Probe:
-        def metadata(self):
-            calls.append("metadata")
-            data = dict(inner.metadata())
+        def review_snapshot(self) -> ReviewSnapshot:
+            calls.append("review_snapshot")
+            data = dict(base.metadata)
             data["schema_version"] = "snap-schema"
             data["source_commit"] = "snap-commit"
-            return data
-
-        def term_count(self):
-            calls.append("term_count")
-            return 4242
-
-        def entries(self):
-            calls.append("entries")
-            return inner.entries()
+            return ReviewSnapshot(
+                metadata=data,
+                entries=base.entries,
+                revision=base.revision,
+                derived_cache=base.derived_cache,
+            )
 
     report = review_pair(Probe(), "今汐拿到了声骸。", "Jinhsi got an Echo.", "en")
     assert report.dictionary.schema_version == "snap-schema"
     assert report.dictionary.source_commit == "snap-commit"
-    assert report.dictionary.term_count == 4242
-    assert calls[0] == "metadata"
-    assert calls[1] == "term_count"
-    assert "entries" in calls
+    assert report.dictionary.term_count == base.term_count
+    assert report.dictionary.revision is None
+    assert calls == ["review_snapshot"]
 
 
 def test_revisions_are_utf8_sha256_of_submitted_strings(sample_db):
@@ -629,18 +626,6 @@ def test_review_v1_cached_index_matches_bruteforce_parity(tmp_path):
         conn.commit()
     service = TermService(db_path)
 
-    class StubWithoutSnapshot:
-        def metadata(self):
-            return service.metadata()
-
-        def term_count(self):
-            return service.term_count()
-
-        def entries(self):
-            return service.entries()
-
-    stub = StubWithoutSnapshot()
-
     def bruteforce_v1(source: str, target: str, direction: str, resolutions=()):
         metadata = service.metadata()
         entries = service.entries()
@@ -723,8 +708,6 @@ def test_review_v1_cached_index_matches_bruteforce_parity(tmp_path):
         # First call warms snapshot _ReviewIndex cache; second reuses cached index.
         actual_first = review_pair(service, source, target, direction, resolutions=resolutions, review_version="review-v1")
         actual_cached = review_pair(service, source, target, direction, resolutions=resolutions, review_version="review-v1")
-        actual_stub = review_pair(stub, source, target, direction, resolutions=resolutions, review_version="review-v1")
         assert actual_first == expected
         assert actual_cached == expected
-        assert actual_stub == expected
 

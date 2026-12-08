@@ -347,15 +347,6 @@ def _coerce_resolution_context(item: object) -> ReviewResolutionContext:
     )
 
 
-def _dictionary_snapshot(service: TermService) -> ReviewDictionary:
-    metadata = service.metadata()
-    return ReviewDictionary(
-        schema_version=metadata.get("schema_version"),
-        source_commit=metadata.get("source_commit"),
-        term_count=service.term_count(),
-    )
-
-
 def _canonical_json(value: object) -> bytes:
     return json.dumps(
         value,
@@ -1960,19 +1951,13 @@ def _review_pair_v1(
     target = _validate_side("target", target)
     direction = _validate_direction(direction)
     parsed_resolutions = tuple(_coerce_resolution(item) for item in resolutions)
-    if hasattr(service, "review_snapshot"):
-        snapshot = service.review_snapshot()
-        dictionary = ReviewDictionary(
-            schema_version=snapshot.metadata.get("schema_version"),
-            source_commit=snapshot.metadata.get("source_commit"),
-            term_count=snapshot.term_count,
-        )
-        review_index = _review_index_for(snapshot)
-    else:
-        dictionary = _dictionary_snapshot(service)
-        review_index = _ReviewIndex.build(
-            service.entries(), reference_only_sources=frozenset()
-        )
+    snapshot = service.review_snapshot()
+    dictionary = ReviewDictionary(
+        schema_version=snapshot.metadata.get("schema_version"),
+        source_commit=snapshot.metadata.get("source_commit"),
+        term_count=snapshot.term_count,
+    )
+    review_index = _review_index_for(snapshot)
     surfaces = review_index.surfaces
     mentions = review_index.collect_mentions(source)
     source_sentences = _sentence_ranges(source)
