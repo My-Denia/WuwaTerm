@@ -19,7 +19,9 @@ from wuwaterm.constants import (  # noqa: E402
 from wuwaterm.domain_knowledge import TRUST_TIERS  # noqa: E402
 from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
+    derive_cjk_leading_stem_ngrams,
     read_terms_db_source_commit,
+    read_terms_db_surfaces,
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
@@ -154,35 +156,76 @@ def _metadata_errors(
 
 def _expected_index_entries(
     conn: sqlite3.Connection,
-) -> tuple[set[tuple[str, str, str]], set[tuple[str, str]]]:
-    """Derive exact expected ``kb_short_ngrams`` and ``kb_fts_trigram`` keys."""
-    expected_short: set[tuple[str, str, str]] = set()
+    *,
+    terms_surfaces: frozenset[str] | None = None,
+) -> tuple[
+    set[tuple[str, str, str]],
+    set[tuple[str, str, str]],
+    set[tuple[str, str]],
+]:
+    """Derive required/allowed ``kb_short_ngrams`` and expected ``kb_fts_trigram`` keys."""
+    base_short: set[tuple[str, str, str]] = set()
     expected_fts: set[tuple[str, str]] = set()
+    kb_existing: set[str] = set()
+    entity_triples: list[tuple[str, str, str]] = []
 
     def register(entity_id: str, surface: str) -> None:
         norm = normalize_text(surface)
         if not norm:
             return
         if 1 <= len(norm) <= 2:
-            expected_short.add((norm, entity_id, surface))
+            base_short.add((norm, entity_id, surface))
+            kb_existing.add(norm)
         if len(norm) >= 3 or len(surface.strip()) >= 3:
             expected_fts.add((entity_id, surface))
 
-    for row in conn.execute("SELECT entity_id, zh, en FROM kb_entities"):
+    for row in conn.execute("SELECT entity_id, entity_type, zh, en FROM kb_entities"):
         eid = str(row["entity_id"])
-        register(eid, str(row["zh"]))
-        register(eid, str(row["en"]))
+        zh = str(row["zh"])
+        en = str(row["en"])
+        entity_triples.append((eid, str(row["entity_type"]), zh))
+        for val in (zh, en):
+            if norm := normalize_text(val):
+                kb_existing.add(norm)
+        register(eid, zh)
+        register(eid, en)
     for row in conn.execute(
-        "SELECT entity_id, alias_surface FROM kb_aliases "
-        "WHERE trust_tier != 'community_curated' "
-        "AND alias_kind NOT LIKE '%\\_ctx' ESCAPE '\\'"
+        "SELECT entity_id, alias_surface, alias_kind, trust_tier FROM kb_aliases"
     ):
-        register(str(row["entity_id"]), str(row["alias_surface"]))
+        surf = str(row["alias_surface"])
+        if norm := normalize_text(surf):
+            kb_existing.add(norm)
+        if str(row["trust_tier"]) != "community_curated" and not str(
+            row["alias_kind"]
+        ).endswith("_ctx"):
+            register(str(row["entity_id"]), surf)
 
-    return expected_short, expected_fts
+    if terms_surfaces is not None:
+        stem_short = {
+            (ng, eid, surf)
+            for ng, _len, eid, surf, _lang in derive_cjk_leading_stem_ngrams(
+                entity_triples,
+                existing_surfaces=kb_existing | terms_surfaces,
+            )
+        }
+        required_short = base_short | stem_short
+        return required_short, required_short, expected_fts
+
+    stem_short_no_terms = {
+        (ng, eid, surf)
+        for ng, _len, eid, surf, _lang in derive_cjk_leading_stem_ngrams(
+            entity_triples,
+            existing_surfaces=kb_existing,
+        )
+    }
+    return base_short, base_short | stem_short_no_terms, expected_fts
 
 
-def _index_queryability_errors(conn: sqlite3.Connection) -> list[str]:
+def _index_queryability_errors(
+    conn: sqlite3.Connection,
+    *,
+    terms_surfaces: frozenset[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     bad_tier_rows = conn.execute(
         "SELECT DISTINCT trust_tier FROM kb_entities"
@@ -209,7 +252,9 @@ def _index_queryability_errors(conn: sqlite3.Connection) -> list[str]:
             f"expected {len(sample_ngram)})"
         )
 
-    expected_short, expected_fts = _expected_index_entries(conn)
+    required_short, allowed_short, expected_fts = _expected_index_entries(
+        conn, terms_surfaces=terms_surfaces
+    )
     actual_fts: set[tuple[str, str]] = set()
     fts_probe_candidates: list[tuple[str, str]] = []
     for row in conn.execute(
@@ -228,8 +273,8 @@ def _index_queryability_errors(conn: sqlite3.Connection) -> list[str]:
                 fts_probe_candidates.append((eid, cleaned_field))
                 break
 
-    missing_short = expected_short - actual_short
-    extra_short = actual_short - expected_short
+    missing_short = required_short - actual_short
+    extra_short = actual_short - allowed_short
     if missing_short:
         errors.append(
             f"kb_short_ngrams missing {len(missing_short)} expected entry(ies) "
@@ -281,8 +326,8 @@ def _index_queryability_errors(conn: sqlite3.Connection) -> list[str]:
             except sqlite3.Error as exc:
                 errors.append(f"kb_fts_trigram query failed: {exc}")
 
-    if expected_short and not missing_short and not bad_ngram_rows:
-        probe_ngram, probe_eid, _probe_surface = min(expected_short)
+    if required_short and not missing_short and not bad_ngram_rows:
+        probe_ngram, probe_eid, _probe_surface = min(required_short)
         try:
             hits = {
                 str(row["entity_id"])
@@ -339,6 +384,7 @@ def verify_knowledge_database(
     """Verify structure, constraints, FKs, revision/source binding and lexical indexes."""
     resolved_expected = expected_terms_db_revision
     resolved_source_commit: str | None = None
+    terms_surfaces: frozenset[str] | None = None
     if expected_source_commit is not None:
         try:
             resolved_source_commit = validate_source_commit(
@@ -358,6 +404,7 @@ def verify_knowledge_database(
         resolved_expected = computed
         try:
             terms_source_commit = read_terms_db_source_commit(terms_db_path)
+            terms_surfaces = read_terms_db_surfaces(terms_db_path)
         except KnowledgeBuildError as exc:
             raise VerificationError(str(exc)) from exc
         if (
@@ -419,7 +466,7 @@ def verify_knowledge_database(
         if not counts:
             errors.append("kb_entities is empty")
 
-        errors.extend(_index_queryability_errors(conn))
+        errors.extend(_index_queryability_errors(conn, terms_surfaces=terms_surfaces))
 
     if errors:
         raise VerificationError("; ".join(errors))

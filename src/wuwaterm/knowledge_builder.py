@@ -15,7 +15,7 @@ import re
 import sqlite3
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -91,6 +91,17 @@ _MAX_GLOSS_SCALARS = 240
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
 _ASCII_ALNUM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'-]*$")
 _DERIVED_WEAPON_FORBIDDEN_CHARS: frozenset[str] = frozenset("的之")
+_STEM_ALLOWED_ENTITY_TYPES: frozenset[str] = frozenset(
+    {
+        "term",
+        "area",
+        "monster",
+        "resonator",
+        "weapon",
+        "sonata_fetter",
+        "country",
+    }
+)
 
 # Ordinary English single words that collide with curated player slang or short
 # weapon/echo/sonata names; any alias matching this set is automatically forced
@@ -858,6 +869,33 @@ def _assert_distinct_terms_and_kb_paths(
         )
 
 
+def derive_cjk_leading_stem_ngrams(
+    entities: Iterable[tuple[str, str, str]],
+    *,
+    existing_surfaces: Collection[str] = (),
+) -> list[tuple[str, int, str, str, str]]:
+    """Derive leading 2-char CJK stem rows ``(ngram, ngram_len, entity_id, surface, lang)``.
+
+    Only entities in noun-like proper-name categories whose normalized CJK
+    name is at least 3 characters produce a stem, and only when the leading
+    2 characters are neither an ordinary Chinese word nor already present
+    in ``existing_surfaces``.
+    """
+    blocked = frozenset(existing_surfaces)
+    rows: list[tuple[str, int, str, str, str]] = []
+    for entity_id, entity_type, zh in entities:
+        if entity_type not in _STEM_ALLOWED_ENTITY_TYPES:
+            continue
+        zh_norm = normalize_text(zh)
+        if len(zh_norm) < 3 or _CJK_ONLY_RE.fullmatch(zh_norm) is None:
+            continue
+        stem = zh_norm[:2]
+        if is_ordinary_cjk_word(stem) or stem in blocked:
+            continue
+        rows.append((stem, 2, entity_id, stem, "zh"))
+    return rows
+
+
 def create_knowledge_database(
     db_path: str | Path,
     *,
@@ -868,6 +906,8 @@ def create_knowledge_database(
     terms_db_revision: str,
     source_provenance: SourceProvenance,
     skipped_curated_aliases: int = 0,
+    terms_db_path: str | Path | None = None,
+    terms_surfaces: Iterable[str] = (),
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
 
@@ -883,6 +923,12 @@ def create_knowledge_database(
         entity_by_id.setdefault(spec.entity_id, spec)
     if not entity_by_id:
         raise KnowledgeBuildError("no knowledge entities were extracted")
+
+    resolved_terms_surfaces: set[str] = {
+        norm for surface in terms_surfaces if (norm := normalize_text(surface))
+    }
+    if terms_db_path is not None:
+        resolved_terms_surfaces.update(read_terms_db_surfaces(terms_db_path))
 
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1016,6 +1062,29 @@ def create_knowledge_database(
                     continue
                 index_surface(entity_by_id[entity_id], alias_surface, lang)
 
+            existing_surfaces: set[str] = set(resolved_terms_surfaces)
+            for spec in entity_by_id.values():
+                if norm := normalize_text(spec.zh):
+                    existing_surfaces.add(norm)
+                if norm := normalize_text(spec.en):
+                    existing_surfaces.add(norm)
+            for _eid, _surf, alias_norm, _lang, _akind, _tier, _lock in alias_rows:
+                if alias_norm:
+                    existing_surfaces.add(alias_norm)
+            for ngram, _ngram_len, _eid, surface, _lang in short_rows:
+                existing_surfaces.add(ngram)
+                if norm := normalize_text(surface):
+                    existing_surfaces.add(norm)
+
+            for ngram, ngram_len, entity_id, surface, lang in derive_cjk_leading_stem_ngrams(
+                ((spec.entity_id, spec.entity_type, spec.zh) for spec in entity_by_id.values()),
+                existing_surfaces=existing_surfaces,
+            ):
+                skey = (ngram, entity_id, surface)
+                if skey not in seen_short:
+                    seen_short.add(skey)
+                    short_rows.append((ngram, ngram_len, entity_id, surface, lang))
+
             conn.executemany(
                 """
                 INSERT INTO kb_short_ngrams(ngram, ngram_len, entity_id, surface, lang)
@@ -1103,8 +1172,8 @@ def validate_source_commit(value: object, *, label: str) -> str:
     return value
 
 
-def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
-    """Read ``metadata.source_commit`` strictly read-only from ``terms.db``."""
+def _open_terms_db_read_only(terms_db_path: str | Path) -> sqlite3.Connection:
+    """Open ``terms.db`` strictly read-only with ``query_only`` enabled."""
     path = Path(terms_db_path)
     if not path.is_file():
         raise KnowledgeBuildError(f"terms database does not exist: {path}")
@@ -1116,10 +1185,35 @@ def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
         )
     except sqlite3.Error as exc:
         raise KnowledgeBuildError(f"cannot open terms database: {exc}") from exc
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only = ON;")
+    return conn
+
+
+def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
+    """Read normalized Chinese surfaces strictly read-only from ``terms.db``."""
+    path = Path(terms_db_path)
+    conn = _open_terms_db_read_only(path)
     try:
         with closing(conn):
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA query_only = ON;")
+            surfaces: set[str] = set()
+            for row in conn.execute("SELECT zh, zh_norm FROM terms"):
+                for raw in (row["zh"], row["zh_norm"]):
+                    if raw and (norm := normalize_text(str(raw))):
+                        surfaces.add(norm)
+            return frozenset(surfaces)
+    except sqlite3.Error as exc:
+        raise KnowledgeBuildError(
+            f"failed reading surfaces from {path}: {exc}"
+        ) from exc
+
+
+def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
+    """Read ``metadata.source_commit`` strictly read-only from ``terms.db``."""
+    path = Path(terms_db_path)
+    conn = _open_terms_db_read_only(path)
+    try:
+        with closing(conn):
             row = conn.execute(
                 "SELECT value FROM metadata WHERE key = 'source_commit'"
             ).fetchone()
@@ -1186,6 +1280,7 @@ def build_knowledge_database(
         terms_db_revision=resolved_revision,
         source_provenance=provenance,
         skipped_curated_aliases=extract_stats.get("skipped_curated_aliases", 0),
+        terms_db_path=terms_db_path,
     )
 
 

@@ -16,7 +16,7 @@ from scripts.verify_knowledge_db import (
 )
 from wuwaterm.constants import get_source_profile
 from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import connect, initialize
+from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -45,6 +45,7 @@ from wuwaterm.knowledge_db import (
     compute_terms_db_revision,
 )
 from wuwaterm.lookup import TermService
+from wuwaterm.models import TermRecord
 
 
 def _provenance(commit: str | None = None) -> SourceProvenance:
@@ -2246,6 +2247,154 @@ def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
     assert prepare_prompt_domain_knowledge_candidates(en_prose, [anchored_gloss]) == ()
     adm = evaluate_knowledge_admission(en_prose, [anchored_gloss], prose_translation=True)
     assert adm.candidates == () and adm.abstained is True and adm.decision_reason == "below_evidence_threshold"
+
+
+def test_cjk_leading_stem_indexes_only_allowed_categories(tmp_path: Path):
+    entities = (
+        _ent("term:852014", "term", "朝月会", "Waking Moon Festival", sid="852014"),
+        _ent("area:46", "area", "梦枢天罗", "Simulacrum Nexus of Mengzhou", sid="46"),
+        _ent("monster:340000120", "monster", "芙露德莉斯", "Fleurdelys", sid="340000120"),
+        _ent("resonator:1607", "resonator", "坎特蕾拉", "Cantarella", sid="1607"),
+        _ent("weapon:21010094", "weapon", "容赦的沉思录", "Aureate Conviction", sid="21010094"),
+        _ent("sonata_fetter:15", "sonata_fetter", "轻云出月", "Moonlit Clouds", sid="15"),
+        _ent("country:3", "country", "黎那汐塔", "Rinascita", sid="3"),
+        _ent("resonant_chain:360", "resonant_chain", "不教朝月负今人", "The Moon Owes Its Light to the Living", sid="360"),
+        _ent("skill:1006101", "skill", "万相流转此心自明", "Forms Turn Heart Abides", sid="1006101"),
+        _ent("echo_skill:280001", "echo_skill", "幻化为无常凶鹭", "Transform into Impermanence Heron", sid="280001"),
+        _ent("role_tag:1", "role_tag", "主力输出", "Main Damage Dealer", sid="1"),
+        _ent("weapon_reson:2101", "weapon_passive", "破晓之鸣", "Dawn Resonance", sid="2101"),
+    )
+    kb_path, _rev = _create_kb(tmp_path, "stem_categories.db", entities, rev="e" * 64)
+    with closing(sqlite3.connect(kb_path)) as conn:
+        stem_rows = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT ngram, entity_id FROM kb_short_ngrams WHERE ngram_len = 2")
+        }
+    assert stem_rows == {
+        ("朝月", "term:852014"),
+        ("梦枢", "area:46"),
+        ("芙露", "monster:340000120"),
+        ("坎特", "resonator:1607"),
+        ("容赦", "weapon:21010094"),
+        ("轻云", "sonata_fetter:15"),
+        ("黎那", "country:3"),
+    }
+
+
+def test_cjk_leading_stem_skips_ordinary_words_and_existing_surfaces(tmp_path: Path):
+    terms_db = tmp_path / "terms.db"
+    with closing(connect(terms_db)) as conn:
+        initialize(conn)
+        insert_records(
+            conn,
+            [TermRecord("speaker", "dialog.json", "s1", "s1", "索拉", "Serra")],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata(key, value) VALUES ('source_commit', ?)",
+            (_provenance().commit,),
+        )
+        conn.commit()
+    rev = compute_terms_db_revision(terms_db)
+    entities = (
+        _ent("term:ordinary", "term", "不见春", "Unseen Spring", sid="1"),
+        _ent("term:time_ordinary", "term", "时间之隙", "Rift of Time", sid="2"),
+        _ent("term:in_terms", "term", "索拉里斯", "Solaris-3", sid="3"),
+        _ent("term:entity_dup", "term", "玄方", "Xuanfang", sid="4"),
+        _ent("area:entity_dup_long", "area", "玄方城", "Xuanfang Hold", sid="5"),
+        _ent("weapon:ctx_alias", "weapon", "星序协响", "Stellar Symphony", sid="6"),
+        _ent("area:allowed", "area", "梦枢天罗", "Simulacrum Nexus of Mengzhou", sid="7"),
+    )
+    aliases = (
+        AliasSpec("weapon:ctx_alias", "星序", "zh", "derived_short_ctx", "official_derived"),
+    )
+    kb_path = tmp_path / "stem_exclusions.db"
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=aliases,
+        contexts=(),
+        relations=(),
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+        terms_db_path=terms_db,
+    )
+    verify_knowledge_database(kb_path, terms_db_path=terms_db)
+    with closing(sqlite3.connect(kb_path)) as conn:
+        short_rows = {
+            (str(r[0]), str(r[1]))
+            for r in conn.execute("SELECT ngram, entity_id FROM kb_short_ngrams")
+        }
+    assert ("不见", "term:ordinary") not in short_rows
+    assert ("时间", "term:time_ordinary") not in short_rows
+    assert ("索拉", "term:in_terms") not in short_rows
+    assert ("玄方", "area:entity_dup_long") not in short_rows
+    assert ("星序", "weapon:ctx_alias") not in short_rows
+    assert ("玄方", "term:entity_dup") in short_rows
+    assert ("梦枢", "area:allowed") in short_rows
+
+
+def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
+    data_dir = tmp_path / "wutheringdata"
+    zh_dir = data_dir / "Textmaps" / "zh-Hans" / "multi_text"
+    en_dir = data_dir / "Textmaps" / "en" / "multi_text"
+    term_dir = data_dir / "BinData" / "Term"
+    for d in (zh_dir, en_dir, term_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (term_dir / "termconfig.json").write_text(
+        json.dumps([{"Id": 852014}, {"Id": 852015}]),
+        encoding="utf-8",
+    )
+    (zh_dir / "MultiText.json").write_text(
+        json.dumps(
+            [
+                {"Id": "Term852014_Title", "Content": "朝月会"},
+                {"Id": "Term852015_Title", "Content": "不见春"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (en_dir / "MultiText.json").write_text(
+        json.dumps(
+            [
+                {"Id": "Term852014_Title", "Content": "Waking Moon Festival"},
+                {"Id": "Term852015_Title", "Content": "Unseen Spring"},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    terms_db = tmp_path / "terms.db"
+    with closing(connect(terms_db)) as conn:
+        initialize(conn)
+        insert_records(
+            conn,
+            [
+                TermRecord("core_term", "BinData/Term/termconfig.json", "852014", "Term852014_Title", "朝月会", "Waking Moon Festival"),
+                TermRecord("core_term", "BinData/Term/termconfig.json", "852015", "Term852015_Title", "不见春", "Unseen Spring"),
+            ],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata(key, value) VALUES ('source_commit', ?)",
+            (_provenance().commit,),
+        )
+        conn.commit()
+    rev = compute_terms_db_revision(terms_db)
+    kb_path = tmp_path / "knowledge.db"
+    build_knowledge_database(
+        data_dir,
+        kb_path,
+        terms_db_path=terms_db,
+        source_provenance=_provenance(),
+    )
+    verify_knowledge_database(kb_path, terms_db_path=terms_db)
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        hit_ids = {c.entity_id for c in reader.query("[朝月赠礼]七日签到活动", prose_translation=True)}
+        assert "term:852014" in hit_ids
+        assert reader.query("他从此不见踪影。", prose_translation=True) == ()
+
 
 
 
