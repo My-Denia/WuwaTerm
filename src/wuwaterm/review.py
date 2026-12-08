@@ -33,13 +33,19 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
 )
-from .lookup import TermService, derived_reference_only_sources, dictionary_revision
+from .lookup import (
+    ReviewSnapshot,
+    TermService,
+    derived_reference_only_sources,
+    dictionary_revision,
+)
 from .models import TermEntry
 from .single_char_context import (
     ContextEntity,
     RequestContextIndex,
     evaluate_ambiguous_mention,
 )
+from .term_matching import AhoCorasickAutomaton
 from .text_spans import (
     WHITESPACE as WHITESPACE,
     paragraph_ranges as paragraph_ranges,
@@ -405,6 +411,293 @@ def _candidate_id(
     ).hexdigest()
 
 
+_REVIEW_AC_EXACT = 0
+_REVIEW_AC_PLURAL = 1
+# (kind, order, pattern_len, dictionary_surface, matched_text)
+_ReviewACPattern = tuple[int, int, int, str, str]
+
+
+class _TargetSurfaceLookup:
+    """Precomputed first-char/length tables for O(|target|) dictionary span lookup."""
+
+    __slots__ = ("surfaces", "exact_lengths", "compounds", "folded_lengths")
+
+    def __init__(
+        self,
+        surfaces: frozenset[str],
+        exact_lengths: dict[str, tuple[int, ...]],
+        compounds: dict[str, tuple[str, ...]],
+        folded_lengths: dict[str, tuple[int, ...]],
+    ) -> None:
+        self.surfaces = surfaces
+        self.exact_lengths = exact_lengths
+        self.compounds = compounds
+        self.folded_lengths = folded_lengths
+
+    @classmethod
+    def build(cls, raw_surfaces: Iterable[str]) -> _TargetSurfaceLookup:
+        surfaces = frozenset(
+            surface
+            for surface in raw_surfaces
+            if len(surface) >= 2 and "\n" not in surface
+        )
+        exact_sets: dict[str, set[int]] = {}
+        compound_lists: dict[str, list[str]] = {}
+        folded_sets: dict[str, set[int]] = {}
+        for surface in surfaces:
+            exact_sets.setdefault(surface[0], set()).add(len(surface))
+            if " " in surface:
+                folded = surface.lower()
+                compound_lists.setdefault(folded, []).append(surface)
+                folded_sets.setdefault(folded[0], set()).add(len(folded))
+        return cls(
+            surfaces=surfaces,
+            exact_lengths={ch: tuple(lens) for ch, lens in exact_sets.items()},
+            compounds={k: tuple(v) for k, v in compound_lists.items()},
+            folded_lengths={ch: tuple(lens) for ch, lens in folded_sets.items()},
+        )
+
+    def find_spans(
+        self,
+        target: str,
+        excluded: frozenset[str] | set[str],
+    ) -> frozenset[tuple[int, int]]:
+        if not self.surfaces or not target:
+            return frozenset()
+        surfaces = self.surfaces
+        exact_lengths = self.exact_lengths
+        compounds = self.compounds
+        folded_lengths = self.folded_lengths
+        limit = len(target)
+        found: set[tuple[int, int]] = set()
+        for start in range(limit):
+            char = target[start]
+            lens = exact_lengths.get(char)
+            if lens is not None:
+                for size in lens:
+                    end = start + size
+                    if end > limit:
+                        continue
+                    candidate = target[start:end]
+                    if (
+                        candidate in surfaces
+                        and candidate not in excluded
+                        and _ascii_word_boundaries_ok(target, start, end, candidate)
+                    ):
+                        found.add((start, end))
+            if folded_lengths:
+                flens = folded_lengths.get(char.lower())
+                if flens is not None:
+                    for size in flens:
+                        end = start + size
+                        if end > limit:
+                            continue
+                        candidate = target[start:end]
+                        if " " not in candidate:
+                            continue
+                        originals = compounds.get(candidate.lower())
+                        if originals is None:
+                            continue
+                        if any(
+                            orig not in excluded for orig in originals
+                        ) and _ascii_word_boundaries_ok(
+                            target, start, end, candidate
+                        ):
+                            found.add((start, end))
+        return frozenset(found)
+
+
+class _ReviewIndex:
+    """Immutable cached review-v2 surface index and Aho-Corasick mention matcher."""
+
+    __slots__ = (
+        "surfaces",
+        "reference_only_sources",
+        "single_char_resonators",
+        "target_lookup_en",
+        "target_lookup_zh",
+        "_automaton",
+    )
+
+    def __init__(
+        self,
+        *,
+        surfaces: dict[str, list[TermEntry]],
+        reference_only_sources: frozenset[str],
+        single_char_resonators: tuple[tuple[int, str, str], ...],
+        target_lookup_en: _TargetSurfaceLookup,
+        target_lookup_zh: _TargetSurfaceLookup,
+        automaton: AhoCorasickAutomaton[_ReviewACPattern],
+    ) -> None:
+        self.surfaces = surfaces
+        self.reference_only_sources = reference_only_sources
+        self.single_char_resonators = single_char_resonators
+        self.target_lookup_en = target_lookup_en
+        self.target_lookup_zh = target_lookup_zh
+        self._automaton = automaton
+
+    @classmethod
+    def build(
+        cls,
+        entries: Sequence[TermEntry],
+        *,
+        reference_only_sources: frozenset[str] | None = None,
+    ) -> _ReviewIndex:
+        surfaces = _surface_index(entries)
+        ref_only = (
+            reference_only_sources
+            if reference_only_sources is not None
+            else derived_reference_only_sources(entries)
+        )
+        patterns: list[tuple[str, _ReviewACPattern]] = []
+        single_char: list[tuple[int, str, str]] = []
+
+        for order, (surface, surface_entries) in enumerate(surfaces.items()):
+            patterns.append(
+                (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
+            )
+            if len(surface) == 1 and _is_cjk_character(surface):
+                winner = _winning_entry(surface_entries)
+                if surface == winner.zh and winner.category == "resonator":
+                    single_char.append((order, surface, winner.en))
+            if any(entry.en == surface for entry in surface_entries):
+                for inflected in plural_forms(surface):
+                    patterns.append(
+                        (
+                            inflected,
+                            (
+                                _REVIEW_AC_PLURAL,
+                                order,
+                                len(inflected),
+                                surface,
+                                inflected,
+                            ),
+                        )
+                    )
+
+        return cls(
+            surfaces=surfaces,
+            reference_only_sources=ref_only,
+            single_char_resonators=tuple(single_char),
+            target_lookup_en=_TargetSurfaceLookup.build(
+                entry.en for entry in entries if entry.en
+            ),
+            target_lookup_zh=_TargetSurfaceLookup.build(
+                entry.zh for entry in entries if entry.zh
+            ),
+            automaton=AhoCorasickAutomaton.build(patterns),
+        )
+
+    def collect_mentions(
+        self,
+        source: str,
+        *,
+        eligible: Callable[[int, int, str, Sequence[TermEntry]], bool] | None = None,
+        allow_plural_inflection: bool = False,
+        excluded_sources: frozenset[str] = frozenset(),
+    ) -> list[_TermSpan]:
+        if not source or self._automaton.pattern_count == 0:
+            return []
+
+        surfaces = self.surfaces
+        exact_hits: list[tuple[int, int, int, str]] = []
+        plural_hits: list[tuple[int, int, int, str, str]] = []
+
+        for end, outs in self._automaton.iter_matches(source):
+            for kind, order, length, surface, matched in outs:
+                if kind == _REVIEW_AC_EXACT:
+                    exact_hits.append((end - length, end, order, surface))
+                elif allow_plural_inflection:
+                    plural_hits.append((end - length, end, order, surface, matched))
+
+        spans: list[_TermSpan] = []
+        for start, end, order, surface in exact_hits:
+            allowed = _ascii_word_boundaries_ok(source, start, end, surface)
+            if allowed and eligible is not None:
+                allowed = eligible(start, end, surface, surfaces[surface])
+            if allowed:
+                spans.append(
+                    _TermSpan(start=start, end=end, source=surface, order=order)
+                )
+
+        if allow_plural_inflection and plural_hits:
+            exact_bounds = {(span.start, span.end) for span in spans}
+            for start, end, order, surface, inflected in plural_hits:
+                if (
+                    surface not in excluded_sources
+                    and (start, end) not in exact_bounds
+                    and _ascii_word_boundaries_ok(source, start, end, inflected)
+                    and (
+                        eligible is None
+                        or eligible(start, end, surface, surfaces[surface])
+                    )
+                ):
+                    spans.append(
+                        _TermSpan(start=start, end=end, source=surface, order=order)
+                    )
+
+        if not spans:
+            return []
+
+        selected: list[_TermSpan] = []
+        occupied: list[tuple[int, int]] = []
+        for span in sorted(
+            spans,
+            key=lambda item: (
+                -(item.end - item.start),
+                item.order,
+                item.start,
+                item.source,
+            ),
+        ):
+            if any(span.start < end and start < span.end for start, end in occupied):
+                continue
+            selected.append(span)
+            occupied.append((span.start, span.end))
+        selected.sort(key=lambda item: (item.start, -item.end, item.source))
+        return selected
+
+
+def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
+    cache = snapshot.derived_cache
+    if cache is None:
+        return _ReviewIndex.build(snapshot.entries)
+    cached = cache.review_index
+    if isinstance(cached, _ReviewIndex):
+        return cached
+    with cache.lock:
+        cached = cache.review_index
+        if isinstance(cached, _ReviewIndex):
+            return cached
+        ref_only = cache.derived_reference_only
+        if ref_only is None:
+            ref_only = derived_reference_only_sources(snapshot.entries)
+            cache.derived_reference_only = ref_only
+        built = _ReviewIndex.build(
+            snapshot.entries, reference_only_sources=ref_only
+        )
+        cache.review_index = built
+        return built
+
+
+def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
+    cache = snapshot.derived_cache
+    if cache is None:
+        return _automatic_term_exclusions(snapshot.metadata)[0]
+    key = (
+        snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
+        snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),
+    )
+    entry = cache.auto_exclusions_entry
+    if entry is not None and entry[0] == key:
+        return entry[1]
+    parsed, had_invalid = _automatic_term_exclusions(snapshot.metadata)
+    if not had_invalid:
+        with cache.lock:
+            cache.auto_exclusions_entry = (key, parsed)
+    return parsed
+
+
 def _surface_index(
     entries: Sequence[TermEntry],
 ) -> dict[str, list[TermEntry]]:
@@ -419,8 +712,10 @@ def _surface_index(
     return surfaces
 
 
-def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
-    """Return surfaces the official corpus uses as ordinary words.
+def _automatic_term_exclusions(
+    metadata: dict[str, str],
+) -> tuple[frozenset[str], bool]:
+    """Return ``(surfaces, had_invalid)`` for ordinary-word exclusion metadata.
 
     Both free-text exclusion metadata keys supply the same corpus evidence —
     a surface locked at least ten times whose official parallel line carried
@@ -435,6 +730,7 @@ def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
     surfaces before selecting spans; candidates are unaffected either way.
     """
     surfaces: set[str] = set()
+    had_invalid = False
     for key, parser in (
         (FREE_TEXT_LOCK_EXCLUSIONS_KEY, parse_free_text_lock_exclusions),
         (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, parse_free_text_zh_lock_exclusions),
@@ -445,6 +741,7 @@ def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
         try:
             rows = parser(value)
         except (TypeError, ValueError):
+            had_invalid = True
             LOGGER.warning(
                 "ignoring invalid %s metadata; no automatic term exclusions "
                 "were applied from that key",
@@ -452,7 +749,7 @@ def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
             )
             continue
         surfaces.update(surface for surface, _occurrences, _aligned in rows)
-    return frozenset(surfaces)
+    return frozenset(surfaces), had_invalid
 
 
 def _is_cjk_character(char: str) -> bool:
@@ -538,6 +835,8 @@ def _ambiguous_mention_spans(
     surfaces: dict[str, list[TermEntry]],
     mentions: Sequence[_TermSpan],
     excluded_sources: frozenset[str],
+    *,
+    single_char_resonators: Sequence[tuple[int, str, str]],
 ) -> list[_TermSpan]:
     """One-character names that are ``ambiguous_mention`` yet well supported.
 
@@ -550,15 +849,8 @@ def _ambiguous_mention_spans(
     from outside the submitted source.
     """
     found: list[tuple[_TermSpan, str]] = []
-    for order, surface in enumerate(surfaces):
-        if (
-            len(surface) != 1
-            or not _is_cjk_character(surface)
-            or surface in excluded_sources
-        ):
-            continue
-        winner = _winning_entry(surfaces[surface])
-        if surface != winner.zh or winner.category != "resonator":
+    for order, surface, official_en in single_char_resonators:
+        if surface in excluded_sources:
             continue
         start = source.find(surface)
         while start != -1:
@@ -572,7 +864,7 @@ def _ambiguous_mention_spans(
                 found.append(
                     (
                         _TermSpan(start=start, end=end, source=surface, order=order),
-                        winner.en,
+                        official_en,
                     )
                 )
             start = source.find(surface, start + 1)
@@ -1011,62 +1303,6 @@ def _asserted_forms(
     return _candidate_forms(candidates, direction)
 
 
-def _find_dictionary_spans(
-    target: str, surfaces: frozenset[str]
-) -> frozenset[tuple[int, int]]:
-    """Every occurrence of a dictionary surface in ``target``.
-
-    The scan is bounded by the target, not by the dictionary: surfaces are
-    bucketed by first character and length, so a 50k-row dictionary over a
-    2000-scalar target costs one pass of the target and a handful of set
-    lookups per position. ``surfaces`` is the already-filtered official set;
-    the caller keeps it per dictionary, so no second filter pass is needed.
-    """
-    usable = surfaces
-    if not usable or not target:
-        return frozenset()
-    exact_lengths: dict[str, set[int]] = {}
-    folded_lengths: dict[str, set[int]] = {}
-    compounds = frozenset(
-        surface.lower()
-        for surface in usable
-        if " " in surface and len(surface) >= 2 and "\n" not in surface
-    )
-    for surface in usable:
-        # A one-character form encloses nothing and a multi-line one is not a
-        # surface the target can spell.
-        if len(surface) < 2 or "\n" in surface:
-            continue
-        exact_lengths.setdefault(surface[0], set()).add(len(surface))
-    for folded in compounds:
-        folded_lengths.setdefault(folded[0], set()).add(len(folded))
-    limit = len(target)
-    found: set[tuple[int, int]] = set()
-    for start in range(limit):
-        char = target[start]
-        for size in exact_lengths.get(char, ()):
-            end = start + size
-            if end > limit:
-                continue
-            candidate = target[start:end]
-            if candidate in usable and _ascii_word_boundaries_ok(
-                target, start, end, candidate
-            ):
-                found.add((start, end))
-        # A case variant of a compound must still contain its space, so the
-        # folded pass only runs over slices that can match one.
-        for size in folded_lengths.get(char.lower(), ()):
-            end = start + size
-            if end > limit:
-                continue
-            candidate = target[start:end]
-            if " " not in candidate or candidate.lower() not in compounds:
-                continue
-            if _ascii_word_boundaries_ok(target, start, end, candidate):
-                found.add((start, end))
-    return frozenset(found)
-
-
 class _ContainmentIndex:
     """Answers whether a span lies strictly inside one of a fixed span set."""
 
@@ -1113,9 +1349,9 @@ class _OccurrenceModel:
     - The dictionary supplies enclosing forms too. A longer official target
       form owns its span even when the source never mentioned it, so the
       "Echo" of a target "Echo Set" is never a standalone 声骸 hit
-      (``_find_dictionary_spans``). Ordinary-word exclusions and a dismissed
-      term keep their surfaces out of that set: neither may create a reserved
-      span out of a word the review already treats as prose.
+      (``_TargetSurfaceLookup.find_spans``). Ordinary-word exclusions and a
+      dismissed term keep their surfaces out of that set: neither may create a
+      reserved span out of a word the review already treats as prose.
 
     The judge, its elsewhere veto and the repeat guard all read occurrences
     here, so none of them can disagree about which spans a mention could take.
@@ -1126,7 +1362,8 @@ class _OccurrenceModel:
         target: str,
         direction: str,
         reserving: Iterable[tuple[Sequence[ReviewCandidate], tuple[str, ...]]],
-        dictionary_forms: Iterable[str] = (),
+        *,
+        dictionary_spans: frozenset[tuple[int, int]] = frozenset(),
     ) -> None:
         self._target = target
         self._direction = direction
@@ -1136,14 +1373,7 @@ class _OccurrenceModel:
             for form in forms:
                 asserted.update(finder(target, form))
         self._asserted = _ContainmentIndex(asserted)
-        frozenset_forms = (
-            dictionary_forms
-            if isinstance(dictionary_forms, frozenset)
-            else frozenset(dictionary_forms)
-        )
-        self._dictionary = _ContainmentIndex(
-            _find_dictionary_spans(target, frozenset_forms)
-        )
+        self._dictionary = _ContainmentIndex(dictionary_spans)
         self._own: dict[str, _ContainmentIndex] = {}
         self._cache: dict[
             tuple[str, tuple[str, ...], str], list[tuple[int, int]]
@@ -2056,17 +2286,18 @@ def _review_pair_v2(
     elif resolution_context is not None:
         _coerce_resolution_context(resolution_context)
 
-    surfaces = _surface_index(entries)
+    review_index = _review_index_for(snapshot)
+    surfaces = review_index.surfaces
     # A derived name is a contextual reference, never a constraint: its Chinese
     # surface is usually an everyday word (教学楼, 能量袋) and no official row
     # pairs it in a context that tells the two apart. Review therefore treats
     # it like an ordinary-word exclusion instead of reporting a miss.
-    automatic_exclusions = _automatic_term_exclusions(
-        snapshot.metadata
-    ) | derived_reference_only_sources(entries)
-    mentions = _collect_mentions(
+    automatic_exclusions = (
+        _automatic_term_exclusions_for(snapshot)
+        | review_index.reference_only_sources
+    )
+    mentions = review_index.collect_mentions(
         source,
-        surfaces,
         eligible=lambda start, end, surface, entries: (
             _v2_one_character_eligible(source, start, end, surface, entries)
             and not crosses_cjk_word_boundary(source, start, end)
@@ -2126,7 +2357,11 @@ def _review_pair_v2(
     if ambiguous_mentions:
         resolved_ambiguous: list[_TermSpan] = []
         for candidate_span in _ambiguous_mention_spans(
-            source, surfaces, mentions, automatic_exclusions
+            source,
+            surfaces,
+            mentions,
+            automatic_exclusions,
+            single_char_resonators=review_index.single_char_resonators,
         ):
             candidate_id = _span_mention_id(
                 source, candidate_span.start, candidate_span.end
@@ -2180,14 +2415,15 @@ def _review_pair_v2(
         )
         for candidate in candidates_by_surface[mention.source]
     }
-    dictionary_forms = frozenset(
-        surface
-        for entry in entries
-        for surface in ((entry.en,) if direction == "en" else (entry.zh,))
-        if surface
-        and "\n" not in surface
-        and surface not in automatic_exclusions
-        and surface not in unasserted_forms
+    excluded_dictionary_forms: frozenset[str] | set[str] = (
+        automatic_exclusions | unasserted_forms
+        if unasserted_forms
+        else automatic_exclusions
+    )
+    target_lookup = (
+        review_index.target_lookup_en
+        if direction == "en"
+        else review_index.target_lookup_zh
     )
     occurrence_model = _OccurrenceModel(
         target,
@@ -2197,7 +2433,7 @@ def _review_pair_v2(
             for mention, forms in zip(mentions, asserted, strict=True)
             if forms
         ],
-        dictionary_forms,
+        dictionary_spans=target_lookup.find_spans(target, excluded_dictionary_forms),
     )
 
     # Each mapped region decides on its own which occurrence answers which

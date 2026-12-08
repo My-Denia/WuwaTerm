@@ -26,9 +26,9 @@ def _is_cjk_character(char: str) -> bool:
     return "\u3400" <= char <= "\u9fff"
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=65536)
 def _normalized_surface(surface: str) -> str:
-    """``normalize_text`` with a small cache for per-request surface checks."""
+    """``normalize_text`` with a bounded cache for per-request surface checks."""
     return normalize_text(surface)
 
 
@@ -90,11 +90,15 @@ def derived_reference_only_sources(entries: Iterable[TermEntry]) -> frozenset[st
         surface
         for surface in derived
         if (any(map(_is_cjk_character, surface)) or surface in version_titles)
-        and normalize_text(surface) not in established_norms
+        and _normalized_surface(surface) not in established_norms
     )
 
 
-def derived_context_gated_sources(entries: Iterable[TermEntry]) -> frozenset[str]:
+def derived_context_gated_sources(
+    entries: Iterable[TermEntry],
+    *,
+    reference_only: frozenset[str] | None = None,
+) -> frozenset[str]:
     """Return derived common-noun surfaces that require paragraph-level official context.
 
     Orphan ``Area_<n>_Title`` locations (e.g. ``教学楼``) and four-tier item
@@ -106,7 +110,8 @@ def derived_context_gated_sources(entries: Iterable[TermEntry]) -> frozenset[str
     paired in ``MultiText.json``, so they are not dropped when a paragraph
     mentions only the release title.
     """
-    reference_only = derived_reference_only_sources(entries)
+    if reference_only is None:
+        reference_only = derived_reference_only_sources(entries)
     if not reference_only:
         return frozenset()
     version_title_surfaces: set[str] = set()

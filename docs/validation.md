@@ -154,13 +154,6 @@ job.
 uv lock --check
 ```
 
-Additional CI and offline evaluation gates outside `scripts/validate.py`:
-
-- **Real-Docker dual-DB component acceptance (`component-full-docker` in
-  `.github/workflows/ci.yml`)**: runs 8 real-Docker acceptance suites covering
-  atomic dual-DB `full-update` (`swap`, `install`, `keep`, `degrade`), crash
-  recovery, and schema-6 runtime updates (`tests/test_component_full_docker.py`).
-
 Running `python scripts/validate.py --cov` appends `--cov=src --cov-report=term-missing`
 to the `pytest` step. Test coverage is measured with branch coverage enabled
 (`[tool.coverage.run] branch = true`) and enforced by a regression floor in

@@ -8,10 +8,7 @@
 > recommendation.
 >
 > **If you are not the author, start with [self-hosting.md](self-hosting.md).**
-> A fresh install can use `./deploy/setup.sh` there; the same script adopts the
-> installed topology into this updater's metadata when a standalone
-> `docker-compose` binary and its `.sha256` receipt exist
-> ([Component Runtime](component-runtime.md#1-adopt-existing-services)).
+> A fresh install can use `./deploy/setup.sh` there.
 > Running your own copy — Docker Compose or plain Python, whichever TLS
 > terminator you already have, and how to upgrade, back up, restore and
 > troubleshoot it — is that document's subject, and none of it requires the
@@ -133,10 +130,7 @@ The Compose file has two image roles across two services:
   host-wide reclaim when every non-root ancestor cgroup, such as `system.slice`,
   also sets `MemoryLow`. The OOM score makes the OOM killer pick the API only
   after ordinary processes. Both live in the Compose file because the updater
-  recreates from that file alone. A container adopted by a release that records
-  these fields has both recorded, and updates keep and replay them from the
-  recorded recipe. A deployment adopted earlier has a record without them; see
-  [API resource settings on an adopted deployment](#api-resource-settings-on-an-adopted-deployment).
+  recreates from that file alone.
 - `wuwaterm-builder` builds the `builder` target (under `profiles: ["builder"]`).
   It has the data-build toolchain, mounts `data/` writable, and runs
   `refresh-data`, `build-db`, `verify-db`, `build-kb`, and `verify-kb`.
@@ -187,102 +181,6 @@ cd /opt/wuwaterm/current
 export WUWATERM_STATE_ROOT=/opt/wuwaterm
 docker compose -f deploy/docker-compose.yml up -d wuwaterm-api
 ```
-
-## API Resource Settings On An Adopted Deployment
-
-A component deployment adopted before the recipe carried the API memory
-reservation and OOM score has neither recorded. Once the live container has
-them, verification and update preparation refuse it with
-`observed container recipe differs` (a recreated container is also not the
-recorded one). `refresh-runtime-options` records the two values from the live
-container. `adopt` still refuses an already adopted deployment.
-
-There are two ways to give the container the settings:
-
-- `docker update --memory-reservation 96m <container>` changes the running
-  container in place. It can set only the memory reservation.
-- Recreating `wuwaterm-api` through Compose applies both, and restarts the API.
-  Use the recorded Compose project name and the deployed image, pinned as in the
-  `--force-recreate` command under [HTTP Adapter Service](#http-adapter-service).
-
-Then name that container, by its full ID, from a clean checkout at the
-deployment root running a release that has the command:
-
-```sh
-deploy/product-update.sh --root "$PWD" refresh-runtime-options \
-  --container-id "$(docker inspect --format '{{.Id}}' wuwaterm-api)" \
-  --compose-executable /path/to/docker-compose
-```
-
-`--expected-sha <full-commit>` rejects an unexpected operations commit. The
-command runs only when all of this holds:
-
-- the deployment is adopted and has no unfinished transaction, and its last
-  transaction verifies in every respect other than the recorded API;
-- the named container is the only container of the recorded API project and
-  service. A rollback container that an earlier update has not yet retired
-  counts as a second one. If an update reported `"retirement": "pending"`, retire
-  it before changing the API container, with `recover --transaction-id <id>` of
-  that committed update: once the live container has the new settings, that
-  recovery no longer verifies;
-- its image, command, entrypoint, mounts, network, ports, restart policy, user,
-  working directory, every other runtime option, name and running state match
-  the record, and its environment equals what the recorded env file references
-  and overrides render to;
-- the recorded container keeps its transaction ownership label; a replacement
-  container carries none;
-- the only difference is that `memory_reservation`, `oom_score_adj` or both are
-  present on the container and absent from the record. A recorded value is never
-  changed or removed, and a replacement container that adds neither is not
-  rebound;
-- the Telegram component, if installed, keeps its recorded container binding,
-  recipe and environment; its running state is re-read, as an update does. It
-  cannot carry either setting through this command.
-
-A refusal leaves the recorded manifest, journal and pointers as they were; a
-field difference is reported by name, without values. On success the command
-publishes a new metadata-only transaction (action `refresh-runtime-options`):
-a new recipe snapshot, product manifest and journal, with the previous journal
-archived under `.deployments/component-runtime-history/`. Earlier manifests and
-snapshots are not rewritten. It moves `.deploy_current` to the new deployment
-and `.deploy_commit` to the checkout that ran it. No container is created,
-started, stopped or removed, and no readiness is claimed. Later updates keep and
-replay the recorded values. Running it again prints `"status": "unchanged"` and
-publishes nothing.
-
-The journal action is new. After a refresh, an operations checkout older than
-the release that added it cannot read the journal and refuses component
-operations with `component runtime journal is unknown`.
-
-If publication fails, the previous pointers are restored. The container still
-differs from the previous record, so run the refresh again after fixing the
-cause. If the command was interrupted, run `recover --transaction-id <id>`
-with the ID that `inspect` reports, then run the refresh again.
-
-### Companion `knowledge.db` dual-DB atomic updates on `product-update.sh full-update`
-
-When an adopted host runs `deploy/product-update.sh --root <root> full-update --candidate-db <candidate>`,
-preparation inspects the installed `wuwaterm-api` container's live environment
-(`WUWATERM_API_KNOWLEDGE_DB_PATH`) before writing any transaction journal or stopping containers,
-and resolves the 6-row matrix below:
-
-| Host `WUWATERM_API_KNOWLEDGE_DB_PATH` | `--candidate-kb <path>` | Existing `knowledge.db` | Result |
-| --- | --- | --- | --- |
-| Unset / empty (single-DB) | Omitted | N/A | Single-DB update: emits **schema-3 manifest** and **schema-5 full journal** |
-| Unset / empty (single-DB) | Provided | N/A | Refused (owned candidates discarded) |
-| Set (dual-DB) | Provided | Present | `swap`: backs up old `knowledge.db`, stages and atomically swaps both DBs, emits **schema-4 manifest** and **schema-6 full journal** |
-| Set (dual-DB) | Provided | Absent | `install`: stages and atomically installs `knowledge.db` (no backup), emits **schema-4 manifest** and **schema-6 full journal** |
-| Set (dual-DB) | Omitted | Present and matches candidate `terms.db` | `keep`: verifies `knowledge.db` against candidate `terms.db` without replacing it, emits **schema-4 manifest** and **schema-6 full journal** |
-| Set (dual-DB) | Omitted | Missing or mismatched | Refused unless `--allow-knowledge-degrade` is passed; with `--allow-knowledge-degrade`, warns on stderr, leaves the old file untouched, and emits `degrade` (**schema-4 manifest** with `knowledge_database: null` and **schema-6 full journal**) |
-
-Key invariants:
-
-- `--candidate-kb` and `--allow-knowledge-degrade` are mutually exclusive and refused if passed together.
-- Any candidate or live `knowledge.db` with symlinks or SQLite sidecar files (`-wal`, `-shm`, `-journal`) is refused. Candidate `knowledge.db` files are verified with `scripts/verify_knowledge_db.py --terms-db <candidate-terms> --require-source-commit` and checked for exact `terms_db_revision` and `source_commit` agreement with the candidate `terms.db`.
-- Free space is checked per filesystem (backup directory and live directories) before stopping readers.
-- **Atomic switch & rollback order**: forward promotion switches `knowledge.db` first and `terms.db` second (`old/old -> old/new -> new/new`); rollback restores `terms.db` first and `knowledge.db` second (`new/new -> old/new -> old/old`). Observing `(new terms, old knowledge)` marks the transaction `unresolved`. In `install` mode, rollback removes the installed `knowledge.db` only when its live inode/content strictly matches the transaction's recorded installation; foreign files are never deleted.
-- After restarting or activating the API container, verification inspects the running container directly to confirm `terms.db` and `knowledge.db` match the expected device, inode, SHA-256, schema version, `terms_db_revision`, and `source_commit` (including single-file bind mounts), or absence after an `install` rollback.
-- **Subsequent runtime updates & refreshes**: a host on a schema-4 manifest uses **schema-6 runtime journals** for `update` and `refresh-runtime-options`, preserving both the schema-4 manifest version and `knowledge_database` binding, verifying KB stat and mount, and running the container-side KB probe (`device`, `inode`, `sha256`, schema, `terms_db_revision`, `source_commit`) on activation and rollback. A degraded host (`knowledge_database: null`) requires `WUWATERM_API_KNOWLEDGE_DB_PATH` to be unset/empty or the configured target path to remain free of any KB file or sidecar on disk and inside the container; unexpected KB files at the degraded path are refused so runtime updates never silently re-enable KB.
 
 ## HTTP Adapter Service
 
@@ -457,20 +355,7 @@ record per request — until the host disk or Docker's own budget runs out, and
 the first thing to break on a full disk is the credential store write. About
 30 MB is kept.
 
-Neither setting is in the replayable component recipe, because neither changes
-anything the process answers and recording them would invalidate every
-deployment record written before they existed. Two consequences worth knowing:
-
-- The component tools observe them instead of refusing them: a container with
-the declared health check and rotation is accepted, and anything that would not
-be a bounded probe (a disabled check, a non-argv test, junk timings) or that
-does not rotate is still refused. `refresh-runtime-options` is **not** needed for
-these two settings — that command exists for the memory reservation and the OOM
-score, which *are* recorded.
-- A container that a component transaction recreates from the recorded recipe
-carries them forward from the container it replaces, exactly as it carries its
-labels. A container created by Compose carries them from this file. Neither path
-drops the rotation silently.
+Both settings are applied whenever Compose recreates `wuwaterm-api` from `deploy/docker-compose.yml`.
 
 ### Publishing the API
 
@@ -1095,13 +980,12 @@ running only after its database, pointer, manifest and runtime binding are
 reverified unchanged. Partial stop failures still require rollback. A completed
 rollback journal cannot be replayed over a later full deployment.
 
-The current legacy updater and its Python write helpers refuse a component
-deployment pointer or component transaction journal, including a completed,
-malformed, or symlinked record. They also refuse an interrupted or unknown
-component build attempt. Inspect component metadata without changing it with
-`python3 scripts/component_runtime.py --root /path/to/deployment inspect`.
-Component adoption, updates, builds and recovery are not yet enabled. Do not
-delete a record or run an older raw updater to bypass this boundary.
+The updater and its Python write helpers refuse leftover retired component
+deployment markers (`.deploy_current`, `.deployments/.component-*`, or non-empty
+component staging/attempt directories), including malformed or symlinked
+records, as well as unresolved completed-artifact acquisition attempts under
+`.deployments/artifacts/attempts/`. Clean up or resolve those records before
+running deployment; do not run an older raw updater to bypass this boundary.
 
 Manifest CLI write commands require the same inherited FD 9 and confine their
 write paths to the physical deployment root: the directory above `releases/`.

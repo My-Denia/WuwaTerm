@@ -79,9 +79,8 @@ nested subpackages discovered via rglob):
 12. Dynamic tool imports in ``scripts/deployment_admission.py`` via
    ``_tool_module`` / ``_tool_modules`` must be statically discoverable and
    listed in ``DECLARED_DYNAMIC_TOOL_DEPS``. Every declared tool must exist
-   in ``scripts/`` and ``component_journal_runtime.TOOL_PATHS`` (where
-   applicable), must not point to a forbidden higher layer (such as
-   ``component_handoff_finish``), and must not be stale.
+   in ``scripts/``, must not point to a forbidden higher layer, and must not
+   be stale.
 
 Companion gates (not duplicated here):
 - tests/test_runtime_imports.py — runtime import without pypinyin
@@ -239,41 +238,25 @@ TELEGRAM_SDK_PREFIXES = (
     "telegram.ext",
 )
 
-# One-way edges inside the flat deployment tools. ``component_handoff`` holds
-# the predecessor primitives; ``deployment_admission`` calls them while it
-# admits a recovery, so the handoff module must never import admission back.
-# An AST walk over function bodies still sees that reverse edge, which is why
-# the rule cannot be satisfied by keeping the import lazy.
-SCRIPTS_ONE_WAY = {
-    "component_handoff": frozenset({"deployment_admission"}),
-}
+# One-way edges inside the flat deployment tools. An AST walk over function
+# bodies still sees reverse edges, so a forbidden edge cannot be satisfied by
+# keeping the import lazy.
+SCRIPTS_ONE_WAY: dict[str, frozenset[str]] = {}
 
-# Import cycles that already exist among the flat deployment tools. They
-# predate this rule and belong to other subsystems, so they are pinned instead
-# of enforced here: any cycle this set does not name is refused, and an entry
-# that no longer exists has to be deleted, so the record cannot go stale.
-KNOWN_SCRIPTS_CYCLES = frozenset({
-    frozenset({"component_build", "component_build_isolation", "component_wheel_build"}),
-    frozenset({"component_deployment", "component_full", "component_runtime"}),
-})
+# Known import cycles among the flat deployment tools. Any cycle this set does
+# not name is refused, and an entry that no longer exists has to be deleted so
+# the record cannot go stale.
+KNOWN_SCRIPTS_CYCLES: frozenset[frozenset[str]] = frozenset()
 
-# Higher-layer or self/boundary-checker modules that deployment_admission must
-# never dynamically load via _tool_module / _tool_modules (preserving the
-# one-way DAG even across dynamic loads).
+# Self or boundary-checker modules that deployment_admission must never
+# dynamically load via _tool_module / _tool_modules (preserving the one-way
+# DAG even across dynamic loads).
 ADMISSION_FORBIDDEN_DYNAMIC_TOOLS = frozenset(
     {
-        "component_handoff_finish",
-        "component_full",
-        "component_transaction",
-        "component_deployment",
         "deployment_admission",
         "check_architecture_boundaries",
     }
 )
-
-# Legacy tool scripts loaded by deployment_admission that predate the
-# component TOOL_PATHS manifest in component_journal_runtime.
-ADMISSION_NON_TOOL_PATHS_TOOLS = frozenset({"runtime_update"})
 
 
 def _module_key_for_path(path: Path) -> str | None:
@@ -660,8 +643,8 @@ def check_scripts_import_cycles() -> list[str]:
     calls. It resolves a tool by name and proves the loaded source, so it can
     call a tool back without depending on import order; what must not happen is
     a *static* import cycle of any length. Comparing mutual pairs only would
-    still miss the three-module cycles the builder and transaction graphs
-    already have, so the walk uses strongly connected components.
+    miss cycles of three or more modules, so the walk uses strongly connected
+    components.
     """
     modules = _scripts_modules()
     edges = {name: _scripts_local_imports(path, modules) for name, path in modules.items()}
@@ -739,87 +722,6 @@ def _module_level_assignment_value(
             found = statement.value
             count += 1
     return found, count
-
-
-def _extract_tool_paths(scripts_dir: Path) -> tuple[set[str] | None, list[str]]:
-    """Read ``TOOL_PATHS`` from ``component_journal_runtime.py`` via AST."""
-    failures: list[str] = []
-    journal_path = scripts_dir / "component_journal_runtime.py"
-    if not journal_path.is_file():
-        failures.append(
-            "scripts/component_journal_runtime.py is missing (cannot verify TOOL_PATHS)"
-        )
-        return None, failures
-    tree = ast.parse(
-        journal_path.read_text(encoding="utf-8"), filename=str(journal_path)
-    )
-    rhs, count = _module_level_assignment_value(tree, "TOOL_PATHS")
-    if count != 1 or rhs is None:
-        failures.append(
-            "scripts/component_journal_runtime.py: expected a single top-level TOOL_PATHS assignment"
-        )
-        return None, failures
-    items, ok = _extract_string_collection(rhs)
-    if not ok:
-        failures.append(
-            "scripts/component_journal_runtime.py: TOOL_PATHS must be a literal collection of strings"
-        )
-        return None, failures
-    return set(items), failures
-
-
-def _extract_attempt_producer_modules(tree: ast.Module) -> tuple[set[str], list[str]]:
-    """Extract statically declared module names from ``_ATTEMPT_PRODUCERS``."""
-    failures: list[str] = []
-    rhs, count = _module_level_assignment_value(tree, "_ATTEMPT_PRODUCERS")
-    if count == 0 or rhs is None:
-        return set(), failures
-    if count > 1 or not isinstance(rhs, ast.Dict):
-        failures.append(
-            "scripts/deployment_admission.py: _ATTEMPT_PRODUCERS must be a single dict literal"
-        )
-        return set(), failures
-    modules: set[str] = set()
-    for value in rhs.values:
-        if not (
-            isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Name)
-            and value.func.id == "_AttemptProducer"
-        ):
-            failures.append(
-                f"scripts/deployment_admission.py:{value.lineno}: _ATTEMPT_PRODUCERS values must be _AttemptProducer(...) calls"
-            )
-            continue
-        module_expr: ast.AST | None = value.args[0] if value.args else None
-        if module_expr is None:
-            for kw in value.keywords:
-                if kw.arg == "module":
-                    module_expr = kw.value
-                    break
-        if isinstance(module_expr, ast.Constant) and isinstance(module_expr.value, str):
-            modules.add(module_expr.value)
-        else:
-            failures.append(
-                f"scripts/deployment_admission.py:{value.lineno}: _AttemptProducer module must be a string literal"
-            )
-    return modules, failures
-
-
-def _is_attempt_producers_subscript(node: ast.AST | None) -> bool:
-    return (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "_ATTEMPT_PRODUCERS"
-    )
-
-
-def _is_attempt_producers_module_attr(node: ast.AST) -> bool:
-    """Match direct ``_ATTEMPT_PRODUCERS[<subscript>].module`` syntax only."""
-    return (
-        isinstance(node, ast.Attribute)
-        and node.attr == "module"
-        and _is_attempt_producers_subscript(node.value)
-    )
 
 
 def _collect_scope_aliases(
@@ -959,13 +861,12 @@ def _is_raw_import_module_call(
 
 
 def _discover_admission_dynamic_calls(
-    tree: ast.Module, producer_modules: set[str]
+    tree: ast.Module,
 ) -> tuple[list[tuple[str, int]], list[str]]:
     """Discover all ``_tool_module`` / ``_tool_modules`` tool names via AST.
 
-    Only two syntactic argument shapes are admitted: a string literal or a
-    direct ``_ATTEMPT_PRODUCERS[<subscript>].module`` expression. No
-    intermediate variables or dataflow tracking are permitted.
+    Only string literal arguments are admitted. No intermediate variables or
+    dataflow tracking are permitted.
     """
     discovered: list[tuple[str, int]] = []
     failures: list[str] = []
@@ -1064,14 +965,6 @@ def _discover_admission_dynamic_calls(
                                 arg_expr.value, str
                             ):
                                 discovered.append((arg_expr.value, node.lineno))
-                            elif _is_attempt_producers_module_attr(arg_expr):
-                                if not producer_modules:
-                                    failures.append(
-                                        f"scripts/deployment_admission.py:{node.lineno}: _ATTEMPT_PRODUCERS has no declared producer modules"
-                                    )
-                                else:
-                                    for pmod in sorted(producer_modules):
-                                        discovered.append((pmod, node.lineno))
                             else:
                                 failures.append(
                                     f"scripts/deployment_admission.py:{node.lineno}: dynamic tool argument "
@@ -1123,12 +1016,7 @@ def check_deployment_admission_manifest() -> list[str]:
                 )
             declared = set(items)
 
-    producer_modules, producer_failures = _extract_attempt_producer_modules(tree)
-    failures.extend(producer_failures)
-
-    discovered_calls, call_failures = _discover_admission_dynamic_calls(
-        tree, producer_modules
-    )
+    discovered_calls, call_failures = _discover_admission_dynamic_calls(tree)
     failures.extend(call_failures)
 
     if declared is None:
@@ -1153,35 +1041,17 @@ def check_deployment_admission_manifest() -> list[str]:
         )
 
     modules = _scripts_modules()
-    edges = {
-        mod: _scripts_local_imports(mod_path, modules)
-        for mod, mod_path in modules.items()
-    }
     for name in sorted(declared | discovered):
-        if name in ADMISSION_FORBIDDEN_DYNAMIC_TOOLS or (
-            name in edges and "component_handoff_finish" in edges[name]
-        ):
+        if name in ADMISSION_FORBIDDEN_DYNAMIC_TOOLS:
             failures.append(
                 f"scripts/deployment_admission.py: forbidden higher-layer dynamic tool dependency {name!r}"
             )
-
-    tool_paths, tool_path_failures = _extract_tool_paths(SCRIPTS)
-    failures.extend(tool_path_failures)
 
     for name in sorted(declared):
         if name not in modules:
             failures.append(
                 f"scripts/deployment_admission.py: declared dynamic tool {name!r} "
                 f"does not exist in scripts/"
-            )
-        elif (
-            tool_paths is not None
-            and name not in ADMISSION_NON_TOOL_PATHS_TOOLS
-            and f"scripts/{name}.py" not in tool_paths
-        ):
-            failures.append(
-                f"scripts/deployment_admission.py: declared dynamic tool {name!r} "
-                f"is missing from component_journal_runtime.TOOL_PATHS"
             )
 
     return failures
