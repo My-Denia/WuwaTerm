@@ -30,6 +30,14 @@ on:
         required: false
         default: main
         type: string
+      recovery_drill:
+        description: "Also run the full-update SIGKILL recovery drill (real containers, about 10 minutes)"
+        required: false
+        # A dispatch of this workflow is a deliberate act and the drill is the
+        # part of it that only a real daemon can answer, so it runs unless the
+        # operator turns it off.
+        default: true
+        type: boolean
   pull_request:
     paths:
       - "deploy/**"
@@ -604,3 +612,69 @@ jobs:
           name: selfhost-smoke-report
           path: ${{ runner.temp }}/selfhost-smoke-report.md
           if-no-files-found: error
+
+  full-update-recovery-drill:
+    name: full_update.py SIGKILL recovery drill
+    runs-on: ubuntu-latest
+    # A real interruption of a real full update, on a real daemon: build the
+    # runtime image, lay out a release the way `deploy/setup.sh` installs one,
+    # serve from it, then kill the cutover with SIGKILL and recover with the
+    # documented `sh <release>/deploy/vps-update.sh --recover-full`.
+    #
+    # Two windows, both with a deterministic kill point and no timing guess:
+    # after the published pointer (`committed`), where the target surface then
+    # never comes up, and after the durable database promotion but before its
+    # phase marker. What each one must leave behind is asserted here, not
+    # assumed: the recorded previous image serving `GET /readyz` 200, the
+    # previous database and pointer, no journal, no candidate or staging file,
+    # and no container but `wuwaterm-api`.
+    #
+    # Dispatch only, and one job of its own: it interrupts a real daemon and
+    # owns the container names and images, so it neither shares the
+    # container-path job's state nor pays for itself on every pull request
+    # that touches deploy. There is no Actions cache to poison: this workflow
+    # uses none.
+    #
+    # It drills the ref the workflow was dispatched FROM (`gh workflow run
+    # selfhost-smoke.yml --ref <branch>`), not the `ref` input: that input
+    # belongs to the job above, whose subject is the commands
+    # docs/self-hosting.md gives at an arbitrary historical release tag. Taking
+    # it here would execute whatever ref a dispatch named, in the default-branch
+    # scope, for no coverage this job does not already have.
+    if: github.event_name == 'workflow_dispatch' && inputs.recovery_drill
+    timeout-minutes: 30
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v7
+        with:
+          # The event's own ref. `fetch-depth: 0` because the drill clones this
+          # checkout into a release, and a release carries the repository.
+          fetch-depth: 0
+
+      - name: Set up the release layout, the images and the first binding
+        run: python3 scripts/drill_full_update_recovery.py setup --root "${RUNNER_TEMP}/recovery-drill"
+
+      - name: Cutover killed after publication, then --recover-full
+        run: python3 scripts/drill_full_update_recovery.py scenario --root "${RUNNER_TEMP}/recovery-drill" --kill-at published
+
+      - name: Cutover killed in the promotion window, then --recover-full
+        run: python3 scripts/drill_full_update_recovery.py scenario --root "${RUNNER_TEMP}/recovery-drill" --kill-at promoted
+
+      - name: What the daemon holds after a failure
+        if: failure()
+        run: |
+          set -uo pipefail
+          docker ps --all --format '{{.Names}} {{.Image}} {{.Status}}' || true
+          docker logs wuwaterm-api 2>&1 | tail -60 || true
+          journal="${RUNNER_TEMP}/recovery-drill/state/.deployments/.full-transaction.json"
+          if [ -f "$journal" ]; then
+            echo "--- full-transaction journal ---"
+            cat "$journal"
+          fi
+
+      - name: Clean up
+        if: always()
+        run: |
+          set -uo pipefail
+          python3 scripts/drill_full_update_recovery.py cleanup --root "${RUNNER_TEMP}/recovery-drill" || true
+          docker rm --force wuwaterm-api > /dev/null 2>&1 || true
