@@ -8,6 +8,8 @@ import pytest
 from wuwaterm.logging_utils import (
     REDACTION_SECRET_ENV,
     redact_id,
+    safe_error_type,
+    safe_text_len,
 )
 
 
@@ -40,3 +42,12 @@ def test_redact_id_changes_with_different_secrets(monkeypatch):
     monkeypatch.setenv(REDACTION_SECRET_ENV, "second-secret")
 
     assert redact_id(123456) != first
+
+
+def test_safe_logging_helpers_handle_none_and_omit_exception_message():
+    assert safe_text_len(None) == 0
+    assert safe_text_len("hello") == 5
+    assert safe_error_type(None) == "NoneType"
+    error_type = safe_error_type(ValueError("sensitive payload"))
+    assert error_type == "ValueError"
+    assert "sensitive payload" not in error_type
