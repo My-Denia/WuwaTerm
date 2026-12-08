@@ -1336,11 +1336,10 @@ DB-adjacent file existed, without overwriting an existing file in `state/`.
 
 ## Deployment Smoke (Historical Inline Bot / Standalone Telegram)
 
-`scripts/deploy_smoke.py` is a Telegram Bot API reachability check (`getMe`,
-and one diagnostic message when `TELEGRAM_TEST_CHAT_ID` is set, without
-printing the token or chat id). Because the inline Telegram bot has been
-retired from Core after `v0.16.0`, Core API deployments verify `/readyz`
-instead; see [Validation](validation.md) for live smoke caveats.
+Both the inline Telegram bot (`wuwaterm-bot`, retired after `v0.16.0`) and
+`scripts/deploy_smoke.py` have been retired from Core; standalone Telegram bot
+smoke lives in `My-Denia/WuwaTerm-Telegram`. Core API deployments verify
+`/readyz` instead; see [Validation](validation.md) for live smoke caveats.
 
 ## Traceability Readback
 

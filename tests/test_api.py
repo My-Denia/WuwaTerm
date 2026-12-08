@@ -40,7 +40,15 @@ from wuwaterm_api.auth import (
 from wuwaterm_api.errors import MESSAGE_BY_CODE, STATUS_BY_CODE
 from wuwaterm_api.settings import ApiConfigError, ApiSettings, DEFAULT_LONG_TEXT_INPUT_LIMIT
 
-from tests.conftest import bearer, build_settings, call, get, post, run
+from tests.conftest import (
+    PRODUCTION_SCRYPT_N,
+    bearer,
+    build_settings,
+    call,
+    get,
+    post,
+    run,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1451,7 +1459,8 @@ def test_openapi_snapshot_documents_the_versioned_surface():
 
     assert sorted(document["paths"]) == [
         "/healthz", "/readyz", "/v1/auth/status", "/v1/capabilities", "/v1/dictionary",
-        "/v1/knowledge/query", "/v1/meta", "/v1/reviews", "/v1/semantic-reviews",
+        "/v1/knowledge/query", "/v1/meta", "/v1/reviews", "/v1/reviews/repair-preview",
+        "/v1/reviews/targets", "/v1/semantic-reviews",
         "/v1/structure-checks", "/v1/terms", "/v1/translations",
     ]
     status = document["paths"]["/v1/auth/status"]["get"]
@@ -1910,8 +1919,6 @@ def test_stored_verifier_is_salted_and_slow_to_search(tmp_path):
     """Operator-chosen secrets need a KDF, not a bare digest."""
     import hashlib
 
-    from wuwaterm_api import auth as auth_module
-
     store = DeviceStore(tmp_path / "devices.db")
     secret = "the-same-secret-for-both-devices-0123456789"
     first = store.issue("device one", None, secret=secret)
@@ -1932,7 +1939,11 @@ def test_stored_verifier_is_salted_and_slow_to_search(tmp_path):
     assert hashlib.sha256(secret.encode()).digest() not in {
         value for _salt, value in rows.values()
     }
-    assert auth_module.SCRYPT_N >= 1 << 14
+    # The suite derives with a cheap work factor so that a test which issues a
+    # device does not pay the production cost (tests/conftest.py); the strength
+    # that has to stay expensive is the one production ships, read before that
+    # lowering and asserted here so it cannot drift unnoticed.
+    assert PRODUCTION_SCRYPT_N == 1 << 14
 
 
 def test_a_secret_containing_the_token_separator_round_trips(tmp_path, sample_db):

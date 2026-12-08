@@ -113,8 +113,8 @@ The variable names a published tag; there is no `latest`.
 
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
-v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` and the `v0.19.0` and `v0.18.0` tags
-record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
+v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.9.2, the `v0.19.0` and
+`v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
 the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0, the
 v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
 v0.10.3, v0.11.0 and v0.12.0 tags record
@@ -123,7 +123,7 @@ v0.10.2 tags record Web v0.4.1, which reads and writes manuscript v4, so a
 checkout of any earlier tag passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=v0.9.1 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=v0.9.2 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 For the source path, create the environment with the API and builder
@@ -309,9 +309,8 @@ to `GET /` (or `/<prefix>`), expects the session cookie, then sends
 underscores or hyphens, and the same value belongs in the proxy's
 `proxy_set_header X-WuwaTerm-Edge "..."` directive.
 
-The legacy in-process owner-private web layer described in
-[The owner-private web presentation layer](web-presentation-layer.md) has been
-retired from Core after `v0.16.0` and is replaced by standalone `WuwaTerm-Web`
+The legacy in-process owner-private web layer has been retired from Core after
+`v0.16.0` and is replaced by standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
 via `--with-web`.
 
 The script does not do TLS, reverse-proxy authentication, the Telegram token,
@@ -506,14 +505,19 @@ server without the switch, which a test pins. It is a hint, not a finding:
 nothing appears in a response body, and a pair with no candidate is prompted
 exactly as before.
 
+`WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` enables opt-in deterministic Layer 2
+trigger gating (`targeted_triggers_v1`, off by default): clean pairs with zero
+triggers return `complete` with no model call, triggered pairs restrict the
+prompt and output to the triggered categories and filter verified non-homograph
+`term_sense` false positives, and default full mode remains unchanged when off.
+
 **Legacy in-process Python Web UI (retired):** The old `/wuwaterm-web`
 in-process Python Web UI (`WUWATERM_API_WEB_*`) has been removed from Core; use
 the standalone `My-Denia/WuwaTerm-Web` workbench (`./deploy/setup.sh --with-web`)
 instead, or roll back to `v0.16.0`. Existing `.env` files with
 `WUWATERM_API_WEB_ENABLED` unset, empty, or falsey (`0`/`false`/`no`/`off`)
 continue to start `wuwaterm-api` cleanly; any truthy or unrecognised value
-fails closed on `wuwaterm-api serve` with `ApiConfigError` (see
-[The owner-private web presentation layer](web-presentation-layer.md)).
+fails closed on `wuwaterm-api serve` with `ApiConfigError`.
 
 ## Build The Terminology Database
 
@@ -695,7 +699,8 @@ docker compose -f deploy/docker-compose.yml run --rm -T wuwaterm-api device issu
 ```
 
 Both accept `--scopes translate,meta`, which is also the default: `translate`
-admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/semantic-reviews`
+admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/reviews/targets`,
+`POST /v1/reviews/repair-preview`, `POST /v1/semantic-reviews`
 and `POST /v1/structure-checks`, `meta` admits
 `GET /v1/terms` and `GET /v1/meta`. The command prints the device id, the name, the scopes and the
 creation time — nothing secret. The token you hand to the desktop client is:
@@ -1215,7 +1220,7 @@ is the mistake to avoid: the schema version travels with the source.
 | `verify-db` fails on a fresh build | The upstream checkout is not the pinned commit, or its version-provenance file does not say the expected version | This is fail-closed by design. Re-run `refresh-data`; if it still fails, the profile in `src/wuwaterm/constants.py` and the upstream repository have diverged and the pin has to be updated deliberately, not worked around. |
 | `refresh-data` fails | Same fail-closed check, or the fetch from the upstream repository failed or was interrupted | Read the message: it names which check failed. A network failure part-way through **does** leave a partial `data/wutheringdata/` behind, and re-running the same command **resumes** that checkout instead of starting over — that is deliberate, and it is why a retry after a transient failure is usually fast. A partial directory is still never consumed as data: `build-db` re-runs the same provenance inspection and refuses a checkout that is not at the pinned commit with the expected version file. |
 | `401` with `unauthorized` from `/v1` | No token, a malformed token, or a revoked device | The header is `Authorization: Bearer wtd1.<device id>.<secret>`. Run `device list` to see whether that device is still active. |
-| `403` with `forbidden` from `/v1` | The device has the wrong scopes | `translate` admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/semantic-reviews` and `POST /v1/structure-checks`; `meta` admits `GET /v1/terms` and `GET /v1/meta`. Issue a device with both. |
+| `403` with `forbidden` from `/v1` | The device has the wrong scopes | `translate` admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/semantic-reviews` and `POST /v1/structure-checks`; `meta` admits `GET /v1/terms` and `GET /v1/meta`. Issue a device with both. |
 | `429` with `rate_limited` | Two different bounds answer with this code. One is the per-device request limiter. The other is credential-verification admission: verification is deliberately expensive, so a bounded number of them may run at once and a request that finds every slot taken is refused **before** it is authenticated | If the completion record for that request carries no device principal, it was refused at verification admission and raising `WUWATERM_API_RATE_LIMIT_PER_MINUTE` will not help — raise `WUWATERM_API_AUTH_MAX_CONCURRENCY`, or reduce how many unauthenticated requests arrive at once. If it does name a device, it is the per-device limiter. |
 | `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | If you configured none, this is the documented behaviour. If you did, check the endpoint, the key and `WUWATERM_API_LLM_TIMEOUT_SECONDS`. |
 | `503` with `llm_budget_exhausted` | The per-minute model call budget for `wuwaterm-api` | Raise `WUWATERM_API_LLM_CALLS_PER_MINUTE`, or wait. Budgets are per process and are not shared with standalone `WuwaTerm-Telegram` or other external processes. |

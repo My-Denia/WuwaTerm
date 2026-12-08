@@ -91,15 +91,15 @@ Full validation runs on CI.
   productization campaign. Keep pinned game data up to date with verified
   upstream WutheringData releases after validating DB integrity and curated
   alias compatibility.
-- Do not send test messages to Telegram chats, groups, or channels; API/Web
-  probes, `getMe`, and natural telemetry are allowed.
+- Do not send test messages to Telegram chats, groups, or channels; Core API/Web
+  probes and natural telemetry are allowed (Telegram `getMe` and bot smoke
+  belong to standalone `My-Denia/WuwaTerm-Telegram`).
 - Do not assume a large Telegram channel fails translation because of rate
   limits; inspect silent skip, capacity, and budget-exhaustion paths (channel
-  LLM admission can skip posts on `llm_budget` / `queue_full`). Fuzzy lookup
-  scoring the full terms table is an unproven CPU backlog; idle bot+api use
+  LLM admission can skip posts on `llm_budget` / `queue_full`). Idle bot+api use
   about 61 MiB (measured 2026-08-21, closed no-change).
-- Owner-private web UI is intentionally simple; do not over-invest in visual
-  redesign.
+- Owner-private web UI (maintained in `My-Denia/WuwaTerm-Web`) is
+  intentionally simple; do not over-invest in visual redesign.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
@@ -172,14 +172,15 @@ When local agents finish work, they clean up the workspace: archive reusable con
 - After writing `.deploy_commit`, read it back with `cat .deploy_commit` and
   compare it to the intended SHA exactly; helper quoting mistakes can produce a
   marker that only looks close.
-- The deploy reachability smoke is `python scripts/deploy_smoke.py` inside the
-  compose service, not a `deploy-smoke` entrypoint command. A missing
-  `TELEGRAM_TEST_CHAT_ID` means `sendMessage` is skipped, not that `getMe`
-  failed.
+- Core API readiness smoke verifies HTTP `200` on `/readyz` inside
+  `wuwaterm-api` (`http://127.0.0.1:${WUWATERM_API_PORT:-8788}/readyz`).
+  `scripts/deploy_smoke.py` and the inline `wuwaterm-bot` service are retired
+  from Core; standalone Telegram bot smoke lives in
+  `My-Denia/WuwaTerm-Telegram`.
 - After deploy, verify at minimum: container status, restart count, recent
-  sanitized error-log scan, DB hash, `.env` mode, `.deploy_commit`, and absence
-  of leftover staging/archive/run containers. Keep the remote backup path and
-  deployed commit SHA in the closeout.
+  sanitized error-log scan, DB hash(es), `.env` mode, `.deploy_commit`, and
+  absence of leftover staging/archive/run containers. Keep the remote backup
+  path and deployed commit SHA in the closeout.
 
 ## Privacy and Secret Checks
 

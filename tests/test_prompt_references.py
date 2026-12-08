@@ -53,7 +53,6 @@ from wuwaterm.translation_plan import (
     DEFAULT_PROVIDER_PROFILE,
     RequestPolicy,
     TranslationPlan,
-    build_translation_messages,
     build_translation_prompt,
     build_translation_request_spec,
     normalize_term_placeholders,
@@ -336,7 +335,6 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
     )
 
     built = build_translation_prompt(plan)
-    assert built.messages == build_translation_messages(plan)
 
     parsed = _extract_prompt_sections(built.messages[0]["content"])
     assert len(parsed["locks"]) == 1

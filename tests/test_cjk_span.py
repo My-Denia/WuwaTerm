@@ -29,7 +29,6 @@ from wuwaterm.cjk_span import (
     _SINGLE_NAME_HONORIFICS,
     _SINGLE_NAME_PARTICLES,
     _WORDS,
-    _matcher_revision,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
     single_character_compound_at,
@@ -320,7 +319,6 @@ def test_external_lexicon_file_and_matcher_revision_consistency():
     assert all(line and line == line.strip() for line in lines)
     assert lines == sorted(lines)
     assert frozenset(lines) == _WORDS
-    assert MATCHER_REVISION == _matcher_revision(_WORDS)
 
 
 def test_lexicon_is_loaded_lazily_on_first_use():

@@ -2,9 +2,11 @@
 
 Every pruning rule here is a mathematically necessary condition for a
 dictionary row to reach the fuzzy publish floor (or dynamic top-K cutoff)
-under ``TermService._score``. No heuristic approximations are used: for any
-dictionary, query, and limit, ``FuzzyIndex.search`` returns the exact same
-``(entry, score, reason)`` candidates and tie-break order as a full-table scan.
+under the fuzzy scoring formula (mirrored by
+``tests/test_fuzzy_index.py::_oracle_score``). No heuristic approximations are
+used: for any dictionary, query, and limit, ``FuzzyIndex.search`` returns the
+exact same ``(entry, score, reason)`` candidates and tie-break order as a
+full-table scan.
 """
 
 from __future__ import annotations

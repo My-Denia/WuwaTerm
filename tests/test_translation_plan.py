@@ -622,10 +622,7 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
 
 def test_build_translation_prompt_shares_structured_references_without_changing_identity():
     from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
-    from wuwaterm.translation_plan import (
-        build_translation_messages,
-        build_translation_prompt,
-    )
+    from wuwaterm.translation_plan import build_translation_prompt
 
     plan = _plan(
         "今汐与冷凝",
@@ -646,7 +643,6 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
         knowledge_revision="f" * 64,
     )
     built = build_translation_prompt(plan)
-    assert built.messages == build_translation_messages(plan)
     assert built.rendered_references.knowledge_revision == "f" * 64
     assert [
         (item.kind, item.source, item.zh, item.en, item.entity_id, item.gloss)
@@ -671,3 +667,122 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
     assert spec_with.operation_identity(policy, DEFAULT_PROVIDER_PROFILE) == (
         spec_without.operation_identity(policy, DEFAULT_PROVIDER_PROFILE)
     )
+
+
+def test_zh_en_prompt_bytes_unchanged_after_en_zh_naturalness_update():
+    from wuwaterm.application import DocumentAnchor
+    from wuwaterm.termbase import UserGlossaryReference
+    from wuwaterm.translation_plan import EN_ZH_NATURALNESS_INSTRUCTION
+
+    lock_tok = "__WUWA_TERM_0123456789abcdef_0000__"
+    ctx = TranslationContext(
+        before=ContextBefore(source="前置", target="Prev"),
+        precedents=(
+            Precedent(
+                surface="星声",
+                choice="official_pair",
+                rendering="Astrite",
+                snippet="星声",
+                segment_index=0,
+                source_start=0,
+                source_end=2,
+            ),
+        ),
+        document_anchor=DocumentAnchor(topic="战斗", active_entities=("今汐",)),
+        user_glossary_references=(
+            UserGlossaryReference(
+                id="ug-1",
+                source="主C",
+                target="main DPS",
+                direction="en",
+                kind="community_term",
+                note="Role.",
+            ),
+        ),
+    )
+    zh_en_plan = _plan(
+        "今汐和声骸来了",
+        locked_text=f"今汐和{lock_tok}来了",
+        locks=((lock_tok, "声骸", "Echo"),),
+        references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
+        context=ctx,
+    )
+    default_policy = RequestPolicy()
+    exp_policy = RequestPolicy(en_zh_soft_reference_categories=("echo", "item"))
+    default_prompt = _spec(zh_en_plan, policy=default_policy).system_prompt
+    assert _spec(zh_en_plan, policy=exp_policy).system_prompt == default_prompt
+    assert EN_ZH_NATURALNESS_INSTRUCTION not in default_prompt
+    assert default_policy.to_identity_dict(to_chinese=False) == exp_policy.to_identity_dict(to_chinese=False)
+
+
+def test_en_zh_naturalness_boundary_and_soft_reference_categories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from wuwaterm.translation_plan import EN_ZH_NATURALNESS_INSTRUCTION
+
+    default_policy = RequestPolicy()
+    soft_policy = RequestPolicy(en_zh_soft_reference_categories=("echo",))
+    assert default_policy.en_zh_soft_reference_categories == ()
+    assert "en_zh_soft_reference_categories" not in default_policy.to_identity_dict(to_chinese=True)
+    assert soft_policy.to_identity_dict(to_chinese=True)["en_zh_soft_reference_categories"] == ["echo"]
+
+    db_path = tmp_path / "terms.db"
+    with connect(db_path) as conn:
+        initialize(conn)
+        conn.executemany(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            (("schema_version", "2"), ("source_commit", "test-commit")),
+        )
+        insert_records(
+            conn,
+            [
+                TermRecord("echo", "fixture", "1", "1", "声骸", "Echo"),
+                TermRecord("item", "fixture", "2", "2", "星声", "Astrite"),
+            ],
+        )
+        conn.commit()
+    configure_llm(monkeypatch, semantic_enabled=False)
+
+    # Default translator keeps non-resonator/speaker terms locked with EN_ZH_NATURALNESS_INSTRUCTION.
+    default_translator = SentenceTranslator(db_path)
+    try:
+        _ex, default_plan = default_translator.plan_translation(
+            "Use Echo and Astrite on PC.", to_chinese=True
+        )
+        assert default_plan is not None
+        default_spec = default_translator.build_request_spec(default_plan)
+        assert EN_ZH_NATURALNESS_INSTRUCTION in default_spec.system_prompt
+        assert [lock[1:] for lock in default_plan.locks] == [("声骸", "Echo"), ("星声", "Astrite")]
+        assert default_spec.term_planning is not None
+        assert default_spec.term_planning.guidance_mode == "deterministic_locks_only"
+    finally:
+        asyncio.run(default_translator.aclose())
+
+    # Enabled soft_reference_categories demotes matching category to reference and restores cleanly.
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured.append(body)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": body["messages"][1]["content"].replace("Echo", "声骸")}}]}
+        )
+
+    soft_translator = SentenceTranslator(
+        db_path,
+        llm_transport=httpx.MockTransport(handler),
+        en_zh_soft_reference_categories=("echo",),
+    )
+    try:
+        out = asyncio.run(soft_translator.translate_async("Use Echo and Astrite on PC.", to_chinese=True))
+        assert out == "Use 声骸 and 星声 on PC."
+        assert len(captured) == 1
+        locked_section, ref_section = captured[0]["messages"][0]["content"].split(
+            "Dictionary term references:", 1
+        )
+        assert "= 声骸" not in locked_section
+        assert "= 星声" in locked_section
+        assert "Echo = 声骸 (echo)" in ref_section
+        assert "Echo" in captured[0]["messages"][1]["content"]
+    finally:
+        asyncio.run(soft_translator.aclose())

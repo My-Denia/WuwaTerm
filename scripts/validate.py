@@ -23,10 +23,29 @@ file's location and every step is run there.
     python scripts/validate.py --quick    # everything except the test suite
     python scripts/validate.py --cov      # run tests with coverage and floor gate
     python scripts/validate.py --only ruff
+    python scripts/validate.py --parallel # run the suite across processes
+    python scripts/validate.py --suite fast  # skip the deployment subprocess tests
+    python scripts/validate.py --suite deploy  # only the deployment subprocess tests
+    python scripts/validate.py --parallel=worksteal  # hand tests out one at a time
 
 The ``--cov`` flag measures test coverage and enforces the regression floor
 during the pytest step by passing ``--cov=src --cov-report=term-missing``.
 It cannot be combined with ``--quick``, which skips the test suite entirely.
+
+The ``--parallel`` flag hands the pytest step to ``pytest-xdist``
+(``-n auto --dist loadfile``): the file is the unit of distribution, so tests
+that share a module's fixtures or its module-level caches stay together.
+``--parallel=worksteal`` asks for the stealing scheduler instead, which hands
+tests out one at a time; it is what the CI job running the deployment tests
+asks for, because a single module there can be minutes long and loadfile would
+leave it on one worker while the rest idle. ``--workers N`` overrides the
+process count, which is `auto` (one per CPU) unless CI is running a suite whose
+tests spend their time waiting on the shell tooling they start.
+
+The ``--suite`` selection is how one command serves three jobs: ``fast`` leaves
+out the ``deploy_subprocess`` marker that ``tests/conftest.py`` applies to the
+modules driving the deployment tooling, ``deploy`` is that group on its own, and
+the default ``all`` runs everything.
 
 Exit status is 0 only when every selected step passed. The first failing step
 stops the run and its name is printed, so the output says which gate failed
@@ -36,6 +55,7 @@ rather than leaving the reader to match a traceback to a command.
 from __future__ import annotations
 
 import argparse
+import shlex
 import subprocess
 import sys
 import time
@@ -53,6 +73,19 @@ class Step(NamedTuple):
     # Arguments after the interpreter.
     argv: list[str]
     cwd: Path
+
+
+# Marker expressions for `--suite`. `all` passes none: the default
+# ``addopts`` in pyproject.toml already excludes the cross-component tests that
+# need a pinned external checkout. The other two write the expression out in
+# full instead of relying on that default, because a command-line `-m` replaces
+# it rather than adding to it. `fast` and `deploy` partition the suite, which is
+# how CI gives the deployment subprocess modules a job of their own.
+SUITE_SELECTION = {
+    "all": None,
+    "fast": "not cross_component and not deploy_subprocess",
+    "deploy": "not cross_component and deploy_subprocess",
+}
 
 
 SERVER_STEPS: list[Step] = [
@@ -114,25 +147,47 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
     elif args.quick:
         steps = [step for step in steps if step.name not in {"pytest"}]
 
-    if getattr(args, "cov", False):
-        steps = [
-            Step(
-                step.name,
-                (
-                    "the repository test suite is red or coverage falls below the floor"
-                    if step.name == "pytest"
-                    else step.meaning
-                ),
-                (
-                    [*step.argv, "--cov=src", "--cov-report=term-missing"]
-                    if step.name == "pytest"
-                    else step.argv
-                ),
-                step.cwd,
+    suite = getattr(args, "suite", "all")
+    parallel = getattr(args, "parallel", None)
+    workers = getattr(args, "workers", None)
+    cov = getattr(args, "cov", False)
+    steps = [
+        Step(
+            step.name,
+            (
+                "the repository test suite is red or coverage falls below the floor"
+                if step.name == "pytest" and cov
+                else step.meaning
+            ),
+            pytest_argv(
+                step.argv, suite=suite, parallel=parallel, workers=workers, cov=cov
             )
-            for step in steps
-        ]
+            if step.name == "pytest"
+            else step.argv,
+            step.cwd,
+        )
+        for step in steps
+    ]
     return steps
+
+
+def pytest_argv(
+    argv: list[str],
+    *,
+    suite: str,
+    parallel: str | None,
+    workers: int | None,
+    cov: bool,
+) -> list[str]:
+    extended = list(argv)
+    selection = SUITE_SELECTION[suite]
+    if selection is not None:
+        extended += ["-m", selection]
+    if parallel:
+        extended += ["-n", "auto" if workers is None else str(workers), "--dist", parallel]
+    if cov:
+        extended += ["--cov=src", "--cov-report=term-missing"]
+    return extended
 
 
 def describe(steps: list[Step]) -> None:
@@ -144,7 +199,9 @@ def describe(steps: list[Step]) -> None:
             else f"  (in {step.cwd.relative_to(ROOT).as_posix()}/)"
         )
         python = "python"
-        print(f"{step.name.ljust(width)}  {python} {' '.join(step.argv)}{where}")
+        # Quoted because a marker expression is one argument with spaces in it,
+        # and the point of this output is that it can be pasted back.
+        print(f"{step.name.ljust(width)}  {python} {shlex.join(step.argv)}{where}")
         print(f"{' ' * width}  fails when: {step.meaning}")
 
 
@@ -194,6 +251,36 @@ def main(argv: list[str] | None = None) -> int:
         help="measure test coverage and enforce regression floor in the pytest step",
     )
     parser.add_argument(
+        "--parallel",
+        nargs="?",
+        const="loadfile",
+        default=None,
+        choices=["loadfile", "worksteal"],
+        metavar="SCHEDULER",
+        help=(
+            "run the pytest step across processes; SCHEDULER is loadfile "
+            "(the default) or worksteal"
+        ),
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        metavar="N",
+        help=(
+            "worker processes for --parallel; the default is xdist's 'auto', "
+            "which is one per CPU"
+        ),
+    )
+    parser.add_argument(
+        "--suite",
+        choices=sorted(SUITE_SELECTION),
+        default="all",
+        help=(
+            "'fast' leaves out the deployment subprocess tests, 'deploy' runs only "
+            "those; the default is every test"
+        ),
+    )
+    parser.add_argument(
         "--only",
         metavar="NAME",
         help="run a single step by name",
@@ -204,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--cov cannot be combined with --quick (coverage requires running the test suite)"
         )
+    if args.workers is not None and not args.parallel:
+        parser.error("--workers needs --parallel (it sets how many of them to start)")
     if args.only and args.only != "pytest" and args.cov:
         parser.error(
             f"--cov cannot be combined with --only {args.only!r} (coverage applies only to the pytest step)"

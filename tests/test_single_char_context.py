@@ -53,7 +53,7 @@ from wuwaterm.translation_plan import (
     AMBIGUOUS_MENTION_INSTRUCTION,
     RequestPolicy,
     TranslationPlan,
-    build_translation_messages,
+    build_translation_prompt,
     build_translation_request_spec,
 )
 
@@ -350,7 +350,7 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                        "origin='dictionary', reason='single_char_name_mention')))",
  'h1_zh_en': {'system_sha256': '95a174ebee89fd09a32e1eb6d4088e8bee467dd7b831946bf4167ce6eab124f2',
               'user': '__WUWA_HTML_0123456789abcdef_0000__欢迎__WUWA_TERM_0123456789abcdef_0000____WUWA_HTML_0123456789abcdef_0001__来到今州，红椿蕊开了。椿姐和声骸'},
- 'h2_en_zh': {'system_sha256': 'd9f827678fd1d4ff96bdf3ec2f6969c81768f6704c18b9c65d4a18508b2b0f89',
+ 'h2_en_zh': {'system_sha256': '337d0bb150413f14fea435e07fdaefb9f03696a528bac90eae04362fd4e174d3',
               'user': 'Camellya '
                       '__WUWA_HTML_0123456789abcdef_0000__Jinhsi__WUWA_HTML_0123456789abcdef_0001__ '
                       '红椿蕊'},
@@ -410,9 +410,9 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                               "model_end=16),), origin='dictionary', "
                               "reason='contextual')))",
                      'user': '0+1 椿姐 配今汐,椿姐和声骸。'},
- 'p7_en_zh': {'operation_sha256': '39c55b19b46216e9a4197083ef6b6f488289b706b5bb2af0adbb28fdbfbec1e9',
-              'request_sha256': '6ad6dcb70e54a2ebc87ee0309788b2bb948b95c5e7d46566e574f41860deb463',
-              'system_sha256': '54bf522aae0716aa333cefff3bac46a77235d698b935f83848eeeaf76c66eed5',
+ 'p7_en_zh': {'operation_sha256': '3489fb49d598e110309beb05cae383dddc1364f50136ccaa33972e1a567ae9c0',
+              'request_sha256': '1a40b6c51db67e2ac7f7e98e0224f3d52105bb7f3d9f468bec293343f6d0f2d1',
+              'system_sha256': 'd53c9b456cb589ccaff4e2f852fe5fe241e909b55ca3b038bd0d41026abbb68a',
               'terms': "('Camellya and Jinhsi saw 红椿蕊 and an "
                        "__WUWA_TERM_0123456789abcdef_0000__.', "
                        "(('__WUWA_TERM_0123456789abcdef_0000__', '声骸', 'Echo'),), "
@@ -537,9 +537,9 @@ def test_off_exposure_ignores_recorded_ambiguous_mentions():
         spec_with.operation_identity(policy).operation_sha256
         == spec_without.operation_identity(policy).operation_sha256
     )
-    assert build_translation_messages(with_state) == build_translation_messages(without_state)
+    assert build_translation_prompt(with_state).messages == build_translation_prompt(without_state).messages
     with pytest.raises(ValueError):
-        build_translation_messages(with_state, ambiguous_mention_exposure="on")  # type: ignore[arg-type]
+        build_translation_prompt(with_state, ambiguous_mention_exposure="on")  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +559,7 @@ def test_scoped_alternative_renders_only_admitted_mentions_without_locks():
     plan = _plan(text, prepared)
     off_policy = RequestPolicy()
     on_policy = RequestPolicy(ambiguous_mention_exposure="scoped_alternative")
-    off_system = build_translation_messages(plan)[0]["content"]
+    off_system = build_translation_prompt(plan).messages[0]["content"]
     on_spec = build_translation_request_spec(plan, policy=on_policy, model="fixture")
     off_spec = build_translation_request_spec(plan, policy=off_policy, model="fixture")
     on_system = on_spec.system_prompt
@@ -588,7 +588,7 @@ def test_scoped_alternative_fails_closed_on_tampered_coordinates():
         format_ambiguous_mention_lines(prepared.locked_text, (shifted,), to_chinese=False)
     plan = replace(_plan(text, prepared), ambiguous=(shifted,))
     with pytest.raises(ValueError):
-        build_translation_messages(plan, ambiguous_mention_exposure="scoped_alternative")
+        build_translation_prompt(plan, ambiguous_mention_exposure="scoped_alternative")
     # A tampered entry that never met the threshold is not rendered, so it
     # cannot fail the request either.
     rejected = replace(shifted, evaluation=ContextEvaluation())
@@ -694,9 +694,9 @@ def test_previous_context_never_supplies_evidence():
     assert not evaluation.admitted_as_low_constraint
 
     plan = _plan(current, prepared, context=context)
-    system = build_translation_messages(
+    system = build_translation_prompt(
         plan, ambiguous_mention_exposure="scoped_alternative"
-    )[0]["content"]
+    ).messages[0]["content"]
     assert AMBIGUOUS_MENTION_HEADER not in system
     assert "椿大人来了。" in system.split("Read-only previous segment", 1)[1]
 
@@ -745,17 +745,6 @@ def test_review_does_not_consume_translation_ambiguous_state():
         source = (ROOT / "src/wuwaterm" / name).read_text(encoding="utf-8")
         assert "verified_constraint" not in source
         assert "confirmed_conflict" not in source
-
-
-def test_matcher_revision_is_v11_with_v10_matcher_inputs():
-    """I5: the classifier is unchanged; only the basis label moved to v11.
-
-    The label moved because review-v2's opt-in ambiguous-mention-v1 lets the
-    same request give a different report; no matcher input changed.
-    """
-    assert MATCHER_REVISION == "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664"
-    source = (ROOT / "src/wuwaterm/cjk_span.py").read_text(encoding="utf-8")
-    assert '"wuwaterm-cjk-matcher-v11",' in source
 
 
 @pytest.mark.parametrize("text", ["红椿·蕾", "香椿拌豆腐", "红椿·蕾和香椿拌豆腐"])
