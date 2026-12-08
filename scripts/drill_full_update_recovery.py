@@ -861,7 +861,13 @@ def cmd_scenario(args: argparse.Namespace) -> None:
     _require(journal["phase"] == expected_phase, f"the record stands at {journal['phase']!r}, not {expected_phase}")
     _require(journal["transaction_id"] == transaction_id, "the record is not this run's")
     observed = observe_binding(state)
-    _require(observed["pointer"] == target, f"the pointer is {observed['pointer']!r}, not the target {target}")
+    # The two windows differ in exactly one recorded fact: the published one
+    # moved the pointer before it died, the promotion one never got there.
+    expected_pointer = target if args.kill_at == "published" else layout["commits"][0]
+    _require(
+        observed["pointer"] == expected_pointer,
+        f"the pointer is {observed['pointer']!r}, not {expected_pointer}",
+    )
     _require(_sha256(live) == new_sha, "the promoted database is not the candidate's")
     _row(f"cutover killed by SIGKILL ({args.kill_at} window)", time.monotonic() - started, "ok")
 
