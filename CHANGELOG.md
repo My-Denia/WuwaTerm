@@ -5,6 +5,29 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### API Route Modules
+
+- Split `src/wuwaterm_api/app.py` (2,422 lines) into the modules its content
+  actually had: the endpoints move to `src/wuwaterm_api/routes/` — `system`
+  (`/healthz`, `/readyz`, `/v1/auth/status`, and the operator-gated
+  `GET /metrics`), `dictionary` (terms, meta, dictionary identity, capabilities
+  and `knowledge/query`), `translate` (`/v1/translations`) and `review`
+  (`/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`,
+  `/v1/semantic-reviews`, `/v1/structure-checks`) — while the guards they depend
+  on move to `src/wuwaterm_api/dependencies.py` and the sanitized request record
+  to `src/wuwaterm_api/request_record.py`. `app.py` (849 lines) is now the app
+  factory, the middleware stack, the error envelope's handlers, the OpenAPI
+  client limits and the route mounting, and it imports the routers rather than
+  declaring them. Every path, method, tag, scope, rate limit, error code,
+  response header, log field and timeout semantic is unchanged: the regenerated
+  `docs/api/openapi.json` is byte-identical and the architecture boundary guard
+  stays green. `create_app`, the `wuwaterm_api.app:create_app` entry point and
+  the middleware classes keep their import paths; callers that imported a wire
+  model through `wuwaterm_api.app` import it from `wuwaterm_api.schemas`, which
+  is where it is defined. `scripts/check_package_artifacts.py` now also requires
+  the seven new files (`dependencies.py`, `request_record.py`,
+  `routes/__init__.py` and the four route modules) in both artifacts.
+
 ### Targeted Review And Repair Preview
 
 - Add two deterministic, stateless review endpoints for ADR 0024 stages 2, 4
@@ -137,6 +160,19 @@ does not distribute generated game data or generated SQLite databases.
 
 ### CI And Test Infrastructure
 
+- Core CI gains an `API to Telegram contract` job, the third consumer contract
+  next to the Web and Windows ones. `My-Denia/WuwaTerm-Telegram` imports
+  `wuwaterm` in-process, so the job installs this source tree and runs that
+  pinned revision's own `verify_core_compatibility()` probe plus an import of
+  every one of its modules, instead of a second copy of the symbol list that
+  could drift from the check the adapter runs at start-up. The checkout follows
+  `contracts/telegram-ref.txt`, the adapter's Telegram client library is the one
+  its own `requirements.lock` names, and the pin is not a bound receipt field:
+  a source older than the pin finishes the job without the checkout and keeps
+  the receipt it always produced. The job is a selected job for post-split
+  sources, so `scripts/ci_source_epoch.py` and `scripts/verify_ci_source.py`
+  accept a policy that selects two contract jobs while still verifying receipts
+  recorded before this change.
 - Core CI no longer runs the same gate five times or every test on one core. The
   static gates (hygiene, architecture, API contract, release manifest, ruff,
   mypy) and the deployment subprocess tests now share one job per workflow

@@ -33,10 +33,10 @@ Deliberate limits, in the order they matter:
   a boolean it measured. There is no code path here that copies a request, a
   device id, a credential or a translation into the body.
 
-What the endpoint answers is decided in :mod:`wuwaterm_api.app`, which registers
-the route only when the operator turns it on. Whether it may answer at all is
-:func:`allow_scrape` here, next to the address test it depends on, so both can be
-exercised without building an application.
+What the endpoint answers is decided in :mod:`wuwaterm_api.routes.system`, and
+:mod:`wuwaterm_api.app` mounts the route only when the operator turns it on.
+Whether it may answer at all is :func:`allow_scrape` here, next to the address
+test it depends on, so both can be exercised without building an application.
 """
 
 from __future__ import annotations

@@ -92,6 +92,7 @@ def test_real_milestones_and_last_bundled_are_inclusive(config):
     assert last["web_revision"] == "6cbba41bb934d44d1dde1b94f1b50d6d845af599"
     assert last["windows_revision"] is None
     assert last["required_jobs"][-1] == config["jobs"]["legacy_windows"]
+    assert config["jobs"]["split_telegram"] not in last["required_jobs"]
     pre_retired = epoch.resolve(RETIRED_PARENT, config)
     assert (pre_retired["source_epoch"], pre_retired["telegram_mode"], pre_retired["telegram_optional"],
             pre_retired["public_interface_smoke"], pre_retired["manuscript_interop"]) == ("split", "optional", True, True, False)
@@ -183,9 +184,9 @@ def test_strict_descendant_and_synchronized_pr_merge_select_split(config, tempor
     for source in (successor, synthetic_merge):
         result = epoch.resolve(source, config)
         assert result["source_epoch"] == "split"
-        assert result["web_revision"] == "0f220b3fcc64eabfecd97b1b42272213abfae3e7"
+        assert result["web_revision"] == "43293e58898f60687ad5b416cc492423960c70a3"
         assert result["windows_revision"] == "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2"
-        assert result["required_jobs"][-1] == "API to Windows contract"
+        assert result["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
     # Newer split CONTROL does not change the target's legacy source epoch.
     assert epoch.resolve(LAST, config)["source_epoch"] == "legacy"
 
@@ -279,7 +280,10 @@ def test_historical_split_release_commits_resolve_with_their_pinned_consumers(
     assert result["source_epoch"] == "split"
     assert result["web_revision"] == expected_web
     assert result["windows_revision"] == expected_windows
-    assert result["required_jobs"][-1] == "API to Windows contract"
+    # No historical split pin carries a Telegram revision: the pin lives in the
+    # source tree, so an older source's receipt is verified against the same
+    # policy it always had, and the contract job skips a source without a pin.
+    assert result["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
 
 
 def test_actual_pr_event_source_includes_last_bundled_main(config):
@@ -322,7 +326,7 @@ def test_unconnected_or_pre_floor_sources_rejected(config, temporary_git_objects
 
 
 def test_invalid_or_incomplete_control_config_rejected(config):
-    for change in ("recipe", "job", "common", "floor", "schema"):
+    for change in ("recipe", "job", "common", "floor", "schema", "telegram", "duplicate_telegram"):
         broken = copy.deepcopy(config)
         if change == "recipe":
             broken["consumers"].pop("windows_recipe_sha")
@@ -332,6 +336,10 @@ def test_invalid_or_incomplete_control_config_rejected(config):
             broken["jobs"]["common"].remove("API to Web contract")
         elif change == "floor":
             broken["source_floor"] = "bad"
+        elif change == "telegram":
+            broken["jobs"]["split_telegram"] = "API to Telegram check"
+        elif change == "duplicate_telegram":
+            broken["jobs"]["legacy_windows"] = "API to Telegram contract"
         else:
             broken["schema"] = 2
         with pytest.raises(ValueError):

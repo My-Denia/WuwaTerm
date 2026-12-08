@@ -9,7 +9,7 @@
   "consumers": {
     "web_repository": "My-Denia/WuwaTerm-Web",
     "legacy_web_revision": "6cbba41bb934d44d1dde1b94f1b50d6d845af599",
-    "split_web_revision": "0f220b3fcc64eabfecd97b1b42272213abfae3e7",
+    "split_web_revision": "43293e58898f60687ad5b416cc492423960c70a3",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
     "split_windows_revision": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
     "historical_split_pins": [
@@ -321,6 +321,7 @@
       "validated source"
     ],
     "split_windows": "API to Windows contract",
+    "split_telegram": "API to Telegram contract",
     "legacy_windows": "Historical bundled Windows validation / build and test"
   }
 }

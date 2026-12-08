@@ -2148,12 +2148,12 @@ def test_a_cancelled_request_does_not_leak_a_verification_slot(
     """
     import anyio
 
-    import wuwaterm_api.app as appmod
+    from wuwaterm_api import dependencies as guard_module
 
     app, store = build_client_app(tmp_path, sample_db, auth_max_concurrency=1)
     _, token = issue_device(store, "owner desktop")
     real = DeviceStore.authenticate
-    real_in_pool = appmod._in_credential_pool
+    real_in_pool = guard_module.in_credential_pool
     verify_entered = threading.Event()
     release_worker = threading.Event()
     worker_finished = threading.Event()
@@ -2168,13 +2168,13 @@ def test_a_cancelled_request_does_not_leak_a_verification_slot(
             worker_finished.set()
 
     async def spy_in_pool(target_app, func, *args):
-        scope = appmod._ACTIVE_REQUEST_TIMEOUT_SCOPE.get()
+        scope = guard_module.ACTIVE_REQUEST_TIMEOUT_SCOPE.get()
         if scope is not None and not captured_scope:
             captured_scope.append(scope)
         return await real_in_pool(target_app, func, *args)
 
     monkeypatch.setattr(DeviceStore, "authenticate", slow)
-    monkeypatch.setattr(appmod, "_in_credential_pool", spy_in_pool)
+    monkeypatch.setattr(guard_module, "in_credential_pool", spy_in_pool)
 
     async def scenario():
         task = asyncio.create_task(
@@ -2212,7 +2212,7 @@ def test_a_cancelled_request_does_not_leak_a_verification_slot(
 
         assert worker_finished.is_set(), "the verification worker never finished"
         monkeypatch.setattr(DeviceStore, "authenticate", real)
-        monkeypatch.setattr(appmod, "_in_credential_pool", real_in_pool)
+        monkeypatch.setattr(guard_module, "in_credential_pool", real_in_pool)
 
         return await call(
             app,
@@ -2239,7 +2239,7 @@ def test_admission_slot_is_released_if_verification_is_cancelled_before_it_runs(
     """
     from fastapi.security import HTTPAuthorizationCredentials
 
-    import wuwaterm_api.app as appmod
+    from wuwaterm_api import dependencies as guard_module
 
     app, store = build_client_app(tmp_path, sample_db, auth_max_concurrency=1)
     _, token = issue_device(store, "owner desktop")
@@ -2260,12 +2260,12 @@ def test_admission_slot_is_released_if_verification_is_cancelled_before_it_runs(
         # The awaiting task is cancelled before the queued worker starts.
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr(appmod, "_in_credential_pool", cancel_before_worker)
+    monkeypatch.setattr(guard_module, "in_credential_pool", cancel_before_worker)
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
     async def scenario():
         with pytest.raises(asyncio.CancelledError):
-            await appmod.authenticated_device(_Req(app), creds)
+            await guard_module.authenticated_device(_Req(app), creds)
 
     run(scenario())
 
@@ -2650,7 +2650,7 @@ def test_unauthenticated_probes_cannot_shed_a_valid_credential(tmp_path, sample_
     are issued one at a time, each given a chance to complete its
     verification, and NONE of them may be shed.
     """
-    import wuwaterm_api.app as appmod
+    from wuwaterm_api.routes import system as system_routes
 
     app, store = build_client_app(
         tmp_path,
@@ -2677,8 +2677,8 @@ def test_unauthenticated_probes_cannot_shed_a_valid_credential(tmp_path, sample_
         finally:
             verified.append(1)
 
-    original_probe = appmod.probe_database
-    appmod.probe_database = blocking_probe
+    original_probe = system_routes.probe_database
+    system_routes.probe_database = blocking_probe
     DeviceStore.authenticate = counted
     try:
 
@@ -2726,7 +2726,7 @@ def test_unauthenticated_probes_cannot_shed_a_valid_credential(tmp_path, sample_
         statuses = run(scenario())
     finally:
         hold.set()
-        appmod.probe_database = original_probe
+        system_routes.probe_database = original_probe
         DeviceStore.authenticate = real
 
     assert 429 not in statuses, statuses
@@ -3385,12 +3385,12 @@ def test_review_rejects_cross_version_request_shapes(tmp_path, sample_db, extra)
 def test_review_v2_proxy_rejects_malformed_alignment_before_core(
     tmp_path, sample_db, monkeypatch
 ):
-    import wuwaterm_api.app as app_module
+    from wuwaterm_api.routes import review as review_routes
 
     def boom(*_args, **_kwargs):
         raise AssertionError("syntactically malformed alignment reached review core")
 
-    monkeypatch.setattr(app_module, "review_pair", boom)
+    monkeypatch.setattr(review_routes, "review_pair", boom)
     app, _, token = _client_app(tmp_path, sample_db)
     response = post(
         app,
