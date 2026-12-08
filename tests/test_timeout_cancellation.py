@@ -26,8 +26,6 @@ The four questions, in the order the layers own them:
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import logging
 
 import anyio
 import httpx
@@ -35,9 +33,16 @@ import pytest
 
 from wuwaterm import llm_transport
 from wuwaterm import request_trace
-from wuwaterm_api.app import create_app
-from wuwaterm_api.auth import TOKEN_SCHEME, DeviceStore
-from wuwaterm_api.settings import ApiSettings
+from wuwaterm_api.auth import TOKEN_SCHEME
+from conftest import (
+    RecordingHandler,
+    bearer,
+    call,
+    captured_records as shared_captured_records,
+    post,
+    run,
+)
+from tests.test_api import build_client_app
 
 API_KEY = "sk-timeout-cancellation-key"
 TEST_SECRET = "unguessable-material-for-tests-0123456789abcdef"
@@ -58,20 +63,9 @@ REQUEST_BUDGET_SECONDS = 1.0
 
 
 def build_app(tmp_path, db_path, **overrides):
-    defaults = dict(
-        db_path=db_path,
-        device_db_path=tmp_path / "api-state" / "devices.db",
-        rate_limit_per_minute=100,
-        llm_calls_per_minute=100,
-        llm_max_concurrency=1,
-        max_body_bytes=2048,
-        request_timeout_seconds=30.0,
-    )
-    defaults.update(overrides)
-    settings = ApiSettings(**defaults)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    return create_app(settings, device_store=store), store
+    """One model slot by default: a second permit would let a leaked slot pass."""
+    overrides.setdefault("llm_max_concurrency", 1)
+    return build_client_app(tmp_path, db_path, **overrides)
 
 
 def issue_token(store) -> str:
@@ -79,22 +73,10 @@ def issue_token(store) -> str:
     return f"{TOKEN_SCHEME}.{device.device_id}.{TEST_SECRET}"
 
 
-def bearer(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
 def llm_env(monkeypatch) -> None:
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", API_KEY)
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "timeout-cancellation-model")
-
-
-async def call(app, method: str, url: str, **kwargs) -> httpx.Response:
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://api.test"
-    ) as client:
-        return await client.request(method, url, **kwargs)
 
 
 class Counter:
@@ -127,27 +109,11 @@ class Counter:
         return httpx.MockTransport(self.handler)
 
 
-class Recorder(logging.Handler):
-    def __init__(self) -> None:
-        super().__init__(level=logging.DEBUG)
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.messages.append(self.format(record))
+Recorder = RecordingHandler
 
 
-@contextlib.contextmanager
 def captured_records():
-    recorder = Recorder()
-    root = logging.getLogger()
-    previous_level = root.level
-    root.addHandler(recorder)
-    root.setLevel(logging.INFO)
-    try:
-        yield recorder
-    finally:
-        root.removeHandler(recorder)
-        root.setLevel(previous_level)
+    return shared_captured_records()
 
 
 def timeout_records(recorder: Recorder) -> list[dict[str, str]]:
@@ -162,10 +128,6 @@ def timeout_records(recorder: Recorder) -> list[dict[str, str]]:
             fields[key] = value
         parsed.append(fields)
     return parsed
-
-
-def run(coro):
-    return asyncio.run(coro)
 
 
 # --------------------------------------------------------------------------
@@ -264,15 +226,7 @@ def test_a_request_timed_out_during_the_post_cancels_it_and_frees_the_slot(
     token = issue_token(store)
 
     with captured_records() as recorder:
-        timed_out = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "这是另一句绝不能出现在日志里的句子。"},
-                headers=bearer(token),
-            )
-        )
+        timed_out = post(app, "/v1/translations", {"text": "这是另一句绝不能出现在日志里的句子。"}, token=token)
 
     assert timed_out.status_code == 504, timed_out.text
     assert len(counting.starts) == 1, counting.starts
@@ -290,15 +244,7 @@ def test_a_request_timed_out_during_the_post_cancels_it_and_frees_the_slot(
     # The permit is back without anything else having to time out for it: the
     # next request acquires the slot and answers.
     counting.delay = 0.0
-    recovered = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "这是恢复之后的一句完整句子。"},
-            headers=bearer(token),
-        )
-    )
+    recovered = post(app, "/v1/translations", {"text": "这是恢复之后的一句完整句子。"}, token=token)
     assert recovered.status_code == 200, recovered.text
 
 
@@ -670,15 +616,7 @@ def test_deadline_expired_during_prepare_terms_returns_504_not_503(
     monkeypatch.setattr(app_mod, "_dictionary_stage", expire_during_dictionary_stage)
 
     with captured_records() as recorder:
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "需要翻译的一个句子"},
-                headers=bearer(token),
-            )
-        )
+        response = post(app, "/v1/translations", {"text": "需要翻译的一个句子"}, token=token)
 
     assert response.status_code == 504, response.text
     assert response.json()["error"]["code"] == "internal"
@@ -758,15 +696,7 @@ def test_expired_deadline_guard_preserves_503_for_unexpired_timeout_and_hostile_
 
     app.state.translator._llm_transport = httpx.MockTransport(upstream_timeout)
     with captured_records() as recorder_a:
-        res_a = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "上游超时但服务端未超时。"},
-                headers=bearer(token),
-            )
-        )
+        res_a = post(app, "/v1/translations", {"text": "上游超时但服务端未超时。"}, token=token)
 
     assert res_a.status_code == 503, res_a.text
     assert res_a.json()["error"]["code"] == "llm_unavailable"
@@ -789,15 +719,7 @@ def test_expired_deadline_guard_preserves_503_for_unexpired_timeout_and_hostile_
 
     monkeypatch.setattr(api_app_mod, "translate_request_async", hostile_outcome)
     with captured_records() as recorder_b:
-        res_b = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "超时且诊断属性抛异常。"},
-                headers=bearer(token),
-            )
-        )
+        res_b = post(app, "/v1/translations", {"text": "超时且诊断属性抛异常。"}, token=token)
 
     assert res_b.status_code == 503, res_b.text
     assert res_b.json()["error"]["code"] == "llm_unavailable"

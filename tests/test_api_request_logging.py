@@ -22,17 +22,24 @@ that starts logging on its own) are invisible to inspection.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from pathlib import Path
 
-import httpx
 import pytest
 from starlette.requests import ClientDisconnect
 
-from wuwaterm_api.app import create_app
-from wuwaterm_api.auth import TOKEN_SCHEME, DeviceStore
-from wuwaterm_api.settings import ApiConfigError, ApiSettings, validate_log_level
+from wuwaterm_api.settings import ApiConfigError, validate_log_level
+
+from conftest import (
+    RecordingHandler,
+    bearer,
+    captured_records as shared_captured_records,
+    get,
+    post,
+    request,
+)
+from tests.test_api import build_client_app, call, run
+from tests.test_api import issue_device as shared_issue_device
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,58 +56,19 @@ TEST_SECRET = "unguessable-material-for-tests-0123456789abcdef"
 
 
 def build_app(tmp_path: Path, db_path: Path, **overrides):
-    defaults = dict(
-        db_path=db_path,
-        device_db_path=tmp_path / "api-state" / "devices.db",
-        rate_limit_per_minute=100,
-        llm_calls_per_minute=100,
-        max_body_bytes=2048,
-        request_timeout_seconds=30.0,
-    )
-    defaults.update(overrides)
-    settings = ApiSettings(**defaults)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    return create_app(settings, device_store=store), store
+    return build_client_app(tmp_path, db_path, **overrides)
 
 
 def issue_device(store, name: str = "owner desktop", scopes=None):
-    device = store.issue(name, scopes, secret=TEST_SECRET)
-    return device, f"{TOKEN_SCHEME}.{device.device_id}.{TEST_SECRET}"
+    return shared_issue_device(store, name, scopes)
 
 
-def run(coro):
-    return asyncio.run(coro)
+class CompletionRecordingHandler(RecordingHandler):
+    """The shared recorder, plus the one selection this module needs.
 
-
-async def call(app, method: str, url: str, *, raise_app_exceptions=True, **kwargs):
-    transport = httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://api.test"
-    ) as client:
-        return await client.request(method, url, **kwargs)
-
-
-class RecordingHandler(logging.Handler):
-    """Captures what a handler would actually emit, formatting included."""
-
-    def __init__(self) -> None:
-        super().__init__(level=logging.DEBUG)
-        self.records: list[logging.LogRecord] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.records.append(record)
-
-    @property
-    def messages(self) -> list[str]:
-        """What a real handler would WRITE, not just the interpolated message.
-
-        ``Handler.format`` appends the exception text when a record carries
-        ``exc_info``. Scanning ``getMessage()`` alone would therefore let a
-        traceback reach the deployed stream carrying submitted text or
-        credential material while the privacy assertions below stayed green.
-        """
-        return [self.format(record) for record in self.records]
+    `completions` is a view of the same records: the completion line is the
+    per-request evidence, and every test here selects it by its prefix.
+    """
 
     @property
     def completions(self) -> list[str]:
@@ -111,47 +79,14 @@ class RecordingHandler(logging.Handler):
         ]
 
 
-@contextlib.contextmanager
 def captured_records():
-    """Attach a handler to the ROOT logger for the duration of a block.
-
-    Root, not ``wuwaterm_api``: what the serve path installs is a root handler,
-    so the deployed output carries records from the shared application layer and
-    from every library in the process too. A privacy claim about "the log" is a
-    claim about that whole surface — pinning only this package's namespace would
-    let a request-dependent record added anywhere else carry a credential past a
-    green test.
-
-    The serve path's quieting of the HTTP client library is applied here for the
-    same reason, from the same list: it is part of the deployed arrangement, and
-    without it this harness would be capturing a surface the deployed service
-    does not have. That library logs the full URL of every request it MAKES at
-    INFO, which in a test process includes the test client's own calls — a
-    leak this service could not produce and which would make the assertions
-    below about the wrong program.
-
-    Deliberately not ``caplog``: the point is what an installed handler sees,
-    and pytest's own capture level is global state other tests can move.
-    """
-    from wuwaterm_api.cli import NOISY_LOGGERS
-
-    logger = logging.getLogger()
-    handler = RecordingHandler()
-    previous_level = logger.level
-    previous_noisy = {
-        name: logging.getLogger(name).level for name in NOISY_LOGGERS
-    }
-    logger.addHandler(handler)
-    logger.setLevel(logging.DEBUG)
-    for name in NOISY_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
-    try:
-        yield handler
-    finally:
-        logger.removeHandler(handler)
-        logger.setLevel(previous_level)
-        for name, level in previous_noisy.items():
-            logging.getLogger(name).setLevel(level)
+    """The deployed arrangement: a root handler at DEBUG with the noisy logger
+    quieted, exactly as `serve` installs it."""
+    return shared_captured_records(
+        level=logging.DEBUG,
+        quiet_noisy_loggers=True,
+        handler_factory=CompletionRecordingHandler,
+    )
 
 
 EXPECTED_FIELDS = {
@@ -229,9 +164,13 @@ def test_llm_diagnostic_correlates_without_exposing_content(
 
     enable_diagnostic_llm(monkeypatch, answer)
     with captured_records() as captured:
-        response = run(call(app, "POST", "/v1/translations", json={"text": source},
-                            headers={"Authorization": f"Bearer {token}",
-                                     "X-Request-Id": "caller-forged-diagnostic-id"}))
+        response = post(
+            app,
+            "/v1/translations",
+            {"text": source},
+            token=token,
+            headers={"X-Request-Id": "caller-forged-diagnostic-id"},
+        )
     assert response.status_code == 503
     assert set(response.json()) == {"error", "request_id"}
     assert set(response.json()["error"]) == {"code", "message"}
@@ -274,8 +213,13 @@ def test_concurrent_llm_diagnostics_stay_with_their_request(
         nonlocal ready
         ready = asyncio.Event()
         return await asyncio.gather(*[
-            call(app, "POST", "/v1/translations", json={"text": text},
-                 headers={"Authorization": f"Bearer {token}"})
+            call(
+                app,
+                "POST",
+                "/v1/translations",
+                json={"text": text},
+                headers=bearer(token),
+            )
             for text in ("Echo says the first diagnostic sentence.",
                          "Echo says the second diagnostic sentence.")
         ])
@@ -307,8 +251,7 @@ def test_malformed_llm_diagnostic_is_not_a_log_or_response_channel(
 
     monkeypatch.setattr("wuwaterm_api.app.translate_request_async", outcome)
     with captured_records() as captured:
-        response = run(call(app, "POST", "/v1/translations", json={"text": "diagnostic"},
-                            headers={"Authorization": f"Bearer {token}"}))
+        response = post(app, "/v1/translations", {"text": "diagnostic"}, token=token)
     assert response.status_code == 503
     assert diagnostic_fields(captured) == [{
         "request_id": response.json()["request_id"], "reason": "unknown",
@@ -340,8 +283,7 @@ def test_failed_llm_diagnostic_write_cannot_change_the_api_error(
     logging.getLogger().addHandler(handler)
     try:
         with captured_records() as captured:
-            response = run(call(app, "POST", "/v1/translations", json={"text": "空输出诊断句子。"},
-                                headers={"Authorization": f"Bearer {token}"}))
+            response = post(app, "/v1/translations", {"text": "空输出诊断句子。"}, token=token)
     finally:
         logging.getLogger().removeHandler(handler)
     assert handler.attempts == 1
@@ -371,10 +313,13 @@ def test_raising_llm_diagnostic_getter_cannot_replace_the_original_503(
     _, token = issue_device(store)
     monkeypatch.setattr("wuwaterm_api.app.translate_request_async", outcome)
     with captured_records() as captured:
-        response = run(call(
-            app, "POST", "/v1/translations", json={"text": "diagnostic getter"},
-            headers={"Authorization": f"Bearer {token}"}, raise_app_exceptions=False,
-        ))
+        response = post(
+            app,
+            "/v1/translations",
+            {"text": "diagnostic getter"},
+            token=token,
+            raise_app_exceptions=False,
+        )
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "llm_unavailable"
     assert set(response.json()) == {"error", "request_id"}
@@ -445,10 +390,7 @@ def test_hostile_business_reason_is_classified_without_calling_magic_methods(
     _, token = issue_device(store)
     enable_diagnostic_llm(monkeypatch, answer)
     with captured_records() as captured:
-        response = run(call(
-            app, "POST", "/v1/translations", json={"text": "一个业务分类诊断句子。"},
-            headers={"Authorization": f"Bearer {token}"}, raise_app_exceptions=False,
-        ))
+        response = post(app, "/v1/translations", {"text": "一个业务分类诊断句子。"}, token=token, raise_app_exceptions=False)
     assert response.status_code == 503
     assert response.json()["error"]["code"] == expected_code
     assert set(response.json()) == {"error", "request_id"}
@@ -489,15 +431,7 @@ def test_an_authenticated_success_produces_one_completion_record(tmp_path, sampl
     device, token = issue_device(store)
 
     with captured_records() as captured:
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "声骸"},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        )
+        response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
 
     assert response.status_code == 200, response.text
     assert len(captured.completions) == 1, captured.messages
@@ -518,7 +452,7 @@ def test_an_unauthenticated_request_produces_one_completion_record(tmp_path, sam
     app, _ = build_app(tmp_path, sample_db)
 
     with captured_records() as captured:
-        response = run(call(app, "POST", "/v1/translations", json={"text": "声骸"}))
+        response = post(app, "/v1/translations", {"text": "声骸"})
 
     assert response.status_code == 401
     assert len(captured.completions) == 1, captured.messages
@@ -548,15 +482,7 @@ def test_an_error_path_produces_one_completion_record(tmp_path, sample_db, monke
     monkeypatch.setattr("wuwaterm_api.app.service_metadata", boom)
 
     with captured_records() as captured:
-        response = run(
-            call(
-                app,
-                "GET",
-                "/v1/meta",
-                headers={"Authorization": f"Bearer {token}"},
-                raise_app_exceptions=False,
-            )
-        )
+        response = get(app, "/v1/meta", token=token, raise_app_exceptions=False)
 
     assert response.status_code == 500
     assert len(captured.completions) == 1, captured.messages
@@ -580,7 +506,7 @@ def test_an_automatic_redirect_is_recorded_and_correlates_by_header_only(
     app, _ = build_app(tmp_path, sample_db)
 
     with captured_records() as captured:
-        response = run(call(app, "GET", "/v1/meta/"))
+        response = get(app, "/v1/meta/")
 
     assert response.status_code == 307
     assert response.text == ""
@@ -654,9 +580,7 @@ def test_a_request_refused_before_routing_still_produces_a_record(tmp_path, samp
     app, _ = build_app(tmp_path, sample_db, max_body_bytes=64)
 
     with captured_records() as captured:
-        response = run(
-            call(app, "POST", "/v1/translations", json={"text": "x" * 4096})
-        )
+        response = post(app, "/v1/translations", {"text": "x" * 4096})
 
     assert response.status_code == 413
     assert len(captured.completions) == 1, captured.messages
@@ -684,15 +608,7 @@ def test_a_failure_while_recording_cannot_replace_the_requests_own_outcome(
     monkeypatch.setattr("wuwaterm_api.app._log_request_completed", unwritable)
 
     with captured_records() as captured:
-        served = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "声骸"},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        )
+        served = post(app, "/v1/translations", {"text": "声骸"}, token=token)
 
     assert served.status_code == 200, served.text
     assert captured.completions == [], "the record was supposed to fail"
@@ -711,15 +627,7 @@ def test_a_failure_while_recording_cannot_replace_the_requests_own_outcome(
 
     monkeypatch.setattr("wuwaterm_api.app.service_metadata", boom)
     with captured_records() as captured:
-        failed = run(
-            call(
-                app,
-                "GET",
-                "/v1/meta",
-                headers={"Authorization": f"Bearer {token}"},
-                raise_app_exceptions=False,
-            )
-        )
+        failed = get(app, "/v1/meta", token=token, raise_app_exceptions=False)
 
     assert failed.status_code == 500
     assert failed.json()["error"]["code"] == "internal"
@@ -778,15 +686,7 @@ def test_a_handler_that_always_raises_cannot_take_the_request_with_it(
     root.addHandler(hostile)
     root.setLevel(logging.DEBUG)
     try:
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "声骸"},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        )
+        response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
     finally:
         root.removeHandler(hostile)
         root.setLevel(previous_level)
@@ -865,16 +765,7 @@ def test_the_privacy_scan_covers_the_exception_text_a_handler_would_write(
     monkeypatch.setattr("wuwaterm_api.app.translate_request_async", boom)
 
     with captured_records() as captured:
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": body_marker},
-                headers={"Authorization": f"Bearer {token}"},
-                raise_app_exceptions=False,
-            )
-        )
+        response = post(app, "/v1/translations", {"text": body_marker}, token=token, raise_app_exceptions=False)
 
     assert response.status_code == 500
     emitted = "\n".join(captured.messages)
@@ -911,7 +802,7 @@ def test_an_unmatched_path_reaches_the_record_only_as_inert_text(
     hostile = "/%1B%5B31mred%1B%5D0;title%07" + "A" * 300
 
     with captured_records() as captured:
-        response = run(call(app, "GET", hostile))
+        response = get(app, hostile)
 
     assert response.status_code == 404
     assert len(captured.completions) == 1, captured.messages
@@ -954,7 +845,7 @@ def test_a_padded_target_cannot_spend_the_event_loop_on_being_examined(
     padded = "/%" + "25" * 8000 + "77td1.x.y"
 
     with captured_records() as captured:
-        response = run(call(app, "GET", padded))
+        response = get(app, padded)
 
     assert response.status_code == 404
     assert len(captured.completions) == 1, captured.messages
@@ -986,7 +877,7 @@ def test_a_rendered_target_is_bounded_by_what_is_written_not_what_arrived(
     expensive = "/" + "%F3%A0%80%81" * 79
 
     with captured_records() as captured:
-        response = run(call(app, "GET", expensive))
+        response = get(app, expensive)
 
     assert response.status_code == 404
     assert len(captured.completions) == 1, captured.messages
@@ -1008,13 +899,13 @@ def test_a_target_shortened_by_either_bound_says_so(tmp_path, sample_db):
     app, _ = build_app(tmp_path, sample_db)
 
     with captured_records() as captured:
-        shortened_response = run(call(app, "GET", "/" + "a" * 120))
+        shortened_response = get(app, "/" + "a" * 120)
     assert shortened_response.status_code == 404
     assert len(captured.completions) == 1, captured.messages
     shortened = fields(captured.completions[0])["route"]
 
     with captured_records() as captured:
-        whole_response = run(call(app, "GET", "/" + "a" * 40))
+        whole_response = get(app, "/" + "a" * 40)
     assert whole_response.status_code == 404
     assert len(captured.completions) == 1, captured.messages
     whole = fields(captured.completions[0])["route"]
@@ -1036,7 +927,7 @@ def test_an_unsupported_method_on_a_known_route_is_named_by_its_template(
     app, _ = build_app(tmp_path, sample_db)
 
     with captured_records() as captured:
-        response = run(call(app, "DELETE", "/healthz"))
+        response = request(app, 'DELETE', "/healthz")
 
     assert response.status_code == 405
     assert len(captured.completions) == 1, captured.messages
@@ -1084,9 +975,7 @@ def test_an_unmatched_target_cannot_forge_a_field_in_the_record(
     app, _ = build_app(tmp_path, sample_db)
 
     with captured_records() as captured:
-        response = run(
-            call(app, "GET", "/missing%20status=200%20device=id:spoofed")
-        )
+        response = get(app, "/missing%20status=200%20device=id:spoofed")
 
     assert response.status_code == 404
     assert len(captured.completions) == 1, captured.messages
@@ -1138,7 +1027,7 @@ def test_a_credential_in_the_request_target_is_never_written_down(
 
     for target in spellings:
         with captured_records() as captured:
-            response = run(call(app, "GET", target))
+            response = get(app, target)
 
         assert response.status_code == 404, target
         emitted = "\n".join(captured.messages)
@@ -1161,7 +1050,7 @@ def test_a_hostile_path_that_matched_a_route_is_recorded_as_the_template(
     app, _ = build_app(tmp_path, sample_db)
 
     with captured_records() as captured:
-        response = run(call(app, "GET", "/v1/meta?q=%1b%5b31m"))
+        response = get(app, "/v1/meta?q=%1b%5b31m")
 
     assert response.status_code == 401
     assert len(captured.completions) == 1, captured.messages
@@ -1362,15 +1251,7 @@ def test_review_completion_log_does_not_contain_source_or_target(tmp_path, sampl
     target = "Jinhsi got an Echo UNIQUE-TARGET-MARKER."
 
     with captured_records() as captured:
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/reviews",
-                json={"source": source, "target": target, "direction": "en"},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        )
+        response = post(app, "/v1/reviews", {"source": source, "target": target, "direction": "en"}, token=token)
 
     assert response.status_code == 200, response.text
     stream = "\n".join(captured.messages)
