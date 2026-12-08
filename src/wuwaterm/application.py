@@ -40,7 +40,7 @@ from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar
+from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar
 
 from .lookup import (
     DictionaryIdentity as DictionaryIdentity,
@@ -141,6 +141,7 @@ from .translation_cache import (
     DEFAULT_MAX_ENTRIES as DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
     DEFAULT_TTL_SECONDS as DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
     TranslationCache as TranslationCache,
+    TranslationCacheEntry as TranslationCacheEntry,
     build_translation_cache_key as build_translation_cache_key,
 )
 from .translation_plan import OperationExecutionBudget as OperationExecutionBudget
@@ -692,6 +693,127 @@ def _retrieval_mode_error(
     return None
 
 
+async def _retrieval_mode_failure(
+    translator: SentenceTranslator,
+    effective_mode: KnowledgeRetrievalMode,
+    offload: Offload | None,
+) -> str | None:
+    """The refusal for an unusable retrieval mode, or ``None`` when it is fine."""
+    if effective_mode in KNOWLEDGE_RETRIEVAL_MODES and effective_mode not in (
+        "lexical",
+        "hybrid",
+    ):
+        return None
+    return await _offloaded(
+        offload, _retrieval_mode_error, effective_mode, translator
+    )
+
+
+async def _offloaded(
+    offload: Offload | None, function: Callable[..., Any], /, *args: Any, **kwargs: Any
+) -> Any:
+    """Call ``function`` inline, or through ``offload`` when the caller has one."""
+    if offload is None:
+        return function(*args, **kwargs)
+    return await offload(function, *args, **kwargs)
+
+
+def _cache_replay(
+    cache: TranslationCache | None,
+    key: str | None,
+    collector: PromptReferenceCollector | None,
+) -> TranslationCacheEntry | None:
+    """Return this request's cached entry, replaying its prompt references.
+
+    A ``None`` key means the request may not use the cache at all, which is
+    also why the hit/miss counter is only touched when it may.
+    """
+    if cache is None or key is None:
+        return None
+    cached = cache.get(key)
+    if cached is None:
+        request_trace.note_cache_hit(False)
+        return None
+    if collector is not None and cached.prompt_references is not None:
+        collector.replay_snapshot(cached.prompt_references)
+    request_trace.note_cache_hit(True)
+    return cached
+
+
+def _cache_store(
+    cache: TranslationCache | None,
+    key: str | None,
+    collector: PromptReferenceCollector | None,
+    text: str,
+    *,
+    translated_segments: tuple[str, ...] = (),
+    to_chinese: bool,
+    dictionary_miss: bool,
+    protected_used: bool = False,
+) -> None:
+    """Cache one publishable LLM outcome, when this request has a cache key."""
+    if cache is None or key is None:
+        return
+    cache.put(
+        key,
+        text=text,
+        translated_segments=translated_segments,
+        to_chinese=to_chinese,
+        dictionary_miss=dictionary_miss,
+        protected_used=protected_used,
+        prompt_references=(collector.snapshot() if collector is not None else None),
+    )
+
+
+def _deadline_refusal(op_budget: OperationExecutionBudget) -> str | None:
+    """``cancelled`` or ``timeout`` when no further work may start, else ``None``."""
+    if op_budget.is_cancelled:
+        return "cancelled"
+    if op_budget.deadline_expired():
+        return "timeout"
+    return None
+
+
+def _budget_refusal(
+    op_budget: OperationExecutionBudget,
+) -> LLMTranslationError | None:
+    """The failure for work the budget already forbids: cancelled, expired, spent."""
+    reason = _deadline_refusal(op_budget)
+    if reason is not None:
+        return LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=reason)
+    if op_budget.calls_used > 0 and not op_budget.try_consume_html_fallback():
+        return LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget"
+        )
+    return None
+
+
+def _protected_error_outcome(
+    failure: TranslationOutcome,
+) -> ProtectedTranslationOutcome:
+    """Publish a plain-text failure outcome as a protected one, unchanged."""
+    return ProtectedTranslationOutcome(
+        kind=KIND_ERROR,
+        text=failure.text,
+        translated_segments=(),
+        to_chinese=failure.to_chinese,
+        protected_used=False,
+        error_code=failure.error_code,
+        llm_failure=failure.llm_failure,
+    )
+
+
+def _dictionary_fallback_outcome(outcome: TranslationOutcome) -> TranslationOutcome:
+    """Relabel an unconfigured-model result as the dictionary fallback."""
+    return TranslationOutcome(
+        kind=KIND_DICTIONARY_FALLBACK,
+        text=outcome.text,
+        to_chinese=outcome.to_chinese,
+        dictionary_miss=outcome.dictionary_miss,
+        markup_used=outcome.markup_used,
+    )
+
+
 async def _translate_long_plain_text(
     translator: SentenceTranslator,
     text: str,
@@ -738,11 +860,11 @@ async def _translate_long_plain_text(
             if not core:
                 pieces.append(text[segment.start : segment.end])
                 continue
-            if op_budget.is_cancelled or op_budget.deadline_expired():
-                reason = "cancelled" if op_budget.is_cancelled else "timeout"
+            refusal_reason = _deadline_refusal(op_budget)
+            if refusal_reason is not None:
                 return _llm_failure_outcome(
                     LLMTranslationError(
-                        TRANSLATION_UNAVAILABLE_NOTICE, reason=reason
+                        TRANSLATION_UNAVAILABLE_NOTICE, reason=refusal_reason
                     ),
                     to_chinese,
                 )
@@ -840,19 +962,14 @@ async def translate_request_async(
 ) -> TranslationOutcome:
     """Run the shared dictionary-first pipeline for one job."""
     effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
-    if effective_mode in ("lexical", "hybrid") or effective_mode not in KNOWLEDGE_RETRIEVAL_MODES:
-        mode_error = (
-            _retrieval_mode_error(effective_mode, translator)
-            if offload is None
-            else await offload(_retrieval_mode_error, effective_mode, translator)
+    mode_error = await _retrieval_mode_failure(translator, effective_mode, offload)
+    if mode_error is not None:
+        return TranslationOutcome(
+            kind=KIND_ERROR,
+            text=mode_error,
+            to_chinese=bool(request.forced_to_chinese),
+            error_code=ERROR_INVALID_REQUEST,
         )
-        if mode_error is not None:
-            return TranslationOutcome(
-                kind=KIND_ERROR,
-                text=mode_error,
-                to_chinese=bool(request.forced_to_chinese),
-                error_code=ERROR_INVALID_REQUEST,
-            )
     if offload is None:
         stage = _dictionary_stage(service, translator, request, input_limit)
     else:
@@ -873,37 +990,20 @@ async def translate_request_async(
         and llm_configured()
     ):
         collector = current_prompt_reference_collector()
-        request_kind: Literal["plain", "long_plain"] = (
-            "long_plain" if is_long_plain else "plain"
+        cache_key = await _offloaded(
+            offload,
+            build_translation_cache_key,
+            translator,
+            request_kind="long_plain" if is_long_plain else "plain",
+            to_chinese=to_chinese,
+            retrieval_mode=effective_mode,
+            include_prompt_references=collector is not None,
+            source_text=request.text,
+            prepared_text=prepared,
+            context=request.context,
         )
-        if offload is None:
-            cache_key = build_translation_cache_key(
-                translator,
-                request_kind=request_kind,
-                to_chinese=to_chinese,
-                retrieval_mode=effective_mode,
-                include_prompt_references=collector is not None,
-                source_text=request.text,
-                prepared_text=prepared,
-                context=request.context,
-            )
-        else:
-            cache_key = await offload(
-                build_translation_cache_key,
-                translator,
-                request_kind=request_kind,
-                to_chinese=to_chinese,
-                retrieval_mode=effective_mode,
-                include_prompt_references=collector is not None,
-                source_text=request.text,
-                prepared_text=prepared,
-                context=request.context,
-            )
-        cached = translation_cache.get(cache_key)
+        cached = _cache_replay(translation_cache, cache_key, collector)
         if cached is not None:
-            if collector is not None and cached.prompt_references is not None:
-                collector.replay_snapshot(cached.prompt_references)
-            request_trace.note_cache_hit(True)
             return TranslationOutcome(
                 kind=KIND_LLM,
                 text=cached.text,
@@ -911,7 +1011,6 @@ async def translate_request_async(
                 dictionary_miss=cached.dictionary_miss,
                 markup_used=False,
             )
-        request_trace.note_cache_hit(False)
 
     # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
     # Split internally so every LLM call keeps the public per-call bound.
@@ -929,28 +1028,15 @@ async def translate_request_async(
             retrieval_mode=effective_mode,
         )
         if allow_dictionary_fallback and outcome.kind == KIND_LLM and not llm_configured():
-            return TranslationOutcome(
-                kind=KIND_DICTIONARY_FALLBACK,
-                text=outcome.text,
-                to_chinese=outcome.to_chinese,
-                dictionary_miss=outcome.dictionary_miss,
-                markup_used=outcome.markup_used,
-            )
-        if (
-            cache_key is not None
-            and translation_cache is not None
-            and outcome.kind == KIND_LLM
-        ):
-            translation_cache.put(
+            return _dictionary_fallback_outcome(outcome)
+        if outcome.kind == KIND_LLM:
+            _cache_store(
+                translation_cache,
                 cache_key,
-                text=outcome.text,
-                translated_segments=(),
+                collector,
+                outcome.text,
                 to_chinese=outcome.to_chinese,
                 dictionary_miss=outcome.dictionary_miss,
-                protected_used=False,
-                prompt_references=(
-                    collector.snapshot() if collector is not None else None
-                ),
             )
         return outcome
 
@@ -1004,22 +1090,9 @@ async def translate_request_async(
                     to_chinese=to_chinese,
                     error_code=code,
                 )
-            if op_budget.is_cancelled or op_budget.deadline_expired():
-                reason = "cancelled" if op_budget.is_cancelled else "timeout"
-                return _llm_failure_outcome(
-                    LLMTranslationError(
-                        TRANSLATION_UNAVAILABLE_NOTICE, reason=reason
-                    ),
-                    to_chinese,
-                )
-            if op_budget.calls_used > 0 and not op_budget.try_consume_html_fallback():
-                return _llm_failure_outcome(
-                    LLMTranslationError(
-                        TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget"
-                    ),
-                    to_chinese,
-                )
-
+            refusal = _budget_refusal(op_budget)
+            if refusal is not None:
+                return _llm_failure_outcome(refusal, to_chinese)
         outcome = await _translate_plain_async(
             translator,
             prepared,
@@ -1033,28 +1106,15 @@ async def translate_request_async(
             retrieval_mode=effective_mode,
         )
         if allow_dictionary_fallback and outcome.kind == KIND_LLM and not llm_configured():
-            return TranslationOutcome(
-                kind=KIND_DICTIONARY_FALLBACK,
-                text=outcome.text,
-                to_chinese=outcome.to_chinese,
-                dictionary_miss=outcome.dictionary_miss,
-                markup_used=outcome.markup_used,
-            )
-        if (
-            cache_key is not None
-            and translation_cache is not None
-            and outcome.kind == KIND_LLM
-        ):
-            translation_cache.put(
+            return _dictionary_fallback_outcome(outcome)
+        if outcome.kind == KIND_LLM:
+            _cache_store(
+                translation_cache,
                 cache_key,
-                text=outcome.text,
-                translated_segments=(),
+                collector,
+                outcome.text,
                 to_chinese=outcome.to_chinese,
                 dictionary_miss=outcome.dictionary_miss,
-                protected_used=False,
-                prompt_references=(
-                    collector.snapshot() if collector is not None else None
-                ),
             )
         return outcome
 
@@ -1150,38 +1210,22 @@ async def translate_protected_request_async(
     if translation_cache is not None and translation_cache.enabled:
         collector = current_prompt_reference_collector()
         visible_contexts = tuple(item.visible_context for item in request.structures)
-        if offload is None:
-            cache_key = build_translation_cache_key(
-                translator,
-                request_kind="protected",
-                to_chinese=to_chinese,
-                retrieval_mode=effective_mode,
-                include_prompt_references=collector is not None,
-                visible_segments=request.visible_segments,
-                visible_contexts=visible_contexts,
-                fallback_to_plain=request.fallback_to_plain,
-                fallback_text=request.fallback_text,
-                context=request.context,
-            )
-        else:
-            cache_key = await offload(
-                build_translation_cache_key,
-                translator,
-                request_kind="protected",
-                to_chinese=to_chinese,
-                retrieval_mode=effective_mode,
-                include_prompt_references=collector is not None,
-                visible_segments=request.visible_segments,
-                visible_contexts=visible_contexts,
-                fallback_to_plain=request.fallback_to_plain,
-                fallback_text=request.fallback_text,
-                context=request.context,
-            )
-        cached = translation_cache.get(cache_key)
+        cache_key = await _offloaded(
+            offload,
+            build_translation_cache_key,
+            translator,
+            request_kind="protected",
+            to_chinese=to_chinese,
+            retrieval_mode=effective_mode,
+            include_prompt_references=collector is not None,
+            visible_segments=request.visible_segments,
+            visible_contexts=visible_contexts,
+            fallback_to_plain=request.fallback_to_plain,
+            fallback_text=request.fallback_text,
+            context=request.context,
+        )
+        cached = _cache_replay(translation_cache, cache_key, collector)
         if cached is not None:
-            if collector is not None and cached.prompt_references is not None:
-                collector.replay_snapshot(cached.prompt_references)
-            request_trace.note_cache_hit(True)
             return ProtectedTranslationOutcome(
                 kind=KIND_LLM,
                 text=cached.text,
@@ -1190,7 +1234,6 @@ async def translate_protected_request_async(
                 dictionary_miss=cached.dictionary_miss,
                 protected_used=cached.protected_used,
             )
-        request_trace.note_cache_hit(False)
     protected = ProtectedText(request.visible_segments, request.structures)
     op_budget = (
         execution_budget
@@ -1217,38 +1260,10 @@ async def translate_protected_request_async(
                 and request.fallback_text is not None
                 and business_reason in _PROTECTED_FALLBACK_REASONS
             ):
-                if op_budget.is_cancelled or op_budget.deadline_expired():
-                    reason = "cancelled" if op_budget.is_cancelled else "timeout"
-                    failure = _llm_failure_outcome(
-                        LLMTranslationError(
-                            TRANSLATION_UNAVAILABLE_NOTICE, reason=reason
-                        ),
-                        to_chinese,
-                    )
-                    return ProtectedTranslationOutcome(
-                        kind=KIND_ERROR,
-                        text=failure.text,
-                        translated_segments=(),
-                        to_chinese=to_chinese,
-                        protected_used=False,
-                        error_code=failure.error_code,
-                        llm_failure=failure.llm_failure,
-                    )
-                if op_budget.calls_used > 0 and not op_budget.try_consume_html_fallback():
-                    failure = _llm_failure_outcome(
-                        LLMTranslationError(
-                            TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget"
-                        ),
-                        to_chinese,
-                    )
-                    return ProtectedTranslationOutcome(
-                        kind=KIND_ERROR,
-                        text=failure.text,
-                        translated_segments=(),
-                        to_chinese=to_chinese,
-                        protected_used=False,
-                        error_code=failure.error_code,
-                        llm_failure=failure.llm_failure,
+                refusal = _budget_refusal(op_budget)
+                if refusal is not None:
+                    return _protected_error_outcome(
+                        _llm_failure_outcome(refusal, to_chinese)
                     )
                 plain = await translate_request_async(
                     service,
@@ -1273,33 +1288,20 @@ async def translate_protected_request_async(
                     error_code=plain.error_code,
                     llm_failure=plain.llm_failure,
                 )
-                if (
-                    cache_key is not None
-                    and translation_cache is not None
-                    and fallback_outcome.kind == KIND_LLM
-                ):
-                    translation_cache.put(
+                if fallback_outcome.kind == KIND_LLM:
+                    _cache_store(
+                        translation_cache,
                         cache_key,
-                        text=fallback_outcome.text,
+                        collector,
+                        fallback_outcome.text,
                         translated_segments=fallback_outcome.translated_segments,
                         to_chinese=fallback_outcome.to_chinese,
                         dictionary_miss=fallback_outcome.dictionary_miss,
                         protected_used=fallback_outcome.protected_used,
-                        prompt_references=(
-                            collector.snapshot() if collector is not None else None
-                        ),
                     )
                 return fallback_outcome
             failure = _llm_failure_outcome(exc, to_chinese)
-            return ProtectedTranslationOutcome(
-                kind=KIND_ERROR,
-                text=failure.text,
-                translated_segments=(),
-                to_chinese=to_chinese,
-                protected_used=False,
-                error_code=failure.error_code,
-                llm_failure=failure.llm_failure,
-            )
+            return _protected_error_outcome(failure)
     rendered = "".join(
         _interleave_visible_context(
             translated_protected.visible_segments, request.structures
@@ -1316,21 +1318,16 @@ async def translate_protected_request_async(
         ),
         protected_used=True,
     )
-    if (
-        cache_key is not None
-        and translation_cache is not None
-        and outcome.kind == KIND_LLM
-    ):
-        translation_cache.put(
+    if outcome.kind == KIND_LLM:
+        _cache_store(
+            translation_cache,
             cache_key,
-            text=outcome.text,
+            collector,
+            outcome.text,
             translated_segments=outcome.translated_segments,
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
             protected_used=outcome.protected_used,
-            prompt_references=(
-                collector.snapshot() if collector is not None else None
-            ),
         )
     return outcome
 

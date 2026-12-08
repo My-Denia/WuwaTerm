@@ -906,6 +906,15 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
 
 
+def _ratio_block(attempts: int, succeeded: int) -> dict[str, int | float | None]:
+    """The attempts/succeeded/rescue_rate triple every strategy counter reports."""
+    return {
+        "attempts": attempts,
+        "succeeded": succeeded,
+        "rescue_rate": _rate(succeeded, attempts),
+    }
+
+
 def _latency_summary(values: deque[float]) -> dict[str, int | float | None]:
     if not values:
         return {"count": 0, "mean": None, "p50": None, "p95": None, "max": None}
@@ -1117,33 +1126,21 @@ class RuntimeMetrics:
                     "initial_thinking": dict(
                         sorted(self._initial_thinking_counts.items())
                     ),
-                    "timeout_fallback": {
-                        "attempts": self._timeout_fallback_attempts,
-                        "succeeded": self._timeout_fallback_succeeded,
-                        "rescue_rate": _rate(
-                            self._timeout_fallback_succeeded,
-                            self._timeout_fallback_attempts,
-                        ),
-                    },
+                    "timeout_fallback": _ratio_block(
+                        self._timeout_fallback_attempts,
+                        self._timeout_fallback_succeeded,
+                    ),
                     "paragraph_regroup_applied": self._paragraph_regroup_applied,
-                    "paragraph_repair": {
-                        "attempts": self._paragraph_repair_attempts,
-                        "succeeded": self._paragraph_repair_succeeded,
-                        "rescue_rate": _rate(
-                            self._paragraph_repair_succeeded,
-                            self._paragraph_repair_attempts,
-                        ),
-                    },
+                    "paragraph_repair": _ratio_block(
+                        self._paragraph_repair_attempts,
+                        self._paragraph_repair_succeeded,
+                    ),
                     "html_fallback_attempts": self._html_fallback_attempts,
                     "budget_exhausted_count": self._budget_exhausted_count,
-                    "transient_retry": {
-                        "attempts": self._transient_retry_attempts,
-                        "succeeded": self._transient_retry_succeeded,
-                        "rescue_rate": _rate(
-                            self._transient_retry_succeeded,
-                            self._transient_retry_attempts,
-                        ),
-                    },
+                    "transient_retry": _ratio_block(
+                        self._transient_retry_attempts,
+                        self._transient_retry_succeeded,
+                    ),
                 },
                 "cache": {
                     "hits": self._cache_hits,
