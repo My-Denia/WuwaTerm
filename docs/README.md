@@ -42,9 +42,11 @@ desktop client guide and a few design and audit records are in Chinese.
   way it is.
 - [Validation](validation.md): what `python scripts/validate.py` runs, the
   candidate-database checks, and live smoke caveats.
-- [Offline RAG Player-Query Evaluation Baseline (v1)](eval/rag-player-queries-v1.md):
-  frozen 120-query blind-annotated simulated player expression dataset and
-  offline `lexical_only` vs `lexical_graph` baseline. In Chinese.
+- [Offline evaluation records](eval/README.md): the offline [RAG player-query
+  baseline (v1)](eval/rag-player-queries-v1.md) — a frozen 120-query
+  blind-annotated simulated player expression dataset with a `lexical_only`
+  vs `lexical_graph` baseline, in Chinese — and the research records behind the
+  retired H3, usability, p2, q7/q8 and structure-measurement harnesses.
 - [Release Checklist](release-checklist.md): what a release carries and how a
   draft is built, read back and published.
 - [Changelog](../CHANGELOG.md): notable changes by release, including what is
