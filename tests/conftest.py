@@ -19,15 +19,11 @@ from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, create_database, initialize, insert_records
 from wuwaterm.knowledge_builder import (
     AliasSpec,
-    ContextSpec,
     EntitySpec,
     RelationSpec,
     create_knowledge_database,
 )
 from wuwaterm.knowledge_db import compute_terms_db_revision
-from wuwaterm.sentence import SentenceTranslator
-from wuwaterm_api.app import create_app
-from wuwaterm_api.auth import TOKEN_SCHEME, DeviceStore
 from wuwaterm_api.settings import ApiSettings
 
 
@@ -264,18 +260,16 @@ def _adapt_legacy_llm_monkeypatches(monkeypatch: pytest.MonkeyPatch) -> None:
 # their fixture data, never in the part that has to agree with `src/`, so that
 # part lives here: a module keeps its own record list and calls the builder.
 #
-# These are plain functions rather than fixtures because the module-level
-# helpers that call them (`_mock_llm_app` and friends) are not test functions and
-# cannot take a fixture. Import them with `from conftest import ...`.
+# These are plain functions rather than fixtures because a module-level helper
+# is not a test function and cannot take a fixture. Import them with
+# `from tests.conftest import ...`.
 # --------------------------------------------------------------------------
 
-TEST_SECRET_BASE = "unguessable-material-for-tests-0123456789abcdef"
 DEFAULT_SOURCE_COMMIT = "commit-v1"
 DEFAULT_SOURCE_GAME_VERSION = "2.4"
 DEFAULT_SOURCE_CHANGELIST = "100001"
 DEFAULT_SOURCE_PROFILE = "arikatsu"
 FIXTURE_REPO_URL = "https://example.invalid/wutheringdata"
-KNOWLEDGE_LOG_DEGRADE = "degrading to dictionary-only mode"
 
 
 def provenance(
@@ -283,18 +277,14 @@ def provenance(
     game_version: str = DEFAULT_SOURCE_GAME_VERSION,
     *,
     changelist: str = DEFAULT_SOURCE_CHANGELIST,
-    profile: str = DEFAULT_SOURCE_PROFILE,
-    resource_version: str | None = None,
 ) -> SourceProvenance:
     """The provenance row a fixture database records and `/v1/meta` reads back."""
     return SourceProvenance(
-        profile=profile,
+        profile=DEFAULT_SOURCE_PROFILE,
         repo_url=FIXTURE_REPO_URL,
         commit=commit,
         game_version=game_version,
-        resource_version=(
-            f"{game_version}.0" if resource_version is None else resource_version
-        ),
+        resource_version=f"{game_version}.0",
         changelist=changelist,
     )
 
@@ -306,7 +296,6 @@ def make_terms_db(
     commit: str = DEFAULT_SOURCE_COMMIT,
     game_version: str = DEFAULT_SOURCE_GAME_VERSION,
     changelist: str = DEFAULT_SOURCE_CHANGELIST,
-    profile: str = DEFAULT_SOURCE_PROFILE,
 ) -> str:
     """Write a `terms.db` holding `records` and return its revision.
 
@@ -322,7 +311,7 @@ def make_terms_db(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
             (
                 ("schema_version", "2"),
-                ("source_profile", profile),
+                ("source_profile", DEFAULT_SOURCE_PROFILE),
                 ("source_commit", commit),
                 ("source_game_version", game_version),
                 ("source_resource_version", f"{game_version}.0"),
@@ -340,12 +329,10 @@ def make_knowledge_db(
     terms_db_revision: str,
     entities: Iterable[EntitySpec],
     aliases: Iterable[AliasSpec] = (),
-    contexts: Iterable[ContextSpec] = (),
     relations: Iterable[RelationSpec] = (),
     commit: str = DEFAULT_SOURCE_COMMIT,
     game_version: str = DEFAULT_SOURCE_GAME_VERSION,
     changelist: str = DEFAULT_SOURCE_CHANGELIST,
-    profile: str = DEFAULT_SOURCE_PROFILE,
 ) -> None:
     """Write a `knowledge.db` bound to `terms_db_revision`.
 
@@ -358,14 +345,13 @@ def make_knowledge_db(
         Path(kb_path),
         entities=list(entities),
         aliases=list(aliases),
-        contexts=list(contexts),
+        contexts=[],
         relations=list(relations),
         terms_db_revision=terms_db_revision,
         source_provenance=provenance(
             commit=commit,
             game_version=game_version,
             changelist=changelist,
-            profile=profile,
         ),
     )
 
@@ -467,107 +453,6 @@ def build_settings(tmp_path: Path, db_path: Path, **overrides: Any) -> ApiSettin
     )
     defaults.update(overrides)
     return ApiSettings(**defaults)
-
-
-def make_translator_with_transport(
-    db_path: str | Path,
-    response: Any,
-    *,
-    knowledge_db_path: str | Path | None = None,
-    knowledge_runtime: Any = None,
-    en_zh_protocol: bool = True,
-    **kwargs: Any,
-) -> SentenceTranslator:
-    """A translator wired to an in-process transport instead of a server.
-
-    `response` is either a `httpx.MockTransport` or the handler it wraps. The
-    default `en_zh_protocol` matches what a served Core does; a test that pins
-    the legacy prompt shape passes `en_zh_protocol=False`.
-    """
-    transport = (
-        response if isinstance(response, httpx.MockTransport) else httpx.MockTransport(response)
-    )
-    return SentenceTranslator(
-        db_path,
-        en_zh_protocol=en_zh_protocol,
-        llm_transport=transport,
-        knowledge_db_path=knowledge_db_path,
-        knowledge_runtime=knowledge_runtime,
-        **kwargs,
-    )
-
-
-def make_mock_llm_app(
-    tmp_path: Path,
-    db_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    knowledge_db: Path | None = None,
-    knowledge_runtime: Any = None,
-    captured: list[dict] | None = None,
-    response_fn: Any = None,
-    **settings_overrides: Any,
-):
-    """Serve `/v1` against a mock model that echoes the user prompt.
-
-    Returns `(app, store, captured)` where `captured` is the list of request
-    payloads the app sent, so a test can assert on the prompt it actually built
-    rather than on the function that was supposed to build it.
-    """
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
-    seen = captured if captured is not None else []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        seen.append(payload)
-        user_message = payload["messages"][1]["content"]
-        content = response_fn(payload) if response_fn is not None else user_message
-        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
-
-    settings = build_settings(
-        tmp_path,
-        db_path,
-        knowledge_db_path=knowledge_db,
-        max_body_bytes=64 * 1024,
-        **settings_overrides,
-    )
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    translator = make_translator_with_transport(
-        db_path,
-        handler,
-        knowledge_db_path=knowledge_db,
-        knowledge_runtime=knowledge_runtime,
-    )
-    app = create_app(
-        settings,
-        device_store=store,
-        translator=translator,
-        knowledge_runtime=knowledge_runtime,
-    )
-    return app, store, seen
-
-
-def issue_scoped_headers(
-    store: DeviceStore,
-    name: str,
-    scopes: Iterable[str] | None = None,
-    *,
-    secret: str | None = None,
-) -> dict[str, str]:
-    """Register a device and return the `Authorization` header it authenticates with.
-
-    The service never mints a secret, so a test supplies one exactly as an
-    operator does. Deriving it from the device name keeps two devices in one
-    test distinguishable without repeating the token construction.
-    """
-    material = (
-        secret if secret is not None else f"{TEST_SECRET_BASE}-{name.replace(' ', '-')}"
-    )
-    device = store.issue(name, scopes, secret=material)
-    return {"Authorization": f"{TOKEN_SCHEME}.{device.device_id}.{material}"}
 
 
 class RecordingHandler(logging.Handler):

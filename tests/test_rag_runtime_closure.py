@@ -32,7 +32,6 @@ from tests.test_api import (
 from tests.conftest import (
     get,
     make_knowledge_db,
-    make_mock_llm_app,
     make_terms_db,
     post,
     provenance,
@@ -211,14 +210,35 @@ def _mock_llm_app(
     captured_payloads: list[dict] | None = None,
     response_fn=None,
 ):
-    return make_mock_llm_app(
-        tmp_path,
-        terms_db,
-        monkeypatch,
-        knowledge_db=knowledge_db,
-        captured=captured_payloads,
-        response_fn=response_fn,
+    """Serve `/v1` against a mock model, recording every payload it received."""
+    for name, value in (
+        ("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1"),
+        ("WUWATERM_OPENAI_API_KEY", "test-key"),
+        ("WUWATERM_OPENAI_MODEL", "test-model"),
+    ):
+        monkeypatch.setenv(name, value)
+    seen = captured_payloads if captured_payloads is not None else []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload)
+        user_message = payload["messages"][1]["content"]
+        content = response_fn(payload) if response_fn is not None else user_message
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    settings = build_settings(
+        tmp_path, terms_db, knowledge_db_path=knowledge_db, max_body_bytes=64 * 1024
     )
+    store = DeviceStore(settings.device_db_path)
+    store.initialize()
+    translator = SentenceTranslator(
+        terms_db,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(handler),
+        knowledge_db_path=knowledge_db,
+    )
+    app = create_app(settings, device_store=store, translator=translator)
+    return app, store, seen
 
 
 def test_settings_knowledge_db_path_env_parsing(monkeypatch, tmp_path):

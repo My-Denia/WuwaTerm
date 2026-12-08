@@ -418,7 +418,7 @@ def _build_synthetic_wutheringdata(root: Path) -> Path:
 def _synthetic_kb(tmp_path: Path, *, atomic: bool = False):
     """The fixture tree, a terms.db built from it, and a knowledge.db bound to that revision.
 
-    Sixteen tests opened with this stanza. The parts that must agree with each
+    Six tests opened with this exact stanza. The parts that must agree with each
     other - the revision the knowledge.db records and the one a reader verifies
     against - are exactly the parts a hand-copied stanza drifts on.
     """
