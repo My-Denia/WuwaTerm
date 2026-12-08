@@ -438,9 +438,6 @@ class TermSpanMatcher:
 
     __slots__ = (
         "_automaton",
-        "_children",
-        "_fail",
-        "_outputs",
         "lockable",
         "nfkc_spelling_sources",
         "include_plural",
@@ -460,9 +457,6 @@ class TermSpanMatcher:
         self.nfkc_spelling_sources = nfkc_spelling_sources
         self.include_plural = include_plural
         self._automaton = automaton
-        self._children = automaton.children
-        self._fail = automaton.fail
-        self._outputs = automaton.outputs
         self.pattern_count = automaton.pattern_count
         self.state_count = automaton.state_count
 

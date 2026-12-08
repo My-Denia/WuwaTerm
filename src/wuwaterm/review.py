@@ -683,7 +683,7 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
     cache = snapshot.derived_cache
     if cache is None:
-        return _automatic_term_exclusions(snapshot.metadata)
+        return _automatic_term_exclusions(snapshot.metadata)[0]
     key = (
         snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
         snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),
@@ -691,9 +691,10 @@ def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
     entry = cache.auto_exclusions_entry
     if entry is not None and entry[0] == key:
         return entry[1]
-    parsed = _automatic_term_exclusions(snapshot.metadata)
-    with cache.lock:
-        cache.auto_exclusions_entry = (key, parsed)
+    parsed, had_invalid = _automatic_term_exclusions(snapshot.metadata)
+    if not had_invalid:
+        with cache.lock:
+            cache.auto_exclusions_entry = (key, parsed)
     return parsed
 
 
@@ -711,8 +712,10 @@ def _surface_index(
     return surfaces
 
 
-def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
-    """Return surfaces the official corpus uses as ordinary words.
+def _automatic_term_exclusions(
+    metadata: dict[str, str],
+) -> tuple[frozenset[str], bool]:
+    """Return ``(surfaces, had_invalid)`` for ordinary-word exclusion metadata.
 
     Both free-text exclusion metadata keys supply the same corpus evidence —
     a surface locked at least ten times whose official parallel line carried
@@ -727,6 +730,7 @@ def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
     surfaces before selecting spans; candidates are unaffected either way.
     """
     surfaces: set[str] = set()
+    had_invalid = False
     for key, parser in (
         (FREE_TEXT_LOCK_EXCLUSIONS_KEY, parse_free_text_lock_exclusions),
         (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, parse_free_text_zh_lock_exclusions),
@@ -737,6 +741,7 @@ def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
         try:
             rows = parser(value)
         except (TypeError, ValueError):
+            had_invalid = True
             LOGGER.warning(
                 "ignoring invalid %s metadata; no automatic term exclusions "
                 "were applied from that key",
@@ -744,7 +749,7 @@ def _automatic_term_exclusions(metadata: dict[str, str]) -> frozenset[str]:
             )
             continue
         surfaces.update(surface for surface, _occurrences, _aligned in rows)
-    return frozenset(surfaces)
+    return frozenset(surfaces), had_invalid
 
 
 def _is_cjk_character(char: str) -> bool:
