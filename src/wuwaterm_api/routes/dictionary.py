@@ -1,0 +1,250 @@
+"""Meta-scoped reads over the dictionary and the companion knowledge base.
+
+Every endpoint here needs the ``meta`` scope and reads a published projection of
+the term service: ranked candidates, service provenance, the cryptographic
+dictionary identity, the capability list, and the optional knowledge-base
+retrieval. Nothing here calls a model, stores anything, or changes state, so the
+only budget any of them touches is a per-device request window.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import JSONResponse
+
+from wuwaterm.application import (
+    CAPABILITY_HYBRID_RAG,
+    ERROR_INVALID_REQUEST,
+    ERROR_KNOWLEDGE_UNAVAILABLE,
+    PROTECTED_MAX_STRUCTURES,
+    KnowledgeUnavailableError,
+    dictionary_identity,
+    llm_configured,
+    lookup_terms,
+    query_domain_knowledge,
+    service_metadata,
+)
+from wuwaterm.logging_utils import redact_id
+from wuwaterm.translation_policy import LLM_INPUT_CHAR_LIMIT
+
+from .. import API_VERSION, TERM_QUERY_MAX_LENGTH
+from ..auth import SCOPE_META, Device
+from ..dependencies import (
+    META_FEATURE_CAPABILITIES,
+    META_FEATURES_HEADER,
+    PROTOCOL_VERSION,
+    PROTOCOL_VERSION_HEADER,
+    active_device_window,
+    capabilities_device,
+    current_capabilities,
+    meta_features,
+    require_scope,
+)
+from ..errors import ApiError
+from ..request_record import request_id
+from ..schemas import (
+    ERROR_RESPONSES,
+    KNOWLEDGE_ERROR_RESPONSES,
+    CapabilitiesResponseBody,
+    DictionaryIdentityResponseBody,
+    KnowledgeQueryRequestBody,
+    KnowledgeQueryResponseBody,
+    MetaResponseBody,
+    TermMatchBody,
+    TermsResponseBody,
+    _build_bounded_knowledge_query_response,
+)
+
+
+LOGGER = logging.getLogger("wuwaterm_api")
+
+router = APIRouter(prefix=f"/{API_VERSION}")
+
+
+@router.get(
+    "/terms",
+    response_model=TermsResponseBody,
+    tags=["dictionary"],
+    responses=ERROR_RESPONSES,
+)
+async def read_terms(
+    request: Request,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+    q: str = Query(
+        description=(
+            "Term to look up. Clients should send at most 200 characters. "
+            "The server strips surrounding whitespace before its "
+            "authoritative limit check; callers must not depend on the "
+            "permissive normalized superset."
+        ),
+    ),
+) -> TermsResponseBody:
+    """Backend-ranked exact or fuzzy dictionary candidates for a query."""
+    query = q.strip()
+    if not query:
+        raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is required")
+    if len(query) > TERM_QUERY_MAX_LENGTH:
+        raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is too long")
+    matches = await asyncio.to_thread(
+        lookup_terms, request.app.state.term_service, query
+    )
+    return TermsResponseBody(
+        query=query,
+        matches=[
+            TermMatchBody(
+                zh=match.zh,
+                en=match.en,
+                category=match.category,
+                score=match.score,
+                reason=match.reason,
+            )
+            for match in matches
+        ],
+        request_id=request_id(request),
+    )
+
+
+@router.get(
+    "/meta",
+    response_model=MetaResponseBody,
+    tags=["dictionary"],
+    responses=ERROR_RESPONSES,
+)
+async def read_meta(
+    request: Request,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+) -> JSONResponse:
+    """Service and data provenance. No paths, no secrets, no chat ids."""
+    features = meta_features(request)
+    meta = await asyncio.to_thread(service_metadata, request.app.state.term_service)
+    payload: dict[str, Any] = {
+        "service_version": request.app.version,
+        "api_version": API_VERSION,
+        "schema_version": meta.schema_version,
+        "source_profile": meta.source_profile,
+        "source_commit": meta.source_commit,
+        "source_game_version": meta.source_game_version,
+        "source_resource_version": meta.source_resource_version,
+        "source_changelist": meta.source_changelist,
+        "term_count": meta.term_count,
+        "llm_configured": llm_configured(),
+        "request_id": request_id(request),
+    }
+    headers: dict[str, str] = {PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION}
+    if META_FEATURE_CAPABILITIES in features:
+        caps = await asyncio.to_thread(current_capabilities, request.app)
+        payload["protocol_version"] = int(PROTOCOL_VERSION)
+        payload["capabilities"] = list(caps)
+        payload["limits"] = {
+            "translation_max_chars": LLM_INPUT_CHAR_LIMIT,
+            "long_text_max_chars": request.app.state.settings.long_text_input_limit,
+            "protected_max_structures": PROTECTED_MAX_STRUCTURES,
+        }
+        headers[META_FEATURES_HEADER] = ",".join(sorted(features))
+    return JSONResponse(content=payload, headers=headers)
+
+
+@router.get(
+    "/dictionary",
+    response_model=DictionaryIdentityResponseBody,
+    tags=["dictionary"],
+    responses=ERROR_RESPONSES,
+)
+async def read_dictionary(
+    request: Request,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+) -> DictionaryIdentityResponseBody:
+    """Authoritative cryptographic dictionary identity and matching provenance."""
+    identity = await asyncio.to_thread(
+        dictionary_identity, request.app.state.term_service
+    )
+    return DictionaryIdentityResponseBody(
+        revision=identity.revision,
+        schema_version=identity.schema_version,
+        source_commit=identity.source_commit,
+        source_game_version=identity.source_game_version,
+        term_count=identity.term_count,
+        request_id=request_id(request),
+    )
+
+
+@router.get(
+    "/capabilities",
+    response_model=CapabilitiesResponseBody,
+    tags=["service"],
+    responses=ERROR_RESPONSES,
+)
+async def read_capabilities(
+    request: Request,
+    device: Annotated[Device, Depends(capabilities_device)],
+) -> JSONResponse:
+    """Optional capabilities this server can serve right now.
+
+    Needs the meta scope and does not spend the business allowance; probes
+    have their own per-device limit of 120 per minute. A server without
+    this path answers 404, which a client treats as no optional
+    capabilities. `/v1/meta` is unchanged.
+    """
+    caps = await asyncio.to_thread(current_capabilities, request.app)
+    return JSONResponse(
+        content={
+            "api_version": API_VERSION,
+            "capabilities": list(caps),
+            "request_id": request_id(request),
+        },
+        headers={PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION},
+    )
+
+
+@router.post(
+    "/knowledge/query",
+    response_model=KnowledgeQueryResponseBody,
+    tags=["knowledge"],
+    responses=KNOWLEDGE_ERROR_RESPONSES,
+)
+async def create_knowledge_query(
+    request: Request,
+    body: KnowledgeQueryRequestBody,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+) -> KnowledgeQueryResponseBody:
+    """Read-only companion domain knowledge retrieval (`knowledge-retrieval-v1`).
+
+    Requires the `meta` scope. Every returned hit is soft background context
+    (`lock_eligible: false`) and never creates a mandatory term lock. Returns
+    `503 knowledge_unavailable` when no revision-matched companion
+    `knowledge.db` is active, and `400 invalid_request` if `mode: "hybrid"`
+    is requested when `hybrid-rag-v1` is not enabled.
+    """
+    if body.mode == "hybrid":
+        raise ApiError(
+            ERROR_INVALID_REQUEST,
+            f"{CAPABILITY_HYBRID_RAG} capability is not enabled",
+        )
+    async with active_device_window(request, device):
+        try:
+            result = await asyncio.to_thread(
+                query_domain_knowledge,
+                request.app.state.term_service,
+                request.app.state.knowledge_runtime,
+                body.query,
+                top_k=body.top_k,
+                mode=body.mode,
+                categories=body.categories,
+                hybrid_rag_available=False,
+            )
+        except KnowledgeUnavailableError:
+            raise ApiError(ERROR_KNOWLEDGE_UNAVAILABLE)
+        except ValueError as exc:
+            raise ApiError(ERROR_INVALID_REQUEST, str(exc))
+        LOGGER.info(
+            "knowledge query device=%s mode=%s hits=%s request_id=%s",
+            redact_id(device.device_id),
+            result.mode_used,
+            len(result.hits),
+            request_id(request),
+        )
+    return _build_bounded_knowledge_query_response(request_id(request), result)
