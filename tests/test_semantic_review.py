@@ -16,6 +16,7 @@ from wuwaterm.lookup import TermService
 from wuwaterm.review import review_pair
 from wuwaterm.semantic_review import (
     PRECEDENT_WORDING,
+    SEMANTIC_TARGETED_TRIGGERS_ENV,
     ContextBefore,
     Precedent,
     SemanticReviewJob,
@@ -320,3 +321,159 @@ def test_swapping_one_official_form_for_another_alters_the_match(sample_db):
     )
     issue = _run(sample_db, job, content).response.body["issues"][0]
     assert issue["suggestion"]["term_effect"] == "alters_official_match"
+
+
+# -- targeted triggers & deterministic denoising (ADR 0024 / MY-228) -----------
+
+
+def test_targeted_triggers_skips_model_for_clean_pair(sample_db, monkeypatch):
+    clean_job = SemanticReviewJob(
+        source="今汐是共鸣者，她非常强大。",
+        target="Jinhsi is a Resonator, and she is very strong.",
+        direction="en",
+        explain_language="zh",
+    )
+    monkeypatch.delenv(SEMANTIC_TARGETED_TRIGGERS_ENV, raising=False)
+    default_calls: list = []
+    default_res = _run(sample_db, clean_job, json.dumps({"issues": []}), default_calls)
+    assert default_res.model_calls == 1 and len(default_calls) == 1
+
+    for env_val in ("1", "targeted_triggers_v1"):
+        monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, env_val)
+        env_calls: list = []
+        env_res = _run(sample_db, clean_job, json.dumps({"issues": []}), env_calls)
+        assert env_res.model_calls == 0
+        assert env_calls == []
+        assert env_res.response.body["status"] == "complete"
+        assert env_res.response.body["issues"] == []
+
+
+def test_post_filter_suppresses_verified_non_homograph_term_sense_and_narrows_triggered_categories(
+    sample_db, monkeypatch
+):
+    # Default full mode preserves model output without deterministic post-filtering.
+    monkeypatch.delenv(SEMANTIC_TARGETED_TRIGGERS_ENV, raising=False)
+    zh_num_job = SemanticReviewJob(
+        source="持续三秒。",
+        target="Lasts five seconds.",
+        direction="en",
+        explain_language="zh",
+    )
+    zh_num_res = _run(
+        sample_db,
+        zh_num_job,
+        json.dumps(
+            {
+                "issues": [
+                    _issue(
+                        category="quantity_change",
+                        source_quote="三秒",
+                        target_quote="five seconds",
+                    )
+                ]
+            }
+        ),
+    )
+    assert [i["category"] for i in zh_num_res.response.body["issues"]] == ["quantity_change"]
+
+    verified_job = SemanticReviewJob(
+        source="今汐在云陵谷。",
+        target="Jinhsi is in Gorges of Spirits.",
+        direction="en",
+        explain_language="zh",
+    )
+    full_term_res = _run(
+        sample_db,
+        verified_job,
+        json.dumps(
+            {
+                "issues": [
+                    _issue(
+                        category="term_sense",
+                        source_quote="今汐",
+                        target_quote="Jinhsi",
+                    )
+                ]
+            }
+        ),
+    )
+    assert [i["category"] for i in full_term_res.response.body["issues"]] == ["term_sense"]
+
+    # Targeted mode suppresses verified non-homograph term_sense and narrows categories.
+    monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, "1")
+    mixed_term_job = SemanticReviewJob(
+        source="Encore joined Jinhsi.",
+        target="艾可加入了今汐。",
+        direction="zh",
+        explain_language="zh",
+    )
+    mixed_term_calls: list = []
+    mixed_term_res = _run(
+        sample_db,
+        mixed_term_job,
+        json.dumps(
+            {
+                "issues": [
+                    _issue(category="term_sense", source_quote="Encore", target_quote="艾可"),
+                    _issue(category="term_sense", source_quote="Jinhsi", target_quote="今汐"),
+                ]
+            }
+        ),
+        mixed_term_calls,
+    )
+    assert mixed_term_res.model_calls == 1
+    term_payload = json.loads(mixed_term_calls[0][1]["content"].split("\n", 1)[1])
+    assert term_payload["allowed_categories"] == ["term_sense"]
+    assert [i["source_span"]["text"] for i in mixed_term_res.response.body["issues"]] == [
+        "Encore"
+    ]
+
+    neg_job = SemanticReviewJob(
+        source="甲乙不会出发。",
+        target="Jia and Yi will leave.",
+        direction="en",
+        explain_language="zh",
+    )
+    mixed_output = json.dumps(
+        {
+            "issues": [
+                _issue(category="negation_change", source_quote="不会", target_quote="will"),
+                _issue(category="meaning_shift", source_quote="甲乙", target_quote="Jia and Yi"),
+            ]
+        }
+    )
+    calls: list = []
+    narrowed = _run(sample_db, neg_job, mixed_output, calls)
+    assert narrowed.model_calls == 1
+    payload = json.loads(calls[0][1]["content"].split("\n", 1)[1])
+    assert payload["allowed_categories"] == ["negation_change"]
+    assert [i["category"] for i in narrowed.response.body["issues"]] == ["negation_change"]
+
+    omission_job = SemanticReviewJob(
+        source="当角色释放共鸣解放时，队伍中所有角色攻击力提升，并且暴击伤害大幅提高。",
+        target="When casting Resonance Liberation, ATK increases.",
+        direction="en",
+        explain_language="zh",
+    )
+    omission_output = json.dumps(
+        {
+            "issues": [
+                _issue(
+                    category="omission",
+                    source_quote="并且暴击伤害大幅提高",
+                    target_quote="ATK increases",
+                ),
+                _issue(
+                    category="meaning_shift",
+                    source_quote="当角色释放共鸣解放时",
+                    target_quote="When casting Resonance Liberation",
+                ),
+            ]
+        }
+    )
+    omission_calls: list = []
+    omission_res = _run(sample_db, omission_job, omission_output, omission_calls)
+    assert omission_res.model_calls == 1
+    omission_payload = json.loads(omission_calls[0][1]["content"].split("\n", 1)[1])
+    assert omission_payload["allowed_categories"] == ["omission", "unsupported_addition"]
+    assert [i["category"] for i in omission_res.response.body["issues"]] == ["omission"]
