@@ -275,16 +275,17 @@ release. That boundary has not moved.
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
-  `products.telegram` records the published Telegram `v0.8.0`, because the
+  `products.telegram` records the published Telegram `v0.9.0`, because the
   installer takes its default Telegram release from that entry.
   `products.web` records the published Web `v0.9.2`, because the installer
   takes its default Web release from that entry; `products.windows` records the
-  published Windows `v0.11.0`.
+  published Windows `v0.12.0`.
 - The Telegram release a checkout of this tag prints comes from
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` and the
+  `docs/self-hosting.md` name the same published release: `main` records and
+  uses `v0.9.0` (pinning Core `v0.20.0` with pure HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
   Core mode), the `v0.17.0` tag records and uses `v0.7.0` (pinning Core
   `v0.16.0` and adding pure HTTP Core mode), the `v0.16.0` tag records and
@@ -299,8 +300,8 @@ release. That boundary has not moved.
   `setup.sh`, the `v0.10.2`–`v0.12.0` tags, frozen before `v0.5.0` was
   published, keep `v0.4.1`, and the `v0.10.1` tag keeps `v0.4.0` (which pins Core
   `v0.10.0`). An install from those frozen tags
-  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.8.0`) or runs
-  from `v0.20.0` / `v0.19.0` / `v0.18.0` / `main`. The `v0.10.0` tag, frozen before Telegram `v0.4.0` was published,
+  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.9.0`) or runs
+  from `main`. The `v0.10.0` tag, frozen before Telegram `v0.4.0` was published,
   keeps `v0.3.1`; that is what the `v0.9.2` tag records too, which pins Core
   `v0.9.1`. Clones of `v0.9.1` and `v0.9.0` record `v0.3.0` (pinning Core
   `v0.9.0`) and `v0.2.10`, and a clone of `v0.8.6` records `v0.2.9`. The tag
@@ -325,7 +326,7 @@ release. That boundary has not moved.
   records Web `v0.2.0`, which rejects manuscript v3 files, and needs
   `WUWATERM_WEB_VERSION=v0.3.1` to pair the tagged Core with a manuscript-v3
   Web. `docs/self-hosting.md` and `README.md` say the same.
-- Windows product: [v0.11.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.11.0), released independently.
+- Windows product: [v0.12.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.12.0), released independently.
 - Supported source profile: `arikatsu`
 - Supported game data version:
   `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
@@ -485,21 +486,23 @@ The 0.8.0 capability checks still apply to this release:
   `v0.19.0` (`df6b81b1d6a91de957f24f222f469ca7ca0c3c6c`) and `v0.18.0`
   (`83a7e1df8e8ce79c8986df366dbfaf8a8de8b378`) tags pin Web
   `v0.9.1` (`0f220b3fcc64eabfecd97b1b42272213abfae3e7`)
-  and Windows `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`), and the
-  `v0.20.0` (`696efffd5fcf7e6a68bb92246e38311e02faf867`) tag and `main` pin
+  and Windows `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`), the
+  `v0.20.0` (`696efffd5fcf7e6a68bb92246e38311e02faf867`) tag pins
   Web `v0.9.2` (`43293e58898f60687ad5b416cc492423960c70a3`) and Windows
-  `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`); the `v0.14.0`
+  `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`), and `main` pins
+  Web `v0.9.2` (`43293e58898f60687ad5b416cc492423960c70a3`) and Windows
+  `v0.12.0` (`0f731e756e62b234392788dfef225fac66b0436b`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
   `contracts/products.json` names the same revisions as the pins `main`
   carries.
 - Telegram pins an exact Core wheel for in-process mode; do not claim a new Core
   release reaches that in-process wheel until its own lock is moved and
-  released. Telegram `0.8.0` (and `0.7.0`) pins the published Core `v0.16.0`
-  wheel and also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`),
-  which is how the owner VPS runs `wuwaterm-telegram` `v0.8.0` against Core
-  `v0.20.0` (upgraded from `v0.18.0`). Core `v0.17.0`, `v0.18.0`, `v0.19.0` and `v0.20.0` (and any later Core
-  release) reach
+  released. Telegram `0.9.0` pins the published Core `v0.20.0` wheel (`0.8.0`
+  and `0.7.0` pinned Core `v0.16.0`) and also supports pure HTTP Core mode
+  (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs
+  `wuwaterm-telegram` `v0.9.0` against Core `v0.20.0` (upgraded from `v0.8.0`).
+  Core releases after `v0.20.0` reach
   Telegram users' pinned in-process wheel only after WuwaTerm-Telegram moves its
   lock to the new tag and releases, which this checklist does not assume.
 
