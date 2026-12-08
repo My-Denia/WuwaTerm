@@ -705,6 +705,9 @@ class SentenceTranslator:
             extended_matcher_factory=(
                 bundle.extended_matcher if uses_bundle_lockable else None
             ),
+            soft_casing_index=(
+                bundle.soft_casing_index if to_chinese else None
+            ),
         )
         return self._finalize_locked_sentence(
             prepared, bundle.source_categories, to_chinese=to_chinese
@@ -762,6 +765,7 @@ class SentenceTranslator:
             matcher=bundle.matcher,
             extended_lockable=bundle.extended_lockable,
             extended_matcher_factory=bundle.extended_matcher,
+            soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
         return self._finalize_locked_sentence(
             prepared, bundle.source_categories, to_chinese=to_chinese
