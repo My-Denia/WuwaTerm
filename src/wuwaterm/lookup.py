@@ -28,6 +28,7 @@ from .exclusion_metadata import (
 )
 from .fuzzy_index import (
     FuzzyIndex,
+    allow_pinyin_abbrev,
     allow_pinyin_partial,
     source_priority as _source_priority,
 )
@@ -188,6 +189,7 @@ class _ScoringRow:
     zh_norm: str
     en_norm: str
     pinyin: str
+    pinyin_abbrev: str
     zh_chars: frozenset[str]
     en_chars: frozenset[str]
     pinyin_chars: frozenset[str]
@@ -203,6 +205,7 @@ class _FuzzyQuery:
     q_norm: str
     q_ascii: str
     allow_partial: bool
+    allow_abbrev: bool
     q_norm_chars: frozenset[str]
     q_ascii_chars: frozenset[str]
     q_norm_counter: Counter[str]
@@ -360,12 +363,14 @@ def _build_scoring_rows(entries: tuple[TermEntry, ...]) -> tuple[_ScoringRow, ..
         zh_norm = normalize_text(entry.zh)
         en_norm = normalize_text(entry.en)
         py = entry.pinyin if has_cjk(entry.zh) else ""
+        ab = entry.pinyin_abbrev if py else ""
         rows.append(
             _ScoringRow(
                 entry=entry,
                 zh_norm=zh_norm,
                 en_norm=en_norm,
                 pinyin=py,
+                pinyin_abbrev=ab,
                 zh_chars=frozenset(zh_norm),
                 en_chars=frozenset(en_norm),
                 pinyin_chars=frozenset(py),
@@ -1200,6 +1205,7 @@ class TermService:
             q_norm=q_norm,
             q_ascii=q_ascii,
             allow_partial=allow_pinyin_partial(q_ascii),
+            allow_abbrev=allow_pinyin_abbrev(q_ascii),
             q_norm_chars=frozenset(q_norm),
             q_ascii_chars=frozenset(q_ascii),
             q_norm_counter=Counter(q_norm),
@@ -1267,11 +1273,12 @@ class TermService:
             # character sets are sound on this side.
             if py == q_ascii:
                 return 100.0, "pinyin"
-            if query.allow_partial:
-                if py.startswith(q_ascii):
-                    return max(80.0, 96.0 - (len(py) - len(q_ascii)) * 0.5), "pinyin-prefix"
-                if q_ascii in py:
-                    return 86.0, "pinyin-substring"
+            if query.allow_partial and py.startswith(q_ascii):
+                return max(80.0, 96.0 - (len(py) - len(q_ascii)) * 0.5), "pinyin-prefix"
+            if query.allow_abbrev and row.pinyin_abbrev == q_ascii:
+                return 92.0, "pinyin-abbrev"
+            if query.allow_partial and q_ascii in py:
+                return 86.0, "pinyin-substring"
         # A ratio is 0 when the sides share no characters, and cannot reach
         # the publish floor when the multiset upper bound says so; both gates
         # skip SequenceMatcher, which dominates the per-row cost.

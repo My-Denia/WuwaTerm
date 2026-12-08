@@ -24,6 +24,7 @@ ZH_WEIGHT = 80.0
 EN_WEIGHT = 70.0
 PY_WEIGHT = 82.0
 MIN_PINYIN_PARTIAL_LEN = 5
+MIN_PINYIN_ABBREV_LEN = 6
 
 _ZH_BITSET_THRESHOLD = 128
 _OCC_BITSET_THRESHOLD = 64
@@ -84,6 +85,11 @@ def is_valid_pinyin_sequence(q_ascii: str) -> bool:
 def allow_pinyin_partial(q_ascii: str) -> bool:
     """Whether ``q_ascii`` is eligible for pinyin-prefix / pinyin-substring matching."""
     return len(q_ascii) >= MIN_PINYIN_PARTIAL_LEN and is_valid_pinyin_sequence(q_ascii)
+
+
+def allow_pinyin_abbrev(q_ascii: str) -> bool:
+    """Whether ``q_ascii`` is long enough for pinyin-abbrev without short-word collisions."""
+    return len(q_ascii) >= MIN_PINYIN_ABBREV_LEN and q_ascii.isalpha()
 
 Posting = tuple[int, ...] | int
 SortKey = tuple[float, int, int, int, str, str, int]
@@ -278,6 +284,7 @@ class FuzzyIndex:
         "_zh_lengths",
         "_en_lengths",
         "_py_lengths",
+        "_pinyin_abbrev_map",
         "_pinyin_2gram",
         "_zh_char_index",
         "_zh_char_counts",
@@ -298,6 +305,7 @@ class FuzzyIndex:
         zh_lengths: tuple[int, ...],
         en_lengths: tuple[int, ...],
         py_lengths: tuple[int, ...],
+        pinyin_abbrev_map: dict[str, tuple[int, ...]],
         pinyin_2gram: dict[str, Posting],
         zh_char_index: dict[str, Posting],
         zh_char_counts: dict[str, int],
@@ -314,6 +322,7 @@ class FuzzyIndex:
         self._zh_lengths = zh_lengths
         self._en_lengths = en_lengths
         self._py_lengths = py_lengths
+        self._pinyin_abbrev_map = pinyin_abbrev_map
         self._pinyin_2gram = pinyin_2gram
         self._zh_char_index = zh_char_index
         self._zh_char_counts = zh_char_counts
@@ -337,6 +346,7 @@ class FuzzyIndex:
         en_lengths: list[int] = [0] * n
         py_lengths: list[int] = [0] * n
 
+        abbrev_lists: dict[str, list[int]] = defaultdict(list)
         bg_lists: dict[str, list[int]] = defaultdict(list)
         zh_lists: dict[str, list[int]] = defaultdict(list)
         zh_len_lists: dict[int, list[int]] = defaultdict(list)
@@ -382,6 +392,9 @@ class FuzzyIndex:
                     for bg in {py[i : i + 2] for i in range(len(py) - 1)}:
                         bg_lists[bg].append(idx)
 
+            if py and entry.pinyin_abbrev:
+                abbrev_lists[entry.pinyin_abbrev].append(idx)
+
         zh_char_counts = {ch: len(indices) for ch, indices in zh_lists.items()}
         zh_char_index_raw = _pack_postings(
             zh_lists, threshold=_ZH_BITSET_THRESHOLD, nbytes=nbytes
@@ -404,6 +417,7 @@ class FuzzyIndex:
             zh_lengths=tuple(zh_lengths),
             en_lengths=tuple(en_lengths),
             py_lengths=tuple(py_lengths),
+            pinyin_abbrev_map={k: tuple(v) for k, v in abbrev_lists.items()},
             pinyin_2gram=bg_raw,  # type: ignore[arg-type]
             zh_char_index=zh_char_index_raw,  # type: ignore[arg-type]
             zh_char_counts=zh_char_counts,
@@ -414,9 +428,13 @@ class FuzzyIndex:
             py_len_masks=_pack_len_masks(py_len_lists, nbytes=nbytes),
         )
 
-    def _fast_pinyin_candidates(self, q_ascii: str) -> list[int]:
-        """Return all rows that might hit exact/prefix/substring pinyin."""
-        cands: set[int] = set()
+    def _fast_pinyin_candidates(
+        self, q_ascii: str, *, allow_abbrev: bool
+    ) -> list[int]:
+        """Return all rows that might hit exact/prefix/abbrev/substring pinyin."""
+        cands: set[int] = (
+            set(self._pinyin_abbrev_map.get(q_ascii, ())) if allow_abbrev else set()
+        )
         if len(q_ascii) == 1:
             posting = self._py_occ.get((q_ascii, 1))
             if isinstance(posting, tuple):
@@ -489,20 +507,25 @@ class FuzzyIndex:
         if q_ascii:
             q_ascii_len = len(q_ascii)
             allow_partial = allow_pinyin_partial(q_ascii)
+            allow_abbrev = allow_pinyin_abbrev(q_ascii)
             pinyins = self._pinyins
-            for idx in self._fast_pinyin_candidates(q_ascii):
+            for idx in self._fast_pinyin_candidates(
+                q_ascii, allow_abbrev=allow_abbrev
+            ):
                 py = pinyins[idx]
                 if py == q_ascii:
                     fast_pinyin_rows.add(idx)
                     record(idx, 100.0, "pinyin")
-                elif allow_partial:
-                    if py.startswith(q_ascii):
-                        fast_pinyin_rows.add(idx)
-                        score = max(80.0, 96.0 - (len(py) - q_ascii_len) * 0.5)
-                        record(idx, score, "pinyin-prefix")
-                    elif q_ascii in py:
-                        fast_pinyin_rows.add(idx)
-                        record(idx, 86.0, "pinyin-substring")
+                elif allow_partial and py.startswith(q_ascii):
+                    fast_pinyin_rows.add(idx)
+                    score = max(80.0, 96.0 - (len(py) - q_ascii_len) * 0.5)
+                    record(idx, score, "pinyin-prefix")
+                elif allow_abbrev and py and entries[idx].pinyin_abbrev == q_ascii:
+                    fast_pinyin_rows.add(idx)
+                    record(idx, 92.0, "pinyin-abbrev")
+                elif allow_partial and q_ascii in py:
+                    fast_pinyin_rows.add(idx)
+                    record(idx, 86.0, "pinyin-substring")
 
         if q_norm and floor <= ZH_WEIGHT:
             floor = self._search_zh(
