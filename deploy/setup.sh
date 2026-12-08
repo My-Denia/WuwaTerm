@@ -232,12 +232,14 @@ require_docker() {
     command -v curl >/dev/null 2>&1 || fail "curl is required to check service readiness"
 }
 
-# Read a var from .env without executing it. Only the value text is printed.
+# Read one var from a private env file without evaluating it.
+file_value() {
+    [ -f "$1" ] || return 1
+    sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | tr -d '\r'
+}
+
 env_value() {
-    key=$1
-    [ -f "$code_root/.env" ] || return 1
-    sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$code_root/.env" |
-        tail -n 1 | tr -d '\r'
+    file_value "$code_root/.env" "$1"
 }
 
 require_env() {
@@ -480,18 +482,23 @@ resolve_web_origin() {
     esac
 }
 
-wait_for_ready() {
-    url=$1
-    label=$2
-    tries=0
-    while [ "$tries" -lt 60 ]; do
-        if curl -fsS --max-time 3 "$url" >/dev/null 2>&1; then
+wait_until() {
+    wu_max=$1
+    wu_msg=$2
+    shift 2
+    wu_tries=0
+    while [ "$wu_tries" -lt "$wu_max" ]; do
+        if "$@" >/dev/null 2>&1; then
             return 0
         fi
-        tries=$((tries + 1))
+        wu_tries=$((wu_tries + 1))
         sleep 2
     done
-    fail "$label did not become ready at $url"
+    fail "$wu_msg"
+}
+
+wait_for_ready() {
+    wait_until 60 "$2 did not become ready at $1" curl -fsS --max-time 3 "$1"
 }
 
 ensure_api_image() {
@@ -696,8 +703,7 @@ build_data() {
             printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
             return 0
         fi
-        if [ "$api_verify_rc" -eq 2 ]; then
-            if compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
+            if [ "$api_verify_rc" -eq 2 ] && compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
                 scripts/verify_knowledge_db.py "/app/$kb_relpath" \
                 --terms-db /app/data/terms.db; then
                 if verify_kb_source_parity_via_service wuwaterm-api; then
@@ -715,15 +721,6 @@ build_data() {
                 fi
                 printf 'setup: %s failed verification against data/terms.db; rebuilding it.\n' "$kb_relpath"
             fi
-        else
-            printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
-            ensure_builder_image
-            if verify_existing_kb_via_builder; then
-                printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
-                return 0
-            fi
-            printf 'setup: %s failed verification against data/terms.db; rebuilding it.\n' "$kb_relpath"
-        fi
     else
         printf 'setup: %s is missing; building companion knowledge database against data/terms.db.\n' "$kb_relpath"
         ensure_builder_image
@@ -850,92 +847,58 @@ DEFAULT_TELEGRAM_VERSION=v0.8.0
 DEFAULT_WEB_VERSION=v0.9.1
 DEFAULT_WINDOWS_VERSION=v0.11.0
 
-recorded_product_tag() {
+recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1
     command -v python3 >/dev/null 2>&1 || return 1
-    python3 - "$code_root/contracts/products.json" "$1" 2>/dev/null <<'PY'
+    python3 - "$code_root/contracts/products.json" "$@" 2>/dev/null <<'PY'
 import json
 import sys
 
-try:
-    with open(sys.argv[1], encoding="utf-8") as stream:
-        snapshot = json.load(stream)
-    products = snapshot.get("products")
-except (OSError, ValueError, AttributeError):
-    raise SystemExit(1)
-if not isinstance(products, list):
-    raise SystemExit(1)
-for product in products:
-    if isinstance(product, dict) and product.get("id") == sys.argv[2]:
-        release = product.get("release")
-        tag = release.get("tag") if isinstance(release, dict) else None
-        if isinstance(tag, str) and tag.startswith("v") and all(part.isdigit() for part in tag[1:].split(".")):
-            print(tag)
-            raise SystemExit(0)
-raise SystemExit(1)
-PY
-}
-
-recorded_product_asset_sha256() {
-    [ -f "$code_root/contracts/products.json" ] || return 1
-    command -v python3 >/dev/null 2>&1 || return 1
-    python3 - "$code_root/contracts/products.json" "$1" "$2" "$3" 2>/dev/null <<'PY'
-import json
-import sys
-
-path, product_id, expected_tag, asset_name = sys.argv[1:5]
+path, mode, product_id = sys.argv[1:4]
+extra = sys.argv[4:]
 try:
     with open(path, encoding="utf-8") as stream:
-        snapshot = json.load(stream)
-    products = snapshot.get("products")
+        products = json.load(stream).get("products")
 except (OSError, ValueError, AttributeError):
     raise SystemExit(1)
 if not isinstance(products, list):
     raise SystemExit(1)
 for product in products:
-    if isinstance(product, dict) and product.get("id") == product_id:
-        release = product.get("release")
-        if not isinstance(release, dict) or release.get("tag") != expected_tag:
-            raise SystemExit(1)
+    if not isinstance(product, dict) or product.get("id") != product_id:
+        continue
+    release = product.get("release")
+    if not isinstance(release, dict):
+        continue
+    if mode == "tag":
+        tag = release.get("tag")
+        if isinstance(tag, str) and tag.startswith("v") and all(p.isdigit() for p in tag[1:].split(".")):
+            print(tag)
+            raise SystemExit(0)
+    elif mode == "sha256" and len(extra) == 2 and release.get("tag") == extra[0]:
         digests = release.get("asset_sha256")
-        if isinstance(digests, dict):
-            digest = digests.get(asset_name)
-            if isinstance(digest, str) and len(digest) == 64:
-                print(digest)
+        digest = digests.get(extra[1]) if isinstance(digests, dict) else None
+        if isinstance(digest, str) and len(digest) == 64:
+            print(digest)
+            raise SystemExit(0)
+    elif mode == "windows-zip" and len(extra) == 1 and release.get("tag") == extra[0]:
+        for name in release.get("assets") or ():
+            if isinstance(name, str) and name.endswith(".zip"):
+                print(name)
                 raise SystemExit(0)
 raise SystemExit(1)
 PY
 }
 
-recorded_windows_zip_name() {
-    [ -f "$code_root/contracts/products.json" ] || return 1
-    command -v python3 >/dev/null 2>&1 || return 1
-    python3 - "$code_root/contracts/products.json" "$1" 2>/dev/null <<'PY'
-import json
-import sys
+recorded_product_tag() {
+    recorded_product_query tag "$1"
+}
 
-path, expected_tag = sys.argv[1:3]
-try:
-    with open(path, encoding="utf-8") as stream:
-        snapshot = json.load(stream)
-    products = snapshot.get("products")
-except (OSError, ValueError, AttributeError):
-    raise SystemExit(1)
-if not isinstance(products, list):
-    raise SystemExit(1)
-for product in products:
-    if isinstance(product, dict) and product.get("id") == "windows":
-        release = product.get("release")
-        if not isinstance(release, dict) or release.get("tag") != expected_tag:
-            raise SystemExit(1)
-        assets = release.get("assets")
-        if isinstance(assets, list):
-            for name in assets:
-                if isinstance(name, str) and name.endswith(".zip"):
-                    print(name)
-                    raise SystemExit(0)
-raise SystemExit(1)
-PY
+recorded_product_asset_sha256() {
+    recorded_product_query sha256 "$1" "$2" "$3"
+}
+
+recorded_windows_zip_name() {
+    recorded_product_query windows-zip windows "$1"
 }
 
 telegram_product_default=$(recorded_product_tag telegram) || telegram_product_default=$DEFAULT_TELEGRAM_VERSION
@@ -957,59 +920,49 @@ telegram_image_version=
 telegram_env_keys() {
     cat <<'EOF'
 TELEGRAM_BOT_TOKEN
-OWNER_USER_ID
 WUWATERM_OPENAI_BASE_URL
 WUWATERM_OPENAI_API_KEY
 WUWATERM_OPENAI_MODEL
-WUWATERM_LOG_LEVEL
 WUWATERM_LLM_TIMEOUT_SECONDS
 WUWATERM_LLM_MAX_CONCURRENCY
 WUWATERM_TRANSLATION_THINKING_ZH_EN
 WUWATERM_TRANSLATION_THINKING_EN_ZH
-WUWATERM_RATE_LIMIT_PER_MINUTE
-WUWATERM_REDACTION_SECRET
-WUWATERM_TR_REJECT_SILENT
-WUWATERM_GROUP_TR_REJECT_TEXT
-WUWATERM_PRIVATE_TR_REJECT_TEXT
-WUWATERM_CHANNEL_AUTOTRANSLATE
-WUWATERM_CHANNEL_MIN_CJK
-WUWATERM_CHANNEL_MIN_LATIN
-WUWATERM_CHANNEL_TEXT_LIMIT
-WUWATERM_CHANNEL_CAPTION_LIMIT
-WUWATERM_CHANNEL_MAX_PENDING
-WUWATERM_CHANNEL_LLM_CALLS_PER_MINUTE
-WUWATERM_CHANNEL_MAX_AGE_SECONDS
 EOF
+    telegram_http_optional_env_keys
 }
 
 # Copy the values this installation already has, and only those: a key that is
 # empty or absent here stays out of the file, so the product's own defaults
 # apply instead of an empty string that reads as unset anyway.
-write_telegram_env_body() {
-    telegram_env_keys | while IFS= read -r key; do
+write_env_from_keys() {
+    while IFS= read -r key; do
         value=$(env_value "$key" || true)
         [ -n "$value" ] || continue
         printf '%s=%s\n' "$key" "$value"
     done
 }
 
-write_telegram_env() {
+write_env_atomic() {
     target=$1
+    body_fn=$2
     scratch="$target.$$"
-    # umask before the redirect: the file holds a bot token, so it must never
-    # exist with wider permissions, not even for the moment before a chmod.
-    if ! (
-        umask 077
-        exec >"$scratch"
-        printf '# Written by deploy/setup.sh from the Core .env. The Compose file\n'
-        printf '# under deploy/ mounts data/ read-only and state/ read-write.\n'
-        write_telegram_env_body
-    ); then
+    # umask before the redirect: secret files must never exist with wider permissions.
+    if ! (umask 077; exec >"$scratch"; "$body_fn"); then
         rm -f "$scratch"
         fail "cannot write $target"
     fi
     mv "$scratch" "$target" || { rm -f "$scratch"; fail "cannot write $target"; }
     chmod 600 "$target"
+}
+
+write_telegram_env_body() {
+    printf '# Written by deploy/setup.sh from the Core .env. The Compose file\n'
+    printf '# under deploy/ mounts data/ read-only and state/ read-write.\n'
+    telegram_env_keys | write_env_from_keys
+}
+
+write_telegram_env() {
+    write_env_atomic "$1" write_telegram_env_body
 }
 
 # Resolved before the data build for the same reason the Web package is: a
@@ -1148,11 +1101,11 @@ telegram_version_supports_http() {
     [ "$minor" -ge 7 ]
 }
 
-sync_telegram_env_value() {
+set_env_key_atomic() {
     env_file=$1
     env_key=$2
     env_val=$3
-    tmp_env="$env_file.tmp.$$"
+    tmp_env=$4
     (
         umask 077
         WUWATERM_SYNC_KEY="$env_key" WUWATERM_SYNC_VAL="$env_val" awk '
@@ -1176,37 +1129,31 @@ sync_telegram_env_value() {
         ' "$env_file" >"$tmp_env"
     ) && chmod 600 "$tmp_env" \
         || { rm -f "$tmp_env"; fail "could not prepare updated $env_file"; }
-    mv -f "$tmp_env" "$env_file" \
-        || { rm -f "$tmp_env"; fail "could not update $env_key in $env_file"; }
+}
+
+sync_telegram_env_value() {
+    tmp_env="$1.tmp.$$"
+    set_env_key_atomic "$1" "$2" "$3" "$tmp_env"
+    mv -f "$tmp_env" "$1" \
+        || { rm -f "$tmp_env"; fail "could not update $2 in $1"; }
+}
+
+write_telegram_http_env_body() {
+    printf '# Written by deploy/setup.sh for WuwaTerm-Telegram (Core HTTP mode).\n'
+    printf 'WUWATERM_CORE_MODE=http\n'
+    printf 'WUWATERM_CORE_API_URL=http://127.0.0.1:%s\n' "$(api_port)"
+    printf 'WUWATERM_CORE_API_TOKEN=%s\n' "$tg_http_token"
+    printf 'WUWATERM_STATE_DIR=/app/state\n'
+    printf 'WUWATERM_POLL_HEALTH=1\n'
+    printf 'TELEGRAM_BOT_TOKEN=%s\n' "$tg_http_bot_token"
+    telegram_http_optional_env_keys | write_env_from_keys
 }
 
 write_telegram_http_env() {
-    target=$1
-    token=$2
-    bot_token=$(env_value TELEGRAM_BOT_TOKEN || true)
-    [ -n "$bot_token" ] || fail "TELEGRAM_BOT_TOKEN is empty in .env. Edit $code_root/.env before running setup."
-    scratch="$target.$$"
-    if ! (
-        umask 077
-        exec >"$scratch"
-        printf '# Written by deploy/setup.sh for WuwaTerm-Telegram (Core HTTP mode).\n'
-        printf 'WUWATERM_CORE_MODE=http\n'
-        printf 'WUWATERM_CORE_API_URL=http://127.0.0.1:%s\n' "$(api_port)"
-        printf 'WUWATERM_CORE_API_TOKEN=%s\n' "$token"
-        printf 'WUWATERM_STATE_DIR=/app/state\n'
-        printf 'WUWATERM_POLL_HEALTH=1\n'
-        printf 'TELEGRAM_BOT_TOKEN=%s\n' "$bot_token"
-        telegram_http_optional_env_keys | while IFS= read -r key; do
-            value=$(env_value "$key" || true)
-            [ -n "$value" ] || continue
-            printf '%s=%s\n' "$key" "$value"
-        done
-    ); then
-        rm -f "$scratch"
-        fail "cannot write $target"
-    fi
-    mv "$scratch" "$target" || { rm -f "$scratch"; fail "cannot write $target"; }
-    chmod 600 "$target"
+    tg_http_token=$2
+    tg_http_bot_token=$(env_value TELEGRAM_BOT_TOKEN || true)
+    [ -n "$tg_http_bot_token" ] || fail "TELEGRAM_BOT_TOKEN is empty in .env. Edit $code_root/.env before running setup."
+    write_env_atomic "$1" write_telegram_http_env_body
 }
 
 # Detect legacy inline bot or unmanaged standalone Telegram containers before
@@ -1310,12 +1257,9 @@ resolve_telegram_package() {
         fi
         if [ -n "$sums_file" ]; then
             archive_name=$(basename -- "$telegram_oci_archive")
-            expected=$(awk -v name="$archive_name" '$2 == name || $2 == "*" name {print $1}' \
-                "$sums_file" | head -n 1)
-            [ -n "$expected" ] || fail "$sums_file does not list $archive_name"
-            actual=$(sha256_of "$telegram_oci_archive")
-            [ "$expected" = "$actual" ] \
-                || fail "the Telegram OCI archive checksum does not match $sums_file"
+            verify_sha256_entry "$telegram_oci_archive" "$sums_file" "$archive_name" \
+                "$sums_file does not list $archive_name" \
+                "the Telegram OCI archive checksum does not match $sums_file"
         fi
         if [ -n "${WUWATERM_TELEGRAM_VERSION:-}" ]; then
             telegram_image_version=$telegram_product_release
@@ -1330,8 +1274,7 @@ resolve_telegram_package() {
     archive_file="$tg_state/image.oci.tar"
     curl -fsSL --max-time 30 "$base/SHA256SUMS" -o "$sums_file" \
         || fail "could not download Telegram SHA256SUMS ($base/SHA256SUMS); refusing an unverified Telegram package"
-    expected=$(awk -v name="image.oci.tar" '$2 == name || $2 == "*" name {print $1}' \
-        "$sums_file" | head -n 1)
+    expected=$(sums_lookup "$sums_file" image.oci.tar)
     [ -n "$expected" ] || fail "Telegram SHA256SUMS does not list image.oci.tar"
     if recorded_sha=$(recorded_product_asset_sha256 telegram "$telegram_product_release" image.oci.tar); then
         [ "$expected" = "$recorded_sha" ] \
@@ -1339,22 +1282,15 @@ resolve_telegram_package() {
     fi
     curl -fsSL --max-time 600 "$base/image.oci.tar" -o "$archive_file" \
         || fail "could not download Telegram OCI archive ($base/image.oci.tar)"
-    actual=$(sha256_of "$archive_file")
-    [ "$expected" = "$actual" ] \
-        || fail "the downloaded Telegram image.oci.tar checksum does not match SHA256SUMS"
+    verify_sha256_entry "$archive_file" "$sums_file" image.oci.tar \
+        "Telegram SHA256SUMS does not list image.oci.tar" \
+        "the downloaded Telegram image.oci.tar checksum does not match SHA256SUMS"
     telegram_oci_archive=$archive_file
 }
 
 wait_for_telegram() {
-    tries=0
-    while [ "$tries" -lt 30 ]; do
-        if docker exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health >/dev/null 2>&1; then
-            return 0
-        fi
-        tries=$((tries + 1))
-        sleep 2
-    done
-    fail "wuwaterm-telegram did not pass health check; check docker logs wuwaterm-telegram"
+    wait_until 30 "wuwaterm-telegram did not pass health check; check docker logs wuwaterm-telegram" \
+        docker exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health
 }
 
 install_telegram() {
@@ -1503,14 +1439,19 @@ print(value)
 PY
 }
 
-# Read one var from a private env file without evaluating it.
-file_value() {
-    [ -f "$1" ] || return 1
-    sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | tr -d '\r'
-}
-
 sha256_of() {
     sha256sum "$1" | awk '{print $1}'
+}
+
+sums_lookup() {
+    awk -v name="$2" '$2 == name || $2 == "*" name {print $1}' "$1" | head -n 1
+}
+
+verify_sha256_entry() {
+    vse_expected=$(sums_lookup "$2" "$3")
+    [ -n "$vse_expected" ] || fail "$4"
+    vse_actual=$(sha256_of "$1")
+    [ "$vse_expected" = "$vse_actual" ] || fail "$5"
 }
 
 # The launcher is what makes a directory a Web bundle. A published archive
@@ -1582,9 +1523,7 @@ resolve_web_package() {
         fi
         curl -fsSL --max-time 30 "$sums_url" -o "$state/SHA256SUMS-$variant" \
             || fail "the Web release does not publish SHA256SUMS-$variant; refusing an unverified package"
-        expected_manifest=$(awk -v name="manifest-$variant.json" \
-            '$2 == name || $2 == "*" name {print $1}' \
-            "$state/SHA256SUMS-$variant" | head -n 1)
+        expected_manifest=$(sums_lookup "$state/SHA256SUMS-$variant" "manifest-$variant.json")
         if [ -n "$expected_manifest" ]; then
             [ "$expected_manifest" = "$(sha256_of "$manifest")" ] \
                 || fail "the Web manifest checksum does not match SHA256SUMS-$variant"
@@ -1603,13 +1542,11 @@ resolve_web_package() {
         esac
         curl -fsSL --max-time 600 "$base/$artifact" -o "$state/$artifact" \
             || fail "could not download the Web package $artifact"
-        expected=$(awk -v name="$artifact" '$2 == name || $2 == "*" name {print $1}' \
-            "$state/SHA256SUMS-$variant" | head -n 1)
-        [ -n "$expected" ] || fail "SHA256SUMS-$variant does not list $artifact"
-        actual=$(sha256_of "$state/$artifact")
-        [ "$expected" = "$actual" ] || fail "the Web package checksum does not match SHA256SUMS-$variant"
+        verify_sha256_entry "$state/$artifact" "$state/SHA256SUMS-$variant" "$artifact" \
+            "SHA256SUMS-$variant does not list $artifact" \
+            "the Web package checksum does not match SHA256SUMS-$variant"
         if recorded=$(manifest_string "$manifest" archive.sha256); then
-            [ "$recorded" = "$actual" ] \
+            [ "$recorded" = "$vse_actual" ] \
                 || fail "the Web manifest archive digest does not match the downloaded package"
         fi
         rm -rf "$package_root"
@@ -1838,24 +1775,7 @@ rewrite_web_env_pool_path() {
     web_env_file=$1
     new_pool_path=$2
     tmp_env="$web_env_file.tmp.$$"
-    (
-        umask 077
-        WUWATERM_NEW_POOL_PATH="$new_pool_path" awk '
-            BEGIN { replaced = 0; val = ENVIRON["WUWATERM_NEW_POOL_PATH"] }
-            /^[[:space:]]*WUWATERM_LOCAL_DB_PATH[[:space:]]*=/ {
-                if (!replaced) {
-                    print "WUWATERM_LOCAL_DB_PATH=" val
-                    replaced = 1
-                }
-                next
-            }
-            { print }
-            END {
-                if (!replaced) print "WUWATERM_LOCAL_DB_PATH=" val
-            }
-        ' "$web_env_file" >"$tmp_env"
-    ) && chmod 600 "$tmp_env" \
-        || { rm -f "$tmp_env"; fail "could not prepare updated $web_env_file"; }
+    set_env_key_atomic "$web_env_file" WUWATERM_LOCAL_DB_PATH "$new_pool_path" "$tmp_env"
 
     effective_tmp=$(file_value "$tmp_env" WUWATERM_LOCAL_DB_PATH || true)
     if [ "$effective_tmp" != "$new_pool_path" ] || [ "$(basename "$effective_tmp")" = "tm.sqlite3" ]; then
@@ -1872,14 +1792,30 @@ rewrite_web_env_pool_path() {
     fi
 }
 
-# WuwaTerm-Web v0.7.0+ derives its self-hosted translation memory database as
-# tmDatabasePathForPool(WUWATERM_LOCAL_DB_PATH) = dirname(poolDbPath)/tm.sqlite3
-# and ignores any separate env var. An older web.env that pointed
-# WUWATERM_LOCAL_DB_PATH at .../tm.sqlite3 therefore opens the same file for both
-# databases and fails startup on SQLite application_id mismatch. Verify the
-# legacy admission pool schema read-only first, stop any running wuwaterm-web
-# container, back up atomically to .../pool.sqlite3, clean up the old
-# tm.sqlite3* files, and switch web.env last so every crash point is recoverable.
+require_python3() {
+    command -v python3 >/dev/null 2>&1 || fail "$1"
+}
+
+cleanup_tm_files() {
+    rm -f "$1" "$1-wal" "$1-shm"
+}
+
+retire_identical_tm_pool() {
+    tm_f=$1
+    pool_f=$2
+    action_label=$3
+    [ "$(classify_web_db_file "$pool_f")" = "pool" ] \
+        || fail "refusing to $action_label: $pool_f is not a valid admission pool database"
+    pool_dbs_identical "$tm_f" "$pool_f" \
+        || fail "refusing to $action_label: $tm_f and $pool_f are both admission pool databases with different contents"
+    stop_web_container
+    pool_dbs_identical "$tm_f" "$pool_f" \
+        || fail "refusing to $action_label: $tm_f changed before container stopped and differs from $pool_f"
+    cleanup_tm_files "$tm_f"
+}
+
+# WuwaTerm-Web v0.7.0+ derives tm.sqlite3 as dirname(WUWATERM_LOCAL_DB_PATH)/tm.sqlite3.
+# Migrate legacy web.env/tm.sqlite3 admission pool databases to pool.sqlite3 safely.
 reconcile_web_pool_db_path() {
     web_env_file=$1
     data_dir=$2
@@ -1893,73 +1829,46 @@ reconcile_web_pool_db_path() {
 
     if [ "$local_base" != "tm.sqlite3" ]; then
         [ -e "$host_tm_file" ] || return 0
-        command -v python3 >/dev/null 2>&1 \
-            || fail "python3 is required to inspect $host_tm_file"
+        require_python3 "python3 is required to inspect $host_tm_file"
         tm_role=$(classify_web_db_file "$host_tm_file")
         case "$tm_role" in
-            tm)
-                return 0
-                ;;
+            tm) return 0 ;;
             pool)
-                if [ "$local_base" != "pool.sqlite3" ]; then
-                    fail "refusing to delete legacy admission pool $host_tm_file while WUWATERM_LOCAL_DB_PATH points to custom $local_db_path; resolve the two databases manually before rerunning"
-                fi
+                [ "$local_base" = "pool.sqlite3" ] \
+                    || fail "refusing to delete legacy admission pool $host_tm_file while WUWATERM_LOCAL_DB_PATH points to custom $local_db_path; resolve the two databases manually before rerunning"
                 if [ -e "$host_pool_file" ]; then
-                    [ "$(classify_web_db_file "$host_pool_file")" = "pool" ] \
-                        || fail "refusing to clean up legacy $host_tm_file while $host_pool_file is not a valid admission pool database"
-                    pool_dbs_identical "$host_tm_file" "$host_pool_file" \
-                        || fail "refusing to remove $host_tm_file: $host_tm_file and $host_pool_file are both admission pool databases with different contents"
-                    stop_web_container
-                    pool_dbs_identical "$host_tm_file" "$host_pool_file" \
-                        || fail "refusing to remove $host_tm_file: $host_tm_file changed before container stopped and differs from $host_pool_file"
-                    rm -f "$host_tm_file" "$host_tm_file-wal" "$host_tm_file-shm"
+                    retire_identical_tm_pool "$host_tm_file" "$host_pool_file" "remove $host_tm_file"
                 else
                     stop_web_container
                     backup_legacy_pool_db "$host_tm_file" "$host_pool_file"
-                    rm -f "$host_tm_file" "$host_tm_file-wal" "$host_tm_file-shm"
+                    cleanup_tm_files "$host_tm_file"
                 fi
                 printf 'setup: finished migrating leftover legacy %s to %s.\n' "$host_tm_file" "$host_pool_file"
-                return 0
-                ;;
+                return 0 ;;
             *)
-                fail "refusing to touch unrecognized file $host_tm_file while WUWATERM_LOCAL_DB_PATH=$local_db_path"
-                ;;
+                fail "refusing to touch unrecognized file $host_tm_file while WUWATERM_LOCAL_DB_PATH=$local_db_path" ;;
         esac
     fi
 
     if [ -e "$host_tm_file" ] && [ -e "$host_pool_file" ]; then
-        command -v python3 >/dev/null 2>&1 \
-            || fail "python3 is required to inspect $host_tm_file and $host_pool_file"
-        [ "$(classify_web_db_file "$host_pool_file")" = "pool" ] \
-            || fail "refusing to migrate: $host_pool_file exists alongside $host_tm_file and is not a valid admission pool database"
+        require_python3 "python3 is required to inspect $host_tm_file and $host_pool_file"
         [ "$(classify_web_db_file "$host_tm_file")" = "pool" ] \
             || fail "refusing to remove $host_tm_file alongside $host_pool_file: not a legacy admission pool database"
-        pool_dbs_identical "$host_tm_file" "$host_pool_file" \
-            || fail "refusing to migrate: $host_tm_file and $host_pool_file are both admission pool databases with different contents"
-        stop_web_container
-        pool_dbs_identical "$host_tm_file" "$host_pool_file" \
-            || fail "refusing to migrate: $host_tm_file changed before container stopped and differs from $host_pool_file"
-        rm -f "$host_tm_file" "$host_tm_file-wal" "$host_tm_file-shm"
-        rewrite_web_env_pool_path "$web_env_file" "$new_pool_path"
+        retire_identical_tm_pool "$host_tm_file" "$host_pool_file" "migrate"
     elif [ -e "$host_tm_file" ]; then
-        command -v python3 >/dev/null 2>&1 \
-            || fail "python3 is required to verify and migrate $host_tm_file before relocating WUWATERM_LOCAL_DB_PATH"
+        require_python3 "python3 is required to verify and migrate $host_tm_file before relocating WUWATERM_LOCAL_DB_PATH"
         tm_role=$(classify_web_db_file "$host_tm_file")
         [ "$tm_role" = "pool" ] \
             || fail "refusing to migrate $host_tm_file to $host_pool_file (detected role: $tm_role); ensure it is a valid Web admission pool database or update WUWATERM_LOCAL_DB_PATH=$new_pool_path in $web_env_file manually"
         stop_web_container
         backup_legacy_pool_db "$host_tm_file" "$host_pool_file"
-        rm -f "$host_tm_file" "$host_tm_file-wal" "$host_tm_file-shm"
-        rewrite_web_env_pool_path "$web_env_file" "$new_pool_path"
+        cleanup_tm_files "$host_tm_file"
     elif [ -e "$host_pool_file" ]; then
-        command -v python3 >/dev/null 2>&1 \
-            || fail "python3 is required to verify $host_pool_file before updating WUWATERM_LOCAL_DB_PATH"
+        require_python3 "python3 is required to verify $host_pool_file before updating WUWATERM_LOCAL_DB_PATH"
         [ "$(classify_web_db_file "$host_pool_file")" = "pool" ] \
             || fail "refusing to switch $web_env_file to $new_pool_path: $host_pool_file is not a valid admission pool database"
-        rewrite_web_env_pool_path "$web_env_file" "$new_pool_path"
-    else
-        rewrite_web_env_pool_path "$web_env_file" "$new_pool_path"
     fi
+    rewrite_web_env_pool_path "$web_env_file" "$new_pool_path"
 
     printf 'setup: relocated WUWATERM_LOCAL_DB_PATH in %s from %s to %s to avoid colliding with tm.sqlite3.\n' \
         "$web_env_file" "$local_db_path" "$new_pool_path"

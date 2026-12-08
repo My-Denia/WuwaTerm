@@ -11,10 +11,10 @@ import argparse
 import fcntl
 import importlib
 import os
-from pathlib import Path
 import re
 import stat
 import sys
+from pathlib import Path
 from types import ModuleType
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
@@ -28,12 +28,7 @@ ADOPT_PROBES = "component-adopt-probes"
 ADOPT_PROBE_STAGING = "component-adopt-probe-staging"
 ARTIFACTS = "artifacts"
 
-# Explicit manifest of deployment tools loaded dynamically via ``_tool_module``
-# and ``_tool_modules``. Verified against AST call sites, ``scripts/``, and
-# higher-layer boundaries by ``scripts/check_architecture_boundaries.py``.
-DECLARED_DYNAMIC_TOOL_DEPS = frozenset({
-    "component_artifact",
-})
+DECLARED_DYNAMIC_TOOL_DEPS = frozenset({"component_artifact"})
 
 
 class AdmissionError(RuntimeError):
@@ -41,16 +36,7 @@ class AdmissionError(RuntimeError):
 
 
 def _tool_modules(*names: str, message: str, root: Path = CODE_ROOT) -> tuple[ModuleType, ...]:
-    """Import deployment tools from exactly ``root/scripts`` and prove it.
-
-    Every tool called from this module has to come from the verified
-    checkout's own ``scripts`` directory. A module already bound in
-    ``sys.modules`` keeps its original object whatever ``sys.path`` says
-    afterwards, so the loaded file is compared with the expected one instead of
-    being assumed. One contract for every call site is also what keeps the
-    reverse edges of this read-only layer countable: each one is a named tool
-    with a proved source, not an ad-hoc import with a local guard.
-    """
+    """Import deployment tools from ``root/scripts`` and prove their origin."""
     directory = root / "scripts"
     entry = str(directory)
     if entry not in sys.path:
@@ -61,7 +47,7 @@ def _tool_modules(*names: str, message: str, root: Path = CODE_ROOT) -> tuple[Mo
             raise AdmissionError(message)
         module = importlib.import_module(name)
         actual = getattr(module, "__file__", None)
-        if type(actual) is not str or Path(actual).resolve() != directory / (name + ".py"):
+        if type(actual) is not str or Path(actual).resolve() != directory / f"{name}.py":
             raise AdmissionError(message)
         imported.append(module)
     return tuple(imported)
@@ -73,38 +59,37 @@ def _tool_module(name: str, *, message: str, root: Path = CODE_ROOT) -> ModuleTy
 
 
 def state_root(code_root: Path) -> Path:
-    """The directory that holds a checkout's mutable deployment state.
-
-    A release checkout `<base>/releases/rN` keeps data/, state/, state-api/,
-    .env, .deployments/ and .deploy_commit in `<base>`, so that state outlives
-    every release. Any other checkout is its own root.
-    """
+    """Directory holding mutable deployment state (checkout or base above releases/rN)."""
     if code_root.parent.name == "releases" and re.fullmatch(r"r[1-9][0-9]*", code_root.name):
         return code_root.parent.parent
     return code_root
 
 
 def _check_artifact_attempts(root: Path) -> None:
-    """Refuse mutator entry while a completed-artifact acquisition is unresolved.
-
-    Registered and cancelled attempts are terminal. Lock order is FD9 then
-    the short artifact-record lock; no Docker call is made under either.
-    """
+    """Refuse mutator entry while a completed-artifact acquisition is unresolved."""
     store = _deployments(root, required=False) / ARTIFACTS
     if not _present(store / "attempts"):
         return
     try:
-        artifact = _tool_module("component_artifact",
-                                message="artifact admission imported a foreign source module")
+        artifact = _tool_module(
+            "component_artifact",
+            message="artifact admission imported a foreign source module",
+        )
         with artifact.artifact_lock(root) as locked:
-            pending = sorted(attempt for attempt in os.listdir(locked / "attempts")
-                             if artifact.read_attempt_state(locked, attempt)["state"] not in ("registered", "cancelled"))
+            pending = sorted(
+                attempt
+                for attempt in os.listdir(locked / "attempts")
+                if artifact.read_attempt_state(locked, attempt)["state"]
+                not in ("registered", "cancelled")
+            )
     except AdmissionError:
         raise
     except Exception as exc:
         raise AdmissionError("completed-artifact attempt records are unknown") from exc
     if pending:
-        raise AdmissionError("completed-artifact acquisition requires recover or cancel: " + ", ".join(pending))
+        raise AdmissionError(
+            "completed-artifact acquisition requires recover or cancel: " + ", ".join(pending)
+        )
 
 
 def _physical_root(root: Path) -> Path:
@@ -149,9 +134,12 @@ def require_lock(root: Path) -> None:
     try:
         actual = os.fstat(9)
         expected = path.stat(follow_symlinks=False)
-        if (not stat.S_ISREG(actual.st_mode) or not stat.S_ISREG(expected.st_mode)
-                or (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino)
-                or os.readlink("/proc/self/fd/9") != str(path)):
+        if (
+            not stat.S_ISREG(actual.st_mode)
+            or not stat.S_ISREG(expected.st_mode)
+            or (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino)
+            or os.readlink("/proc/self/fd/9") != str(path)
+        ):
             raise AdmissionError("deployment lock FD9 does not match the root")
         fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
@@ -161,9 +149,10 @@ def require_lock(root: Path) -> None:
 def _no_new_markers(root: Path) -> None:
     root = _physical_root(root)
     directory = _deployments(root, required=False)
-    if any(_present(path) for path in (
-        root / ".deploy_current", directory / COMPONENT_RUNTIME, directory / COMPONENT_FULL,
-    )):
+    if any(
+        _present(path)
+        for path in (root / ".deploy_current", directory / COMPONENT_RUNTIME, directory / COMPONENT_FULL)
+    ):
         raise AdmissionError(
             "retired component deployment metadata is present; "
             "clean up or recover legacy state before running deployment"
@@ -174,13 +163,15 @@ def _require_empty_regular_dir(path: Path, *, label: str, non_empty_message: str
     if not _present(path):
         return
     try:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-        fd = os.open(path, flags)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             before = os.fstat(fd)
             named = path.stat(follow_symlinks=False)
-            if (not stat.S_ISDIR(before.st_mode) or not stat.S_ISDIR(named.st_mode)
-                    or (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)):
+            if (
+                not stat.S_ISDIR(before.st_mode)
+                or not stat.S_ISDIR(named.st_mode)
+                or (before.st_dev, before.st_ino) != (named.st_dev, named.st_ino)
+            ):
                 raise AdmissionError(f"{label} directory identity differs")
             if os.listdir(fd):
                 raise AdmissionError(non_empty_message)
@@ -198,23 +189,13 @@ def _require_empty_regular_dir(path: Path, *, label: str, non_empty_message: str
 def _attempts_clear(root: Path) -> None:
     """Fail closed if leftover retired component staging/attempt directories are non-empty or unsafe."""
     deployments = _deployments(root, required=False)
-    _require_empty_regular_dir(
-        deployments / ADOPT_PROBE_STAGING,
-        label="probe staging",
-        non_empty_message="probe staging metadata is unknown",
-    )
-    for name in (BUILD_STAGING, WHEEL_BUILD_STAGING):
-        _require_empty_regular_dir(
-            deployments / name,
-            label="builder staging",
-            non_empty_message="unreconciled builder staging record requires recovery",
-        )
-    for name in (BUILD_ATTEMPTS, WHEEL_BUILD_ATTEMPTS, ADOPT_PROBES):
-        _require_empty_regular_dir(
-            deployments / name,
-            label="build attempt",
-            non_empty_message="retired component build or adoption probe metadata requires cleanup",
-        )
+    for label, message, names in (
+        ("probe staging", "probe staging metadata is unknown", (ADOPT_PROBE_STAGING,)),
+        ("builder staging", "unreconciled builder staging record requires recovery", (BUILD_STAGING, WHEEL_BUILD_STAGING)),
+        ("build attempt", "retired component build or adoption probe metadata requires cleanup", (BUILD_ATTEMPTS, WHEEL_BUILD_ATTEMPTS, ADOPT_PROBES)),
+    ):
+        for name in names:
+            _require_empty_regular_dir(deployments / name, label=label, non_empty_message=message)
 
 
 def legacy_metadata_absent(root: Path) -> None:

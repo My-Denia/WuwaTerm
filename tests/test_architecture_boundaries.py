@@ -29,27 +29,15 @@ def test_shipped_modules_are_fully_classified():
 
     modules = set(cab._pkg_modules())
     assert modules <= cab.ALL_CLASSIFIED
-    assert modules  # cardinality floor: package is non-empty
+    assert modules
 
 
 def test_absolute_package_import_normalizes_to_local_stem():
     from scripts import check_architecture_boundaries as cab
 
-    assert cab._normalize_imported_name("wuwaterm.bot") == "bot"
+    assert cab._normalize_imported_name("wuwaterm.db") == "db"
     assert cab._normalize_imported_name("wuwaterm.build_pinyin") == "build_pinyin"
     assert cab._normalize_imported_name("telegram.ext") == "telegram.ext"
-
-
-def test_absolute_import_wuwaterm_bot_is_detected_as_local_bot(tmp_path: Path):
-    """Fail-closed: plain ``import wuwaterm.bot`` must not evade stem rules."""
-    from scripts import check_architecture_boundaries as cab
-
-    snippet = tmp_path / "snippet.py"
-    snippet.write_text("import wuwaterm.bot\n", encoding="utf-8")
-    events = cab._iter_import_events(snippet)
-    names = {name for name, _type_only, _lineno in events}
-    assert "bot" in names
-    assert "wuwaterm.bot" not in names
 
 
 def test_type_checking_else_import_is_runtime(tmp_path: Path):
@@ -61,7 +49,7 @@ def test_type_checking_else_import_is_runtime(tmp_path: Path):
         if TYPE_CHECKING:
             from .models import TermEntry
         else:
-            from .bot import BotConfig
+            from .db import connect
         """
     )
     probe = tmp_path / "type_checking_else_probe.py"
@@ -69,7 +57,7 @@ def test_type_checking_else_import_is_runtime(tmp_path: Path):
     events = cab._iter_import_events(probe)
     by_name = {name: type_only for name, type_only, _ in events}
     assert by_name.get("models") is True
-    assert by_name.get("bot") is False
+    assert by_name.get("db") is False
 
 
 def test_build_pinyin_only_from_allowed_importers():
@@ -82,19 +70,7 @@ def test_build_pinyin_only_from_allowed_importers():
             assert name in cab.BUILD_PINYIN_ALLOWED_IMPORTERS, name
 
 
-def test_domain_lookup_has_no_presentation_runtime_imports():
-    from scripts import check_architecture_boundaries as cab
-
-    modules = cab._pkg_modules()
-    events = cab._iter_import_events(modules["lookup"])
-    runtime_local = {
-        name for name, type_only, _ in events if not type_only and name in modules
-    }
-    assert "bot" not in runtime_local
-    assert "channel" not in runtime_local
-
-
-def test_sentence_rejects_any_telegram_sdk_or_presentation_import(tmp_path: Path, monkeypatch):
+def test_sentence_rejects_any_telegram_sdk_import(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
     real_modules, collisions = cab._discover_modules()
@@ -110,7 +86,6 @@ def test_check_reports_unclassified_modules(monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
     real_modules, real_collisions = cab._discover_modules()
-    # Inject a fake unclassified stem without writing into src/.
     fake = dict(real_modules)
     fake["rogue_helper"] = ROOT / "src" / "wuwaterm" / "lookup.py"
     monkeypatch.setattr(cab, "_discover_modules", lambda: (fake, list(real_collisions)))
@@ -118,262 +93,45 @@ def test_check_reports_unclassified_modules(monkeypatch):
     assert any("unclassified modules" in f and "rogue_helper" in f for f in failures)
 
 
-def test_nested_package_module_is_discovered(tmp_path: Path, monkeypatch):
-    """Subpackages must not escape scanning via flat-only discovery."""
+def test_nested_package_module_and_init_are_discovered(tmp_path: Path, monkeypatch):
+    """Subpackages and nested __init__.py must not escape scanning."""
     from scripts import check_architecture_boundaries as cab
 
-    # Point PACKAGE at a temp tree with a nested module.
     pkg = tmp_path / "wuwaterm"
     (pkg / "domain").mkdir(parents=True)
     (pkg / "lookup.py").write_text("x = 1\n", encoding="utf-8")
-    (pkg / "domain" / "helper.py").write_text(
-        "from typing import TYPE_CHECKING\n"
-        "if TYPE_CHECKING:\n"
-        "    from ..bot import BotConfig\n",
-        encoding="utf-8",
-    )
+    (pkg / "domain" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
+    (pkg / "domain" / "helper.py").write_text("x = 1\n", encoding="utf-8")
     monkeypatch.setattr(cab, "PACKAGE", pkg)
     modules = cab._pkg_modules()
     assert "lookup" in modules
-    assert "domain.helper" in modules
-    # Nested module is unclassified relative to real layer sets → check fails.
-    failures = cab.check()
-    assert any("unclassified modules" in f and "domain.helper" in f for f in failures)
-
-
-def test_type_only_presentation_import_from_domain_is_rejected(monkeypatch, tmp_path: Path):
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    pkg.mkdir()
-    (pkg / "lookup.py").write_text(
-        "from typing import TYPE_CHECKING\n"
-        "if TYPE_CHECKING:\n"
-        "    from .bot import BotConfig\n",
-        encoding="utf-8",
-    )
-    (pkg / "bot.py").write_text("class BotConfig: pass\n", encoding="utf-8")
-    (pkg / "channel.py").write_text("x = 1\n", encoding="utf-8")
-    (pkg / "telegram_html.py").write_text("x = 1\n", encoding="utf-8")
-    (pkg / "telegram_text.py").write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    # Minimal classification so only the presentation edge is under test.
-    monkeypatch.setattr(
-        cab,
-        "ALL_CLASSIFIED",
-        frozenset({"lookup", "bot", "channel", "telegram_html", "telegram_text"}),
-    )
-    monkeypatch.setattr(cab, "DOMAIN_CORE", frozenset({"lookup"}))
-    monkeypatch.setattr(cab, "NO_TELEGRAM_PRESENTATION", frozenset({"lookup"}))
-    monkeypatch.setattr(
-        cab,
-        "PRESENTATION",
-        frozenset({"bot", "channel", "telegram_html", "telegram_text"}),
-    )
-    failures = cab.check()
-    assert any("must not import presentation" in f and "bot" in f for f in failures)
-
-
-def test_presentation_must_not_import_cli(monkeypatch, tmp_path: Path):
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    pkg.mkdir()
-    for name in (
-        "bot",
-        "channel",
-        "telegram_html",
-        "telegram_text",
-        "cli",
-        "lookup",
-        "normalize",
-        "models",
-    ):
-        (pkg / f"{name}.py").write_text("x = 1\n", encoding="utf-8")
-    (pkg / "bot.py").write_text("from .cli import main\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    synthetic_presentation = frozenset({"bot", "channel", "telegram_html", "telegram_text"})
-    monkeypatch.setattr(cab, "PRESENTATION", synthetic_presentation)
-    monkeypatch.setattr(cab, "ALL_CLASSIFIED", cab.ALL_CLASSIFIED | synthetic_presentation)
-    # Use real layer sets plus synthetic presentation; ensure required stems exist as empty modules.
-    for name in cab.ALL_CLASSIFIED:
-        path = pkg / f"{name.replace('.', '/')}.py"
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x = 1\n", encoding="utf-8")
-    (pkg / "bot.py").write_text("from .cli import main\n", encoding="utf-8")
-    failures = cab.check()
-    assert any("must not import bootstrap cli" in f for f in failures)
-
-
-def test_nested_package_init_is_discovered_and_scanned(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    (pkg / "domain").mkdir(parents=True)
-    (pkg / "lookup.py").write_text("x = 1\n", encoding="utf-8")
-    (pkg / "domain" / "__init__.py").write_text(
-        "from typing import TYPE_CHECKING\n"
-        "if TYPE_CHECKING:\n"
-        "    from ..bot import BotConfig\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    modules = cab._pkg_modules()
     assert "domain" in modules
     assert modules["domain"].name == "__init__.py"
+    assert "domain.helper" in modules
     failures = cab.check()
-    assert any("unclassified modules" in f and "domain" in f for f in failures)
+    assert any("unclassified modules" in f and "domain" in f and "domain.helper" in f for f in failures)
 
 
-def test_nested_import_keys_are_preserved(tmp_path: Path):
+def test_nested_and_relative_imports_preserve_dotted_keys(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
     assert cab._normalize_imported_name("wuwaterm.domain.helper") == "domain.helper"
-    probe = tmp_path / "importer.py"
-    # Absolute nested form
-    probe.write_text("import wuwaterm.ui.helper\n", encoding="utf-8")
-    names = {n for n, *_ in cab._iter_import_events(probe)}
-    assert "ui.helper" in names
-    assert "ui" not in names or "ui.helper" in names
-
-
-def test_relative_nested_import_resolves_against_importer(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
     pkg = tmp_path / "wuwaterm"
     (pkg / "domain").mkdir(parents=True)
     (pkg / "ui").mkdir(parents=True)
-    (pkg / "domain" / "service.py").write_text(
-        "from ..ui.helper import X\n",
-        encoding="utf-8",
-    )
     (pkg / "ui" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    (pkg / "domain" / "abs_imp.py").write_text("import wuwaterm.ui.helper\n", encoding="utf-8")
+    (pkg / "domain" / "rel_imp.py").write_text("from ..ui.helper import X\n", encoding="utf-8")
+    (pkg / "domain" / "pkg_imp.py").write_text("from ..ui import helper\n", encoding="utf-8")
     monkeypatch.setattr(cab, "PACKAGE", pkg)
-    events = cab._iter_import_events(pkg / "domain" / "service.py")
-    names = {n for n, *_ in events}
-    assert "ui.helper" in names
 
-
-def test_package_from_submodule_import_records_dotted_key(tmp_path: Path, monkeypatch):
-    """from ..ui import helper must surface ui.helper, not only ui."""
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    (pkg / "domain").mkdir(parents=True)
-    (pkg / "ui").mkdir(parents=True)
-    (pkg / "domain" / "service.py").write_text(
-        "from ..ui import helper\n",
-        encoding="utf-8",
-    )
-    (pkg / "ui" / "helper.py").write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    events = cab._iter_import_events(pkg / "domain" / "service.py")
-    names = {n for n, *_ in events}
-    assert "ui" in names
-    assert "ui.helper" in names
-
-
-def test_package_from_submodule_forbidden_edge_is_caught(tmp_path: Path, monkeypatch):
-    """Classified nested presentation via package-from must fail domain import."""
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    (pkg / "ui").mkdir(parents=True)
-    (pkg / "lookup.py").write_text("from .ui import helper\n", encoding="utf-8")
-    (pkg / "ui" / "helper.py").write_text("x = 1\n", encoding="utf-8")
-    for name in (
-        "bot",
-        "channel",
-        "telegram_html",
-        "telegram_text",
-        "normalize",
-        "models",
-        "cli",
-        "sentence",
-        "translation_policy",
-        "runtime_keys",
-        "constants",
-        "settings",
-        "channel_reply_index",
-        "channel_reply_schema",
-        "channel_runtime",
-        "logging_utils",
-        "db",
-        "builder",
-        "data_source",
-        "build_pinyin",
+    for fname, expected in (
+        ("abs_imp.py", {"ui.helper"}),
+        ("rel_imp.py", {"ui", "ui.helper"}),
+        ("pkg_imp.py", {"ui", "ui.helper"}),
     ):
-        path = pkg / f"{name}.py"
-        if not path.exists():
-            path.write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    # Treat nested ui.helper as presentation so the edge is forbidden for lookup.
-    monkeypatch.setattr(
-        cab,
-        "PRESENTATION",
-        frozenset({"bot", "channel", "telegram_html", "telegram_text", "ui.helper"}),
-    )
-    monkeypatch.setattr(
-        cab,
-        "ALL_CLASSIFIED",
-        cab.ALL_CLASSIFIED | frozenset({"ui.helper"}),
-    )
-    failures = cab.check()
-    assert any(
-        "must not import presentation" in f and "ui.helper" in f for f in failures
-    ), failures
-
-
-def test_nested_from_emits_parent_package_prefix(tmp_path: Path, monkeypatch):
-    """from .ui.helper import X must also record parent package ui."""
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    (pkg / "domain").mkdir(parents=True)
-    (pkg / "ui").mkdir(parents=True)
-    (pkg / "domain" / "service.py").write_text(
-        "from ..ui.helper import X\n",
-        encoding="utf-8",
-    )
-    (pkg / "ui" / "helper.py").write_text("X = 1\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    names = {n for n, *_ in cab._iter_import_events(pkg / "domain" / "service.py")}
-    assert "ui.helper" in names
-    assert "ui" in names
-
-
-def test_parent_package_presentation_edge_is_caught(tmp_path: Path, monkeypatch):
-    """Importing ui.helper must fail if package ui is classified presentation."""
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm"
-    (pkg / "ui").mkdir(parents=True)
-    (pkg / "lookup.py").write_text("from .ui.helper import X\n", encoding="utf-8")
-    (pkg / "ui" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
-    (pkg / "ui" / "helper.py").write_text("X = 1\n", encoding="utf-8")
-    for name in cab.ALL_CLASSIFIED:
-        path = pkg / f"{name.replace('.', '/')}.py"
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x = 1\n", encoding="utf-8")
-    # lookup.py rewritten after seed
-    (pkg / "lookup.py").write_text("from .ui.helper import X\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "PACKAGE", pkg)
-    monkeypatch.setattr(
-        cab,
-        "PRESENTATION",
-        frozenset({"bot", "channel", "telegram_html", "telegram_text", "ui"}),
-    )
-    monkeypatch.setattr(
-        cab,
-        "ALL_CLASSIFIED",
-        cab.ALL_CLASSIFIED | frozenset({"ui", "ui.helper"}),
-    )
-    failures = cab.check()
-    assert any(
-        "must not import presentation" in f and "ui" in f for f in failures
-    ), failures
+        names = {n for n, *_ in cab._iter_import_events(pkg / "domain" / fname)}
+        assert expected <= names
 
 
 def test_duplicate_module_keys_fail_closed(tmp_path: Path, monkeypatch):
@@ -398,10 +156,7 @@ def test_shipped_api_package_respects_its_narrow_allowlist():
     assert cab.check_api_package() == []
 
 
-def test_api_package_may_not_reach_past_the_application_layer(
-    tmp_path: Path, monkeypatch
-):
-    """The API must not be able to grow its own copy of the pipeline."""
+def test_api_package_may_not_reach_past_the_application_layer(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
     pkg = tmp_path / "wuwaterm_api"
@@ -411,154 +166,63 @@ def test_api_package_may_not_reach_past_the_application_layer(
         "from wuwaterm.application import translate_request_async\n"
         "from wuwaterm.lookup import TermService\n"
         "from wuwaterm.sentence import SentenceTranslator\n"
-        "import wuwaterm.bot\n"
         "import telegram\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(cab, "API_PACKAGE", pkg)
-    monkeypatch.setattr(cab, "ROOT", tmp_path)
-
-    failures = cab.check_api_package()
-
-    joined = "\n".join(failures)
-    assert "wuwaterm.lookup" in joined
-    assert "wuwaterm.sentence" in joined
-    assert "wuwaterm.bot" in joined
-    assert "Telegram SDK" in joined
-    assert "wuwaterm.application" not in joined
-
-
-def test_api_package_may_not_import_the_package_root(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm_api"
-    pkg.mkdir(parents=True)
     (pkg / "broad.py").write_text("import wuwaterm\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "API_PACKAGE", pkg)
-    monkeypatch.setattr(cab, "ROOT", tmp_path)
-
-    failures = cab.check_api_package()
-
-    assert any("not the wuwaterm package root" in f for f in failures), failures
-
-
-def test_api_package_type_only_imports_are_not_exempt(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    pkg = tmp_path / "wuwaterm_api"
-    pkg.mkdir(parents=True)
     (pkg / "typed.py").write_text(
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
-        "    from wuwaterm.bot import BotConfig\n",
+        "    from wuwaterm.db import connect\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(cab, "API_PACKAGE", pkg)
     monkeypatch.setattr(cab, "ROOT", tmp_path)
 
-    failures = cab.check_api_package()
-
-    assert any("wuwaterm.bot" in f for f in failures), failures
+    joined = "\n".join(cab.check_api_package())
+    assert "wuwaterm.lookup" in joined
+    assert "wuwaterm.sentence" in joined
+    assert "wuwaterm.db" in joined
+    assert "Telegram SDK" in joined
+    assert "not the wuwaterm package root" in joined
+    assert "wuwaterm.application" not in joined
 
 
 def test_shipped_scripts_report_no_import_cycles():
-    """The deployment tools must not have grown a new import cycle."""
     from scripts import check_architecture_boundaries as cab
 
     assert cab.check_scripts_import_cycles() == []
-
-
-def test_shipped_scripts_cycles_are_exactly_the_recorded_components():
-    """Two cycles exist and both are recorded; admission is in neither."""
-    from scripts import check_architecture_boundaries as cab
-
     modules = cab._scripts_modules()
-    edges = {name: cab._scripts_local_imports(path, modules)
-             for name, path in modules.items()}
-    components = cab._scripts_cycle_components(edges)
-    assert set(components) == set(cab.KNOWN_SCRIPTS_CYCLES), components
-    assert all(len(component) > 1 for component in components), components
+    edges = {name: cab._scripts_local_imports(path, modules) for name, path in modules.items()}
+    assert set(cab._scripts_cycle_components(edges)) == set(cab.KNOWN_SCRIPTS_CYCLES)
 
 
-def test_scripts_local_imports_sees_function_body_imports(tmp_path: Path, monkeypatch):
-    """A lazy reverse import is still an edge; only an AST walk finds it."""
+def test_scripts_cycle_and_one_way_detection(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
     scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / "outer.py").write_text("import inner\n", encoding="utf-8")
-    (scripts / "inner.py").write_text(
-        "def use_outer():\n"
-        "    import outer\n"
-        "    return outer\n",
-        encoding="utf-8",
-    )
+    scripts.mkdir(parents=True)
+    (scripts / "a.py").write_text("from scripts import b\n", encoding="utf-8")
+    (scripts / "b.py").write_text("import c\n", encoding="utf-8")
+    (scripts / "c.py").write_text("def lazy():\n    import a\n    return a\n", encoding="utf-8")
     monkeypatch.setattr(cab, "SCRIPTS", scripts)
     monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset())
-
-    modules = cab._scripts_modules()
-    assert cab._scripts_local_imports(scripts / "inner.py", modules) == {"outer": 2}
-    failures = cab.check_scripts_import_cycles()
-    assert any("new import cycle among inner, outer" in failure for failure in failures), failures
-
-
-def test_forbidden_one_way_edge_is_refused_even_when_lazy(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / "deployment_admission.py").write_text(
-        "import component_handoff\n", encoding="utf-8"
-    )
-    (scripts / "component_handoff.py").write_text(
-        "def finish():\n"
-        "    import deployment_admission\n"
-        "    return deployment_admission\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset())
-    monkeypatch.setattr(
-        cab, "SCRIPTS_ONE_WAY", {"component_handoff": frozenset({"deployment_admission"})}
-    )
 
     failures = cab.check_scripts_import_cycles()
     joined = "\n".join(failures)
-    assert "component_handoff must not import deployment_admission" in joined, failures
+    assert "new import cycle among a, b, c" in joined
+    assert "a -> b at scripts/a.py:1" in joined
+    assert "c -> a at scripts/c.py:2" in joined
 
+    monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset({frozenset({"a", "b", "c"})}))
+    assert cab.check_scripts_import_cycles() == []
 
-def test_popular_shipped_scripts_use_the_scripts_module_form(tmp_path: Path, monkeypatch):
-    """``from scripts import x`` counts as an edge in the flat tool graph."""
-    from scripts import check_architecture_boundaries as cab
+    monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset({frozenset({"one", "two"})}))
+    assert any("no longer exists" in f for f in cab.check_scripts_import_cycles())
 
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / "alpha.py").write_text("from scripts import beta\n", encoding="utf-8")
-    (scripts / "beta.py").write_text("import alpha\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
     monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset())
-
-    failures = cab.check_scripts_import_cycles()
-    assert any("new import cycle among alpha, beta" in failure for failure in failures), failures
-
-
-def test_stale_cycle_record_is_reported(tmp_path: Path, monkeypatch):
-    """A fixed cycle must delete its record instead of leaving a dead entry."""
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / "one.py").write_text("x = 1\n", encoding="utf-8")
-    (scripts / "two.py").write_text("import one\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    monkeypatch.setattr(
-        cab,
-        "KNOWN_SCRIPTS_CYCLES",
-        frozenset({frozenset({"one", "two"})}),
-    )
-
-    failures = cab.check_scripts_import_cycles()
-    assert any("no longer exists" in failure for failure in failures), failures
+    monkeypatch.setattr(cab, "SCRIPTS_ONE_WAY", {"c": frozenset({"a"})})
+    assert any("c must not import a" in f for f in cab.check_scripts_import_cycles())
 
 
 def test_private_cross_module_import_is_rejected(tmp_path: Path, monkeypatch):
@@ -590,86 +254,26 @@ def test_private_cross_module_import_is_rejected(tmp_path: Path, monkeypatch):
     failures = cab.check()
 
     assert any(
-        "term_preparation.py:1: must not import private symbol '_private_helper' from term_matching"
-        in f
+        "term_preparation.py:1: must not import private symbol '_private_helper' from term_matching" in f
         for f in failures
     ), failures
     assert any(
-        "sentence.py:1: must not import private symbol '_private_helper' from term_matching"
-        in f
+        "sentence.py:1: must not import private symbol '_private_helper' from term_matching" in f
         for f in failures
     ), failures
     assert not any("_local_alias" in f or "public_helper" in f for f in failures), failures
 
 
-def test_three_node_import_cycle_is_refused(tmp_path: Path, monkeypatch):
-    """A pair check misses `a -> b -> c -> a`; the component walk does not."""
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / "a.py").write_text("import b\n", encoding="utf-8")
-    (scripts / "b.py").write_text("import c\n", encoding="utf-8")
-    (scripts / "c.py").write_text("import a\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset())
-
-    components = cab._scripts_cycle_components(
-        {name: cab._scripts_local_imports(path, cab._scripts_modules())
-         for name, path in cab._scripts_modules().items()}
-    )
-    assert components == [frozenset({"a", "b", "c"})], components
-
-    failures = cab.check_scripts_import_cycles()
-    joined = "\n".join(failures)
-    assert "new import cycle among a, b, c" in joined, failures
-    assert "a -> b at scripts/a.py:1" in joined, failures
-    assert "c -> a at scripts/c.py:1" in joined, failures
-
-
-def test_recorded_three_node_cycle_is_accepted(tmp_path: Path, monkeypatch):
-    """A recorded component passes, so the pin can describe a real cycle."""
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    (scripts / "a.py").write_text("import b\n", encoding="utf-8")
-    (scripts / "b.py").write_text("import c\n", encoding="utf-8")
-    (scripts / "c.py").write_text("import a\n", encoding="utf-8")
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    monkeypatch.setattr(
-        cab, "KNOWN_SCRIPTS_CYCLES", frozenset({frozenset({"a", "b", "c"})})
-    )
-
-    assert cab.check_scripts_import_cycles() == []
-
-
 def test_pure_term_modules_do_not_reach_lookup_or_db_transitively():
-    """Pure matching/text modules and pure plan/contract modules stay decoupled.
-
-    All ``PURE_MATCHING`` modules (including ``structural_checks``,
-    ``attribution_candidates``, ``segmentation`` and ``text_spans``) plus
-    ``translation_plan`` and ``semantic_review_contract`` must not reach
-    ``review``, ``lookup``, ``db``, or ``sqlite3`` even through transitive
-    imports.
-    """
     from scripts import check_architecture_boundaries as cab
 
     modules = cab._pkg_modules()
     graph = {
-        name: {
-            imported
-            for imported, _type_only, _lineno in cab._iter_import_events(path)
-            if imported in modules
-        }
+        name: {imported for imported, _, _ in cab._iter_import_events(path) if imported in modules}
         for name, path in modules.items()
     }
     externals = {
-        name: {
-            imported
-            for imported, _type_only, _lineno in cab._iter_import_events(path)
-            if imported not in modules
-        }
+        name: {imported for imported, _, _ in cab._iter_import_events(path) if imported not in modules}
         for name, path in modules.items()
     }
     assert cab.PURE_MATCHING == {
@@ -690,8 +294,8 @@ def test_pure_term_modules_do_not_reach_lookup_or_db_transitively():
         "termbase",
         "text_spans",
     }
-    check_roots = cab.PURE_MATCHING | {"translation_plan", "semantic_review_contract"}
-    for root in sorted(check_roots):
+    assert cab.PURE_MATCHING <= set(modules)
+    for root in sorted(cab.PURE_MATCHING | {"translation_plan", "semantic_review_contract"}):
         seen: set[str] = {root}
         stack = [root]
         while stack:
@@ -708,24 +312,7 @@ def test_pure_term_modules_do_not_reach_lookup_or_db_transitively():
             ), (root, reached, sorted(externals.get(reached, ())))
 
 
-def test_pure_matching_modules_do_not_import_db_or_lookup():
-    from scripts import check_architecture_boundaries as cab
-
-    modules = cab._pkg_modules()
-    assert cab.PURE_MATCHING <= set(modules)
-    for name in sorted(cab.PURE_MATCHING):
-        events = cab._iter_import_events(modules[name])
-        local_imported = {imported for imported, _type_only, _lineno in events}
-        assert not (local_imported & cab.PURE_MATCHING_FORBIDDEN_STORAGE), name
-        assert not any(
-            ext == "sqlite3" or ext.startswith("sqlite3.")
-            for ext in local_imported
-        ), name
-
-
-def test_pure_matching_module_importing_db_or_lookup_is_rejected(
-    tmp_path: Path, monkeypatch
-):
+def test_pure_matching_module_importing_db_or_lookup_is_rejected(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
     pkg = tmp_path / "wuwaterm"
@@ -735,32 +322,25 @@ def test_pure_matching_module_importing_db_or_lookup_is_rejected(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x = 1\n", encoding="utf-8")
 
-    (pkg / "term_matching.py").write_text(
-        "from .db import connect\n", encoding="utf-8"
-    )
+    (pkg / "term_matching.py").write_text("from .db import connect\n", encoding="utf-8")
     (pkg / "term_preparation.py").write_text(
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
         "    from .lookup import TermService\n",
         encoding="utf-8",
     )
-    (pkg / "segmentation.py").write_text(
-        "import sqlite3\n", encoding="utf-8"
-    )
-    (pkg / "text_spans.py").write_text(
-        "from .review import review_pair\n", encoding="utf-8"
-    )
+    (pkg / "segmentation.py").write_text("import sqlite3\n", encoding="utf-8")
+    (pkg / "text_spans.py").write_text("from .review import review_pair\n", encoding="utf-8")
 
     monkeypatch.setattr(cab, "PACKAGE", pkg)
-    failures = cab.check()
-    joined = "\n".join(failures)
-    assert "term_matching.py: pure matching module must not import storage" in joined, failures
-    assert "'db'" in joined, failures
-    assert "term_preparation.py: pure matching module must not import storage" in joined, failures
-    assert "'lookup'" in joined, failures
-    assert "segmentation.py: pure matching module must not import sqlite3" in joined, failures
-    assert "text_spans.py: pure matching module must not import storage" in joined, failures
-    assert "'review'" in joined, failures
+    joined = "\n".join(cab.check())
+    assert "term_matching.py: pure matching module must not import storage" in joined
+    assert "'db'" in joined
+    assert "term_preparation.py: pure matching module must not import storage" in joined
+    assert "'lookup'" in joined
+    assert "segmentation.py: pure matching module must not import sqlite3" in joined
+    assert "text_spans.py: pure matching module must not import storage" in joined
+    assert "'review'" in joined
 
 
 def test_shipped_deployment_admission_manifest_is_valid():
@@ -777,7 +357,7 @@ def _write_minimal_admission_scripts(
     extra_files: dict[str, str] | None = None,
 ) -> Path:
     scripts = tmp_path / "scripts"
-    scripts.mkdir()
+    scripts.mkdir(parents=True)
     declared_repr = ", ".join(repr(item) for item in declared)
     (scripts / "component_runtime.py").write_text("x = 1\n", encoding="utf-8")
     (scripts / "check_architecture_boundaries.py").write_text("x = 1\n", encoding="utf-8")
@@ -804,110 +384,57 @@ def _write_minimal_admission_scripts(
     return scripts
 
 
-def test_admission_manifest_accepts_minimal_valid_graph(tmp_path: Path, monkeypatch):
+def test_admission_manifest_validation_cases(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
-    scripts = _write_minimal_admission_scripts(tmp_path)
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
+    valid_dir = _write_minimal_admission_scripts(tmp_path / "ok")
+    monkeypatch.setattr(cab, "SCRIPTS", valid_dir)
     assert cab.check_deployment_admission_manifest() == []
 
-
-def test_admission_manifest_rejects_undeclared_tool_call(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = _write_minimal_admission_scripts(
-        tmp_path,
+    undecl = _write_minimal_admission_scripts(
+        tmp_path / "undeclared",
         declared=("component_runtime",),
-        admission_body=textwrap.dedent(
-            """\
-            def _tool_modules(*names, message):
-                for name in names:
-                    importlib.import_module(name)
-            def _tool_module(name, *, message):
-                return _tool_modules(name, message=message)[0]
-            def use_tools():
-                _tool_module("component_runtime", message="m")
-                _tool_module("foo", message="m")
-            """
+        admission_body=(
+            "def _tool_modules(*names, message):\n    for name in names:\n        importlib.import_module(name)\n"
+            "def _tool_module(name, *, message):\n    return _tool_modules(name, message=message)[0]\n"
+            'def use_tools():\n    _tool_module("component_runtime", message="m")\n    _tool_module("foo", message="m")\n'
         ),
         extra_files={"foo.py": "x = 1\n"},
     )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    failures = cab.check_deployment_admission_manifest()
-    assert any(
-        "dynamic tool 'foo' is not listed in DECLARED_DYNAMIC_TOOL_DEPS" in f
-        for f in failures
-    ), failures
+    monkeypatch.setattr(cab, "SCRIPTS", undecl)
+    assert any("dynamic tool 'foo' is not listed" in f for f in cab.check_deployment_admission_manifest())
 
-
-def test_admission_manifest_rejects_non_discoverable_tool_call(
-    tmp_path: Path, monkeypatch
-):
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = _write_minimal_admission_scripts(
-        tmp_path,
+    nondisc = _write_minimal_admission_scripts(
+        tmp_path / "nondisc",
         declared=("component_runtime",),
-        admission_body=textwrap.dedent(
-            """\
-            def _tool_modules(*names, message):
-                for name in names:
-                    importlib.import_module(name)
-            def _tool_module(name, *, message):
-                return _tool_modules(name, message=message)[0]
-            def use_tools(dynamic_name):
-                _tool_module("component_runtime", message="m")
-                _tool_module(dynamic_name, message="m")
-            """
+        admission_body=(
+            "def _tool_modules(*names, message):\n    for name in names:\n        importlib.import_module(name)\n"
+            "def _tool_module(name, *, message):\n    return _tool_modules(name, message=message)[0]\n"
+            'def use_tools(dyn):\n    _tool_module("component_runtime", message="m")\n    _tool_module(dyn, message="m")\n'
         ),
     )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    failures = cab.check_deployment_admission_manifest()
-    assert any("not statically discoverable" in f for f in failures), failures
+    monkeypatch.setattr(cab, "SCRIPTS", nondisc)
+    assert any("not statically discoverable" in f for f in cab.check_deployment_admission_manifest())
 
-
-def test_admission_manifest_rejects_forbidden_higher_layer_dynamic_dep(
-    tmp_path: Path, monkeypatch
-):
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = _write_minimal_admission_scripts(
-        tmp_path,
+    forbid = _write_minimal_admission_scripts(
+        tmp_path / "forbid",
         declared=("component_runtime", "check_architecture_boundaries"),
-        admission_body=textwrap.dedent(
-            """\
-            def _tool_modules(*names, message):
-                for name in names:
-                    importlib.import_module(name)
-            def _tool_module(name, *, message):
-                return _tool_modules(name, message=message)[0]
-            def use_tools():
-                return _tool_modules("component_runtime", "check_architecture_boundaries", message="m")
-            """
+        admission_body=(
+            "def _tool_modules(*names, message):\n    for name in names:\n        importlib.import_module(name)\n"
+            "def _tool_module(name, *, message):\n    return _tool_modules(name, message=message)[0]\n"
+            'def use_tools():\n    return _tool_modules("component_runtime", "check_architecture_boundaries", message="m")\n'
         ),
     )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    failures = cab.check_deployment_admission_manifest()
-    assert any(
-        "forbidden higher-layer dynamic tool dependency 'check_architecture_boundaries'" in f
-        for f in failures
-    ), failures
+    monkeypatch.setattr(cab, "SCRIPTS", forbid)
+    assert any("forbidden higher-layer dynamic tool dependency 'check_architecture_boundaries'" in f for f in cab.check_deployment_admission_manifest())
 
-
-def test_admission_manifest_rejects_stale_entry(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = _write_minimal_admission_scripts(
-        tmp_path,
+    stale = _write_minimal_admission_scripts(
+        tmp_path / "stale",
         declared=("component_runtime", "stale_tool"),
         extra_files={"stale_tool.py": "x = 1\n"},
     )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    failures = cab.check_deployment_admission_manifest()
-    assert any(
-        "stale entry 'stale_tool' in DECLARED_DYNAMIC_TOOL_DEPS" in f
-        for f in failures
-    ), failures
+    monkeypatch.setattr(cab, "SCRIPTS", stale)
+    assert any("stale entry 'stale_tool'" in f for f in cab.check_deployment_admission_manifest())
 
 
 @pytest.mark.parametrize(
@@ -954,12 +481,7 @@ def test_entity_graph_and_domain_knowledge_layer_boundaries():
     modules = cab._pkg_modules()
     eg_imports = {
         imported
-        for imported, _type_only, _lineno in cab._iter_import_events(
-            modules["entity_graph"]
-        )
+        for imported, _type_only, _lineno in cab._iter_import_events(modules["entity_graph"])
         if imported in modules
     }
-    assert "knowledge_db" not in eg_imports
-    assert "sentence" not in eg_imports
-    assert "application" not in eg_imports
-    assert "translation_plan" not in eg_imports
+    assert not (eg_imports & {"knowledge_db", "sentence", "application", "translation_plan"})

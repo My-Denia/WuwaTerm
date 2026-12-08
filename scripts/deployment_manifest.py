@@ -5,11 +5,14 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,13 +38,16 @@ from wuwaterm.knowledge_db import (  # noqa: E402
 # the base directory above `releases/rN`.
 ROOT = deployment_admission.state_root(CODE_ROOT)
 
-
 MANIFEST_SCHEMA_VERSION = 1
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 BACKUP_DEPLOYMENT_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,128}$")
 KB_FORBIDDEN_SUBDIRS = frozenset({"candidates", "deployment-backups", "wutheringdata"})
 SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+STAT_KEYS = frozenset({"ino", "size", "mtime_ns", "ctime_ns"})
+ABSENT_DOCKER_RE = re.compile(r"no such (?:object|container)", re.IGNORECASE)
+SETTLE_RESULT_PREFIX = "settle-result v1"
 
 
 class ManifestError(RuntimeError):
@@ -98,7 +104,6 @@ def _fsync_file(path: Path) -> None:
 
 def durable_replace(source: Path, destination: Path) -> None:
     """Fsync, atomically replace, and durably publish a file."""
-
     source_parent = source.parent.resolve()
     destination_parent = destination.parent.resolve()
     _fsync_file(source)
@@ -110,12 +115,325 @@ def durable_replace(source: Path, destination: Path) -> None:
 
 def durable_remove(path: Path) -> None:
     """Remove a file, if present, and fsync the containing directory."""
-
     try:
         path.unlink()
     except FileNotFoundError:
         return
     _fsync_directory(path.parent.resolve())
+
+
+def write_bytes_atomic(
+    path: Path, data: bytes, *, mode: int = 0o600, exclusive: bool = False
+) -> None:
+    """Write ``data`` to a temp file, fsync, chmod, publish via replace/link, and fsync dir."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp_path, mode)
+        if exclusive:
+            os.link(tmp_path, path)
+        else:
+            os.replace(tmp_path, path)
+        _fsync_directory(path.parent)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def write_json_atomic(path: Path, payload: dict[str, Any], *, mode: int = 0o600) -> None:
+    encoded = (json.dumps(payload, ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode("ascii")
+    write_bytes_atomic(path, encoded, mode=mode)
+
+
+def load_json_dict(
+    path: Path, error_factory: Callable[[str], Exception], code: str, *, encoding: str = "utf-8"
+) -> dict[str, Any]:
+    if not path.is_file() or path.is_symlink():
+        raise error_factory(code)
+    try:
+        payload = json.loads(path.read_text(encoding=encoding))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise error_factory(code) from None
+    if type(payload) is not dict:
+        raise error_factory(code)
+    return payload
+
+
+def is_valid_stat_dict(value: object) -> bool:
+    return (
+        type(value) is dict
+        and set(value) == STAT_KEYS
+        and all(type(value[key]) is int and value[key] >= 0 for key in value)
+    )
+
+
+def require_commit(value: object, error_factory: Callable[[str], Exception], code: str) -> str:
+    if type(value) is not str or not COMMIT_RE.fullmatch(value):
+        raise error_factory(code)
+    return value
+
+
+def require_image_id(value: object, error_factory: Callable[[str], Exception], code: str) -> str:
+    if type(value) is not str or not IMAGE_ID_RE.fullmatch(value):
+        raise error_factory(code)
+    return value
+
+
+def confine_relpath(
+    root: Path,
+    relative: object,
+    error_factory: Callable[[str], Exception],
+    *,
+    invalid_code: str,
+    unconfined_code: str,
+) -> Path:
+    if type(relative) is not str or not relative:
+        raise error_factory(invalid_code)
+    parts = relative.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise error_factory(invalid_code)
+    current = root.resolve()
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise error_factory(unconfined_code)
+    return current
+
+
+def compute_tool_hash(
+    code_root: Path, tool_relpath: str, error_factory: Callable[[str], Exception]
+) -> str:
+    digest = hashlib.sha256()
+    for relative in (
+        "deploy/vps-update.sh",
+        "deploy/docker-compose.yml",
+        "scripts/deployment_manifest.py",
+        tool_relpath,
+        "scripts/deployment_admission.py",
+    ):
+        path = code_root / relative
+        if not path.is_file() or path.is_symlink():
+            raise error_factory("tool_missing")
+        digest.update(relative.encode("ascii"))
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def require_held_lock(root: Path, error_factory: Callable[[str], Exception], code: str) -> None:
+    try:
+        deployment_admission.require_lock(root)
+    except deployment_admission.AdmissionError:
+        raise error_factory(code) from None
+
+
+def read_pointer_state(root: Path) -> tuple[bool, str | None]:
+    """Return ``(present, commit_or_none)``; value is ``None`` when absent or unparseable."""
+    path = root / ".deploy_commit"
+    if path.is_symlink():
+        return True, None
+    try:
+        payload = path.read_bytes()
+    except FileNotFoundError:
+        return False, None
+    except OSError:
+        return True, None
+    try:
+        value = payload.decode("ascii")
+    except UnicodeDecodeError:
+        return True, None
+    if not value.endswith("\n") or value.count("\n") != 1 or not COMMIT_RE.fullmatch(value[:-1]):
+        return True, None
+    return True, value[:-1]
+
+
+def live_file_state(path: Path, old_sha: str | None, new_sha: str) -> str:
+    """Classify a live DB path against recorded old/new hashes."""
+    if path.is_symlink() or has_sqlite_sidecars(path):
+        return "unknown"
+    if not path.exists():
+        return "absent"
+    if not path.is_file():
+        return "unknown"
+    try:
+        digest = sha256_file(path)
+    except OSError:
+        return "unknown"
+    old_match = old_sha is not None and digest == old_sha
+    new_match = digest == new_sha
+    if old_match and new_match:
+        return "both"
+    if old_match:
+        return "old"
+    if new_match:
+        return "new"
+    return "unknown"
+
+
+def _subprocess_options(cwd: Path, env: dict[str, str] | None = None) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "cwd": cwd,
+        "env": env,
+        "text": True,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+    }
+    if os.name == "posix":
+        options["pass_fds"] = (9,)
+        options["start_new_session"] = True
+    return options
+
+
+def _terminate_process(process: subprocess.Popen[str]) -> tuple[str, str]:
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            return process.communicate(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            return process.communicate()
+    process.kill()
+    return process.communicate()
+
+
+def execute_with_fd9(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: float = 300.0,
+    is_interrupted: Callable[[], bool],
+    error_factory: Callable[[str], Exception],
+) -> tuple[int, str, str]:
+    process = subprocess.Popen(command, **_subprocess_options(cwd, env))
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                stdout, stderr = process.communicate(timeout=min(1.0, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                if is_interrupted():
+                    _terminate_process(process)
+                    raise error_factory("interrupted") from None
+    except subprocess.TimeoutExpired:
+        _terminate_process(process)
+        raise error_factory("command_timeout") from None
+    return process.returncode, stdout, stderr
+
+
+def run_with_fd9(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: float = 300.0,
+    is_interrupted: Callable[[], bool],
+    error_factory: Callable[[str], Exception],
+) -> str:
+    try:
+        returncode, stdout, _stderr = execute_with_fd9(
+            command, cwd=cwd, env=env, timeout=timeout,
+            is_interrupted=is_interrupted, error_factory=error_factory,
+        )
+    except OSError:
+        raise error_factory("command_unavailable") from None
+    if returncode != 0:
+        raise error_factory("command_failed")
+    if is_interrupted():
+        raise error_factory("interrupted")
+    return stdout.strip()
+
+
+def run_output_with_fd9(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: float = 60.0,
+    allow_empty: bool = False,
+    is_interrupted: Callable[[], bool],
+    error_factory: Callable[[str], Exception],
+) -> str:
+    output = run_with_fd9(
+        command, cwd=cwd, env=env, timeout=timeout,
+        is_interrupted=is_interrupted, error_factory=error_factory,
+    )
+    if "\n" in output or not output:
+        if allow_empty and not output:
+            return output
+        raise error_factory("invalid_command_output")
+    return output
+
+
+def docker_runtime_env(reference: str, *, source_commit: str | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    env["SOURCE_COMMIT"] = source_commit if source_commit is not None else "unknown"
+    env["WUWATERM_RUNTIME_IMAGE"] = reference
+    return env
+
+
+def docker_surface_state(
+    container: str,
+    *,
+    cwd: Path,
+    fail_code: str,
+    bad_output_code: str,
+    is_interrupted: Callable[[], bool],
+    error_factory: Callable[[str], Exception],
+) -> tuple[bool, str, str] | None:
+    """Return ``(running, image_id, Config.Image)``, or ``None`` when Docker proves absence."""
+    try:
+        returncode, stdout, stderr = execute_with_fd9(
+            ["docker", "inspect", "--format", "{{.State.Running}}", container],
+            cwd=cwd, timeout=60.0, is_interrupted=is_interrupted, error_factory=error_factory,
+        )
+    except OSError:
+        raise error_factory(fail_code) from None
+    if returncode != 0:
+        if ABSENT_DOCKER_RE.search(stderr):
+            return None
+        raise error_factory(fail_code)
+    running_raw = stdout.strip()
+    if running_raw not in ("true", "false"):
+        raise error_factory(bad_output_code)
+    try:
+        image = run_output_with_fd9(
+            ["docker", "inspect", "--format", "{{.Image}}", container],
+            cwd=cwd, is_interrupted=is_interrupted, error_factory=error_factory,
+        )
+        reference = run_output_with_fd9(
+            ["docker", "inspect", "--format", "{{.Config.Image}}", container],
+            cwd=cwd, is_interrupted=is_interrupted, error_factory=error_factory,
+        )
+    except Exception as exc:
+        if getattr(exc, "code", None) == "interrupted":
+            raise
+        if getattr(exc, "code", None) in ("command_unavailable", "command_failed", "command_timeout"):
+            raise error_factory(fail_code) from exc
+        raise error_factory(bad_output_code) from exc
+    return running_raw == "true", require_image_id(image, error_factory, bad_output_code), reference
+
+
+def human_log(text: str, *, settle_result: bool) -> None:
+    print(text, file=sys.stderr if settle_result else sys.stdout)
+
+
+def report_settle_failure(*, settle_result: bool) -> None:
+    if settle_result:
+        print(f"{SETTLE_RESULT_PREFIX} kind=failed")
 
 
 def _reject_symlink(path: Path, *, label: str) -> None:
@@ -161,27 +479,15 @@ finally:
 def _source_requires_container_backup(source: Path) -> bool:
     if not os.access(source, os.R_OK):
         return True
-    return any(
-        sidecar.exists() and not os.access(sidecar, os.R_OK)
-        for sidecar in sqlite_sidecars(source)
-    )
+    return any(sidecar.exists() and not os.access(sidecar, os.R_OK) for sidecar in sqlite_sidecars(source))
 
 
 def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
     source_dir = source.parent.resolve()
     try:
         inspect_proc = subprocess.run(
-            [
-                "docker",
-                "inspect",
-                "--format",
-                "{{.State.Running}}\t{{.Config.Image}}\t{{json .Mounts}}",
-                "wuwaterm-api",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15.0,
-            check=False,
+            ["docker", "inspect", "--format", "{{.State.Running}}\t{{.Config.Image}}\t{{json .Mounts}}", "wuwaterm-api"],
+            capture_output=True, text=True, timeout=15.0, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ManifestError(f"sqlite container inspect failed: {exc}") from exc
@@ -205,13 +511,8 @@ def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
             )
             if running_raw == "true" and has_matching_mount:
                 command = [
-                    "docker",
-                    "exec",
-                    "wuwaterm-api",
-                    "python",
-                    "-c",
-                    _CONTAINER_SQLITE_BACKUP_SCRIPT,
-                    f"/app/state-api/{source.name}",
+                    "docker", "exec", "wuwaterm-api", "python", "-c",
+                    _CONTAINER_SQLITE_BACKUP_SCRIPT, f"/app/state-api/{source.name}",
                 ]
             elif container_image:
                 fallback_image = container_image
@@ -222,43 +523,22 @@ def _docker_sqlite_backup_to_file(source: Path, destination_file: Path) -> None:
                 f"sqlite source is not readable on host and no runtime container/image is available: {source}"
             )
         command = [
-            "docker",
-            "run",
-            "--rm",
-            "--entrypoint",
-            "python",
-            "-v",
-            f"{source_dir}:/backup-src",
-            image_ref,
-            "-c",
-            _CONTAINER_SQLITE_BACKUP_SCRIPT,
-            f"/backup-src/{source.name}",
+            "docker", "run", "--rm", "--entrypoint", "python",
+            "-v", f"{source_dir}:/backup-src", image_ref,
+            "-c", _CONTAINER_SQLITE_BACKUP_SCRIPT, f"/backup-src/{source.name}",
         ]
     try:
         with destination_file.open("wb") as dst_stream:
-            proc = subprocess.run(
-                command,
-                stdout=dst_stream,
-                stderr=subprocess.PIPE,
-                timeout=60.0,
-                check=False,
-            )
+            proc = subprocess.run(command, stdout=dst_stream, stderr=subprocess.PIPE, timeout=60.0, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ManifestError(f"sqlite container backup failed: {exc}") from exc
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise ManifestError(
-            "sqlite container backup failed" + (f": {err}" if err else "")
-        )
+        raise ManifestError("sqlite container backup failed" + (f": {err}" if err else ""))
 
 
-def backup_sqlite(
-    source: Path,
-    backup_dir: Path,
-    deployment_id: str,
-) -> Path | None:
+def backup_sqlite(source: Path, backup_dir: Path, deployment_id: str) -> Path | None:
     """Create a consistent hot backup of a SQLite database with mode 0600."""
-
     if not BACKUP_DEPLOYMENT_ID_RE.fullmatch(deployment_id):
         raise ManifestError("invalid deployment id for sqlite backup")
     _reject_symlink(backup_dir, label="backup directory")
@@ -298,11 +578,7 @@ def backup_sqlite(
 
     old_umask = os.umask(0o177)
     try:
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".devices.{deployment_id}.",
-            suffix=".db.tmp",
-            dir=backup_dir,
-        )
+        fd, tmp_name = tempfile.mkstemp(prefix=f".devices.{deployment_id}.", suffix=".db.tmp", dir=backup_dir)
     finally:
         os.umask(old_umask)
     os.close(fd)
@@ -354,39 +630,31 @@ PROVENANCE_KEYS = (
 )
 
 
+def _sqlite_ro_uri(path: Path, *, immutable: bool, label: str, code: str | None = None) -> str:
+    if not path.is_file():
+        raise ManifestError(f"{label} is missing: {path}", code=code)
+    if immutable and path.is_symlink():
+        raise ManifestError(f"{label} must not be a symlink: {path}", code=code)
+    if immutable and has_sqlite_sidecars(path):
+        raise ManifestError(f"{label} sidecar exists: {path}", code=code)
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    return uri + "&immutable=1" if immutable else uri
+
+
 def read_db_provenance(
     path: Path, *, require_active_profile: bool = True, immutable: bool = False
 ) -> dict[str, str]:
-    if not path.is_file():
-        raise ManifestError(f"database is missing: {path}")
-    if immutable and path.is_symlink():
-        raise ManifestError(f"database must not be a symlink: {path}")
-    if immutable and any(
-        path.with_name(path.name + suffix).exists()
-        or path.with_name(path.name + suffix).is_symlink()
-        for suffix in ("-wal", "-shm", "-journal")
-    ):
-        raise ManifestError(f"database sidecar exists: {path}")
-    database_uri = f"{path.resolve().as_uri()}?mode=ro"
-    if immutable:
-        database_uri += "&immutable=1"
+    uri = _sqlite_ro_uri(path, immutable=immutable, label="database")
     try:
-        with closing(
-            sqlite3.connect(database_uri, uri=True)
-        ) as conn:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
             rows = conn.execute("SELECT key, value FROM metadata ORDER BY key").fetchall()
     except sqlite3.Error as exc:
         raise ManifestError(f"cannot read database provenance: {exc}") from exc
     metadata = {str(key): str(value) for key, value in rows}
     missing = [key for key in PROVENANCE_KEYS if not metadata.get(key)]
     if missing:
-        raise ManifestError(
-            f"database provenance is incomplete: {', '.join(missing)}"
-        )
+        raise ManifestError(f"database provenance is incomplete: {', '.join(missing)}")
     if not require_active_profile:
-        # Historical manifests must remain verifiable after a later source pin
-        # or schema upgrade. The manifest's exact recorded provenance, not the
-        # current checkout's constants, is authoritative for that readback.
         return {key: metadata[key] for key in PROVENANCE_KEYS}
     profile_name = metadata.get("source_profile", "")
     try:
@@ -409,40 +677,25 @@ def read_db_provenance(
                 raise ManifestError(f"database metadata {key} is missing")
         elif metadata.get(key) != value:
             raise ManifestError(
-                f"database metadata {key} mismatch: expected {value!r}, "
-                f"got {metadata.get(key)!r}"
+                f"database metadata {key} mismatch: expected {value!r}, got {metadata.get(key)!r}"
             )
     return {key: metadata[key] for key in PROVENANCE_KEYS}
 
 
 def read_kb_terms_db_revision(path: Path, *, immutable: bool = False) -> str:
     """Read ``kb_metadata.terms_db_revision`` from a companion ``knowledge.db``."""
-    if not path.is_file():
-        raise ManifestError(f"knowledge database is missing: {path}")
-    if immutable and path.is_symlink():
-        raise ManifestError(f"knowledge database must not be a symlink: {path}")
-    if immutable and any(
-        path.with_name(path.name + suffix).exists()
-        or path.with_name(path.name + suffix).is_symlink()
-        for suffix in ("-wal", "-shm", "-journal")
-    ):
-        raise ManifestError(f"knowledge database sidecar exists: {path}")
-    database_uri = f"{path.resolve().as_uri()}?mode=ro"
-    if immutable:
-        database_uri += "&immutable=1"
+    uri = _sqlite_ro_uri(path, immutable=immutable, label="knowledge database")
     try:
-        with closing(sqlite3.connect(database_uri, uri=True)) as conn:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
             rows = conn.execute(
-                "SELECT key, value FROM kb_metadata WHERE key IN "
-                "('kb_schema_version', 'terms_db_revision')"
+                "SELECT key, value FROM kb_metadata WHERE key IN ('kb_schema_version', 'terms_db_revision')"
             ).fetchall()
     except sqlite3.Error as exc:
         raise ManifestError(f"cannot read knowledge database metadata: {exc}") from exc
     metadata = {str(key): str(value) for key, value in rows}
     if metadata.get("kb_schema_version") != KB_SCHEMA_VERSION:
         raise ManifestError(
-            "knowledge database schema version mismatch: "
-            f"expected {KB_SCHEMA_VERSION!r}, got {metadata.get('kb_schema_version')!r}"
+            f"knowledge database schema version mismatch: expected {KB_SCHEMA_VERSION!r}, got {metadata.get('kb_schema_version')!r}"
         )
     revision = metadata.get("terms_db_revision", "")
     if not SHA256_RE.fullmatch(revision):
@@ -453,12 +706,7 @@ def read_kb_terms_db_revision(path: Path, *, immutable: bool = False) -> str:
 def file_stat_identity(path: Path) -> dict[str, int]:
     """Read immutable file identity metadata without following symlinks."""
     st = path.stat(follow_symlinks=False)
-    return {
-        "ino": st.st_ino,
-        "size": st.st_size,
-        "mtime_ns": st.st_mtime_ns,
-        "ctime_ns": st.st_ctime_ns,
-    }
+    return {"ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
 
 
 def sqlite_sidecars(path: Path) -> tuple[Path, ...]:
@@ -480,11 +728,13 @@ def validate_kb_relpath(value: object) -> str:
     ):
         raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
     parts = value.split("/")
-    if len(parts) < 2 or any(part in ("", ".", "..") for part in parts):
-        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
-    if value == "data/terms.db" or parts[1] in KB_FORBIDDEN_SUBDIRS:
-        raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
-    if any(value.endswith(suffix) for suffix in SQLITE_SIDECAR_SUFFIXES):
+    if (
+        len(parts) < 2
+        or any(part in ("", ".", "..") for part in parts)
+        or value == "data/terms.db"
+        or parts[1] in KB_FORBIDDEN_SUBDIRS
+        or any(value.endswith(suffix) for suffix in SQLITE_SIDECAR_SUFFIXES)
+    ):
         raise ManifestError("invalid knowledge database path", code="invalid_kb_path")
     return value
 
@@ -513,10 +763,8 @@ def _parse_env_var(env_path: Path, key: str) -> str | None:
         if value and value[0] in ("'", '"'):
             quote = value[0]
             end = value.find(quote, 1)
-            if end != -1:
-                trailing = value[end + 1 :].strip()
-                if not trailing or trailing.startswith("#"):
-                    value = value[1:end].strip()
+            if end != -1 and (not value[end + 1 :].strip() or value[end + 1 :].strip().startswith("#")):
+                value = value[1:end].strip()
         elif value.startswith("#"):
             value = ""
         else:
@@ -549,26 +797,14 @@ def confine_kb_path(root: Path, relpath: str, *, require_file: bool = False) -> 
                 code="knowledge_database_symlink",
             )
         if index < len(parts) - 1 and current.exists() and not current.is_dir():
-            raise ManifestError(
-                f"knowledge database parent is not a directory: {validated}",
-                code="invalid_kb_path",
-            )
+            raise ManifestError(f"knowledge database parent is not a directory: {validated}", code="invalid_kb_path")
     if require_file:
         if not current.exists():
-            raise ManifestError(
-                f"knowledge database is missing: {validated}",
-                code="knowledge_database_missing",
-            )
+            raise ManifestError(f"knowledge database is missing: {validated}", code="knowledge_database_missing")
         if not current.is_file():
-            raise ManifestError(
-                f"knowledge database is not a regular file: {validated}",
-                code="invalid_knowledge_database",
-            )
+            raise ManifestError(f"knowledge database is not a regular file: {validated}", code="invalid_knowledge_database")
     elif current.exists() and not current.is_file():
-        raise ManifestError(
-            f"knowledge database path is not a regular file: {validated}",
-            code="invalid_kb_path",
-        )
+        raise ManifestError(f"knowledge database path is not a regular file: {validated}", code="invalid_kb_path")
     return current
 
 
@@ -603,67 +839,35 @@ def resolve_knowledge_db_relpath(root: Path) -> str | None:
 
 
 def read_knowledge_identity(
-    root: Path,
-    relpath: str,
-    *,
-    expected_terms_revision: str | None = None,
+    root: Path, relpath: str, *, expected_terms_revision: str | None = None
 ) -> KnowledgeIdentity:
     """Read and verify companion ``knowledge.db`` identity without modifying any file."""
     kb_path = confine_kb_path(root, relpath, require_file=True)
     if has_sqlite_sidecars(kb_path):
-        raise ManifestError(
-            f"knowledge database sidecar exists: {relpath}",
-            code="knowledge_database_sidecar",
-        )
+        raise ManifestError(f"knowledge database sidecar exists: {relpath}", code="knowledge_database_sidecar")
     try:
         before_stat = file_stat_identity(kb_path)
     except OSError as exc:
-        raise ManifestError(
-            f"cannot stat knowledge database: {exc}",
-            code="invalid_knowledge_database",
-        ) from None
+        raise ManifestError(f"cannot stat knowledge database: {exc}", code="invalid_knowledge_database") from None
     database_uri = f"{kb_path.resolve().as_uri()}?mode=ro&immutable=1"
     try:
         with closing(sqlite3.connect(database_uri, uri=True)) as conn:
-            # Do not run PRAGMA integrity_check on the host: host SQLite may
-            # lack the FTS5 trigram tokenizer and raise `no such tokenizer` on
-            # valid auto-managed KBs. Read only sqlite_master and kb_metadata
-            # here; full integrity and KnowledgeBaseReader checks run inside
-            # the runtime container when active=True.
-            tables = {
-                str(row[0])
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            }
+            tables = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if tables != EXPECTED_KB_ALL_TABLES:
-                raise ManifestError(
-                    "knowledge database table schema mismatch",
-                    code="knowledge_database_schema_mismatch",
-                )
+                raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
-                "SELECT key, value FROM kb_metadata WHERE key IN "
-                "('kb_schema_version', 'terms_db_revision')"
+                "SELECT key, value FROM kb_metadata WHERE key IN ('kb_schema_version', 'terms_db_revision')"
             ).fetchall()
     except ManifestError:
         raise
     except sqlite3.Error as exc:
-        raise ManifestError(
-            f"cannot read knowledge database metadata: {exc}",
-            code="invalid_knowledge_database",
-        ) from None
+        raise ManifestError(f"cannot read knowledge database metadata: {exc}", code="invalid_knowledge_database") from None
     metadata = {str(key): str(value) for key, value in rows}
     if metadata.get("kb_schema_version") != KB_SCHEMA_VERSION:
-        raise ManifestError(
-            "knowledge database schema version mismatch",
-            code="knowledge_database_schema_mismatch",
-        )
+        raise ManifestError("knowledge database schema version mismatch", code="knowledge_database_schema_mismatch")
     revision = metadata.get("terms_db_revision", "")
     if not SHA256_RE.fullmatch(revision):
-        raise ManifestError(
-            "knowledge database terms_db_revision is missing or invalid",
-            code="invalid_knowledge_database",
-        )
+        raise ManifestError("knowledge database terms_db_revision is missing or invalid", code="invalid_knowledge_database")
     if expected_terms_revision is not None and revision != expected_terms_revision:
         raise ManifestError(
             "knowledge database terms_db_revision mismatch against terms.db",
@@ -673,33 +877,16 @@ def read_knowledge_identity(
         digest = sha256_file(kb_path)
         after_stat = file_stat_identity(kb_path)
     except OSError as exc:
-        raise ManifestError(
-            f"cannot hash knowledge database: {exc}",
-            code="invalid_knowledge_database",
-        ) from None
+        raise ManifestError(f"cannot hash knowledge database: {exc}", code="invalid_knowledge_database") from None
     if before_stat != after_stat:
-        raise ManifestError(
-            "knowledge database changed while reading identity",
-            code="knowledge_database_changed",
-        )
+        raise ManifestError("knowledge database changed while reading identity", code="knowledge_database_changed")
     if has_sqlite_sidecars(kb_path):
-        raise ManifestError(
-            f"knowledge database sidecar appeared: {relpath}",
-            code="knowledge_database_sidecar",
-        )
-    return KnowledgeIdentity(
-        relpath=relpath,
-        sha256=digest,
-        stat=after_stat,
-        terms_db_revision=revision,
-    )
+        raise ManifestError(f"knowledge database sidecar appeared: {relpath}", code="knowledge_database_sidecar")
+    return KnowledgeIdentity(relpath=relpath, sha256=digest, stat=after_stat, terms_db_revision=revision)
 
 
 def read_data_identity(
-    root: Path,
-    *,
-    kb_relpath: str | None = None,
-    require_active_profile: bool = True,
+    root: Path, *, kb_relpath: str | None = None, require_active_profile: bool = True
 ) -> DataIdentity:
     """Read immutable identities of ``terms.db`` and optional companion ``knowledge.db``."""
     data_root = root / "data"
@@ -712,11 +899,7 @@ def read_data_identity(
         raise ManifestError("terms database sidecar exists", code="database_sidecar")
     try:
         before_stat = file_stat_identity(terms_path)
-        provenance = read_db_provenance(
-            terms_path,
-            require_active_profile=require_active_profile,
-            immutable=True,
-        )
+        provenance = read_db_provenance(terms_path, require_active_profile=require_active_profile, immutable=True)
         terms_revision = compute_terms_db_revision(terms_path, immutable=True)
         terms_sha256 = sha256_file(terms_path)
         after_stat = file_stat_identity(terms_path)
@@ -733,11 +916,7 @@ def read_data_identity(
 
     knowledge: KnowledgeIdentity | None = None
     if kb_relpath is not None:
-        knowledge = read_knowledge_identity(
-            root,
-            kb_relpath,
-            expected_terms_revision=terms_revision,
-        )
+        knowledge = read_knowledge_identity(root, kb_relpath, expected_terms_revision=terms_revision)
         try:
             final_terms_stat = file_stat_identity(terms_path)
         except OSError:
@@ -784,9 +963,7 @@ def build_manifest(
     if not COMMIT_RE.fullmatch(source_commit):
         raise ManifestError("source commit must be a 40-character lowercase hex SHA")
     if image_revision != source_commit:
-        raise ManifestError(
-            f"image revision mismatch: expected {source_commit}, got {image_revision}"
-        )
+        raise ManifestError(f"image revision mismatch: expected {source_commit}, got {image_revision}")
     if not image_ref or not image_id or not image_digest:
         raise ManifestError("image ref, id and digest must be non-empty")
     _validate_timestamp(deployment_utc)
@@ -794,17 +971,8 @@ def build_manifest(
     payload: dict[str, Any] = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "source_commit": source_commit,
-        "image": {
-            "ref": image_ref,
-            "id": image_id,
-            "digest": image_digest,
-            "revision": image_revision,
-        },
-        "database": {
-            "path": db_display_path,
-            "sha256": sha256_file(db_path),
-            "provenance": metadata,
-        },
+        "image": {"ref": image_ref, "id": image_id, "digest": image_digest, "revision": image_revision},
+        "database": {"path": db_display_path, "sha256": sha256_file(db_path), "provenance": metadata},
         "deployment_utc": deployment_utc,
         "backup_path": backup_path,
     }
@@ -817,9 +985,7 @@ def build_manifest(
         except KnowledgeBaseError as exc:
             raise ManifestError(str(exc)) from exc
         if kb_revision != terms_revision:
-            raise ManifestError(
-                "knowledge database terms_db_revision mismatch against terms.db"
-            )
+            raise ManifestError("knowledge database terms_db_revision mismatch against terms.db")
         payload["knowledge_database"] = {
             "path": display,
             "sha256": sha256_file(kb_path),
@@ -851,16 +1017,8 @@ def verify_manifest(
     require_no_kb: bool = False,
 ) -> dict[str, Any]:
     payload = _load_manifest(path)
-    required_top = {
-        "schema_version",
-        "source_commit",
-        "image",
-        "database",
-        "deployment_utc",
-        "backup_path",
-    }
-    allowed_top = required_top | {"knowledge_database"}
-    if not (required_top <= set(payload) <= allowed_top):
+    required_top = {"schema_version", "source_commit", "image", "database", "deployment_utc", "backup_path"}
+    if not (required_top <= set(payload) <= (required_top | {"knowledge_database"})):
         raise ManifestError(f"manifest fields mismatch: got {sorted(payload)}")
     if payload["schema_version"] != MANIFEST_SCHEMA_VERSION:
         raise ManifestError("manifest schema version mismatch")
@@ -883,21 +1041,14 @@ def verify_manifest(
         raise ManifestError("manifest database fields mismatch")
     if database["sha256"] != sha256_file(db_path):
         raise ManifestError("manifest database hash mismatch")
-    if database["provenance"] != read_db_provenance(
-        db_path, require_active_profile=False, immutable=immutable
-    ):
+    if database["provenance"] != read_db_provenance(db_path, require_active_profile=False, immutable=immutable):
         raise ManifestError("manifest database provenance mismatch")
 
     if "knowledge_database" in payload:
         if require_no_kb:
             raise ManifestError("manifest unexpectedly includes knowledge_database")
         kb_section = payload["knowledge_database"]
-        if not isinstance(kb_section, dict) or set(kb_section) != {
-            "path",
-            "sha256",
-            "terms_db_revision",
-            "backup_path",
-        }:
+        if not isinstance(kb_section, dict) or set(kb_section) != {"path", "sha256", "terms_db_revision", "backup_path"}:
             raise ManifestError("manifest knowledge_database fields mismatch")
         if (
             type(kb_section["path"]) is not str
@@ -915,19 +1066,12 @@ def verify_manifest(
         except KnowledgeBaseError as exc:
             raise ManifestError(str(exc)) from exc
         if kb_section["terms_db_revision"] != terms_revision:
-            raise ManifestError(
-                "manifest knowledge_database terms_db_revision mismatch against terms.db"
-            )
+            raise ManifestError("manifest knowledge_database terms_db_revision mismatch against terms.db")
         if kb_path is not None:
             if kb_section["sha256"] != sha256_file(kb_path):
                 raise ManifestError("manifest knowledge_database hash mismatch")
-            if (
-                read_kb_terms_db_revision(kb_path, immutable=immutable)
-                != kb_section["terms_db_revision"]
-            ):
-                raise ManifestError(
-                    "manifest knowledge_database terms_db_revision mismatch"
-                )
+            if read_kb_terms_db_revision(kb_path, immutable=immutable) != kb_section["terms_db_revision"]:
+                raise ManifestError("manifest knowledge_database terms_db_revision mismatch")
     elif kb_path is not None:
         raise ManifestError("manifest is missing knowledge_database binding")
 
@@ -935,41 +1079,17 @@ def verify_manifest(
 
 
 def write_manifest(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     encoded = (json.dumps(payload, ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode()
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(tmp_path, 0o444)
-        try:
-            os.link(tmp_path, path)
-        except FileExistsError:
-            raise ManifestError(f"immutable deployment manifest already exists: {path}")
-        _fsync_directory(path.parent)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+        write_bytes_atomic(path, encoded, mode=0o444, exclusive=True)
+    except FileExistsError:
+        raise ManifestError(f"immutable deployment manifest already exists: {path}")
 
 
 def publish_commit_pointer(path: Path, source_commit: str) -> None:
     if not COMMIT_RE.fullmatch(source_commit):
         raise ManifestError("source commit must be a 40-character lowercase hex SHA")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(f"{source_commit}\n".encode("ascii"))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(tmp_path, 0o444)
-        os.replace(tmp_path, path)
-        _fsync_directory(path.parent)
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    write_bytes_atomic(path, f"{source_commit}\n".encode("ascii"), mode=0o444)
 
 
 def verify_commit_pointer(path: Path, source_commit: str) -> None:
@@ -977,8 +1097,7 @@ def verify_commit_pointer(path: Path, source_commit: str) -> None:
         actual = path.read_bytes()
     except OSError as exc:
         raise ManifestError(f"cannot read deployment pointer {path}: {exc}") from exc
-    expected = f"{source_commit}\n".encode("ascii")
-    if actual != expected:
+    if actual != f"{source_commit}\n".encode("ascii"):
         raise ManifestError("deployment pointer readback mismatch")
 
 
@@ -1033,13 +1152,7 @@ def main() -> int:
 
     args = parser.parse_args()
     try:
-        if args.command in (
-            "create",
-            "publish-pointer",
-            "durable-replace",
-            "durable-remove",
-            "backup-sqlite",
-        ):
+        if args.command in ("create", "publish-pointer", "durable-replace", "durable-remove", "backup-sqlite"):
             deployment_admission.admit_legacy(ROOT)
             if args.command == "durable-replace":
                 paths: tuple[Path, ...] = (args.source, args.destination)
@@ -1048,13 +1161,9 @@ def main() -> int:
             else:
                 paths = (args.path,)
             if args.command == "create" and not args.immutable:
-                # SQLite mode=ro can still write WAL shared memory. Treat its
-                # database and companion files as potential write paths.
-                paths += (args.db, *(args.db.with_name(args.db.name + suffix)
-                                    for suffix in ("-wal", "-shm", "-journal")))
+                paths += (args.db, *sqlite_sidecars(args.db))
                 if args.kb is not None:
-                    paths += (args.kb, *(args.kb.with_name(args.kb.name + suffix)
-                                         for suffix in ("-wal", "-shm", "-journal")))
+                    paths += (args.kb, *sqlite_sidecars(args.kb))
             deployment_admission.require_root_paths(ROOT, *paths)
         if args.command == "create":
             payload = build_manifest(
@@ -1084,19 +1193,12 @@ def main() -> int:
                     require_no_kb=args.kb is None,
                 )
                 if args.kb is not None:
-                    expected_display = (
-                        args.kb_display_path
-                        if args.kb_display_path
-                        else "data/knowledge.db"
-                    )
+                    expected_display = args.kb_display_path if args.kb_display_path else "data/knowledge.db"
                     if verified["knowledge_database"]["path"] != expected_display:
                         raise ManifestError("manifest knowledge_database path mismatch")
             else:
                 write_manifest(args.path, payload)
         elif args.command == "verify":
-            # A SQLite read-only connection can still create or update WAL
-            # shared-memory files. CLI verification is lock-free and must not
-            # write, so refuse sidecars and use SQLite's immutable read mode.
             verify_manifest(
                 args.path,
                 source_commit=args.source_commit,
@@ -1113,11 +1215,7 @@ def main() -> int:
         elif args.command == "durable-remove":
             durable_remove(args.path)
         elif args.command == "backup-sqlite":
-            result_path = backup_sqlite(
-                source=args.source,
-                backup_dir=args.backup_dir,
-                deployment_id=args.deployment_id,
-            )
+            result_path = backup_sqlite(source=args.source, backup_dir=args.backup_dir, deployment_id=args.deployment_id)
             print("none" if result_path is None else str(result_path))
         else:
             verify_commit_pointer(args.path, args.source_commit)

@@ -841,8 +841,12 @@ if [ -z "$image_id" ] || [ -z "$image_digest" ] || [ "$image_revision" != "$sour
 fi
 fail_if image
 
+sha256_of() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
 if [ "$old_db_present" -eq 1 ]; then
-  old_db_hash="$(sha256sum "$db_path" | awk '{print $1}')"
+  old_db_hash="$(sha256_of "$db_path")"
   db_backup="$backup_dir/terms.$deployment_id.$old_db_hash.db"
   db_backup_tmp="$db_path.backup.$deployment_id"
   if [ -e "$db_backup" ] || [ -e "$db_backup_tmp" ]; then
@@ -850,10 +854,6 @@ if [ "$old_db_present" -eq 1 ]; then
     exit 1
   fi
   cp -p "$db_path" "$db_backup_tmp"
-  # The source temp lives in data/ while the destination lives in the backup
-  # directory. durable-replace therefore fsyncs the backup file, the backup
-  # directory, and data/ (which also makes a newly created backup directory
-  # durable) before the live database can be promoted.
   python3 scripts/deployment_manifest.py durable-replace \
     --source "$db_backup_tmp" --destination "$db_backup"
   if [ "$(sha256sum "$db_backup" | awk '{print $1}')" != "$old_db_hash" ]; then
@@ -865,7 +865,7 @@ else
 fi
 if [ "$kb_enabled" -eq 1 ]; then
   if [ "$old_kb_present" -eq 1 ]; then
-    old_kb_hash="$(sha256sum "$kb_path" | awk '{print $1}')"
+    old_kb_hash="$(sha256_of "$kb_path")"
     kb_backup="$backup_dir/knowledge.$deployment_id.$old_kb_hash.db"
     kb_backup_tmp="$kb_path.backup.$deployment_id"
     if [ -e "$kb_backup" ] || [ -e "$kb_backup_tmp" ]; then
@@ -875,7 +875,7 @@ if [ "$kb_enabled" -eq 1 ]; then
     cp -p "$kb_path" "$kb_backup_tmp"
     python3 scripts/deployment_manifest.py durable-replace \
       --source "$kb_backup_tmp" --destination "$kb_backup"
-    if [ "$(sha256sum "$kb_backup" | awk '{print $1}')" != "$old_kb_hash" ]; then
+    if [ "$(sha256_of "$kb_backup")" != "$old_kb_hash" ]; then
       echo "knowledge database backup verification failed" >&2
       exit 1
     fi
@@ -911,6 +911,26 @@ rollback_image_matches() {
   [ "$rollback_resolved" = "$2" ]
 }
 
+warn_keep_journal() {
+  echo "warning: $1" >&2
+  echo "warning: the full-transaction journal is KEPT for recovery:" >&2
+  echo "  sh $code_root/deploy/vps-update.sh --recover-full" >&2
+}
+
+verify_restored_db() {
+  if [ "$1" -eq 1 ]; then
+    if [ ! -f "$2" ] || [ "$(sha256_of "$2")" != "$3" ]; then
+      echo "warning: $4" >&2
+      rollback_failed=1
+      db_binding_restored=0
+    fi
+  elif [ -e "$2" ] || [ -L "$2" ]; then
+    echo "warning: $5" >&2
+    rollback_failed=1
+    db_binding_restored=0
+  fi
+}
+
 rollback_on_failure() {
   status=$?
   trap - EXIT
@@ -922,11 +942,6 @@ rollback_on_failure() {
   rollback_failed=0
   db_binding_restored=1
 
-  # Nothing may serve while the binding is being restored. If the replacement
-  # containers were started, they are running NEW code against a database that
-  # is about to be rolled back, which is the mixed binding this rollback exists
-  # to prevent. Both surfaces therefore go down before the database is touched;
-  # only what was running before the deployment comes back afterwards.
   containers_quiesced=1
   if [ "$runtime_stopped" -eq 1 ]; then
     if ! compose stop wuwaterm-api >/dev/null 2>&1; then
@@ -936,61 +951,27 @@ rollback_on_failure() {
     fi
   fi
 
-  # If a container may still be serving, rolling the database back underneath
-  # it would CREATE the mixed binding instead of preventing it. Whatever the
-  # database and pointer currently are, they match the code that is running, so
-  # they are left exactly as they are and the operator is told to intervene.
   if [ "$containers_quiesced" -eq 0 ]; then
     echo "warning: a serving container could not be stopped; the database and" >&2
     echo "commit pointer are left exactly as they are and nothing is" >&2
     echo "restarted. Stop both containers by hand, then roll back." >&2
-    echo "warning: rollback completed with errors; manual recovery is required" >&2
-    echo "warning: the full-transaction journal is KEPT for recovery:" >&2
-    echo "  sh $code_root/deploy/vps-update.sh --recover-full" >&2
+    warn_keep_journal "rollback completed with errors; manual recovery is required"
     exit "$status"
   fi
 
-  # The database returns through the SAME verified restoration explicit
-  # recovery uses (`full_update.py restore-db`): the recorded backup and
-  # the copied bytes are hashed BEFORE the live file can be replaced, so a
-  # backup modified after preparation leaves the known live database
-  # untouched. The journal keeps the record for `--recover-full` whenever
-  # this fails.
   if [ "$db_promoted" -eq 1 ]; then
     if ! python3 scripts/full_update.py restore-db; then
       echo "warning: verified database restoration failed or its durability could not be confirmed" >&2
       rollback_failed=1
       db_binding_restored=0
     fi
-    if [ "$old_db_present" -eq 1 ]; then
-      if [ ! -f "$db_path" ] || \
-        [ "$(sha256sum "$db_path" | awk '{print $1}')" != "$old_db_hash" ]; then
-        echo "warning: old database content was not restored" >&2
-        rollback_failed=1
-        db_binding_restored=0
-      fi
-    else
-      if [ -e "$db_path" ]; then
-        echo "warning: promoted database still exists after rollback" >&2
-        rollback_failed=1
-        db_binding_restored=0
-      fi
-    fi
+    verify_restored_db "$old_db_present" "$db_path" "$old_db_hash" \
+      "old database content was not restored" \
+      "promoted database still exists after rollback"
     if [ "$kb_enabled" -eq 1 ]; then
-      if [ "$old_kb_present" -eq 1 ]; then
-        if [ ! -f "$kb_path" ] || \
-          [ "$(sha256sum "$kb_path" | awk '{print $1}')" != "$old_kb_hash" ]; then
-          echo "warning: old knowledge database content was not restored" >&2
-          rollback_failed=1
-          db_binding_restored=0
-        fi
-      else
-        if [ -e "$kb_path" ] || [ -L "$kb_path" ]; then
-          echo "warning: promoted knowledge database still exists after rollback" >&2
-          rollback_failed=1
-          db_binding_restored=0
-        fi
-      fi
+      verify_restored_db "$old_kb_present" "$kb_path" "$old_kb_hash" \
+        "old knowledge database content was not restored" \
+        "promoted knowledge database still exists after rollback"
     fi
   fi
 
@@ -1010,15 +991,8 @@ rollback_on_failure() {
     fi
   fi
 
-  # Everything the deployment started is already stopped by this point, so this
-  # section only decides what may come BACK. Anything not started here stays
-  # down, which is the correct outcome for a host that was not running it.
   if [ "$runtime_stopped" -eq 1 ]; then
     if [ "$db_binding_restored" -eq 1 ]; then
-      # Only bring the api surface back if this host was actually RUNNING it
-      # when the deployment started. On a first upgrade there is nothing to
-      # restore, and a container that existed but was stopped (an earlier
-      # failed upgrade, or an operator decision) must not be started here.
       if [ "$old_api_running" = "true" ] && [ -n "$old_api_image_id" ]; then
         if ! rollback_image_matches "$rollback_api_image_ref" "$old_api_image_id"; then
           echo "warning: old api rollback image binding changed; refusing restart" >&2
@@ -1044,26 +1018,11 @@ rollback_on_failure() {
     fi
   fi
 
-  # Operational errors above still prevent clearance. Otherwise the shared
-  # observed-binding verifier below is the sole certification authority; it
-  # uses the manifest's own image and every recorded surface, not bot-first.
   if [ "$rollback_failed" -ne 0 ]; then
-    echo "warning: rollback completed with errors; manual recovery is required" >&2
-    echo "warning: the full-transaction journal is KEPT for recovery:" >&2
-    echo "  sh $code_root/deploy/vps-update.sh --recover-full" >&2
+    warn_keep_journal "rollback completed with errors; manual recovery is required"
   else
-    # The rollback restored the previous binding completely, so the armed
-    # journal no longer describes an open transaction. It may be dropped
-    # ONLY through the module's observed old-binding verifier - the same
-    # check explicit recovery runs - so a rollback that silently restored
-    # the wrong thing keeps the record instead of certifying it. Isolated
-    # fault injection tests take this same path: nothing here says
-    # production was damaged — the transaction rolled back to the previous
-    # binding.
     if ! python3 scripts/full_update.py rollback-clear; then
-      echo "warning: the restored binding failed observed verification; manual recovery is required" >&2
-      echo "warning: the full-transaction journal is KEPT for recovery:" >&2
-      echo "  sh $code_root/deploy/vps-update.sh --recover-full" >&2
+      warn_keep_journal "the restored binding failed observed verification; manual recovery is required"
     fi
   fi
   exit "$status"
@@ -1071,58 +1030,35 @@ rollback_on_failure() {
 trap rollback_on_failure EXIT
 
 # Candidate DB and immutable image are both verified before this stop.
-# Both surfaces mount the same terminology database read-only, so both must
-# be down while it is replaced. The old DB snapshot is durable and every
-# preimage is recorded BEFORE the first serving-binding mutation, exactly as
-# the journal's design requires.
+set -- \
+  --transaction-id "$deployment_id" \
+  --source-commit "$source_commit" \
+  --old-pointer-present "$old_pointer_present" \
+  --old-pointer "$old_pointer" \
+  --db-backup "$db_backup" \
+  --old-db-sha "${old_db_hash:-none}" \
+  --candidate-path "$candidate_path" \
+  --old-image-id none \
+  --old-api-image-id "${old_api_image_id:-none}" \
+  --old-ref none \
+  --old-api-ref "${old_api_ref:-none}" \
+  --old-bot-running false \
+  --old-api-running "$old_api_running" \
+  --rollback-image-ref "$rollback_image_ref" \
+  --rollback-api-image-ref "$rollback_api_image_ref" \
+  --target-image-ref "$new_image_ref" \
+  --target-image-id "$image_id" \
+  --target-image-digest "$image_digest" \
+  --target-image-revision "$image_revision"
 if [ "$kb_enabled" -eq 1 ]; then
-  new_kb_hash="$(sha256sum "$kb_candidate_path" | awk '{print $1}')"
-  python3 scripts/full_update.py prepare \
-    --transaction-id "$deployment_id" \
-    --source-commit "$source_commit" \
-    --old-pointer-present "$old_pointer_present" \
-    --old-pointer "$old_pointer" \
-    --db-backup "$db_backup" \
-    --old-db-sha "${old_db_hash:-none}" \
-    --candidate-path "$candidate_path" \
+  new_kb_hash="$(sha256_of "$kb_candidate_path")"
+  set -- "$@" \
     --kb-path "$kb_path" \
     --kb-backup "$kb_backup" \
     --old-kb-sha "${old_kb_hash:-none}" \
-    --kb-candidate-path "$kb_candidate_path" \
-    --old-image-id none \
-    --old-api-image-id "${old_api_image_id:-none}" \
-    --old-ref none \
-    --old-api-ref "${old_api_ref:-none}" \
-    --old-bot-running false \
-    --old-api-running "$old_api_running" \
-    --rollback-image-ref "$rollback_image_ref" \
-    --rollback-api-image-ref "$rollback_api_image_ref" \
-    --target-image-ref "$new_image_ref" \
-    --target-image-id "$image_id" \
-    --target-image-digest "$image_digest" \
-    --target-image-revision "$image_revision"
-else
-  python3 scripts/full_update.py prepare \
-    --transaction-id "$deployment_id" \
-    --source-commit "$source_commit" \
-    --old-pointer-present "$old_pointer_present" \
-    --old-pointer "$old_pointer" \
-    --db-backup "$db_backup" \
-    --old-db-sha "${old_db_hash:-none}" \
-    --candidate-path "$candidate_path" \
-    --old-image-id none \
-    --old-api-image-id "${old_api_image_id:-none}" \
-    --old-ref none \
-    --old-api-ref "${old_api_ref:-none}" \
-    --old-bot-running false \
-    --old-api-running "$old_api_running" \
-    --rollback-image-ref "$rollback_image_ref" \
-    --rollback-api-image-ref "$rollback_api_image_ref" \
-    --target-image-ref "$new_image_ref" \
-    --target-image-id "$image_id" \
-    --target-image-digest "$image_digest" \
-    --target-image-revision "$image_revision"
+    --kb-candidate-path "$kb_candidate_path"
 fi
+python3 scripts/full_update.py prepare "$@"
 # The transition is recorded BEFORE the command, for the same reason
 # db_promoted is: a stop that fails partway must still arm rollback.
 runtime_stopped=1
@@ -1199,7 +1135,7 @@ while time.monotonic() < deadline:
 sys.exit('api readiness never reported ok: ' + last)"
 fi
 if [ "$kb_enabled" -eq 1 ]; then
-  live_kb_hash="$(sha256sum "$kb_path" | awk '{print $1}')"
+  live_kb_hash="$(sha256_of "$kb_path")"
   if [ "$live_kb_hash" != "$new_kb_hash" ]; then
     echo "live knowledge database hash mismatch after promotion" >&2
     exit 1
@@ -1265,51 +1201,33 @@ elif [ -n "$old_api_image_id" ]; then
 fi
 api_surface_state="$(surface_state wuwaterm-api "$api_expected")"
 
+set -- \
+  --path "$manifest_path" \
+  --source-commit "$source_commit" \
+  --image-ref "$new_image_ref" \
+  --image-id "$image_id" \
+  --image-digest "$image_digest" \
+  --image-revision "$image_revision" \
+  --db "$db_path" \
+  --backup-path "$db_backup" \
+  --deployment-utc "$deployment_utc"
 if [ "$kb_enabled" -eq 1 ]; then
-  python3 scripts/deployment_manifest.py create \
-    --path "$manifest_path" \
-    --source-commit "$source_commit" \
-    --image-ref "$new_image_ref" \
-    --image-id "$image_id" \
-    --image-digest "$image_digest" \
-    --image-revision "$image_revision" \
-    --db "$db_path" \
-    --backup-path "$db_backup" \
-    --kb "$kb_path" \
-    --kb-display-path "$kb_path" \
-    --kb-backup-path "$kb_backup" \
-    --deployment-utc "$deployment_utc"
-else
-  python3 scripts/deployment_manifest.py create \
-    --path "$manifest_path" \
-    --source-commit "$source_commit" \
-    --image-ref "$new_image_ref" \
-    --image-id "$image_id" \
-    --image-digest "$image_digest" \
-    --image-revision "$image_revision" \
-    --db "$db_path" \
-    --backup-path "$db_backup" \
-    --deployment-utc "$deployment_utc"
+  set -- "$@" --kb "$kb_path" --kb-display-path "$kb_path" --kb-backup-path "$kb_backup"
 fi
+python3 scripts/deployment_manifest.py create "$@"
 fail_if manifest
 # The image id certified here is the one every running surface was just read
 # back on; `$image_id` IS that value, and the read-back above proved it.
+set -- \
+  --path "$manifest_path" \
+  --source-commit "$source_commit" \
+  --image-id "$image_id" \
+  --image-digest "$image_digest" \
+  --db "$db_path"
 if [ "$kb_enabled" -eq 1 ]; then
-  python3 scripts/deployment_manifest.py verify \
-    --path "$manifest_path" \
-    --source-commit "$source_commit" \
-    --image-id "$image_id" \
-    --image-digest "$image_digest" \
-    --db "$db_path" \
-    --kb "$kb_path"
-else
-  python3 scripts/deployment_manifest.py verify \
-    --path "$manifest_path" \
-    --source-commit "$source_commit" \
-    --image-id "$image_id" \
-    --image-digest "$image_digest" \
-    --db "$db_path"
+  set -- "$@" --kb "$kb_path"
 fi
+python3 scripts/deployment_manifest.py verify "$@"
 python3 scripts/full_update.py phase published
 
 pointer_published=1
@@ -1320,10 +1238,10 @@ python3 scripts/deployment_manifest.py verify-pointer \
 python3 scripts/full_update.py phase committed
 fail_if pointer
 
-db_hash="$(sha256sum "$db_path" | awk '{print $1}')"
+db_hash="$(sha256_of "$db_path")"
 kb_hash=""
 if [ "$kb_enabled" -eq 1 ]; then
-  kb_hash="$(sha256sum "$kb_path" | awk '{print $1}')"
+  kb_hash="$(sha256_of "$kb_path")"
 fi
 runtime_stopped=0
 trap - EXIT
