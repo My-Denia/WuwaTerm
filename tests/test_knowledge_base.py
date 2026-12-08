@@ -14,7 +14,7 @@ from scripts.verify_knowledge_db import (
     main as verify_kb_main,
     verify_knowledge_database,
 )
-from wuwaterm.constants import get_source_profile
+from wuwaterm.constants import DEFAULT_SOURCE_PROFILE_NAME, get_source_profile
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, initialize
 from wuwaterm.domain_knowledge import (
@@ -48,14 +48,17 @@ from wuwaterm.lookup import TermService
 
 
 def _provenance(commit: str | None = None) -> SourceProvenance:
-    profile = get_source_profile("arikatsu")
+    profile = get_source_profile(DEFAULT_SOURCE_PROFILE_NAME)
+    assert profile.expected_game_version is not None
+    assert profile.expected_resource_version is not None
+    assert profile.expected_changelist is not None
     return SourceProvenance(
-        profile="arikatsu",
-        repo_url="https://example.invalid/wutheringdata.git",
+        profile=profile.name,
+        repo_url=profile.repo_url,
         commit=profile.pinned_commit if commit is None else commit,
-        game_version="3.7.0",
-        resource_version="3.7.8",
-        changelist="8975829",
+        game_version=profile.expected_game_version,
+        resource_version=profile.expected_resource_version,
+        changelist=profile.expected_changelist,
     )
 
 
