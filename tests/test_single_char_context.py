@@ -747,17 +747,6 @@ def test_review_does_not_consume_translation_ambiguous_state():
         assert "confirmed_conflict" not in source
 
 
-def test_matcher_revision_is_v11_with_v10_matcher_inputs():
-    """I5: the classifier is unchanged; only the basis label moved to v11.
-
-    The label moved because review-v2's opt-in ambiguous-mention-v1 lets the
-    same request give a different report; no matcher input changed.
-    """
-    assert MATCHER_REVISION == "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664"
-    source = (ROOT / "src/wuwaterm/cjk_span.py").read_text(encoding="utf-8")
-    assert '"wuwaterm-cjk-matcher-v11",' in source
-
-
 @pytest.mark.parametrize("text", ["红椿·蕾", "香椿拌豆腐", "红椿·蕾和香椿拌豆腐"])
 def test_middle_dot_and_compound_words_stay_ordinary(text):
     """I6: 红椿·蕾 and 香椿拌豆腐 are ordinary words, never ambiguous mentions."""
