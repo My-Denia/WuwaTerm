@@ -360,7 +360,7 @@ def test_http_ambiguous_mention_on_review_v1_full_page_and_resolution(tmp_path, 
 
 def test_capabilities_always_list_ambiguous_mention(tmp_path, sample_db, monkeypatch):
     clear_llm_env(monkeypatch)
-    expected = [REVIEW_FEATURE_AMBIGUOUS_MENTION, "dictionary-fallback-v1", "dictionary-identity-v1", "prompt-references-v1", "structure-check-v1"]
+    expected = [REVIEW_FEATURE_AMBIGUOUS_MENTION, "dictionary-fallback-v1", "dictionary-identity-v1", "prompt-references-v1", "structure-check-v1", "targeted-repair-v1", "targeted-review-v1"]
     assert list(service_capabilities()) == expected
     app, store = build_client_app(tmp_path, sample_db)
     _, token = issue_device(store, "owner desktop")

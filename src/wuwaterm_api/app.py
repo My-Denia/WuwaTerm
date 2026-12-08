@@ -67,6 +67,12 @@ from wuwaterm.application import (
     STRUCTURE_CHECK_MAX_SIDE_SCALARS,
     STRUCTURE_CHECK_MAX_TOTAL_SCALARS,
     STRUCTURE_CHECKS,
+    TARGETED_REPAIR_MAX_SIDE_SCALARS,
+    TARGETED_REPAIR_VERSION,
+    TARGETED_REVIEW_MAX_SIDE_SCALARS,
+    TARGETED_REVIEW_MAX_TOTAL_SCALARS,
+    TARGETED_REVIEW_REASONS,
+    TARGETED_REVIEW_VERSION,
     ContextBefore,
     KnowledgeRuntime,
     KnowledgeUnavailableError,
@@ -74,11 +80,13 @@ from wuwaterm.application import (
     LlmCallBudget,
     ProtectedStructure,
     ProtectedTranslationJob,
+    RepairEdit,
     SemanticReviewJob,
     LlmCallGuard,
     ReviewRequestError,
     SlidingWindowRateLimiter,
     StructureCheckSegment,
+    TargetedReviewSegment,
     TranslationJob,
     build_knowledge_runtime,
     build_term_service,
@@ -92,8 +100,10 @@ from wuwaterm.application import (
     probe_database,
     project_prompt_references,
     project_review_report,
+    preview_targeted_repair,
     query_domain_knowledge,
     review_pair,
+    select_review_targets,
     semantic_review_async,
     service_capabilities,
     service_metadata,
@@ -165,6 +175,12 @@ from .schemas import (
     StructureFindingBody,
     StructureLayoutBody,
     StructureSegmentResultBody,
+    TargetedRepairPreviewRequestBody,
+    TargetedRepairPreviewResponseBody,
+    TargetedRepairStructureDeltaBody,
+    TargetedReviewRequestBody,
+    TargetedReviewResponseBody,
+    TargetedReviewTargetBody,
     TermMatchBody,
     TermsResponseBody,
     TranslationRequestBody,
@@ -2237,4 +2253,170 @@ def _register_routes(app: FastAPI) -> None:
                 )
                 for result in results
             ],
+        )
+
+    @app.post(
+        f"{prefix}/reviews/targets",
+        response_model=TargetedReviewResponseBody,
+        tags=["review"],
+        responses=ERROR_RESPONSES,
+    )
+    async def create_review_targets(
+        request: Request,
+        body: TargetedReviewRequestBody,
+        device: Annotated[Device, Depends(require_scope(SCOPE_TRANSLATE))],
+    ) -> TargetedReviewResponseBody:
+        """Which segments deserve a second look, and why (targeted-review-v1).
+
+        Stage 2 of ADR 0024, deterministic and stateless: no model is called,
+        nothing is stored, and the same segments always select the same
+        targets. Each segment is read once by the Layer 1 checks, once by
+        review-v2 under one shared dictionary snapshot, and once by the
+        attribution/polarity/length readers; a segment with none of those
+        signals is not returned at all.
+
+        1 to 64 segments; each side at most 2,000 Unicode scalars and 20,000
+        across all sides, otherwise `input_too_long` (422). Any other
+        malformed body, a repeated `segment_id` or an isolated surrogate is
+        `invalid_request` (400). Targets are ordered by `priority` and then by
+        request position, and `reasons` is the fixed vocabulary this server
+        reports, most urgent first. Listed in `GET /v1/capabilities` as
+        `targeted-review-v1`; counted against the same per-device limit as
+        `/v1/reviews`.
+        """
+        total = 0
+        for segment in body.segments:
+            for name, text in (("source", segment.source), ("target", segment.target)):
+                if len(text) > TARGETED_REVIEW_MAX_SIDE_SCALARS:
+                    raise ApiError(
+                        ERROR_INPUT_TOO_LONG,
+                        f"{name} exceeds {TARGETED_REVIEW_MAX_SIDE_SCALARS}"
+                        " Unicode scalars",
+                    )
+                total += len(text)
+        if total > TARGETED_REVIEW_MAX_TOTAL_SCALARS:
+            raise ApiError(
+                ERROR_INPUT_TOO_LONG,
+                f"segments exceed {TARGETED_REVIEW_MAX_TOTAL_SCALARS} Unicode scalars"
+                " in total",
+            )
+        async with _active_device_window(request, device):
+            targets = await asyncio.to_thread(
+                select_review_targets,
+                request.app.state.term_service,
+                tuple(
+                    TargetedReviewSegment(
+                        segment_id=item.segment_id,
+                        source=item.source,
+                        target=item.target,
+                    )
+                    for item in body.segments
+                ),
+                body.direction,
+            )
+            LOGGER.info(
+                "targeted review device=%s segments=%s targets=%s request_id=%s",
+                redact_id(device.device_id),
+                len(body.segments),
+                len(targets),
+                _request_id(request),
+            )
+        return TargetedReviewResponseBody(
+            request_id=_request_id(request),
+            targets_version=TARGETED_REVIEW_VERSION,
+            reasons=list(TARGETED_REVIEW_REASONS),
+            segments_checked=len(body.segments),
+            targets=[
+                TargetedReviewTargetBody(
+                    index=target.index,
+                    segment_id=target.segment_id,
+                    priority=target.priority,
+                    reasons=list(target.reasons),
+                )
+                for target in targets
+            ],
+        )
+
+    @app.post(
+        f"{prefix}/reviews/repair-preview",
+        response_model=TargetedRepairPreviewResponseBody,
+        tags=["review"],
+        responses=ERROR_RESPONSES,
+    )
+    async def create_repair_preview(
+        request: Request,
+        body: TargetedRepairPreviewRequestBody,
+        device: Annotated[Device, Depends(require_scope(SCOPE_TRANSLATE))],
+    ) -> TargetedRepairPreviewResponseBody:
+        """What one bounded edit would do, before anyone applies it
+        (targeted-repair-v1).
+
+        Stages 4 and 5 of ADR 0024, deterministic and stateless: no model is
+        called, nothing is stored, and nothing is applied server-side. The edit
+        replaces `target_span` of the submitted target with `replacement` in
+        memory and the same segment is rechecked: review-v2's `term_effect`,
+        the Layer 1 rules the edit resolves and introduces, and whether a
+        number-attribution candidate is gone. `safe_to_apply` is true only when
+        the repair introduces no Layer 1 rule and does not break a verified
+        official term.
+
+        The span must describe the submitted target exactly: `0 <= start <=
+        end <= len(target)` and `target[start:end] == text`, at most 200
+        scalars, with a replacement of at most 240. A span that does not match
+        answers `invalid_request` (422) rather than editing the wrong
+        characters, an exceeded limit answers `input_too_long` (422), and a
+        repaired target past 2,000 scalars is refused the same way. Listed in
+        `GET /v1/capabilities` as `targeted-repair-v1`; counted against the same
+        per-device limit as `/v1/reviews`.
+        """
+        for name, text in (("source", body.source), ("target", body.target)):
+            if len(text) > TARGETED_REPAIR_MAX_SIDE_SCALARS:
+                raise ApiError(
+                    ERROR_INPUT_TOO_LONG,
+                    f"{name} exceeds {TARGETED_REPAIR_MAX_SIDE_SCALARS} Unicode scalars",
+                )
+        async with _active_device_window(request, device):
+            try:
+                preview = await asyncio.to_thread(
+                    preview_targeted_repair,
+                    request.app.state.term_service,
+                    body.source,
+                    body.target,
+                    body.direction,
+                    RepairEdit(
+                        start=body.edit.target_span.start,
+                        end=body.edit.target_span.end,
+                        text=body.edit.target_span.text,
+                        replacement=body.edit.replacement,
+                    ),
+                )
+            except ReviewRequestError as exc:
+                # Both refusals are "input rejected" (422): the code says which
+                # one, and neither is a malformed body the schema could catch.
+                raise ApiError(exc.code, exc.message, status_code=422)
+            LOGGER.info(
+                "repair preview device=%s span=%s effect=%s resolved=%s"
+                " introduced=%s safe=%s request_id=%s",
+                redact_id(device.device_id),
+                body.edit.target_span.end - body.edit.target_span.start,
+                preview.term_effect,
+                len(preview.resolved_rules),
+                len(preview.introduced_rules),
+                preview.safe_to_apply,
+                _request_id(request),
+            )
+        return TargetedRepairPreviewResponseBody(
+            request_id=_request_id(request),
+            repair_version=TARGETED_REPAIR_VERSION,
+            segment_id=body.segment_id,
+            repaired_target=preview.repaired_target,
+            target_revision_before=preview.target_revision_before,
+            target_revision_after=preview.target_revision_after,
+            term_effect=preview.term_effect,
+            structure_delta=TargetedRepairStructureDeltaBody(
+                resolved_rules=list(preview.resolved_rules),
+                introduced_rules=list(preview.introduced_rules),
+            ),
+            attribution_cleared=preview.attribution_cleared,
+            safe_to_apply=preview.safe_to_apply,
         )

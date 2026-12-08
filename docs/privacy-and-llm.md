@@ -51,7 +51,10 @@ see [Public Beta Site](sites.md) and the live
 Pair review (`POST /v1/reviews`, `review-v1`/`review-v2`) is dictionary-only
 and structure checks (`POST /v1/structure-checks`, `structure-check-v1`) read
 only the submitted segments: for both, nothing leaves the process and nothing is
-stored. The structure-check log line carries counts only, never text. Semantic review (`POST /v1/semantic-reviews`,
+stored. The structure-check log line carries counts only, never text. The same
+holds for review targeting (`POST /v1/reviews/targets`, `targeted-review-v1`)
+and repair preview (`POST /v1/reviews/repair-preview`, `targeted-repair-v1`),
+whose log lines carry segment, span and outcome counts only. Semantic review (`POST /v1/semantic-reviews`,
 `semantic-review-v1`, [ADR 0018](adr/0018-semantic-review.md)) is a separate,
 model-backed path, and it sends more than translation does:
 

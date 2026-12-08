@@ -22,6 +22,8 @@
                 "protected-translation-v1",
                 "semantic-review-v1",
                 "structure-check-v1",
+                "targeted-repair-v1",
+                "targeted-review-v1",
                 "translation-context-v1",
                 "unified-snapshot-v1"
               ],
@@ -2478,6 +2480,409 @@
         "title": "StructureSpanBody",
         "type": "object"
       },
+      "TargetedRepairEditBody": {
+        "additionalProperties": false,
+        "properties": {
+          "replacement": {
+            "description": "Text that takes the place of the span. At most 240 Unicode scalars; a longer one is `input_too_long` (422), not a schema error.",
+            "maxLength": 240,
+            "title": "Replacement",
+            "type": "string"
+          },
+          "target_span": {
+            "$ref": "#/components/schemas/TargetedRepairSpanBody"
+          }
+        },
+        "required": [
+          "target_span",
+          "replacement"
+        ],
+        "title": "TargetedRepairEditBody",
+        "type": "object"
+      },
+      "TargetedRepairPreviewRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "description": "Target language of the submitted translation.",
+            "enum": [
+              "en",
+              "zh"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/TargetedRepairEditBody"
+          },
+          "repair_version": {
+            "const": "targeted-repair-v1",
+            "title": "Repair Version",
+            "type": "string"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional client label, echoed back.",
+            "title": "Segment Id"
+          },
+          "source": {
+            "description": "Source text of the paired segment. At most 2,000 Unicode scalars.",
+            "maxLength": 2000,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "description": "The translation to edit. At most 2,000 Unicode scalars.",
+            "maxLength": 2000,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repair_version",
+          "source",
+          "target",
+          "direction",
+          "edit"
+        ],
+        "title": "TargetedRepairPreviewRequestBody",
+        "type": "object"
+      },
+      "TargetedRepairPreviewResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "attribution_cleared": {
+            "description": "True when the submitted target raised a number-attribution candidate and the repaired one does not.",
+            "title": "Attribution Cleared",
+            "type": "boolean"
+          },
+          "repair_version": {
+            "const": "targeted-repair-v1",
+            "title": "Repair Version",
+            "type": "string"
+          },
+          "repaired_target": {
+            "description": "The target with the edit applied in memory. Nothing is stored or applied server-side; the client decides.",
+            "title": "Repaired Target",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "safe_to_apply": {
+            "description": "True only when the repair introduces no Layer 1 rule and does not break a verified official term.",
+            "title": "Safe To Apply",
+            "type": "boolean"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          },
+          "structure_delta": {
+            "$ref": "#/components/schemas/TargetedRepairStructureDeltaBody"
+          },
+          "target_revision_after": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Target Revision After",
+            "type": "string"
+          },
+          "target_revision_before": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Target Revision Before",
+            "type": "string"
+          },
+          "term_effect": {
+            "enum": [
+              "none",
+              "alters_official_match",
+              "introduces_official_form",
+              "not_checked"
+            ],
+            "title": "Term Effect",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "repair_version",
+          "segment_id",
+          "repaired_target",
+          "target_revision_before",
+          "target_revision_after",
+          "term_effect",
+          "structure_delta",
+          "attribution_cleared",
+          "safe_to_apply"
+        ],
+        "title": "TargetedRepairPreviewResponseBody",
+        "type": "object"
+      },
+      "TargetedRepairSpanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "description": "Half-open end in Unicode scalars; at most 200 past start.",
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Half-open start in Unicode scalars of the target as submitted, before any normalization.",
+            "title": "Start",
+            "type": "integer"
+          },
+          "text": {
+            "description": "The submitted target sliced at [start, end). A mismatch is refused rather than applied.",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "text"
+        ],
+        "title": "TargetedRepairSpanBody",
+        "type": "object"
+      },
+      "TargetedRepairStructureDeltaBody": {
+        "additionalProperties": false,
+        "properties": {
+          "introduced_rules": {
+            "description": "Layer 1 rules the repair newly breaks; an empty list is required for `safe_to_apply`.",
+            "items": {
+              "enum": [
+                "empty_target",
+                "paragraph_count_mismatch",
+                "line_count_mismatch",
+                "placeholder_missing",
+                "placeholder_unexpected",
+                "tag_unbalanced",
+                "number_missing",
+                "number_unexpected"
+              ],
+              "type": "string"
+            },
+            "title": "Introduced Rules",
+            "type": "array"
+          },
+          "resolved_rules": {
+            "description": "Layer 1 rules the submitted target broke and the repaired one does not.",
+            "items": {
+              "enum": [
+                "empty_target",
+                "paragraph_count_mismatch",
+                "line_count_mismatch",
+                "placeholder_missing",
+                "placeholder_unexpected",
+                "tag_unbalanced",
+                "number_missing",
+                "number_unexpected"
+              ],
+              "type": "string"
+            },
+            "title": "Resolved Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resolved_rules",
+          "introduced_rules"
+        ],
+        "title": "TargetedRepairStructureDeltaBody",
+        "type": "object"
+      },
+      "TargetedReviewRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "description": "Target language of every submitted translation.",
+            "enum": [
+              "en",
+              "zh"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "segments": {
+            "description": "1 to 64 paired segments, at most 20,000 Unicode scalars across all sources and targets together.",
+            "items": {
+              "$ref": "#/components/schemas/TargetedReviewSegmentBody"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Segments",
+            "type": "array"
+          },
+          "targets_version": {
+            "const": "targeted-review-v1",
+            "title": "Targets Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "targets_version",
+          "direction",
+          "segments"
+        ],
+        "title": "TargetedReviewRequestBody",
+        "type": "object"
+      },
+      "TargetedReviewResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reasons": {
+            "description": "Every reason this server can report, most urgent first.",
+            "items": {
+              "enum": [
+                "structure",
+                "numeric_attribution",
+                "negation_polarity",
+                "term_ambiguity",
+                "extreme_length_ratio"
+              ],
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "segments_checked": {
+            "description": "Segments examined; not the targets.",
+            "minimum": 0.0,
+            "title": "Segments Checked",
+            "type": "integer"
+          },
+          "targets": {
+            "description": "Only the segments that need a look, most urgent first.",
+            "items": {
+              "$ref": "#/components/schemas/TargetedReviewTargetBody"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "targets_version": {
+            "const": "targeted-review-v1",
+            "title": "Targets Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "targets_version",
+          "reasons",
+          "segments_checked",
+          "targets"
+        ],
+        "title": "TargetedReviewResponseBody",
+        "type": "object"
+      },
+      "TargetedReviewSegmentBody": {
+        "additionalProperties": false,
+        "properties": {
+          "segment_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional client label, echoed back. Unique within a request.",
+            "title": "Segment Id"
+          },
+          "source": {
+            "description": "Source text of one paired segment. At most 2,000 Unicode scalars.",
+            "maxLength": 2000,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "description": "The translation of that segment. At most 2,000 Unicode scalars.",
+            "maxLength": 2000,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "title": "TargetedReviewSegmentBody",
+        "type": "object"
+      },
+      "TargetedReviewTargetBody": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "description": "Position of the segment in the request.",
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "priority": {
+            "description": "1 for the reason that blocks a release, 5 for the weakest one; equal to 1 + the position of the first reason in `reasons` of the response.",
+            "minimum": 1.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "reasons": {
+            "description": "Why this segment needs a look, most urgent first.",
+            "items": {
+              "enum": [
+                "structure",
+                "numeric_attribution",
+                "negation_polarity",
+                "term_ambiguity",
+                "extreme_length_ratio"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "segment_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Segment Id"
+          }
+        },
+        "required": [
+          "index",
+          "segment_id",
+          "priority",
+          "reasons"
+        ],
+        "title": "TargetedReviewTargetBody",
+        "type": "object"
+      },
       "TermMatchBody": {
         "properties": {
           "category": {
@@ -3731,6 +4136,260 @@
           }
         ],
         "summary": "Create Review",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/v1/reviews/repair-preview": {
+      "post": {
+        "description": "What one bounded edit would do, before anyone applies it\n(targeted-repair-v1).\n\nStages 4 and 5 of ADR 0024, deterministic and stateless: no model is\ncalled, nothing is stored, and nothing is applied server-side. The edit\nreplaces `target_span` of the submitted target with `replacement` in\nmemory and the same segment is rechecked: review-v2's `term_effect`,\nthe Layer 1 rules the edit resolves and introduces, and whether a\nnumber-attribution candidate is gone. `safe_to_apply` is true only when\nthe repair introduces no Layer 1 rule and does not break a verified\nofficial term.\n\nThe span must describe the submitted target exactly: `0 <= start <=\nend <= len(target)` and `target[start:end] == text`, at most 200\nscalars, with a replacement of at most 240. A span that does not match\nanswers `invalid_request` (422) rather than editing the wrong\ncharacters, an exceeded limit answers `input_too_long` (422), and a\nrepaired target past 2,000 scalars is refused the same way. Listed in\n`GET /v1/capabilities` as `targeted-repair-v1`; counted against the same\nper-device limit as `/v1/reviews`.",
+        "operationId": "create_repair_preview_v1_reviews_repair_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetedRepairPreviewRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetedRepairPreviewResponseBody"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Input rejected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Repair Preview",
+        "tags": [
+          "review"
+        ]
+      }
+    },
+    "/v1/reviews/targets": {
+      "post": {
+        "description": "Which segments deserve a second look, and why (targeted-review-v1).\n\nStage 2 of ADR 0024, deterministic and stateless: no model is called,\nnothing is stored, and the same segments always select the same\ntargets. Each segment is read once by the Layer 1 checks, once by\nreview-v2 under one shared dictionary snapshot, and once by the\nattribution/polarity/length readers; a segment with none of those\nsignals is not returned at all.\n\n1 to 64 segments; each side at most 2,000 Unicode scalars and 20,000\nacross all sides, otherwise `input_too_long` (422). Any other\nmalformed body, a repeated `segment_id` or an isolated surrogate is\n`invalid_request` (400). Targets are ordered by `priority` and then by\nrequest position, and `reasons` is the fixed vocabulary this server\nreports, most urgent first. Listed in `GET /v1/capabilities` as\n`targeted-review-v1`; counted against the same per-device limit as\n`/v1/reviews`.",
+        "operationId": "create_review_targets_v1_reviews_targets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetedReviewRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetedReviewResponseBody"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Input rejected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Review Targets",
         "tags": [
           "review"
         ]

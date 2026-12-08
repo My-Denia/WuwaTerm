@@ -37,10 +37,12 @@ BASE_CAPABILITIES = [
     "prompt-references-v1",
     "protected-translation-v1",
     "structure-check-v1",
+    "targeted-repair-v1",
+    "targeted-review-v1",
     "translation-context-v1",
 ]
 ALL_CAPABILITIES = sorted([*BASE_CAPABILITIES, "semantic-review-v1"])
-MODEL_FREE_CAPABILITIES = ["ambiguous-mention-v1", "dictionary-fallback-v1", "dictionary-identity-v1", "prompt-references-v1", "structure-check-v1"]
+MODEL_FREE_CAPABILITIES = ["ambiguous-mention-v1", "dictionary-fallback-v1", "dictionary-identity-v1", "prompt-references-v1", "structure-check-v1", "targeted-repair-v1", "targeted-review-v1"]
 
 
 FakeModel = ScriptedLlm

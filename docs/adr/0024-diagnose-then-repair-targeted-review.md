@@ -1,7 +1,9 @@
 # ADR 0024: Diagnose-then-repair layered review with targeted second-pass verification
 
-- Status: **Proposed (Layer 1 accepted under ADR 0022; candidate reader and the
-  opt-in hint gate implemented and off by default)**
+- Status: **Proposed (Layer 1 accepted under ADR 0022; candidate reader, the
+  opt-in hint gate and the deterministic Stage 2/4/5 endpoints
+  `targeted-review-v1` / `targeted-repair-v1` implemented, no client calls them
+  yet)**
 - Date: 2026-11-26
 - Related: `MY-490`, `MY-228`, `MY-504`,
   [ADR 0018](0018-semantic-review.md),
@@ -82,18 +84,66 @@ segment of every document.
 ### Stage 4 — bounded minimal repair proposal
 
 When the model does report a `quantity_change`, the repair is the smallest edit
-that resolves the quoted span: `target_span` plus `replacement`, at most 100
-characters (`semantic-review-v1`'s existing suggestion contract), with
-`term_effect` computed by rerunning `review-v2` on the applied copy. The client
-previews it and can undo it; nothing is applied server-side, and the proposal
-never rewrites a whole segment.
+that resolves the quoted span: `target_span` plus `replacement`, at most 200
+scalars of span and 240 of replacement (`semantic-review-v1`'s existing
+suggestion contract), with `term_effect` computed by rerunning `review-v2` on
+the applied copy. The client previews it and can undo it; nothing is applied
+server-side, and the proposal never rewrites a whole segment.
 
 ### Stage 5 — human confirmation and incremental recheck
 
 A human accepts, edits or rejects the proposal. Accepting a segment is a
 confirmation and feeds ADR 0023's memory; the recheck after a repair runs only
-on the touched segment and its neighbours, not on the document. Rejections are
+on the touched segment, not on the document. Rejections are
 recorded as precedents (ADR 0019) rather than re-proposed on the next pass.
+
+### Stages 2, 4 and 5 as served today
+
+Stages 2, 4 and 5 are two deterministic endpoints. Both call no model, store
+nothing and apply nothing server-side, and a client turns them on from
+`GET /v1/capabilities` alone. Neither adds a field, a category or a rule id to
+`/v1/reviews`, `/v1/structure-checks` or `/v1/semantic-reviews`.
+
+`POST /v1/reviews/targets` (`targeted-review-v1`) takes 1 to 64 paired segments
+with one direction and answers with the segments worth a second look, most
+urgent first. Per segment it reads Layer 1 once
+(`structural_checks.check_segment_structure`), review-v2 once under one shared
+dictionary snapshot, and the deterministic Layer 2 triggers once
+(`semantic_review.evaluate_targeted_triggers`, which calls the attribution
+reader itself). A segment with none of those signals is not returned.
+
+Reasons, most urgent first — the order a target lists them in, and the basis of
+its `priority` (`1 + the position of the first reason`):
+
+| Reason | From | Meaning |
+| --- | --- | --- |
+| `structure` | Layer 1 | At least one ADR 0022 rule fires; the rule ids stay on `/v1/structure-checks` |
+| `numeric_attribution` | attribution reader | Both sides name the same stat slots and one slot's value disagrees |
+| `negation_polarity` | Layer 2 trigger | The two sides disagree on how many negations the segment carries |
+| `term_ambiguity` | review-v2 | A term the dictionary cannot settle on its own: review-v2's `needs_review` verdict |
+| `extreme_length_ratio` | Layer 2 trigger | One side is far longer than the other across two or more clauses |
+
+review-v2's `confirmed_conflict` is deliberately not a reason: it is reached
+only through a resolution the caller supplies, and these endpoints accept no
+resolutions, so it could never fire. For the same reason `term_ambiguity` here
+is exactly `needs_review`: the `ambiguous_mention` reason belongs to the
+`ambiguous-mention-v1` opt-in of `POST /v1/reviews`, which these endpoints do
+not request. A caller that wants those judgements still calls
+`POST /v1/reviews` with its resolutions and its review features.
+
+`POST /v1/reviews/repair-preview` (`targeted-repair-v1`) takes one segment and
+one edit — `target_span` plus `replacement` — and answers with what applying it
+would change. The span must describe the submitted target exactly
+(`0 <= start <= end <= len(target)` and `target[start:end] == text`) and be at
+most 200 scalars with a replacement of at most 240; a span that does not match
+answers `invalid_request` (422) rather than editing the wrong characters, and an
+exceeded limit answers `input_too_long` (422). The answer carries the repaired
+target, the revisions before and after it, `term_effect` from rerunning
+`review-v2` on the applied copy, the Layer 1 rules the edit resolves and
+introduces, whether an attribution candidate is now gone, and `safe_to_apply`,
+true only when the edit introduces no Layer 1 rule and removes no verified
+official match. That single-segment pass is the incremental recheck: neighbouring
+segments and document-level state stay with the client.
 
 ### Full semantic review stays available
 
@@ -108,9 +158,13 @@ operators who turn it on; it never replaces, hides, or alters that endpoint.
    turn it on. With it off, `build_messages` produces exactly the messages it
    produced before the gate existed — pinned by a SHA-256 test over both
    messages.
-2. **No wire change.** No request field, no response field, no OpenAPI change,
-   no new category. A confirmed attribution problem is reported as the
-   existing `quantity_change`.
+2. **No wire change on the shipped endpoints.** No request field, no response
+   field, no new category and no new rule id on `/v1/reviews`,
+   `/v1/structure-checks` or `/v1/semantic-reviews`. Stages 2, 4 and 5 live on
+   their own endpoints: the published OpenAPI document gains two paths, their
+   schemas and two capability names, and no existing object changes shape. A
+   confirmed attribution problem is still reported as the existing
+   `quantity_change`.
 3. **Layer 1 keeps its answer.** The structure-check endpoint gains no
    attribution rule; a client that only calls it sees exactly what it sees
    today.
@@ -131,7 +185,9 @@ operators who turn it on; it never replaces, hides, or alters that endpoint.
 | Opt-in prompt hint | `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` in `src/wuwaterm/semantic_review.py` | Implemented, default off, byte-identical off, prompt-injection tests |
 | Opt-in targeted triggers | `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` in `src/wuwaterm/semantic_review.py` | Implemented, default off, 0-call skip when no trigger fires, narrows categories + `term_sense` post-filter |
 | Tests | `tests/test_attribution_candidates.py` | 24 tests over the reader and the gate |
-| Target selection, repair preview, incremental recheck | — | Not implemented |
+| Target selection | `select_review_targets` in `src/wuwaterm/application.py`, `POST /v1/reviews/targets` (`targeted-review-v1`) | Implemented, deterministic, 0 model calls |
+| Repair preview and incremental recheck | `preview_targeted_repair` in `src/wuwaterm/application.py`, `POST /v1/reviews/repair-preview` (`targeted-repair-v1`) | Implemented, deterministic, 0 model calls, nothing applied server-side |
+| Tests for both endpoints | `tests/test_targeted_review_api.py` | Wire key sets, 422 refusals, `term_effect`, `structure_delta`, `attribution_cleared`, `safe_to_apply` |
 
 ## Pre-registered acceptance metrics
 
