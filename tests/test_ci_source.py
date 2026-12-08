@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -160,6 +161,36 @@ def test_receipt_rejects_identity_binding_and_job_failures(case):
         jobs[-1]["conclusion"] = "failure"
     with pytest.raises(ValueError):
         ci_source.verify_record(run, jobs, receipt, 17, REPOSITORY, SOURCE, 42, DIGEST, policy)
+
+
+@pytest.mark.parametrize(("epoch", "selected", "accepted"), [
+    # A control config from before the Telegram consumer contract selects one
+    # contract job; a current one selects two. Both receipts stay verifiable.
+    ("split", ["API to Windows contract"], True),
+    ("split", ["API to Windows contract", "API to Telegram contract"], True),
+    ("legacy", ["Historical bundled Windows validation / build and test"], True),
+    ("legacy", ["UNFINALIZED / build and test"], True),
+    ("split", ["API to Telegram contract"], False),
+    ("split", [], False),
+    ("legacy", ["API to Windows contract"], False),
+    ("legacy", ["API to Telegram contract"], False),
+    ("legacy", ["Historical bundled Windows validation / build and test",
+                "API to Telegram contract"], False),
+    ("split", ["API to Windows contract", "API to Telegram contract", "other check"], False),
+    ("split", ["API to Windows contract", "unrelated check"], False),
+])
+def test_selected_contract_jobs_are_a_closed_set(epoch, selected, accepted):
+    _, _, _, policy = _fixture(legacy=epoch == "legacy")
+    policy["required_jobs"] = sorted(ci_source.COMMON_JOBS) + selected
+
+    def verify() -> None:
+        ci_source.require_selected_jobs(policy)
+
+    if accepted:
+        verify()
+    else:
+        with pytest.raises(ValueError):
+            verify()
 
 
 # Only the Git object transport is simulated: the returned resolver is the real
@@ -355,11 +386,12 @@ def test_entire_verifier_queries_the_exact_attempt_and_receipt(monkeypatch, case
 def test_receipt_requires_the_selected_windows_path_and_control_policy():
     workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
     receipt = workflow["jobs"]["receipt"]
-    assert {"source", "test", "lock", "web-contract", "windows-contract", "historical-windows",
-            "package", "deploy-boundary"} <= set(receipt["needs"])
+    assert {"source", "test", "lock", "web-contract", "windows-contract", "telegram-contract",
+            "historical-windows", "package", "deploy-boundary"} <= set(receipt["needs"])
     gate = receipt["if"]
     assert "needs.source.outputs.source_epoch == 'split'" in gate
     assert "needs.windows-contract.result == 'success'" in gate
+    assert "needs.telegram-contract.result == 'success'" in gate
     assert "needs.historical-windows.result == 'skipped'" in gate
     assert "needs.source.outputs.source_epoch == 'legacy'" in gate
     assert "needs.historical-windows.result == 'success'" in gate
@@ -393,6 +425,19 @@ def test_consumer_contract_jobs_checkout_and_pass_their_pins():
     assert checkout["with"]["ref"] == "${{ steps.windows.outputs.revision }}"
     contract = next(step for step in windows_steps if "tests/test_windows_contract.py" in step.get("run", ""))
     assert contract["env"]["WUWATERM_WINDOWS_ROOT"] == "${{ github.workspace }}/windows"
+
+    telegram_steps = jobs["telegram-contract"]["steps"]
+    read_pin = next(step for step in telegram_steps if step.get("id") == "telegram")
+    assert "contracts/telegram-ref.txt" in read_pin["run"]
+    checkout = next(step for step in telegram_steps
+                    if step.get("with", {}).get("repository") == "My-Denia/WuwaTerm-Telegram")
+    assert checkout["with"]["ref"] == "${{ steps.telegram.outputs.revision }}"
+    assert checkout["if"] == "steps.telegram.outputs.present == 'true'"
+    contract = next(step for step in telegram_steps if "tests/test_telegram_contract.py" in step.get("run", ""))
+    assert contract["env"]["WUWATERM_TELEGRAM_ROOT"] == "${{ github.workspace }}/telegram"
+    assert re.fullmatch(r"[0-9a-f]{40}", (ROOT / "contracts/telegram-ref.txt").read_text().strip())
+    assert jobs["telegram-contract"]["name"] == json.loads(
+        (ROOT / "contracts/ci-source-epochs.json").read_bytes())["jobs"]["split_telegram"]
 
 
 def _source_repo(path):
