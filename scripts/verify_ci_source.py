@@ -26,6 +26,11 @@ COMMON_JOBS = frozenset((
     "docker runtime/builder boundary",
     "validated source",
 ))
+# Contract jobs a policy may select on top of the common set. A control config
+# from before the Telegram consumer contract selects only the Windows one, so
+# both an older receipt and a current one stay verifiable; anything outside this
+# set was never a selected job and is refused.
+CONTRACT_JOBS = frozenset(("API to Windows contract", "API to Telegram contract"))
 BOUND_FIELDS = (
     "source_epoch", "windows_recipe_sha", "web_revision", "windows_revision", "required_jobs",
     "web_repository", "windows_repository", "windows_recipe_workflow",
@@ -107,17 +112,30 @@ def trusted_policy(control: str, source: str) -> tuple[str, dict]:
     require(windows is None if policy["source_epoch"] == "legacy"
             else isinstance(windows, str) and bool(SHA.fullmatch(windows)),
             "invalid Windows consumer")
+    require_selected_jobs(policy)
+    return hashlib.sha256(raw).hexdigest(), policy
+
+
+def require_selected_jobs(policy: dict) -> None:
+    """Refuse a policy whose selected job set this producer never issued.
+
+    A split policy selects the Windows contract and, from the Telegram consumer
+    contract on, the Telegram contract too. A bundled-epoch policy selects this
+    repository's own Windows recipe, whose name the control config owns, so it
+    is identified by count rather than by a fixed string.
+    """
     names = policy["required_jobs"]
     require(isinstance(names, list) and all(isinstance(name, str) and name for name in names),
             "invalid required jobs")
     require(len(names) == len(set(names)), "duplicate required jobs")
-    require(COMMON_JOBS <= set(names) and len(set(names) - COMMON_JOBS) == 1,
-            "incomplete selected job policy")
+    require(COMMON_JOBS <= set(names), "incomplete selected job policy")
+    selected = set(names) - COMMON_JOBS
     if policy["source_epoch"] == "split":
-        require("API to Windows contract" in names, "missing split Windows contract")
+        require(selected <= CONTRACT_JOBS, "unexpected selected jobs")
+        require("API to Windows contract" in selected, "missing split Windows contract")
     else:
-        require("API to Windows contract" not in names, "wrong historical Windows job")
-    return hashlib.sha256(raw).hexdigest(), policy
+        require(len(selected) == 1, "incomplete selected job policy")
+        require(selected.isdisjoint(CONTRACT_JOBS), "wrong historical Windows job")
 
 
 def verify_record(

@@ -193,6 +193,7 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 | Docker runtime and builder boundary | `CI` job `docker runtime/builder boundary` | every pull request, every `main` push |
 | Web contract: `tests/test_meta_site_contract.py` and the pinned Web `npm run test:contract` | `CI` job `API to Web contract` | every pull request, every `main` push |
 | Windows contract: `tests/test_windows_contract.py` | `CI` job `API to Windows contract` | every pull request, every `main` push |
+| Telegram contract: `tests/test_telegram_contract.py` | `CI` job `API to Telegram contract` | every pull request, every `main` push |
 | Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
 
@@ -212,6 +213,27 @@ WUWATERM_WINDOWS_ROOT=/path/to/windows python -m pytest -m cross_component tests
 The test reads the consumer's API versions and sends a synthetic review through
 the current Core HTTP app to the Windows manuscript validator. Web and Windows
 CI own the full manuscript file interoperability checks.
+
+## Telegram consumer contract
+
+The standalone Telegram adapter imports Core in-process rather than over HTTP,
+so its contract is an import surface: `src/wuwaterm_telegram/core_compat.py`
+probes the `wuwaterm` modules, attributes and keyword parameters it needs and
+fails at start-up when one is missing. Telegram source, tests and releases live
+in [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram). Core CI
+runs that pinned revision's own probe against this source tree and imports every
+one of its modules, so the check is the adapter's list, not a second copy of it.
+With that revision checked out at `WUWATERM_TELEGRAM_ROOT`, run:
+
+```sh
+WUWATERM_TELEGRAM_ROOT=/path/to/telegram python -m pytest -m cross_component tests/test_telegram_contract.py
+```
+
+CI pins that checkout using `contracts/telegram-ref.txt`. A source that predates
+that pin carries no such file; CI recognises the absence, finishes the job
+without the checkout, and issues the same receipt a dispatched historical commit
+always got, because the adapter pin is deliberately not one of the receipt's
+bound fields.
 
 ## What Makes A Pull Request Easy To Accept
 

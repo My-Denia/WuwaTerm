@@ -321,6 +321,7 @@
       "validated source"
     ],
     "split_windows": "API to Windows contract",
+    "split_telegram": "API to Telegram contract",
     "legacy_windows": "Historical bundled Windows validation / build and test"
   }
 }

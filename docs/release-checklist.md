@@ -427,9 +427,11 @@ The 0.8.0 capability checks still apply to this release:
   feature is experimental and that public deployments keep it off.
 - Long texts are cut by `segmentation-v1` and keep their separators; the old
   hard cut no longer inserts a `\n`.
-- The Core CI's `API to Web contract` and `API to Windows contract` jobs pass
-  against the pins (`contracts/web-ref.txt`, `contracts/windows-ref.txt`) this
-  release carries. `0.10.3`, `0.11.0`, `0.12.0`, `0.13.0` and `0.14.0` pin Web `v0.4.3`
+- The Core CI's `API to Web contract`, `API to Windows contract` and
+  `API to Telegram contract` jobs pass against the pins
+  (`contracts/web-ref.txt`, `contracts/windows-ref.txt`,
+  `contracts/telegram-ref.txt`) this release carries. `0.10.3`, `0.11.0`,
+  `0.12.0`, `0.13.0` and `0.14.0` pin Web `v0.4.3`
   (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows `v0.6.3`
   (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`), the two consumers of the
   `wuwaterm-manuscript-v4` format, which sends

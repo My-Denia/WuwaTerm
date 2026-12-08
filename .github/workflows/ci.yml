@@ -340,6 +340,65 @@ jobs:
         env:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
 
+  # The third independent consumer imports Core's application layer directly,
+  # so its own compatibility probe is the check, not a copy of the symbol list
+  # that would drift. The probe comes from the pinned adapter revision, checked
+  # out below; Core supplies the source under test. A source older than
+  # contracts/telegram-ref.txt predates the contract and exits successfully
+  # after the source checkout, which is what keeps a `workflow_dispatch` of a
+  # historical commit producing the same receipt it always did.
+  telegram-contract:
+    needs: source
+    name: API to Telegram contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.source_commit }}
+      - name: Read immutable Telegram revision
+        id: telegram
+        run: |
+          set -euo pipefail
+          if [ ! -f contracts/telegram-ref.txt ]; then
+            echo "source predates the Telegram consumer contract; skipping"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          revision=$(cat contracts/telegram-ref.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          echo "Backend source: $(git rev-parse HEAD)"
+      - uses: actions/checkout@v7
+        if: steps.telegram.outputs.present == 'true'
+        with:
+          repository: My-Denia/WuwaTerm-Telegram
+          ref: ${{ steps.telegram.outputs.revision }}
+          path: telegram
+      - name: Verify Telegram source
+        if: steps.telegram.outputs.present == 'true'
+        run: test "$(git -C telegram rev-parse HEAD)" = "${{ steps.telegram.outputs.revision }}"
+      - uses: actions/setup-python@v7
+        if: steps.telegram.outputs.present == 'true'
+        with:
+          python-version: "3.11"
+      # Core is installed from this source tree, so `importlib.metadata` reports
+      # the version the adapter's semver range is asked about. The Telegram
+      # client library is the version the pinned adapter locks itself to rather
+      # than a second copy of that number here.
+      - name: Install source and the adapter's locked Telegram client
+        if: steps.telegram.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          python -m pip install -e ".[dev]"
+          telegram_version=$(grep -m1 '^python-telegram-bot==' telegram/requirements.lock | cut -d= -f3 | cut -d' ' -f1)
+          [[ "$telegram_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          python -m pip install "python-telegram-bot==$telegram_version"
+      - if: steps.telegram.outputs.present == 'true'
+        run: python -m pytest -m cross_component tests/test_telegram_contract.py
+        env:
+          WUWATERM_TELEGRAM_ROOT: ${{ github.workspace }}/telegram
+
   package:
     name: wheel/sdist build, audit, install
     needs: source
@@ -443,11 +502,12 @@ jobs:
 
   receipt:
     name: validated source
-    needs: [source, test, lock, web-contract, windows-contract, historical-windows, package, deploy-boundary]
+    needs: [source, test, lock, web-contract, windows-contract, telegram-contract, historical-windows, package, deploy-boundary]
     if: >-
       ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && needs.source.result == 'success' && needs.test.result == 'success'
       && needs.lock.result == 'success' && needs.web-contract.result == 'success'
+      && needs.telegram-contract.result == 'success'
       && ((needs.source.outputs.source_epoch == 'split' && needs.windows-contract.result == 'success' && needs.historical-windows.result == 'skipped')
       || (needs.source.outputs.source_epoch == 'legacy' && needs.historical-windows.result == 'success' && needs.windows-contract.result == 'skipped'))
       && needs.package.result == 'success' && needs.deploy-boundary.result == 'success' }}
