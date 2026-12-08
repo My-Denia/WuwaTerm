@@ -633,31 +633,32 @@ jobs:
     # Dispatch only, and one job of its own: it interrupts a real daemon and
     # owns the container names and images, so it neither shares the
     # container-path job's state nor pays for itself on every pull request
-    # that touches deploy/. There is no Actions cache to poison: this workflow
+    # that touches deploy. There is no Actions cache to poison: this workflow
     # uses none.
+    #
+    # It drills the ref the workflow was dispatched FROM (`gh workflow run
+    # selfhost-smoke.yml --ref <branch>`), not the `ref` input: that input
+    # exists for the job above, whose subject is the commands
+    # docs/self-hosting.md gives at an arbitrary historical release tag, and a
+    # tag old enough to need it predates this drill anyway. Taking it here would
+    # execute whatever ref a dispatch named, in the default-branch scope, for no
+    # coverage this job does not already have.
     if: github.event_name == 'workflow_dispatch' && inputs.recovery_drill
     timeout-minutes: 30
     steps:
       - name: Check out the source
         uses: actions/checkout@v7
         with:
-          # Empty on a pull_request, where checkout uses the event's own ref.
-          ref: ${{ inputs.ref }}
+          # The event's own ref. `fetch-depth: 0` because the drill clones this
+          # checkout into a release, and a release carries the repository.
           fetch-depth: 0
-
-      - name: Runs on main accept only main source
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          git merge-base --is-ancestor HEAD origin/main
 
       - name: This ref has to carry the drill
         run: |
           set -euo pipefail
-          # A dispatch may check out an older release tag, which predates both the
-          # drill and the recovery it exercises. Skipping is the honest answer;
-          # failing would make a valid historical dispatch look broken.
+          # A dispatch from an older release tag predates both the drill and the
+          # recovery it exercises. Skipping is the honest answer; failing would
+          # make a valid historical dispatch look broken.
           if [ -f scripts/drill_full_update_recovery.py ]; then
             echo "DRILL=run" >> "$GITHUB_ENV"
           else

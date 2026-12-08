@@ -36,6 +36,10 @@ def test_drill_runs_only_for_a_dispatch_that_asks_for_it():
 def test_docker_steps_run_the_drill_script_and_nothing_else():
     steps = {step["name"]: step for step in _workflow()["jobs"]["full-update-recovery-drill"]["steps"]}
     assert DRILL.is_file()
+    # The job drills the ref it was dispatched from. Taking the `ref` input would
+    # execute whatever ref a dispatch names in the default-branch scope, which is
+    # the checkout the container-path job needs and this one does not.
+    assert "ref" not in steps["Check out the source"]["with"]
     for name in (
         "Set up the release layout, the images and the first binding",
         "Cutover killed after publication, then --recover-full",
