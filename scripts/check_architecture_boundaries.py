@@ -4,8 +4,8 @@
 Intended layers (must stay aligned with docs/architecture.md):
 
   domain core:     attribution_candidates, domain_knowledge, entity_graph,
-                   fuzzy_index, knowledge_db, knowledge_runtime, lookup,
-                   normalize, models, review, cjk_span, document_anchor,
+                   fuzzy_index, knowledge_db, knowledge_probes, knowledge_runtime,
+                   lookup, normalize, models, review, cjk_span, document_anchor,
                    protected_text, english_plural, segmentation,
                    semantic_review_contract, single_char_context,
                    skill_references, structural_checks, term_classification,
@@ -43,6 +43,7 @@ DOMAIN_CORE = frozenset(
         "entity_graph",
         "fuzzy_index",
         "knowledge_db",
+        "knowledge_probes",
         "knowledge_runtime",
         "lookup",
         "normalize",
@@ -80,6 +81,7 @@ PURE_MATCHING = frozenset(
         "attribution_candidates",
         "domain_knowledge",
         "fuzzy_index",
+        "knowledge_probes",
         "term_matching",
         "term_preparation",
         "cjk_span",
