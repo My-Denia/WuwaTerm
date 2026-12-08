@@ -268,100 +268,18 @@ def _status_response_headers(request: Request) -> dict[str, str]:
     return {}
 
 
-# --------------------------------------------------------------------------
-# Log field rendering
-#
-# A log line is an output channel with the same rules as a response body. One
-# value in a request record is chosen by the caller — the target of a request
-# that matched no route — and it is read by an operator in a terminal and by
-# whatever collects the stream, so it is rendered rather than interpolated.
-#
-# Two distinct hazards, and `repr` alone covers only the first:
-#
-# 1. control sequences. A percent-encoded ESC arrives decoded, and
-#    `\x1b]0;…\x07` retitles the window `docker logs` is being read in. `repr`
-#    escapes every character that is not printable, which is all of C0 and C1,
-#    the bidi overrides, the line/paragraph separators, and every space
-#    character except U+0020.
-# 2. FORGED FIELDS. The record is whitespace-delimited `key=value`, and `repr`
-#    leaves U+0020 alone: a target of `/x status=200 device=id:spoofed` would
-#    put a caller's own `status=` and `device=` into the line ahead of the real
-#    ones. Quotes do not help — nothing splitting on whitespace respects them.
-#    So BOTH halves of what makes a field are escaped: the one whitespace
-#    character `repr` keeps, which stops a whitespace tokenizer seeing two
-#    fields, and `=`, which stops anything scanning for `status=` anywhere in a
-#    line finding a caller's copy first. A rendered value can then contain no
-#    field at all. The escapes are unambiguous: `repr` has already doubled any
-#    backslash in the input, so a single-backslash `\x20` or `\x3d` can only be
-#    one these lines introduced.
-# --------------------------------------------------------------------------
-
-# Characters that cannot carry an escape sequence and cannot forge a field
-# boundary. `=` is excluded for the reason above: `/status=200` needs no space
-# to fool a scanner. Anything outside this set is escaped rather than
-# enumerated as dangerous.
 _PLAIN_LOG_FIELD = re.compile(r"[A-Za-z0-9._:/@+-]+")
-# Source characters of a raw target that are considered at all. This is not
-# only a display width: it is also the input bound on the credential check's
-# fixed-point decoding, which is quadratic in the length it is given (see
-# _route_label). Raising it to see more of a scanner's URL raises that work
-# roughly with the square, on the event loop, for an unauthenticated caller.
 RAW_TARGET_LOG_LIMIT = 80
-# The method is recorded from a CLOSED set rather than as it arrived. A method
-# is a caller-chosen token, and this service publishes exactly GET and POST —
-# every other verb is already refused with a 405, so the exact spelling of one
-# has no operational value, while a free-text field that a caller fills is a
-# place for anything at all to end up. Recording membership instead of content
-# leaves `route`'s fallback as the only caller-influenced value in the record.
 KNOWN_METHODS = frozenset(
     {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
 )
 OTHER_METHOD = "other"
-# And a cap on what is actually WRITTEN. Clipping the source alone does not
-# bound the line: one character can render as ten (`\U000e0001`), so eighty
-# source characters can become eight hundred and push the fields that matter
-# off the end of a terminal. Both bounds are needed — the first keeps the value
-# meaningful, the second keeps the record readable.
 RENDERED_LOG_LIMIT = 160
-# Marks a rendering that hit that cap. Not a space and not `=`, so it cannot
-# become a field boundary of its own.
 TRUNCATION_MARK = "~"
-# What a record names when no device was authenticated. Not `redact_id(None)`:
-# that renders as a digest and would read like a principal.
 NO_PRINCIPAL = "-"
-# Recorded when the caller went away before there was a response. This service
-# never SENDS it — nothing was sent — but a record has to say something, and
-# saying 500 would send an operator looking for a server fault that did not
-# happen. 499 is the long-standing convention for exactly this, so it reads
-# correctly to anyone who has met it and is obviously not one of ours.
 CLIENT_GONE_STATUS = 499
-
-# A request target is caller-supplied and can therefore carry a CREDENTIAL: a
-# client or a proxy that puts a token in the URL instead of the Authorization
-# header produces a target that is otherwise perfectly ordinary to look at, and
-# escaping is reversible, so recording it escaped would still write the secret
-# down. Every token of this service begins with the scheme, so a target that
-# contains it is not recorded at all. The query string is never recorded on any
-# path, so nothing there needs the same treatment.
-#
-# Recorded as a bare label with NO digest of the target. A digest would group
-# repeats, which is mildly useful, but `redact_id` falls back to an unkeyed
-# SHA-256 prefix when no redaction secret is configured — and the API container
-# blanks that variable on purpose, because it keys the BOT's redaction. That
-# would turn a leaked line into a cheap offline check against guessed secrets,
-# sidestepping the deliberately expensive derivation the credential store uses.
-# The actionable fact is that a credential reached a URL at all; nothing about
-# WHICH one belongs in a log.
 _CREDENTIAL_MARKER = f"{TOKEN_SCHEME}."
 CREDENTIAL_SHAPED_TARGET = "credential-shaped"
-# Percent-decoding is the one transform between the wire and the decoded path,
-# and the server applies exactly one round of it — so `%2577td1.` arrives as
-# `%77td1.` and a literal search for the marker misses it. The check therefore
-# decodes to a FIXED POINT, with no round cap: a cap is just a deeper spelling
-# to encode past, which is the failure this whole check exists to stop
-# repeating. Termination is structural rather than budgeted — a decode that
-# changes anything replaces at least one three-character escape with one
-# character, so the string strictly shortens until it stops changing.
 
 
 def service_version() -> str:
@@ -1072,49 +990,49 @@ async def _in_credential_pool(app: FastAPI, func, *args):
     return await pending
 
 
+async def _run_credential_store_call(
+    request: Request,
+    func,
+    *args,
+    error_log: str,
+    error_message: str,
+    serve_on_error: bool | None = None,
+):
+    try:
+        return await _in_credential_pool(request.app, func, *args), False
+    except (sqlite3.Error, OSError, CredentialPoolClosed):
+        if serve_on_error is None:
+            LOGGER.warning(
+                f"{error_log} route=%s request_id=%s",
+                _route_label(request),
+                _request_id(request),
+            )
+        else:
+            LOGGER.warning(
+                f"{error_log} route=%s request_id=%s serve=%s",
+                _route_label(request),
+                _request_id(request),
+                serve_on_error,
+            )
+            if serve_on_error:
+                return None, True
+        raise ApiError(ERROR_INTERNAL, error_message, status_code=503)
+
+
 async def _require_active_device(
     request: Request, device: Device, *, serve_on_store_error: bool = False
 ) -> None:
-    """Refuse if the device was revoked while this request was in flight.
-
-    Verification takes a snapshot of the device; a revocation that commits
-    after it but before an expensive call or before the response would
-    otherwise be served on a credential that is no longer valid. This is a
-    cheap read run at the TOCTOU seams: before the model call and before
-    returning. It NARROWS the window best-effort; it does not close it — a
-    revocation that commits after this read is still served.
-
-    ``serve_on_store_error`` controls what a TRANSIENT store failure (database
-    locked, disk I/O) means at each seam. Before the model call it is False:
-    fail closed with 503, since nothing has been spent yet. After the model
-    call it is True: the LLM budget slot and the round trip are already spent,
-    so a store read hiccup must not discard a completed translation and invite
-    a second paid retry — log it and serve. Either way a DEFINITIVE ``False``
-    (a real revocation) still rejects with 401.
-    """
-    try:
-        active = await _in_credential_pool(
-            request.app,
-            request.app.state.device_store.is_active,
-            device.device_id,
-        )
-    except (sqlite3.Error, OSError, CredentialPoolClosed):
-        # A transient store failure on the POST-auth re-check (database is
-        # locked, a disk I/O error) is infrastructure, not a credential
-        # rejection: answering 401 here would tell a valid device to re-pair.
-        LOGGER.warning(
-            "device re-check store error route=%s request_id=%s serve=%s",
-            _route_label(request),
-            _request_id(request),
-            serve_on_store_error,
-        )
-        if serve_on_store_error:
-            return
-        raise ApiError(
-            ERROR_INTERNAL,
-            "device re-check is temporarily unavailable",
-            status_code=503,
-        )
+    """Refuse if the device was revoked while this request was in flight."""
+    active, served_on_error = await _run_credential_store_call(
+        request,
+        request.app.state.device_store.is_active,
+        device.device_id,
+        error_log="device re-check store error",
+        error_message="device re-check is temporarily unavailable",
+        serve_on_error=serve_on_store_error,
+    )
+    if served_on_error:
+        return
     if not active:
         LOGGER.info(
             "device revoked in flight route=%s request_id=%s",
@@ -1122,6 +1040,14 @@ async def _require_active_device(
             _request_id(request),
         )
         raise ApiError(ERROR_UNAUTHORIZED)
+
+
+@asynccontextmanager
+async def _active_device_window(request: Request, device: Device):
+    """Recheck device revocation before expensive work and again before serving."""
+    await _require_active_device(request, device)
+    yield
+    await _require_active_device(request, device, serve_on_store_error=True)
 
 
 def _device_llm_guard(request: Request, device: Device) -> LlmCallGuard:
@@ -1144,42 +1070,19 @@ async def _verified_device(
     slots = request.app.state.auth_slots
     token = presented.credentials.strip()
     if not slots.acquire(blocking=False):
-        # The bounded verification pool is full. Shed load HERE, before
-        # scheduling another expensive scrypt derivation: an unauthenticated
-        # caller must not be able to make the credential check itself the load,
-        # and queuing these requests behind the semaphore would do exactly
-        # that. Non-queuing admission — the rate-limited code tells the caller
-        # to back off, and no worker thread is ever left blocked on the slot.
         LOGGER.info(
             "auth admission shed route=%s request_id=%s",
             _route_label(request),
             _request_id(request),
         )
         raise ApiError(ERROR_RATE_LIMITED)
-    # The slot is owned by THIS coroutine and released here, on the loop, not
-    # inside the worker: if the awaiting task is cancelled (time budget, client
-    # disconnect) while the verification job is still QUEUED, the worker never
-    # runs — so a worker-side release would leak the slot permanently and wedge
-    # every later request into 429. Releasing early does relax the ADMISSION
-    # count while a started worker finishes; the pool's max_workers is what
-    # actually bounds concurrent derivations, and that cannot be released.
     try:
-        device = await _in_credential_pool(request.app, store.authenticate, token)
-    except (sqlite3.Error, OSError, CredentialPoolClosed):
-        # The verification READ itself failed (database is locked, a disk I/O
-        # error). That is the store being momentarily unusable, not the
-        # credential being wrong — answer 503 rather than telling a valid device
-        # to re-pair. It leaks nothing probeable: an unreadable store is
-        # device-independent, so the response does not vary with the token.
-        LOGGER.warning(
-            "credential store error on verification route=%s request_id=%s",
-            _route_label(request),
-            _request_id(request),
-        )
-        raise ApiError(
-            ERROR_INTERNAL,
-            "credential store is temporarily unavailable",
-            status_code=503,
+        device, _ = await _run_credential_store_call(
+            request,
+            store.authenticate,
+            token,
+            error_log="credential store error on verification",
+            error_message="credential store is temporarily unavailable",
         )
     finally:
         slots.release()
@@ -1190,14 +1093,6 @@ async def _verified_device(
             _request_id(request),
         )
         raise ApiError(ERROR_UNAUTHORIZED)
-    # The credential is now verified, so the principal is known. Recording it
-    # HERE rather than after admission is what lets the completion record name
-    # the device on the outcomes an operator most wants attributed — the
-    # per-device rate limit below, a 403 outside the granted scopes, a
-    # revocation caught in flight. The admission shed above is NOT one of them:
-    # it fires before anything is verified, so there is no principal to name
-    # and it is recorded with none. Nothing branches on this attribute; it
-    # exists to be logged.
     request.state.device = device
     return device
 
@@ -1210,36 +1105,20 @@ async def authenticated_device(
 ) -> Device:
     device = await _verified_device(request, presented)
     store: DeviceStore = request.app.state.device_store
-    limiter: SlidingWindowRateLimiter = request.app.state.rate_limiter
-    if not limiter.allow(device.device_id):
+    if not request.app.state.rate_limiter.allow(device.device_id):
         LOGGER.info(
             "rate limited device=%s request_id=%s",
             redact_id(device.device_id),
             _request_id(request),
         )
-        # Deliberately BEFORE record_use: a refused request must not be able to
-        # drive an unbounded stream of writes into the credential store.
         raise ApiError(ERROR_RATE_LIMITED)
-    # record_use only stamps a row that is still active. A zero count means the
-    # device was revoked between verification and admission: reject it now
-    # rather than serve a request for a credential that is no longer valid. A
-    # transient store failure on this write is infrastructure, not a credential
-    # problem, so it becomes 503 rather than a misleading unauthorized/500.
-    try:
-        updated = await _in_credential_pool(
-            request.app, store.record_use, device.device_id
-        )
-    except (sqlite3.Error, OSError, CredentialPoolClosed):
-        LOGGER.warning(
-            "credential store error on admission route=%s request_id=%s",
-            _route_label(request),
-            _request_id(request),
-        )
-        raise ApiError(
-            ERROR_INTERNAL,
-            "credential store is temporarily unavailable",
-            status_code=503,
-        )
+    updated, _ = await _run_credential_store_call(
+        request,
+        store.record_use,
+        device.device_id,
+        error_log="credential store error on admission",
+        error_message="credential store is temporarily unavailable",
+    )
     if updated != 1:
         LOGGER.info(
             "auth rejected: device revoked in flight route=%s request_id=%s",
@@ -1335,30 +1214,21 @@ def _apply_openapi_client_limits(
     """Publish schema-only limits after either Pydantic generation path."""
     translation_schema = document["components"]["schemas"]["TranslationRequestBody"]
     text_schema = translation_schema["properties"]["text"]
-    if "anyOf" in text_schema:
-        variants = text_schema.pop("anyOf", [])
-        non_null = [variant for variant in variants if variant.get("type") != "null"]
-        if len(non_null) == 1:
-            text_schema.update(non_null[0])
-        text_schema.pop("default", None)
-    review_properties = document["components"]["schemas"]["ReviewRequestBody"][
-        "properties"
-    ]
+    review_properties = document["components"]["schemas"]["ReviewRequestBody"]["properties"]
     # None is an internal omitted-field sentinel, not an accepted wire value.
-    for field in ("alignments", "resolution_context"):
-        schema = review_properties.get(field)
-        if not isinstance(schema, dict):
-            continue
-        variants = schema.pop("anyOf", [])
-        non_null = [variant for variant in variants if variant.get("type") != "null"]
-        if len(non_null) == 1:
-            schema.update(non_null[0])
-        schema.pop("default", None)
+    for schema in (
+        text_schema,
+        review_properties.get("alignments"),
+        review_properties.get("resolution_context"),
+    ):
+        if isinstance(schema, dict) and "anyOf" in schema:
+            non_null = [v for v in schema.pop("anyOf", []) if v.get("type") != "null"]
+            if len(non_null) == 1:
+                schema.update(non_null[0])
+            schema.pop("default", None)
     parameters = document["paths"][f"/{API_VERSION}/terms"]["get"]["parameters"]
     try:
-        query_schema = next(
-            parameter["schema"] for parameter in parameters if parameter["name"] == "q"
-        )
+        query_schema = next(p["schema"] for p in parameters if p["name"] == "q")
     except StopIteration as exc:
         raise KeyError("OpenAPI terms query parameter q is missing") from exc
 
@@ -1370,9 +1240,7 @@ def _apply_openapi_client_limits(
     ):
         nested = schema.get("json_schema_extra")
         if isinstance(nested, dict) and "maxLength" in nested:
-            remaining = {
-                key: value for key, value in nested.items() if key != "maxLength"
-            }
+            remaining = {k: v for k, v in nested.items() if k != "maxLength"}
             if remaining:
                 schema["json_schema_extra"] = remaining
             else:
@@ -1382,12 +1250,8 @@ def _apply_openapi_client_limits(
         "properties": {"allow_long_text": {"const": True}},
         "required": ["allow_long_text"],
     }
-    translation_schema["then"] = {
-        "properties": {"text": {"maxLength": long_text_input_limit}}
-    }
-    translation_schema["else"] = {
-        "properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}
-    }
+    translation_schema["then"] = {"properties": {"text": {"maxLength": long_text_input_limit}}}
+    translation_schema["else"] = {"properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}}
     return document
 
 
@@ -1430,53 +1294,24 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # A pool is created in create_app so an application that never runs a
-        # lifespan (the OpenAPI renderer, in-process tests) still has one — but
-        # shutdown() is PERMANENT, so the pool cannot also be per-application.
-        # An app started twice (two sequential TestClient contexts, an
-        # embedding that cycles the ASGI lifespan) would reach a dead executor
-        # and answer every credentialed request with a 500. Each cycle gets its
-        # own; the one being replaced may have started workers (an app driven
-        # through ASGITransport with no lifespan uses it), and is ended without
-        # waiting because startup must not block on a join.
         previous = getattr(app.state, "auth_pool", None)
         app.state.auth_pool = _new_credential_pool(resolved.auth_max_concurrency)
         if previous is not None:
             previous.shutdown(wait=False, cancel_futures=True)
-        # try/finally, not a bare yield: asynccontextmanager THROWS into the
-        # generator when the surrounding context exits with an exception, so a
-        # server that fails during its lifespan would otherwise skip teardown
-        # entirely and leave the pool's worker threads (and their SQLite
-        # handles) to the interpreter's atexit hook. The pool shutdown is
-        # nested in its own finally so a translator that raises on close cannot
-        # take it with it.
-        try:
+        async with contextlib.AsyncExitStack() as stack:
+            stack.push_async_callback(
+                asyncio.to_thread, app.state.auth_pool.shutdown, True, cancel_futures=True
+            )
+            if (term_closer := getattr(app.state.term_service, "close", None)) is not None:
+                stack.callback(term_closer)
+            if (
+                app_owns_knowledge_runtime
+                and (kb_closer := getattr(app.state.knowledge_runtime, "close", None)) is not None
+            ):
+                stack.callback(kb_closer)
+            if (closer := getattr(app.state.translator, "aclose", None)) is not None:
+                stack.push_async_callback(closer)
             yield
-        finally:
-            closer = getattr(app.state.translator, "aclose", None)
-            try:
-                if closer is not None:
-                    await closer()
-            finally:
-                kb_closer = (
-                    getattr(app.state.knowledge_runtime, "close", None)
-                    if app_owns_knowledge_runtime
-                    else None
-                )
-                try:
-                    if kb_closer is not None:
-                        kb_closer()
-                finally:
-                    term_closer = getattr(app.state.term_service, "close", None)
-                    try:
-                        if term_closer is not None:
-                            term_closer()
-                    finally:
-                        # Drop anything still queued and join the workers that already
-                        # started, off the loop so the shutdown does not block it.
-                        await asyncio.to_thread(
-                            app.state.auth_pool.shutdown, True, cancel_futures=True
-                        )
 
     app = FastAPI(
         title="wuwaterm API",
@@ -1490,53 +1325,36 @@ def create_app(
 
     app.state.settings = resolved
     app.state.device_store = device_store or DeviceStore(
-        resolved.device_db_path,
-        guard_legacy_default=resolved.device_db_is_default,
+        resolved.device_db_path, guard_legacy_default=resolved.device_db_is_default
     )
     app.state.term_service = term_service or build_term_service(resolved.db_path)
     if knowledge_runtime is not None:
         app.state.knowledge_runtime = knowledge_runtime
-        app.state.translator = translator or build_translator(
-            resolved.db_path,
-            service=app.state.term_service,
-            timeout=resolved.llm_timeout_seconds,
-            max_concurrency=resolved.llm_max_concurrency,
-            max_transient_retries=resolved.llm_max_transient_retries,
-            en_zh_protocol=True,
-            knowledge_runtime=app.state.knowledge_runtime,
-        )
-    elif translator is None:
-        app.state.knowledge_runtime = build_knowledge_runtime(
-            resolved.knowledge_db_path, logger=LOGGER
-        )
-        app_owns_knowledge_runtime = True
-        app.state.translator = build_translator(
-            resolved.db_path,
-            service=app.state.term_service,
-            timeout=resolved.llm_timeout_seconds,
-            max_concurrency=resolved.llm_max_concurrency,
-            max_transient_retries=resolved.llm_max_transient_retries,
-            en_zh_protocol=True,
-            knowledge_runtime=app.state.knowledge_runtime,
-        )
+    elif translator is not None and isinstance(
+        (translator_kb := getattr(translator, "knowledge_runtime", None)),
+        KnowledgeRuntime,
+    ) and (
+        resolved.knowledge_db_path is None
+        or translator_kb.path == resolved.knowledge_db_path
+    ):
+        app.state.knowledge_runtime = translator_kb
     else:
-        app.state.translator = translator
-        translator_kb_runtime = getattr(translator, "knowledge_runtime", None)
-        if isinstance(translator_kb_runtime, KnowledgeRuntime) and (
-            resolved.knowledge_db_path is None
-            or translator_kb_runtime.path == resolved.knowledge_db_path
-        ):
-            app.state.knowledge_runtime = translator_kb_runtime
-        else:
-            resolved_kb_path = (
-                resolved.knowledge_db_path
-                if resolved.knowledge_db_path is not None
-                else getattr(translator, "knowledge_db_path", None)
-            )
-            app.state.knowledge_runtime = build_knowledge_runtime(
-                resolved_kb_path, logger=LOGGER
-            )
-            app_owns_knowledge_runtime = True
+        kb_path = (
+            resolved.knowledge_db_path
+            if resolved.knowledge_db_path is not None
+            else (getattr(translator, "knowledge_db_path", None) if translator is not None else None)
+        )
+        app.state.knowledge_runtime = build_knowledge_runtime(kb_path, logger=LOGGER)
+        app_owns_knowledge_runtime = True
+    app.state.translator = translator or build_translator(
+        resolved.db_path,
+        service=app.state.term_service,
+        timeout=resolved.llm_timeout_seconds,
+        max_concurrency=resolved.llm_max_concurrency,
+        max_transient_retries=resolved.llm_max_transient_retries,
+        en_zh_protocol=True,
+        knowledge_runtime=app.state.knowledge_runtime,
+    )
     if app.state.knowledge_runtime.path is not None:
         # Validate once at startup so missing or revision-mismatched files log a
         # sanitized warning immediately and degrade safely without blocking serve.
@@ -1651,6 +1469,38 @@ def _current_capabilities(app: FastAPI) -> tuple[str, ...]:
         knowledge_retrieval_available=kb_status.available,
         hybrid_rag_available=False,
     )
+
+
+async def _check_retrieval_mode_capabilities(
+    request: Request, requested_mode: str | None
+) -> None:
+    if requested_mode not in ("lexical", "hybrid"):
+        return
+    caps = await asyncio.to_thread(_current_capabilities, request.app)
+    if requested_mode == "lexical" and CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps:
+        raise ApiError(
+            ERROR_INVALID_REQUEST,
+            f"{CAPABILITY_KNOWLEDGE_RETRIEVAL} capability is not enabled",
+        )
+    if requested_mode == "hybrid" and (
+        CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps or CAPABILITY_HYBRID_RAG not in caps
+    ):
+        raise ApiError(
+            ERROR_INVALID_REQUEST, f"{CAPABILITY_HYBRID_RAG} capability is not enabled"
+        )
+
+
+async def _finish_llm_stage(outcome: object, *, is_error: bool) -> None:
+    if is_error:
+        await _abort_if_request_deadline_expired(outcome)
+    set_stage(STAGE_POSTPROCESS)
+
+
+def _raise_if_llm_error(
+    request: Request, outcome: object, error_code: str | None
+) -> None:
+    _log_llm_failure_diagnostic(request, outcome)
+    raise ApiError(error_code or ERROR_INTERNAL)
 
 
 def _register_routes(app: FastAPI) -> None:
@@ -1768,190 +1618,128 @@ def _register_routes(app: FastAPI) -> None:
         """Translate plain text or protected visible segments through the shared pipeline."""
         state = request.app.state
         forced_to_chinese = None if body.to is None else body.to == "zh"
-        requested_retrieval_mode = (
-            body.context.retrieval_mode if body.context is not None else None
+        await _check_retrieval_mode_capabilities(
+            request, body.context.retrieval_mode if body.context is not None else None
         )
-        if requested_retrieval_mode in ("lexical", "hybrid"):
-            caps = await asyncio.to_thread(_current_capabilities, request.app)
-            if (
-                requested_retrieval_mode == "lexical"
-                and CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps
-            ):
-                raise ApiError(
-                    ERROR_INVALID_REQUEST,
-                    f"{CAPABILITY_KNOWLEDGE_RETRIEVAL} capability is not enabled",
-                )
-            if (
-                requested_retrieval_mode == "hybrid"
-                and (
-                    CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps
-                    or CAPABILITY_HYBRID_RAG not in caps
-                )
-            ):
-                raise ApiError(
-                    ERROR_INVALID_REQUEST,
-                    f"{CAPABILITY_HYBRID_RAG} capability is not enabled",
-                )
 
-        # Before the expensive model call: a device revoked since admission
-        # must not spend an LLM budget slot or a model round trip.
-        await _require_active_device(request, device)
-
-        set_stage(STAGE_PREPARE_TERMS)
-        collector_cm = (
-            collect_prompt_references()
-            if body.include_prompt_references
-            else contextlib.nullcontext()
-        )
-        if body.protected is not None or body.protected_text is not None:
+        async with _active_device_window(request, device):
+            set_stage(STAGE_PREPARE_TERMS)
+            collector_cm = (
+                collect_prompt_references()
+                if body.include_prompt_references
+                else contextlib.nullcontext()
+            )
+            is_protected = body.protected is not None or body.protected_text is not None
             is_compat = body.protected_text is not None
-            protected_payload = (
-                body.protected_text if body.protected_text is not None else body.protected
-            )
-            assert protected_payload is not None
-            structures = tuple(
-                ProtectedStructure(original="", visible_context=item.visible_context)
-                for item in protected_payload.structures
-            )
-            with collector_cm as prompt_ref_collector:
-                protected_outcome = await translate_protected_request_async(
-                    state.term_service,
-                    state.translator,
-                    ProtectedTranslationJob(
-                        visible_segments=tuple(protected_payload.visible_segments),
-                        structures=structures,
-                        forced_to_chinese=forced_to_chinese,
-                        context=_translation_context(body.context),
-                        fallback_text=body.text,
-                        fallback_to_plain=protected_payload.fallback_to_plain,
-                    ),
-                    before_llm_call=_device_llm_guard(request, device),
-                    offload=asyncio.to_thread,
-                    translation_cache=state.translation_cache,
+            if is_protected:
+                protected_payload = (
+                    body.protected_text if is_compat else body.protected
                 )
-                protected_prompt_snapshot = (
-                    prompt_ref_collector.snapshot()
-                    if prompt_ref_collector is not None
-                    else None
+                assert protected_payload is not None
+                structures = tuple(
+                    ProtectedStructure(original="", visible_context=item.visible_context)
+                    for item in protected_payload.structures
                 )
-            if protected_outcome.kind == KIND_ERROR:
-                await _abort_if_request_deadline_expired(protected_outcome)
-            set_stage(STAGE_POSTPROCESS)
-            LOGGER.info(
-                "translation device=%s kind=%s direction=%s context=%s protected=%s request_id=%s",
-                redact_id(device.device_id),
-                protected_outcome.kind,
-                protected_outcome.direction,
-                "off" if body.context is None else "on",
-                "on" if protected_outcome.protected_used else "fallback",
-                _request_id(request),
-            )
-            if protected_outcome.kind == KIND_ERROR:
-                _log_llm_failure_diagnostic(request, protected_outcome)
-                raise ApiError(protected_outcome.error_code or ERROR_INTERNAL)
-            await _require_active_device(request, device, serve_on_store_error=True)
-            payload: dict[str, Any] = {
-                "kind": protected_outcome.kind,
-                "text": protected_outcome.text,
-                "direction": protected_outcome.direction,
-                "dictionary_miss": protected_outcome.dictionary_miss,
-                "request_id": _request_id(request),
-                "protected_used": protected_outcome.protected_used,
-            }
-            if is_compat:
-                payload["visible_segments"] = list(protected_outcome.translated_segments)
+                with collector_cm as prompt_ref_collector:
+                    outcome: Any = await translate_protected_request_async(
+                        state.term_service,
+                        state.translator,
+                        ProtectedTranslationJob(
+                            visible_segments=tuple(protected_payload.visible_segments),
+                            structures=structures,
+                            forced_to_chinese=forced_to_chinese,
+                            context=_translation_context(body.context),
+                            fallback_text=body.text,
+                            fallback_to_plain=protected_payload.fallback_to_plain,
+                        ),
+                        before_llm_call=_device_llm_guard(request, device),
+                        offload=asyncio.to_thread,
+                        translation_cache=state.translation_cache,
+                    )
+                    prompt_snapshot = (
+                        prompt_ref_collector.snapshot()
+                        if prompt_ref_collector is not None
+                        else None
+                    )
             else:
-                payload["translated_segments"] = list(protected_outcome.translated_segments)
-            if protected_prompt_snapshot is not None:
-                payload["prompt_references"] = project_prompt_references(
-                    protected_prompt_snapshot,
-                    max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
+                assert body.text is not None
+                use_dictionary_fallback = (
+                    body.fallback == "dictionary" or body.dictionary_fallback is True
                 )
-            return JSONResponse(content=payload)
+                input_limit = (
+                    state.settings.long_text_input_limit
+                    if body.allow_long_text
+                    else LLM_INPUT_CHAR_LIMIT
+                )
+                with collector_cm as prompt_ref_collector:
+                    outcome = await translate_request_async(
+                        state.term_service,
+                        state.translator,
+                        TranslationJob(
+                            text=body.text,
+                            forced_to_chinese=forced_to_chinese,
+                            context=_translation_context(body.context),
+                        ),
+                        input_limit=input_limit,
+                        before_llm_call=_device_llm_guard(request, device),
+                        offload=asyncio.to_thread,
+                        allow_dictionary_fallback=use_dictionary_fallback,
+                        translation_cache=state.translation_cache,
+                    )
+                    prompt_snapshot = (
+                        prompt_ref_collector.snapshot()
+                        if prompt_ref_collector is not None
+                        else None
+                    )
 
-        assert body.text is not None
-        use_dictionary_fallback = (
-            body.fallback == "dictionary" or body.dictionary_fallback is True
-        )
-        input_limit = (
-            state.settings.long_text_input_limit
-            if body.allow_long_text
-            else LLM_INPUT_CHAR_LIMIT
-        )
-        with collector_cm as prompt_ref_collector:
-            outcome = await translate_request_async(
-                state.term_service,
-                state.translator,
-                TranslationJob(
-                    text=body.text,
-                    forced_to_chinese=forced_to_chinese,
-                    context=_translation_context(body.context),
-                ),
-                input_limit=input_limit,
-                before_llm_call=_device_llm_guard(request, device),
-                # The dictionary stage opens SQLite and can score every term row.
-                # This process serves many requests on one loop, so that work runs
-                # on a worker thread instead of blocking every other request (and
-                # the request time budget) while it runs.
-                offload=asyncio.to_thread,
-                allow_dictionary_fallback=use_dictionary_fallback,
-                translation_cache=state.translation_cache,
-            )
-            plain_prompt_snapshot = (
-                prompt_ref_collector.snapshot()
-                if prompt_ref_collector is not None
-                else None
-            )
-        if outcome.kind == KIND_ERROR:
-            await _abort_if_request_deadline_expired(outcome)
-        set_stage(STAGE_POSTPROCESS)
-        LOGGER.info(
-            "translation device=%s kind=%s direction=%s context=%s request_id=%s",
-            redact_id(device.device_id),
-            outcome.kind,
-            outcome.direction,
-            "off" if body.context is None else "on",
-            _request_id(request),
-        )
-        kind = outcome.kind
-        if kind == "error":
-            _log_llm_failure_diagnostic(request, outcome)
-            raise ApiError(outcome.error_code or ERROR_INTERNAL)
-        if kind == KIND_LLM and not llm_configured():
-            # With no model configured the pipeline returns the source text
-            # with official terms substituted. That is a reasonable chat
-            # fallback, but over HTTP it would look like a successful
-            # translation, so this surface refuses instead of pretending.
-            LOGGER.info(
-                "translation refused: no model configured request_id=%s",
-                _request_id(request),
-            )
-            raise ApiError(ERROR_LLM_UNAVAILABLE, "no translation model is configured")
-        # Before returning: close the window between the model call and the
-        # response, so a revocation that commits mid-flight is not served. The
-        # work is already paid for here, so a transient store read error serves
-        # the completed translation (a definitive revocation still 401s).
-        await _require_active_device(request, device, serve_on_store_error=True)
-        plain_payload: dict[str, Any] = {
-            "kind": kind,
+            await _finish_llm_stage(outcome, is_error=outcome.kind == KIND_ERROR)
+            if is_protected:
+                LOGGER.info(
+                    "translation device=%s kind=%s direction=%s context=%s protected=%s request_id=%s",
+                    redact_id(device.device_id), outcome.kind, outcome.direction,
+                    "off" if body.context is None else "on",
+                    "on" if outcome.protected_used else "fallback", _request_id(request),
+                )
+            else:
+                LOGGER.info(
+                    "translation device=%s kind=%s direction=%s context=%s request_id=%s",
+                    redact_id(device.device_id), outcome.kind, outcome.direction,
+                    "off" if body.context is None else "on", _request_id(request),
+                )
+            if outcome.kind == KIND_ERROR:
+                _raise_if_llm_error(request, outcome, outcome.error_code)
+            if not is_protected and outcome.kind == KIND_LLM and not llm_configured():
+                LOGGER.info(
+                    "translation refused: no model configured request_id=%s",
+                    _request_id(request),
+                )
+                raise ApiError(ERROR_LLM_UNAVAILABLE, "no translation model is configured")
+
+        payload: dict[str, Any] = {
+            "kind": outcome.kind,
             "text": outcome.text,
             "direction": outcome.direction,
             "dictionary_miss": outcome.dictionary_miss,
             "request_id": _request_id(request),
         }
-        if plain_prompt_snapshot is not None:
-            if body.allow_long_text:
-                plain_payload["prompt_references"] = project_prompt_references(
-                    plain_prompt_snapshot,
+        if is_protected:
+            payload["protected_used"] = outcome.protected_used
+            payload["visible_segments" if is_compat else "translated_segments"] = list(
+                outcome.translated_segments
+            )
+        if prompt_snapshot is not None:
+            if is_protected or body.allow_long_text:
+                payload["prompt_references"] = project_prompt_references(
+                    prompt_snapshot,
                     max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
                 )
             else:
-                plain_payload["prompt_references"] = project_prompt_references(
-                    plain_prompt_snapshot,
-                    base_response=plain_payload,
+                payload["prompt_references"] = project_prompt_references(
+                    prompt_snapshot,
+                    base_response=payload,
                     max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
                 )
-        return JSONResponse(content=plain_payload)
+        return JSONResponse(content=payload)
 
     @app.get(
         f"{prefix}/terms",
@@ -2084,70 +1872,66 @@ def _register_routes(app: FastAPI) -> None:
         Without the header the response is byte-identical to the published
         32-finding, seven-key document.
         """
-        await _require_active_device(request, device)
-        matcher_basis = request.headers.get("X-WuwaTerm-Matcher-Basis")
-        use_matcher_basis = body.review_version == "review-v2" and matcher_basis == "1"
-        if body.review_version == "review-v2" and matcher_basis not in (None, "1"):
-            raise ApiError(
-                ERROR_INVALID_REQUEST, "matcher basis capability is not valid"
+        async with _active_device_window(request, device):
+            matcher_basis = request.headers.get("X-WuwaTerm-Matcher-Basis")
+            use_matcher_basis = body.review_version == "review-v2" and matcher_basis == "1"
+            if body.review_version == "review-v2" and matcher_basis not in (None, "1"):
+                raise ApiError(
+                    ERROR_INVALID_REQUEST, "matcher basis capability is not valid"
+                )
+            features = _review_features(request, body.review_version)
+            resolutions = [
+                {"mention_id": d["mention_id"], "choice": d["choice"]}
+                if (d := item.model_dump()).get("choice") == "not_a_term"
+                else d
+                for item in (body.resolutions or ())
+            ]
+            alignments = (
+                [item.model_dump() for item in body.alignments]
+                if body.alignments is not None
+                else None
             )
-        features = _review_features(request, body.review_version)
-        resolutions = []
-        for item in body.resolutions or ():
-            dumped = item.model_dump()
-            if dumped.get("choice") == "not_a_term":
-                dumped = {
-                    "mention_id": dumped["mention_id"],
-                    "choice": dumped["choice"],
-                }
-            resolutions.append(dumped)
-        alignments = (
-            [item.model_dump() for item in body.alignments]
-            if body.alignments is not None
-            else None
-        )
-        resolution_context = (
-            body.resolution_context.model_dump(exclude_unset=True)
-            if body.resolution_context is not None
-            else None
-        )
-        try:
-            report = await asyncio.to_thread(
-                review_pair,
-                request.app.state.term_service,
-                body.source,
-                body.target,
-                body.direction,
-                tuple(resolutions),
-                review_version=body.review_version,
-                alignments=alignments,
-                resolution_context=resolution_context,
-                require_matcher_revision=use_matcher_basis,
-                ambiguous_mentions=REVIEW_FEATURE_AMBIGUOUS_MENTION in features,
+            resolution_context = (
+                body.resolution_context.model_dump(exclude_unset=True)
+                if body.resolution_context is not None
+                else None
             )
-        except ReviewRequestError as exc:
-            raise ApiError(exc.code, exc.message)
-        projected = project_review_report(
-            report,
-            _request_id(request),
-            max_findings=(
-                REVIEW_DENSE_MAX_FINDINGS
-                if REVIEW_FEATURE_DENSE in features
-                else REVIEW_MAX_FINDINGS
-            ),
-            include_reason=REVIEW_FEATURE_REASON in features,
-        )
-        if not use_matcher_basis:
-            projected.pop("matcher_revision", None)
-        findings = projected["findings"]
-        LOGGER.info(
-            "review device=%s findings=%s truncated=%s request_id=%s",
-            redact_id(device.device_id),
-            len(findings) if isinstance(findings, list) else 0,
-            projected["truncated"],
-            _request_id(request),
-        )
-        await _require_active_device(request, device, serve_on_store_error=True)
+            try:
+                report = await asyncio.to_thread(
+                    review_pair,
+                    request.app.state.term_service,
+                    body.source,
+                    body.target,
+                    body.direction,
+                    tuple(resolutions),
+                    review_version=body.review_version,
+                    alignments=alignments,
+                    resolution_context=resolution_context,
+                    require_matcher_revision=use_matcher_basis,
+                    ambiguous_mentions=REVIEW_FEATURE_AMBIGUOUS_MENTION in features,
+                )
+            except ReviewRequestError as exc:
+                raise ApiError(exc.code, exc.message)
+            projected = project_review_report(
+                report,
+                _request_id(request),
+                max_findings=(
+                    REVIEW_DENSE_MAX_FINDINGS
+                    if REVIEW_FEATURE_DENSE in features
+                    else REVIEW_MAX_FINDINGS
+                ),
+                include_reason=REVIEW_FEATURE_REASON in features,
+            )
+            if not use_matcher_basis:
+                projected.pop("matcher_revision", None)
+            findings = projected["findings"]
+            LOGGER.info(
+                "review device=%s findings=%s truncated=%s request_id=%s",
+                redact_id(device.device_id),
+                len(findings) if isinstance(findings, list) else 0,
+                projected["truncated"],
+                _request_id(request),
+            )
         headers = (
             {"X-WuwaTerm-Review-Features": ",".join(sorted(features))}
             if features
@@ -2206,30 +1990,29 @@ def _register_routes(app: FastAPI) -> None:
                 ERROR_INVALID_REQUEST,
                 f"{CAPABILITY_HYBRID_RAG} capability is not enabled",
             )
-        await _require_active_device(request, device)
-        try:
-            result = await asyncio.to_thread(
-                query_domain_knowledge,
-                request.app.state.term_service,
-                request.app.state.knowledge_runtime,
-                body.query,
-                top_k=body.top_k,
-                mode=body.mode,
-                categories=body.categories,
-                hybrid_rag_available=False,
+        async with _active_device_window(request, device):
+            try:
+                result = await asyncio.to_thread(
+                    query_domain_knowledge,
+                    request.app.state.term_service,
+                    request.app.state.knowledge_runtime,
+                    body.query,
+                    top_k=body.top_k,
+                    mode=body.mode,
+                    categories=body.categories,
+                    hybrid_rag_available=False,
+                )
+            except KnowledgeUnavailableError:
+                raise ApiError(ERROR_KNOWLEDGE_UNAVAILABLE)
+            except ValueError as exc:
+                raise ApiError(ERROR_INVALID_REQUEST, str(exc))
+            LOGGER.info(
+                "knowledge query device=%s mode=%s hits=%s request_id=%s",
+                redact_id(device.device_id),
+                result.mode_used,
+                len(result.hits),
+                _request_id(request),
             )
-        except KnowledgeUnavailableError:
-            raise ApiError(ERROR_KNOWLEDGE_UNAVAILABLE)
-        except ValueError as exc:
-            raise ApiError(ERROR_INVALID_REQUEST, str(exc))
-        LOGGER.info(
-            "knowledge query device=%s mode=%s hits=%s request_id=%s",
-            redact_id(device.device_id),
-            result.mode_used,
-            len(result.hits),
-            _request_id(request),
-        )
-        await _require_active_device(request, device, serve_on_store_error=True)
         return _build_bounded_knowledge_query_response(_request_id(request), result)
 
     @app.post(
@@ -2262,58 +2045,43 @@ def _register_routes(app: FastAPI) -> None:
                     ERROR_INPUT_TOO_LONG,
                     f"{name} exceeds {SEMANTIC_MAX_SIDE_SCALARS} Unicode scalars",
                 )
-        await _require_active_device(request, device)
-        before = (
-            None
-            if body.context is None
-            else ContextBefore(
-                source=body.context.before.source, target=body.context.before.target
+        async with _active_device_window(request, device):
+            before = (
+                None
+                if body.context is None
+                else ContextBefore(
+                    source=body.context.before.source, target=body.context.before.target
+                )
             )
-        )
-        job = SemanticReviewJob(
-            source=body.source,
-            target=body.target,
-            direction=body.direction,
-            explain_language=body.explain_language,
-            context_before=before,
-            precedents=_precedents(body.precedents),
-        )
-        # Known before the model call and worth recording before it: a request
-        # refused at the time budget never returns the direction it was given.
-        set_direction(direction_from_target(body.direction))
-        set_stage(STAGE_PREPARE_TERMS)
-        outcome = await semantic_review_async(
-            request.app.state.term_service,
-            request.app.state.translator,
-            job,
-            request_id=_request_id(request),
-            before_llm_call=_device_llm_guard(request, device),
-            offload=asyncio.to_thread,
-        )
-        if outcome.error_code is not None:
-            await _abort_if_request_deadline_expired(outcome)
-        set_stage(STAGE_POSTPROCESS)
-        # Lengths, counts and status only: neither text is ever logged.
-        LOGGER.info(
-            "semantic review device=%s source_len=%s target_len=%s status=%s"
-            " issues=%s dropped_unanchored=%s error=%s review_version=%s"
-            " request_id=%s",
-            redact_id(device.device_id),
-            len(body.source),
-            len(body.target),
-            outcome.status or "-",
-            outcome.issue_count,
-            outcome.dropped_unanchored,
-            outcome.error_code or "-",
-            SEMANTIC_REVIEW_VERSION,
-            _request_id(request),
-        )
-        if outcome.error_code is not None or outcome.data is None:
-            _log_llm_failure_diagnostic(request, outcome)
-            raise ApiError(outcome.error_code or ERROR_INTERNAL)
-        await _require_active_device(request, device, serve_on_store_error=True)
-        # The engine measured these exact bytes against the byte budget, so
-        # they are served as they are rather than re-encoded.
+            job = SemanticReviewJob(
+                source=body.source,
+                target=body.target,
+                direction=body.direction,
+                explain_language=body.explain_language,
+                context_before=before,
+                precedents=_precedents(body.precedents),
+            )
+            set_direction(direction_from_target(body.direction))
+            set_stage(STAGE_PREPARE_TERMS)
+            outcome = await semantic_review_async(
+                request.app.state.term_service,
+                request.app.state.translator,
+                job,
+                request_id=_request_id(request),
+                before_llm_call=_device_llm_guard(request, device),
+                offload=asyncio.to_thread,
+            )
+            await _finish_llm_stage(outcome, is_error=outcome.error_code is not None)
+            LOGGER.info(
+                "semantic review device=%s source_len=%s target_len=%s status=%s"
+                " issues=%s dropped_unanchored=%s error=%s review_version=%s"
+                " request_id=%s",
+                redact_id(device.device_id), len(body.source), len(body.target),
+                outcome.status or "-", outcome.issue_count, outcome.dropped_unanchored,
+                outcome.error_code or "-", SEMANTIC_REVIEW_VERSION, _request_id(request),
+            )
+            if outcome.error_code is not None or outcome.data is None:
+                _raise_if_llm_error(request, outcome, outcome.error_code)
         return Response(content=outcome.data, media_type="application/json")
 
     @app.post(
@@ -2361,28 +2129,24 @@ def _register_routes(app: FastAPI) -> None:
                 f"segments exceed {STRUCTURE_CHECK_MAX_TOTAL_SCALARS} Unicode scalars"
                 " in total",
             )
-        await _require_active_device(request, device)
-        results = await asyncio.to_thread(
-            check_structure,
-            tuple(
-                StructureCheckSegment(
-                    segment_id=item.segment_id, source=item.source, target=item.target
-                )
-                for item in body.segments
-            ),
-        )
-        # Counts only: neither text is ever logged.
-        LOGGER.info(
-            "structure check device=%s segments=%s scalars=%s findings=%s"
-            " omitted=%s request_id=%s",
-            redact_id(device.device_id),
-            len(results),
-            total,
-            sum(len(result.findings) for result in results),
-            sum(result.omitted_findings for result in results),
-            _request_id(request),
-        )
-        await _require_active_device(request, device, serve_on_store_error=True)
+        async with _active_device_window(request, device):
+            results = await asyncio.to_thread(
+                check_structure,
+                tuple(
+                    StructureCheckSegment(
+                        segment_id=item.segment_id, source=item.source, target=item.target
+                    )
+                    for item in body.segments
+                ),
+            )
+            LOGGER.info(
+                "structure check device=%s segments=%s scalars=%s findings=%s"
+                " omitted=%s request_id=%s",
+                redact_id(device.device_id), len(results), total,
+                sum(len(result.findings) for result in results),
+                sum(result.omitted_findings for result in results),
+                _request_id(request),
+            )
         return StructureCheckResponseBody(
             request_id=_request_id(request),
             check_version="structure-check-v1",

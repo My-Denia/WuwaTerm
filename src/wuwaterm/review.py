@@ -275,105 +275,74 @@ def _validate_direction(direction: object) -> str:
     return direction
 
 
-def _coerce_resolution(item: object) -> ReviewResolution:
-    if isinstance(item, ReviewResolution):
-        resolution = item
-    elif isinstance(item, dict):
-        mention_id_value = item.get("mention_id")
-        choice = item.get("choice")
-        if not isinstance(mention_id_value, str) or not mention_id_value:
-            raise ReviewRequestError(
-                "invalid_request", "resolution mention_id is required"
-            )
-        if choice not in {CHOICE_OFFICIAL_PAIR, CHOICE_NOT_A_TERM}:
-            raise ReviewRequestError(
-                "invalid_request", "resolution choice is not valid"
-            )
-        allowed = (
-            {"mention_id", "choice", "zh", "en"}
-            if choice == CHOICE_OFFICIAL_PAIR
-            else {"mention_id", "choice"}
-        )
-        if set(item) != allowed:
-            raise ReviewRequestError("invalid_request", "resolution keys are not valid")
-        zh = item.get("zh") if choice == CHOICE_OFFICIAL_PAIR else None
-        en = item.get("en") if choice == CHOICE_OFFICIAL_PAIR else None
-        if choice == CHOICE_OFFICIAL_PAIR and (
-            not isinstance(zh, str) or not zh or not isinstance(en, str) or not en
-        ):
-            raise ReviewRequestError(
-                "invalid_request", "official_pair requires zh and en"
-            )
-        resolution = ReviewResolution(
-            mention_id=mention_id_value, choice=choice, zh=zh, en=en
-        )
-    else:
-        raise ReviewRequestError("invalid_request", "resolution is not valid")
-    if resolution.choice == CHOICE_OFFICIAL_PAIR and (
-        not resolution.zh or not resolution.en
-    ):
-        raise ReviewRequestError("invalid_request", "official_pair requires zh and en")
-    if resolution.choice not in {CHOICE_OFFICIAL_PAIR, CHOICE_NOT_A_TERM}:
-        raise ReviewRequestError("invalid_request", "resolution choice is not valid")
-    if not resolution.mention_id:
-        raise ReviewRequestError("invalid_request", "resolution mention_id is required")
-    return resolution
-
-
-def _coerce_resolution_v2(item: object) -> ReviewResolution:
-    if not isinstance(item, dict):
-        raise ReviewRequestError("invalid_request", "resolution is not valid")
+def _validate_resolution_dict(
+    item: dict[object, object], official_keys: set[str]
+) -> tuple[str, str]:
     mention_id_value = item.get("mention_id")
     choice = item.get("choice")
     if not isinstance(mention_id_value, str) or not mention_id_value:
         raise ReviewRequestError("invalid_request", "resolution mention_id is required")
     if choice not in {CHOICE_OFFICIAL_PAIR, CHOICE_NOT_A_TERM}:
         raise ReviewRequestError("invalid_request", "resolution choice is not valid")
-    allowed = (
-        {"mention_id", "choice", "candidate_id"}
-        if choice == CHOICE_OFFICIAL_PAIR
-        else {"mention_id", "choice"}
-    )
+    allowed = official_keys if choice == CHOICE_OFFICIAL_PAIR else {"mention_id", "choice"}
     if set(item) != allowed:
         raise ReviewRequestError("invalid_request", "resolution keys are not valid")
-    candidate_id = item.get("candidate_id")
+    return mention_id_value, choice
+
+
+def _coerce_resolution(item: object) -> ReviewResolution:
+    if isinstance(item, ReviewResolution):
+        if not item.mention_id:
+            raise ReviewRequestError("invalid_request", "resolution mention_id is required")
+        if item.choice not in {CHOICE_OFFICIAL_PAIR, CHOICE_NOT_A_TERM}:
+            raise ReviewRequestError("invalid_request", "resolution choice is not valid")
+        if item.choice == CHOICE_OFFICIAL_PAIR and (not item.zh or not item.en):
+            raise ReviewRequestError("invalid_request", "official_pair requires zh and en")
+        return item
+    if not isinstance(item, dict):
+        raise ReviewRequestError("invalid_request", "resolution is not valid")
+    mention_id_value, choice = _validate_resolution_dict(
+        item, {"mention_id", "choice", "zh", "en"}
+    )
+    zh = item.get("zh") if choice == CHOICE_OFFICIAL_PAIR else None
+    en = item.get("en") if choice == CHOICE_OFFICIAL_PAIR else None
+    if choice == CHOICE_OFFICIAL_PAIR and (
+        not isinstance(zh, str) or not zh or not isinstance(en, str) or not en
+    ):
+        raise ReviewRequestError("invalid_request", "official_pair requires zh and en")
+    return ReviewResolution(mention_id=mention_id_value, choice=choice, zh=zh, en=en)
+
+
+def _coerce_resolution_v2(item: object) -> ReviewResolution:
+    if not isinstance(item, dict):
+        raise ReviewRequestError("invalid_request", "resolution is not valid")
+    mention_id_value, choice = _validate_resolution_dict(
+        item, {"mention_id", "choice", "candidate_id"}
+    )
+    candidate_id = item.get("candidate_id") if choice == CHOICE_OFFICIAL_PAIR else None
     if choice == CHOICE_OFFICIAL_PAIR and (
         not isinstance(candidate_id, str) or not candidate_id
     ):
-        raise ReviewRequestError(
-            "invalid_request", "official_pair requires candidate_id"
-        )
+        raise ReviewRequestError("invalid_request", "official_pair requires candidate_id")
     return ReviewResolution(
-        mention_id=mention_id_value,
-        choice=choice,
-        candidate_id=candidate_id if choice == CHOICE_OFFICIAL_PAIR else None,
+        mention_id=mention_id_value, choice=choice, candidate_id=candidate_id
     )
 
 
 def _coerce_resolution_context(item: object) -> ReviewResolutionContext:
     base = {"source_revision", "rule_version", "dictionary_revision"}
-    allowed = (base, base | {"matcher_revision"})
-    if not isinstance(item, dict) or set(item) not in allowed:
+    if not isinstance(item, dict) or set(item) not in (base, base | {"matcher_revision"}):
         raise ReviewRequestError("invalid_request", "resolution_context is not valid")
-    source_revision = item["source_revision"]
-    rule_version = item["rule_version"]
-    dictionary_revision = item["dictionary_revision"]
     matcher = item.get("matcher_revision")
     if "matcher_revision" in item and (not isinstance(matcher, str) or not matcher):
         raise ReviewRequestError("invalid_request", "resolution_context is not valid")
-    if (
-        not isinstance(source_revision, str)
-        or not source_revision
-        or not isinstance(rule_version, str)
-        or not rule_version
-        or not isinstance(dictionary_revision, str)
-        or not dictionary_revision
-    ):
+    values = tuple(item[key] for key in ("source_revision", "rule_version", "dictionary_revision"))
+    if any(not isinstance(val, str) or not val for val in values):
         raise ReviewRequestError("invalid_request", "resolution_context is not valid")
     return ReviewResolutionContext(
-        source_revision=source_revision,
-        rule_version=rule_version,
-        dictionary_revision=dictionary_revision,
+        source_revision=values[0],
+        rule_version=values[1],
+        dictionary_revision=values[2],
         matcher_revision=matcher if isinstance(matcher, str) else None,
     )
 
@@ -636,26 +605,24 @@ class _ReviewIndex:
                         _TermSpan(start=start, end=end, source=surface, order=order)
                     )
 
-        if not spans:
-            return []
+        return _select_non_overlapping_spans(spans)
 
-        selected: list[_TermSpan] = []
-        occupied: list[tuple[int, int]] = []
-        for span in sorted(
-            spans,
-            key=lambda item: (
-                -(item.end - item.start),
-                item.order,
-                item.start,
-                item.source,
-            ),
-        ):
-            if any(span.start < end and start < span.end for start, end in occupied):
-                continue
-            selected.append(span)
-            occupied.append((span.start, span.end))
-        selected.sort(key=lambda item: (item.start, -item.end, item.source))
-        return selected
+
+def _select_non_overlapping_spans(spans: list[_TermSpan]) -> list[_TermSpan]:
+    if not spans:
+        return []
+    selected: list[_TermSpan] = []
+    occupied: list[tuple[int, int]] = []
+    for span in sorted(
+        spans,
+        key=lambda item: (-(item.end - item.start), item.order, item.start, item.source),
+    ):
+        if any(span.start < end and start < span.end for start, end in occupied):
+            continue
+        selected.append(span)
+        occupied.append((span.start, span.end))
+    selected.sort(key=lambda item: (item.start, -item.end, item.source))
+    return selected
 
 
 def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
@@ -784,9 +751,7 @@ def _v2_one_character_eligible(
     """
     if len(surface) != 1:
         return True
-    winner = min(
-        entries, key=lambda entry: CATEGORY_ORDER.get(entry.category, 999)
-    )
+    winner = _winning_entry(entries)
     return (
         surface == winner.zh
         and winner.category == "resonator"
@@ -949,23 +914,7 @@ def _collect_mentions(
                             )
                         )
                     start = source.find(inflected, start + 1)
-    selected: list[_TermSpan] = []
-    occupied: list[tuple[int, int]] = []
-    for span in sorted(
-        spans,
-        key=lambda item: (
-            -(item.end - item.start),
-            item.order,
-            item.start,
-            item.source,
-        ),
-    ):
-        if any(span.start < end and start < span.end for start, end in occupied):
-            continue
-        selected.append(span)
-        occupied.append((span.start, span.end))
-    selected.sort(key=lambda item: (item.start, -item.end, item.source))
-    return selected
+    return _select_non_overlapping_spans(spans)
 
 
 def _candidates_for(
@@ -1623,6 +1572,41 @@ def _next_unused(
     return None
 
 
+def _term_finding(
+    finding_id: str,
+    source_span: ReviewSpan,
+    candidates: tuple[ReviewCandidate, ...],
+    verdict: str,
+    *,
+    target: str = "",
+    span: tuple[int, int] | None = None,
+    reason: str | None = None,
+) -> ReviewFinding:
+    return ReviewFinding(
+        id=finding_id,
+        verdict=verdict,
+        rule_id=RULE_TERM_PAIR,
+        source_span=source_span,
+        target_span=_span_at(target, span[0], span[1]) if span is not None else None,
+        candidates=candidates,
+        reason=reason,
+    )
+
+
+def _first_mismatch_span(
+    in_region: dict[str, list[tuple[int, int]]],
+    chosen_form: str,
+    used_target: set[tuple[int, int]] | None = None,
+) -> tuple[int, int] | None:
+    for form, hits in in_region.items():
+        if form == chosen_form or not hits:
+            continue
+        found = hits[0] if used_target is None else _next_unused(hits, used_target)
+        if found is not None:
+            return found
+    return None
+
+
 def _judge_mention(
     *,
     source: str,
@@ -1637,67 +1621,49 @@ def _judge_mention(
 ) -> ReviewFinding:
     finding_id = mention_id(mention.start, mention.end, mention.source)
     source_span = _span_at(source, mention.start, mention.end)
+
+    def finding(verdict: str, span: tuple[int, int] | None = None) -> ReviewFinding:
+        return _term_finding(finding_id, source_span, candidates, verdict, target=target, span=span)
+
     source_index = _sentence_index(source_sentences, mention.start)
-    corresponding: tuple[int, int] | None = None
-    if (
-        source_index is not None
-        and target_sentences
-        and source_index < len(target_sentences)
-    ):
-        corresponding = target_sentences[source_index]
+    corresponding = (
+        target_sentences[source_index]
+        if source_index is not None and source_index < len(target_sentences)
+        else None
+    )
 
     if resolution is not None and resolution.choice == CHOICE_NOT_A_TERM:
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_NOT_EVALUATED,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=None,
-            candidates=candidates,
-        )
+        return finding(VERDICT_NOT_EVALUATED)
 
     selected: ReviewCandidate | None = None
     if resolution is not None and resolution.choice == CHOICE_OFFICIAL_PAIR:
-        for candidate in candidates:
-            if candidate.zh == resolution.zh and candidate.en == resolution.en:
-                selected = candidate
-                break
+        selected = next(
+            (c for c in candidates if c.zh == resolution.zh and c.en == resolution.en),
+            None,
+        )
         if selected is None:
             raise ReviewRequestError(
-                "invalid_request",
-                "official_pair is not a candidate of this mention",
+                "invalid_request", "official_pair is not a candidate of this mention"
             )
 
     forms = (
         (_official_form(selected, direction),)
         if selected is not None
-        else tuple(
-            dict.fromkeys(
-                _official_form(candidate, direction) for candidate in candidates
-            )
-        )
+        else _candidate_forms(candidates, direction)
     )
-
     if corresponding is None:
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_NOT_EVALUATED,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=None,
-            candidates=candidates,
-        )
+        return finding(VERDICT_NOT_EVALUATED)
 
     lo, hi = corresponding
     region = target[lo:hi]
     in_region: dict[str, list[tuple[int, int]]] = {}
     appearing: list[str] = []
     for form in forms:
-        local = []
-        for start, end in _find_occurrences(region, form):
-            absolute = (lo + start, lo + end)
-            if _span_available(absolute, used_target):
-                local.append(absolute)
+        local = [
+            (lo + start, lo + end)
+            for start, end in _find_occurrences(region, form)
+            if _span_available((lo + start, lo + end), used_target)
+        ]
         in_region[form] = local
         if local:
             appearing.append(form)
@@ -1707,85 +1673,28 @@ def _judge_mention(
         hit = _next_unused(in_region.get(chosen_form, ()), used_target)
         if hit is not None:
             used_target.add(hit)
-            return ReviewFinding(
-                id=finding_id,
-                verdict=VERDICT_VERIFIED,
-                rule_id=RULE_TERM_PAIR,
-                source_span=source_span,
-                target_span=_span_at(target, hit[0], hit[1]),
-                candidates=candidates,
-            )
+            return finding(VERDICT_VERIFIED, hit)
         if _elsewhere_has_form(target, corresponding, forms):
-            return ReviewFinding(
-                id=finding_id,
-                verdict=VERDICT_NOT_EVALUATED,
-                rule_id=RULE_TERM_PAIR,
-                source_span=source_span,
-                target_span=None,
-                candidates=candidates,
-            )
-        mismatch = None
-        for form, hits in in_region.items():
-            if form == chosen_form:
-                continue
-            mismatch = _next_unused(hits, used_target)
-            if mismatch is not None:
-                break
-        target_span = (
-            _span_at(target, mismatch[0], mismatch[1]) if mismatch is not None else None
-        )
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_CONFLICT,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=target_span,
-            candidates=candidates,
+            return finding(VERDICT_NOT_EVALUATED)
+        return finding(
+            VERDICT_CONFLICT, _first_mismatch_span(in_region, chosen_form, used_target)
         )
 
     if len(appearing) > 1:
         hit = _next_unused(in_region[appearing[0]], used_target)
         if hit is not None:
             used_target.add(hit)
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_NEEDS_REVIEW,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=_span_at(target, hit[0], hit[1]) if hit is not None else None,
-            candidates=candidates,
-        )
+        return finding(VERDICT_NEEDS_REVIEW, hit)
 
     if appearing:
         hit = _next_unused(in_region[appearing[0]], used_target)
         if hit is not None:
             used_target.add(hit)
-            return ReviewFinding(
-                id=finding_id,
-                verdict=VERDICT_VERIFIED,
-                rule_id=RULE_TERM_PAIR,
-                source_span=source_span,
-                target_span=_span_at(target, hit[0], hit[1]),
-                candidates=candidates,
-            )
+            return finding(VERDICT_VERIFIED, hit)
 
     if _elsewhere_has_form(target, corresponding, forms):
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_NOT_EVALUATED,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=None,
-            candidates=candidates,
-        )
-    return ReviewFinding(
-        id=finding_id,
-        verdict=VERDICT_NEEDS_REVIEW,
-        rule_id=RULE_TERM_PAIR,
-        source_span=source_span,
-        target_span=None,
-        candidates=candidates,
-    )
+        return finding(VERDICT_NOT_EVALUATED)
+    return finding(VERDICT_NEEDS_REVIEW)
 
 
 def _lowercase_ordinary_hit(
@@ -1936,26 +1845,22 @@ def _judge_mention_v2(
     finding_id = _span_mention_id(source, mention.start, mention.end)
     source_span = _span_at(source, mention.start, mention.end)
 
-    def not_evaluated(reason: str) -> ReviewFinding:
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_NOT_EVALUATED,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=None,
-            candidates=candidates,
-            reason=reason,
+    def finding(
+        verdict: str, span: tuple[int, int] | None = None, *, reason: str | None = None
+    ) -> ReviewFinding:
+        return _term_finding(
+            finding_id, source_span, candidates, verdict,
+            target=target, span=span, reason=reason,
         )
 
     if resolution is not None and resolution.choice == CHOICE_NOT_A_TERM:
-        return not_evaluated(REASON_NOT_A_TERM)
+        return finding(VERDICT_NOT_EVALUATED, reason=REASON_NOT_A_TERM)
 
     selected: ReviewCandidate | None = None
     if resolution is not None and resolution.choice == CHOICE_OFFICIAL_PAIR:
-        for candidate in candidates:
-            if candidate.candidate_id == resolution.candidate_id:
-                selected = candidate
-                break
+        selected = next(
+            (c for c in candidates if c.candidate_id == resolution.candidate_id), None
+        )
         if selected is None:
             raise ReviewRequestError(
                 "invalid_request",
@@ -1963,37 +1868,21 @@ def _judge_mention_v2(
             )
 
     if resolution is None and automatic_term_excluded:
-        # The official corpus uses this exact surface as an ordinary word, so
-        # its automatic discovery asserts no terminology constraint: the
-        # finding stays, with every candidate, but nothing is evaluated and
-        # no target span is claimed. An explicit official_pair resolution
-        # runs the authoritative check above; not_a_term is user intent.
-        return not_evaluated(REASON_ORDINARY_WORD)
+        return finding(VERDICT_NOT_EVALUATED, reason=REASON_ORDINARY_WORD)
 
     forms = _asserted_forms(candidates, direction, resolution, automatic_term_excluded)
     occurrences = occurrence_model.occurrences(mention.source, candidates, forms)
 
     if corresponding is None:
-        return not_evaluated(REASON_NO_TARGET_REGION)
-
+        return finding(VERDICT_NOT_EVALUATED, reason=REASON_NO_TARGET_REGION)
     if ambiguous_repeat:
-        # Decided on the forms the mention asserts, a selected pair included:
-        # a confirmed conflict on a translation that is in fact correct is
-        # the outcome to avoid, so a selection does not lift the guard.
-        return not_evaluated(REASON_AMBIGUOUS_REPEAT)
+        return finding(VERDICT_NOT_EVALUATED, reason=REASON_AMBIGUOUS_REPEAT)
 
     lo, hi = corresponding
     in_region: dict[str, list[tuple[int, int]]] = {}
     appearing: list[str] = []
     for form in forms:
-        # Qualify against the full text, then retain whole occurrences in
-        # the mapped range. Arbitrary character alignments remain valid;
-        # their edges simply cannot manufacture new English word boundaries.
-        local = [
-            (start, end)
-            for start, end in occurrences(target, form)
-            if lo <= start and end <= hi
-        ]
+        local = [span for span in occurrences(target, form) if lo <= span[0] and span[1] <= hi]
         in_region[form] = local
         if local:
             appearing.append(form)
@@ -2001,117 +1890,83 @@ def _judge_mention_v2(
     if selected is not None:
         chosen_form = _official_form(selected, direction)
         if assigned is not None:
-            return ReviewFinding(
-                id=finding_id,
-                verdict=VERDICT_VERIFIED,
-                rule_id=RULE_TERM_PAIR,
-                source_span=source_span,
-                target_span=_span_at(target, assigned[0], assigned[1]),
-                candidates=candidates,
-            )
+            return finding(VERDICT_VERIFIED, assigned)
         if in_region.get(chosen_form):
-            # The region does spell the selected pair, but the occurrence was
-            # needed by a mention whose claim came first. Crediting it twice
-            # would be wrong and blaming the translation would be worse.
-            return ReviewFinding(
-                id=finding_id,
-                verdict=VERDICT_NEEDS_REVIEW,
-                rule_id=RULE_TERM_PAIR,
-                source_span=source_span,
-                target_span=None,
-                candidates=candidates,
-            )
+            return finding(VERDICT_NEEDS_REVIEW)
         qualified_spans = [
-            (start, end)
-            for start, end in _target_occurrences(candidates, direction, forms)(
-                target, chosen_form
-            )
-            if lo <= start and end <= hi
+            span
+            for span in _target_occurrences(candidates, direction, forms)(target, chosen_form)
+            if lo <= span[0] and span[1] <= hi
         ]
         if qualified_spans:
-            # The selected form is spelled in the region but is not available:
-            # it sits inside a longer form. When that longer form is one this
-            # review knows from the source, the shorter term is genuinely
-            # missing and the conflict stands; when only the dictionary has it,
-            # the text may be naming that other term, so the finding is left
-            # for a reader.
             enclosed_by_mention = any(
                 occurrence_model.claimed_by_mention(span, mention.source, candidates)
                 for span in qualified_spans
             )
-            return ReviewFinding(
-                id=finding_id,
-                verdict=(
-                    VERDICT_CONFLICT
-                    if enclosed_by_mention
-                    else VERDICT_NEEDS_REVIEW
-                ),
-                rule_id=RULE_TERM_PAIR,
-                source_span=source_span,
-                target_span=None,
-                candidates=candidates,
-            )
+            return finding(VERDICT_CONFLICT if enclosed_by_mention else VERDICT_NEEDS_REVIEW)
         if _elsewhere_has_form(target, corresponding, forms, occurrences=occurrences):
-            return not_evaluated(REASON_FOUND_OUTSIDE_REGION)
-        mismatch: tuple[int, int] | None = None
-        for form, hits in in_region.items():
-            if form == chosen_form:
-                continue
-            if hits:
-                mismatch = hits[0]
-                break
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_CONFLICT,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=(
-                _span_at(target, mismatch[0], mismatch[1])
-                if mismatch is not None
-                else None
-            ),
-            candidates=candidates,
-        )
+            return finding(VERDICT_NOT_EVALUATED, reason=REASON_FOUND_OUTSIDE_REGION)
+        return finding(VERDICT_CONFLICT, _first_mismatch_span(in_region, chosen_form))
 
     if len(appearing) > 1:
-        # An unresolved mention with several official forms in its region
-        # cannot say which meaning the translation used: it reports
-        # needs_review and holds no occurrence, so a single-meaning mention
-        # that needs that span is not starved by it.
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_NEEDS_REVIEW,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=(
-                _span_at(target, in_region[appearing[0]][0][0], in_region[appearing[0]][0][1])
-                if in_region[appearing[0]]
-                else None
-            ),
-            candidates=candidates,
-        )
-
+        first_hits = in_region[appearing[0]]
+        return finding(VERDICT_NEEDS_REVIEW, first_hits[0] if first_hits else None)
     if assigned is not None:
-        return ReviewFinding(
-            id=finding_id,
-            verdict=VERDICT_VERIFIED,
-            rule_id=RULE_TERM_PAIR,
-            source_span=source_span,
-            target_span=_span_at(target, assigned[0], assigned[1]),
-            candidates=candidates,
-        )
-
+        return finding(VERDICT_VERIFIED, assigned)
     if _elsewhere_has_form(target, corresponding, forms, occurrences=occurrences):
-        return not_evaluated(REASON_FOUND_OUTSIDE_REGION)
+        return finding(VERDICT_NOT_EVALUATED, reason=REASON_FOUND_OUTSIDE_REGION)
     if _lowercase_ordinary_hit(target, forms, corresponding, direction, candidates):
-        return not_evaluated(REASON_ORDINARY_WORD)
-    return ReviewFinding(
-        id=finding_id,
-        verdict=VERDICT_NEEDS_REVIEW,
-        rule_id=RULE_TERM_PAIR,
-        source_span=source_span,
-        target_span=None,
-        candidates=candidates,
+        return finding(VERDICT_NOT_EVALUATED, reason=REASON_ORDINARY_WORD)
+    return finding(VERDICT_NEEDS_REVIEW)
+
+
+def _index_resolutions_by_id(
+    resolutions: Sequence[ReviewResolution],
+) -> dict[str, ReviewResolution]:
+    by_id: dict[str, ReviewResolution] = {}
+    for resolution in resolutions:
+        if resolution.mention_id in by_id:
+            raise ReviewRequestError("invalid_request", "duplicate resolution mention_id")
+        by_id[resolution.mention_id] = resolution
+    return by_id
+
+
+def _finalize_review_report(
+    *,
+    source_revision: str,
+    target_revision: str,
+    rule_version: str,
+    dictionary: ReviewDictionary,
+    findings: Sequence[ReviewFinding],
+    by_id: dict[str, ReviewResolution],
+    seen_resolution_ids: set[str],
+    matcher_revision: str | None = None,
+) -> ReviewReport:
+    if set(by_id) - seen_resolution_ids:
+        raise ReviewRequestError(
+            "invalid_request", "resolution mention_id does not match a finding"
+        )
+    evaluated = sum(
+        1
+        for item in findings
+        if item.verdict in {VERDICT_VERIFIED, VERDICT_CONFLICT, VERDICT_NEEDS_REVIEW}
+    )
+    not_evaluated = 1 + sum(
+        1 for item in findings if item.verdict == VERDICT_NOT_EVALUATED
+    )
+    return ReviewReport(
+        source_revision=source_revision,
+        target_revision=target_revision,
+        rule_version=rule_version,
+        matcher_revision=matcher_revision,
+        dictionary=dictionary,
+        coverage=ReviewCoverage(
+            evaluated=evaluated,
+            not_evaluated=not_evaluated,
+            rules=(RULE_TERM_PAIR, RULE_SENTENCE_MEANING),
+        ),
+        findings=tuple(findings),
+        truncated=False,
     )
 
 
@@ -2179,14 +2034,7 @@ def _review_pair_v1(
     used_target: set[tuple[int, int]] = set()
     findings: list[ReviewFinding] = []
     seen_resolution_ids: set[str] = set()
-    by_id: dict[str, ReviewResolution] = {}
-    for resolution in parsed_resolutions:
-        if resolution.mention_id in by_id:
-            raise ReviewRequestError(
-                "invalid_request", "duplicate resolution mention_id"
-            )
-        by_id[resolution.mention_id] = resolution
-
+    by_id = _index_resolutions_by_id(parsed_resolutions)
     for mention in mentions:
         candidates = _candidates_for(surfaces[mention.source])
         finding_id = mention_id(mention.start, mention.end, mention.source)
@@ -2195,44 +2043,20 @@ def _review_pair_v1(
             seen_resolution_ids.add(finding_id)
         findings.append(
             _judge_mention(
-                source=source,
-                target=target,
-                direction=direction,
-                mention=mention,
-                candidates=candidates,
-                source_sentences=source_sentences,
-                target_sentences=target_sentences,
-                used_target=used_target,
-                resolution=mention_resolution,
+                source=source, target=target, direction=direction,
+                mention=mention, candidates=candidates,
+                source_sentences=source_sentences, target_sentences=target_sentences,
+                used_target=used_target, resolution=mention_resolution,
             )
         )
-
-    missing = set(by_id) - seen_resolution_ids
-    if missing:
-        raise ReviewRequestError(
-            "invalid_request", "resolution mention_id does not match a finding"
-        )
-
-    evaluated = sum(
-        1
-        for finding in findings
-        if finding.verdict in {VERDICT_VERIFIED, VERDICT_CONFLICT, VERDICT_NEEDS_REVIEW}
-    )
-    not_evaluated = 1 + sum(
-        1 for finding in findings if finding.verdict == VERDICT_NOT_EVALUATED
-    )
-    return ReviewReport(
+    return _finalize_review_report(
         source_revision=text_revision(source),
         target_revision=text_revision(target),
         rule_version=RULE_VERSION,
         dictionary=dictionary,
-        coverage=ReviewCoverage(
-            evaluated=evaluated,
-            not_evaluated=not_evaluated,
-            rules=(RULE_TERM_PAIR, RULE_SENTENCE_MEANING),
-        ),
-        findings=tuple(findings),
-        truncated=False,
+        findings=findings,
+        by_id=by_id,
+        seen_resolution_ids=seen_resolution_ids,
     )
 
 
@@ -2341,32 +2165,19 @@ def _review_pair_v2(
 
     findings: list[ReviewFinding] = []
     seen_resolution_ids: set[str] = set()
-    by_id: dict[str, ReviewResolution] = {}
-    for resolution in parsed_resolutions:
-        if resolution.mention_id in by_id:
-            raise ReviewRequestError(
-                "invalid_request", "duplicate resolution mention_id"
-            )
-        by_id[resolution.mention_id] = resolution
+    by_id = _index_resolutions_by_id(parsed_resolutions)
 
     # ambiguous-mention-v1: a well-supported ambiguous name is reported as
     # not_evaluated with its candidates. Only an explicit resolution moves it
-    # into the judged set, where it is checked exactly like any other mention;
-    # left alone it asserts nothing, claims nothing and reserves nothing.
+    # into the judged set; left alone it asserts, claims, and reserves nothing.
     unresolved_ambiguous: list[_TermSpan] = []
     if ambiguous_mentions:
         resolved_ambiguous: list[_TermSpan] = []
         for candidate_span in _ambiguous_mention_spans(
-            source,
-            surfaces,
-            mentions,
-            automatic_exclusions,
+            source, surfaces, mentions, automatic_exclusions,
             single_char_resonators=review_index.single_char_resonators,
         ):
-            candidate_id = _span_mention_id(
-                source, candidate_span.start, candidate_span.end
-            )
-            if candidate_id in by_id:
+            if _span_mention_id(source, candidate_span.start, candidate_span.end) in by_id:
                 resolved_ambiguous.append(candidate_span)
             else:
                 unresolved_ambiguous.append(candidate_span)
@@ -2380,50 +2191,28 @@ def _review_pair_v2(
         mention.source: _candidates_for(surfaces[mention.source], include_id=True)
         for mention in mentions
     }
-
-    # What each mention asserts decides what it is judged on, what it claims
-    # in its region, and what it reserves (see _OccurrenceModel).
+    mention_resolutions = [
+        by_id.get(_span_mention_id(source, m.start, m.end)) for m in mentions
+    ]
     asserted = [
         _asserted_forms(
-            candidates_by_surface[mention.source],
-            direction,
-            by_id.get(_span_mention_id(source, mention.start, mention.end)),
+            candidates_by_surface[mention.source], direction, res,
             mention.source in automatic_exclusions,
         )
-        for mention in mentions
+        for mention, res in zip(mentions, mention_resolutions, strict=True)
     ]
-    # Ordinary-word exclusions and dismissed terms keep their surfaces out of
-    # the enclosing-form set: a word the review already treats as prose must
-    # not reserve a span for a term.
-    # A term the reviewer dismissed, or the official corpus uses as an
-    # ordinary word, encloses nothing: 声骸套装 dismissed as prose means the
-    # "Echo Set" the target spells is prose too, so a 声骸 mention may still
-    # answer its own "Echo" inside it.
     unasserted_forms = {
         _official_form(candidate, direction)
-        for mention in mentions
-        if (
-            mention.source in automatic_exclusions
-            or (
-                by_id.get(_span_mention_id(source, mention.start, mention.end))
-                is not None
-                and by_id[
-                    _span_mention_id(source, mention.start, mention.end)
-                ].choice
-                == CHOICE_NOT_A_TERM
-            )
-        )
+        for mention, res in zip(mentions, mention_resolutions, strict=True)
+        if mention.source in automatic_exclusions
+        or (res is not None and res.choice == CHOICE_NOT_A_TERM)
         for candidate in candidates_by_surface[mention.source]
     }
     excluded_dictionary_forms: frozenset[str] | set[str] = (
-        automatic_exclusions | unasserted_forms
-        if unasserted_forms
-        else automatic_exclusions
+        automatic_exclusions | unasserted_forms if unasserted_forms else automatic_exclusions
     )
     target_lookup = (
-        review_index.target_lookup_en
-        if direction == "en"
-        else review_index.target_lookup_zh
+        review_index.target_lookup_en if direction == "en" else review_index.target_lookup_zh
     )
     occurrence_model = _OccurrenceModel(
         target,
@@ -2436,41 +2225,27 @@ def _review_pair_v2(
         dictionary_spans=target_lookup.find_spans(target, excluded_dictionary_forms),
     )
 
-    # Each mapped region decides on its own which occurrence answers which
-    # mention: only the region's own text can say that. Regions never overlap
-    # in the target, so a decision inside one cannot starve another.
     regions = [_mapped_target_range(mention, mappings) for mention in mentions]
     by_region: dict[tuple[int, int], list[int]] = {}
     for index, region in enumerate(regions):
         if region is not None and asserted[index]:
             by_region.setdefault(region, []).append(index)
 
-    claims: list[frozenset[tuple[int, int]]] = [
-        frozenset() for _ in mentions
-    ]
-    for region, indexes in by_region.items():
-        for index in indexes:
-            claims[index] = occurrence_model.claim(
-                mentions[index].source,
-                candidates_by_surface[mentions[index].source],
-                asserted[index],
-                region,
-            )
     ambiguous: set[int] = set()
     for region, indexes in by_region.items():
-        for index, flagged in zip(
-            indexes,
-            _ambiguous_claims([claims[index] for index in indexes]),
-            strict=True,
-        ):
+        region_claims = [
+            occurrence_model.claim(
+                mentions[idx].source,
+                candidates_by_surface[mentions[idx].source],
+                asserted[idx],
+                region,
+            )
+            for idx in indexes
+        ]
+        for idx, flagged in zip(indexes, _ambiguous_claims(region_claims), strict=True):
             if flagged:
-                ambiguous.add(index)
+                ambiguous.add(idx)
 
-    # Allocation: one occurrence per mention, no two the same or overlapping.
-    # A mention whose region already cannot tell its occurrence apart is left
-    # unassessed, and a mention with several official forms present reports
-    # needs_review without holding any, so neither can starve a mention whose
-    # meaning is unambiguous.
     assigned: list[tuple[int, int] | None] = [None] * len(mentions)
     for region, indexes in by_region.items():
         lo, hi = region
@@ -2480,99 +2255,57 @@ def _review_pair_v2(
             if index in ambiguous:
                 continue
             forms = asserted[index]
-            candidates = candidates_by_surface[mentions[index].source]
             available = occurrence_model.occurrences(
-                mentions[index].source, candidates, forms
+                mentions[index].source, candidates_by_surface[mentions[index].source], forms
             )
             per_form = {
-                form: [
-                    span
-                    for span in available(target, form)
-                    if lo <= span[0] and span[1] <= hi
-                ]
+                form: [span for span in available(target, form) if lo <= span[0] and span[1] <= hi]
                 for form in forms
             }
             appearing = [form for form in forms if per_form[form]]
-            if len(appearing) != 1:
-                # Either nothing to take, or several meanings: the judge
-                # reports needs_review and nobody loses a span to it.
-                continue
-            competitors.append(index)
-            competing_spans.append(per_form[appearing[0]])
+            if len(appearing) == 1:
+                competitors.append(index)
+                competing_spans.append(per_form[appearing[0]])
         if not competitors:
             continue
-        allocated = _allocate_occurrences(competing_spans)
-        if allocated is None:
-            # The search budget ran out before a complete assignment was
-            # found. Crediting nothing is the honest outcome: the judge then reports
-            # needs_review instead of inventing an owner for an occurrence.
-            allocated = [None] * len(competing_spans)
+        allocated = _allocate_occurrences(competing_spans) or [None] * len(competing_spans)
         for index, span in zip(competitors, allocated, strict=True):
             assigned[index] = span
 
-    for index, mention in enumerate(mentions):
-        candidates = candidates_by_surface[mention.source]
-        finding_id = _span_mention_id(source, mention.start, mention.end)
-        mention_resolution = by_id.get(finding_id)
+    for index, (mention, mention_resolution) in enumerate(
+        zip(mentions, mention_resolutions, strict=True)
+    ):
         if mention_resolution is not None:
-            seen_resolution_ids.add(finding_id)
+            seen_resolution_ids.add(_span_mention_id(source, mention.start, mention.end))
         findings.append(
             _judge_mention_v2(
-                source=source,
-                target=target,
-                direction=direction,
-                mention=mention,
-                candidates=candidates,
-                corresponding=regions[index],
-                assigned=assigned[index],
-                resolution=mention_resolution,
-                occurrence_model=occurrence_model,
+                source=source, target=target, direction=direction,
+                mention=mention, candidates=candidates_by_surface[mention.source],
+                corresponding=regions[index], assigned=assigned[index],
+                resolution=mention_resolution, occurrence_model=occurrence_model,
                 automatic_term_excluded=mention.source in automatic_exclusions,
                 ambiguous_repeat=index in ambiguous,
             )
         )
 
-    # Reported after every judged mention, so a page that has to drop
-    # findings drops these first.
     for unresolved in unresolved_ambiguous:
         findings.append(
-            ReviewFinding(
-                id=_span_mention_id(source, unresolved.start, unresolved.end),
-                verdict=VERDICT_NOT_EVALUATED,
-                rule_id=RULE_TERM_PAIR,
-                source_span=_span_at(source, unresolved.start, unresolved.end),
-                target_span=None,
-                candidates=_candidates_for(
-                    surfaces[unresolved.source], include_id=True
-                ),
+            _term_finding(
+                _span_mention_id(source, unresolved.start, unresolved.end),
+                _span_at(source, unresolved.start, unresolved.end),
+                _candidates_for(surfaces[unresolved.source], include_id=True),
+                VERDICT_NOT_EVALUATED,
                 reason=REASON_AMBIGUOUS_MENTION,
             )
         )
 
-    if set(by_id) - seen_resolution_ids:
-        raise ReviewRequestError(
-            "invalid_request", "resolution mention_id does not match a finding"
-        )
-
-    evaluated = sum(
-        1
-        for finding in findings
-        if finding.verdict in {VERDICT_VERIFIED, VERDICT_CONFLICT, VERDICT_NEEDS_REVIEW}
-    )
-    not_evaluated = 1 + sum(
-        1 for finding in findings if finding.verdict == VERDICT_NOT_EVALUATED
-    )
-    return ReviewReport(
+    return _finalize_review_report(
         source_revision=current_source_revision,
         target_revision=text_revision(target),
         rule_version=RULE_VERSION_V2,
         matcher_revision=MATCHER_REVISION,
         dictionary=dictionary,
-        coverage=ReviewCoverage(
-            evaluated=evaluated,
-            not_evaluated=not_evaluated,
-            rules=(RULE_TERM_PAIR, RULE_SENTENCE_MEANING),
-        ),
-        findings=tuple(findings),
-        truncated=False,
+        findings=findings,
+        by_id=by_id,
+        seen_resolution_ids=seen_resolution_ids,
     )
