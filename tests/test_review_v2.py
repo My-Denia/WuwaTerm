@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -377,14 +378,23 @@ def test_guarded_paragraph_performance_and_no_form_verdicts(v2_service):
     target = ", ".join(["Jinhsi", "Echo"] * 140) + ". Indeed."
     assert len(source) <= 2000 and len(target) <= 2000
     _differing_counts(source, target)
-    # CPU time, not wall clock: this asserts what the review costs, and the
-    # suite now runs in parallel under coverage instrumentation, where wall
-    # clock measures the scheduler and the trace hooks as much as the review
-    # (1.39 s wall against the same 1.0 s bound on a loaded runner).
+    # CPU time, not wall clock: this asserts what the review costs, and it does
+    # no I/O. The budget is an order of magnitude rather than a tight one
+    # because the defect it pins is one: the guarded-paragraph claim overlap
+    # compared every pair of claims, which turned this 400-mention paragraph
+    # from 0.05 s into 35 s (#265). A ratio against a shorter version of the
+    # same pair cannot stand in for it - the full pair already costs 3.1x the
+    # half one, most of the 4x a quadratic regression would show. What is left
+    # to allow for is the line tracer: PEP 669 arrives in 3.12, so only the
+    # 3.11 leg pays a per-line hook, and the same review costs 44 ms plain,
+    # about 0.3 s under coverage, and 1.06-1.16 s on the two-core runner where
+    # that leg runs three workers wide. 4 s is three times the worst of those
+    # readings and still more than eight times under the regression.
+    budget = 1.0 if sys.gettrace() is None else 4.0
     started = time.process_time()
     perf_report = _pair(v2_service, source, target)
     assert {item.reason for item in perf_report.findings} == {REASON_AMBIGUOUS_REPEAT}
-    assert time.process_time() - started < 1.0
+    assert time.process_time() - started < budget
 
     s2, t2 = "今汐登场。\n\n声骸出现。", "Someone appears. Truly.\n\nSomething appears."
     _differing_counts(s2, t2)
