@@ -736,9 +736,10 @@ def create_app(
     # Two halves of one mechanism, both sized by auth_max_concurrency:
     # `auth_slots` decides ADMISSION without queuing (full -> 429, and no
     # scrypt is ever scheduled), `auth_pool` is the BOUND on how many
-    # credential-store calls actually run at once. See _in_credential_pool for
-    # why neither alone is enough. Threads are created on demand, so an app
-    # that never authenticates never starts one.
+    # credential-store calls actually run at once. See
+    # dependencies.in_credential_pool for why neither alone is enough. Threads
+    # are created on demand, so an app that never authenticates never starts
+    # one.
     app.state.auth_slots = threading.BoundedSemaphore(resolved.auth_max_concurrency)
     app.state.auth_pool = new_credential_pool(resolved.auth_max_concurrency)
 

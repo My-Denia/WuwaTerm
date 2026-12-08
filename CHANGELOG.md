@@ -15,7 +15,7 @@ does not distribute generated game data or generated SQLite databases.
   (`/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`,
   `/v1/semantic-reviews`, `/v1/structure-checks`) — while the guards they depend
   on move to `src/wuwaterm_api/dependencies.py` and the sanitized request record
-  to `src/wuwaterm_api/request_record.py`. `app.py` (845 lines) is now the app
+  to `src/wuwaterm_api/request_record.py`. `app.py` (849 lines) is now the app
   factory, the middleware stack, the error envelope's handlers, the OpenAPI
   client limits and the route mounting, and it imports the routers rather than
   declaring them. Every path, method, tag, scope, rate limit, error code,
@@ -25,7 +25,8 @@ does not distribute generated game data or generated SQLite databases.
   the middleware classes keep their import paths; callers that imported a wire
   model through `wuwaterm_api.app` import it from `wuwaterm_api.schemas`, which
   is where it is defined. `scripts/check_package_artifacts.py` now also requires
-  the five new modules in both artifacts.
+  the seven new files (`dependencies.py`, `request_record.py`,
+  `routes/__init__.py` and the four route modules) in both artifacts.
 
 ### Targeted Review And Repair Preview
 

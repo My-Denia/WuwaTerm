@@ -8,7 +8,7 @@ below the routes and above the credential store.
 
 It is separate from :mod:`wuwaterm_api.app` on purpose: the app factory mounts
 the routers, so a route that imported the factory would be a cycle. Everything
-here is written against ``request.app.state``; the device store, the two
+here is written against ``request.app.state``; the device store, the three
 rate-limit windows, the LLM call budget and the bounded credential pool are all
 created by ``create_app`` and nothing in this module builds them.
 

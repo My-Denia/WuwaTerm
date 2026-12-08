@@ -264,7 +264,7 @@ translation logic of its own.
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
 | Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `review`) |
-| Request guards | Device verification and revocation windows, the two per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
+| Request guards | Device verification and revocation windows, the three per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
 | Request record | The server-minted correlation id and the one sanitized completion record per request | `src/wuwaterm_api/request_record.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
 | Prometheus exposition | The loopback-only scrape body: integer counters in the 0.0.4 text format, the address and forwarding-header test that guards it, and nothing caller-supplied | `src/wuwaterm_api/metrics.py` |
@@ -441,14 +441,14 @@ shared model slot. Unguarded legacy hooks remain supported.
 Observed edges (static imports among shipped modules):
 
 - `wuwaterm_api` → `wuwaterm.application` (pipeline, translator factory,
-  lookup entry points, error codes) from `app.py`, `dependencies.py` and the
-  route modules; `wuwaterm.logging_utils` (`redact_id`) from `app.py`,
-  `dependencies.py`, `request_record.py` and the route modules;
-  `wuwaterm.request_trace` (start/reset the per-request stage trace, render its
-  fields) from `app.py`, `dependencies.py` and the route modules; and
-  `wuwaterm.translation_policy` (`LLM_INPUT_CHAR_LIMIT`) from `app.py` and the
-  route modules. The boundary guard permits those four modules plus `models`,
-  and nothing beyond the five.
+  lookup entry points, error codes) from `app.py`, `dependencies.py`,
+  `errors.py`, `schemas.py` and the route modules; `wuwaterm.logging_utils`
+  (`redact_id`) from `dependencies.py`, `request_record.py` and the route
+  modules; `wuwaterm.request_trace` (start/reset the per-request stage trace,
+  render its fields) from `app.py`, `dependencies.py`, `request_record.py` and
+  the route modules; and `wuwaterm.translation_policy`
+  (`LLM_INPUT_CHAR_LIMIT`) from `app.py` and the route modules. The boundary
+  guard permits those four modules plus `models`, and nothing beyond the five.
 - `sentence` → `request_trace` (open the model-slot stage and record the
   direction), so the slot wait and the POST are timed by the layer that runs
   them; `llm_transport` → `request_trace` for the POST stage. Both edges are
