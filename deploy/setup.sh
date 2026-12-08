@@ -737,7 +737,7 @@ build_data() {
         check_terms_source_via_builder_inline || terms_source_rc=$?
     fi
     if [ "$terms_source_rc" -eq 3 ]; then
-        fail "data/terms.db was built from a different upstream data commit than this builder's pinned source; refusing to download upstream data or rebuild $kb_relpath. Update both data/terms.db and $kb_relpath together (for example with deploy/vps-update.sh, deploy/product-update.sh, or the coordinated Upgrade steps in docs/self-hosting.md)"
+        fail "data/terms.db was built from a different upstream data commit than this builder's pinned source; refusing to download upstream data or rebuild $kb_relpath. Update both data/terms.db and $kb_relpath together (for example with deploy/vps-update.sh or the coordinated Upgrade steps in docs/self-hosting.md)"
     elif [ "$terms_source_rc" -ne 0 ]; then
         fail "could not verify data/terms.db source commit before building $kb_relpath (exit $terms_source_rc)"
     fi

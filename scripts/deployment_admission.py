@@ -18,8 +18,6 @@ import sys
 from types import ModuleType
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
-LEGACY_RUNTIME = ".runtime-transaction.json"
-LEGACY_FULL = ".full-transaction.json"
 COMPONENT_RUNTIME = ".component-runtime-transaction.json"
 COMPONENT_FULL = ".component-full-transaction.json"
 BUILD_ATTEMPTS = "component-build-attempts"

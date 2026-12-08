@@ -355,20 +355,7 @@ record per request — until the host disk or Docker's own budget runs out, and
 the first thing to break on a full disk is the credential store write. About
 30 MB is kept.
 
-Neither setting is in the replayable component recipe, because neither changes
-anything the process answers and recording them would invalidate every
-deployment record written before they existed. Two consequences worth knowing:
-
-- The component tools observe them instead of refusing them: a container with
-the declared health check and rotation is accepted, and anything that would not
-be a bounded probe (a disabled check, a non-argv test, junk timings) or that
-does not rotate is still refused. `refresh-runtime-options` is **not** needed for
-these two settings — that command exists for the memory reservation and the OOM
-score, which *are* recorded.
-- A container that a component transaction recreates from the recorded recipe
-carries them forward from the container it replaces, exactly as it carries its
-labels. A container created by Compose carries them from this file. Neither path
-drops the rotation silently.
+Both settings are applied whenever Compose recreates `wuwaterm-api` from `deploy/docker-compose.yml`.
 
 ### Publishing the API
 

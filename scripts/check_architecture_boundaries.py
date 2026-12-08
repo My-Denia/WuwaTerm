@@ -648,8 +648,8 @@ def check_scripts_import_cycles() -> list[str]:
     calls. It resolves a tool by name and proves the loaded source, so it can
     call a tool back without depending on import order; what must not happen is
     a *static* import cycle of any length. Comparing mutual pairs only would
-    still miss the three-module cycles the builder and transaction graphs
-    already have, so the walk uses strongly connected components.
+    miss cycles of three or more modules, so the walk uses strongly connected
+    components.
     """
     modules = _scripts_modules()
     edges = {name: _scripts_local_imports(path, modules) for name, path in modules.items()}
@@ -727,60 +727,6 @@ def _module_level_assignment_value(
             found = statement.value
             count += 1
     return found, count
-
-
-def _extract_attempt_producer_modules(tree: ast.Module) -> tuple[set[str], list[str]]:
-    """Extract statically declared module names from ``_ATTEMPT_PRODUCERS``."""
-    failures: list[str] = []
-    rhs, count = _module_level_assignment_value(tree, "_ATTEMPT_PRODUCERS")
-    if count == 0 or rhs is None:
-        return set(), failures
-    if count > 1 or not isinstance(rhs, ast.Dict):
-        failures.append(
-            "scripts/deployment_admission.py: _ATTEMPT_PRODUCERS must be a single dict literal"
-        )
-        return set(), failures
-    modules: set[str] = set()
-    for value in rhs.values:
-        if not (
-            isinstance(value, ast.Call)
-            and isinstance(value.func, ast.Name)
-            and value.func.id == "_AttemptProducer"
-        ):
-            failures.append(
-                f"scripts/deployment_admission.py:{value.lineno}: _ATTEMPT_PRODUCERS values must be _AttemptProducer(...) calls"
-            )
-            continue
-        module_expr: ast.AST | None = value.args[0] if value.args else None
-        if module_expr is None:
-            for kw in value.keywords:
-                if kw.arg == "module":
-                    module_expr = kw.value
-                    break
-        if isinstance(module_expr, ast.Constant) and isinstance(module_expr.value, str):
-            modules.add(module_expr.value)
-        else:
-            failures.append(
-                f"scripts/deployment_admission.py:{value.lineno}: _AttemptProducer module must be a string literal"
-            )
-    return modules, failures
-
-
-def _is_attempt_producers_subscript(node: ast.AST | None) -> bool:
-    return (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "_ATTEMPT_PRODUCERS"
-    )
-
-
-def _is_attempt_producers_module_attr(node: ast.AST) -> bool:
-    """Match direct ``_ATTEMPT_PRODUCERS[<subscript>].module`` syntax only."""
-    return (
-        isinstance(node, ast.Attribute)
-        and node.attr == "module"
-        and _is_attempt_producers_subscript(node.value)
-    )
 
 
 def _collect_scope_aliases(
@@ -920,13 +866,12 @@ def _is_raw_import_module_call(
 
 
 def _discover_admission_dynamic_calls(
-    tree: ast.Module, producer_modules: set[str]
+    tree: ast.Module,
 ) -> tuple[list[tuple[str, int]], list[str]]:
     """Discover all ``_tool_module`` / ``_tool_modules`` tool names via AST.
 
-    Only two syntactic argument shapes are admitted: a string literal or a
-    direct ``_ATTEMPT_PRODUCERS[<subscript>].module`` expression. No
-    intermediate variables or dataflow tracking are permitted.
+    Only string literal arguments are admitted. No intermediate variables or
+    dataflow tracking are permitted.
     """
     discovered: list[tuple[str, int]] = []
     failures: list[str] = []
@@ -1025,14 +970,6 @@ def _discover_admission_dynamic_calls(
                                 arg_expr.value, str
                             ):
                                 discovered.append((arg_expr.value, node.lineno))
-                            elif _is_attempt_producers_module_attr(arg_expr):
-                                if not producer_modules:
-                                    failures.append(
-                                        f"scripts/deployment_admission.py:{node.lineno}: _ATTEMPT_PRODUCERS has no declared producer modules"
-                                    )
-                                else:
-                                    for pmod in sorted(producer_modules):
-                                        discovered.append((pmod, node.lineno))
                             else:
                                 failures.append(
                                     f"scripts/deployment_admission.py:{node.lineno}: dynamic tool argument "
@@ -1084,12 +1021,7 @@ def check_deployment_admission_manifest() -> list[str]:
                 )
             declared = set(items)
 
-    producer_modules, producer_failures = _extract_attempt_producer_modules(tree)
-    failures.extend(producer_failures)
-
-    discovered_calls, call_failures = _discover_admission_dynamic_calls(
-        tree, producer_modules
-    )
+    discovered_calls, call_failures = _discover_admission_dynamic_calls(tree)
     failures.extend(call_failures)
 
     if declared is None:
