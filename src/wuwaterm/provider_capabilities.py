@@ -630,32 +630,6 @@ BUILTIN_PROVIDER_PROFILES: dict[str, ProviderProfile] = {
 }
 
 
-def build_custom_provider_profile(
-    *,
-    name: str,
-    thinking_protocol: ThinkingProtocol = "custom_effort_mapping",
-    supports_structured_output: bool = False,
-    supports_disable_thinking: bool = True,
-    effort_field: str = "reasoning_effort",
-    effort_mapping: Mapping[str, str] | None = None,
-    enabled_extra_body: Mapping[str, Any] | None = None,
-    disabled_extra_body: Mapping[str, Any] | None = None,
-    max_reasoning_effort: ConcreteThinkingMode | None = None,
-) -> ProviderProfile:
-    """Construct a declarative custom ``ProviderProfile`` from plain Python dicts."""
-    return ProviderProfile(
-        name=name,
-        thinking_protocol=thinking_protocol,
-        supports_structured_output=supports_structured_output,
-        supports_disable_thinking=supports_disable_thinking,
-        effort_field=effort_field,
-        effort_mapping=_freeze_effort_mapping(effort_mapping),
-        enabled_extra_body=_freeze_extra_body(enabled_extra_body),
-        disabled_extra_body=_freeze_extra_body(disabled_extra_body),
-        max_reasoning_effort=max_reasoning_effort,
-    )
-
-
 def _require_optional_bool(
     config: Mapping[str, Any], key: str, default: bool
 ) -> bool:
