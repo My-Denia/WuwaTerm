@@ -151,6 +151,52 @@ def test_fuzzy_pinyin_answer_and_length_gate(monkeypatch, sample_db):
     assert miss.kind != KIND_FUZZY and miss.kind == KIND_LLM and len(calls) == 1
 
 
+def test_plain_english_words_are_not_hijacked_by_pinyin_fuzzy(monkeypatch, sample_db):
+    add_terms(
+        sample_db,
+        [
+            TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
+            TermRecord("item", "Item.json", "i1", "I1", "夜色织成的梦", "A Dream Spun from Night"),
+            TermRecord("item", "Item.json", "i2", "I2", "寒地星苔", "Frostwort"),
+            TermRecord("item", "Item.json", "i3", "I3", "大堂中机器人", "Lobby Robot"),
+            TermRecord("speaker", "Talk.json", "s2", "S2", "阴狠的男人", "Ruthless Man"),
+            TermRecord("echo", "Echo.json", "e1", "E1", "车刃镰", "Carapace"),
+            TermRecord("resonator", "RoleInfo.json", "r1", "R1", "长离", "Changli"),
+            TermRecord("resonator", "RoleInfo.json", "r2", "R2", "秧秧", "Yangyang"),
+        ],
+    )
+    with connect(sample_db) as conn:
+        conn.execute(
+            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, zh_norm, en_norm, pinyin, pinyin_abbrev, priority) "
+            "VALUES ('speaker', 'Talk.json', 'ascii1', 'Ascii1', 'N.A.N.A.', 'N.A.N.A.', 'n.a.n.a.', 'n.a.n.a.', 'nana', 'nana', 8)"
+        )
+        conn.commit()
+
+    service, translator = build_pair(sample_db)
+    calls: list[tuple[str, object]] = []
+    enable_mock_llm(monkeypatch, calls, lambda lt, _locks: f"llm:{lt}")
+
+    for word in ("yes", "hand", "want", "data", "here", "nana"):
+        out = _run_job(service, translator, word)
+        assert out.kind == KIND_LLM, f"{word!r} unexpectedly hijacked to {out!r}"
+        assert out.text == f"llm:{word}"
+    assert len(calls) == 6
+
+    calls.clear()
+    for query, expected_kind, expected_text in (
+        ("jinxi", KIND_FUZZY, "今汐"),
+        ("shenghai", KIND_FUZZY, "声骸"),
+        ("shengha", KIND_FUZZY, "声骸"),
+        ("Jinhsi", KIND_EXACT, "今汐"),
+        ("Changli", KIND_EXACT, "长离"),
+        ("Yangyang", KIND_EXACT, "秧秧"),
+        ("Echo", KIND_EXACT, "声骸"),
+    ):
+        out = _run_job(service, translator, query)
+        assert (out.kind, out.text) == (expected_kind, expected_text)
+    assert not calls
+
+
 def test_input_over_limit_and_splitting(monkeypatch, sample_db):
     service, translator = build_pair(sample_db)
     over = _run_job(service, translator, "中" * (LLM_INPUT_CHAR_LIMIT + 1))

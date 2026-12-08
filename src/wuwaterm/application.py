@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar
 
+from .fuzzy_index import is_valid_pinyin_sequence
 from .lookup import (
     DictionaryIdentity as DictionaryIdentity,
     ReviewSnapshot,
@@ -453,13 +454,13 @@ def _is_ascii_fuzzy_query(text: str) -> bool:
 
 
 # Fuzzy pinyin answers a query directly only for trustworthy match shapes.
-# Prefix/substring hits score >=80 even for 2-3 letter queries, so common
-# English words get hijacked ("he" is inside "shenghai" -> Echo); those
-# reasons additionally require a 4+ letter query. "exact" appears when an
-# exact hit had an empty requested-side official and lookup() fell through.
-_FUZZY_TRUSTED_REASONS = frozenset({"exact", "pinyin", "pinyin-abbrev"})
-_FUZZY_LENGTH_GATED_REASONS = frozenset({"pinyin-prefix", "pinyin-substring"})
-_FUZZY_MIN_GATED_QUERY_LEN = 4
+# Substring and acronym matches hijack plain English words, and prefix hits
+# only qualify when the query is a 5+ letter valid pinyin sequence. "exact"
+# appears when an exact hit had an empty requested-side official and lookup()
+# fell through.
+_FUZZY_TRUSTED_REASONS = frozenset({"exact", "pinyin"})
+_FUZZY_LENGTH_GATED_REASONS = frozenset({"pinyin-prefix"})
+_FUZZY_MIN_GATED_QUERY_LEN = 5
 
 
 def fuzzy_dictionary_answer(
@@ -475,12 +476,9 @@ def fuzzy_dictionary_answer(
     if best.reason not in _FUZZY_TRUSTED_REASONS and not (
         best.reason in _FUZZY_LENGTH_GATED_REASONS
         and len(query_ascii) >= _FUZZY_MIN_GATED_QUERY_LEN
+        and is_valid_pinyin_sequence(query_ascii)
     ):
-        # An exact abbreviation hit can be reported as "pinyin-prefix" when
-        # the abbreviation is also a prefix of the full pinyin ("sh" for
-        # "shenghai"); the abbreviation feature stays trusted either way.
-        if not (query_ascii and best.entry.pinyin_abbrev == query_ascii):
-            return None
+        return None
     return best.entry.zh if to_chinese else best.entry.en
 
 

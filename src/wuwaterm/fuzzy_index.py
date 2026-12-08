@@ -17,18 +17,79 @@ from difflib import SequenceMatcher
 
 from .constants import CATEGORY_ORDER
 from .models import LookupCandidate, TermEntry
-from .normalize import normalize_ascii, normalize_text
+from .normalize import has_cjk, normalize_ascii, normalize_text
 
 FUZZY_FLOOR = 45.0
 ZH_WEIGHT = 80.0
 EN_WEIGHT = 70.0
 PY_WEIGHT = 82.0
+MIN_PINYIN_PARTIAL_LEN = 5
+MIN_PINYIN_ABBREV_LEN = 6
 
 _ZH_BITSET_THRESHOLD = 128
 _OCC_BITSET_THRESHOLD = 64
 _BG_BITSET_THRESHOLD = 64
 _DIRECT_UNIV_THRESHOLD = 32
 _BOUND_EPS = 1e-9
+
+# Standard Hanyu Pinyin syllables (toneless ASCII, excluding standalone
+# consonantal interjections such as m/n/ng/hm) used to gate prefix and
+# substring pinyin matches so plain English words cannot hijack lookups.
+_PINYIN_SYLLABLES: frozenset[str] = frozenset(
+    {
+        "a", "ai", "an", "ang", "ao",
+        "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biang", "biao", "bie", "bin", "bing", "bo", "bong", "bu",
+        "ca", "cai", "can", "cang", "cao", "ce", "cei", "cen", "ceng", "cha", "chai", "chan", "chang", "chao", "che", "chen", "cheng", "chi", "chong", "chou", "chu", "chua", "chuai", "chuan", "chuang", "chui", "chun", "chuo", "ci", "cong", "cou", "cu", "cuan", "cui", "cun", "cuo",
+        "da", "dai", "dan", "dang", "dao", "de", "den", "deng", "di", "dian", "diao", "die", "din", "ding", "diu", "dong", "dou", "du", "duan", "dui", "dun", "duo",
+        "e", "ei", "en", "eng", "er",
+        "fa", "fan", "fang", "fei", "fen", "feng", "fiao", "fo", "fou", "fu",
+        "ga", "gai", "gan", "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua", "guai", "guan", "guang", "gui", "gun", "guo",
+        "ha", "hai", "han", "hang", "hao", "he", "hei", "hen", "heng", "hong", "hou", "hu", "hua", "huai", "huan", "huang", "hui", "hun", "huo",
+        "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu", "ju", "juan", "jue", "jun",
+        "ka", "kai", "kan", "kang", "kao", "ke", "ken", "keng", "kong", "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo",
+        "la", "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao", "lie", "lin", "ling", "liu", "lo", "long", "lou", "lu", "luan", "lun", "luo", "lv", "lve",
+        "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao", "mie", "min", "ming", "miu", "mo", "mou", "mu",
+        "na", "nai", "nan", "nang", "nao", "ne", "nei", "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning", "niu", "nong", "nou", "nu", "nuan", "nun", "nuo", "nv", "nve",
+        "o", "ou",
+        "pa", "pai", "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping", "po", "pou", "pu",
+        "qi", "qia", "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun",
+        "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong", "rou", "ru", "rua", "ruan", "rui", "run", "ruo",
+        "sa", "sai", "san", "sang", "sao", "se", "sen", "seng", "sha", "shai", "shan", "shang", "shao", "she", "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun", "shuo", "si", "song", "sou", "su", "suan", "sui", "sun", "suo",
+        "ta", "tai", "tan", "tang", "tao", "te", "teng", "ti", "tian", "tiao", "tie", "ting", "tong", "tou", "tu", "tuan", "tui", "tun", "tuo",
+        "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wong", "wu",
+        "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun",
+        "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue", "yun",
+        "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui", "zun", "zuo",
+    }
+)
+_MAX_SYLLABLE_LEN = 6
+
+
+def is_valid_pinyin_sequence(q_ascii: str) -> bool:
+    """Return True when ``q_ascii`` segments cleanly into Hanyu Pinyin syllables."""
+    if not q_ascii or not q_ascii.isalpha():
+        return False
+    n = len(q_ascii)
+    dp = [False] * (n + 1)
+    dp[0] = True
+    for i in range(n):
+        if not dp[i]:
+            continue
+        limit = min(n, i + _MAX_SYLLABLE_LEN)
+        for j in range(i + 1, limit + 1):
+            if q_ascii[i:j] in _PINYIN_SYLLABLES:
+                dp[j] = True
+    return dp[n]
+
+
+def allow_pinyin_partial(q_ascii: str) -> bool:
+    """Whether ``q_ascii`` is eligible for pinyin-prefix / pinyin-substring matching."""
+    return len(q_ascii) >= MIN_PINYIN_PARTIAL_LEN and is_valid_pinyin_sequence(q_ascii)
+
+
+def allow_pinyin_abbrev(q_ascii: str) -> bool:
+    """Whether ``q_ascii`` is long enough for pinyin-abbrev without short-word collisions."""
+    return len(q_ascii) >= MIN_PINYIN_ABBREV_LEN and q_ascii.isalpha()
 
 Posting = tuple[int, ...] | int
 SortKey = tuple[float, int, int, int, str, str, int]
@@ -297,7 +358,9 @@ class FuzzyIndex:
         for idx, entry in enumerate(entry_tuple):
             zh_norm = normalize_text(entry.zh)
             en_norm = normalize_text(entry.en)
-            py = entry.pinyin
+            # Pre-built DBs may still carry pinyin derived from pure-ASCII
+            # entries; ignore it so runtime lookup matches build_pinyin.
+            py = entry.pinyin if has_cjk(entry.zh) else ""
             zh_norms[idx] = zh_norm
             en_norms[idx] = en_norm
             pinyins[idx] = py
@@ -329,7 +392,7 @@ class FuzzyIndex:
                     for bg in {py[i : i + 2] for i in range(len(py) - 1)}:
                         bg_lists[bg].append(idx)
 
-            if entry.pinyin_abbrev:
+            if py and entry.pinyin_abbrev:
                 abbrev_lists[entry.pinyin_abbrev].append(idx)
 
         zh_char_counts = {ch: len(indices) for ch, indices in zh_lists.items()}
@@ -365,9 +428,13 @@ class FuzzyIndex:
             py_len_masks=_pack_len_masks(py_len_lists, nbytes=nbytes),
         )
 
-    def _fast_pinyin_candidates(self, q_ascii: str) -> list[int]:
+    def _fast_pinyin_candidates(
+        self, q_ascii: str, *, allow_abbrev: bool
+    ) -> list[int]:
         """Return all rows that might hit exact/prefix/abbrev/substring pinyin."""
-        cands: set[int] = set(self._pinyin_abbrev_map.get(q_ascii, ()))
+        cands: set[int] = (
+            set(self._pinyin_abbrev_map.get(q_ascii, ())) if allow_abbrev else set()
+        )
         if len(q_ascii) == 1:
             posting = self._py_occ.get((q_ascii, 1))
             if isinstance(posting, tuple):
@@ -439,20 +506,24 @@ class FuzzyIndex:
         fast_pinyin_rows: set[int] = set()
         if q_ascii:
             q_ascii_len = len(q_ascii)
-            for idx in self._fast_pinyin_candidates(q_ascii):
-                entry = entries[idx]
-                py = entry.pinyin
+            allow_partial = allow_pinyin_partial(q_ascii)
+            allow_abbrev = allow_pinyin_abbrev(q_ascii)
+            pinyins = self._pinyins
+            for idx in self._fast_pinyin_candidates(
+                q_ascii, allow_abbrev=allow_abbrev
+            ):
+                py = pinyins[idx]
                 if py == q_ascii:
                     fast_pinyin_rows.add(idx)
                     record(idx, 100.0, "pinyin")
-                elif py.startswith(q_ascii):
+                elif allow_partial and py.startswith(q_ascii):
                     fast_pinyin_rows.add(idx)
                     score = max(80.0, 96.0 - (len(py) - q_ascii_len) * 0.5)
                     record(idx, score, "pinyin-prefix")
-                elif entry.pinyin_abbrev == q_ascii:
+                elif allow_abbrev and py and entries[idx].pinyin_abbrev == q_ascii:
                     fast_pinyin_rows.add(idx)
                     record(idx, 92.0, "pinyin-abbrev")
-                elif q_ascii in py:
+                elif allow_partial and q_ascii in py:
                     fast_pinyin_rows.add(idx)
                     record(idx, 86.0, "pinyin-substring")
 
