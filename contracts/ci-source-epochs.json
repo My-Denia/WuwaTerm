@@ -9,9 +9,9 @@
   "consumers": {
     "web_repository": "My-Denia/WuwaTerm-Web",
     "legacy_web_revision": "6cbba41bb934d44d1dde1b94f1b50d6d845af599",
-    "split_web_revision": "43293e58898f60687ad5b416cc492423960c70a3",
+    "split_web_revision": "ba9337e998ec8a78f32ba3911f88b832665c710b",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
-    "split_windows_revision": "0f731e756e62b234392788dfef225fac66b0436b",
+    "split_windows_revision": "d1e0f52825d24cd3f97c495b08d4a3e44ac27010",
     "historical_split_pins": [
       {
         "source_commit": "5d1435a38d9661a732e7e812f7a9a83827ad328c",
