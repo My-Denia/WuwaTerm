@@ -262,8 +262,15 @@ class KnowledgeRuntime:
         )
         return self._failed_streak == 1
 
-    def _note_query_ok_locked(self) -> None:
-        """A query succeeded: the artifact is usable again, so stop holding back."""
+    def _note_query_ok_locked(self, ok_reader: KnowledgeBaseReader) -> None:
+        """A query succeeded on ``ok_reader``: stop holding its artifact back.
+
+        A success reported by a reader the runtime has already replaced says
+        nothing about the artifact now in place, so it must not clear that
+        artifact's failure cooldown.
+        """
+        if self._reader is not ok_reader:
+            return
         if not self._failed_streak:
             return
         self._clear_failed_locked()
@@ -527,29 +534,30 @@ class KnowledgeRuntime:
             return DomainKnowledgeCandidatesResult()
         try:
             with self._query_session(service) as (reader, revision):
-                raw = reader.query(
-                    text,
-                    locked_surfaces=locked_surfaces,
-                    reference_surfaces=reference_surfaces,
-                    anchor_surfaces=anchor_surfaces,
-                    use_graph=use_graph,
-                    max_candidates=max_candidates,
-                    max_scalars=max_scalars,
-                    prose_translation=True,
-                )
+                try:
+                    raw = reader.query(
+                        text,
+                        locked_surfaces=locked_surfaces,
+                        reference_surfaces=reference_surfaces,
+                        anchor_surfaces=anchor_surfaces,
+                        use_graph=use_graph,
+                        max_candidates=max_candidates,
+                        max_scalars=max_scalars,
+                        prose_translation=True,
+                    )
+                except (KnowledgeBaseError, sqlite3.Error):
+                    with self._lock:
+                        degraded = self._mark_query_failed_locked(reader)
+                    if degraded:
+                        self._logger.warning(
+                            "companion knowledge database query failed; degrading to "
+                            "dictionary-only mode until a retry succeeds"
+                        )
+                    return DomainKnowledgeCandidatesResult()
         except KnowledgeUnavailableError:
             return DomainKnowledgeCandidatesResult()
-        except (KnowledgeBaseError, sqlite3.Error):
-            with self._lock:
-                degraded = self._mark_query_failed_locked(reader)
-            if degraded:
-                self._logger.warning(
-                    "companion knowledge database query failed; degrading to "
-                    "dictionary-only mode until a retry succeeds"
-                )
-            return DomainKnowledgeCandidatesResult()
         with self._lock:
-            self._note_query_ok_locked()
+            self._note_query_ok_locked(reader)
         selected = prepare_prompt_domain_knowledge_candidates(
             text,
             raw,
@@ -650,7 +658,7 @@ class KnowledgeRuntime:
                     "domain knowledge base is unavailable"
                 ) from None
         with self._lock:
-            self._note_query_ok_locked()
+            self._note_query_ok_locked(reader)
 
         return DomainKnowledgeQueryResult(
             knowledge_revision=knowledge_revision,

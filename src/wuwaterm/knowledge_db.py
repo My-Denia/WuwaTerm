@@ -15,6 +15,7 @@ import json
 import re
 import sqlite3
 import threading
+import weakref
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -546,13 +547,17 @@ def connect_knowledge_db_read_only(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def _close_read_handles(handles: Sequence[sqlite3.Connection]) -> None:
+def _close_read_handles(handles: Sequence[_ThreadReadHandle]) -> None:
     """Close read-only handles, ignoring one already closed elsewhere."""
-    for conn in handles:
-        try:
-            conn.close()
-        except sqlite3.Error:
-            pass
+    for handle in handles:
+        _close_quietly(handle.connection)
+
+
+def _close_quietly(connection: sqlite3.Connection) -> None:
+    try:
+        connection.close()
+    except sqlite3.Error:
+        pass
 
 
 def compute_terms_db_revision(
@@ -636,17 +641,28 @@ class _KeyAccum:
     has_short_ngram: bool = False
 
 
+class _ThreadReadHandle:
+    """One thread's read-only SQLite handle, released with the thread."""
+
+    __slots__ = ("connection", "__weakref__")
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+
 class KnowledgeBaseReader:
     """Read-only Lexical RAG retriever bound to a specific ``terms.db`` revision.
 
     One read-only handle per calling thread. A single shared handle serialised
     every concurrent query behind SQLite's own connection mutex, so on a
     one-vCPU host ``/v1/knowledge/query`` queued behind ``/v1/translations``.
-    Handles open lazily and are tracked, so ``close()`` never tears one out from
-    under a query running in another thread: it closes them immediately when
-    nothing is in flight and lets the last in-flight session finish the
-    teardown otherwise. Metadata and the relation graph load once and stay
-    shared read-only state.
+    Handles open lazily, are owned by their thread's local storage, and are
+    tracked only weakly, so a finished thread releases its descriptor even when
+    the runtime keeps this reader alive for hours. ``close()`` never tears a
+    handle out from under a query running in another thread: it closes them
+    immediately when nothing is in flight and lets the last in-flight session
+    finish the teardown otherwise. Metadata and the relation graph load once and
+    stay shared read-only state.
     """
 
     def __init__(
@@ -660,7 +676,7 @@ class KnowledgeBaseReader:
         self._db_path = Path(db_path)
         self._expected_terms_db_revision = expected_terms_db_revision.strip()
         self._state_lock = threading.Lock()
-        self._handles: dict[int, sqlite3.Connection] = {}
+        self._handles: dict[int, weakref.ReferenceType[_ThreadReadHandle]] = {}
         self._thread_handle = threading.local()
         self._active_sessions = 0
         self._closed = False
@@ -675,22 +691,56 @@ class KnowledgeBaseReader:
             self.close()
             raise
 
+    def _session_depth(self) -> int:
+        """Return how many sessions the calling thread currently holds."""
+        depth: int = getattr(self._thread_handle, "depth", 0)
+        return depth
+
+    def _live_handles_locked(self) -> list[_ThreadReadHandle]:
+        """Return the handles still owned by a live thread, dropping dead entries."""
+        live: list[_ThreadReadHandle] = []
+        for key in list(self._handles):
+            handle = self._handles[key]()
+            if handle is None:
+                del self._handles[key]
+            else:
+                live.append(handle)
+        return live
+
+    def _open_thread_handle_locked(self) -> _ThreadReadHandle:
+        self._live_handles_locked()
+        handle = _ThreadReadHandle(connect_knowledge_db_read_only(self._db_path))
+        self._handles[id(handle)] = weakref.ref(handle)
+        # The handle lives in this thread's local storage, so a finished thread
+        # drops it and this finalizer closes the descriptor then. The map entry
+        # is pruned by the next lookup or teardown instead of from GC, which
+        # would mutate the map underneath a concurrent teardown.
+        weakref.finalize(handle, _close_quietly, handle.connection)
+        return handle
+
     @property
     def _conn(self) -> sqlite3.Connection:
-        """Return this thread's read-only handle, opening it on first use."""
-        conn: sqlite3.Connection | None = getattr(self._thread_handle, "conn", None)
-        if conn is not None:
-            return conn
+        """Return this thread's read-only handle, opening it on first use.
+
+        A session already in progress keeps its right to a handle even when a
+        reload has closed this reader in the meantime: its teardown is deferred
+        until the session ends.
+        """
+        handle: _ThreadReadHandle | None = getattr(self._thread_handle, "handle", None)
+        if handle is not None:
+            return handle.connection
         with self._state_lock:
-            if self._closed:
+            if self._closed and not self._session_depth():
                 raise KnowledgeBaseError("knowledge base reader is closed")
-            ident = threading.get_ident()
-            conn = self._handles.get(ident)
-            if conn is None:
-                conn = connect_knowledge_db_read_only(self._db_path)
-                self._handles[ident] = conn
-            self._thread_handle.conn = conn
-            return conn
+            handle = self._open_thread_handle_locked()
+            self._thread_handle.handle = handle
+        return handle.connection
+
+    @property
+    def _live_handle_count(self) -> int:
+        """Return how many read handles a live thread still owns, pruning dead ones."""
+        with self._state_lock:
+            return len(self._live_handles_locked())
 
     @contextmanager
     def session(self) -> Iterator[None]:
@@ -703,20 +753,32 @@ class KnowledgeBaseReader:
         with self._state_lock:
             if self._closed:
                 raise KnowledgeBaseError("knowledge base reader is closed")
+            self._thread_handle.depth = self._session_depth() + 1
             self._active_sessions += 1
         try:
             yield
         finally:
             self._release_session()
 
+    def _teardown_locked(self) -> list[_ThreadReadHandle]:
+        """Drop the cached read state; returns the handles the caller must close."""
+        self._entity_graph = None
+        self._sonata_piece_by_entity = None
+        self._entity_elements = None
+        handles = self._live_handles_locked()
+        self._handles.clear()
+        self._thread_handle = threading.local()
+        return handles
+
     def _release_session(self) -> None:
         with self._state_lock:
+            depth = self._session_depth()
+            if depth:
+                self._thread_handle.depth = depth - 1
             self._active_sessions -= 1
             if self._active_sessions or not self._closed:
                 return
-            handles = list(self._handles.values())
-            self._handles.clear()
-            self._thread_handle = threading.local()
+            handles = self._teardown_locked()
         _close_read_handles(handles)
 
     def _load_and_validate_metadata(self) -> dict[str, str]:
@@ -779,40 +841,42 @@ class KnowledgeBaseReader:
     @property
     def entity_graph(self) -> EntityGraph:
         """Lazily load and cache the compact read-only 1-hop relation graph."""
-        if self._entity_graph is None:
-            self._entity_graph = EntityGraph.from_connection(self._conn)
-        return self._entity_graph
+        graph = self._entity_graph
+        if graph is None:
+            graph = EntityGraph.from_connection(self._conn)
+            self._entity_graph = graph
+        return graph
 
     def close(self) -> None:
-        self._entity_graph = None
-        self._sonata_piece_by_entity = None
-        self._entity_elements = None
         with self._state_lock:
             self._closed = True
             if self._active_sessions:
+                # An in-flight query still reads the graph and the handle, so the
+                # teardown belongs to whichever session finishes last.
                 return
-            handles = list(self._handles.values())
-            self._handles.clear()
-            self._thread_handle = threading.local()
+            handles = self._teardown_locked()
         _close_read_handles(handles)
 
     def _get_sonata_piece_map(self) -> dict[str, int]:
         """Lazily load 2pc/5pc role per ``sonata_fetter`` from ``same_sonata_group``."""
-        if self._sonata_piece_by_entity is None:
-            mapping: dict[str, int] = {}
+        mapping = self._sonata_piece_by_entity
+        if mapping is None:
+            loaded: dict[str, int] = {}
             rows = self._conn.execute(
                 "SELECT src_entity_id, dst_entity_id FROM kb_relations "
                 "WHERE relation_type = 'same_sonata_group'"
             ).fetchall()
             for row in rows:
-                mapping[str(row["src_entity_id"])] = 2
-                mapping[str(row["dst_entity_id"])] = 5
+                loaded[str(row["src_entity_id"])] = 2
+                loaded[str(row["dst_entity_id"])] = 5
+            mapping = loaded
             self._sonata_piece_by_entity = mapping
-        return self._sonata_piece_by_entity
+        return mapping
 
     def _get_entity_element_map(self) -> dict[str, frozenset[str]]:
         """Lazily load ``has_element`` targets per entity for elemental disambiguation."""
-        if self._entity_elements is None:
+        elements = self._entity_elements
+        if elements is None:
             grouped: dict[str, set[str]] = {}
             rows = self._conn.execute(
                 "SELECT src_entity_id, dst_entity_id FROM kb_relations "
@@ -822,10 +886,9 @@ class KnowledgeBaseReader:
                 grouped.setdefault(str(row["src_entity_id"]), set()).add(
                     str(row["dst_entity_id"])
                 )
-            self._entity_elements = {
-                eid: frozenset(elems) for eid, elems in grouped.items()
-            }
-        return self._entity_elements
+            elements = {eid: frozenset(elems) for eid, elems in grouped.items()}
+            self._entity_elements = elements
+        return elements
 
     def _disambiguation_bonus(
         self,
@@ -1136,7 +1199,7 @@ class KnowledgeBaseReader:
         set[str],
         list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]],
     ]:
-        """Single-pass batched FTS5 discovery + complete per-entity evidence."""
+        """Batched, bounded per-probe FTS5 discovery and per-entity evidence."""
         if not extracted:
             return set(), []
 
@@ -1450,7 +1513,8 @@ class KnowledgeBaseReader:
         if not text or not text.strip() or (category_filter is not None and not category_filter):
             return empty_details
 
-        # Phase 1 + 2: Bounded discovery + complete unbounded SQLite FTS5 evidence in one pass.
+        # Phase 1 + 2: one pass of bounded per-probe SQLite FTS5 discovery plus
+        # the evidence of every entity those probes kept.
         alias_hits = self._query_exact_aliases(text)
         short_hits = self._query_short_ngrams(text)
         fts_probes = extract_fts_probes(text)

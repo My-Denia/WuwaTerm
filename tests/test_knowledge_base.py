@@ -2659,6 +2659,7 @@ def test_fts_branch_limit_applies_categories_before_truncation(tmp_path: Path):
 
 def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_path: Path):
     """Concurrent queries keep their own read handles across a reload, with no leak."""
+    import gc
     import os
     import threading
 
@@ -2703,14 +2704,15 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         return count
 
     # (a) A close() cannot tear a handle out from under a session in another
-    # thread; the teardown lands when the last session ends.
+    # thread, and a session that has not opened its handle yet still gets one
+    # after the reader was closed under it.
     deferred = KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev)
     try:
         with deferred.session():
             conn = deferred._conn
             deferred.close()
             assert conn.execute("SELECT COUNT(*) FROM kb_entities").fetchone()[0] == 2
-        assert deferred._handles == {}
+        assert deferred._live_handle_count == 0
         with pytest.raises(sqlite3.ProgrammingError):
             conn.execute("SELECT 1")
         with pytest.raises(KnowledgeBaseError):
@@ -2718,15 +2720,61 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
     finally:
         deferred.close()
 
-    # (b) Two threads that query at the same time each own a distinct read handle.
+    raced = KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev)
+    graph_before = raced.entity_graph
+    sonata_before = raced._get_sonata_piece_map()
+    elements_before = raced._get_entity_element_map()
+    entered = threading.Event()
+    closed = threading.Event()
+    first_use: list[int] = []
+    errors: list[str] = []
+
+    def first_use_after_close() -> None:
+        try:
+            with raced.session():
+                entered.set()
+                closed.wait(timeout=30)
+                first_use.append(
+                    int(raced._conn.execute("SELECT COUNT(*) FROM kb_entities").fetchone()[0])
+                )
+                # Shared read state must survive a close() that an in-flight
+                # session still depends on, instead of collapsing to None.
+                first_use.append(1 if raced.entity_graph is graph_before else 0)
+                first_use.append(1 if raced._get_sonata_piece_map() is sonata_before else 0)
+                first_use.append(1 if raced._get_entity_element_map() is elements_before else 0)
+        except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+            errors.append(f"{type(exc).__name__}: {exc}")
+
+    try:
+        racer = threading.Thread(target=first_use_after_close)
+        racer.start()
+        assert entered.wait(timeout=30)
+        raced.close()  # a reload closes the reader while that session is running
+        closed.set()
+        racer.join(timeout=30)
+        assert errors == []
+        assert first_use == [2, 1, 1, 1]
+        assert raced._live_handle_count == 0
+    finally:
+        closed.set()
+        raced.close()
+
+    # (b) Two threads that query at the same time each own a distinct read
+    # handle, and a finished thread's handle is released instead of lingering
+    # until the reader is closed.
     concurrent = KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev)
     handles: list[tuple[int, int]] = []
-    barrier = threading.Barrier(2, timeout=30)
+    live_counts: list[int] = []
+    start_line = threading.Barrier(2, timeout=30)
+    counted = threading.Barrier(2, timeout=30)
+    handles_before = open_kb_handles()
 
     def hold_handle() -> None:
         with concurrent.session():
             conn = concurrent._conn
-            barrier.wait()
+            start_line.wait()
+            live_counts.append(concurrent._live_handle_count)
+            counted.wait()
             handles.append((id(conn), int(conn.execute("SELECT 1").fetchone()[0])))
 
     try:
@@ -2735,11 +2783,18 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
             thread.start()
         for thread in threads:
             thread.join(timeout=30)
+        # The constructor thread plus the two query threads, one handle each,
+        # all held at the same moment.
+        assert live_counts == [3, 3]
         assert len(handles) == 2
         assert len({handle for handle, _probe in handles}) == 2
         assert {probe for _handle, probe in handles} == {1}
-        # The constructor thread plus the two query threads, one handle each.
-        assert len(concurrent._handles) == 3
+        gc.collect()
+        # Only the constructing thread is left, and the finished threads'
+        # descriptors went with them.
+        assert concurrent._live_handle_count == 1
+        if handles_before >= 0:
+            assert open_kb_handles() == handles_before
     finally:
         concurrent.close()
 
@@ -2789,7 +2844,7 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         # The storm really did re-validate the artifact under the running
         # queries, and the superseded reader released every handle it opened.
         assert runtime._reader is not first_reader
-        assert first_reader._handles == {}
+        assert first_reader._live_handle_count == 0
         settled = runtime.query_domain_knowledge(service, "Frostbound Edge", top_k=3)
         assert any(hit.entity_id == "weapon:9100" for hit in settled.hits)
         assert runtime.status(service).available is True
