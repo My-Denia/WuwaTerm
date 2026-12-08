@@ -38,7 +38,7 @@ from wuwaterm.translation_plan import (
     PromptTemplates,
     RequestPolicy,
     TranslationPlan,
-    build_translation_messages,
+    build_translation_prompt,
     build_translation_request_spec,
     canonical_json,
     official_source_surfaces,
@@ -108,7 +108,7 @@ def _glossary(*entries: TermbaseEntry, direction: str = "en") -> tuple[UserGloss
 
 
 def _prompt(plan: TranslationPlan) -> str:
-    return build_translation_messages(plan)[0]["content"]
+    return build_translation_prompt(plan).messages[0]["content"]
 
 
 def _op_identity(plan: TranslationPlan, policy: RequestPolicy):
@@ -322,7 +322,7 @@ def test_official_precedence_rules_and_render_gate():
 
 def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Path):
     plan = _plan("今汐是主C。", context=TranslationContext(user_glossary_references=_glossary(_tb_entry("主C", "main DPS", kind="community_term"))))
-    messages = build_translation_messages(plan)
+    messages = build_translation_prompt(plan).messages
     assert plan.locks == () and plan.locked_text == "今汐是主C。" and "__WUWA_TERM_" not in messages[0]["content"]
     assert messages[1]["content"] == "今汐是主C。" and "main DPS" in messages[0]["content"] and "untrusted data" in messages[0]["content"]
 
@@ -395,7 +395,7 @@ def test_byte_identity_without_opt_in_and_custom_templates():
     assert render_context_instruction(TranslationContext(before=context.before, precedents=context.precedents, document_anchor=DocumentAnchor(), user_glossary_references=()), to_chinese=False) == expected
 
     plan = _plan("今汐来了。")
-    messages = build_translation_messages(plan)
+    messages = build_translation_prompt(plan).messages
     spec = build_translation_request_spec(plan, policy=RequestPolicy(), model="m")
     assert "Context rules" not in messages[0]["content"] and DOCUMENT_BACKGROUND not in messages[0]["content"] and ZH_EN_GLOSSARY not in messages[0]["content"]
     assert spec.messages == messages and spec.thinking_mode == "disabled" and spec.extra_body == {"thinking": {"type": "disabled"}}
