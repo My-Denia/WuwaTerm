@@ -282,6 +282,106 @@ def test_revoking_an_unknown_device_fails(tmp_path):
         store.revoke("does-not-exist")
 
 
+def test_a_repeated_credential_is_verified_without_a_second_derivation(tmp_path):
+    """A verified credential is remembered; a wrong secret still pays.
+
+    scrypt at ~21 ms was the floor of every authenticated `/v1` route. It is
+    memoized per VERIFIED credential — keyed by the presented secret's digest
+    under a per-process pepper, the device id, its salt and its stored
+    verifier — so a repeat presentation skips only the derivation. Counted at
+    `_derive` rather than timed, and a rejection is never remembered: the whole
+    point is that guessing still costs a derivation every time.
+    """
+    import wuwaterm_api.auth as authmod
+
+    store = DeviceStore(tmp_path / "devices.db")
+    device, token = issue_device(store, "owner desktop")
+    secret = parse_token(token)[1]
+    derived = []
+    real = authmod._derive
+    # Count only work done on THIS thread: a verification worker abandoned by an
+    # earlier test would otherwise land inside the measurement window.
+    here = threading.get_ident()
+
+    def counted(secret_arg, salt):
+        if threading.get_ident() == here:
+            derived.append(1)
+        return real(secret_arg, salt)
+
+    authmod._derive = counted
+    try:
+        first = store.authenticate(token)
+        after_first = len(derived)
+        repeat = [store.authenticate(token) for _ in range(3)]
+        after_repeats = len(derived)
+        wrong = store.authenticate(f"{TOKEN_SCHEME}.{device.device_id}.{'z' * 42}")
+        after_wrong = len(derived)
+    finally:
+        authmod._derive = real
+
+    assert first is not None and all(item is not None for item in repeat)
+    assert [item.device_id for item in repeat] == [device.device_id] * 3
+    assert after_first == 1, after_first  # the first presentation derives
+    assert after_repeats == 1, after_repeats  # repeats do not derive again
+    assert wrong is None
+    assert after_wrong == 2, after_wrong  # a wrong secret still derives
+    # What is remembered is a keyed digest, never the secret.
+    remembered = list(store._verifier_cache)
+    assert remembered, "the verified credential was not remembered"
+    for key in remembered:
+        # Tuple membership compares each element, so this covers the str and the
+        # bytes form of both the secret and the whole token.
+        assert secret not in key and secret.encode("utf-8") not in key
+        assert token not in key and token.encode("utf-8") not in key
+
+
+def test_revocation_and_rotation_apply_immediately_after_a_cache_hit(tmp_path):
+    """The store stays the authority; the cache only skips the derivation.
+
+    A revocation is answered from the LIVE row checked on every request, and a
+    rotated verifier no longer matches the cached (salt, token_hash), so neither
+    waits for an entry to expire. Both are exercised here after a cache hit, so
+    the remembered credential is what is being tested.
+    """
+    import sqlite3
+
+    import wuwaterm_api.auth as authmod
+
+    revoked_store = DeviceStore(tmp_path / "revoked" / "devices.db")
+    revoked_device, revoked_token = issue_device(revoked_store, "withdrawn")
+    assert revoked_store.authenticate(revoked_token) is not None
+    assert revoked_store.authenticate(revoked_token) is not None  # cache hit
+
+    # `device revoke` is an operator command in a SEPARATE process, so the
+    # serving process' cache never hears about it. Revoking through a second
+    # DeviceStore over the same file is what that looks like from here: only
+    # the live row can carry the withdrawal into the warm cache.
+    DeviceStore(revoked_store.path).revoke(revoked_device.device_id)
+
+    assert revoked_store.authenticate(revoked_token) is None
+
+    # Rotation: the same device id, a new salt and a new verifier, so the old
+    # secret can no longer match — which is also why the cached entry cannot
+    # keep it alive.
+    rotating_store = DeviceStore(tmp_path / "rotated" / "devices.db")
+    device, old_token = issue_device(rotating_store, "rotated")
+    assert rotating_store.authenticate(old_token) is not None
+    assert rotating_store.authenticate(old_token) is not None  # cache hit
+
+    new_secret = "rotated-material-0123456789abcdefghijklmnop"
+    new_salt = os.urandom(authmod.SALT_BYTES)
+    with sqlite3.connect(rotating_store.path) as conn:
+        conn.execute(
+            "UPDATE devices SET salt = ?, token_hash = ? WHERE device_id = ?",
+            (new_salt, authmod._derive(new_secret, new_salt), device.device_id),
+        )
+    new_token = f"{TOKEN_SCHEME}.{device.device_id}.{new_secret}"
+
+    assert rotating_store.authenticate(old_token) is None
+    rotated = rotating_store.authenticate(new_token)
+    assert rotated is not None and rotated.device_id == device.device_id
+
+
 # --------------------------------------------------------------------------
 # Limits
 # --------------------------------------------------------------------------
