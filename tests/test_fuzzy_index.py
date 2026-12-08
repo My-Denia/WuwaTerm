@@ -429,3 +429,76 @@ def test_pinyin_index_blocks_english_hijacks_and_preserves_valid_pinyin(tmp_path
             assert res.exact is True and res.best is not None and res.best.entry.zh == expected_zh
     finally:
         service.close()
+
+
+def test_pinyin_consonant_abbreviations_resolve_without_english_hijacks(tmp_path: Path):
+    from wuwaterm.fuzzy_index import allow_pinyin_abbrev
+
+    # Gate shape: a vowel-free query is an initials query, not an English word.
+    # `npc`/`dmg`/`fps`/... are admitted by shape like `gmz`; they stay harmless
+    # only because the 3.8 dictionary has no initials row for them (recorded on
+    # the PR), which is a property of the data, not of this gate.
+    for query in (
+        "gmz", "dps", "sql", "npc", "dmg", "fps", "rng", "bgm", "dlc", "lvl", "str", "spd",
+        "sh", "zh", "ch",
+    ):
+        assert allow_pinyin_abbrev(query), query
+    for query in ("hp", "cd", "st", "lb", "gg", "cc", "by", "my", "why", "yes", "hand", "want"):
+        assert not allow_pinyin_abbrev(query), query
+
+    db_path = tmp_path / "pinyin_abbrev.db"
+    records = [
+        TermRecord("core_term", "Core.json", "LoadingTipsText_1005_Title", "LoadingTipsText_1005_Title", "共鸣者", "Resonator"),
+        TermRecord("core_term", "Core.json", "Term850082_Title", "Term850082_Title", "声骸", "Echo"),
+        # Consonant pairs an English query would actually type: "hp", "cd".
+        TermRecord("speaker", "Talk.json", "hp1", "HP1", "豪翩", "Haopian"),
+        TermRecord("speaker", "Talk.json", "cd1", "CD1", "策电", "Strategist"),
+        # Known cost of the 3+ letter half of the rule, pinned on purpose: a
+        # vowel-free three-letter tech abbreviation whose letters match a
+        # three-character term still gets an initials answer. Refusing it would
+        # also refuse `gmz`, so it ships as `exact: false` instead.
+        TermRecord("core_term", "Core.json", "Term110806_Title", "Term110806_Title", "常世身", "Present Self"),
+        # The production dictionary really carries `SQL`; the exact hit must win.
+        TermRecord("core_term", "Core.json", "sql1", "SQL1", "SQL", "SQL"),
+        TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
+        TermRecord("item", "Item.json", "i1", "I1", "寒地星苔", "Frostwort"),
+        TermRecord("speaker", "Talk.json", "s2", "S2", "阴狠的男人", "Ruthless Man"),
+    ]
+    with connect(db_path) as conn:
+        initialize(conn)
+        insert_records(conn, records)
+        conn.commit()
+
+    service = TermService(db_path)
+    try:
+        for query, expected_zh in (("gmz", "共鸣者"), ("GMZ", "共鸣者"), ("sh", "声骸"), ("SH", "声骸")):
+            best = service.lookup(query, limit=5).best
+            assert best is not None and best.entry.zh == expected_zh
+            assert best.reason == "pinyin-abbrev", (query, best.reason)
+
+        blocked = ("hp", "cd", "st", "lb", "by", "my", "why", "yes", "hand", "want")
+        for query in blocked:
+            res = service.lookup(query, limit=5)
+            assert res.exact is False
+            for cand in res.candidates:
+                assert not cand.reason.startswith("pinyin"), f"{query!r} matched {cand}"
+            assert _candidate_signature(service._fuzzy(query, 5)) == _candidate_signature(
+                service._fuzzy_full_scan(query, 5)
+            )
+
+        # `sql` is not a blocked word: the dictionary's own exact term wins, so
+        # assert the exact hit rather than a rejection the gate does not deliver.
+        exact_sql = service.lookup("sql", limit=5)
+        assert exact_sql.exact is True
+        assert (exact_sql.best.entry.zh, exact_sql.best.reason) == ("SQL", "exact")
+        assert all(not cand.reason.startswith("pinyin") for cand in exact_sql.candidates)
+
+        # 已知代价: CSS lands on an initials row. Asserted rather than tolerated
+        # silently, so a later "clean this up" change has to face it explicitly;
+        # it is `exact: false` and the translation short-circuit refuses the
+        # `pinyin-abbrev` reason outright (see the application test).
+        known_collision = service.lookup("css", limit=5).best
+        assert known_collision is not None
+        assert (known_collision.entry.zh, known_collision.reason) == ("常世身", "pinyin-abbrev")
+    finally:
+        service.close()

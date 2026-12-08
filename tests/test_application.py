@@ -44,6 +44,7 @@ from wuwaterm.application import (
     build_translator,
     dictionary_identity,
     error_code_for_llm_reason,
+    fuzzy_dictionary_answer,
     input_too_long_message,
     lookup_exact_terms,
     lookup_terms,
@@ -195,6 +196,23 @@ def test_plain_english_words_are_not_hijacked_by_pinyin_fuzzy(monkeypatch, sampl
         out = _run_job(service, translator, query)
         assert (out.kind, out.text) == (expected_kind, expected_text)
     assert not calls
+
+
+def test_translation_short_circuit_still_refuses_pinyin_abbreviations(monkeypatch, sample_db):
+    service, translator = build_pair(sample_db)
+    calls: list[tuple[str, object]] = []
+    enable_mock_llm(monkeypatch, calls, lambda lt, _locks: f"llm:{lt}")
+
+    # The initials matcher answers explicit dictionary lookups ...
+    assert service.lookup("gmz").best.entry.zh == "共鸣者"
+    assert service.lookup("sh").best.entry.zh == "声骸"
+    # ... while the translation short-circuit keeps handing the same strings to
+    # the model, so a chat message cannot be answered with an initials guess.
+    for word in ("gmz", "sh"):
+        assert fuzzy_dictionary_answer(service, word, to_chinese=True) is None
+        out = _run_job(service, translator, word)
+        assert (out.kind, out.text) == (KIND_LLM, f"llm:{word}")
+    assert len(calls) == 2
 
 
 def test_input_over_limit_and_splitting(monkeypatch, sample_db):
