@@ -125,14 +125,6 @@ def actions_taken(root: Path) -> int:
     return len(actions(root))
 
 
-def absent_bot(root: Path, *, present: bool = True) -> None:
-    """Put the legacy bot's container on the host, running or stopped."""
-    (root / "bot-present").write_text("1\n", encoding="ascii")
-    (root / "bot-running").write_text(
-        "true\n" if present else "false\n", encoding="ascii"
-    )
-
-
 def surface(
     root: Path,
     service: str,
@@ -359,11 +351,6 @@ if [ "${1:-}" = inspect ]; then
       echo 'Error response from daemon: permission denied while trying to connect to the Docker daemon socket' >&2
       exit 1 ;; esac
   fi
-  if [ "${FAKE_TELEGRAM_AUTO_INSPECT_ERROR:-0}" = 1 ]; then
-    case "$*" in *deploy-wuwaterm-telegram-1*)
-      echo 'Error response from daemon: permission denied while trying to connect' >&2
-      exit 1 ;; esac
-  fi
   # The api was started and then left the daemon: certification reads a proven
   # absence for a surface this deployment expected to be running.
   if [ "${FAKE_API_VANISHED_AFTER_START:-0}" = 1 ] && [ -f "$root/api-started" ]; then
@@ -518,29 +505,13 @@ if [ "${1:-}" = compose ]; then
       ;;
     *' build '*wuwaterm*)
       if [ "${RUNTIME_FAKE_BUILD_CHANGE_DB:-0}" = 1 ]; then printf external-build-change >> "$root/data/terms.db"; fi
-      if [ "${RUNTIME_FAKE_BUILD_CHANGE_KB:-0}" = 1 ]; then printf external-kb-change >> "$root/${RUNTIME_FAKE_KB_RELPATH:-data/knowledge.db}"; fi
+      if [ "${RUNTIME_FAKE_BUILD_CHANGE_KB:-0}" = 1 ]; then printf external-kb-change >> "$root/data/knowledge.db"; fi
       if [ "${RUNTIME_FAKE_BUILD_ENABLE_KB:-0}" = 1 ]; then printf 'WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n' >> "$root/.env"; fi
       if [ "${RUNTIME_FAKE_BUILD_FAIL:-0}" = 1 ]; then exit 51; fi
       printf 'built\n' > "$root/runtime-built"
       printf done > "$root/target-image-created"
       ;;
     *' up -d '*wuwaterm*)
-      # A stopped bot object that vanishes while the replacement starts is the
-      # state a rollback has to repair from its own record. The opposite
-      # injection puts an object back where the record says there is none.
-      case "$*" in *wuwaterm-api*)
-        if [ "${RUNTIME_FAKE_BOT_VANISHES_ON_API_UP:-0}" = 1 ] && [ ! -f "$root/bot-vanished" ]; then
-          printf gone > "$root/bot-vanished"
-          rm -f "$root/bot-present"
-        fi
-        if [ "${RUNTIME_FAKE_BOT_APPEARS_ON_API_UP:-0}" = 1 ] && [ ! -f "$root/bot-appeared" ]; then
-          printf present > "$root/bot-appeared"
-          printf '1\n' > "$root/bot-present"
-          printf '__NEW_IMAGE__\n' > "$root/bot-image"
-          printf '%s\n' "$image" > "$root/bot-ref"
-          printf 'false\n' > "$root/bot-running"
-        fi ;;
-      esac
       if [ "${RUNTIME_FAKE_BLOCK_PHASE:-}" = start ]; then
         if [ -n "${RUNTIME_FAKE_CHILD_PID_FILE:-}" ]; then printf '%s' "$$" > "$RUNTIME_FAKE_CHILD_PID_FILE"; fi
         printf ready > "${RUNTIME_FAKE_BLOCK_FILE:?}"
@@ -591,9 +562,6 @@ if [ "${1:-}" = compose ]; then
       fi
       ;;
     *' create '*wuwaterm*)
-      case "$image" in
-        *rollback*) if [ "${RUNTIME_FAKE_ROLLBACK_CREATE_FAIL:-0}" = 1 ]; then exit 46; fi ;;
-      esac
       image_id="$(resolved_image_id "$image")"
       for named in "$@"; do
         case "$named" in
@@ -613,9 +581,6 @@ if [ "${1:-}" = compose ]; then
         touch "$root/object-repair-failed-once"; exit 46
       fi
       ;;
-    *' publish-pointer '*wuwaterm*)
-      if [ "${RUNTIME_FAKE_POINTER_FAILURE:-0}" = 1 ]; then exit 45; fi
-      ;;
     *' exec -T '*wuwaterm-api*)
       if [ "${RUNTIME_FAKE_BLOCK_PHASE:-}" = health ]; then
         if [ -n "${RUNTIME_FAKE_CHILD_PID_FILE:-}" ]; then printf '%s' "$$" > "$RUNTIME_FAKE_CHILD_PID_FILE"; fi
@@ -624,19 +589,15 @@ if [ "${1:-}" = compose ]; then
         if [ -n "${RUNTIME_FAKE_DONE_FILE:-}" ]; then printf done > "$RUNTIME_FAKE_DONE_FILE"; fi
       fi
       if [ "${RUNTIME_FAKE_HEALTH_CHANGE_KB:-0}" = 1 ] && ! grep -q rollback "$root/api-ref"; then
-        printf external-kb-health-change >> "$root/${RUNTIME_FAKE_KB_RELPATH:-data/knowledge.db}"
+        printf external-kb-health-change >> "$root/data/knowledge.db"
       fi
       case "$*" in
         *KnowledgeBaseReader*|*kb_metadata*)
           printf '%s\n' "$(cat "$root/api-ref")" >> "$root/kb-probe.log"
-          if [ "${RUNTIME_FAKE_KB_PROBE_FAIL:-0}" = 1 ] && ! grep -q rollback "$root/api-ref"; then exit 48; fi
-          if [ "${RUNTIME_FAKE_ROLLBACK_KB_PROBE_FAIL:-0}" = 1 ] && grep -q rollback "$root/api-ref"; then exit 48; fi ;;
+          if [ "${RUNTIME_FAKE_KB_PROBE_FAIL:-0}" = 1 ] && ! grep -q rollback "$root/api-ref"; then exit 48; fi ;;
       esac
       if [ "${RUNTIME_FAKE_READINESS_FAIL:-0}" = 1 ]; then exit 44; fi
       if [ "${RUNTIME_FAKE_ROLLBACK_READINESS_FAIL:-0}" = 1 ] && grep -q rollback "$root/api-ref"; then exit 44; fi
-      if [ "${FAKE_POST_PROMOTE_VERIFY_KB_FAIL:-0}" = 1 ]; then
-        case "$*" in *'WUWATERM_DB_PATH=/app/data/terms.db'*) exit 1 ;; esac
-      fi
       ;;
     *'build-db --atomic'*)
       candidate=''

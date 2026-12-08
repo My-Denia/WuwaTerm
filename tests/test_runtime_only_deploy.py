@@ -818,15 +818,15 @@ def test_runtime_only_refuses_when_the_api_is_not_running(runtime_harness):
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
 
 
-def _write_legacy_runtime_journal(root: Path, *, commit: str, status: str) -> None:
+def _write_legacy_runtime_journal(root: Path, *, commit: str, target_image_id: str, status: str) -> None:
     db = root / "data" / "terms.db"
     info = db.stat()
     txn = f"{commit[:12]}-77"
     (root / ".deployments" / ".runtime-transaction.json").write_text(json.dumps({
         "schema_version": 1, "mode": "runtime-only", "status": status, "phase": status,
         "transaction_id": txn, "source_commit": commit,
-        "target_image_ref": f"wuwaterm-runtime:{commit}", "target_image_id": OLD_RUNTIME_IMAGE_ID,
-        "target_image_digest": OLD_RUNTIME_IMAGE_ID, "target_image_revision": commit,
+        "target_image_ref": f"wuwaterm-runtime:{commit}", "target_image_id": target_image_id,
+        "target_image_digest": target_image_id, "target_image_revision": commit,
         "old_pointer": OLD_COMMIT, "old_manifest_path": f".deployments/{OLD_COMMIT}.json",
         "old_image_ref": "wuwaterm-runtime:old", "old_image_id": OLD_RUNTIME_IMAGE_ID,
         "old_bot_running": True, "old_api_running": True,
@@ -837,18 +837,22 @@ def _write_legacy_runtime_journal(root: Path, *, commit: str, status: str) -> No
     }) + "\n", encoding="ascii")
 
 
-def test_legacy_journal_compatibility_for_closed_vs_open(runtime_harness):
+@pytest.mark.parametrize(("commit", "target_image_id", "status"), [
+    (OLD_COMMIT, OLD_RUNTIME_IMAGE_ID, "committed"),
+    (NEW_COMMIT, NEW_RUNTIME_IMAGE_ID, "unresolved"),
+])
+def test_legacy_journal_compatibility_for_closed_vs_open(runtime_harness, commit, target_image_id, status):
     root, env, _oh, _nh = runtime_harness
-    _write_legacy_runtime_journal(root, commit=OLD_COMMIT, status="committed")
-    assert _run_runtime(root, env).returncode == 0
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-
-    _write_legacy_runtime_journal(root, commit=NEW_COMMIT, status="unresolved")
-    deploy_attempt = _run_runtime(root, env)
-    assert deploy_attempt.returncode == 1 and "recovery_required" in deploy_attempt.stderr
-    recovery_attempt = _run_runtime(root, env, recover=True)
-    assert recovery_attempt.returncode == 1 and "recovery_tool_mismatch" in recovery_attempt.stderr
-    assert not (root / "docker.log").exists()
+    _write_legacy_runtime_journal(root, commit=commit, target_image_id=target_image_id, status=status)
+    if status == "committed":
+        assert _run_runtime(root, env).returncode == 0
+        assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+    else:
+        deploy_attempt = _run_runtime(root, env)
+        assert deploy_attempt.returncode == 1 and "recovery_required" in deploy_attempt.stderr
+        recovery_attempt = _run_runtime(root, env, recover=True)
+        assert recovery_attempt.returncode == 1 and "recovery_tool_mismatch" in recovery_attempt.stderr
+        assert not (root / "docker.log").exists()
 
 
 # --- companion knowledge.db binding & protection (C1 / MY-534) --------------
