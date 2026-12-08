@@ -1451,7 +1451,7 @@ class TargetedReviewTargetBody(BaseModel):
     priority: int = Field(
         ge=1,
         description=(
-            "1 for the reason that blocks a release, 6 for the weakest one; equal"
+            "1 for the reason that blocks a release, 5 for the weakest one; equal"
             " to 1 + the position of the first reason in `reasons` of the response."
         ),
     )

@@ -90,6 +90,11 @@ def test_repair_preview_refuses_a_stale_span_and_every_oversized_edit(tmp_path, 
         preview(app, token, source, target, {"start": 8, "end": 6, "text": ""}, "x"),
         "invalid_request",
     )
+    # A span outside the target is a stale edit even when it is also long.
+    assert_refused(
+        preview(app, token, source, target, {"start": -500, "end": 0, "text": ""}, "x"),
+        "invalid_request",
+    )
     # Limits answer 422 too, and say which limit it was.
     assert_refused(
         preview(app, token, "x", "a" * 250, {"start": 0, "end": 201, "text": "a" * 201}, "b"),
@@ -219,6 +224,69 @@ def test_review_targets_returns_only_the_segments_worth_a_look_most_urgent_first
 
     _, meta_only = issue_device(store, "meta reader", scopes=[SCOPE_META])
     assert post(app, meta_only, "/v1/reviews/targets", body).json()["error"]["code"] == "forbidden"
+
+
+def test_blank_sides_never_fail_the_request(tmp_path, sample_db):
+    app, _, token = targeted_app(tmp_path, sample_db)
+    # review-v2 refuses an empty side, so a blank one is read as a space here
+    # too; without that, an empty target would answer 500.
+    targets = post(
+        app,
+        token,
+        "/v1/reviews/targets",
+        {
+            "targets_version": "targeted-review-v1",
+            "direction": "en",
+            "segments": [
+                {"segment_id": "blank-target", "source": "造成300点伤害", "target": ""},
+                {"segment_id": "blank-both", "source": "", "target": ""},
+            ],
+        },
+    )
+    assert targets.status_code == 200, targets.text
+    assert [
+        (target["index"], target["segment_id"], target["reasons"])
+        for target in targets.json()["targets"]
+    ] == [(0, "blank-target", ["structure"])]
+
+    fix = preview(
+        app,
+        token,
+        "造成300点伤害{0}",
+        "",
+        {"start": 0, "end": 0, "text": ""},
+        "Deals 300 damage {0}",
+    )
+    assert fix.status_code == 200, fix.text
+    body = fix.json()
+    assert body["repaired_target"] == "Deals 300 damage {0}"
+    assert body["structure_delta"] == {
+        "resolved_rules": ["empty_target"],
+        "introduced_rules": [],
+    }
+    assert body["safe_to_apply"] is True
+
+
+def test_a_second_defect_of_an_already_broken_kind_is_not_safe(tmp_path, sample_db):
+    app, _, token = targeted_app(tmp_path, sample_db)
+    # One number is already missing; deleting the other makes it two, which a
+    # set difference would have called "no new rule".
+    response = preview(
+        app,
+        token,
+        "获得5个声骸和3个星声",
+        "Obtain 5 Echoes",
+        {"start": 7, "end": 8, "text": "5"},
+        "",
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["repaired_target"] == "Obtain  Echoes"
+    assert body["structure_delta"] == {
+        "resolved_rules": [],
+        "introduced_rules": ["number_missing"],
+    }
+    assert body["safe_to_apply"] is False
 
 
 def test_existing_review_endpoints_and_capabilities_are_unchanged(tmp_path, sample_db):

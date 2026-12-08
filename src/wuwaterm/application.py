@@ -37,11 +37,11 @@ import logging
 import os
 import re
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar
+from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, cast
 
 from .attribution_candidates import (
     detect_attribution_candidates as _detect_attribution_candidates,
@@ -1889,10 +1889,25 @@ class _SnapshotOnce:
 
 
 def _review_v2_from_snapshot(snapshot: _SnapshotOnce) -> TermReviewer:
-    """review-v2 bound to one dictionary snapshot for a whole request."""
+    """review-v2 bound to one dictionary snapshot for a whole request.
+
+    review-v2 refuses an empty side, so a blank one is read as a single space:
+    the same reading ``semantic_review.review_segment`` makes, for the same
+    reason — a space has no mentions and no forms, so the facts for a blank
+    side are none on the source side and "not found" on the translation side.
+    """
 
     def reviewer(source: str, target: str, direction: str) -> ReviewReport:
-        return _review_pair(snapshot, source, target, direction, review_version="review-v2")  # type: ignore[arg-type]
+        # ``review_pair`` reads the terms through ``review_snapshot``, which is
+        # exactly what ``_SnapshotOnce`` provides.
+        service = cast(TermService, snapshot)
+        return _review_pair(
+            service,
+            source or " ",
+            target or " ",
+            direction,
+            review_version="review-v2",
+        )
 
     return reviewer
 
@@ -1933,7 +1948,8 @@ TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS = _semantic_contract.MAX_REPLACEMENT_SCA
 # are the deterministic Layer 2 triggers review already computes, verbatim;
 # ``term_ambiguity`` is review-v2's own ``needs_review``, which is the only
 # verdict it can reach without a caller resolution, so a separate conflict
-# reason would never fire here (ADR 0024).
+# reason would never fire here; its ``ambiguous_mention`` reason needs the
+# ``ambiguous-mention-v1`` opt-in these endpoints do not request (ADR 0024).
 TARGETED_REVIEW_REASONS = (
     "structure",
     "numeric_attribution",
@@ -2050,6 +2066,14 @@ def preview_targeted_repair(
     stale span from an earlier read is refused instead of silently rewriting
     the wrong characters.
     """
+    # Coordinates first: a negative or reversed span is a stale edit, not an
+    # oversized one, and slicing with it would describe the wrong characters.
+    if not 0 <= edit.start <= edit.end <= len(target):
+        raise ReviewRequestError(ERROR_INVALID_REQUEST, "target_span is outside the target")
+    if target[edit.start : edit.end] != edit.text:
+        raise ReviewRequestError(
+            ERROR_INVALID_REQUEST, "target_span does not match the target"
+        )
     if edit.end - edit.start > TARGETED_REPAIR_MAX_SPAN_SCALARS:
         raise ReviewRequestError(
             ERROR_INPUT_TOO_LONG,
@@ -2060,12 +2084,6 @@ def preview_targeted_repair(
             ERROR_INPUT_TOO_LONG,
             f"replacement exceeds {TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS}"
             " Unicode scalars",
-        )
-    if not 0 <= edit.start <= edit.end <= len(target):
-        raise ReviewRequestError(ERROR_INVALID_REQUEST, "target_span is outside the target")
-    if target[edit.start : edit.end] != edit.text:
-        raise ReviewRequestError(
-            ERROR_INVALID_REQUEST, "target_span does not match the target"
         )
     repaired = target[: edit.start] + edit.replacement + target[edit.end :]
     if len(repaired) > TARGETED_REPAIR_MAX_SIDE_SCALARS:
@@ -2088,10 +2106,19 @@ def preview_targeted_repair(
     )
     before = _structural_checks.check_segment_structure(source, target)
     after = _structural_checks.check_segment_structure(source, repaired)
-    before_rules = {finding.rule_id for finding in before.findings}
-    after_rules = {finding.rule_id for finding in after.findings}
-    resolved = tuple(rule for rule in STRUCTURE_RULES if rule in before_rules - after_rules)
-    introduced = tuple(rule for rule in STRUCTURE_RULES if rule in after_rules - before_rules)
+    # Counts, not sets: a rule that already fires can fire one more time, and
+    # "the target was missing one number and the edit removed the other" is a
+    # new defect even though the rule id was already present.
+    before_counts = Counter(finding.rule_id for finding in before.findings)
+    after_counts = Counter(finding.rule_id for finding in after.findings)
+    resolved = tuple(
+        rule
+        for rule in STRUCTURE_RULES
+        if before_counts[rule] > 0 and after_counts[rule] == 0
+    )
+    introduced = tuple(
+        rule for rule in STRUCTURE_RULES if after_counts[rule] > before_counts[rule]
+    )
     attribution_cleared = (
         _detect_attribution_candidates(source, target) is not None
         and _detect_attribution_candidates(source, repaired) is None

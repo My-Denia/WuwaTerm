@@ -2841,7 +2841,7 @@
             "type": "integer"
           },
           "priority": {
-            "description": "1 for the reason that blocks a release, 6 for the weakest one; equal to 1 + the position of the first reason in `reasons` of the response.",
+            "description": "1 for the reason that blocks a release, 5 for the weakest one; equal to 1 + the position of the first reason in `reasons` of the response.",
             "minimum": 1.0,
             "title": "Priority",
             "type": "integer"

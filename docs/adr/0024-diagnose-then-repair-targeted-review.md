@@ -120,13 +120,16 @@ its `priority` (`1 + the position of the first reason`):
 | `structure` | Layer 1 | At least one ADR 0022 rule fires; the rule ids stay on `/v1/structure-checks` |
 | `numeric_attribution` | attribution reader | Both sides name the same stat slots and one slot's value disagrees |
 | `negation_polarity` | Layer 2 trigger | The two sides disagree on how many negations the segment carries |
-| `term_ambiguity` | review-v2 | A term the dictionary cannot settle on its own (`needs_review`, or an ambiguous one-character name) |
+| `term_ambiguity` | review-v2 | A term the dictionary cannot settle on its own: review-v2's `needs_review` verdict |
 | `extreme_length_ratio` | Layer 2 trigger | One side is far longer than the other across two or more clauses |
 
 review-v2's `confirmed_conflict` is deliberately not a reason: it is reached
-only through a resolution the caller supplies, and this endpoint accepts no
-resolutions, so it could never fire. A caller that wants that judgement still
-calls `POST /v1/reviews` with its resolutions.
+only through a resolution the caller supplies, and these endpoints accept no
+resolutions, so it could never fire. For the same reason `term_ambiguity` here
+is exactly `needs_review`: the `ambiguous_mention` reason belongs to the
+`ambiguous-mention-v1` opt-in of `POST /v1/reviews`, which these endpoints do
+not request. A caller that wants those judgements still calls
+`POST /v1/reviews` with its resolutions and its review features.
 
 `POST /v1/reviews/repair-preview` (`targeted-repair-v1`) takes one segment and
 one edit — `target_span` plus `replacement` — and answers with what applying it
