@@ -58,7 +58,6 @@ OLD_DEPLOYED = "2026-07-15T00:00:00Z"
 OLD_REF = "wuwaterm-runtime:old"
 FULL_JOURNAL = ".deployments/.full-transaction.json"
 RUNTIME_JOURNAL = ".deployments/.runtime-transaction.json"
-BOT_ROLLBACK_REF = f"wuwaterm-runtime:rollback-{TXN}"
 API_ROLLBACK_REF = f"wuwaterm-runtime:rollback-api-{TXN}"
 
 # Seconds without a new external command after which a deployment script is
@@ -337,7 +336,6 @@ case "$*" in
   *deploy-wuwaterm-telegram-1*) service=telegram-auto ;;
   *wuwaterm-telegram*) service=telegram ;;
   *wuwaterm-api*) service=api ;;
-  *' wuwaterm '*|*' wuwaterm'|*wuwaterm-bot*) service=bot ;;
 esac
 
 # The recorded image ref of one service, in the `image|` stream.
@@ -346,11 +344,6 @@ runtime_image_id() {
 }
 
 if [ "${1:-}" = inspect ]; then
-  if [ "${FAKE_BOT_INSPECT_ERROR:-}" = permission ]; then
-    case "$*" in *State.Running*wuwaterm-bot*)
-      echo 'Error response from daemon: permission denied while trying to connect to the Docker daemon socket' >&2
-      exit 1 ;; esac
-  fi
   # The api was started and then left the daemon: certification reads a proven
   # absence for a surface this deployment expected to be running.
   if [ "${FAKE_API_VANISHED_AFTER_START:-0}" = 1 ] && [ -f "$root/api-started" ]; then
@@ -358,21 +351,9 @@ if [ "${1:-}" = inspect ]; then
       echo 'Error: no such object: wuwaterm-api' >&2
       exit 1 ;; esac
   fi
-  # A stopped container still answers `docker inspect`, so the running-state
-  # query is answered separately from the image query. A container that does not
-  # exist answers the daemon's own "No such object": PROVEN absence, not an
-  # empty answer. Docker 29 spells it in lower case.
-  if [ "${FAKE_NO_BOT_CONTAINER:-0}" = 1 ] && [ "$service" = bot ]; then
-    if [ "${FAKE_ABSENT_OBJECT_STYLE:-upper}" = lower ]; then
-      echo 'Error: no such object: wuwaterm-bot' >&2
-    else
-      echo 'Error response from daemon: No such object: wuwaterm-bot' >&2
-    fi
-    exit 1
-  fi
   if [ -z "$service" ] || [ ! -f "$root/$service-present" ]; then
-    name=wuwaterm-bot
-    case "$*" in *wuwaterm-api*) name=wuwaterm-api ;; *wuwaterm-telegram*) name=wuwaterm-telegram ;; esac
+    name=wuwaterm-api
+    case "$*" in *wuwaterm-telegram*) name=wuwaterm-telegram ;; esac
     printf 'Error response from daemon: No such object: %s\n' "$name" >&2
     exit 1
   fi
@@ -486,14 +467,12 @@ if [ "${1:-}" = compose ]; then
       fi
       if [ "${RUNTIME_FAKE_ROLLBACK_STOP:-0}" = 1 ] && [ -e "$root/new-started" ]; then exit 47; fi
       case "${RUNTIME_FAKE_STOP:-all}" in
-        bot) printf 'false\n' > "$root/bot-running"; exit 42 ;;
-        api) printf 'false\n' > "$root/bot-running"; printf 'false\n' > "$root/api-running"; exit 42 ;;
+        api) printf 'false\n' > "$root/api-running"; exit 42 ;;
       esac
       if [ "${RUNTIME_FAKE_STOP_ENABLE_KB:-0}" = 1 ] && [ ! -f "$root/stop-kb-enabled" ]; then
         printf done > "$root/stop-kb-enabled"
         printf 'WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n' >> "$root/.env"
       fi
-      printf 'false\n' > "$root/bot-running"
       printf 'false\n' > "$root/api-running"
       if [ "${FAKE_ALL_STOPS_FAIL:-0}" = 1 ]; then exit 1; fi
       if [ "${FAKE_ROLLBACK_STOP_FAILURE:-0}" = 1 ]; then
@@ -532,15 +511,6 @@ if [ "${1:-}" = compose ]; then
       # deployment did not start keeps its own state.
       for named in "$@"; do
         case "$named" in
-          wuwaterm)
-            printf '%s\n' "$image_id" > "$root/bot-image"
-            printf '%s\n' "$image" > "$root/bot-ref"
-            printf 'true\n' > "$root/bot-running"
-            printf '1\n' > "$root/bot-present"
-            case "$image" in
-              *rollback*) if [ "${RUNTIME_FAKE_ROLLBACK_START:-}" = bot ]; then exit 46; fi ;;
-              *) if [ "${RUNTIME_FAKE_START:-}" = bot ]; then exit 43; fi ;;
-            esac ;;
           wuwaterm-api)
             case "$image" in *rollback*) if [ "${RUNTIME_FAKE_ROLLBACK_START:-}" = api ]; then exit 46; fi ;; esac
             printf '%s\n' "$image_id" > "$root/api-image"
@@ -565,11 +535,6 @@ if [ "${1:-}" = compose ]; then
       image_id="$(resolved_image_id "$image")"
       for named in "$@"; do
         case "$named" in
-          wuwaterm)
-            printf '%s\n' "$image_id" > "$root/bot-image"
-            printf '%s\n' "$image" > "$root/bot-ref"
-            printf 'false\n' > "$root/bot-running"
-            printf '1\n' > "$root/bot-present" ;;
           wuwaterm-api)
             printf '%s\n' "$image_id" > "$root/api-image"
             printf '%s\n' "$image" > "$root/api-ref"
@@ -891,8 +856,7 @@ def make_checkout(tmp_path: Path) -> tuple[Path, dict[str, str], str, str]:
     write_daemon(root)
     write_python_wrapper(root)
     (root / "running-image").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
-    for service in ("bot", "api"):
-        surface(root, service, image=OLD_IMAGE, ref=OLD_REF, running=service == "api")
+    surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
     # The standalone Telegram product is absent by default: the updater refuses
     # only when it is PROVEN running, and a test for the dual-poller state
     # registers the container itself.
@@ -1016,11 +980,11 @@ GIT = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
 
 
 class ReleaseHost:
-    """A temporary host in the old layout: one in-place git checkout.
+    """A temporary host using the release layout (<base>/releases/rN + current).
 
     The fake daemon keeps its state in files that belong to the host rather than
-    the checkout, and git is REAL here, so a release layout can be migrated and
-    deployed for real.
+    the checkout, and git is REAL here so release handoff and recovery run
+    end-to-end.
     """
 
     def __init__(self, tmp_path: Path, *, runtime: bool = False):
@@ -1042,14 +1006,8 @@ class ReleaseHost:
         self.current = self.base / "current"
         root.rename(self.current)
         (self.current / ".deployments" / ".deployment.lock").touch(mode=0o600)
-        # A secret backup that is git-ignored, and the standalone Telegram
-        # product's data directory: a hand-made link through current.
-        (self.current / ".env.bak-test").write_text("backup\n")
-        (self.base / "telegram" / "state").mkdir(parents=True)
-        (self.base / "telegram" / "data").symlink_to(self.current / "data")
         shutil.copy2(REPO / ".gitignore", self.current / ".gitignore")
-        for name in ("release-layout.sh", "migrate-layout.sh"):
-            shutil.copy2(REPO / "deploy" / name, self.current / "deploy" / name)
+        shutil.copy2(REPO / "deploy" / "release-layout.sh", self.current / "deploy" / "release-layout.sh")
         self.origin = tmp_path / "origin.git"
         self.work = tmp_path / "work"
         self.git(self.current, "init", "-q", "-b", "main")
@@ -1105,19 +1063,29 @@ class ReleaseHost:
             check=False,
         )
 
-    def migrate(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return self.run(REPO / "deploy" / "migrate-layout.sh", *args, str(self.base))
+    def setup_release_layout(self) -> None:
+        """Arrange the temporary host into <base>/releases/r1 and <base>/current."""
+        releases_dir = self.base / "releases"
+        if (releases_dir / "r1").exists():
+            return
+        releases_dir.mkdir(exist_ok=True)
+        for name in ("data", "state", "state-api", ".deployments", ".env", ".deploy_commit"):
+            src = self.current / name
+            if src.exists() or src.is_symlink():
+                src.rename(self.base / name)
+        r1 = releases_dir / "r1"
+        self.current.rename(r1)
+        (r1 / ".release-commit").write_text(f"{self.head}\n", encoding="ascii")
+        exclude_file = r1 / ".git" / "info" / "exclude"
+        exclude_file.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude_file.read_text(encoding="utf-8") if exclude_file.exists() else ""
+        if existing and not existing.endswith("\n"):
+            existing += "\n"
+        for pattern in ("/.release-commit", "/.release-previous"):
+            if pattern not in existing.splitlines():
+                existing += f"{pattern}\n"
+        exclude_file.write_text(existing, encoding="utf-8")
+        self.current.symlink_to("releases/r1")
 
     def deploy(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         return self.run(self.base / "current" / "deploy" / "vps-update.sh", *args, **env)
-
-    def tree(self) -> dict[str, str]:
-        """Every path below the base with its type, link target and mtime."""
-        seen = {}
-        for path in sorted(self.base.rglob("*")):
-            if path.parent == self.base and path.suffix == ".log":
-                continue  # the fake daemon's own call logs
-            info = path.lstat()
-            link = os.readlink(path) if path.is_symlink() else ""
-            seen[str(path.relative_to(self.base))] = f"{info.st_mode:o} {info.st_mtime_ns} {link}"
-        return seen

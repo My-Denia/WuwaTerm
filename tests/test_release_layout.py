@@ -1,8 +1,8 @@
 """Release layout: <base>/{releases/rN, current -> releases/rN, data, ...}.
 
 The helpers in deploy/release-layout.sh run against plain temporary
-directories. The updater and the migration run against a temporary host whose
-Docker is the fake from test_deploy_scripts and whose git is real.
+directories. The updater runs against a temporary host whose Docker is the fake
+from _deploy_harness and whose git is real.
 """
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from _deploy_harness import ReleaseHost
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "deploy" / "release-layout.sh"
-MIGRATE = ROOT / "deploy" / "migrate-layout.sh"
 
 
 def lib(script: str, cwd: Path) -> subprocess.CompletedProcess:
@@ -184,408 +183,23 @@ def test_finish_prunes_nothing_when_the_switch_fails(tmp_path):
 
 @pytest.fixture()
 def host(tmp_path):
-    return ReleaseHost(tmp_path)
+    item = ReleaseHost(tmp_path)
+    item.setup_release_layout()
+    return item
 
 
 @pytest.fixture()
 def runtime_host(tmp_path):
-    return ReleaseHost(tmp_path, runtime=True)
-
-
-def test_migration_dry_run_prints_every_step_and_changes_nothing(host):
-    before = host.tree()
-    result = host.migrate("--dry-run")
-    assert result.returncode == 0, result.stderr
-    assert host.tree() == before
-    assert "DRY RUN" in result.stdout
-    for step in ("move the checkout to releases/r1", "move shared state data", "move shared state .env",
-                 "move shared state .deployments", "point current at the release"):
-        assert step in result.stdout
-    assert "undo:" in result.stdout
-
-
-def test_migration_moves_state_out_of_the_release_and_is_idempotent(host):
-    result = host.migrate()
-    assert result.returncode == 0, result.stderr
-    base = host.base
-    assert os.readlink(base / "current") == "releases/r1"
-    release = base / "releases/r1"
-    for item in ("data", "state"):
-        assert (base / item).is_dir() and not (base / item).is_symlink()
-        assert os.readlink(release / item) == f"../../{item}"
-    for item in (".deployments", ".env", ".deploy_commit"):
-        assert (base / item).is_file() or (base / item).is_dir()
-        assert not os.path.lexists(release / item)
-    assert (base / "data/terms.db").is_file()
-    assert (base / ".env").is_file()
-    assert (base / "releases/r1/.release-commit").read_text().strip() == host.head
-    # Old container mount paths keep resolving until the containers are recreated.
-    assert (base / "current/data/terms.db").is_file()
-    assert host.git(base / "releases/r1", "status", "--porcelain", "--untracked-files=all") == ""
-
-    after_first = host.tree()
-    again = host.migrate()
-    assert again.returncode == 0, again.stderr
-    assert "already migrated" in again.stdout
-    assert host.tree() == after_first
-
-
-def test_migration_keeps_env_backups_and_points_telegram_at_the_shared_data(host):
-    assert host.migrate().returncode == 0
-    base = host.base
-    assert (base / ".env.bak-test").read_text() == "backup\n"
-    assert not os.path.lexists(base / "releases/r1/.env.bak-test")
-    assert os.readlink(base / "telegram/data") == str(base / "data")
-    assert (base / "telegram/data/terms.db").is_file()
-
-
-def test_migration_refuses_git_ignored_files_it_would_delete_with_the_release(host):
-    (host.current / "chat_settings.json").write_text("{}")
-    before = host.tree()
-    for args in ((), ("--dry-run",)):
-        result = host.migrate(*args)
-        assert result.returncode == 1
-        assert "chat_settings.json" in result.stderr
-    assert host.tree() == before
-
-
-def test_migration_refuses_a_checkout_older_than_the_layout(host):
-    host.git(host.current, "rm", "-q", "deploy/release-layout.sh")
-    host.git(host.current, "commit", "-q", "-m", "older")
-    before = host.tree()
-    result = host.migrate()
-    assert result.returncode == 1
-    assert "release-layout.sh" in result.stderr
-    assert host.tree() == before
-
-
-def test_migration_refuses_a_telegram_link_through_current_in_any_other_form(host):
-    link = host.base / "telegram/data"
-    link.unlink()
-    link.symlink_to("current/data")
-    before = host.tree()
-    result = host.migrate()
-    assert result.returncode == 1
-    assert "telegram/data" in result.stderr
-    assert host.tree() == before
-
-
-def interrupted(host: ReleaseHost, stage: str) -> None:
-    """Leave the host as an interrupted migration would have."""
-    base, release = host.base, host.base / "releases/r1"
-    if stage == "checkout":
-        (base / "releases").mkdir(exist_ok=True)
-        host.current.rename(release)
-        return
-    assert host.migrate().returncode == 0
-    if stage == "current":  # everything but the telegram link
-        link = base / "telegram/data"
-        link.unlink()
-        link.symlink_to(base / "current/data")
-    elif stage == "state":  # state moved out, nothing else done
-        (base / "current").unlink()
-        for name in ("data", "state"):
-            (release / name).unlink()
-        (release / ".release-commit").unlink()
-        (release / ".git/info/exclude").write_text("")
-        for name in ("data", "state", ".deployments", ".env", ".deploy_commit", ".env.bak-test"):
-            (base / name).rename(release / name)
-        (base / "telegram/data").unlink()
-        (base / "telegram/data").symlink_to(base / "current/data")
-    elif stage == "marker":  # cut off after the commit was recorded, before the git exclude
-        (base / "current").unlink()
-        for name in ("data", "state"):
-            (release / name).unlink()
-        (release / ".git/info/exclude").write_text("")
-        (base / "telegram/data").unlink()
-        (base / "telegram/data").symlink_to(base / "current/data")
-
-
-def _migrate_apart_from_its_temp_link(host: ReleaseHost, stage: str) -> None:
-    """Leave a temporary link behind with its rename not done.
-
-    Both links are built beside their destination and renamed into place, so an
-    interruption inside that window leaves exactly the symlink, already
-    resolving to the directory it names. `both-temps` is the union of the two
-    windows: one attempt got as far as building the telegram link, and the host
-    was restored from before the `current` rename.
-    """
-
-    assert host.migrate().returncode == 0
-    base = host.base
-    # Both windows open before their switch, so the telegram link still points
-    # through `current` and the link beside its destination is what is left.
-    (base / "telegram/data").unlink()
-    (base / "telegram/data").symlink_to(base / "current" / "data")
-    if stage in ("current-temp", "both-temps"):
-        (base / "current").rename(base / ".current.new")
-    if stage in ("telegram-temp", "both-temps"):
-        (base / "telegram/.data.new").symlink_to(base / "data")
-
-
-@pytest.mark.parametrize("stage", ["current-temp", "telegram-temp", "both-temps"])
-def test_a_temporary_link_left_by_an_interrupted_run_is_reused(host, stage):
-    """The link is renamed into place, never built next to itself.
-
-    A leftover temporary symlink resolves to a directory, so following it would
-    create a second link inside that directory: an untracked file in the
-    release checkout, or a link inside the shared data directory. The rerun
-    keeps the link it already made, renames it, and leaves both trees as they
-    were - with the same state bytes and inodes, since nothing is copied.
-    """
-
-    base, release = host.base, host.base / "releases/r1"
-    _migrate_apart_from_its_temp_link(host, stage)
-    database = base / "data" / "terms.db"
-    before = (database.read_bytes(), database.stat().st_ino)
-
-    resumed = host.migrate()
-
-    assert resumed.returncode == 0, resumed.stderr
-    assert os.readlink(base / "current") == "releases/r1"
-    assert os.readlink(base / "telegram/data") == str(base / "data")
-    assert not os.path.lexists(base / ".current.new")
-    assert not os.path.lexists(base / "telegram/.data.new")
-    # No link was created inside the release checkout or the data directory.
-    assert host.git(release, "status", "--porcelain", "--untracked-files=all") == ""
-    assert not os.path.lexists(release / "r1")
-    assert [entry.name for entry in (base / "data").iterdir() if entry.is_symlink()] == []
-    assert (database.read_bytes(), database.stat().st_ino) == before
-    assert "keeping it" in resumed.stdout
-
-    after = host.tree()
-    again = host.migrate()
-    assert again.returncode == 0, again.stderr
-    assert "already migrated" in again.stdout
-    assert host.tree() == after
-
-
-@pytest.mark.parametrize("temp", [".current.new", "telegram/.data.new"])
-@pytest.mark.parametrize("shape", ["file", "directory", "foreign-link"])
-def test_a_foreign_object_where_a_temporary_link_belongs_is_refused(
-    host, temp, shape
-):
-    """Only the link this script's own step builds may already be there.
-
-    A regular file, a directory or a link to anywhere else is not provably this
-    migration's, so it is refused before the first step and never overwritten,
-    removed, or followed - in the real run and in the dry run alike.
-    """
-
-    path = host.base / temp
-    if shape == "file":
-        path.write_text("not mine\n", encoding="utf-8")
-    elif shape == "directory":
-        path.mkdir()
-    else:
-        path.symlink_to(host.base / "somewhere-else")
-    before = host.tree()
-
-    for args in ((), ("--dry-run",)):
-        result = host.migrate(*args)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert f"{temp} exists and is not a link" in result.stderr
-        assert host.tree() == before
-
-
-@pytest.mark.parametrize("stage", ["checkout", "state", "marker", "current"])
-def test_an_interrupted_migration_resumes_to_the_same_layout(host, stage):
-    interrupted(host, stage)
-    resumed = host.migrate()
-    assert resumed.returncode == 0, resumed.stderr
-    base, release = host.base, host.base / "releases/r1"
-    assert os.readlink(base / "current") == "releases/r1"
-    for name in ("data", "state"):
-        assert (base / name).is_dir() and not (base / name).is_symlink()
-        assert os.readlink(release / name) == f"../../{name}"
-    for name in (".deployments", ".env", ".deploy_commit", ".env.bak-test"):
-        assert (base / name).exists() and not os.path.lexists(release / name)
-    assert os.readlink(base / "telegram/data") == str(base / "data")
-    assert (release / ".release-commit").read_text().strip() == host.head
-    assert host.git(release, "status", "--porcelain", "--untracked-files=all") == ""
-    assert "nothing to do" in host.migrate().stdout
-
-
-def test_a_dry_run_in_the_cut_off_marker_window_changes_nothing(host):
-    interrupted(host, "marker")
-    before = host.tree()
-    result = host.migrate("--dry-run")
-    assert result.returncode == 0, result.stderr
-    assert "DRY RUN" in result.stdout
-    assert host.tree() == before
-
-
-@pytest.mark.parametrize(
-    ("foreign", "expected"),
-    [
-        ("other-content", ".release-commit does not hold"),
-        ("extra-file", "has modifications or untracked files"),
-    ],
-)
-def test_a_cut_off_migration_still_refuses_what_it_did_not_create(host, foreign, expected):
-    """Only the marker holding HEAD is overlooked; any other path refuses by name."""
-
-    interrupted(host, "marker")
-    path = host.base / "releases/r1" / (".release-commit" if foreign == "other-content" else "notes.txt")
-    path.write_text("not mine\n", encoding="utf-8")
-    before = host.tree()
-    for args in ((), ("--dry-run",)):
-        result = host.migrate(*args)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert expected in result.stderr
-        assert host.tree() == before
-        assert path.read_text(encoding="utf-8") == "not mine\n"
-
-
-# The exclude a finished migration installs. The migration's compatibility
-# links to the shared directories are untracked without it.
-EXCLUDE = "/.release-commit\n/.release-previous\n/data\n/state\n/state-api\n/state-web\n"
-
-
-def cut_off_after_the_marker(host: ReleaseHost) -> Path:
-    """The host as a run stopped at the marker left it; returns the release."""
-
-    interrupted(host, "marker")
-    return host.base / "releases/r1"
-
-
-@pytest.mark.parametrize("content", ["", "0" * 40 + "\n"])
-def test_a_marker_that_does_not_hold_head_is_refused_by_name(host, content):
-    """A marker holding anything but the checkout's HEAD is named, never kept.
-
-    The empty file is what a write cut off between the truncation and the
-    content leaves. With the exclude already written, `git status` cannot
-    report the path at all, so the clean-checkout gate is not the only guard
-    the rerun needs.
-    """
-
-    release = cut_off_after_the_marker(host)
-    marker = release / ".release-commit"
-    marker.write_text(content, encoding="ascii")
-    (release / ".git/info/exclude").write_text(EXCLUDE, encoding="utf-8")
-    before = host.tree()
-    for args in ((), ("--dry-run",)):
-        result = host.migrate(*args)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert str(marker) in result.stderr
-        assert host.tree() == before
-        assert marker.read_text(encoding="ascii") == content
-
-
-def test_a_marker_directory_is_refused_before_anything_moves(host):
-    """An empty directory named `.release-commit` is invisible to `git status`.
-
-    The clean-checkout gate sees nothing at all, so a run that trusted it moved
-    the checkout and state and then failed writing into the directory, leaving
-    the host without `current`. It is named and refused before the first step.
-    """
-
-    marker = host.current / ".release-commit"
-    marker.mkdir()
-    before = host.tree()
-    for args in ((), ("--dry-run",)):
-        result = host.migrate(*args)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert str(marker) in result.stderr
-        assert host.tree() == before
-    assert host.current.is_dir() and not host.current.is_symlink()
-
-
-@pytest.mark.parametrize("target", ["foreign", "dangling"])
-def test_a_marker_link_is_refused_and_never_written_through(host, target):
-    """A link is not this migration's marker, even when it reads as HEAD.
-
-    With the exclude already written, `git status` cannot report the path, and
-    the write lands in whatever the link names - here the shared data
-    directory, outside the release.
-    """
-
-    release = cut_off_after_the_marker(host)
-    (release / ".git/info/exclude").write_text(EXCLUDE, encoding="utf-8")
-    marker = release / ".release-commit"
-    marker.unlink()
-    outside = host.base / "data" / ".release-commit"
-    if target == "foreign":
-        outside.write_text(host.head + "\n", encoding="ascii")
-    marker.symlink_to(outside)
-    before = host.tree()
-    for args in ((), ("--dry-run",)):
-        result = host.migrate(*args)
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert f"{marker} is not a regular file" in result.stderr
-        assert host.tree() == before
-    assert marker.is_symlink()
-
-
-def test_a_migration_cut_off_inside_the_exclude_rerun_completes_it(host):
-    """A list holding only its first line is completed, not taken as done.
-
-    When `/.release-commit` alone skipped the whole list, a run cut off inside
-    the append left `/data` and `/state` unignored: the rerun then made the
-    compatibility links untracked and refused at its own final check, with
-    `current` already gone.
-    """
-
-    release = cut_off_after_the_marker(host)
-    exclude = release / ".git/info/exclude"
-    exclude.write_text("/.release-commit\n", encoding="ascii")
-
-    resumed = host.migrate()
-
-    assert resumed.returncode == 0, resumed.stderr
-    lines = exclude.read_text(encoding="utf-8").splitlines()
-    for pattern in EXCLUDE.splitlines():
-        assert lines.count(pattern) == 1
-    assert os.readlink(host.base / "current") == "releases/r1"
-    assert os.readlink(release / "data") == "../../data"
-    assert host.git(release, "status", "--porcelain", "--untracked-files=all") == ""
-
-
-def test_migrating_again_after_later_updates_is_still_a_no_op(host):
-    assert host.migrate().returncode == 0
-    host.push("c2")
-    assert host.deploy().returncode == 0
-    assert os.readlink(host.base / "current") == "releases/r2"
-    before = host.tree()
-    again = host.migrate()
-    assert again.returncode == 0, again.stderr
-    assert "nothing to do" in again.stdout
-    assert host.tree() == before
-
-
-def test_migration_refuses_while_a_deployment_holds_the_lock(host):
-    lock = host.current / ".deployments" / ".deployment.lock"
-    holder = subprocess.Popen(
-        ["sh", "-c", 'exec 9>>"$1"; flock -n 9 && echo held && sleep 60', "holder", str(lock)],
-        stdout=subprocess.PIPE, text=True,
-    )
-    try:
-        assert holder.stdout.readline().strip() == "held"
-        before = host.tree()
-        result = host.migrate()
-    finally:
-        holder.kill()
-        holder.wait()
-    assert result.returncode == 1
-    assert "holds" in result.stderr
-    assert host.tree() == before
-
-
-def test_migration_refuses_with_an_open_transaction_journal(host):
-    (host.current / ".deployments" / ".full-transaction.json").write_text("{}")
-    before = host.tree()
-    result = host.migrate()
-    assert result.returncode == 1
-    assert "unresolved full transaction journal" in result.stderr
-    assert host.tree() == before
+    item = ReleaseHost(tmp_path, runtime=True)
+    item.setup_release_layout()
+    return item
 
 
 def committed(host: ReleaseHost) -> str:
     return (host.base / ".deploy_commit").read_text().strip()
 
 
-def test_first_deploy_after_migration_builds_the_next_release_and_switches_current(host):
-    assert host.migrate().returncode == 0
+def test_first_deploy_builds_the_next_release_and_switches_current(host):
     commit = host.push("c2")
 
     result = host.deploy()
@@ -597,8 +211,6 @@ def test_first_deploy_after_migration_builds_the_next_release_and_switches_curre
     assert (base / "releases/r2/.release-commit").read_text().strip() == commit
     assert (base / "releases/r2/.release-previous").read_text().strip() == "r1"
     assert host.rev(base / "releases/r2") == commit
-    # The containers now mount the shared paths, so the migration's links are gone.
-    assert not [n for n in ("data", "state") if os.path.lexists(base / "releases/r1" / n)]
     assert committed(host) == commit
     # The new release carries code only; state stayed where it was.
     assert not [p for p in ("data", "state", ".env", ".deployments") if os.path.lexists(base / "releases/r2" / p)]
@@ -609,24 +221,7 @@ def test_first_deploy_after_migration_builds_the_next_release_and_switches_curre
     assert "releases/r1/deploy" not in actions
 
 
-def test_deploying_from_the_migrated_release_itself_drops_its_compatibility_links(host):
-    assert host.migrate().returncode == 0
-    base = host.base
-    assert os.path.islink(base / "releases/r1/data")
-    host.retarget(host.head)  # origin/main is what r1 already holds
-
-    result = host.deploy()
-
-    assert result.returncode == 0, result.stderr
-    assert releases(base) == ["r1"]
-    assert os.readlink(base / "current") == "releases/r1"
-    assert not [n for n in ("data", "state") if os.path.lexists(base / "releases/r1" / n)]
-    assert (base / "data/terms.db").is_file() and (base / "state").is_dir()
-    assert host.git(base / "releases/r1", "status", "--porcelain", "--untracked-files=all") == ""
-
-
 def test_deploying_the_commit_already_current_reuses_the_release(host):
-    assert host.migrate().returncode == 0
     host.push("c2")
     assert host.deploy().returncode == 0
     again = host.deploy()
@@ -637,7 +232,6 @@ def test_deploying_the_commit_already_current_reuses_the_release(host):
 
 
 def test_retention_keeps_current_and_one_previous_release(host):
-    assert host.migrate().returncode == 0
     for name in ("c2", "c3", "c4"):
         host.push(name)
         result = host.deploy()
@@ -651,7 +245,6 @@ def test_retention_keeps_current_and_one_previous_release(host):
 
 
 def test_failed_health_check_neither_switches_current_nor_prunes(host):
-    assert host.migrate().returncode == 0
     base = host.base
     # Leftovers a passing deploy would remove.
     (base / "releases/r2").mkdir()
@@ -708,7 +301,6 @@ def test_only_a_release_directory_has_a_separate_state_root(path, expected):
 
 
 def runtime_host_with_leftovers(host: ReleaseHost) -> Path:
-    assert host.migrate().returncode == 0
     (host.base / "releases/r2").mkdir()
     (host.base / "releases/r3").mkdir()
     host.push("c2")

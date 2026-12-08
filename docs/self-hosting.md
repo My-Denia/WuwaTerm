@@ -200,22 +200,14 @@ What it does, in this order:
    checking both `terms_db_revision` and `source_commit`; if that passes, the
    existing file is kept without pulling, building, or running
    `wuwaterm-builder` (and `start_api` reuses the already-prepared API image).
-   If API-image verification fails with exit `2` (an older published image such
-   as `v0.17.0` that lacks `--require-source-commit`), `setup.sh` runs
-   `verify_knowledge_db.py` without that flag inside `wuwaterm-api` and then
-   verifies read-only using the same API image that both `terms.db` and the
-   companion KB carry matching valid 40-character hex `source_commit` values
-   before keeping the file (still without pulling `wuwaterm-builder`); any
-   other verification failure falls back to `wuwaterm-builder` verification
-   (also enforcing `source_commit` parity) before deciding to rebuild. Before downloading upstream data or building a new
-   `knowledge.db`, `setup.sh` checks that `data/terms.db`'s `source_commit`
-   matches the builder's pinned commit
-   (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`,
-   falling back to an in-container read-only Python check against
-   `wuwaterm.constants.get_source_profile()` on older builder images such as
-   `v0.17.0`); if they differ, it stops without downloading data or modifying
-   any existing `knowledge.db` and instructs updating both databases together.
-   When building,
+   Any verification failure falls back to `wuwaterm-builder` verification
+   before deciding to rebuild. Before downloading upstream data or building a
+   new `knowledge.db`, `setup.sh` checks that `data/terms.db`'s
+   `source_commit` matches the builder's pinned commit
+   (`scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db`);
+   if they differ, it stops without downloading data or modifying any existing
+   `knowledge.db` and instructs updating both databases together. When
+   building,
    it refreshes `data/wutheringdata` if absent, builds
    `/app/data/knowledge.candidate.db` with `build-kb --atomic`, verifies it with
    `verify-kb`, and atomically moves it into place. Stage 2 refuses to continue
@@ -370,16 +362,13 @@ authoritative if a flag moved: fetch the Core wheel its lock pins, download its
 release wheel and check it against that release's `SHA256SUMS`, prepare the
 Docker context with `scripts/prepare_docker_context.py`, then
 `docker compose -f deploy/docker-compose.yml up --build -d`. `--status` here
-reports both: `telegram` is the product's container and `legacy bot` is the
-inline one.
+reports the standalone `telegram` container.
 
 **The legacy inline bot has been retired from Core.** `deploy/docker-compose.yml`
 no longer defines `wuwaterm` (`wuwaterm-bot`), `deploy/setup.sh --with-legacy-bot`
-is rejected, and `wuwaterm bot` / `entrypoint.sh bot` exits `64` with migration
-guidance. Roll back to Core tag `v0.16.0` if you still need the inline bot.
-`deploy/setup.sh --status` continues to detect any leftover `wuwaterm-bot`
-container on the host, and `deploy/vps-update.sh` manages `wuwaterm-api` only
-(refusing if a legacy `wuwaterm-bot` is still running).
+is rejected, `wuwaterm bot` / `entrypoint.sh bot` exits `64` with migration
+guidance, and `deploy/vps-update.sh` manages `wuwaterm-api` only. Roll back to
+Core tag `v0.16.0` if you still need the inline bot.
 
 **Migrating an older installation that ran the inline bot.** Stop it first: two
 pollers with one token fight over updates.

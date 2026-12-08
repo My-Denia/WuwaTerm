@@ -42,7 +42,6 @@ def _reality(harness, *, old_api="stopped", observed="target"):
     _surface(root, "api", image=OLD_IMAGE if observed == "original" else NEW_IMAGE,
              ref=OLD_REF if observed == "original" else f"wuwaterm-runtime:{NEW_COMMIT}",
              running=observed == "running", present=observed != "missing")
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     return root, env, old_bytes
 
 
@@ -107,13 +106,13 @@ def test_old_binding_verifier_does_not_certify_nonrunning_wrong_objects(full_har
                    for command in commands)
 
 
-@pytest.mark.parametrize("owner", ["bot", "api", "foreign"])
+@pytest.mark.parametrize("owner", ["api", "foreign"])
 def test_manifest_is_verified_against_its_own_recorded_image(full_harness, owner):
     root, env, old_hash, new_hash, old_bytes, new_bytes, backup = full_harness
     manifest = root / ".deployments" / f"{OLD_COMMIT}.json"
     manifest.chmod(0o600)
     manifest.unlink()
-    image = {"bot": OLD_IMAGE, "api": API_ALT_IMAGE, "foreign": UNKNOWN_IMAGE}[owner]
+    image = {"api": API_ALT_IMAGE, "foreign": UNKNOWN_IMAGE}[owner]
     write_manifest(manifest, build_manifest(
         source_commit=OLD_COMMIT, image_ref=OLD_REF, image_id=image,
         image_digest=image, image_revision=OLD_COMMIT, db_path=root / backup,
@@ -123,7 +122,6 @@ def test_manifest_is_verified_against_its_own_recorded_image(full_harness, owner
     _plant(root, _journal(
         root, phase="started", old_db_sha=old_hash, db_backup=backup,
         new_db_sha=new_hash, candidate_rel=f"data/candidates/terms.{TXN}.db",
-        bot_id=OLD_IMAGE, bot_ref=OLD_REF, bot_running=False,
         api_id=API_ALT_IMAGE,
     ))
     _set_db(root, new_bytes)

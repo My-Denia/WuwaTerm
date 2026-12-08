@@ -29,13 +29,11 @@ from _deploy_harness import (
     ALT_COMMIT,
     ALT_IMAGE as ALT_RUNTIME_IMAGE_ID,
     API_ROLLBACK_REF,
-    BOT_ROLLBACK_REF,
     FULL_JOURNAL as JOURNAL_RELPATH,
     NEW_COMMIT,
     NEW_IMAGE,
     OLD_COMMIT,
     OLD_IMAGE,
-    OLD_REF,
     REPO as ROOT,
     TXN,
     make_checkout,
@@ -384,9 +382,7 @@ def test_recover_full_rolls_back_and_confirms_paired_terms_and_kb(tmp_path: Path
     root: Path = ctx["root"]  # type: ignore[assignment]
     env: dict[str, str] = ctx["env"]  # type: ignore[assignment]
     live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
-    (root / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
     (root / f"tag-{API_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
 
     old_db_hash = str(ctx["old_db_hash"])
@@ -674,9 +670,7 @@ def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_
     assert resolved.returncode == 0
     assert resolved.stdout.strip() == ("data/knowledge.db" if exit_path == "rebind_current_kb" else "")
 
-    _surface(root, "bot", image=ALT_RUNTIME_IMAGE_ID, ref=f"wuwaterm-runtime:{ALT_COMMIT}", running=False)
     _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
-    (root / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{ALT_RUNTIME_IMAGE_ID}\n", encoding="ascii")
     (root / f"tag-{API_ROLLBACK_REF}").write_text(f"{ALT_RUNTIME_IMAGE_ID}\n", encoding="ascii")
 
     old_db_hash, new_db_hash = str(ctx["old_db_hash"]), str(ctx["new_db_hash"])
@@ -690,10 +684,10 @@ def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_
         "prepare", "--transaction-id", TXN, "--source-commit", NEW_COMMIT,
         "--old-pointer-present", "1", "--old-pointer", ALT_COMMIT,
         "--db-backup", db_backup_rel, "--old-db-sha", old_db_hash, "--candidate-path", db_candidate_rel,
-        "--old-image-id", ALT_RUNTIME_IMAGE_ID, "--old-api-image-id", ALT_RUNTIME_IMAGE_ID,
-        "--old-ref", f"wuwaterm-runtime:{ALT_COMMIT}", "--old-api-ref", f"wuwaterm-runtime:{ALT_COMMIT}",
-        "--old-bot-running", "false", "--old-api-running", "true",
-        "--rollback-image-ref", BOT_ROLLBACK_REF, "--rollback-api-image-ref", API_ROLLBACK_REF,
+        "--old-api-image-id", ALT_RUNTIME_IMAGE_ID,
+        "--old-api-ref", f"wuwaterm-runtime:{ALT_COMMIT}",
+        "--old-api-running", "true",
+        "--rollback-api-image-ref", API_ROLLBACK_REF,
         "--target-image-ref", f"wuwaterm-runtime:{NEW_COMMIT}", "--target-image-id", NEW_IMAGE,
         "--target-image-digest", NEW_IMAGE, "--target-image-revision", NEW_COMMIT,
     ]
