@@ -783,8 +783,7 @@ class SentenceTranslator:
                 prepared.locked_text,
                 prepared.locks,
                 prepared.references,
-                to_chinese=True,
-                lock_categories=source_categories,
+                source_categories=source_categories,
                 soft_reference_categories=self._en_zh_soft_reference_categories,
                 ambiguous=prepared.ambiguous,
             )

@@ -710,9 +710,8 @@ def demote_soft_reference_locks(
     locks: Sequence[tuple[str, str, str]],
     references: Sequence[TermReference],
     *,
-    to_chinese: bool,
-    lock_categories: Mapping[str, str] | Sequence[tuple[str, str]] = (),
-    soft_reference_categories: Sequence[str] = (),
+    source_categories: Mapping[str, str],
+    soft_reference_categories: Sequence[str],
     ambiguous: Sequence[AmbiguousMention] = (),
 ) -> tuple[
     str,
@@ -721,32 +720,11 @@ def demote_soft_reference_locks(
     tuple[AmbiguousMention, ...],
 ]:
     """Demote ``en->zh`` placeholder locks whose category is in ``soft_reference_categories``."""
-    target_categories = frozenset(
-        normalize_soft_reference_categories(soft_reference_categories)
-    )
-    if not to_chinese or not target_categories or not locks or not lock_categories:
-        return (
-            locked_text,
-            tuple(locks),
-            tuple(coerce_term_reference(ref) for ref in references),
-            tuple(ambiguous),
-        )
-    category_map = (
-        dict(lock_categories)
-        if not isinstance(lock_categories, Mapping)
-        else lock_categories
-    )
+    target = frozenset(soft_reference_categories)
 
-    def select_demotion(placeholder: str, zh: str, en: str) -> TermReference | None:
-        if not en:
-            return None
-        category = (
-            category_map.get(placeholder)
-            or category_map.get(en)
-            or category_map.get(zh)
-            or ""
-        )
-        if category not in target_categories:
+    def select_demotion(_placeholder: str, zh: str, en: str) -> TermReference | None:
+        category = source_categories.get(en) or source_categories.get(zh) or ""
+        if not en or category not in target:
             return None
         return TermReference(
             source=en,
