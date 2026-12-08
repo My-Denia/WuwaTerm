@@ -61,26 +61,67 @@ def _provenance() -> SourceProvenance:
     )
 
 
-def _make_terms_and_kb(
-    tmp_path: Path,
-    *,
-    mismatch_revision: bool = False,
-) -> tuple[Path, Path, str]:
-    terms_path = tmp_path / "terms.db"
-    with closing(connect(terms_path)) as conn:
+ROLE_FILE = "BinData/role/roleinfo.json"
+SKILL_FILE = "BinData/skill/skill.json"
+INFLUENCE_FILE = "BinData/influence/influence.json"
+TERM_FILE = "BinData/Term/termconfig.json"
+ITEM_FILE = "BinData/item/iteminfo.json"
+
+
+def _spec(entity_id: str, entity_type: str, source_file: str, source_id: str, zh: str, en: str,
+          *, gloss: str = "") -> EntitySpec:
+    return EntitySpec(entity_id, entity_type, source_file, source_id, zh, en, context_gloss=gloss)
+
+
+def _node(entity_id: str, entity_type: str, zh: str, en: str) -> EntityNode:
+    return EntityNode(entity_id, entity_type, zh, en, "official_authoritative")
+
+
+def _relation(src: str, relation_type: str, dst: str, source_file: str, evidence: str) -> RelationSpec:
+    return RelationSpec(src, relation_type, dst, source_file, evidence)
+
+
+def _cand(entity_id: str, surface: str, en: str, entity_type: str, *, zh: str | None = None,
+          score: float = 0.04, channel: str = "lexical_alias", trust: str = "official_authoritative",
+          gloss: str = "", requires_domain_context: bool = False) -> DomainKnowledgeCandidate:
+    """A retrieval candidate as the retriever hands it over: never a lock."""
+    return DomainKnowledgeCandidate(
+        entity_id=entity_id,
+        source_surface=surface,
+        zh=surface if zh is None else zh,
+        en=en,
+        entity_type=entity_type,
+        trust_tier=trust,
+        retrieval_channel=channel,
+        score=score,
+        context_gloss=gloss,
+        evidence_tier="exact_surface",
+        requires_domain_context=requires_domain_context,
+    )
+
+
+def _terms_db(path: Path, records) -> Path:
+    """A terms database carrying only ``records`` and the two required metadata rows."""
+    with closing(connect(path)) as conn:
         initialize(conn)
         conn.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
             (("schema_version", "2"), ("source_commit", "test-commit")),
         )
-        insert_records(
-            conn,
-            [
-                TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
-                TermRecord("location", "fixture", "2", "2", "黑海岸", "Black Shores"),
-            ],
-        )
+        insert_records(conn, records)
         conn.commit()
+    return path
+
+
+def _make_terms_and_kb(
+    tmp_path: Path,
+    *,
+    mismatch_revision: bool = False,
+) -> tuple[Path, Path, str]:
+    terms_path = _terms_db(tmp_path / "terms.db", [
+        TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
+        TermRecord("location", "fixture", "2", "2", "黑海岸", "Black Shores"),
+    ])
 
     rev = compute_terms_db_revision(terms_path)
     kb_rev = ("0" * 64) if mismatch_revision else rev
@@ -88,77 +129,20 @@ def _make_terms_and_kb(
     create_knowledge_database(
         kb_path,
         entities=[
-            EntitySpec(
-                "resonator:1603",
-                "resonator",
-                "BinData/role/roleinfo.json",
-                "1603",
-                "椿",
-                "Camellya",
-                context_gloss="黑海岸执花",
-            ),
-            EntitySpec(
-                "influence:10",
-                "influence",
-                "BinData/influence/influence.json",
-                "10",
-                "黑海岸",
-                "Black Shores",
-            ),
-            EntitySpec(
-                "skill:160301",
-                "skill",
-                "BinData/skill/skill.json",
-                "160301",
-                "执花",
-                "Bloom Bearer",
-            ),
-            EntitySpec(
-                "element:1",
-                "element",
-                "BinData/element_info/elementinfo.json",
-                "1",
-                "冷凝",
-                "Glacio",
-                context_gloss="冷凝属性",
-            ),
-            EntitySpec(
-                "term:850086",
-                "term",
-                "BinData/Term/termconfig.json",
-                "850086",
-                "夜归",
-                "Midnight Rangers",
-                context_gloss="守卫今州边疆的部队",
-            ),
-            EntitySpec(
-                "resonator:1",
-                "resonator",
-                "BinData/role/roleinfo.json",
-                "1",
-                "今汐",
-                "Jinhsi",
-            ),
+            _spec("resonator:1603", "resonator", ROLE_FILE, "1603", "椿", "Camellya", gloss="黑海岸执花"),
+            _spec("influence:10", "influence", INFLUENCE_FILE, "10", "黑海岸", "Black Shores"),
+            _spec("skill:160301", "skill", SKILL_FILE, "160301", "执花", "Bloom Bearer"),
+            _spec("element:1", "element", "BinData/element_info/elementinfo.json", "1", "冷凝", "Glacio",
+                  gloss="冷凝属性"),
+            _spec("term:850086", "term", TERM_FILE, "850086", "夜归", "Midnight Rangers",
+                  gloss="守卫今州边疆的部队"),
+            _spec("resonator:1", "resonator", ROLE_FILE, "1", "今汐", "Jinhsi"),
         ],
-        aliases=[
-            AliasSpec("term:850086", "夜归军团", "zh", "te_anchor", "official_derived"),
-        ],
+        aliases=[AliasSpec("term:850086", "夜归军团", "zh", "te_anchor", "official_derived")],
         contexts=[],
         relations=[
-            RelationSpec(
-                "resonator:1603",
-                "belongs_to_influence",
-                "influence:10",
-                "BinData/role/roleinfo.json",
-                "PartyId:10",
-            ),
-            RelationSpec(
-                "resonator:1603",
-                "has_skill",
-                "skill:160301",
-                "BinData/skill/skill.json",
-                "SkillId:160301",
-            ),
+            _relation("resonator:1603", "belongs_to_influence", "influence:10", ROLE_FILE, "PartyId:10"),
+            _relation("resonator:1603", "has_skill", "skill:160301", SKILL_FILE, "SkillId:160301"),
         ],
         terms_db_revision=kb_rev,
         source_provenance=_provenance(),
@@ -225,13 +209,7 @@ def test_entity_graph_one_hop_boosts_anchored_candidate_and_ignores_everyday_wor
 def test_entity_graph_resident_memory_stays_under_3_mib():
     """Synthetic 5,000-edge graph must stay well below the 3 MiB memory ceiling."""
     nodes = [
-        EntityNode(
-            entity_id=f"entity:{idx}",
-            entity_type="resonator" if idx % 2 == 0 else "skill",
-            zh=f"实体{idx}",
-            en=f"Entity {idx}",
-            trust_tier="official_authoritative",
-        )
+        _node(f"entity:{idx}", "resonator" if idx % 2 == 0 else "skill", f"实体{idx}", f"Entity {idx}")
         for idx in range(3000)
     ]
     edges = [
@@ -256,31 +234,25 @@ def test_entity_graph_resident_memory_stays_under_3_mib():
 
 def test_default_empty_domain_knowledge_keeps_prompt_and_operation_identity_byte_identical():
     policy = RequestPolicy()
-    base_plan = TranslationPlan(
-        source_text="今汐使用冷凝攻击。",
-        prepared_text="今汐使用冷凝攻击。",
-        locked_text="今汐使用冷凝攻击。",
+    text = "今汐使用冷凝攻击。"
+    before = TranslationContext(before=ContextBefore(source="前文", target="Previous"))
+    shared = dict(
+        source_text=text,
+        prepared_text=text,
+        locked_text=text,
         locks=(),
         references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
         to_chinese=False,
-        context=TranslationContext(
-            before=ContextBefore(source="前文", target="Previous"),
-        ),
         dictionary_identity="dict-rev-1",
     )
+    base_plan = TranslationPlan(context=before, **shared)
     explicit_empty_plan = TranslationPlan(
-        source_text="今汐使用冷凝攻击。",
-        prepared_text="今汐使用冷凝攻击。",
-        locked_text="今汐使用冷凝攻击。",
-        locks=(),
-        references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
-        to_chinese=False,
         context=TranslationContext(
             before=ContextBefore(source="前文", target="Previous"),
             domain_knowledge_candidates=(),
         ),
-        dictionary_identity="dict-rev-1",
         domain_knowledge_candidates=(),
+        **shared,
     )
 
     spec_base = build_translation_request_spec(base_plan, policy=policy, model="m")
@@ -299,40 +271,11 @@ def test_default_empty_domain_knowledge_keeps_prompt_and_operation_identity_byte
 
 
 def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isolation():
-    glacio = DomainKnowledgeCandidate(
-        entity_id="element:1",
-        source_surface="冷凝",
-        zh="冷凝",
-        en="Glacio",
-        entity_type="element",
-        trust_tier="official_authoritative",
-        retrieval_channel="short_ngram",
-        score=0.05,
-        context_gloss="冷凝属性",
-        lock_eligible=False,
-    )
-    locked_collision = DomainKnowledgeCandidate(
-        entity_id="resonator:1",
-        source_surface="今汐",
-        zh="今汐",
-        en="Jinhsi",
-        entity_type="resonator",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.09,
-        lock_eligible=False,
-    )
-    ordinary_chun = DomainKnowledgeCandidate(
-        entity_id="resonator:1603",
-        source_surface="椿",
-        zh="椿",
-        en="Camellya",
-        entity_type="resonator",
-        trust_tier="official_authoritative",
-        retrieval_channel="short_ngram",
-        score=0.08,
-        lock_eligible=False,
-    )
+    glacio = _cand("element:1", "冷凝", "Glacio", "element", score=0.05, channel="short_ngram",
+                   gloss="冷凝属性")
+    locked_collision = _cand("resonator:1", "今汐", "Jinhsi", "resonator", score=0.09)
+    ordinary_chun = _cand("resonator:1603", "椿", "Camellya", "resonator", score=0.08,
+                          channel="short_ngram")
     spoofed = SimpleNamespace(
         entity_id="fake:1",
         source_surface="冷凝",
@@ -380,20 +323,7 @@ def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isol
     assert '"Fake"' not in kb_section
 
     # Direct render_context_instruction without source_text still caps and drops spoofed entries.
-    many = tuple(
-        DomainKnowledgeCandidate(
-            entity_id=f"term:{i}",
-            source_surface=f"词{i}",
-            zh=f"词{i}",
-            en=f"T{i}",
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0 - i * 0.01,
-            lock_eligible=False,
-        )
-        for i in range(15)
-    )
+    many = tuple(_cand(f"term:{i}", f"词{i}", f"T{i}", "term", score=1.0 - i * 0.01) for i in range(15))
     rendered = render_context_instruction(
         TranslationContext(domain_knowledge_candidates=(*many, spoofed)),  # type: ignore[arg-type]
         to_chinese=False,
@@ -522,68 +452,22 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
 def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_gate(
     tmp_path: Path,
 ):
-    terms_path = tmp_path / "terms.db"
-    with closing(connect(terms_path)) as conn:
-        initialize(conn)
-        conn.executemany(
-            "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (("schema_version", "2"), ("source_commit", "test-commit")),
-        )
-        insert_records(
-            conn,
-            [
-                TermRecord("location", "fixture", "10", "Area_10", "黑海岸", "Black Shores"),
-            ],
-        )
-        conn.commit()
+    terms_path = _terms_db(tmp_path / "terms.db", [
+        TermRecord("location", "fixture", "10", "Area_10", "黑海岸", "Black Shores"),
+    ])
     rev = compute_terms_db_revision(terms_path)
     kb_path = tmp_path / "knowledge.db"
     create_knowledge_database(
         kb_path,
         entities=[
-            EntitySpec(
-                "resonator:1203",
-                "resonator",
-                "BinData/role/roleinfo.json",
-                "1203",
-                "安可",
-                "Encore",
-                context_gloss="黑海岸成员安可 | Encore of the Black Shores",
-            ),
-            EntitySpec(
-                "term:850082",
-                "term",
-                "BinData/Term/termconfig.json",
-                "850082",
-                "声骸",
-                "Echo",
-                context_gloss="残象声骸 | Echo frequency",
-            ),
-            EntitySpec(
-                "item:500001",
-                "item",
-                "BinData/item/iteminfo.json",
-                "500001",
-                "调谐器",
-                "Tuner",
-                context_gloss="调谐声骸副词条 | Tunes Echo sub-stats",
-            ),
-            EntitySpec(
-                "influence:10",
-                "influence",
-                "BinData/influence/influence.json",
-                "10",
-                "黑海岸",
-                "Black Shores",
-            ),
-            EntitySpec(
-                "skill:120301",
-                "skill",
-                "BinData/skill/skill.json",
-                "120301",
-                "咩咩大暴走",
-                "Cosmos Rave",
-            ),
+            _spec("resonator:1203", "resonator", ROLE_FILE, "1203", "安可", "Encore",
+                  gloss="黑海岸成员安可 | Encore of the Black Shores"),
+            _spec("term:850082", "term", TERM_FILE, "850082", "声骸", "Echo",
+                  gloss="残象声骸 | Echo frequency"),
+            _spec("item:500001", "item", ITEM_FILE, "500001", "调谐器", "Tuner",
+                  gloss="调谐声骸副词条 | Tunes Echo sub-stats"),
+            _spec("influence:10", "influence", INFLUENCE_FILE, "10", "黑海岸", "Black Shores"),
+            _spec("skill:120301", "skill", SKILL_FILE, "120301", "咩咩大暴走", "Cosmos Rave"),
         ],
         aliases=[
             AliasSpec("resonator:1203", "Encore", "en", "nickname", "official_derived"),
@@ -592,27 +476,9 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         ],
         contexts=[],
         relations=[
-            RelationSpec(
-                "resonator:1203",
-                "belongs_to_influence",
-                "influence:10",
-                "BinData/role/roleinfo.json",
-                "PartyId:10",
-            ),
-            RelationSpec(
-                "resonator:1203",
-                "has_skill",
-                "skill:120301",
-                "BinData/skill/skill.json",
-                "SkillId:120301",
-            ),
-            RelationSpec(
-                "term:850082",
-                "references_term",
-                "item:500001",
-                "BinData/Term/termconfig.json",
-                "Term:850082",
-            ),
+            _relation("resonator:1203", "belongs_to_influence", "influence:10", ROLE_FILE, "PartyId:10"),
+            _relation("resonator:1203", "has_skill", "skill:120301", SKILL_FILE, "SkillId:120301"),
+            _relation("term:850082", "references_term", "item:500001", TERM_FILE, "Term:850082"),
         ],
         terms_db_revision=rev,
         source_provenance=_provenance(),
@@ -654,30 +520,11 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         translator.close_knowledge_reader()
 
     # 4. Secondary render gate blocks forged low-confidence lowercase encore candidates.
-    forged_lower = DomainKnowledgeCandidate(
-        entity_id="resonator:1203",
-        source_surface="encore",
-        zh="安可",
-        en="Encore",
-        entity_type="resonator",
-        trust_tier="official_derived",
-        retrieval_channel="lexical_alias",
-        score=0.5,
-        context_gloss="黑海岸成员安可",
-        lock_eligible=False,
-    )
-    forged_title = DomainKnowledgeCandidate(
-        entity_id="resonator:1203",
-        source_surface="Encore",
-        zh="安可",
-        en="Encore",
-        entity_type="resonator",
-        trust_tier="official_derived",
-        retrieval_channel="lexical_alias",
-        score=0.5,
-        context_gloss="黑海岸成员安可",
-        lock_eligible=False,
-    )
+    def forged(surface: str) -> DomainKnowledgeCandidate:
+        return _cand("resonator:1203", surface, "Encore", "resonator", zh="安可", score=0.5,
+                     trust="official_derived", gloss="黑海岸成员安可")
+
+    forged_lower, forged_title = forged("encore"), forged("Encore")
     text = "The audience asked for an encore."
     plan_forged = TranslationPlan(
         source_text=text,
@@ -710,23 +557,23 @@ def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(
     # Build a graph with both a low-degree specific anchor (deg=2) and a
     # high-degree hub anchor (deg=40), plus all whitelisted and forbidden edge types.
     nodes = [
-        EntityNode("resonator:1304", "resonator", "今汐", "Jinhsi", "official_authoritative"),
-        EntityNode("skill:130401", "skill", "岁主降临", "Incarnation Strike", "official_authoritative"),
-        EntityNode("resonant_chain:13041", "resonant_chain", "龙吟初鸣", "Dragon's Chant", "official_authoritative"),
-        EntityNode("weapon:21010026", "weapon", "时和岁稔", "Ages of Harvest", "official_authoritative"),
-        EntityNode("weapon_reson:21010026", "weapon_passive", "岁时丰稔", "Bountiful Harvest", "official_authoritative"),
-        EntityNode("area:3", "area", "今州城", "Jinzhou", "official_authoritative"),
-        EntityNode("area:301", "area", "今州边城", "Jinzhou Outskirts", "official_authoritative"),
-        EntityNode("area:35", "area", "今州中枢", "Jinzhou Central", "official_authoritative"),
-        EntityNode("country:1", "country", "瑝珑", "Huanglong", "official_authoritative"),
-        EntityNode("sonata_fetter:102", "sonata_fetter", "凌冽决断之心", "Frosty Resolve", "official_authoritative"),
-        EntityNode("sonata_fetter:105", "sonata_fetter", "凌冽决断之心", "Frosty Resolve", "official_authoritative"),
-        EntityNode("element:5", "element", "衍射", "Spectro", "official_authoritative"),
-        EntityNode("role_tag:2", "role_tag", "主力输出", "Main Damage Dealer", "official_authoritative"),
-        EntityNode("term:850002", "term", "韶光", "Incandescence", "official_authoritative"),
-        EntityNode("monster:310000010", "monster", "啸叫种残象", "Whisperin TD", "official_authoritative"),
-        EntityNode("weapon:discord", "weapon", "异响空灵", "Discord", "official_authoritative"),
-        EntityNode("weapon_reson:discord", "weapon_passive", "空灵回响", "Discordant Note", "official_authoritative"),
+        _node("resonator:1304", "resonator", "今汐", "Jinhsi"),
+        _node("skill:130401", "skill", "岁主降临", "Incarnation Strike"),
+        _node("resonant_chain:13041", "resonant_chain", "龙吟初鸣", "Dragon's Chant"),
+        _node("weapon:21010026", "weapon", "时和岁稔", "Ages of Harvest"),
+        _node("weapon_reson:21010026", "weapon_passive", "岁时丰稔", "Bountiful Harvest"),
+        _node("area:3", "area", "今州城", "Jinzhou"),
+        _node("area:301", "area", "今州边城", "Jinzhou Outskirts"),
+        _node("area:35", "area", "今州中枢", "Jinzhou Central"),
+        _node("country:1", "country", "瑝珑", "Huanglong"),
+        _node("sonata_fetter:102", "sonata_fetter", "凌冽决断之心", "Frosty Resolve"),
+        _node("sonata_fetter:105", "sonata_fetter", "凌冽决断之心", "Frosty Resolve"),
+        _node("element:5", "element", "衍射", "Spectro"),
+        _node("role_tag:2", "role_tag", "主力输出", "Main Damage Dealer"),
+        _node("term:850002", "term", "韶光", "Incandescence"),
+        _node("monster:310000010", "monster", "啸叫种残象", "Whisperin TD"),
+        _node("weapon:discord", "weapon", "异响空灵", "Discord"),
+        _node("weapon_reson:discord", "weapon_passive", "空灵回响", "Discordant Note"),
     ]
     edges = [
         ("skill:130401", "skill_of", "resonator:1304"),
@@ -746,7 +593,7 @@ def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(
     # Add 39 dummy resonators attached to element:5 so element:5 has degree 40.
     for idx in range(39):
         eid = f"resonator:9{idx:03d}"
-        nodes.append(EntityNode(eid, "resonator", f"测试角色{idx}", f"Dummy {idx}", "official_authoritative"))
+        nodes.append(_node(eid, "resonator", f"测试角色{idx}", f"Dummy {idx}"))
         edges.append((eid, "has_element", "element:5"))
 
     graph = EntityGraph.from_edges(nodes=nodes, edges=edges)
@@ -754,17 +601,7 @@ def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(
     assert graph.node_degree("skill:130401") == 2
 
     # 1. Degree damping: low-degree anchor gets full boost; high-degree hub is damped.
-    target_cand = DomainKnowledgeCandidate(
-        entity_id="resonator:1304",
-        source_surface="今汐",
-        zh="今汐",
-        en="Jinhsi",
-        entity_type="resonator",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.05,
-        evidence_tier="exact_surface",
-    )
+    target_cand = _cand("resonator:1304", "今汐", "Jinhsi", "resonator", score=0.05)
     low_deg_out = graph.boost_candidates(
         "今汐和岁主降临", [target_cand], anchor_entity_ids=("skill:130401",)
     )
@@ -780,17 +617,7 @@ def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(
     assert hub_delta < low_delta
 
     # 2. skill_of -> resonator works, while mentions_term is forbidden.
-    skill_anchor = DomainKnowledgeCandidate(
-        entity_id="skill:130401",
-        source_surface="岁主降临",
-        zh="岁主降临",
-        en="Incarnation Strike",
-        entity_type="skill",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-    )
+    skill_anchor = _cand("skill:130401", "岁主降临", "Incarnation Strike", "skill", score=0.04)
     skill_nbs = graph.generate_neighbor_candidates("岁主降临的效果是什么", [skill_anchor])
     assert [c.entity_id for c in skill_nbs] == ["resonator:1304"]
     assert skill_nbs[0].retrieval_channel == "graph_neighbor"
@@ -805,91 +632,31 @@ def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(
     assert res_nbs == ()
 
     # 4. Bidirectional passive_of (weapon <-> weapon_passive).
-    wp_anchor = DomainKnowledgeCandidate(
-        entity_id="weapon:21010026",
-        source_surface="时和岁稔",
-        zh="时和岁稔",
-        en="Ages of Harvest",
-        entity_type="weapon",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-    )
+    wp_anchor = _cand("weapon:21010026", "时和岁稔", "Ages of Harvest", "weapon", score=0.04)
     wp_nbs = graph.generate_neighbor_candidates("时和岁稔的被动效果", [wp_anchor])
     assert [c.entity_id for c in wp_nbs] == ["weapon_reson:21010026"]
 
-    passive_anchor = DomainKnowledgeCandidate(
-        entity_id="weapon_reson:21010026",
-        source_surface="岁时丰稔",
-        zh="岁时丰稔",
-        en="Bountiful Harvest",
-        entity_type="weapon_passive",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-    )
+    passive_anchor = _cand("weapon_reson:21010026", "岁时丰稔", "Bountiful Harvest", "weapon_passive", score=0.04)
     passive_nbs = graph.generate_neighbor_candidates("岁时丰稔是哪把武器", [passive_anchor])
     assert [c.entity_id for c in passive_nbs] == ["weapon:21010026"]
 
     # 5. Area upward child_of_area + unique-parent 1-step in_country fallback (never downward).
-    sub_area_anchor = DomainKnowledgeCandidate(
-        entity_id="area:301",
-        source_surface="今州边城",
-        zh="今州边城",
-        en="Jinzhou Outskirts",
-        entity_type="area",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-    )
+    sub_area_anchor = _cand("area:301", "今州边城", "Jinzhou Outskirts", "area", score=0.04)
     sub_area_nbs = graph.generate_neighbor_candidates("今州边城在哪个国家", [sub_area_anchor])
     assert [c.entity_id for c in sub_area_nbs] == ["area:3", "country:1"]
 
     # Parent area:35 must NOT expand downward to area:3 or area:301.
-    parent_anchor = DomainKnowledgeCandidate(
-        entity_id="area:35",
-        source_surface="今州中枢",
-        zh="今州中枢",
-        en="Jinzhou Central",
-        entity_type="area",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-    )
+    parent_anchor = _cand("area:35", "今州中枢", "Jinzhou Central", "area", score=0.04)
     assert graph.generate_neighbor_candidates("今州中枢在哪里", [parent_anchor]) == ()
 
     # 6. Bidirectional same_sonata_group (2pc <-> 5pc).
-    sonata_2pc = DomainKnowledgeCandidate(
-        entity_id="sonata_fetter:102",
-        source_surface="凌冽决断之心",
-        zh="凌冽决断之心",
-        en="Frosty Resolve",
-        entity_type="sonata_fetter",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-    )
+    sonata_2pc = _cand("sonata_fetter:102", "凌冽决断之心", "Frosty Resolve", "sonata_fetter", score=0.04)
     sonata_nbs = graph.generate_neighbor_candidates("凌冽决断之心套装效果", [sonata_2pc])
     assert [c.entity_id for c in sonata_nbs] == ["sonata_fetter:105"]
 
     # 7. Homograph-suppressed everyday sentence triggers 0 neighbor candidates.
-    homograph_weapon = DomainKnowledgeCandidate(
-        entity_id="weapon:discord",
-        source_surface="Discord",
-        zh="异响空灵",
-        en="Discord",
-        entity_type="weapon",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.04,
-        evidence_tier="exact_surface",
-        requires_domain_context=True,
-    )
+    homograph_weapon = _cand("weapon:discord", "Discord", "Discord", "weapon", zh="异响空灵",
+                             requires_domain_context=True)
     assert (
         graph.generate_neighbor_candidates(
             "Hop into the Discord voice call.",

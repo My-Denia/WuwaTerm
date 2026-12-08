@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -27,6 +28,24 @@ from wuwaterm.translation_plan import (
     build_timeout_fallback_request_spec,
     build_translation_request_spec,
 )
+
+
+def _plan(text: str, *, locked_text: str | None = None, locks=(), references=(), to_chinese: bool = False,
+          **fields) -> TranslationPlan:
+    """A plan whose prepared text is the source text unless a test says otherwise."""
+    return TranslationPlan(
+        source_text=text,
+        prepared_text=text,
+        locked_text=text if locked_text is None else locked_text,
+        locks=locks,
+        references=references,
+        to_chinese=to_chinese,
+        **fields,
+    )
+
+
+def _spec(plan: TranslationPlan, *, policy: RequestPolicy | None = None, **options):
+    return build_translation_request_spec(plan, policy=policy or RequestPolicy(), model="m", **options)
 
 
 def _make_db(tmp_path: Path) -> Path:
@@ -65,20 +84,8 @@ def test_provider_profile_wire_mapping_and_transport_options():
     assert omit_all.reasoning_extra_body("disabled") == {}
     assert omit_all.reasoning_extra_body("low") == {}
 
-    plan = TranslationPlan(
-        source_text="你好",
-        prepared_text="你好",
-        locked_text="你好",
-        locks=(),
-        references=(),
-        to_chinese=False,
-    )
-    omit_spec = build_translation_request_spec(
-        plan,
-        policy=RequestPolicy(configured_thinking_zh_en="omit"),
-        provider_profile=deepseek,
-        model="m",
-    )
+    plan = _plan("你好")
+    omit_spec = _spec(plan, policy=RequestPolicy(configured_thinking_zh_en="omit"), provider_profile=deepseek)
     assert omit_spec.transport_options() == {}
     assert omit_spec.wire_payload() == {
         "model": "m",
@@ -89,13 +96,8 @@ def test_provider_profile_wire_mapping_and_transport_options():
         "temperature": 0,
     }
 
-    timed_spec = build_translation_request_spec(
-        plan,
-        policy=RequestPolicy(configured_thinking_zh_en="disabled"),
-        provider_profile=deepseek,
-        model="m",
-        timeout_override=12.5,
-    )
+    timed_spec = _spec(plan, policy=RequestPolicy(configured_thinking_zh_en="disabled"),
+                       provider_profile=deepseek, timeout_override=12.5)
     assert timed_spec.transport_options() == {
         "extra_body": {"thinking": {"type": "disabled"}},
         "timeout_seconds": 12.5,
@@ -103,19 +105,8 @@ def test_provider_profile_wire_mapping_and_transport_options():
 
 
 def test_wire_payload_rejects_extra_body_collision():
-    plan = TranslationPlan(
-        source_text="你好",
-        prepared_text="你好",
-        locked_text="你好",
-        locks=(),
-        references=(),
-        to_chinese=False,
-    )
-    spec = build_translation_request_spec(
-        plan,
-        policy=RequestPolicy(),
-        model="m",
-    )
+    plan = _plan("你好")
+    spec = _spec(plan)
     bad = type(spec)(
         model=spec.model,
         messages=spec.messages,
@@ -179,16 +170,8 @@ def test_request_policy_fallback_repair_and_segment_budget():
 
 
 def test_request_vs_operation_identity_separation_and_random_lock_rules():
-    plan = TranslationPlan(
-        source_text="你好",
-        prepared_text="你好",
-        locked_text="你好",
-        locks=(),
-        references=(TermReference(source="声骸", zh="声骸", en="Echo", category="core_term"),),
-        to_chinese=False,
-        dictionary_identity="db-digest-1",
-        matcher_revision="matcher-1",
-    )
+    plan = _plan("你好", references=(TermReference(source="声骸", zh="声骸", en="Echo", category="core_term"),),
+                 dictionary_identity="db-digest-1", matcher_revision="matcher-1")
     policy_a = RequestPolicy(
         configured_thinking_zh_en="disabled",
         max_corrective_calls=1,
@@ -199,8 +182,8 @@ def test_request_vs_operation_identity_separation_and_random_lock_rules():
         max_corrective_calls=0,
         paragraph_regroup_enabled=False,
     )
-    spec_a = build_translation_request_spec(plan, policy=policy_a, model="m")
-    spec_b = build_translation_request_spec(plan, policy=policy_b, model="m")
+    spec_a = _spec(plan, policy=policy_a)
+    spec_b = _spec(plan, policy=policy_b)
 
     op_a = spec_a.operation_identity(policy_a, DEFAULT_PROVIDER_PROFILE)
     op_b = spec_b.operation_identity(policy_b, DEFAULT_PROVIDER_PROFILE)
@@ -211,47 +194,24 @@ def test_request_vs_operation_identity_separation_and_random_lock_rules():
 
     # Changing dictionary identity or matcher revision keeps request_sha256 equal
     # when the wire request is unchanged, while separating operation_sha256.
-    plan_other_db = TranslationPlan(
-        source_text="你好",
-        prepared_text="你好",
-        locked_text="你好",
-        locks=(),
-        references=(TermReference(source="声骸", zh="声骸", en="Echo", category="core_term"),),
-        to_chinese=False,
-        dictionary_identity="db-digest-2",
-        matcher_revision="matcher-1",
-    )
-    spec_other_db = build_translation_request_spec(
-        plan_other_db, policy=policy_a, model="m"
-    )
+    plan_other_db = _plan("你好", references=(TermReference(source="声骸", zh="声骸", en="Echo",
+                                                             category="core_term"),),
+                          dictionary_identity="db-digest-2", matcher_revision="matcher-1")
+    spec_other_db = _spec(plan_other_db, policy=policy_a)
     op_other_db = spec_other_db.operation_identity(policy_a, DEFAULT_PROVIDER_PROFILE)
     assert op_other_db.request.request_sha256 == op_a.request.request_sha256
     assert op_other_db.operation_sha256 != op_a.operation_sha256
 
     # Random placeholder nonces keep normalized_request_sha256 equal while keeping
     # exact request_sha256 distinct and forbidding exact reuse.
-    locked_1 = TranslationPlan(
-        source_text="Astrite",
-        prepared_text="Astrite",
-        locked_text="__WUWA_TERM_1111111111111111_0000__",
-        locks=(("__WUWA_TERM_1111111111111111_0000__", "星声", "Astrite"),),
-        references=(),
-        to_chinese=True,
-    )
-    locked_2 = TranslationPlan(
-        source_text="Astrite",
-        prepared_text="Astrite",
-        locked_text="__WUWA_TERM_2222222222222222_0000__",
-        locks=(("__WUWA_TERM_2222222222222222_0000__", "星声", "Astrite"),),
-        references=(),
-        to_chinese=True,
-    )
-    id_1 = build_translation_request_spec(
-        locked_1, policy=policy_a, model="m"
-    ).request_identity(effective_timeout_seconds=45.0)
-    id_2 = build_translation_request_spec(
-        locked_2, policy=policy_a, model="m"
-    ).request_identity(effective_timeout_seconds=45.0)
+    locked = [
+        _plan("Astrite", to_chinese=True, locked_text=f"__WUWA_TERM_{nonce}_0000__",
+              locks=((f"__WUWA_TERM_{nonce}_0000__", "星声", "Astrite"),))
+        for nonce in ("1111111111111111", "2222222222222222")
+    ]
+    id_1, id_2 = [
+        _spec(plan, policy=policy_a).request_identity(effective_timeout_seconds=45.0) for plan in locked
+    ]
     assert id_1.exact_reuse_allowed is False
     assert id_1.request_sha256 != id_2.request_sha256
     assert id_1.normalized_request_sha256 == id_2.normalized_request_sha256
@@ -318,11 +278,8 @@ def test_translator_plan_and_spec_match_wire_transport(tmp_path: Path, monkeypat
 
 
 def test_scoped_speaker_disambiguation_in_plan_messages():
-    plan = TranslationPlan(
-        source_text="椿和Tuner",
-        prepared_text="椿和Tuner",
-        locked_text="椿和Tuner",
-        locks=(),
+    plan = _plan(
+        "椿和Tuner",
         references=(
             TermReference(
                 source="椿",
@@ -347,53 +304,28 @@ def test_scoped_speaker_disambiguation_in_plan_messages():
                 occurrences=(TermOccurrence(2, 7, "Tuner", 0, 2, 7),),
             ),
         ),
-        to_chinese=False,
     )
-    spec = build_translation_request_spec(plan, policy=RequestPolicy(), model="m")
+    spec = _spec(plan)
     assert "Scoped term references:" in spec.system_prompt
     assert "(speaker)" in spec.system_prompt
 
 
 def test_direction_scoped_operation_identity():
-    zh_en_plan = TranslationPlan(
-        source_text="你好",
-        prepared_text="你好",
-        locked_text="你好",
-        locks=(),
-        references=(),
-        to_chinese=False,
-    )
-    en_zh_plan = TranslationPlan(
-        source_text="Hello.",
-        prepared_text="Hello.",
-        locked_text="Hello.",
-        locks=(),
-        references=(),
-        to_chinese=True,
-    )
+    zh_en_plan = _plan("你好")
+    en_zh_plan = _plan("Hello.", to_chinese=True)
     policy_omit = RequestPolicy(configured_thinking_en_zh="omit")
     policy_auto = RequestPolicy(configured_thinking_en_zh="auto")
 
-    zh_spec_omit = build_translation_request_spec(zh_en_plan, policy=policy_omit, model="m")
-    zh_spec_auto = build_translation_request_spec(zh_en_plan, policy=policy_auto, model="m")
+    zh_spec_omit = _spec(zh_en_plan, policy=policy_omit)
+    zh_spec_auto = _spec(zh_en_plan, policy=policy_auto)
     zh_op_omit = zh_spec_omit.operation_identity(policy_omit, DEFAULT_PROVIDER_PROFILE)
     zh_op_auto = zh_spec_auto.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
     assert zh_op_omit.request.request_sha256 == zh_op_auto.request.request_sha256
     assert zh_op_omit.policy_sha256 == zh_op_auto.policy_sha256
     assert zh_op_omit.operation_sha256 == zh_op_auto.operation_sha256
 
-    en_spec_omit = build_translation_request_spec(
-        en_zh_plan,
-        policy=policy_omit,
-        model="m",
-        thinking_mode_override="disabled",
-    )
-    en_spec_auto = build_translation_request_spec(
-        en_zh_plan,
-        policy=policy_auto,
-        model="m",
-        thinking_mode_override="disabled",
-    )
+    en_spec_omit = _spec(en_zh_plan, policy=policy_omit, thinking_mode_override="disabled")
+    en_spec_auto = _spec(en_zh_plan, policy=policy_auto, thinking_mode_override="disabled")
     en_op_omit = en_spec_omit.operation_identity(policy_omit, DEFAULT_PROVIDER_PROFILE)
     en_op_auto = en_spec_auto.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
     assert en_op_omit.request.request_sha256 == en_op_auto.request.request_sha256
@@ -579,14 +511,7 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
     monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "auto")
 
     # Direct corrective spec helper unit checks
-    repair_plan = TranslationPlan(
-        source_text="One.\n\nTwo.",
-        prepared_text="One.\n\nTwo.",
-        locked_text="One.\n\nTwo.",
-        locks=(),
-        references=(),
-        to_chinese=True,
-    )
+    repair_plan = _plan("One.\n\nTwo.", to_chinese=True)
     policy_auto = RequestPolicy(configured_thinking_en_zh="auto", timeout_seconds=45.0)
     timeout_spec = build_timeout_fallback_request_spec(
         repair_plan, policy=policy_auto, model="m", timeout_override=20.0
@@ -609,21 +534,15 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
 
     # Corrective template change updates OperationIdentity without changing initial RequestIdentity,
     # and does not change OperationIdentity when paragraph repair is disabled.
-    altered_plan = TranslationPlan(
-        source_text="One.\n\nTwo.",
-        prepared_text="One.\n\nTwo.",
-        locked_text="One.\n\nTwo.",
-        locks=(),
-        references=(),
+    altered_plan = _plan(
+        "One.\n\nTwo.",
         to_chinese=True,
         prompt_templates=PromptTemplates(
-            paragraph_repair_template=(
-                "\nReturn {paragraphs} paragraphs strictly matching source breaks."
-            )
+            paragraph_repair_template="\nReturn {paragraphs} paragraphs strictly matching source breaks."
         ),
     )
-    init_a = build_translation_request_spec(repair_plan, policy=policy_auto, model="m")
-    init_b = build_translation_request_spec(altered_plan, policy=policy_auto, model="m")
+    init_a = _spec(repair_plan, policy=policy_auto)
+    init_b = _spec(altered_plan, policy=policy_auto)
     op_a = init_a.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
     op_b = init_b.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
     assert op_a.request.request_sha256 == op_b.request.request_sha256
@@ -708,15 +627,9 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
         build_translation_prompt,
     )
 
-    plan = TranslationPlan(
-        source_text="今汐与冷凝",
-        prepared_text="今汐与冷凝",
-        locked_text="今汐与冷凝",
-        locks=(),
-        references=(
-            TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),
-        ),
-        to_chinese=False,
+    plan = _plan(
+        "今汐与冷凝",
+        references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
         domain_knowledge_candidates=(
             DomainKnowledgeCandidate(
                 entity_id="element:glacio",
@@ -750,20 +663,10 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
         ),
     ]
 
-    plan_without_rev = TranslationPlan(
-        source_text=plan.source_text,
-        prepared_text=plan.prepared_text,
-        locked_text=plan.locked_text,
-        locks=plan.locks,
-        references=plan.references,
-        to_chinese=plan.to_chinese,
-        domain_knowledge_candidates=plan.domain_knowledge_candidates,
-    )
+    plan_without_rev = replace(plan, knowledge_revision=None)
     policy = RequestPolicy()
-    spec_with = build_translation_request_spec(plan, policy=policy, model="m")
-    spec_without = build_translation_request_spec(
-        plan_without_rev, policy=policy, model="m"
-    )
+    spec_with = _spec(plan, policy=policy)
+    spec_without = _spec(plan_without_rev, policy=policy)
     assert spec_with.request_identity() == spec_without.request_identity()
     assert spec_with.operation_identity(policy, DEFAULT_PROVIDER_PROFILE) == (
         spec_without.operation_identity(policy, DEFAULT_PROVIDER_PROFILE)

@@ -103,6 +103,28 @@ def _prepare(
     )
 
 
+def _prepare_protected(protected: ProtectedText, *, to_chinese: bool = False) -> PreparedTerms:
+    """Prepare a protected request against the module's fixed dictionary."""
+    return prepare_protected_terms(
+        protected,
+        lockable=LOCKABLE,
+        categories=CATEGORIES,
+        reference_only=frozenset(),
+        to_chinese=to_chinese,
+        allow_plural_inflection=False,
+        placeholder_prefix=PREFIX,
+    )
+
+
+def _assert_kind(text: str, start: int, expected: str = SINGLE_CHAR_AMBIGUOUS_MENTION) -> None:
+    assert classify_single_character_mention(text, start, start + 1) == expected
+
+
+def _jinhsi_evidence(text: str):
+    """Evaluate the 椿 inside ``text`` against 今汐 as the only entity."""
+    return _evaluate(text, text.index("椿"), entities=(_entity(text, "今汐", "resonator", "Jinhsi"),))
+
+
 def _mention_at(prepared: PreparedTerms, start: int) -> AmbiguousMention:
     return next(item for item in prepared.ambiguous if item.occurrence.start == start)
 
@@ -277,15 +299,7 @@ def _default_path_snapshot(sample_db, monkeypatch) -> dict[str, object]:
         structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
     for name, to_chinese in (("d4_protected_zh_en", False), ("d5_protected_en_zh", True)):
-        prepared = prepare_protected_terms(
-            protected,
-            lockable=LOCKABLE,
-            categories=CATEGORIES,
-            reference_only=frozenset(),
-            to_chinese=to_chinese,
-            allow_plural_inflection=False,
-            placeholder_prefix=PREFIX,
-        )
+        prepared = _prepare_protected(protected, to_chinese=to_chinese)
         out[name] = _terms_repr(prepared.locked_text, prepared.locks, prepared.references)
 
     out["policy_identity"] = {
@@ -592,9 +606,7 @@ def test_ambiguous_mentions_are_never_locked_or_references():
         prepared = _prepare(DIRECT_TEXT, to_chinese=to_chinese)
         assert {m.occurrence.start for m in prepared.ambiguous} == {0, 16, 25, 30}
         for mention in prepared.ambiguous:
-            assert classify_single_character_mention(
-                DIRECT_TEXT, mention.occurrence.start, mention.occurrence.end
-            ) == SINGLE_CHAR_AMBIGUOUS_MENTION
+            _assert_kind(DIRECT_TEXT, mention.occurrence.start)
         reference_spans = {
             (occ.start, occ.end)
             for ref in prepared.references
@@ -749,10 +761,7 @@ def test_middle_dot_and_compound_words_stay_ordinary(text):
     """I6: 红椿·蕾 and 香椿拌豆腐 are ordinary words, never ambiguous mentions."""
     for position, char in enumerate(text):
         if char == "椿":
-            assert (
-                classify_single_character_mention(text, position, position + 1)
-                == SINGLE_CHAR_ORDINARY_WORD
-            )
+            _assert_kind(text, position, SINGLE_CHAR_ORDINARY_WORD)
     for to_chinese in (False, True):
         prepared = _prepare(text, to_chinese=to_chinese)
         assert prepared.ambiguous == ()
@@ -804,7 +813,7 @@ def test_one_span_cannot_satisfy_two_kinds():
 def test_document_topic_reads_the_request_head():
     text = "共鸣者攻略\n\n今天红椿蕊开了。"
     start = text.index("椿")
-    assert classify_single_character_mention(text, start, start + 1) == SINGLE_CHAR_AMBIGUOUS_MENTION
+    _assert_kind(text, start)
     topic = _entity(text, "共鸣者", "core_term", "Resonator")
     assert _evaluate(text, start, entities=(topic,)).document_topic
     # A game-system term outside the head is not the topic.
@@ -816,7 +825,7 @@ def test_document_topic_reads_the_request_head():
     # A longer official name of the same character is a topic signal.
     hsin = "心月狐的故事\n\n她说心很重要。"
     hsin_start = hsin.index("心很")
-    assert classify_single_character_mention(hsin, hsin_start, hsin_start + 1) == SINGLE_CHAR_AMBIGUOUS_MENTION
+    _assert_kind(hsin, hsin_start)
     fox = _entity(hsin, "心月狐", "resonator", "Hsin the Moon Fox")
     assert _evaluate(hsin, hsin_start, entities=(fox,), en="Hsin").document_topic
     # A resonator with an unrelated name in the head is not the topic.
@@ -829,36 +838,24 @@ def test_same_paragraph_entity_stays_in_its_paragraph():
     start = text.index("椿")
     jinhsi = _entity(text, "今汐", "resonator", "Jinhsi")
     assert not _evaluate(text, start, entities=(jinhsi,)).same_paragraph_entity
-    same = "今汐来了，红椿蕊开了。"
-    assert _evaluate(
-        same, same.index("椿"), entities=(_entity(same, "今汐", "resonator", "Jinhsi"),)
-    ).same_paragraph_entity
+    assert _jinhsi_evidence("今汐来了，红椿蕊开了。").same_paragraph_entity
 
 
 def test_resonator_cooccurrence_sentence_window_and_same_character():
     filler = "然后大家一起走了很久很久很久很久很久很久"  # 20 scalars, no punctuation
     text = f"今汐说{filler}红椿蕊开了。"
     start = text.index("椿")
-    assert classify_single_character_mention(text, start, start + 1) == SINGLE_CHAR_AMBIGUOUS_MENTION
+    _assert_kind(text, start)
     jinhsi = _entity(text, "今汐", "resonator", "Jinhsi")
     assert start - jinhsi.end > 20
     # Same sentence, outside the 24-scalar window: still co-occurrence.
     assert _evaluate(text, start, entities=(jinhsi,)).resonator_cooccurrence
     # Another sentence but inside the window.
-    near = "今汐来了。红椿蕊开了。"
-    assert _evaluate(
-        near, near.index("椿"), entities=(_entity(near, "今汐", "resonator", "Jinhsi"),)
-    ).resonator_cooccurrence
+    assert _jinhsi_evidence("今汐来了。红椿蕊开了。").resonator_cooccurrence
     # Another sentence and outside the window.
-    far = f"今汐来了。{filler}。红椿蕊开了。"
-    assert not _evaluate(
-        far, far.index("椿"), entities=(_entity(far, "今汐", "resonator", "Jinhsi"),)
-    ).resonator_cooccurrence
+    assert not _jinhsi_evidence(f"今汐来了。{filler}。红椿蕊开了。").resonator_cooccurrence
     # The window never crosses a paragraph break.
-    split = "今汐来了。\n\n红椿蕊开了。"
-    assert not _evaluate(
-        split, split.index("椿"), entities=(_entity(split, "今汐", "resonator", "Jinhsi"),)
-    ).resonator_cooccurrence
+    assert not _jinhsi_evidence("今汐来了。\n\n红椿蕊开了。").resonator_cooccurrence
     # A non-resonator entity and the same character's Latin name are not another resonator.
     echo = "声骸和红椿蕊。"
     assert not _evaluate(
@@ -891,7 +888,7 @@ def test_resonator_cooccurrence_sentence_window_and_same_character():
 )
 def test_position_context_kinds(text, needle):
     start = text.index(needle)
-    assert classify_single_character_mention(text, start, start + 1) == SINGLE_CHAR_AMBIGUOUS_MENTION
+    _assert_kind(text, start)
     evaluation = _evaluate(text, start)
     assert evaluation.position_context
     assert evaluation.evidence == ("position_context",)
@@ -910,7 +907,7 @@ def test_position_context_kinds(text, needle):
 )
 def test_position_context_negatives(text, needle):
     start = text.index(needle)
-    assert classify_single_character_mention(text, start, start + 1) == SINGLE_CHAR_AMBIGUOUS_MENTION
+    _assert_kind(text, start)
     assert not _evaluate(text, start).position_context
 
 
@@ -932,15 +929,7 @@ def test_protected_model_coordinates_survive_segments_and_selective_locks():
         structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
     for to_chinese in (False, True):
-        prepared = prepare_protected_terms(
-            protected,
-            lockable=LOCKABLE,
-            categories=CATEGORIES,
-            reference_only=frozenset(),
-            to_chinese=to_chinese,
-            allow_plural_inflection=False,
-            placeholder_prefix=PREFIX,
-        )
+        prepared = _prepare_protected(protected, to_chinese=to_chinese)
         assert [(m.occurrence.segment_index, m.occurrence.start) for m in prepared.ambiguous] == [
             (1, 1),
             (1, 4),
@@ -987,13 +976,5 @@ def test_context_index_is_built_once_per_request(monkeypatch):
         visible_segments=("心很重要，", "红椿蕊", "，今汐。"),
         structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
-    prepare_protected_terms(
-        protected,
-        lockable=LOCKABLE,
-        categories=CATEGORIES,
-        reference_only=frozenset(),
-        to_chinese=False,
-        allow_plural_inflection=False,
-        placeholder_prefix=PREFIX,
-    )
+    _prepare_protected(protected)
     assert len(built) == 1
