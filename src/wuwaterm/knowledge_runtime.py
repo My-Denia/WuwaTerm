@@ -14,7 +14,8 @@ import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Collection, Sequence
+import time
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -60,6 +61,18 @@ KnowledgeQueryMode = Literal["lexical", "hybrid"]
 _HASH_CHUNK_BYTES = 64 * 1024
 _QUERY_MAX_TOP_K = 10
 _OPEN_RETRY_LIMIT = 4
+# A failed query is evidence that this exact artifact could not be read at that
+# moment, not proof that it never can be. SQLite reports a lock held by another
+# process, a full disk and a corrupt page through the same exception family, so
+# latching the artifact permanently turned one busy moment into a process that
+# stayed in dictionary-only mode until it restarted. It is retried after a
+# cooldown instead: the first retry comes soon, consecutive failures double the
+# interval up to the cap, and a genuinely broken file is then re-validated at
+# the cap. Throttling is the point, so the artifact is never re-opened (and,
+# while its stat stays the same, never re-hashed) more often than the cooldown
+# allows — a retry loop without it would walk the whole file per request.
+_FAILURE_COOLDOWN_SECONDS = 5.0
+_FAILURE_COOLDOWN_MAX_SECONDS = 60.0
 
 
 class KnowledgeUnavailableError(RuntimeError):
@@ -103,6 +116,14 @@ def _stat_key_from_result(st: os.stat_result) -> tuple[int, int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+def _failure_cooldown_seconds(streak: int) -> float:
+    """Cooldown after ``streak`` consecutive failures: doubling, then capped."""
+    return min(
+        _FAILURE_COOLDOWN_SECONDS * float(2 ** max(streak - 1, 0)),
+        _FAILURE_COOLDOWN_MAX_SECONDS,
+    )
+
+
 def _file_sha256_and_stat(
     path: Path,
 ) -> tuple[str, tuple[int, int, int, int, int]] | None:
@@ -134,7 +155,10 @@ class KnowledgeRuntime:
     Automatically re-validates whenever either ``terms.db`` changes its
     cryptographic revision or the companion ``knowledge.db`` file stat changes.
     Any missing file, corrupt SQLite database, or ``terms_db_revision`` mismatch
-    logs one sanitized warning (never echoing paths) and degrades safely.
+    logs one sanitized warning (never echoing paths) and degrades safely. A
+    failed query holds the artifact back for a bounded cooldown and then retries
+    it, so a momentary lock or I/O error cannot leave the process in
+    dictionary-only mode until it is restarted.
     """
 
     def __init__(
@@ -142,17 +166,27 @@ class KnowledgeRuntime:
         knowledge_db_path: str | Path | None = None,
         *,
         logger: logging.Logger | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._path: Path | None = (
             Path(knowledge_db_path) if knowledge_db_path is not None else None
         )
         self._logger = LOGGER if logger is None else logger
+        # Monotonic by default; tests pass their own so the cooldown can be
+        # crossed without sleeping.
+        self._clock: Callable[[], float] = time.monotonic if clock is None else clock
         self._lock = threading.RLock()
         self._reader: KnowledgeBaseReader | None = None
         self._reader_revision: str | None = None
         self._reader_stat: tuple[int, int, int, int, int] | None = None
         self._knowledge_revision: str | None = None
+        # The artifact this runtime last failed to QUERY, and the monotonic
+        # instant before which resolving it again would only repeat the same
+        # failure. Kept across a successful re-open so a fifth consecutive
+        # failure still backs the cooldown off instead of restarting it.
         self._failed_key: tuple[str, tuple[int, int, int, int, int]] | None = None
+        self._failed_until: float = 0.0
+        self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
 
     @property
@@ -190,12 +224,39 @@ class KnowledgeRuntime:
             self._warned_key = key
             self._logger.warning(message)
 
-    def _mark_query_failed_locked(self) -> None:
+    def _clear_failed_locked(self) -> None:
+        self._failed_key = None
+        self._failed_until = 0.0
+        self._failed_streak = 0
+
+    def _mark_query_failed_locked(self) -> bool:
+        """Record a failed query and hold the artifact back for its cooldown.
+
+        Returns whether this failure entered the degraded state; the caller
+        logs that transition once instead of once per retried request.
+        """
         revision = self._reader_revision
         stat_key = self._reader_stat
         self._close_locked()
-        if revision is not None and stat_key is not None:
-            self._failed_key = (revision, stat_key)
+        if revision is None or stat_key is None:
+            return False
+        key = (revision, stat_key)
+        self._failed_streak = self._failed_streak + 1 if self._failed_key == key else 1
+        self._failed_key = key
+        self._failed_until = self._clock() + _failure_cooldown_seconds(
+            self._failed_streak
+        )
+        return self._failed_streak == 1
+
+    def _note_query_ok_locked(self) -> None:
+        """A query succeeded: the artifact is usable again, so stop holding back."""
+        if not self._failed_streak:
+            return
+        self._clear_failed_locked()
+        self._logger.info(
+            "companion knowledge database became readable again; "
+            "knowledge retrieval re-enabled"
+        )
 
     def _resolve_reader_locked(
         self, service: TermService
@@ -215,7 +276,7 @@ class KnowledgeRuntime:
             stat_key = _stat_key_from_result(st)
         except OSError:
             self._close_locked()
-            self._failed_key = None
+            self._clear_failed_locked()
             self._warn_once_locked(
                 ("missing", expected_revision),
                 "companion knowledge database is missing; degrading to dictionary-only mode",
@@ -225,7 +286,9 @@ class KnowledgeRuntime:
                 terms_db_revision=expected_revision,
                 reason="missing",
             )
-        if self._failed_key == (expected_revision, stat_key):
+        if self._failed_key == (expected_revision, stat_key) and (
+            self._clock() < self._failed_until
+        ):
             return None, KnowledgeBaseStatus(
                 available=False,
                 terms_db_revision=expected_revision,
@@ -292,7 +355,7 @@ class KnowledgeRuntime:
                         reader.close()
                     except Exception:
                         pass
-                self._failed_key = None
+                self._clear_failed_locked()
                 self._warn_once_locked(
                     ("missing", expected_revision),
                     "companion knowledge database is missing; degrading to dictionary-only mode",
@@ -314,7 +377,7 @@ class KnowledgeRuntime:
                         continue
                 except OSError:
                     pass
-                self._failed_key = None
+                self._clear_failed_locked()
                 self._warn_once_locked(
                     ("revision_mismatch", expected_revision, before_key),
                     "companion knowledge database terms_db_revision mismatch; "
@@ -331,7 +394,7 @@ class KnowledgeRuntime:
                         reader.close()
                     except Exception:
                         pass
-                self._failed_key = None
+                self._clear_failed_locked()
                 self._warn_once_locked(
                     ("unreadable", expected_revision, stat_key),
                     "companion knowledge database could not be opened read-only; "
@@ -346,7 +409,11 @@ class KnowledgeRuntime:
             self._reader_revision = expected_revision
             self._reader_stat = before_key
             self._knowledge_revision = kb_revision
-            self._failed_key = None
+            # The artifact opens again, so a retry is allowed from now on. The
+            # failure key and its streak stay put: if this same artifact fails
+            # its queries again, the cooldown must continue backing off rather
+            # than restart at the first interval.
+            self._failed_until = 0.0
             self._warned_key = None
             return reader, KnowledgeBaseStatus(
                 available=True,
@@ -355,7 +422,7 @@ class KnowledgeRuntime:
                 reason="ok",
             )
 
-        self._failed_key = None
+        self._clear_failed_locked()
         self._warn_once_locked(
             ("unreadable_concurrent_swap", expected_revision),
             "companion knowledge database changed repeatedly while opening; "
@@ -413,13 +480,13 @@ class KnowledgeRuntime:
                     max_scalars=max_scalars,
                 )
             except (KnowledgeBaseError, sqlite3.Error):
-                failed_rev = self._reader_revision
-                self._mark_query_failed_locked()
-                self._warn_once_locked(
-                    ("query_error", failed_rev),
-                    "companion knowledge database query failed; degrading to dictionary-only mode",
-                )
+                if self._mark_query_failed_locked():
+                    self._logger.warning(
+                        "companion knowledge database query failed; degrading to "
+                        "dictionary-only mode until a retry succeeds"
+                    )
                 return DomainKnowledgeCandidatesResult()
+            self._note_query_ok_locked()
             selected = prepare_prompt_domain_knowledge_candidates(
                 text,
                 raw,
@@ -512,15 +579,15 @@ class KnowledgeRuntime:
                     include_decision=True,
                 )
             except (KnowledgeBaseError, sqlite3.Error):
-                failed_rev = self._reader_revision
-                self._mark_query_failed_locked()
-                self._warn_once_locked(
-                    ("query_error", failed_rev),
-                    "companion knowledge database query failed; degrading to dictionary-only mode",
-                )
+                if self._mark_query_failed_locked():
+                    self._logger.warning(
+                        "companion knowledge database query failed; degrading to "
+                        "dictionary-only mode until a retry succeeds"
+                    )
                 raise KnowledgeUnavailableError(
                     "domain knowledge base is unavailable"
                 ) from None
+            self._note_query_ok_locked()
 
             return DomainKnowledgeQueryResult(
                 knowledge_revision=kb_status.knowledge_revision,

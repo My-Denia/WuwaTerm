@@ -1838,6 +1838,71 @@ def test_knowledge_batch_evidence_sql_vm_steps_stay_bounded_at_100x_volume(
     assert rel_25 == rel_2500
 
 
+def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """One transient SQLite error must not mean dictionary-only mode forever.
+
+    The runtime recorded a failed artifact and never retried it, so a momentary
+    ``database is locked`` or an I/O blip withdrew ``knowledge-retrieval-v1``
+    for the rest of the process: one warning, no recovery, and nothing telling
+    the operator that a restart is the only way back. The artifact is now held
+    back for a cooldown and then retried, with the interval doubling per
+    consecutive failure up to a cap so a genuinely broken file is not
+    re-validated on every request.
+    """
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+    from wuwaterm.knowledge_db import KnowledgeBaseReader
+
+    terms_db = tmp_path / "terms.db"
+    rev = _create_terms_db(terms_db, commit="commit-cooldown", game_version="3.6")
+    kb_path = tmp_path / "knowledge.db"
+    _create_knowledge_db(kb_path, terms_db_revision=rev)
+    service = TermService(terms_db)
+
+    # Injected clock: the cooldown is crossed without sleeping.
+    clock = [1000.0]
+    runtime = KnowledgeRuntime(kb_path, clock=lambda: clock[0])
+    try:
+        assert runtime.status(service).available
+        good_query = KnowledgeBaseReader.query
+
+        def locked(_self: Any, *_args: Any, **_kwargs: Any) -> Any:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(KnowledgeBaseReader, "query", locked)
+        with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
+            assert runtime.query_candidates(service, "Camellya") == ()
+            assert runtime.status(service).reason == "unreadable"
+
+            # Inside the cooldown the artifact is not re-opened ...
+            clock[0] += 0.5
+            assert runtime.status(service).reason == "unreadable"
+
+            # ... and every consecutive failure extends the interval.
+            for _ in range(4):
+                clock[0] += 600.0
+                assert runtime.query_candidates(service, "Camellya") == ()
+
+            # At the cap the artifact is tried again rather than latched, and
+            # not before: 60 s is the longest the wait ever becomes.
+            clock[0] += 59.0
+            assert runtime.status(service).reason == "unreadable"
+            clock[0] += 2.0
+            assert runtime.status(service).available
+
+        monkeypatch.setattr(KnowledgeBaseReader, "query", good_query)
+        # Five failed queries, one logged transition: not one line per request.
+        degradations = [
+            record
+            for record in caplog.records
+            if "degrading to dictionary-only mode" in record.message
+        ]
+        assert len(degradations) == 1
+    finally:
+        runtime.close()
+
+
 def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

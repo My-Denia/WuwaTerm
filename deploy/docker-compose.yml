@@ -71,15 +71,15 @@ services:
       - ${WUWATERM_STATE_ROOT:-..}/data:/app/data:ro
       - ${WUWATERM_STATE_ROOT:-..}/state-api:/app/state-api
     # Liveness only, and answered by the process itself: /readyz reads the
-    # terminology database, so a data-file rotation that makes the dictionary
-    # briefly unreadable must not be reported as an unhealthy container. The
-    # probe uses the image's own interpreter and the port this container was
-    # actually given, so neither is restated here. The empty ProxyHandler is
-    # deliberate: urlopen() honours HTTP_PROXY from the environment, and this
-    # file inherits the operator's .env, so a host that sets a proxy would
-    # otherwise send a loopback probe through it. See "Container Health And Log
-    # Rotation" in docs/deployment.md for why this is declared here rather than
-    # in the image.
+    # terminology database and the credential store, so a data-file rotation
+    # that makes either briefly unreadable must not be reported as an unhealthy
+    # container. The probe uses the image's own interpreter and the port this
+    # container was actually given, so neither is restated here. The empty
+    # ProxyHandler is deliberate: urlopen() honours HTTP_PROXY from the
+    # environment, and this file inherits the operator's .env, so a host that
+    # sets a proxy would otherwise send a loopback probe through it. See
+    # "Container Health And Log Rotation" in docs/deployment.md for why this is
+    # declared here rather than in the image.
     healthcheck:
       test:
         - CMD-SHELL

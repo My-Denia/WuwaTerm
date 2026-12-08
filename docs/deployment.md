@@ -189,8 +189,9 @@ consequence of it:
   Reaching the endpoint is never sufficient: the device credential below is
   required on every `/v1` call, so being on the right network is not an
   authorization. The two probes `GET /healthz` and `GET /readyz` are
-  deliberately unauthenticated (they answer `ok`/`ready` and expose nothing
-  else), as is `GET /openapi.json`; those three ARE reachable through the
+  deliberately unauthenticated (they answer `ok`/`ready`, plus one
+  `ok`/`unavailable`-style literal per dependency on `/readyz`, and expose
+  nothing else), as is `GET /openapi.json`; those three ARE reachable through the
   published route, which is a property of the route and not something the
   application enforces.
 
@@ -295,10 +296,11 @@ healthcheck:
 ```
 
 It asks `GET /healthz`, never `GET /readyz`. `readyz` reads the terminology
-database, so a `terms.db` rotation that leaves the dictionary unreadable for a
-few seconds would mark the container unhealthy and turn an ordinary update into
-what looks like a broken service. Readiness is the deploy gate and is asked once
-by the updater; health is a standing question and is asked by the daemon. The
+database and the credential store, so a `terms.db` rotation that leaves the
+dictionary unreadable for a few seconds would mark the container unhealthy and
+turn an ordinary update into what looks like a broken service. Readiness is the
+deploy gate and is asked once by the updater; health is a standing question and
+is asked by the daemon. The
 probe uses the image's own interpreter and the port the container was actually
 given (`WUWATERM_API_PORT`), so neither default is restated in the Compose file,
 and it opens the connection through an explicitly empty proxy handler: this
@@ -633,7 +635,7 @@ of which covers quite everything:
 | a `/v1` answer an endpoint returned normally | yes | yes |
 | a handled failure's envelope (`400`, `401`, `403`, `404`, `405`, `413`, `422`, `429`, `503`, `504`) | yes | yes |
 | an **unhandled** failure's envelope (`500`) | yes | **no** — assembled after the middleware that attaches the header has unwound |
-| `/healthz`, `/readyz` | **no** — those bodies are `status` and nothing else | yes |
+| `/healthz`, `/readyz` | **no** — a probe body carries no request id: `status` alone for `/healthz`, `status` plus one literal per dependency for `/readyz` | yes |
 | `/metrics` | **no** — that body is exposition text | yes |
 | `/openapi.json` | **no** — that body is the schema | yes |
 | an automatic trailing-slash `307` | **no** — that response has no body at all | yes |

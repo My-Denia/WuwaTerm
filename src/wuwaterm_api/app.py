@@ -123,8 +123,22 @@ from wuwaterm.request_trace import (
 from wuwaterm.translation_policy import LLM_INPUT_CHAR_LIMIT
 
 from . import API_VERSION, TERM_QUERY_MAX_LENGTH
-from .auth import SCOPE_META, SCOPE_TRANSLATE, TOKEN_SCHEME, Device, DeviceStore
-from .errors import MESSAGE_BY_CODE, ApiError, error_body
+from .auth import (
+    SCOPE_META,
+    SCOPE_TRANSLATE,
+    TOKEN_SCHEME,
+    Device,
+    DeviceStore,
+    probe_device_store,
+)
+from .errors import (
+    MESSAGE_BY_CODE,
+    RATE_LIMIT_CAUSE_AUTH_CAPACITY,
+    RATE_LIMIT_CAUSE_DEVICE_WINDOW,
+    ApiError,
+    error_body,
+    rate_limited,
+)
 from .metrics import (
     CONTENT_TYPE as METRICS_CONTENT_TYPE,
     allow_scrape,
@@ -140,6 +154,8 @@ from .schemas import (
     KnowledgeQueryRequestBody,
     KnowledgeQueryResponseBody,
     MetaResponseBody,
+    ReadinessComponentsBody,
+    ReadyResponseBody,
     ReviewRequestBody,
     ReviewResponseBody,
     SemanticReviewRequestBody,
@@ -1075,7 +1091,9 @@ async def _verified_device(
             _route_label(request),
             _request_id(request),
         )
-        raise ApiError(ERROR_RATE_LIMITED)
+        # No Retry-After: this bound is a count of in-flight verifications, not
+        # a window, so any number would be invented.
+        raise rate_limited(RATE_LIMIT_CAUSE_AUTH_CAPACITY)
     try:
         device, _ = await _run_credential_store_call(
             request,
@@ -1111,7 +1129,10 @@ async def authenticated_device(
             redact_id(device.device_id),
             _request_id(request),
         )
-        raise ApiError(ERROR_RATE_LIMITED)
+        raise rate_limited(
+            RATE_LIMIT_CAUSE_DEVICE_WINDOW,
+            request.app.state.rate_limiter.retry_after(device.device_id),
+        )
     updated, _ = await _run_credential_store_call(
         request,
         store.record_use,
@@ -1169,7 +1190,10 @@ async def _probe_device(
             redact_id(device.device_id),
             _request_id(request),
         )
-        raise ApiError(ERROR_RATE_LIMITED)
+        raise rate_limited(
+            RATE_LIMIT_CAUSE_DEVICE_WINDOW,
+            limiter.retry_after(device.device_id),
+        )
     await _require_active_device(request, device, serve_on_store_error=False)
     return device
 
@@ -1415,6 +1439,7 @@ def _register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=error_body(exc.code, exc.message, _request_id(request)),
+            headers=exc.headers or None,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -1513,26 +1538,65 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.get(
         "/readyz",
-        response_model=HealthResponseBody,
+        response_model=ReadyResponseBody,
         tags=["health"],
         responses={
             503: {
                 "model": ErrorResponseBody,
                 "description": (
-                    "The terminology database is not readable. Classified as"
-                    " `internal`; the 503 status is what distinguishes it."
+                    "The terminology database or the credential store is not"
+                    " readable. Classified as `internal`; the 503 status is what"
+                    " distinguishes it."
                 ),
             }
         },
     )
-    async def readyz(request: Request) -> HealthResponseBody:
-        """Readiness: the terminology database is readable right now. No auth."""
-        ok = await asyncio.to_thread(probe_database, request.app.state.term_service)
-        if not ok:
-            raise ApiError(
-                ERROR_INTERNAL, "dictionary is not readable", status_code=503
+    async def readyz(request: Request) -> ReadyResponseBody:
+        """Readiness: what this process needs to answer a request is readable now.
+
+        Three components, one literal each, and nothing else in the body: no
+        path, no SQL, no credential detail. `dictionary` and `devices` gate the
+        answer because a request that reaches either and fails is already a 5xx;
+        `knowledge` is reported without gating because the companion knowledge
+        base is optional by design.
+        """
+        service = request.app.state.term_service
+        # Every component is a cheap bounded read rather than a fresh diagnosis:
+        # an in-memory row count, one read-only open of a single-row query, and a
+        # stat of the companion file. Deliberately uncached: a cache would have
+        # to decide what to do with the probes it collapsed, and the concurrency
+        # this endpoint is already required to have — two simultaneous probes
+        # must really run, not queue behind one another — is worth more than the
+        # reads it would save.
+        dictionary_ok, devices_ok, knowledge_status = await asyncio.gather(
+            asyncio.to_thread(probe_database, service),
+            asyncio.to_thread(probe_device_store, request.app.state.device_store),
+            asyncio.to_thread(request.app.state.knowledge_runtime.status, service),
+        )
+        components = ReadinessComponentsBody(
+            dictionary="ok" if dictionary_ok else "unavailable",
+            devices="ok" if devices_ok else "unavailable",
+            knowledge=(
+                "ok"
+                if knowledge_status.available
+                else (
+                    "unconfigured"
+                    if knowledge_status.reason == "unconfigured"
+                    else "degraded"
+                )
+            ),
+        )
+        if not (dictionary_ok and devices_ok):
+            LOGGER.warning(
+                "readiness probe failed dictionary=%s devices=%s request_id=%s",
+                components.dictionary,
+                components.devices,
+                _request_id(request),
             )
-        return HealthResponseBody(status="ready")
+            raise ApiError(
+                ERROR_INTERNAL, "a dependency is not readable", status_code=503
+            )
+        return ReadyResponseBody(status="ready", components=components)
 
     # Registered only when the operator turned it on. An unregistered path
     # answers the routing 404 for every method, which is exactly what "this host
