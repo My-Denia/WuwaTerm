@@ -1004,6 +1004,11 @@ Older deployments stored `chat_settings.json` and `channel_replies.json` in
 `data/` beside `terms.db`. The current runtime keeps `terms.db` read-only under
 `data/` and writes runtime state under `state/`.
 
+A deployment no longer moves those two files: Core ships no bot service, so a
+host that still has them beside `terms.db` copies them into its standalone
+Telegram product's own `state/` while that product is stopped, or keeps to the
+historical `v0.16.0` procedure below.
+
 A host's state is therefore spread over `.env`, `state/`, `state-api/` and —
 only where `deploy/setup.sh --with-web` installed a workbench — `state-web/`.
 `state-web/data/pool.sqlite3` is a SQLite database written by the Web process,
