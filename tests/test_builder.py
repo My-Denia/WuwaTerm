@@ -151,6 +151,22 @@ def test_build_database_atomic_failure_keeps_existing_db(
 
 
 # Free-text lock exclusions. Synthetic names and corpus lines only.
+def _fixture_provenance(profile) -> SourceProvenance:
+    """The provenance a fixture build records when no upstream checkout exists.
+
+    Every database in this module is built from synthetic trees, so the three
+    version fields say so instead of claiming a release the fixture never saw.
+    """
+    return SourceProvenance(
+        profile=profile.name,
+        repo_url=profile.repo_url,
+        commit=profile.pinned_commit,
+        game_version="fixture-unavailable",
+        resource_version="fixture-unavailable",
+        changelist="fixture-unavailable",
+    )
+
+
 def _records_only_db(tmp_path: Path) -> Path:
     profile = get_source_profile("dimbreath_legacy")
     db_path = tmp_path / "exclusions.db"
@@ -163,14 +179,7 @@ def _records_only_db(tmp_path: Path) -> Path:
             TermRecord("resonator", "fixture", "4", "4", "维米拉", "Velmira"),
         ],
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     return db_path
 
@@ -268,14 +277,7 @@ def _zh_records_only_db(tmp_path: Path) -> Path:
             TermRecord("speaker", "fixture", "8", "8", "岸鹭", "「Heron」"),
         ],
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     return db_path
 
@@ -401,14 +403,7 @@ def test_measure_free_text_exclusions_stays_on_raw_surfaces(tmp_path: Path):
         db_path,
         [TermRecord("term", "fixture", "1", "1", "回声（稀有）", "Echo（Rare）")],
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     en = {f"line_{index}": "Echo(Rare) appears here." for index in range(12)}
     zh = {f"line_{index}": "这里没有对应内容。" for index in range(12)}
@@ -471,14 +466,7 @@ def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(
             TermRecord("core_term", "fixture", "4", "4", "索拉里斯", "Solaris"),
         ],
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     zh = {}
     en = {}
@@ -707,14 +695,7 @@ def names_db(names_checkout: Path, tmp_path: Path) -> Path:
         db_path,
         iter_records(names_checkout, profile.name),
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     return db_path
 
@@ -1148,14 +1129,7 @@ def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
         db_path,
         iter_records(root, profile.name),
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     service = TermService(db_path)
     assert [
@@ -1200,14 +1174,7 @@ def test_titled_non_cjk_item_exact_lookup(tmp_path: Path):
         db_path,
         iter_records(root, profile.name),
         source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
+        source_provenance=_fixture_provenance(profile),
     )
     service = TermService(db_path)
     assert [

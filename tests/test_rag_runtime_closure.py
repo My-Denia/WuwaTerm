@@ -13,6 +13,7 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -26,6 +27,14 @@ from tests.test_api import (
     disable_llm,
     issue_device,
     run,
+)
+
+from tests.conftest import (
+    get,
+    make_knowledge_db,
+    make_terms_db,
+    post,
+    provenance,
 )
 from wuwaterm.application import (
     CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -42,8 +51,6 @@ from wuwaterm.application import (
     translate_protected_request_async,
     translate_request_async,
 )
-from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.knowledge_builder import (
     AliasSpec,
     ContextSpec,
@@ -51,7 +58,6 @@ from wuwaterm.knowledge_builder import (
     RelationSpec,
     create_knowledge_database,
 )
-from wuwaterm.knowledge_db import compute_terms_db_revision
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedText
@@ -62,15 +68,103 @@ from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE, DeviceStore
 from wuwaterm_api.settings import ApiSettings
 
 
-def _test_provenance(commit: str = "commit-v1", game_version: str = "2.4") -> SourceProvenance:
-    return SourceProvenance(
-        profile="arikatsu",
-        repo_url="https://example.invalid/wutheringdata",
-        commit=commit,
-        game_version=game_version,
-        resource_version=f"{game_version}.0",
-        changelist="100001",
-    )
+def _test_provenance(
+    commit: str = "commit-v1", game_version: str = "2.4"
+) -> Any:
+    return provenance(commit, game_version)
+
+
+def _enable_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
+
+
+TERMS_RECORDS = (
+    TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
+    TermRecord("echo", "fixture", "102", "Echo_102", "声骸", "Echo"),
+    TermRecord("location", "fixture", "103", "Area_103", "黑海岸", "Black Shores"),
+)
+
+KB_ENTITIES = (
+    EntitySpec(
+        "element:glacio",
+        "element",
+        "BinData/element.json",
+        "1",
+        "冷凝",
+        "Glacio",
+        "official_authoritative",
+        "Ice-aligned Resonator damage attribute.",
+    ),
+    EntitySpec(
+        "faction:midnight_rangers",
+        "faction",
+        "BinData/faction.json",
+        "2",
+        "夜归",
+        "Midnight Rangers",
+        "official_authoritative",
+        "Huanglong military defense corps.",
+    ),
+    EntitySpec(
+        "resonator:camellya",
+        "resonator",
+        "BinData/role/camellya.json",
+        "1603",
+        "椿",
+        "Camellya",
+        "official_authoritative",
+        "Black Shores Bloom Bearer resonator.",
+    ),
+    EntitySpec(
+        "resonator:encore",
+        "resonator",
+        "BinData/role/encore.json",
+        "1203",
+        "安可",
+        "Encore",
+        "official_authoritative",
+        "Black Shores Fusion resonator.",
+    ),
+    EntitySpec(
+        "mechanic:echo_system",
+        "mechanic",
+        "BinData/echo.json",
+        "3001",
+        "声骸系统",
+        "Echo",
+        "official_derived",
+        "Equipable Tacet Discord echo system.",
+    ),
+    EntitySpec(
+        "location:black_shores",
+        "location",
+        "BinData/area.json",
+        "103",
+        "黑海岸",
+        "Black Shores",
+        "official_authoritative",
+        "Secretive island organization.",
+    ),
+)
+
+KB_ALIASES = (
+    AliasSpec("faction:midnight_rangers", "夜归军", "zh", "short_alias", "official_derived"),
+    AliasSpec("resonator:camellya", "椿", "zh", "canonical", "official_authoritative"),
+    AliasSpec("resonator:encore", "Encore", "en", "canonical", "official_authoritative"),
+    AliasSpec("mechanic:echo_system", "Echo", "en", "canonical", "official_derived"),
+)
+
+KB_RELATIONS = (
+    RelationSpec(
+        "resonator:camellya",
+        "belongs_to",
+        "location:black_shores",
+        "BinData/role/camellya.json",
+        "Role_1603_Faction",
+    ),
+)
 
 
 def _create_terms_db(
@@ -80,28 +174,12 @@ def _create_terms_db(
     commit: str = "commit-v1",
     game_version: str = "2.4",
 ) -> str:
-    records = [
-        TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
-        TermRecord("echo", "fixture", "102", "Echo_102", "声骸", "Echo"),
-        TermRecord("location", "fixture", "103", "Area_103", "黑海岸", "Black Shores"),
-        *extra_records,
-    ]
-    with closing(connect(db_path)) as conn:
-        initialize(conn)
-        conn.executemany(
-            "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (
-                ("schema_version", "2"),
-                ("source_profile", "arikatsu"),
-                ("source_commit", commit),
-                ("source_game_version", game_version),
-                ("source_resource_version", f"{game_version}.0"),
-                ("source_changelist", "100001"),
-            ),
-        )
-        insert_records(conn, records)
-        conn.commit()
-    return compute_terms_db_revision(db_path)
+    return make_terms_db(
+        db_path,
+        records=(*TERMS_RECORDS, *extra_records),
+        commit=commit,
+        game_version=game_version,
+    )
 
 
 def _create_knowledge_db(
@@ -112,99 +190,15 @@ def _create_knowledge_db(
     game_version: str = "2.4",
     extra_entities: tuple[EntitySpec, ...] = (),
 ) -> None:
-    entities = [
-        EntitySpec(
-            "element:glacio",
-            "element",
-            "BinData/element.json",
-            "1",
-            "冷凝",
-            "Glacio",
-            "official_authoritative",
-            "Ice-aligned Resonator damage attribute.",
-        ),
-        EntitySpec(
-            "faction:midnight_rangers",
-            "faction",
-            "BinData/faction.json",
-            "2",
-            "夜归",
-            "Midnight Rangers",
-            "official_authoritative",
-            "Huanglong military defense corps.",
-        ),
-        EntitySpec(
-            "resonator:camellya",
-            "resonator",
-            "BinData/role/camellya.json",
-            "1603",
-            "椿",
-            "Camellya",
-            "official_authoritative",
-            "Black Shores Bloom Bearer resonator.",
-        ),
-        EntitySpec(
-            "resonator:encore",
-            "resonator",
-            "BinData/role/encore.json",
-            "1203",
-            "安可",
-            "Encore",
-            "official_authoritative",
-            "Black Shores Fusion resonator.",
-        ),
-        EntitySpec(
-            "mechanic:echo_system",
-            "mechanic",
-            "BinData/echo.json",
-            "3001",
-            "声骸系统",
-            "Echo",
-            "official_derived",
-            "Equipable Tacet Discord echo system.",
-        ),
-        EntitySpec(
-            "location:black_shores",
-            "location",
-            "BinData/area.json",
-            "103",
-            "黑海岸",
-            "Black Shores",
-            "official_authoritative",
-            "Secretive island organization.",
-        ),
-        *extra_entities,
-    ]
-    aliases = [
-        AliasSpec("faction:midnight_rangers", "夜归军", "zh", "short_alias", "official_derived"),
-        AliasSpec("resonator:camellya", "椿", "zh", "canonical", "official_authoritative"),
-        AliasSpec("resonator:encore", "Encore", "en", "canonical", "official_authoritative"),
-        AliasSpec("mechanic:echo_system", "Echo", "en", "canonical", "official_derived"),
-    ]
-    relations = [
-        RelationSpec(
-            "resonator:camellya",
-            "belongs_to",
-            "location:black_shores",
-            "BinData/role/camellya.json",
-            "Role_1603_Faction",
-        ),
-    ]
-    create_knowledge_database(
+    make_knowledge_db(
         kb_path,
-        entities=entities,
-        aliases=aliases,
-        contexts=[],
-        relations=relations,
         terms_db_revision=terms_db_revision,
-        source_provenance=_test_provenance(commit=commit, game_version=game_version),
+        entities=(*KB_ENTITIES, *extra_entities),
+        aliases=KB_ALIASES,
+        relations=KB_RELATIONS,
+        commit=commit,
+        game_version=game_version,
     )
-
-
-def _enable_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
 
 
 def _mock_llm_app(
@@ -216,23 +210,24 @@ def _mock_llm_app(
     captured_payloads: list[dict] | None = None,
     response_fn=None,
 ):
-    _enable_llm(monkeypatch)
+    """Serve `/v1` against a mock model, recording every payload it received."""
+    for name, value in (
+        ("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1"),
+        ("WUWATERM_OPENAI_API_KEY", "test-key"),
+        ("WUWATERM_OPENAI_MODEL", "test-model"),
+    ):
+        monkeypatch.setenv(name, value)
     seen = captured_payloads if captured_payloads is not None else []
 
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         seen.append(payload)
-        user_msg = payload["messages"][1]["content"]
-        content = response_fn(payload) if response_fn is not None else user_msg
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": content}}]}
-        )
+        user_message = payload["messages"][1]["content"]
+        content = response_fn(payload) if response_fn is not None else user_message
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     settings = build_settings(
-        tmp_path,
-        terms_db,
-        knowledge_db_path=knowledge_db,
-        max_body_bytes=64 * 1024,
+        tmp_path, terms_db, knowledge_db_path=knowledge_db, max_body_bytes=64 * 1024
     )
     store = DeviceStore(settings.device_db_path)
     store.initialize()
@@ -293,22 +288,14 @@ def test_api_startup_degrades_safely_without_leaking_paths(
     assert all(str(kb_path) not in rec.message for rec in caplog.records)
 
     # API stays healthy and ready, capability is omitted, and /v1/knowledge/query fails closed.
-    ready = run(call(app, "GET", "/readyz"))
+    ready = get(app, "/readyz")
     assert ready.status_code == 200
 
-    caps = run(call(app, "GET", "/v1/capabilities", headers=bearer(meta_token)))
+    caps = get(app, "/v1/capabilities", token=meta_token)
     assert caps.status_code == 200
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps.json()["capabilities"]
 
-    query_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归冷凝"},
-            headers=bearer(meta_token),
-        )
-    )
+    query_resp = post(app, "/v1/knowledge/query", {"query": "夜归冷凝"}, token=meta_token)
     assert query_resp.status_code == 503
     body = query_resp.json()
     assert body["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
@@ -340,52 +327,29 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     )
 
     # Default /v1/meta keeps exact 11 keys even when knowledge.db is mounted.
-    default_meta = run(call(app, "GET", "/v1/meta", headers=bearer(meta_token)))
+    default_meta = get(app, "/v1/meta", token=meta_token)
     assert default_meta.status_code == 200
     assert set(default_meta.json()) == _META_EXACT_11_KEYS
 
     # /v1/capabilities and opt-in /v1/meta both advertise knowledge-retrieval-v1.
-    caps_resp = run(call(app, "GET", "/v1/capabilities", headers=bearer(meta_token)))
+    caps_resp = get(app, "/v1/capabilities", token=meta_token)
     assert caps_resp.status_code == 200
     caps_list = caps_resp.json()["capabilities"]
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_list
     assert len(caps_list) <= 32
     assert all(re.fullmatch(r"^[a-z0-9][a-z0-9.-]{0,63}$", item) for item in caps_list)
 
-    optin_meta = run(
-        call(
-            app,
-            "GET",
-            "/v1/meta",
-            headers={**bearer(meta_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
-        )
-    )
+    optin_meta = get(app, "/v1/meta", headers={**bearer(meta_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"})
     assert optin_meta.status_code == 200
     assert optin_meta.json()["capabilities"] == caps_list
 
     # Scope enforcement: translate-only token is rejected with 403.
-    forbidden = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归"},
-            headers=bearer(translate_only_token),
-        )
-    )
+    forbidden = post(app, "/v1/knowledge/query", {"query": "夜归"}, token=translate_only_token)
     assert forbidden.status_code == 403
     assert forbidden.json()["error"]["code"] == "forbidden"
 
     # Successful lexical knowledge query + category filter + strict lock_eligible=False.
-    ok_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归冷凝", "top_k": 5, "mode": "lexical"},
-            headers=bearer(meta_token),
-        )
-    )
+    ok_resp = post(app, "/v1/knowledge/query", {"query": "夜归冷凝", "top_k": 5, "mode": "lexical"}, token=meta_token)
     assert ok_resp.status_code == 200, ok_resp.text
     ok_body = ok_resp.json()
     assert set(ok_body) == {
@@ -431,14 +395,11 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
         }
         assert hit["lock_eligible"] is False
 
-    filtered_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归冷凝", "top_k": 5, "categories": ["element"]},
-            headers=bearer(meta_token),
-        )
+    filtered_resp = post(
+        app,
+        "/v1/knowledge/query",
+        {"query": "夜归冷凝", "top_k": 5, "categories": ["element"]},
+        token=meta_token,
     )
     assert filtered_resp.status_code == 200
     filtered_hits = filtered_resp.json()["hits"]
@@ -447,15 +408,7 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     assert filtered_hits[0]["en"] == "Glacio"
 
     # Hybrid mode fails closed with 400 invalid_request while hybrid-rag-v1 is absent.
-    hybrid_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归", "mode": "hybrid"},
-            headers=bearer(meta_token),
-        )
-    )
+    hybrid_resp = post(app, "/v1/knowledge/query", {"query": "夜归", "mode": "hybrid"}, token=meta_token)
     assert hybrid_resp.status_code == 400
     assert hybrid_resp.json()["error"]["code"] == ERROR_INVALID_REQUEST
 
@@ -471,29 +424,14 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     assert rev2 != rev1
     os.replace(rev2_tmp, terms_db)
 
-    caps_drift = run(call(app, "GET", "/v1/capabilities", headers=bearer(meta_token)))
+    caps_drift = get(app, "/v1/capabilities", token=meta_token)
     assert caps_drift.status_code == 200
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_drift.json()["capabilities"]
 
-    meta_drift = run(
-        call(
-            app,
-            "GET",
-            "/v1/meta",
-            headers={**bearer(meta_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
-        )
-    )
+    meta_drift = get(app, "/v1/meta", headers={**bearer(meta_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"})
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in meta_drift.json()["capabilities"]
 
-    query_drift = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归"},
-            headers=bearer(meta_token),
-        )
-    )
+    query_drift = post(app, "/v1/knowledge/query", {"query": "夜归"}, token=meta_token)
     assert query_drift.status_code == 503
     assert query_drift.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
 
@@ -516,18 +454,10 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
             ),
         ),
     )
-    caps_restored = run(call(app, "GET", "/v1/capabilities", headers=bearer(meta_token)))
+    caps_restored = get(app, "/v1/capabilities", token=meta_token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_restored.json()["capabilities"]
 
-    query_restored = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "黎那汐塔"},
-            headers=bearer(meta_token),
-        )
-    )
+    query_restored = post(app, "/v1/knowledge/query", {"query": "黎那汐塔"}, token=meta_token)
     assert query_restored.status_code == 200
     restored_body = query_restored.json()
     assert restored_body["knowledge_revision"] != ok_body["knowledge_revision"]
@@ -676,9 +606,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         },
     ):
         before_count = len(kb_captured)
-        resp = run(
-            call(app_kb, "POST", "/v1/translations", json=body_case, headers=bearer(token_kb))
-        )
+        resp = post(app_kb, "/v1/translations", body_case, token=token_kb)
         assert resp.status_code == 200, (body_case, resp.text)
         assert len(kb_captured) == before_count + 1
         prompt = kb_captured[-1]["messages"][0]["content"]
@@ -708,27 +636,21 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert off_resp.status_code == 200, off_resp.text
     assert DOMAIN_KNOWLEDGE_HEADER not in kb_captured[-1]["messages"][0]["content"]
 
-    lex_resp = run(
-        call(
-            app_kb,
-            "POST",
-            "/v1/translations",
-            json={"text": "夜归释放了冷凝技能。", "context": {"retrieval_mode": "lexical"}},
-            headers=bearer(token_kb),
-        )
+    lex_resp = post(
+        app_kb,
+        "/v1/translations",
+        {"text": "夜归释放了冷凝技能。", "context": {"retrieval_mode": "lexical"}},
+        token=token_kb,
     )
     assert lex_resp.status_code == 200, lex_resp.text
     assert set(lex_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert DOMAIN_KNOWLEDGE_HEADER in kb_captured[-1]["messages"][0]["content"]
 
-    hybrid_rejected = run(
-        call(
-            app_kb,
-            "POST",
-            "/v1/translations",
-            json={"text": "夜归释放了冷凝技能。", "context": {"retrieval_mode": "hybrid"}},
-            headers=bearer(token_kb),
-        )
+    hybrid_rejected = post(
+        app_kb,
+        "/v1/translations",
+        {"text": "夜归释放了冷凝技能。", "context": {"retrieval_mode": "hybrid"}},
+        token=token_kb,
     )
     assert hybrid_rejected.status_code == 400
     assert hybrid_rejected.json()["error"]["code"] == ERROR_INVALID_REQUEST
@@ -881,44 +803,30 @@ def test_zero_cost_core_inplace_upgrade_replacement_across_three_client_shapes(
     }
 
     # --- Phase 1: clients talk to Core v1 ---
-    v1_meta = run(call(app_v1, "GET", "/v1/meta", headers=bearer(web_token_v1)))
+    v1_meta = get(app_v1, "/v1/meta", token=web_token_v1)
     assert v1_meta.status_code == 200
     assert set(v1_meta.json()) == _META_EXACT_11_KEYS
 
-    v1_dict = run(call(app_v1, "GET", "/v1/dictionary", headers=bearer(win_token_v1)))
+    v1_dict = get(app_v1, "/v1/dictionary", token=win_token_v1)
     assert v1_dict.status_code == 200
     assert v1_dict.json()["revision"] == rev1
 
-    v1_caps = run(call(app_v1, "GET", "/v1/capabilities", headers=bearer(win_token_v1)))
+    v1_caps = get(app_v1, "/v1/capabilities", token=win_token_v1)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in v1_caps.json()["capabilities"]
 
-    v1_kb = run(
-        call(
-            app_v1,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归冷凝"},
-            headers=bearer(win_token_v1),
-        )
-    )
+    v1_kb = post(app_v1, "/v1/knowledge/query", {"query": "夜归冷凝"}, token=win_token_v1)
     assert v1_kb.status_code == 503
     assert v1_kb.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
 
-    v1_web_tr = run(
-        call(app_v1, "POST", "/v1/translations", json=web_translate_req, headers=bearer(web_token_v1))
-    )
+    v1_web_tr = post(app_v1, "/v1/translations", web_translate_req, token=web_token_v1)
     assert v1_web_tr.status_code == 200
     assert set(v1_web_tr.json()) == _TRANSLATION_EXACT_5_KEYS
 
-    v1_win_tr = run(
-        call(app_v1, "POST", "/v1/translations", json=win_translate_req, headers=bearer(win_token_v1))
-    )
+    v1_win_tr = post(app_v1, "/v1/translations", win_translate_req, token=win_token_v1)
     assert v1_win_tr.status_code == 200
     assert set(v1_win_tr.json()) == _TRANSLATION_EXACT_5_KEYS
 
-    v1_tg_tr = run(
-        call(app_v1, "POST", "/v1/translations", json=tg_protected_req, headers=bearer(tg_token_v1))
-    )
+    v1_tg_tr = post(app_v1, "/v1/translations", tg_protected_req, token=tg_token_v1)
     assert v1_tg_tr.status_code == 200
     assert v1_tg_tr.json()["protected_used"] is True
     assert all(
@@ -952,50 +860,36 @@ def test_zero_cost_core_inplace_upgrade_replacement_across_three_client_shapes(
     _, tg_token_v2 = issue_device(store_v2, "telegram-bot", [SCOPE_META, SCOPE_TRANSLATE])
 
     # Web default /v1/meta keeps exact 11 keys and surfaces new game_version.
-    v2_meta = run(call(app_v2, "GET", "/v1/meta", headers=bearer(web_token_v2)))
+    v2_meta = get(app_v2, "/v1/meta", token=web_token_v2)
     assert v2_meta.status_code == 200
     assert set(v2_meta.json()) == _META_EXACT_11_KEYS
     assert v2_meta.json()["source_game_version"] == "2.5"
 
     # Windows observes new dictionary_revision + knowledge-retrieval-v1 automatically.
-    v2_dict = run(call(app_v2, "GET", "/v1/dictionary", headers=bearer(win_token_v2)))
+    v2_dict = get(app_v2, "/v1/dictionary", token=win_token_v2)
     assert v2_dict.status_code == 200
     assert v2_dict.json()["revision"] == rev2
     assert v2_dict.json()["revision"] != rev1
 
-    v2_caps = run(call(app_v2, "GET", "/v1/capabilities", headers=bearer(win_token_v2)))
+    v2_caps = get(app_v2, "/v1/capabilities", token=win_token_v2)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in v2_caps.json()["capabilities"]
 
-    v2_kb = run(
-        call(
-            app_v2,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归冷凝"},
-            headers=bearer(win_token_v2),
-        )
-    )
+    v2_kb = post(app_v2, "/v1/knowledge/query", {"query": "夜归冷凝"}, token=win_token_v2)
     assert v2_kb.status_code == 200
     assert any(hit["en"] == "Midnight Rangers" for hit in v2_kb.json()["hits"])
     assert all(hit["lock_eligible"] is False for hit in v2_kb.json()["hits"])
 
     # Exact same unchanged Web / Windows / Telegram translation requests now automatically
     # receive soft RAG background in plain, context, and protected-HTML flows.
-    v2_web_tr = run(
-        call(app_v2, "POST", "/v1/translations", json=web_translate_req, headers=bearer(web_token_v2))
-    )
+    v2_web_tr = post(app_v2, "/v1/translations", web_translate_req, token=web_token_v2)
     assert v2_web_tr.status_code == 200
     assert set(v2_web_tr.json()) == _TRANSLATION_EXACT_5_KEYS
 
-    v2_win_tr = run(
-        call(app_v2, "POST", "/v1/translations", json=win_translate_req, headers=bearer(win_token_v2))
-    )
+    v2_win_tr = post(app_v2, "/v1/translations", win_translate_req, token=win_token_v2)
     assert v2_win_tr.status_code == 200
     assert set(v2_win_tr.json()) == _TRANSLATION_EXACT_5_KEYS
 
-    v2_tg_tr = run(
-        call(app_v2, "POST", "/v1/translations", json=tg_protected_req, headers=bearer(tg_token_v2))
-    )
+    v2_tg_tr = post(app_v2, "/v1/translations", tg_protected_req, token=tg_token_v2)
     assert v2_tg_tr.status_code == 200
     assert v2_tg_tr.json()["protected_used"] is True
     assert len(v2_prompts) == 3
@@ -1080,15 +974,7 @@ def test_knowledge_query_filters_categories_before_top_k_truncation(
     app = create_app(settings, device_store=store)
 
     # Alias-channel hit past 39 higher-ranked distractors with top_k=1.
-    resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "星环共鸣", "top_k": 1, "categories": ["boss"]},
-            headers=bearer(meta_token),
-        )
-    )
+    resp = post(app, "/v1/knowledge/query", {"query": "星环共鸣", "top_k": 1, "categories": ["boss"]}, token=meta_token)
     assert resp.status_code == 200, resp.text
     hits = resp.json()["hits"]
     assert len(hits) == 1
@@ -1098,14 +984,11 @@ def test_knowledge_query_filters_categories_before_top_k_truncation(
     assert hits[0]["lock_eligible"] is False
 
     # FTS5-channel gloss/surface match past 39 distractors with top_k=1.
-    fts_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "Ring Resonant", "top_k": 1, "categories": ["boss"]},
-            headers=bearer(meta_token),
-        )
+    fts_resp = post(
+        app,
+        "/v1/knowledge/query",
+        {"query": "Ring Resonant", "top_k": 1, "categories": ["boss"]},
+        token=meta_token,
     )
     assert fts_resp.status_code == 200, fts_resp.text
     fts_hits = fts_resp.json()["hits"]
@@ -1137,32 +1020,19 @@ def test_missing_required_table_and_query_error_withdraw_capability(
     broken_app = create_app(broken_settings, device_store=broken_store)
 
     assert broken_app.state.knowledge_runtime.status(broken_app.state.term_service).available is False
-    broken_caps = run(
-        call(broken_app, "GET", "/v1/capabilities", headers=bearer(broken_token))
-    )
+    broken_caps = get(broken_app, "/v1/capabilities", token=broken_token)
     assert broken_caps.status_code == 200
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in broken_caps.json()["capabilities"]
 
-    broken_meta = run(
-        call(
-            broken_app,
-            "GET",
-            "/v1/meta",
-            headers={**bearer(broken_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
-        )
+    broken_meta = get(
+        broken_app,
+        "/v1/meta",
+        headers={**bearer(broken_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
     )
     assert broken_meta.status_code == 200
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in broken_meta.json()["capabilities"]
 
-    broken_query = run(
-        call(
-            broken_app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归"},
-            headers=bearer(broken_token),
-        )
-    )
+    broken_query = post(broken_app, "/v1/knowledge/query", {"query": "夜归"}, token=broken_token)
     assert broken_query.status_code == 503
     assert broken_query.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
 
@@ -1180,9 +1050,7 @@ def test_missing_required_table_and_query_error_withdraw_capability(
     live_app = create_app(live_settings, device_store=live_store)
 
     # Healthy initially.
-    caps_before = run(
-        call(live_app, "GET", "/v1/capabilities", headers=bearer(live_token))
-    )
+    caps_before = get(live_app, "/v1/capabilities", token=live_token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_before.json()["capabilities"]
 
     # Inject a persistent SQLite query failure on the cached reader.
@@ -1194,31 +1062,18 @@ def test_missing_required_table_and_query_error_withdraw_capability(
 
     monkeypatch.setattr(cached_reader, "query_with_evidence", _boom)
 
-    failed_query = run(
-        call(
-            live_app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归"},
-            headers=bearer(live_token),
-        )
-    )
+    failed_query = post(live_app, "/v1/knowledge/query", {"query": "夜归"}, token=live_token)
     assert failed_query.status_code == 503
     assert failed_query.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
 
     # Capability must now be withdrawn immediately on both /v1/capabilities and opt-in /v1/meta.
     assert live_app.state.knowledge_runtime.status(live_app.state.term_service).available is False
-    caps_after = run(
-        call(live_app, "GET", "/v1/capabilities", headers=bearer(live_token))
-    )
+    caps_after = get(live_app, "/v1/capabilities", token=live_token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_after.json()["capabilities"]
-    meta_after = run(
-        call(
-            live_app,
-            "GET",
-            "/v1/meta",
-            headers={**bearer(live_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
-        )
+    meta_after = get(
+        live_app,
+        "/v1/meta",
+        headers={**bearer(live_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
     )
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in meta_after.json()["capabilities"]
 
@@ -1239,19 +1094,9 @@ def test_missing_required_table_and_query_error_withdraw_capability(
             ),
         ),
     )
-    caps_recovered = run(
-        call(live_app, "GET", "/v1/capabilities", headers=bearer(live_token))
-    )
+    caps_recovered = get(live_app, "/v1/capabilities", token=live_token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_recovered.json()["capabilities"]
-    recovered_query = run(
-        call(
-            live_app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "七丘"},
-            headers=bearer(live_token),
-        )
-    )
+    recovered_query = post(live_app, "/v1/knowledge/query", {"query": "七丘"}, token=live_token)
     assert recovered_query.status_code == 200
     assert any(hit["en"] == "Septimont" for hit in recovered_query.json()["hits"])
 
@@ -1303,17 +1148,9 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
     assert standalone.knowledge_runtime._reader is None
 
     # Healthy initially on both /v1/capabilities and /v1/knowledge/query.
-    caps_before = run(call(app, "GET", "/v1/capabilities", headers=bearer(token)))
+    caps_before = get(app, "/v1/capabilities", token=token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_before.json()["capabilities"]
-    query_before = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归"},
-            headers=bearer(token),
-        )
-    )
+    query_before = post(app, "/v1/knowledge/query", {"query": "夜归"}, token=token)
     assert query_before.status_code == 200
 
     # Failure triggered through the translation path withdraws capability & query immediately.
@@ -1325,28 +1162,12 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
 
     monkeypatch.setattr(cached_reader, "query", _boom)
 
-    tr_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "夜归与守岸人正在调查今州。", "direction": "zh2en"},
-            headers=bearer(token),
-        )
-    )
+    tr_resp = post(app, "/v1/translations", {"text": "夜归与守岸人正在调查今州。", "direction": "zh2en"}, token=token)
     assert tr_resp.status_code == 200, tr_resp.text
 
-    caps_after = run(call(app, "GET", "/v1/capabilities", headers=bearer(token)))
+    caps_after = get(app, "/v1/capabilities", token=token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_after.json()["capabilities"]
-    query_after = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归"},
-            headers=bearer(token),
-        )
-    )
+    query_after = post(app, "/v1/knowledge/query", {"query": "夜归"}, token=token)
     assert query_after.status_code == 503
     assert query_after.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
 
@@ -1367,17 +1188,9 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
             ),
         ),
     )
-    caps_recovered = run(call(app, "GET", "/v1/capabilities", headers=bearer(token)))
+    caps_recovered = get(app, "/v1/capabilities", token=token)
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_recovered.json()["capabilities"]
-    query_recovered = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "七丘"},
-            headers=bearer(token),
-        )
-    )
+    query_recovered = post(app, "/v1/knowledge/query", {"query": "七丘"}, token=token)
     assert query_recovered.status_code == 200
     assert any(hit["en"] == "Septimont" for hit in query_recovered.json()["hits"])
 
@@ -1538,15 +1351,7 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
 
     # 1. Mixed CJK + English + emoji + leading whitespace + multi-channel + graph boost isolation.
     raw_query = "  \t🌟 黑海岸 Camellya 夜归 Glacio  "
-    resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": raw_query, "top_k": 10},
-            headers=bearer(token),
-        )
-    )
+    resp = post(app, "/v1/knowledge/query", {"query": raw_query, "top_k": 10}, token=token)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["source_provenance"] == {
@@ -1620,15 +1425,7 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
 
     # 2. Gloss-only hit verification with leading whitespace.
     gloss_query = "   nebula observatory   "
-    gloss_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": gloss_query, "top_k": 5},
-            headers=bearer(token),
-        )
-    )
+    gloss_resp = post(app, "/v1/knowledge/query", {"query": gloss_query, "top_k": 5}, token=token)
     assert gloss_resp.status_code == 200, gloss_resp.text
     gloss_hits = gloss_resp.json()["hits"]
     assert len(gloss_hits) == 1
@@ -1954,15 +1751,7 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
     _, token = issue_device(store, "k1-worst", [SCOPE_META])
 
     query_all_10 = " ".join(f"MaxToken{i:02d}" for i in range(10))
-    resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": query_all_10, "top_k": 10},
-            headers=bearer(token),
-        )
-    )
+    resp = post(app, "/v1/knowledge/query", {"query": query_all_10, "top_k": 10}, token=token)
     assert resp.status_code == 200, resp.text
     assert len(resp.content) <= 48 * 1024
     body = resp.json()
@@ -2178,15 +1967,7 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
 
     monkeypatch.setattr(reader_v1, "load_contexts_batch", _swap_mid_query)
 
-    in_flight = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "MaxToken00", "top_k": 1},
-            headers=bearer(token),
-        )
-    )
+    in_flight = post(app, "/v1/knowledge/query", {"query": "MaxToken00", "top_k": 1}, token=token)
     assert swapped is True
     assert in_flight.status_code == 200
     v1_body = in_flight.json()
@@ -2194,15 +1975,7 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
     assert v1_body["source_provenance"]["terms_db_revision"] == rev1
     assert v1_body["hits"][0]["contexts"][0]["context_kind"] == "ctx_0"
 
-    after_swap = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "MaxToken00", "top_k": 1},
-            headers=bearer(token),
-        )
-    )
+    after_swap = post(app, "/v1/knowledge/query", {"query": "MaxToken00", "top_k": 1}, token=token)
     assert after_swap.status_code == 200
     v2_body = after_swap.json()
     assert v2_body["knowledge_revision"] != v1_body["knowledge_revision"]
@@ -2392,15 +2165,7 @@ def test_knowledge_query_preserves_long_legacy_fields_under_48kib_and_caps_over_
     _, token = issue_device(store, "k1-long-alias", [SCOPE_META])
 
     raw_query = f"  {long_alias}  "
-    resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": raw_query, "top_k": 5},
-            headers=bearer(token),
-        )
-    )
+    resp = post(app, "/v1/knowledge/query", {"query": raw_query, "top_k": 5}, token=token)
     assert resp.status_code == 200, resp.text
     assert len(resp.content) < 48 * 1024
     hits = resp.json()["hits"]
@@ -2675,15 +2440,7 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     _, tr_token = issue_device(store, "abstain-tr", [SCOPE_TRANSLATE])
 
     # 1. matched
-    r_match = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "夜归冷凝", "top_k": 5},
-            headers=bearer(meta_token),
-        )
-    )
+    r_match = post(app, "/v1/knowledge/query", {"query": "夜归冷凝", "top_k": 5}, token=meta_token)
     assert r_match.status_code == 200
     b_match = r_match.json()
     assert b_match["abstained"] is False
@@ -2691,15 +2448,7 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     assert len(b_match["hits"]) >= 2
 
     # 2. no_candidates
-    r_none = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "CompletelyUnknownZzz", "top_k": 5},
-            headers=bearer(meta_token),
-        )
-    )
+    r_none = post(app, "/v1/knowledge/query", {"query": "CompletelyUnknownZzz", "top_k": 5}, token=meta_token)
     assert r_none.status_code == 200
     b_none = r_none.json()
     assert b_none["hits"] == []
@@ -2711,15 +2460,7 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
         "Hop into the Discord voice call in five minutes.",
         "刚交房的毛坯房里空荡荡的，说话回声特别大。",
     ):
-        r_homo = run(
-            call(
-                app,
-                "POST",
-                "/v1/knowledge/query",
-                json={"query": homograph_q, "top_k": 5},
-                headers=bearer(meta_token),
-            )
-        )
+        r_homo = post(app, "/v1/knowledge/query", {"query": homograph_q, "top_k": 5}, token=meta_token)
         assert r_homo.status_code == 200
         b_homo = r_homo.json()
         assert b_homo["hits"] == []
@@ -2727,15 +2468,7 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
         assert b_homo["decision_reason"] == "homograph_suppressed", b_homo
 
     # 4. below_evidence_threshold (single-probe gloss hit)
-    r_weak = run(
-        call(
-            app,
-            "POST",
-            "/v1/knowledge/query",
-            json={"query": "数据坞吸收率是不是固定百分百掉金？", "top_k": 5},
-            headers=bearer(meta_token),
-        )
-    )
+    r_weak = post(app, "/v1/knowledge/query", {"query": "数据坞吸收率是不是固定百分百掉金？", "top_k": 5}, token=meta_token)
     assert r_weak.status_code == 200
     b_weak = r_weak.json()
     assert b_weak["hits"] == []
@@ -2743,14 +2476,11 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     assert b_weak["decision_reason"] == "below_evidence_threshold"
 
     # 5. POST /v1/translations keeps exact 5 default keys and injects 0 KB candidates on abstain.
-    tr_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "Hop into the Discord voice call in five minutes."},
-            headers=bearer(tr_token),
-        )
+    tr_resp = post(
+        app,
+        "/v1/translations",
+        {"text": "Hop into the Discord voice call in five minutes."},
+        token=tr_token,
     )
     assert tr_resp.status_code == 200
     assert set(tr_resp.json()) == _TRANSLATION_EXACT_5_KEYS

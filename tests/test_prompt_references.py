@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +39,7 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import connect, initialize, insert_records
-from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
-from wuwaterm.knowledge_db import compute_terms_db_revision
+from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
@@ -67,16 +64,24 @@ from wuwaterm.translation_plan import (
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, DeviceStore
 
+from tests.conftest import get, make_knowledge_db, make_terms_db, post, provenance
 
-def _provenance(commit: str = "commit-k2-v1", game_version: str = "2.4") -> SourceProvenance:
-    return SourceProvenance(
-        profile="arikatsu",
-        repo_url="https://example.invalid/wutheringdata",
-        commit=commit,
-        game_version=game_version,
-        resource_version=f"{game_version}.0",
-        changelist="200001",
-    )
+
+TERMS_RECORDS = (
+    TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
+    TermRecord("resonator", "fixture", "102", "Role_102", "椿", "Camellya"),
+    TermRecord("item", "fixture", "103", "Item_103", "星声", "Astrite"),
+    TermRecord("echo", "fixture", "104", "Echo_104", "声骸", "Echo"),
+    TermRecord("skill", "fixture", "105", "Skill_105", "延奏技能", "Outro Skill"),
+)
+
+SOURCE_CHANGELIST = "200001"
+
+
+def _provenance(
+    commit: str = "commit-k2-v1", game_version: str = "2.4"
+) -> SourceProvenance:
+    return provenance(commit, game_version, changelist=SOURCE_CHANGELIST)
 
 
 def _create_terms_db(
@@ -84,30 +89,12 @@ def _create_terms_db(
     *,
     extra_records: tuple[TermRecord, ...] = (),
 ) -> str:
-    records = [
-        TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
-        TermRecord("resonator", "fixture", "102", "Role_102", "椿", "Camellya"),
-        TermRecord("item", "fixture", "103", "Item_103", "星声", "Astrite"),
-        TermRecord("echo", "fixture", "104", "Echo_104", "声骸", "Echo"),
-        TermRecord("skill", "fixture", "105", "Skill_105", "延奏技能", "Outro Skill"),
-        *extra_records,
-    ]
-    with closing(connect(db_path)) as conn:
-        initialize(conn)
-        conn.executemany(
-            "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (
-                ("schema_version", "2"),
-                ("source_profile", "arikatsu"),
-                ("source_commit", "commit-k2-v1"),
-                ("source_game_version", "2.4"),
-                ("source_resource_version", "2.4.0"),
-                ("source_changelist", "200001"),
-            ),
-        )
-        insert_records(conn, records)
-        conn.commit()
-    return compute_terms_db_revision(db_path)
+    return make_terms_db(
+        db_path,
+        records=(*TERMS_RECORDS, *extra_records),
+        commit="commit-k2-v1",
+        changelist=SOURCE_CHANGELIST,
+    )
 
 
 def _create_kb_db(
@@ -117,36 +104,33 @@ def _create_kb_db(
     gloss_suffix: str = "",
     commit: str = "commit-k2-v1",
 ) -> None:
-    entities = [
-        EntitySpec(
-            "element:glacio",
-            "element",
-            "BinData/element.json",
-            "1",
-            "冷凝",
-            "Glacio",
-            "official_authoritative",
-            f"Ice-aligned Resonator damage attribute.{gloss_suffix}",
-        ),
-        EntitySpec(
-            "faction:midnight_rangers",
-            "faction",
-            "BinData/faction.json",
-            "2",
-            "夜归",
-            "Midnight Rangers",
-            "official_authoritative",
-            f"Huanglong military defense corps.{gloss_suffix}",
-        ),
-    ]
-    create_knowledge_database(
+    make_knowledge_db(
         kb_path,
-        entities=entities,
-        aliases=[],
-        contexts=[],
-        relations=[],
-        source_provenance=_provenance(commit=commit),
         terms_db_revision=terms_db_revision,
+        entities=(
+            EntitySpec(
+                "element:glacio",
+                "element",
+                "BinData/element.json",
+                "1",
+                "冷凝",
+                "Glacio",
+                "official_authoritative",
+                f"Ice-aligned Resonator damage attribute.{gloss_suffix}",
+            ),
+            EntitySpec(
+                "faction:midnight_rangers",
+                "faction",
+                "BinData/faction.json",
+                "2",
+                "夜归",
+                "Midnight Rangers",
+                "official_authoritative",
+                f"Huanglong military defense corps.{gloss_suffix}",
+            ),
+        ),
+        commit=commit,
+        changelist=SOURCE_CHANGELIST,
     )
 
 
@@ -266,7 +250,7 @@ def test_capability_prompt_references_independent_of_kb_and_llm(
         tmp_path, db_path, lambda req: httpx.Response(200, json={}), kb_path=None
     )
     _, meta_token = issue_device(store, "meta-client", [SCOPE_META])
-    resp = run(call(app, "GET", "/v1/capabilities", headers=bearer(meta_token)))
+    resp = get(app, "/v1/capabilities", token=meta_token)
     assert resp.status_code == 200
     assert CAPABILITY_PROMPT_REFERENCES in resp.json()["capabilities"]
 
@@ -435,28 +419,17 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
 
     # 1. Default en->zh (locks Astrite, references Jinhsi, KB Glacio) -> exact 5 keys
     text = "Jinhsi spent Astrite to boost Glacio."
-    default_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": text, "to": "zh"},
-            headers=bearer(token),
-        )
-    )
+    default_resp = post(app, "/v1/translations", {"text": text, "to": "zh"}, token=token)
     assert default_resp.status_code == 200, default_resp.text
     assert set(default_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert current_prompt_reference_collector() is None
 
     # 2. Opt-in include_prompt_references: true -> adds prompt_references matching system prompt
-    opt_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": text, "to": "zh", "include_prompt_references": True},
-            headers=bearer(token),
-        )
+    opt_resp = post(
+        app,
+        "/v1/translations",
+        {"text": text, "to": "zh", "include_prompt_references": True},
+        token=token,
     )
     assert opt_resp.status_code == 200, opt_resp.text
     opt_body = opt_resp.json()
@@ -492,14 +465,11 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     assert current_prompt_reference_collector() is None
 
     # 3. include_prompt_references inside context must be rejected (extra="forbid")
-    bad_ctx = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": text, "context": {"include_prompt_references": True}},
-            headers=bearer(token),
-        )
+    bad_ctx = post(
+        app,
+        "/v1/translations",
+        {"text": text, "context": {"include_prompt_references": True}},
+        token=token,
     )
     assert bad_ctx.status_code == 400
 
@@ -535,9 +505,7 @@ def test_no_model_paths_return_empty_prompt_references(
             "dictionary_fallback",
         ),
     ):
-        resp = run(
-            call(app, "POST", "/v1/translations", json=payload, headers=bearer(token))
-        )
+        resp = post(app, "/v1/translations", payload, token=token)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["kind"] == expected_kind
@@ -1156,23 +1124,12 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
 
     # 1. Exact prompt invariance between include_prompt_references=False and True,
     # plus unknown top-level field ignored safely.
-    r_off = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "今汐使用冷凝属性", "to": "en", "future_unknown_flag": True},
-            headers=bearer(token),
-        )
-    )
-    r_on = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "今汐使用冷凝属性", "to": "en", "include_prompt_references": True},
-            headers=bearer(token),
-        )
+    r_off = post(app, "/v1/translations", {"text": "今汐使用冷凝属性", "to": "en", "future_unknown_flag": True}, token=token)
+    r_on = post(
+        app,
+        "/v1/translations",
+        {"text": "今汐使用冷凝属性", "to": "en", "include_prompt_references": True},
+        token=token,
     )
     assert r_off.status_code == 200 and r_on.status_code == 200
     assert normalize_term_placeholders(seen_prompts[0]) == normalize_term_placeholders(
@@ -1229,14 +1186,11 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
     # text must NOT be truncated; prompt_references becomes empty + truncated=True.
     return_huge = True
     app.state.translation_cache.clear()
-    r_huge = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "今汐使用冷凝属性", "to": "en", "include_prompt_references": True},
-            headers=bearer(token),
-        )
+    r_huge = post(
+        app,
+        "/v1/translations",
+        {"text": "今汐使用冷凝属性", "to": "en", "include_prompt_references": True},
+        token=token,
     )
     assert r_huge.status_code == 200, r_huge.text
     huge_body = r_huge.json()
@@ -1315,9 +1269,7 @@ def test_non_llm_paths_never_query_kb_when_prompt_references_enabled(
         ),
     ]
     for payload, expected_kind in cases:
-        resp = run(
-            call(app, "POST", "/v1/translations", json=payload, headers=bearer(token))
-        )
+        resp = post(app, "/v1/translations", payload, token=token)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["kind"] == expected_kind

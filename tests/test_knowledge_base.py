@@ -415,6 +415,24 @@ def _build_synthetic_wutheringdata(root: Path) -> Path:
     return root
 
 
+def _synthetic_kb(tmp_path: Path, *, atomic: bool = False):
+    """The fixture tree, a terms.db built from it, and a knowledge.db bound to that revision.
+
+    Six tests opened with this exact stanza. The parts that must agree with each
+    other - the revision the knowledge.db records and the one a reader verifies
+    against - are exactly the parts a hand-copied stanza drifts on.
+    """
+    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
+    terms_db = tmp_path / "terms.db"
+    revision = _build_synthetic_terms_db(terms_db)
+    kb_path = tmp_path / "knowledge.db"
+    builder = build_knowledge_database_atomic if atomic else build_knowledge_database
+    builder(
+        data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
+    )
+    return data_dir, terms_db, kb_path, revision
+
+
 def test_terms_db_revision_matches_lookup_identity(tmp_path: Path):
     terms_db = tmp_path / "terms.db"
     computed = _build_synthetic_terms_db(terms_db)
@@ -437,17 +455,7 @@ def test_kb_aliases_lock_eligible_check_constraint_and_candidate_isolation(tmp_p
             lock_eligible=True,  # type: ignore[arg-type]
         )
 
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-
-    build_knowledge_database(
-        data_dir,
-        kb_path,
-        terms_db_path=terms_db,
-        source_provenance=_provenance(),
-    )
+    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 
     # (a) SQLite hard CHECK(lock_eligible = 0) refuses both INSERT and UPDATE
     with closing(sqlite3.connect(kb_path)) as conn:
@@ -547,17 +555,7 @@ def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path):
 
 def test_terms_db_revision_tampering_fails_closed(tmp_path: Path):
     # (c) Tampered terms_db_revision must fail-closed on both reader and verifier
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-
-    build_knowledge_database_atomic(
-        data_dir,
-        kb_path,
-        terms_db_path=terms_db,
-        source_provenance=_provenance(),
-    )
+    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path, atomic=True)
 
     # Valid revision passes verification
     counts, metadata = verify_knowledge_database(kb_path, terms_db_path=terms_db)
@@ -585,17 +583,7 @@ def test_terms_db_revision_tampering_fails_closed(tmp_path: Path):
 
 def test_short_ngram_recall_and_zero_false_injection_for_ordinary_words(tmp_path: Path):
     # (d) 1-2 char short terms recalled via kb_short_ngrams; 香椿/臭椿/心情 strictly 0.0%
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-
-    build_knowledge_database(
-        data_dir,
-        kb_path,
-        terms_db_path=terms_db,
-        source_provenance=_provenance(),
-    )
+    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
         # 2-char short term: 冷凝 -> Glacio
@@ -813,17 +801,7 @@ def test_pure_selection_gate_conflicts_and_budgets():
 
 
 def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-
-    build_knowledge_database(
-        data_dir,
-        kb_path,
-        terms_db_path=terms_db,
-        source_provenance=_provenance(),
-    )
+    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 
     assert verify_kb_main([str(kb_path), "--terms-db", str(terms_db)]) == 0
     assert (
@@ -1047,13 +1025,7 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     assert [c.entity_id for c in kept] == ["area:900"]
 
     # End-to-end reader verification on "心大人今天心情很好"
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    rev = _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-    build_knowledge_database(
-        data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
-    )
+    data_dir, terms_db, kb_path, rev = _synthetic_kb(tmp_path)
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         hits = reader.query("心大人今天心情很好", locked_surfaces=("心大人",))
         assert not any(c.zh == "心" for c in hits), hits
@@ -1098,13 +1070,7 @@ def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path
 
 def test_long_input_tail_single_char_not_starved_by_bigrams(tmp_path: Path):
     # Finding 3: 144+ char Chinese input with >130 distinct bigrams before tail "心大人".
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    rev = _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-    build_knowledge_database(
-        data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
-    )
+    data_dir, terms_db, kb_path, rev = _synthetic_kb(tmp_path)
 
     # 150 distinct Chinese characters producing 149 distinct 2-char bigrams before "心大人".
     filler_chars = [chr(0x4E00 + i) for i in range(150) if chr(0x4E00 + i) not in {"心", "椿"}]
