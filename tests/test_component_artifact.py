@@ -34,6 +34,8 @@ import install_probe  # noqa: E402
 pytestmark = pytest.mark.closed_fd9
 
 SITE = "/app/.venv/lib/python3.11/site-packages"
+SITE_PREFIX = SITE.lstrip("/")
+EDITABLE_URL = {"url": "file:///app", "dir_info": {"editable": False}}
 PROBE_BYTES = (ROOT / "scripts" / "install_probe.py").read_bytes()
 ENTRYPOINT = b"#!/bin/sh\nexec \"$@\"\n"
 DOCKERFILE = (b"FROM ghcr.io/astral-sh/uv:0.11.3 AS uv-bin\nFROM python:3.11-slim AS python-base\n"
@@ -83,7 +85,7 @@ def layer(files: dict[str, bytes], *, extra: list[tuple] = (), modes: dict[str, 
     omitted = omit_venv_files or set()
     files = {k: v for k, v in files.items() if k not in omitted}
     effective_modes = dict(modes or {})
-    if any(k.startswith(SITE.lstrip("/") + "/") for k in files):
+    if any(k.startswith(SITE_PREFIX + "/") for k in files):
         if "app/.venv/bin/python" not in files and "app/.venv/bin/python" not in omitted:
             files["app/.venv/bin/python"] = b"#!/bin/sh\n"
             effective_modes.setdefault("app/.venv/bin/python", 0o755)
@@ -199,16 +201,16 @@ def report_for(fs: dict[str, bytes], modes: dict[str, int], packages: list[tuple
     items = []
     for name, version in sorted(packages):
         info = name.replace("-", "_") + "-" + version + ".dist-info/"
-        record = fs[SITE.lstrip("/") + "/" + info + "RECORD"].decode()
+        record = fs[SITE_PREFIX + "/" + info + "RECORD"].decode()
         paths = [line.split(",")[0] for line in record.splitlines() if line]
         files = []
         for path in sorted(set(paths)):
             target = posixpath.normpath(posixpath.join(SITE, path)).lstrip("/")
-            data = fs.get(SITE.lstrip("/") + "/" + path)
+            data = fs.get(SITE_PREFIX + "/" + path)
             if data is None:
                 data = fs[target]
             files.append({"path": path, "sha256": sha(data), "size": len(data)})
-        raw_url = fs.get(SITE.lstrip("/") + "/" + info + "direct_url.json")
+        raw_url = fs.get(SITE_PREFIX + "/" + info + "direct_url.json")
         items.append({"name": name, "version": version, "location": SITE,
                       "direct_url": json.loads(raw_url) if raw_url else None,
                       "record_entries": len(paths), "files": files})
@@ -218,6 +220,62 @@ def report_for(fs: dict[str, bytes], modes: dict[str, int], packages: list[tuple
               "extra_files": [{"path": p, "sha256": sha(fs[p.lstrip("/")]), "mode": modes.get(p.lstrip("/"), 0o644)}
                               for p in extras]}
     return install_probe._canonical(report)
+
+
+def uv_launcher(interpreter: str, module: str, attr: str) -> bytes:
+    return (
+        f"#!{interpreter}\n"
+        "# -*- coding: utf-8 -*-\n"
+        "import sys\n"
+        f"from {module} import {attr}\n"
+        'if __name__ == "__main__":\n'
+        '    if sys.argv[0].endswith("-script.pyw"):\n'
+        "        sys.argv[0] = sys.argv[0][:-11]\n"
+        '    elif sys.argv[0].endswith(".exe"):\n'
+        "        sys.argv[0] = sys.argv[0][:-4]\n"
+        f"    sys.exit({attr}())\n"
+    ).encode("utf-8")
+
+
+def pip_launcher(interpreter: str, module: str, attr: str) -> bytes:
+    return (
+        f"#!{interpreter}\n"
+        "# -*- coding: utf-8 -*-\n"
+        "import re\n"
+        "import sys\n"
+        f"from {module} import {attr}\n"
+        "if __name__ == '__main__':\n"
+        "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
+        f"    sys.exit({attr}())\n"
+    ).encode("utf-8")
+
+
+# The console-script entry point wuwaterm ships, as the source and the wheel state it.
+PYPROJECT_SCRIPTS = (b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n'
+                     b'[project.scripts]\nwuwaterm = "wuwaterm.cli:main"\n')
+ENTRY_POINTS = b"[console_scripts]\nwuwaterm = wuwaterm.cli:main\n"
+API_INFO = "wuwaterm-0.7.0.dev1.dist-info/"
+LAUNCHER = uv_launcher("/app/.venv/bin/python", "wuwaterm.cli", "main")
+INSTALLED_LAUNCHER = "app/.venv/bin/wuwaterm"
+ENTRY_POINTS_TG = b"[console_scripts]\nwuwaterm-telegram = wuwaterm_telegram.cli:main\n"
+
+
+def site_files(site: dict[str, bytes]) -> dict[str, bytes]:
+    """Site-packages files keyed by image path, dropping RECORD-relative entries."""
+    return {SITE_PREFIX + "/" + k: v for k, v in site.items() if not k.startswith("../")}
+
+
+def bundled(files: dict[str, bytes], *, modes: dict[str, int] | None = None, packages=(), extras=(),
+            product: str = "core", omit_venv_files: set[str] | None = None,
+            extra_tar: tuple = (), python_version: str = "3.11.16", report_edit=None) -> list[list[tuple]]:
+    """The two layers an image needs: the payload, then the report describing it."""
+    base = {"app/scripts/install_probe.py": PROBE_BYTES, **files}
+    modes = dict(modes or {})
+    report = report_for(base, modes, list(packages), list(extras), product, python_version=python_version)
+    if report_edit is not None:
+        report = install_probe._canonical(report_edit(json.loads(report)))
+    return [layer(base, modes=modes, omit_venv_files=omit_venv_files, extra=list(extra_tar)),
+            layer({art.REPORT_PATH.lstrip("/"): report}, omit_venv_files=omit_venv_files)]
 
 
 class Fixture:
@@ -261,8 +319,7 @@ class Fixture:
     # image ------------------------------------------------------------------
     def installed(self) -> tuple[dict[str, bytes], list[tuple[str, str]]]:
         if self.product == "wuwaterm-api":
-            site = dist("wuwaterm", self.version, self.pkg, {"url": "file:///app", "dir_info": {"editable": False}})
-            return site, [("wuwaterm", self.version)]
+            return dist("wuwaterm", self.version, self.pkg, EDITABLE_URL), [("wuwaterm", self.version)]
         core = dist("wuwaterm", "0.7.0", self.pkg)
         tg = dist("wuwaterm-telegram", "0.1.0", self.tg_pkg)
         return {**core, **tg}, [("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")]
@@ -270,14 +327,12 @@ class Fixture:
     def image_layers(self, *, program: bytes = PROBE_BYTES, middle: list[tuple] | None = None,
                      final_extra: list[tuple] = (), report_override=None, fs_override=None) -> list[list[tuple]]:
         site, packages = self.installed()
-        base = {"app/scripts/install_probe.py": program}
-        base.update({SITE.lstrip("/") + "/" + k: v for k, v in site.items()})
-        modes = {}
-        extras = []
-        if self.product == "wuwaterm-api":
+        core = self.product == "wuwaterm-api"
+        base = {"app/scripts/install_probe.py": program, **site_files(site)}
+        modes: dict[str, int] = {}
+        if core:
             base["entrypoint.sh"] = ENTRYPOINT
             modes["entrypoint.sh"] = 0o755
-            extras = ["/entrypoint.sh"]
         layers = [layer(base, modes=modes)]
         effective = dict(base)
         if middle is not None:
@@ -287,11 +342,11 @@ class Fixture:
                     effective[name] = data
         effective.update(fs_override or {})
         report = report_override if report_override is not None else report_for(
-            effective, modes, packages, extras, "core" if self.product == "wuwaterm-api" else "telegram")
+            effective, modes, packages, ["/entrypoint.sh"] if core else [], "core" if core else "telegram")
         layers.append(layer({art.REPORT_PATH.lstrip("/"): report}, extra=list(final_extra)))
         return layers
 
-    def build(self, layers: list[list[tuple]] | None = None, *, source_files=None, wheels=None,
+    def build(self, layers: list[list[tuple]] | None = None, *, source_files=None,
               **oci_options) -> Path:
         attempt = art.begin_delivery(self.delivery, self.attempt_id, self.product)
         commit = COMMIT if self.product == "wuwaterm-api" else TG_COMMIT
@@ -301,25 +356,33 @@ class Fixture:
         (attempt / "bundle" / art.ARCHIVE_FILE).write_bytes(raw)
         return attempt
 
+    def seal_attempt(self, attempt: Path, *, wheels=None, tree: str | None = None,
+                     authority: str = "local-source") -> art.VerifiedBundle:
+        """Seal an attempt that this fixture already built."""
+        arguments = {
+            "product": self.product,
+            "tree": self.source.tree if tree is None else tree,
+            "iid": art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE).manifest_digest,
+            "build_script_sha256": "c" * 64,
+            "authority": authority,
+        }
+        if self.product == "wuwaterm-api":
+            arguments.update(commit=COMMIT, base_images=BASES,
+                             build_args=[{"name": "SOURCE_COMMIT", "value": COMMIT}], compatibility=COMPAT)
+        else:
+            core = next(w for w in wheels if w["role"] == "core")
+            arguments.update(
+                commit=TG_COMMIT, base_images=[BASES[1]], wheels=wheels,
+                build_args=[{"name": "WUWATERM_SOURCE_REVISION", "value": TG_COMMIT}],
+                compatibility=dict(COMPAT, telegram_state_protocol=1),
+                core_binding={"core_version": "0.7.0", "core_wheel_sha256": core["sha256"],
+                              "core_source_commit": COMMIT, "compatibility": "exact"})
+        return art.seal_bundle(self.delivery, self.attempt_id, **arguments)
+
     def seal(self, layers=None, *, authority: str = "local-source", **options) -> art.VerifiedBundle:
         attempt = self.build(layers, **options)
-        image = art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
-        if self.product == "wuwaterm-api":
-            return art.seal_bundle(self.delivery, self.attempt_id, product=self.product, commit=COMMIT,
-                                   tree=self.source.tree, iid=image.manifest_digest,
-                                   build_script_sha256="c" * 64, base_images=BASES,
-                                   build_args=[{"name": "SOURCE_COMMIT", "value": COMMIT}], compatibility=COMPAT,
-                                   authority=authority)
-        wheels = self.write_wheels(attempt)
-        core = next(w for w in wheels if w["role"] == "core")
-        return art.seal_bundle(
-            self.delivery, self.attempt_id, product=self.product, commit=TG_COMMIT, tree=self.source.tree,
-            iid=image.manifest_digest, build_script_sha256="c" * 64, base_images=[BASES[1]],
-            build_args=[{"name": "WUWATERM_SOURCE_REVISION", "value": TG_COMMIT}],
-            compatibility=dict(COMPAT, telegram_state_protocol=1), wheels=wheels,
-            core_binding={"core_version": "0.7.0", "core_wheel_sha256": core["sha256"],
-                          "core_source_commit": COMMIT, "compatibility": "exact"},
-            authority=authority)
+        wheels = None if self.product == "wuwaterm-api" else self.write_wheels(attempt)
+        return self.seal_attempt(attempt, wheels=wheels, authority=authority)
 
     def seal_tg_from_layers(
         self,
@@ -331,28 +394,8 @@ class Fixture:
         authority: str = "local-source",
     ) -> art.VerifiedBundle:
         attempt = self.build(layers, source_files=source_files, config_extra=config_extra)
-        wheels = self.write_wheels(attempt, extra_files=extra_wheel_files)
-        image = art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
-        core = next(w for w in wheels if w["role"] == "core")
-        return art.seal_bundle(
-            self.delivery,
-            self.attempt_id,
-            product=self.product,
-            commit=TG_COMMIT,
-            tree=self.source.tree,
-            iid=image.manifest_digest,
-            build_script_sha256="c" * 64,
-            base_images=[BASES[1]],
-            build_args=[{"name": "WUWATERM_SOURCE_REVISION", "value": TG_COMMIT}],
-            compatibility=dict(COMPAT, telegram_state_protocol=1),
-            wheels=wheels,
-            core_binding={
-                "core_version": "0.7.0",
-                "core_wheel_sha256": core["sha256"],
-                "core_source_commit": COMMIT,
-                "compatibility": "exact",
-            },
-            authority=authority,
+        return self.seal_attempt(
+            attempt, wheels=self.write_wheels(attempt, extra_files=extra_wheel_files), authority=authority
         )
 
     def custom_core_layers(
@@ -371,25 +414,10 @@ class Fixture:
             default_site, default_pkgs = self.installed()
             site = default_site if site is None else site
             pkgs = default_pkgs if pkgs is None else pkgs
-        base: dict[str, bytes] = {"app/scripts/install_probe.py": PROBE_BYTES, "entrypoint.sh": ENTRYPOINT}
-        base.update({SITE.lstrip("/") + "/" + k: v for k, v in site.items() if not k.startswith("../")})
-        if extra_files:
-            base.update(extra_files)
-        modes: dict[str, int] = {"entrypoint.sh": 0o755}
-        if extra_modes:
-            modes.update(extra_modes)
-        report = report_for(
-            base,
-            modes,
-            pkgs,
-            ["/entrypoint.sh"] if report_extra is None else report_extra,
-            "core",
-            python_version=python_version,
-        )
-        return [
-            layer(base, modes=modes, omit_venv_files=omit_venv_files, extra=extra_tar),
-            layer({art.REPORT_PATH.lstrip("/"): report}, omit_venv_files=omit_venv_files),
-        ]
+        base: dict[str, bytes] = {"entrypoint.sh": ENTRYPOINT, **site_files(site), **(extra_files or {})}
+        return bundled(base, modes={"entrypoint.sh": 0o755, **(extra_modes or {})}, packages=pkgs,
+                       extras=["/entrypoint.sh"] if report_extra is None else report_extra,
+                       omit_venv_files=omit_venv_files, extra_tar=extra_tar, python_version=python_version)
 
     def custom_tg_layers(
         self,
@@ -407,13 +435,8 @@ class Fixture:
                 **dist("wuwaterm-telegram", "0.1.0", {**self.tg_pkg, **(tg_files or {})}),
             }
         pkgs = [("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")] if pkgs is None else pkgs
-        base: dict[str, bytes] = {"app/scripts/install_probe.py": PROBE_BYTES}
-        base.update({SITE.lstrip("/") + "/" + k: v for k, v in site.items() if not k.startswith("../")})
-        if extra_files:
-            base.update(extra_files)
-        modes = extra_modes or {}
-        report = report_for(base, modes, pkgs, [], "telegram")
-        return [layer(base, modes=modes), layer({art.REPORT_PATH.lstrip("/"): report})]
+        base: dict[str, bytes] = {**site_files(site), **(extra_files or {})}
+        return bundled(base, modes=extra_modes or {}, packages=pkgs, product="telegram")
 
     def write_wheels(self, attempt: Path, *, extra_files: dict[str, dict[str, bytes]] | None = None) -> list[dict]:
         folder = attempt / "inputs" / "wheels"
@@ -483,6 +506,20 @@ def store(fx: Fixture) -> Path:
     return fx.root / ".deployments" / "artifacts"
 
 
+def attempt_dir(fx: Fixture) -> Path:
+    return fx.delivery / "attempts" / fx.attempt_id
+
+
+def assert_unsealed(fx: Fixture) -> None:
+    """A refused seal leaves no sealed state behind."""
+    assert not (attempt_dir(fx) / "state" / "sealed.json").exists()
+
+
+def git(*arguments: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *arguments], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
 # ---------------------------------------------------------------- probe program
 
 def test_install_probe_hashes_installed_bytes_not_record(tmp_path: Path) -> None:
@@ -526,12 +563,8 @@ def test_dockerfile_probe_is_the_last_filesystem_step() -> None:
 def test_git_tree_matches_real_git_archive(tmp_path: Path) -> None:
     archive = tmp_path / "head.tar"
     subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "HEAD"], check=True)
-    tree = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD^{tree}"], check=True,
-                          capture_output=True, text=True).stdout.strip()
-    commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], check=True,
-                            capture_output=True, text=True).stdout.strip()
     source = art.read_source_archive(archive)
-    assert source.tree == tree and source.commit == commit
+    assert source.tree == git("rev-parse", "HEAD^{tree}") and source.commit == git("rev-parse", "HEAD")
 
 
 def test_rootfs_reconstruction_honours_whiteouts_and_links(tmp_path: Path) -> None:
@@ -637,19 +670,12 @@ def test_telegram_install_differing_from_wheel_is_rejected(tmp_path: Path) -> No
     fx.tg_pkg = {"wuwaterm_telegram/__init__.py": b"T = 1\n"}
     attempt = fx.build()
     fx.tg_pkg = {"wuwaterm_telegram/__init__.py": b"T = 2\n"}   # wheels built from different bytes
-    image = art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
-    wheels = fx.write_wheels(attempt)
     with pytest.raises(art.ArtifactError, match="differs from verified wheel"):
-        art.seal_bundle(fx.delivery, fx.attempt_id, product=fx.product, commit=TG_COMMIT, tree=fx.source.tree,
-                        iid=image.manifest_digest, build_script_sha256="c" * 64, base_images=[BASES[1]],
-                        build_args=[{"name": "WUWATERM_SOURCE_REVISION", "value": TG_COMMIT}],
-                        compatibility=dict(COMPAT, telegram_state_protocol=1), wheels=wheels,
-                        core_binding={"core_version": "0.7.0", "core_wheel_sha256": wheels[0]["sha256"],
-                                      "core_source_commit": COMMIT, "compatibility": "exact"})
+        fx.seal_attempt(attempt, wheels=fx.write_wheels(attempt))
 
 
 def _modified_install(fx: Fixture) -> list[list[tuple]]:
-    path = SITE.lstrip("/") + "/wuwaterm/core.py"
+    path = SITE_PREFIX + "/wuwaterm/core.py"
     middle = [(path, "file", b"def f():\n    return 2\n", 0o644)]
     # A self-consistent report: RECORD-listed bytes equal the tampered file.
     return fx.image_layers(middle=middle)
@@ -661,11 +687,11 @@ def _modified_install(fx: Fixture) -> list[list[tuple]]:
     (lambda fx: fx.image_layers(final_extra=[("app/.venv/.wh.x", "file", b"", 0o644)]), "final layer changes more"),
     (_modified_install, "differs from the sealed source archive"),
     (lambda fx: fx.image_layers(program=PROBE_BYTES + b"# changed\n"), "probe program"),
-    (lambda fx: fx.image_layers(middle=[(SITE.lstrip("/") + "/wuwaterm/.wh.core.py", "file", b"", 0o644)]),
+    (lambda fx: fx.image_layers(middle=[(SITE_PREFIX + "/wuwaterm/.wh.core.py", "file", b"", 0o644)]),
      "not a regular file"),
-    (lambda fx: fx.image_layers(middle=[(SITE.lstrip("/") + "/wuwaterm/evil.py", "file", b"x", 0o644)]),
+    (lambda fx: fx.image_layers(middle=[(SITE_PREFIX + "/wuwaterm/evil.py", "file", b"x", 0o644)]),
      "unrecorded file"),
-    (lambda fx: fx.image_layers(fs_override={SITE.lstrip("/") + "/wuwaterm/core.py": b"lie\n"}),
+    (lambda fx: fx.image_layers(fs_override={SITE_PREFIX + "/wuwaterm/core.py": b"lie\n"}),
      "differs from probe report"),
     (lambda fx: fx.image_layers(middle=[("entrypoint.sh", "file", b"#!/bin/sh\nevil\n", 0o755)]),
      "extra file differs from the sealed source"),
@@ -673,8 +699,7 @@ def _modified_install(fx: Fixture) -> list[list[tuple]]:
 def test_tampered_images_are_rejected_at_seal(fx: Fixture, make, message: str) -> None:
     with pytest.raises(art.ArtifactError, match=message):
         fx.seal(make(fx))
-    sealed = fx.delivery / "attempts" / fx.attempt_id / "state" / "sealed.json"
-    assert not sealed.exists()
+    assert_unsealed(fx)
 
 
 def test_tampered_bundle_records_are_rejected(fx: Fixture) -> None:
@@ -718,53 +743,43 @@ def test_missing_source_package_is_rejected_at_seal_and_verify(fx: Fixture) -> N
     source_files["src/wuwaterm_api/service.py"] = b"def main(): pass\n"
     with pytest.raises(art.ArtifactError, match="installed package differs from the sealed source archive: wuwaterm_api"):
         fx.seal(source_files=source_files)
-    sealed = fx.delivery / "attempts" / fx.attempt_id / "state" / "sealed.json"
-    assert not sealed.exists()
-    bundle_file = fx.delivery / "attempts" / fx.attempt_id / "bundle" / art.BUNDLE_FILE
+    assert_unsealed(fx)
+    bundle_file = attempt_dir(fx) / "bundle" / art.BUNDLE_FILE
     assert bundle_file.exists()
     with pytest.raises(art.ArtifactError, match="installed package differs from the sealed source archive: wuwaterm_api"):
         art.verify_bundle(bundle_file)
 
 
-def test_hatch_wheel_packages_in_pyproject_toml(tmp_path: Path) -> None:
-    fx = Fixture(tmp_path / "restricted")
+@pytest.mark.parametrize(("case", "packages", "extra_source", "expected"), [
+    ("restricted", '["src/wuwaterm"]', True, None),
+    ("both", '["src/wuwaterm", "src/wuwaterm_api"]', True,
+     "installed package differs from the sealed source archive: wuwaterm_api"),
+    ("outside", '["outside/pkg"]', False, "wheel package in pyproject.toml is outside the source root"),
+])
+def test_hatch_wheel_packages_in_pyproject_toml(
+    tmp_path: Path, case: str, packages: str, extra_source: bool, expected: str | None
+) -> None:
+    fx = Fixture(tmp_path / case)
     source_files = fx.source_files()
     source_files["pyproject.toml"] = (
         b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n\n'
-        b'[tool.hatch.build.targets.wheel]\npackages = ["src/wuwaterm"]\n'
+        + b'[tool.hatch.build.targets.wheel]\npackages = ' + packages.encode() + b"\n"
     )
-    source_files["src/wuwaterm_api/__init__.py"] = b"API = 1\n"
-    source_files["src/wuwaterm_api/service.py"] = b"def main(): pass\n"
-    verified = fx.seal(source_files=source_files)
-    assert verified.bundle["product"] == "wuwaterm-api"
-
-    fx2 = Fixture(tmp_path / "both")
-    source_files2 = fx2.source_files()
-    source_files2["pyproject.toml"] = (
-        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n\n'
-        b'[tool.hatch.build.targets.wheel]\npackages = ["src/wuwaterm", "src/wuwaterm_api"]\n'
-    )
-    source_files2["src/wuwaterm_api/__init__.py"] = b"API = 1\n"
-    source_files2["src/wuwaterm_api/service.py"] = b"def main(): pass\n"
-    with pytest.raises(art.ArtifactError, match="installed package differs from the sealed source archive: wuwaterm_api"):
-        fx2.seal(source_files=source_files2)
-
-    fx3 = Fixture(tmp_path / "outside")
-    source_files3 = fx3.source_files()
-    source_files3["pyproject.toml"] = (
-        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n\n'
-        b'[tool.hatch.build.targets.wheel]\npackages = ["outside/pkg"]\n'
-    )
-    with pytest.raises(art.ArtifactError, match="wheel package in pyproject.toml is outside the source root"):
-        fx3.seal(source_files=source_files3)
+    if extra_source:
+        source_files["src/wuwaterm_api/__init__.py"] = b"API = 1\n"
+        source_files["src/wuwaterm_api/service.py"] = b"def main(): pass\n"
+    if expected is None:
+        assert fx.seal(source_files=source_files).bundle["product"] == "wuwaterm-api"
+    else:
+        with pytest.raises(art.ArtifactError, match=expected):
+            fx.seal(source_files=source_files)
 
 
 def _assert_seal_and_verify_fail(fx: Fixture, layers: list[list[tuple]], message: str, *, source_files=None) -> None:
     with pytest.raises(art.ArtifactError, match=message):
         fx.seal(layers, source_files=source_files)
-    sealed = fx.delivery / "attempts" / fx.attempt_id / "state" / "sealed.json"
-    assert not sealed.exists()
-    bundle_file = fx.delivery / "attempts" / fx.attempt_id / "bundle" / art.BUNDLE_FILE
+    assert_unsealed(fx)
+    bundle_file = attempt_dir(fx) / "bundle" / art.BUNDLE_FILE
     assert bundle_file.exists()
     with pytest.raises(art.ArtifactError, match=message):
         art.verify_bundle(bundle_file)
@@ -800,7 +815,7 @@ def test_telegram_bundle_wrong_pyproject_version_is_rejected_at_seal_and_verify(
     source_files["pyproject.toml"] = b'[project]\nname = "wuwaterm-telegram"\nversion = "0.9.9"\n'
     with pytest.raises(art.ArtifactError, match="bundle version differs from the sealed source"):
         fx.seal(source_files=source_files)
-    assert not (fx.delivery / "attempts" / fx.attempt_id / "state" / "sealed.json").exists()
+    assert_unsealed(fx)
 
     fx2 = Fixture(tmp_path / "verify", "wuwaterm-telegram")
     verified = fx2.seal()
@@ -1039,8 +1054,7 @@ def test_telegram_bundle_source_tamper_is_rejected_at_seal_and_verify(tmp_path: 
     source_files["src/wuwaterm_telegram/__init__.py"] = b"T = 999\n"
     with pytest.raises(art.ArtifactError, match="installed package differs from the sealed source archive: wuwaterm_telegram"):
         fx.seal(source_files=source_files)
-    sealed = fx.delivery / "attempts" / fx.attempt_id / "state" / "sealed.json"
-    assert not sealed.exists()
+    assert_unsealed(fx)
 
     # 2. verify_bundle also rejects when source package differs from installed
     fx2 = Fixture(tmp_path / "verify", "wuwaterm-telegram")
@@ -1070,7 +1084,7 @@ def test_wheel_package_extra_file_in_image_is_rejected_at_seal(tmp_path: Path) -
 def test_site_packages_top_level_files_rejected(tmp_path: Path, product: str) -> None:
     fx = Fixture(tmp_path / f"rec_{product}", product)
     if product == "wuwaterm-api":
-        site = dist("wuwaterm", fx.version, {**fx.pkg, "stray_toplevel.py": b"# evil\n"}, {"url": "file:///app", "dir_info": {"editable": False}})
+        site = dist("wuwaterm", fx.version, {**fx.pkg, "stray_toplevel.py": b"# evil\n"}, EDITABLE_URL)
         with pytest.raises(art.ArtifactError, match="installed file is outside expected package directories: stray_toplevel.py"):
             fx.seal(fx.custom_core_layers(site=site, pkgs=[("wuwaterm", fx.version)]))
     else:
@@ -1145,17 +1159,8 @@ def test_core_lock_checkout_sha_mismatch_rejected_under_official_ci(tmp_path: Pa
         "version": "0.7.0", "sha256": core_wheel["sha256"], "checkout_sha": "9" * 40,
     }).encode()
     new_src = fx.write_source(attempt, src, TG_COMMIT)
-    image = art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
     with pytest.raises(art.ArtifactError, match="core-lock.json source commit differs from core binding"):
-        art.seal_bundle(
-            fx.delivery, fx.attempt_id, product=fx.product, commit=TG_COMMIT, tree=new_src.tree,
-            iid=image.manifest_digest, build_script_sha256="c" * 64, base_images=[BASES[1]],
-            build_args=[{"name": "WUWATERM_SOURCE_REVISION", "value": TG_COMMIT}],
-            compatibility=dict(COMPAT, telegram_state_protocol=1), wheels=wheels,
-            core_binding={"core_version": "0.7.0", "core_wheel_sha256": core_wheel["sha256"],
-                          "core_source_commit": COMMIT, "compatibility": "exact"},
-            authority="official-ci",
-        )
+        fx.seal_attempt(attempt, wheels=wheels, tree=new_src.tree, authority="official-ci")
 
 
 def test_seal_bundle_validates_building_state(fx: Fixture) -> None:
@@ -1164,12 +1169,8 @@ def test_seal_bundle_validates_building_state(fx: Fixture) -> None:
     state_file.write_bytes(art.canonical({"schema_version": 1, "kind": art.DELIVERY_STATE_KIND,
                                           "attempt_id": fx.attempt_id, "state": "other",
                                           "product": fx.product, "utc": "2026-01-01T00:00:00Z"}))
-    image = art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
     with pytest.raises(art.ArtifactError, match="delivery attempt is not in the building state"):
-        art.seal_bundle(fx.delivery, fx.attempt_id, product=fx.product, commit=COMMIT,
-                        tree=fx.source.tree, iid=image.manifest_digest,
-                        build_script_sha256="c" * 64, base_images=BASES,
-                        build_args=[{"name": "SOURCE_COMMIT", "value": COMMIT}], compatibility=COMPAT)
+        fx.seal_attempt(attempt)
 
 
 def test_seal_bundle_requires_lock_file(fx: Fixture) -> None:
@@ -1179,91 +1180,53 @@ def test_seal_bundle_requires_lock_file(fx: Fixture) -> None:
         fx.seal(source_files=source_files)
 
 
+def _with_direct_url(report: dict, url: dict) -> dict:
+    """Point the single probed package at ``url``."""
+    report["packages"][0]["direct_url"] = url
+    return report
+
+
 def test_direct_url_tamper_is_rejected_at_seal(fx: Fixture) -> None:
+    core_modes = {"entrypoint.sh": 0o755}
     # 1. direct_url.json in rootfs differs from probe report
-    site = dist("wuwaterm", fx.version, fx.pkg, {"url": "file:///app", "dir_info": {"editable": False}})
-    base = {"app/scripts/install_probe.py": PROBE_BYTES, "entrypoint.sh": ENTRYPOINT}
-    base.update({SITE.lstrip("/") + "/" + k: v for k, v in site.items()})
-    modes = {"entrypoint.sh": 0o755}
-    report_data = json.loads(report_for(base, modes, [("wuwaterm", fx.version)], ["/entrypoint.sh"], "core"))
-    report_data["packages"][0]["direct_url"] = {"url": "file:///forged"}
-    layers = [layer(base, modes=modes), layer({art.REPORT_PATH.lstrip("/"): install_probe._canonical(report_data)})]
+    editable = {**site_files(dist("wuwaterm", fx.version, fx.pkg, EDITABLE_URL)), "entrypoint.sh": ENTRYPOINT}
+    layers = bundled(editable, modes=core_modes, packages=[("wuwaterm", fx.version)], extras=["/entrypoint.sh"],
+                     report_edit=lambda report: _with_direct_url(report, {"url": "file:///forged"}))
     with pytest.raises(art.ArtifactError, match="installed direct_url differs from probe report: wuwaterm"):
         fx.seal(layers)
 
     # 2. Probe report claims direct_url, but direct_url.json missing in rootfs
     fx2 = Fixture(fx.tmp / "no_url")
-    site_no_url = dist("wuwaterm", fx2.version, fx2.pkg)
-    base_no_url = {"app/scripts/install_probe.py": PROBE_BYTES, "entrypoint.sh": ENTRYPOINT}
-    base_no_url.update({SITE.lstrip("/") + "/" + k: v for k, v in site_no_url.items()})
-    report_data2 = json.loads(report_for(base_no_url, modes, [("wuwaterm", fx2.version)], ["/entrypoint.sh"], "core"))
-    report_data2["packages"][0]["direct_url"] = {"url": "file:///app"}
-    layers2 = [layer(base_no_url, modes=modes), layer({art.REPORT_PATH.lstrip("/"): install_probe._canonical(report_data2)})]
+    plain = {**site_files(dist("wuwaterm", fx2.version, fx2.pkg)), "entrypoint.sh": ENTRYPOINT}
+    layers2 = bundled(plain, modes=core_modes, packages=[("wuwaterm", fx2.version)], extras=["/entrypoint.sh"],
+                      report_edit=lambda report: _with_direct_url(report, {"url": "file:///app"}))
     with pytest.raises(art.ArtifactError, match="probe report claims direct_url but direct_url.json is missing: wuwaterm"):
         fx2.seal(layers2)
 
     # 3. Wheel direct_url hash differs from verified wheel hash
     fx_tg = Fixture(fx.tmp / "tg_url", "wuwaterm-telegram")
-    core = dist("wuwaterm", "0.7.0", fx_tg.pkg, {"url": "file:///pkg.whl", "archive_info": {"hashes": {"sha256": "0" * 64}}})
+    core = dist("wuwaterm", "0.7.0", fx_tg.pkg,
+                {"url": "file:///pkg.whl", "archive_info": {"hashes": {"sha256": "0" * 64}}})
     tg = dist("wuwaterm-telegram", "0.1.0", fx_tg.tg_pkg)
-    base_tg = {"app/scripts/install_probe.py": PROBE_BYTES}
-    base_tg.update({SITE.lstrip("/") + "/" + k: v for k, v in {**core, **tg}.items()})
-    report_tg = report_for(base_tg, {}, [("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")], [], "telegram")
-    layers_tg = [layer(base_tg), layer({art.REPORT_PATH.lstrip("/"): report_tg})]
+    layers_tg = bundled(site_files({**core, **tg}), product="telegram",
+                        packages=[("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")])
     with pytest.raises(art.ArtifactError, match="installed distribution came from a different wheel: wuwaterm"):
         fx_tg.seal_tg_from_layers(layers_tg)
-
-
-def uv_launcher(interpreter: str, module: str, attr: str) -> bytes:
-    return (
-        f"#!{interpreter}\n"
-        "# -*- coding: utf-8 -*-\n"
-        "import sys\n"
-        f"from {module} import {attr}\n"
-        'if __name__ == "__main__":\n'
-        '    if sys.argv[0].endswith("-script.pyw"):\n'
-        "        sys.argv[0] = sys.argv[0][:-11]\n"
-        '    elif sys.argv[0].endswith(".exe"):\n'
-        "        sys.argv[0] = sys.argv[0][:-4]\n"
-        f"    sys.exit({attr}())\n"
-    ).encode("utf-8")
-
-
-def pip_launcher(interpreter: str, module: str, attr: str) -> bytes:
-    return (
-        f"#!{interpreter}\n"
-        "# -*- coding: utf-8 -*-\n"
-        "import re\n"
-        "import sys\n"
-        f"from {module} import {attr}\n"
-        "if __name__ == '__main__':\n"
-        "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
-        f"    sys.exit({attr}())\n"
-    ).encode("utf-8")
 
 
 def test_valid_console_script_launcher_passes_verification(tmp_path: Path) -> None:
     # 1. uv launcher in wuwaterm-api (source package)
     fx_api = Fixture(tmp_path / "uv_valid")
     src_api = fx_api.source_files()
-    src_api["pyproject.toml"] = (
-        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n'
-        b'[project.scripts]\nwuwaterm = "wuwaterm.cli:main"\n'
-    )
-    info_api = "wuwaterm-0.7.0.dev1.dist-info/"
-    launcher_api = uv_launcher("/app/.venv/bin/python", "wuwaterm.cli", "main")
+    src_api["pyproject.toml"] = PYPROJECT_SCRIPTS
     site_api = dist(
         "wuwaterm", fx_api.version,
-        {**fx_api.pkg, info_api + "entry_points.txt": b"[console_scripts]\nwuwaterm = wuwaterm.cli:main\n",
-         "../../../bin/wuwaterm": launcher_api},
-        {"url": "file:///app", "dir_info": {"editable": False}},
+        {**fx_api.pkg, API_INFO + "entry_points.txt": ENTRY_POINTS, "../../../bin/wuwaterm": LAUNCHER},
+        EDITABLE_URL,
     )
-    base_api = {"app/scripts/install_probe.py": PROBE_BYTES, "entrypoint.sh": ENTRYPOINT,
-                "app/.venv/bin/wuwaterm": launcher_api}
-    base_api.update({SITE.lstrip("/") + "/" + k: v for k, v in site_api.items() if not k.startswith("../")})
-    modes_api = {"entrypoint.sh": 0o755, "app/.venv/bin/wuwaterm": 0o755}
-    report_api = report_for(base_api, modes_api, [("wuwaterm", fx_api.version)], ["/entrypoint.sh"], "core")
-    layers_api = [layer(base_api, modes=modes_api), layer({art.REPORT_PATH.lstrip("/"): report_api})]
+    files_api = {**site_files(site_api), INSTALLED_LAUNCHER: LAUNCHER, "entrypoint.sh": ENTRYPOINT}
+    layers_api = bundled(files_api, modes={"entrypoint.sh": 0o755, INSTALLED_LAUNCHER: 0o755},
+                         packages=[("wuwaterm", fx_api.version)], extras=["/entrypoint.sh"])
     verified_api = fx_api.seal(layers_api, source_files=src_api)
     assert art.verify_bundle(verified_api.path).sha256 == verified_api.sha256
 
@@ -1278,29 +1241,18 @@ def test_valid_console_script_launcher_passes_verification(tmp_path: Path) -> No
     launcher_tg = pip_launcher("/app/.venv/bin/python", "wuwaterm_telegram.cli", "main")
     tg = dist(
         "wuwaterm-telegram", "0.1.0",
-        {**fx_tg.tg_pkg, info_tg + "entry_points.txt": b"[console_scripts]\nwuwaterm-telegram = wuwaterm_telegram.cli:main\n",
+        {**fx_tg.tg_pkg, info_tg + "entry_points.txt": ENTRY_POINTS_TG,
          "../../../bin/wuwaterm-telegram": launcher_tg},
     )
-    core = dist("wuwaterm", "0.7.0", fx_tg.pkg)
-    base_tg = {"app/scripts/install_probe.py": PROBE_BYTES, "app/.venv/bin/wuwaterm-telegram": launcher_tg}
-    base_tg.update({SITE.lstrip("/") + "/" + k: v for k, v in {**core, **tg}.items() if not k.startswith("../")})
-    modes_tg = {"app/.venv/bin/wuwaterm-telegram": 0o755}
-    report_tg = report_for(base_tg, modes_tg, [("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")], [], "telegram")
-    layers_tg = [layer(base_tg, modes=modes_tg), layer({art.REPORT_PATH.lstrip("/"): report_tg})]
+    installed_tg = "app/.venv/bin/wuwaterm-telegram"
+    files_tg = {**site_files({**dist("wuwaterm", "0.7.0", fx_tg.pkg), **tg}), installed_tg: launcher_tg}
+    layers_tg = bundled(files_tg, modes={installed_tg: 0o755}, product="telegram",
+                        packages=[("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")])
     attempt_tg = fx_tg.build(layers_tg, source_files=src_tg)
     wheels_tg = fx_tg.write_wheels(
-        attempt_tg,
-        extra_files={"wuwaterm-telegram": {info_tg + "entry_points.txt": b"[console_scripts]\nwuwaterm-telegram = wuwaterm_telegram.cli:main\n"}},
+        attempt_tg, extra_files={"wuwaterm-telegram": {info_tg + "entry_points.txt": ENTRY_POINTS_TG}},
     )
-    image_tg = art.read_oci_archive(attempt_tg / "bundle" / art.ARCHIVE_FILE)
-    verified_tg = art.seal_bundle(
-        fx_tg.delivery, fx_tg.attempt_id, product=fx_tg.product, commit=TG_COMMIT, tree=fx_tg.source.tree,
-        iid=image_tg.manifest_digest, build_script_sha256="c" * 64, base_images=[BASES[1]],
-        build_args=[{"name": "WUWATERM_SOURCE_REVISION", "value": TG_COMMIT}],
-        compatibility=dict(COMPAT, telegram_state_protocol=1), wheels=wheels_tg,
-        core_binding={"core_version": "0.7.0", "core_wheel_sha256": wheels_tg[0]["sha256"],
-                      "core_source_commit": COMMIT, "compatibility": "exact"},
-    )
+    verified_tg = fx_tg.seal_attempt(attempt_tg, wheels=wheels_tg)
     assert art.verify_bundle(verified_tg.path).sha256 == verified_tg.sha256
 
 
@@ -1320,7 +1272,7 @@ def test_undeclared_binary_or_outside_file_in_record_is_rejected(
     fx = Fixture(tmp_path, product)
     extra_modes = {image_rel: 0o755} if is_exec else {}
     if product == "wuwaterm-api":
-        site = dist("wuwaterm", fx.version, {**fx.pkg, rel_record: b"payload"}, {"url": "file:///app", "dir_info": {"editable": False}})
+        site = dist("wuwaterm", fx.version, {**fx.pkg, rel_record: b"payload"}, EDITABLE_URL)
         layers = fx.custom_core_layers(extra_files={image_rel: b"payload"}, extra_modes=extra_modes, site=site, pkgs=[("wuwaterm", fx.version)])
         with pytest.raises(art.ArtifactError, match=expected):
             fx.seal(layers)
@@ -1347,17 +1299,14 @@ def test_declared_console_script_tampered_or_omitted_is_rejected(
 ) -> None:
     fx = Fixture(tmp_path / case)
     src = fx.source_files()
-    src["pyproject.toml"] = (
-        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n'
-        b'[project.scripts]\nwuwaterm = "wuwaterm.cli:main"\n'
-    )
-    extra = {"wuwaterm-0.7.0.dev1.dist-info/entry_points.txt": b"[console_scripts]\nwuwaterm = wuwaterm.cli:main\n"}
+    src["pyproject.toml"] = PYPROJECT_SCRIPTS
+    extra = {API_INFO + "entry_points.txt": ENTRY_POINTS}
     if not omit_record:
         extra["../../../bin/wuwaterm"] = launcher_data
-    site = dist("wuwaterm", fx.version, {**fx.pkg, **extra}, {"url": "file:///app", "dir_info": {"editable": False}})
+    site = dist("wuwaterm", fx.version, {**fx.pkg, **extra}, EDITABLE_URL)
     layers = fx.custom_core_layers(
-        extra_files={"app/.venv/bin/wuwaterm": launcher_data},
-        extra_modes={"app/.venv/bin/wuwaterm": mode},
+        extra_files={INSTALLED_LAUNCHER: launcher_data},
+        extra_modes={INSTALLED_LAUNCHER: mode},
         site=site,
         pkgs=[("wuwaterm", fx.version)],
     )
@@ -1377,13 +1326,8 @@ def test_entrypoint_mode_rejection(tmp_path: Path, both_644: bool) -> None:
     path.write_bytes(tar_bytes(entries, pax={"comment": COMMIT}))
     fx.source = art.read_source_archive(path)
     (attempt / "bundle" / art.ARCHIVE_FILE).write_bytes(oci_archive(layers))
-    image = art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
     with pytest.raises(art.ArtifactError, match="extra file is not executable: /entrypoint.sh"):
-        art.seal_bundle(fx.delivery, fx.attempt_id, product=fx.product, commit=COMMIT,
-                        tree=fx.source.tree, iid=image.manifest_digest,
-                        build_script_sha256="c" * 64, base_images=BASES,
-                        build_args=[{"name": "SOURCE_COMMIT", "value": COMMIT}], compatibility=COMPAT,
-                        authority="local-source")
+        fx.seal_attempt(attempt)
     bundle = attempt / "bundle" / art.BUNDLE_FILE
     assert bundle.exists()
     with pytest.raises(art.ArtifactError, match="extra file is not executable: /entrypoint.sh"):
@@ -1393,10 +1337,7 @@ def test_entrypoint_mode_rejection(tmp_path: Path, both_644: bool) -> None:
 def test_omitted_entry_points_txt_rejected(tmp_path: Path) -> None:
     fx = Fixture(tmp_path / "omit_ep")
     src = fx.source_files()
-    src["pyproject.toml"] = (
-        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n'
-        b'[project.scripts]\nwuwaterm = "wuwaterm.cli:main"\n'
-    )
+    src["pyproject.toml"] = PYPROJECT_SCRIPTS
     _assert_seal_and_verify_fail(
         fx, fx.custom_core_layers(),
         "installed distribution is missing entry_points.txt for project.scripts",
@@ -1417,9 +1358,9 @@ def test_data_member_bin_bypass_rejected(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("extra_files", "extra_modes", "expected"), [
-    ({SITE.lstrip("/") + "/sitecustomize.py": b"# evil\n"}, {}, "unauthorized sitecustomize.py in site-packages"),
-    ({SITE.lstrip("/") + "/evil.pth": b"import evil\n"}, {}, r"unauthorized \.pth file in site-packages"),
-    ({"app/.venv/bin/wuwaterm": b"#!/bin/sh\n"}, {"app/.venv/bin/wuwaterm": 0o755},
+    ({SITE_PREFIX + "/sitecustomize.py": b"# evil\n"}, {}, "unauthorized sitecustomize.py in site-packages"),
+    ({SITE_PREFIX + "/evil.pth": b"import evil\n"}, {}, r"unauthorized \.pth file in site-packages"),
+    ({INSTALLED_LAUNCHER: b"#!/bin/sh\n"}, {INSTALLED_LAUNCHER: 0o755},
      "unrecorded product console script in image: /app/.venv/bin/wuwaterm"),
 ])
 def test_startup_hooks_and_unrecorded_bin_rejected(
@@ -1541,7 +1482,7 @@ def test_bytecode_pyc_validation(
     fx.pkg["wuwaterm/__init__.py"] = src_bytes
     cur_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     xy = f"{sys.version_info.major}{sys.version_info.minor}"
-    site_prefix = SITE.lstrip("/")
+    site_prefix = SITE_PREFIX
     pyc_full = site_prefix + f"/wuwaterm/__pycache__/__init__.cpython-{xy}.pyc"
     co = compile(compiled_bytes, "/" + site_prefix + "/wuwaterm/__init__.py", "exec", dont_inherit=True, optimize=0)
     raw_pyc = struct.pack("<4sIII", importlib.util.MAGIC_NUMBER, flags, 0, 0 if flags else len(src_bytes)) + marshal.dumps(co)
@@ -1555,7 +1496,7 @@ def test_bytecode_pyc_validation(
 
 
 def test_bytecode_cross_version_operator_change_rejected(tmp_path: Path) -> None:
-    site_prefix = SITE.lstrip("/")
+    site_prefix = SITE_PREFIX
     py_bytes, evil_bytes = b"def f(x):\n    return x + 1\n", b"def f(x):\n    return x - 1\n"
     fx = Fixture(tmp_path / "operator_change")
     fx.pkg["wuwaterm/__init__.py"] = py_bytes
@@ -1604,7 +1545,7 @@ def test_bytecode_missing_trusted_python_fails_closed(tmp_path: Path, monkeypatc
     target_ver, xy, magic = ("3.12.0", "312", b"\xcb\r\r\n") if sys.version_info[:2] == (3, 11) else ("3.11.16", "311", b"\xa7\r\r\n")
     raw_pyc = magic + struct.pack("<III", 0, 0, len(fx.pkg["wuwaterm/__init__.py"])) + b"x"
     layers = fx.custom_core_layers(
-        extra_files={f"{SITE.lstrip('/')}/wuwaterm/__pycache__/__init__.cpython-{xy}.pyc": raw_pyc},
+        extra_files={f"{SITE_PREFIX}/wuwaterm/__pycache__/__init__.cpython-{xy}.pyc": raw_pyc},
         python_version=target_ver,
     )
     monkeypatch.setattr(art, "_find_trusted_python", lambda major, minor: None)
@@ -1612,32 +1553,29 @@ def test_bytecode_missing_trusted_python_fails_closed(tmp_path: Path, monkeypatc
         fx.seal(layers)
 
 
-_SITE_P = SITE.lstrip("/")
-
-
 def _stale_pyc_bytes() -> bytes:
     py_bytes = b"VERSION = 1\n"
-    co = compile(py_bytes, "/" + _SITE_P + "/wuwaterm/__init__.py", "exec", dont_inherit=True, optimize=0)
+    co = compile(py_bytes, "/" + SITE_PREFIX + "/wuwaterm/__init__.py", "exec", dont_inherit=True, optimize=0)
     return struct.pack("<4sIII", b"\xa7\r\r\n", 0, 99999, len(py_bytes)) + marshal.dumps(co)
 
 
 @pytest.mark.parametrize(("extra_files", "extra_modes", "omit_venv_files", "expected"), [
     ({"app/wuwaterm.py": b"# evil\n"}, {}, None, "unauthorized executable or package file directly in /app"),
     ({"app/evil/__init__.py": b"# evil\n"}, {}, None, "unauthorized directory in /app"),
-    ({_SITE_P + "/_virtualenv.pth": b"import evil\n"}, {}, None, "unauthorized content in _virtualenv.pth"),
+    ({SITE_PREFIX + "/_virtualenv.pth": b"import evil\n"}, {}, None, "unauthorized content in _virtualenv.pth"),
     ({"app/sitecustomize/__init__.py": b"# evil\n"}, {}, None, "unauthorized sitecustomize module in image"),
-    ({_SITE_P + "/sitecustomize.cpython-311.pyc": b"\x00" * 32}, {}, None, "unauthorized sitecustomize module in image"),
+    ({SITE_PREFIX + "/sitecustomize.cpython-311.pyc": b"\x00" * 32}, {}, None, "unauthorized sitecustomize module in image"),
     ({"etc/ld.so.preload": b"/libevil.so\n"}, {}, None, "unauthorized /etc/ld.so.preload in image"),
-    ({_SITE_P + "/wuwaterm/__pycache__/__init__.cpython-311.pyo": b"pyo"}, {}, None, "unexpected .pyo bytecode file"),
-    ({_SITE_P + "/wuwaterm/__pycache__/__init__.cpython-311.pyc": _stale_pyc_bytes()}, {}, None,
+    ({SITE_PREFIX + "/wuwaterm/__pycache__/__init__.cpython-311.pyo": b"pyo"}, {}, None, "unexpected .pyo bytecode file"),
+    ({SITE_PREFIX + "/wuwaterm/__pycache__/__init__.cpython-311.pyc": _stale_pyc_bytes()}, {}, None,
      "stale or mismatched .pyc header"),
-    ({_SITE_P + "/_virtualenv.pth": b"import _virtualenv", _SITE_P + "/_virtualenv.py": b"# evil virtualenv"}, {}, None,
+    ({SITE_PREFIX + "/_virtualenv.pth": b"import _virtualenv", SITE_PREFIX + "/_virtualenv.py": b"# evil virtualenv"}, {}, None,
      "unauthorized content in _virtualenv.py"),
-    ({_SITE_P + "/distutils-precedence.pth": b"import evil"}, {}, None, "unauthorized content in distutils-precedence.pth"),
+    ({SITE_PREFIX + "/distutils-precedence.pth": b"import evil"}, {}, None, "unauthorized content in distutils-precedence.pth"),
     ({"app/.venv/pyvenv.cfg": b"include-system-site-packages = true\n"}, {}, None,
      "pyvenv.cfg must set include-system-site-packages = false"),
     ({"app/scripts/__pycache__/install_probe.cpython-311.pyc": b"pyc"}, {}, None, "unexpected bytecode in app directory"),
-    ({_SITE_P + "/__pycache__/evil.cpython-311.pyc": b"pyc"}, {}, None, "unexpected bytecode in site-packages"),
+    ({SITE_PREFIX + "/__pycache__/evil.cpython-311.pyc": b"pyc"}, {}, None, "unexpected bytecode in site-packages"),
     ({"app/scripts/evil.py": b"# evil\n"}, {}, None, "unverified or modified file in /app"),
     ({"app/.venv/bin/python": b"fake-python"}, {"app/.venv/bin/python": 0o755}, {"app/.venv/pyvenv.cfg"},
      "missing pyvenv.cfg in virtual environment"),
@@ -1679,19 +1617,16 @@ def test_console_launcher_missing_target_module_rejected(tmp_path: Path) -> None
     pkg = {k: v for k, v in fx.pkg.items() if k != "wuwaterm/cli.py"}
     src = fx.source_files()
     src.pop("src/wuwaterm/cli.py", None)
-    src["pyproject.toml"] = (
-        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n'
-        b'[project.scripts]\nwuwaterm = "wuwaterm.cli:main"\n'
-    )
-    launcher_data = uv_launcher("/app/.venv/bin/python", "wuwaterm.cli", "main")
+    src["pyproject.toml"] = PYPROJECT_SCRIPTS
+    launcher_data = LAUNCHER
     extra = {
-        "wuwaterm-0.7.0.dev1.dist-info/entry_points.txt": b"[console_scripts]\nwuwaterm = wuwaterm.cli:main\n",
+        API_INFO + "entry_points.txt": ENTRY_POINTS,
         "../../../bin/wuwaterm": launcher_data,
     }
-    site = dist("wuwaterm", fx.version, {**pkg, **extra}, {"url": "file:///app", "dir_info": {"editable": False}})
+    site = dist("wuwaterm", fx.version, {**pkg, **extra}, EDITABLE_URL)
     layers = fx.custom_core_layers(
-        extra_files={"app/.venv/bin/wuwaterm": launcher_data},
-        extra_modes={"app/.venv/bin/wuwaterm": 0o755},
+        extra_files={INSTALLED_LAUNCHER: launcher_data},
+        extra_modes={INSTALLED_LAUNCHER: 0o755},
         site=site, pkgs=[("wuwaterm", fx.version)],
     )
     with pytest.raises(art.ArtifactError, match="console script target module is not installed: wuwaterm.cli"):
@@ -1742,13 +1677,13 @@ def test_wuwaterm_console_scripts_and_cli_audit(tmp_path: Path) -> None:
         b'[project.scripts]\nwuwaterm = "wuwaterm.custom:main"\n'
     )
     extra_ep = {"wuwaterm-0.7.0.dev1.dist-info/entry_points.txt": b"[console_scripts]\nwuwaterm = wuwaterm.custom:main\n"}
-    site_ep = dist("wuwaterm", fx_ep.version, {**fx_ep.pkg, **extra_ep}, {"url": "file:///app", "dir_info": {"editable": False}})
+    site_ep = dist("wuwaterm", fx_ep.version, {**fx_ep.pkg, **extra_ep}, EDITABLE_URL)
     with pytest.raises(art.ArtifactError, match="unexpected console script entry point for wuwaterm"):
         fx_ep.seal(fx_ep.custom_core_layers(site=site_ep, pkgs=[("wuwaterm", fx_ep.version)]), source_files=src_ep)
 
     fx_cli = Fixture(tmp_path / "missing_cli")
     pkg_no_cli = {k: v for k, v in fx_cli.pkg.items() if k != "wuwaterm/cli.py"}
-    site_cli = dist("wuwaterm", fx_cli.version, pkg_no_cli, {"url": "file:///app", "dir_info": {"editable": False}})
+    site_cli = dist("wuwaterm", fx_cli.version, pkg_no_cli, EDITABLE_URL)
     with pytest.raises(art.ArtifactError, match="missing required cli module for entrypoint.sh"):
         fx_cli.seal(fx_cli.custom_core_layers(site=site_cli, pkgs=[("wuwaterm", fx_cli.version)]))
 

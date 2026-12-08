@@ -38,6 +38,7 @@ from wuwaterm.sentence import (
 )
 from wuwaterm.term_preparation import (
     TermOccurrence,
+    TermReference,
     format_scoped_reference_lines,
     references_need_scope_instruction,
     validated_reference_ranges,
@@ -75,6 +76,61 @@ def _lock(translator, text: str, *, to_chinese: bool):
         allow_plural_inflection=to_chinese,
         allow_nfkc_spelling=True,
     )
+
+
+def _lock_paragraphs(translator, text: str, *, to_chinese: bool = False, single_newline_paragraphs=None):
+    """Lock a request whose paragraph breaks the caller kept (or folded) itself."""
+    options = {} if single_newline_paragraphs is None else {"single_newline_paragraphs": single_newline_paragraphs}
+    return translator._lock_terms_with_references(
+        translator.prepare_text_keeping_paragraphs(text),
+        to_chinese=to_chinese,
+        allow_plural_inflection=to_chinese,
+        allow_nfkc_spelling=True,
+        **options,
+    )
+
+
+def _prompt(locked, *, to_chinese: bool = False, context=None, html_mode: bool = False) -> str:
+    """The system prompt this lock produces on the wire."""
+    options: dict = {"html_mode": True} if html_mode else {"references": locked.references}
+    if context is not None:
+        options["context"] = context
+    return _system_prompt(locked_text=locked.locked_text, locks=locked.locks, to_chinese=to_chinese, **options)
+
+
+def _item(zh: str, en: str, number: int | str) -> TermRecord:
+    return TermRecord("item", "BinData/item/iteminfo.json", f"tier-base:{number}", f"tier-base:{number}", zh, en)
+
+
+def _location(zh: str, en: str, key: str) -> TermRecord:
+    return TermRecord("location", "Textmaps/multi_text/MultiText.json", key, key, zh, en)
+
+
+ACADEMIA_HALL = _location("教学楼", "Academia Hall", "Area_41043_Title")
+RABELLE_COLLEGE = _location("拉贝尔学部", "Rabelle College", "Area_41037_Title")
+ENERGY_CORE = _item("能源核心", "Energy Core", 43020001)
+SEALED_TUBE = _item("密音筒", "Sealed Tube", 36000001)
+TUNER_ITEM = _item("调谐器", "Tuner", 36000011)
+
+
+def _reference(source: str, zh: str, en: str, category: str, spans, *, origin: str = "dictionary",
+               reason: str = "contextual") -> TermReference:
+    """A reference whose occurrences sit at ``spans`` in one segment."""
+    return TermReference(
+        source,
+        zh,
+        en,
+        category,
+        occurrences=tuple(TermOccurrence(start, end, source, 0, start, end) for start, end in spans),
+        origin=origin,
+        reason=reason,
+    )
+
+
+def _stem_reference(positions) -> TermReference:
+    """A 变奏 skill stem scoped to its own admitted occurrences."""
+    return _reference("变奏", "变奏技能", "Intro Skill", "core_term", tuple((p, p + 2) for p in positions),
+                      origin="scoped_skill_stem", reason="local_skill_action")
 
 
 @pytest.fixture(autouse=True)
@@ -144,11 +200,7 @@ def test_plain_references_keep_the_prompt_bytes_unchanged(tmp_path):
         )
         == []
     )
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
     assert prompt == _PLAIN_PROMPT_ZH_EN
 
 
@@ -169,11 +221,7 @@ def test_one_character_name_scopes_its_occurrences(tmp_path):
         ),
     )
     assert references_need_scope_instruction(locked.references) is True
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
     assert _SCOPED_REFERENCE_INSTRUCTION in prompt
     assert _SCOPED_REFERENCE_HEADER in prompt
     assert "Dictionary term references:\n" not in prompt
@@ -195,11 +243,7 @@ def test_mixed_valid_mention_and_embedded_compound_selectively_locks_only_valid_
     assert [(zh, en) for _, zh, en in locked.locks] == [("椿", "Camellya")]
     assert locked.locked_text.endswith("的红椿蕊很强。")
     assert locked.restore(locked.locked_text, to_en=True) == "Camellya的红椿蕊很强。"
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
     assert "椿" not in prompt
     assert f"{locked.locks[0][0]} = Camellya" in prompt
     assert "Dictionary term references:\n" not in prompt
@@ -211,22 +255,14 @@ def test_single_char_heart_mixed_with_ordinary_paragraphs_locks_only_admitted_me
 ):
     translator = _service(tmp_path, (_record("心", "Hsin"),))
     source = "心很重要。\n\n她的心很痛。\n\n心加入队伍。"
-    locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(source),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-    )
+    locked = _lock_paragraphs(translator, source)
     assert locked.references == ()
     assert [(zh, en) for _, zh, en in locked.locks] == [("心", "Hsin")]
     assert locked.locked_text.startswith("心很重要。\n\n她的心很痛。\n\n__WUWA_TERM_")
     assert locked.restore(locked.locked_text, to_en=True) == (
         "心很重要。\n\n她的心很痛。\n\nHsin加入队伍。"
     )
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
     assert "心" not in prompt
     assert f"{locked.locks[0][0]} = Hsin" in prompt
     assert "Dictionary term references:\n" not in prompt
@@ -241,33 +277,19 @@ def test_mixed_single_char_locking_realigns_remaining_scoped_skill_coordinates(t
         tmp_path,
         (
             _record("心", "Hsin", category="resonator", table="res"),
-            TermRecord(
-                category="core_term",
-                source_file="BinData/skill/skilltype.json",
-                source_id="5",
-                text_key="SkillType_5_TypeName",
-                zh="变奏技能",
-                en="Intro Skill",
-            ),
+            TermRecord("core_term", "BinData/skill/skilltype.json", "5", "SkillType_5_TypeName",
+                       "变奏技能", "Intro Skill"),
         ),
     )
     source = "心很重要。\n\n心加入队伍，切换角色触发变奏入场。舞曲的变奏。"
-    locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(source),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-    )
+    locked = _lock_paragraphs(translator, source)
     assert [(zh, en) for _, zh, en in locked.locks] == [("心", "Hsin")]
     assert [ref.source for ref in locked.references] == ["变奏"]
     skill_ref = locked.references[0]
     occ = skill_ref.occurrences[0]
     assert occ.model_start is not None and occ.model_end is not None
     assert locked.locked_text[occ.model_start : occ.model_end] == "变奏"
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
     assert "心 = Hsin" not in prompt
     assert f"{locked.locks[0][0]} = Hsin" in prompt
     assert "Scoped term references:\n变奏 = Intro Skill (core_term) — ONLY at:" in prompt
@@ -275,8 +297,6 @@ def test_mixed_single_char_locking_realigns_remaining_scoped_skill_coordinates(t
 
 
 def test_many_admitted_occurrences_compress_only_when_zero_raw_other_occurrences(tmp_path):
-    from wuwaterm.term_preparation import TermReference
-
     translator = _service(tmp_path, (_record("椿", "Camellya"),))
     all_valid = "欢迎椿，找椿，看椿，带椿，选椿。"
     locked = _lock(translator, all_valid, to_chinese=False)
@@ -305,17 +325,7 @@ def test_many_admitted_occurrences_compress_only_when_zero_raw_other_occurrences
     while pos != -1:
         positions.append(pos)
         pos = skill_text.find("变奏", pos + 1)
-    skill_ref = TermReference(
-        "变奏",
-        "变奏技能",
-        "Intro Skill",
-        "core_term",
-        occurrences=tuple(
-            TermOccurrence(p, p + 2, "变奏", 0, p, p + 2) for p in positions[:-1]
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
+    skill_ref = _stem_reference(positions[:-1])
     [skill_line] = format_scoped_reference_lines(
         skill_text, (skill_ref,), to_chinese=False
     )
@@ -330,40 +340,17 @@ def test_long_term_covered_occurrence_prevents_all_occurrences_compression():
     # 变奏技能 is excluded from NOT at:, raw_other_count is 1, so 变奏 must keep
     # ONLY at: instead of compressing to "(all occurrences in this text)" and
     # must NOT add 变奏技能 to NOT at:.
-    from wuwaterm.term_preparation import TermReference
-
     text = "先用变奏技能。切人变奏1，切人变奏2，切人变奏3，切人变奏4，切人变奏5。"
     global_pos = text.index("变奏技能")
-    global_ref = TermReference(
-        "变奏技能",
-        "变奏技能",
-        "Intro Skill",
-        "core_term",
-        occurrences=(
-            TermOccurrence(
-                global_pos, global_pos + 4, "变奏技能", 0, global_pos, global_pos + 4
-            ),
-        ),
-        origin="dictionary",
-        reason="contextual",
-    )
+    global_ref = _reference("变奏技能", "变奏技能", "Intro Skill", "core_term",
+                            ((global_pos, global_pos + 4),))
     stem_positions = []
     pos = text.find("变奏", global_pos + 4)
     while pos != -1:
         stem_positions.append(pos)
         pos = text.find("变奏", pos + 1)
     assert len(stem_positions) == 5
-    scoped_ref = TermReference(
-        "变奏",
-        "变奏技能",
-        "Intro Skill",
-        "core_term",
-        occurrences=tuple(
-            TermOccurrence(p, p + 2, "变奏", 0, p, p + 2) for p in stem_positions
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
+    scoped_ref = _stem_reference(stem_positions)
     scoped_lines = format_scoped_reference_lines(
         text, (global_ref, scoped_ref), to_chinese=False
     )
@@ -379,22 +366,8 @@ def test_single_newline_non_context_text_uses_line_level_derived_context_gate(tm
         tmp_path,
         (
             _record("共鸣者", "Resonator", category="core_term"),
-            TermRecord(
-                category="location",
-                source_file="Textmaps/multi_text/MultiText.json",
-                source_id="Area_41043_Title",
-                text_key="Area_41043_Title",
-                zh="教学楼",
-                en="Academia Hall",
-            ),
-            TermRecord(
-                category="location",
-                source_file="Textmaps/multi_text/MultiText.json",
-                source_id="Area_41037_Title",
-                text_key="Area_41037_Title",
-                zh="拉贝尔学部",
-                en="Rabelle College",
-            ),
+            ACADEMIA_HALL,
+            RABELLE_COLLEGE,
         ),
     )
     # prepare_text() collapses \n\n to single \n on non-context requests;
@@ -416,11 +389,8 @@ def test_single_newline_non_context_text_uses_line_level_derived_context_gate(tm
 
     # Under translation-context-v1 (single_newline_paragraphs=False), an
     # intra-paragraph single \n does NOT split the paragraph.
-    intra_para = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs("共鸣者前往\n教学楼。"),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-        single_newline_paragraphs=False,
+    intra_para = _lock_paragraphs(
+        translator, "共鸣者前往\n教学楼。", single_newline_paragraphs=False
     )
     assert "教学楼" in [ref.source for ref in intra_para.references]
 
@@ -436,36 +406,14 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
         tmp_path,
         (
             _record("共鸣者", "Resonator", category="core_term"),
-            TermRecord(
-                category="location",
-                source_file="Textmaps/multi_text/MultiText.json",
-                source_id="Area_41043_Title",
-                text_key="Area_41043_Title",
-                zh="教学楼",
-                en="Academia Hall",
-            ),
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:43020001",
-                text_key="tier-base:43020001",
-                zh="能源核心",
-                en="Energy Core",
-            ),
+            ACADEMIA_HALL,
+            ENERGY_CORE,
         ),
     )
 
     zh_mixed = "共鸣者前往教学楼。\n\n我们学校的教学楼很旧。"
-    zh_locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(zh_mixed),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-    )
-    zh_prompt = _system_prompt(
-        locked_text=zh_locked.locked_text,
-        locks=zh_locked.locks,
-        references=zh_locked.references,
-    )
+    zh_locked = _lock_paragraphs(translator, zh_mixed)
+    zh_prompt = _prompt(zh_locked)
     global_block = zh_prompt.split("Dictionary term references:\n", 1)[1].split(
         "\nScoped term references:\n", 1
     )[0]
@@ -479,33 +427,15 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
 
     # When every occurrence of 教学楼 in the text is admitted, it stays global.
     zh_all_admitted = "共鸣者前往教学楼。"
-    zh_all_locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(zh_all_admitted),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-    )
-    zh_all_prompt = _system_prompt(
-        locked_text=zh_all_locked.locked_text,
-        locks=zh_all_locked.locks,
-        references=zh_all_locked.references,
-    )
+    zh_all_locked = _lock_paragraphs(translator, zh_all_admitted)
+    zh_all_prompt = _prompt(zh_all_locked)
     assert "Scoped term references:\n" not in zh_all_prompt
     assert "教学楼 = Academia Hall (location)" in zh_all_prompt
 
     # Same rule for derived_soft_casing in en->zh.
     en_mixed = "The energy core of a star.\n\nA Resonator upgrades the energy core."
-    en_locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(en_mixed),
-        to_chinese=True,
-        allow_plural_inflection=True,
-        allow_nfkc_spelling=True,
-    )
-    en_prompt = _system_prompt(
-        locked_text=en_locked.locked_text,
-        locks=en_locked.locks,
-        to_chinese=True,
-        references=en_locked.references,
-    )
+    en_locked = _lock_paragraphs(translator, en_mixed, to_chinese=True)
+    en_prompt = _prompt(en_locked, to_chinese=True)
     assert "Dictionary term references:\n" not in en_prompt
     assert "Scoped term references:\n" in en_prompt
     assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
@@ -516,32 +446,13 @@ def test_colliding_scoped_snippets_escalate_until_strictly_disjoint():
     # Finding #2 regression: identical 6-char left/right windows must expand,
     # cross-paragraph identical texts must add [P1]/[P2], and same-paragraph
     # identical texts must add [start,end) so ONLY at and NOT at never collide.
-    from wuwaterm.term_preparation import TermReference
-
     # 1. Same 6-char context on both sides, different full line -> window expands.
     line_text = (
         "共鸣者先释放再衔接变奏入场并打满循环。\n\n"
         "乐队先释放再衔接变奏入场并打满循环。"
     )
     pos_admitted = line_text.index("变奏")
-    ref_line = TermReference(
-        "变奏",
-        "变奏技能",
-        "Intro Skill",
-        "core_term",
-        occurrences=(
-            TermOccurrence(
-                start=pos_admitted,
-                end=pos_admitted + 2,
-                matched_text="变奏",
-                segment_index=0,
-                model_start=pos_admitted,
-                model_end=pos_admitted + 2,
-            ),
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
+    ref_line = _stem_reference((pos_admitted,))
     [line_out] = format_scoped_reference_lines(line_text, (ref_line,), to_chinese=False)
     only_part, not_part = line_out.split(" — ONLY at: ", 1)[1].split(" | NOT at: ", 1)
     assert only_part != not_part
@@ -551,17 +462,7 @@ def test_colliding_scoped_snippets_escalate_until_strictly_disjoint():
     # 2. Identical text across two paragraphs -> [P1] / [P2] prefixes disambiguate.
     para_text = "直接触发变奏入场。\n\n直接触发变奏入场。"
     p1_pos = para_text.index("变奏")
-    ref_para = TermReference(
-        "变奏",
-        "变奏技能",
-        "Intro Skill",
-        "core_term",
-        occurrences=(
-            TermOccurrence(p1_pos, p1_pos + 2, "变奏", 0, p1_pos, p1_pos + 2),
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
+    ref_para = _stem_reference((p1_pos,))
     [para_out] = format_scoped_reference_lines(para_text, (ref_para,), to_chinese=False)
     p_only, p_not = para_out.split(" — ONLY at: ", 1)[1].split(" | NOT at: ", 1)
     assert p_only != p_not
@@ -574,15 +475,7 @@ def test_colliding_scoped_snippets_escalate_until_strictly_disjoint():
     same_p_collide = f"触发变奏入场{ph}触发变奏入场"
     c1 = same_p_collide.index("变奏")
     c2 = same_p_collide.rindex("变奏")
-    ref_c = TermReference(
-        "变奏",
-        "变奏技能",
-        "Intro Skill",
-        "core_term",
-        occurrences=(TermOccurrence(c1, c1 + 2, "变奏", 0, c1, c1 + 2),),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
+    ref_c = _stem_reference((c1,))
     [c_out] = format_scoped_reference_lines(same_p_collide, (ref_c,), to_chinese=False)
     c_only, c_not = c_out.split(" — ONLY at: ", 1)[1].split(" | NOT at: ", 1)
     assert c_only != c_not
@@ -597,49 +490,17 @@ def test_paragraph_level_official_term_context_gates_derived_and_soft_casing_ref
         tmp_path,
         (
             _record("共鸣者", "Resonator", category="core_term"),
-            TermRecord(
-                category="location",
-                source_file="Textmaps/multi_text/MultiText.json",
-                source_id="Area_41043_Title",
-                text_key="Area_41043_Title",
-                zh="教学楼",
-                en="Academia Hall",
-            ),
-            TermRecord(
-                category="location",
-                source_file="Textmaps/multi_text/MultiText.json",
-                source_id="Area_41037_Title",
-                text_key="Area_41037_Title",
-                zh="拉贝尔学部",
-                en="Rabelle College",
-            ),
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:43020001",
-                text_key="tier-base:43020001",
-                zh="能源核心",
-                en="Energy Core",
-            ),
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:36000001",
-                text_key="tier-base:36000001",
-                zh="密音筒",
-                en="Sealed Tube",
-            ),
+            ACADEMIA_HALL,
+            RABELLE_COLLEGE,
+            ENERGY_CORE,
+            SEALED_TUBE,
         ),
     )
 
     # zh->en multi-paragraph: p0 has official 共鸣者 -> 拉贝尔学部 admitted;
     # p1 is ordinary prose with no official term -> 教学楼 dropped.
     zh_multi = "共鸣者前往拉贝尔学部。\n\n我们学校的教学楼很旧。"
-    zh_locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(zh_multi),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-    )
+    zh_locked = _lock_paragraphs(translator, zh_multi)
     zh_sources = [ref.source for ref in zh_locked.references]
     assert "共鸣者" in zh_sources
     assert "拉贝尔学部" in zh_sources
@@ -648,12 +509,7 @@ def test_paragraph_level_official_term_context_gates_derived_and_soft_casing_ref
     # en->zh multi-paragraph: p0 is ordinary prose -> energy core dropped;
     # p1 has official Resonator -> sealed tubes admitted.
     en_multi = "The energy core of a star.\n\nA Resonator uses sealed tubes."
-    en_locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(en_multi),
-        to_chinese=True,
-        allow_plural_inflection=True,
-        allow_nfkc_spelling=True,
-    )
+    en_locked = _lock_paragraphs(translator, en_multi, to_chinese=True)
     en_sources = [ref.source for ref in en_locked.references]
     assert "sealed tubes" in en_sources
     assert "energy core" not in en_sources
@@ -679,14 +535,7 @@ def test_competing_official_pairs_are_alternatives_not_a_lock(tmp_path):
         tmp_path,
         (
             _record("调音师", "Tuner", category="speaker", table="speaker"),
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:36000011",
-                text_key="tier-base:36000011",
-                zh="调谐器",
-                en="Tuner",
-            ),
+            TUNER_ITEM,
         ),
     )
 
@@ -699,12 +548,7 @@ def test_competing_official_pairs_are_alternatives_not_a_lock(tmp_path):
     )
     assert all(ref.reason == "ambiguous_alternative" for ref in locked.references)
     assert references_need_scope_instruction(locked.references) is True
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        to_chinese=True,
-        references=locked.references,
-    )
+    prompt = _prompt(locked, to_chinese=True)
     assert _SCOPED_REFERENCE_INSTRUCTION in prompt
     assert _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION in prompt
     assert "Reference occurrence ranges" not in prompt
@@ -719,24 +563,12 @@ def test_competing_speaker_pair_gets_the_speaker_label_rule(tmp_path):
         tmp_path,
         (
             _record("调音师", "Tuner", category="speaker", table="speaker"),
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:36000011",
-                text_key="tier-base:36000011",
-                zh="调谐器",
-                en="Tuner",
-            ),
+            TUNER_ITEM,
         ),
     )
 
     locked = _lock(translator, "Use a Tuner first, then the Tuner.", to_chinese=True)
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        to_chinese=True,
-        references=locked.references,
-    )
+    prompt = _prompt(locked, to_chinese=True)
 
     assert "Tuner = 调音师 (speaker)" in prompt
     assert "Tuner = 调谐器 (item)" in prompt
@@ -760,11 +592,7 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
     )
 
     locked = _lock(translator, "今汐登场，调音师到场。", to_chinese=False)
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
 
     assert _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION not in prompt
     assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
@@ -795,11 +623,7 @@ def test_competing_pairs_without_a_speaker_keep_the_prompt_without_the_rule(tmp_
     )
 
     locked = _lock(translator, "守岸人登场。", to_chinese=False)
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
 
     assert references_need_scope_instruction(locked.references) is True
     assert _SCOPED_REFERENCE_INSTRUCTION in prompt
@@ -848,14 +672,7 @@ def test_exact_translation_keeps_a_derived_entry_when_it_is_the_only_hit(tmp_pat
     translator = _service(
         tmp_path,
         (
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:1",
-                text_key="tier-base:1",
-                zh="调谐器",
-                en="Tuner",
-            ),
+            _item("调谐器", "Tuner", 1),
         ),
     )
     assert translator.translate("Tuner", to_chinese=True) == "调谐器"
@@ -867,14 +684,7 @@ def test_soft_casing_needs_term_context_in_the_segment(tmp_path):
     translator = _service(
         tmp_path,
         (
-            TermRecord(
-                category="item",
-                source_file="BinData/item/iteminfo.json",
-                source_id="tier-base:36000001",
-                text_key="tier-base:36000001",
-                zh="密音筒",
-                en="Sealed Tube",
-            ),
+            SEALED_TUBE,
             _record("声骸", "Echo", category="item"),
         ),
     )
@@ -897,14 +707,8 @@ def test_derived_version_title_is_a_reference_not_a_lock(tmp_path):
     translator = _service(
         tmp_path,
         (
-            TermRecord(
-                category="core_term",
-                source_file="Textmaps/multi_text/MultiText.json",
-                source_id="Advertising_VersionTitle_34",
-                text_key="Advertising_VersionTitle_34",
-                zh="测试标题丁",
-                en="Test Title Delta",
-            ),
+            TermRecord("core_term", "Textmaps/multi_text/MultiText.json", "Advertising_VersionTitle_34",
+                       "Advertising_VersionTitle_34", "测试标题丁", "Test Title Delta"),
         ),
     )
 
@@ -922,12 +726,7 @@ def test_context_request_without_reference_scope_omits_the_scope_block(tmp_path)
     translator = _service(tmp_path, (_record("今汐", "Jinhsi", table="a"),))
 
     locked = _lock(translator, "今汐登场。", to_chinese=False)
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-        context=_context(),
-    )
+    prompt = _prompt(locked, context=_context())
 
     assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
     assert "Reference occurrence ranges" not in prompt
@@ -969,11 +768,7 @@ def test_zh_en_locked_spans_carry_the_placeholder_protocol(tmp_path):
 
     locked = _lock(translator, "椿的红椿蕊很强。", to_chinese=False)
     assert len(locked.locks) == 1
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
 
     assert _ZH_EN_PLACEHOLDER_PROTOCOL in prompt
     assert _PLAIN_PLACEHOLDER_SENTENCE not in prompt
@@ -993,11 +788,7 @@ def test_zh_en_without_locked_spans_keeps_the_plain_prompt(tmp_path):
 
     locked = _lock(translator, "今汐登场。", to_chinese=False)
     assert locked.locks == ()
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        references=locked.references,
-    )
+    prompt = _prompt(locked)
 
     assert prompt == _PLAIN_PROMPT_ZH_EN
     assert _ZH_EN_PLACEHOLDER_PROTOCOL not in prompt
@@ -1010,11 +801,7 @@ def test_zh_en_html_mode_keeps_its_structural_placeholder_instruction(tmp_path):
     translator = _service(tmp_path, (_record("椿", "Camellya"),))
 
     locked = _lock(translator, "椿的红椿蕊很强。", to_chinese=False)
-    prompt = _system_prompt(
-        locked_text=locked.locked_text,
-        locks=locked.locks,
-        html_mode=True,
-    )
+    prompt = _prompt(locked, html_mode=True)
 
     assert _ZH_EN_PLACEHOLDER_PROTOCOL not in prompt
     assert _PLAIN_PLACEHOLDER_SENTENCE in prompt
