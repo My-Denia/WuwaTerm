@@ -15,9 +15,7 @@ import pytest
 
 from tests.test_api import (
     _TRANSLATION_EXACT_5_KEYS,
-    bearer,
     build_settings,
-    call,
     disable_llm,
     issue_device,
     run,
@@ -38,7 +36,6 @@ from wuwaterm.application import (
     service_capabilities,
     translate_request_async,
 )
-from wuwaterm.data_source import SourceProvenance
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.lookup import TermService
@@ -64,7 +61,7 @@ from wuwaterm.translation_plan import (
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, DeviceStore
 
-from tests.conftest import get, make_knowledge_db, make_terms_db, post, provenance
+from tests.conftest import get, make_knowledge_db, make_terms_db, post
 
 
 TERMS_RECORDS = (
@@ -76,12 +73,76 @@ TERMS_RECORDS = (
 )
 
 SOURCE_CHANGELIST = "200001"
+_EMPTY_PR = {"calls": [], "items": [], "knowledge_revisions": [], "truncated": False}
 
 
-def _provenance(
-    commit: str = "commit-k2-v1", game_version: str = "2.4"
-) -> SourceProvenance:
-    return provenance(commit, game_version, changelist=SOURCE_CHANGELIST)
+def _kb_cand(
+    entity_id: str,
+    surface: str,
+    zh: str,
+    en: str,
+    entity_type: str,
+    *,
+    gloss: str,
+    channel: str = "lexical_alias",
+    score: float = 0.95,
+    tier: str = "official_authoritative",
+) -> DomainKnowledgeCandidate:
+    return DomainKnowledgeCandidate(
+        entity_id=entity_id, source_surface=surface, zh=zh, en=en, entity_type=entity_type,
+        trust_tier=tier, retrieval_channel=channel, score=score, context_gloss=gloss,
+    )
+
+
+def _scoped_ref(
+    source: str,
+    zh: str,
+    en: str,
+    category: str,
+    start: int,
+    end: int,
+    *,
+    origin: str = "dictionary",
+    reason: str = "single_char_name_mention",
+) -> TermReference:
+    return TermReference(
+        source=source, zh=zh, en=en, category=category,
+        occurrences=(TermOccurrence(start=start, end=end, matched_text=source, model_start=start, model_end=end),),
+        origin=origin, reason=reason,
+    )
+
+
+def _large_snapshot(
+    n_calls: int,
+    n_items: int,
+    *,
+    rev: str | None = "b" * 64,
+    gloss: str = "G" * 800,
+    suffix: str = "",
+    call_indexes: tuple[int, ...] = (0, 1),
+) -> PromptReferencesSnapshot:
+    calls = tuple(
+        PromptReferenceCall(index=i, attempt_kind="initial", outcome="response_received", knowledge_revision=rev)
+        for i in range(n_calls)
+    )
+    items = tuple(
+        PromptReferenceItem(
+            kind="domain_knowledge",
+            source=f"表面{suffix}{i}",
+            zh=f"中文{suffix}{i}",
+            en=f"English{suffix}{i}",
+            entity_id=f"entity:{i}",
+            entity_type="lore",
+            trust_tier="official_authoritative",
+            retrieval_channel="fts5_trigram",
+            gloss=gloss,
+            call_indexes=call_indexes,
+        )
+        for i in range(n_items)
+    )
+    return PromptReferencesSnapshot(
+        calls=calls, items=items, knowledge_revisions=(rev,) if rev else (),
+    )
 
 
 def _create_terms_db(
@@ -257,78 +318,19 @@ def test_capability_prompt_references_independent_of_kb_and_llm(
 
 def test_build_translation_prompt_single_source_of_truth_and_identity_invariance():
     text = "欢迎椿与延奏释放，涉及冷凝与星声"
-    # Simulate locked term + global ref + multiple scoped refs + merged context/plan KB candidates
-    plan_kb_ok = DomainKnowledgeCandidate(
-        entity_id="element:glacio",
-        source_surface="冷凝",
-        zh="冷凝",
-        en="Glacio",
-        entity_type="element",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.95,
-        context_gloss="A" * 500,  # exceeds 400-scalar budget -> must be truncated identically
-    )
-    plan_kb_blocked_by_lock = DomainKnowledgeCandidate(
-        entity_id="item:astrite",
-        source_surface="星声",
-        zh="星声",
-        en="Astrite",
-        entity_type="item",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.99,
-        context_gloss="Should be dropped because 星声 is locked.",
-    )
-    ctx_kb = DomainKnowledgeCandidate(
-        entity_id="faction:midnight_rangers",
-        source_surface="夜归",
-        zh="夜归",
-        en="Midnight Rangers",
-        entity_type="faction",
-        trust_tier="official_derived",
-        retrieval_channel="fts5_trigram",
-        score=0.80,
-        context_gloss="Context candidate merged with plan candidates.",
-    )
+    plan_kb_ok = _kb_cand("element:glacio", "冷凝", "冷凝", "Glacio", "element", gloss="A" * 500)
+    plan_kb_blocked_by_lock = _kb_cand("item:astrite", "星声", "星声", "Astrite", "item", gloss="Should be dropped because 星声 is locked.", score=0.99)
+    ctx_kb = _kb_cand("faction:midnight_rangers", "夜归", "夜归", "Midnight Rangers", "faction", gloss="Context candidate merged with plan candidates.", channel="fts5_trigram", score=0.80, tier="official_derived")
     ctx = TranslationContext(domain_knowledge_candidates=(ctx_kb,))
     locked_text = "欢迎椿与延奏释放，涉及冷凝与__WUWA_TERM_0123456789abcdef_0000__"
-    scoped_camellya = TermReference(
-        source="椿",
-        zh="椿",
-        en="Camellya",
-        category="resonator",
-        occurrences=(
-            TermOccurrence(start=2, end=3, matched_text="椿", model_start=2, model_end=3),
-        ),
-        origin="dictionary",
-        reason="single_char_name_mention",
-    )
-    scoped_skill = TermReference(
-        source="延奏",
-        zh="延奏技能",
-        en="Outro Skill",
-        category="skill",
-        occurrences=(
-            TermOccurrence(start=4, end=6, matched_text="延奏", model_start=4, model_end=6),
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
-    global_ref = TermReference(
-        source="今汐",
-        zh="今汐",
-        en="Jinhsi",
-        category="resonator",
-    )
+    scoped_camellya = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
+    scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 4, 6, origin="scoped_skill_stem", reason="local_skill_action")
+    global_ref = TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator")
     plan = TranslationPlan(
-        source_text=text,
-        prepared_text=text,
-        locked_text=locked_text,
+        source_text=text, prepared_text=text, locked_text=locked_text,
         locks=(("__WUWA_TERM_0123456789abcdef_0000__", "星声", "Astrite"),),
         references=(global_ref, scoped_camellya, scoped_skill),
-        to_chinese=False,
-        context=ctx,
+        to_chinese=False, context=ctx,
         domain_knowledge_candidates=(plan_kb_ok, plan_kb_blocked_by_lock),
         knowledge_revision="a" * 64,
     )
@@ -474,42 +476,55 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     assert bad_ctx.status_code == 400
 
 
-def test_no_model_paths_return_empty_prompt_references(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("with_kb", [False, True], ids=["no-kb", "with-kb-never-queried"])
+def test_non_llm_paths_return_empty_prompt_references_without_querying_kb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_kb: bool
 ):
     db_path = tmp_path / "terms.db"
-    _create_terms_db(db_path)
+    terms_rev = _create_terms_db(db_path)
+    kb_path: Path | None = None
+    if with_kb:
+        kb_path = tmp_path / "knowledge.db"
+        _create_kb_db(kb_path, terms_db_revision=terms_rev)
     disable_llm(monkeypatch)
 
-    app, store, _ = _build_api_app(
-        tmp_path, db_path, lambda req: httpx.Response(500), kb_path=None
-    )
-    _, token = issue_device(store, "client")
+    app, store, kb_runtime = _build_api_app(tmp_path, db_path, lambda req: httpx.Response(500), kb_path=kb_path)
+    _, token = issue_device(store, "no-llm-client")
 
-    empty_pr = {
-        "calls": [],
-        "items": [],
-        "knowledge_revisions": [],
-        "truncated": False,
-    }
-    for payload, expected_kind in (
+    kb_queries = 0
+    if with_kb:
+        orig_with_rev, orig_cands = kb_runtime.query_candidates_with_revision, kb_runtime.query_candidates
+
+        def spy_with_rev(*args: Any, **kwargs: Any):
+            nonlocal kb_queries
+            kb_queries += 1
+            return orig_with_rev(*args, **kwargs)
+
+        def spy_cands(*args: Any, **kwargs: Any):
+            nonlocal kb_queries
+            kb_queries += 1
+            return orig_cands(*args, **kwargs)
+
+        monkeypatch.setattr(kb_runtime, "query_candidates_with_revision", spy_with_rev)
+        monkeypatch.setattr(kb_runtime, "query_candidates", spy_cands)
+
+    cases = [
         ({"text": "声骸", "include_prompt_references": True}, "exact"),
         ({"text": "shenghai", "include_prompt_references": True}, "fuzzy"),
         ({"text": "   ", "include_prompt_references": True}, "noop"),
-        (
-            {
-                "text": "今天使用了声骸",
-                "fallback": "dictionary",
-                "include_prompt_references": True,
-            },
-            "dictionary_fallback",
-        ),
-    ):
+        ({"text": "今天使用冷凝与声骸", "fallback": "dictionary", "include_prompt_references": True}, "dictionary_fallback"),
+    ]
+    if with_kb:
+        cases.append(({"protected": {"visible_segments": ["   ", "   "], "structures": [{"visible_context": ""}]}, "include_prompt_references": True}, "noop"))
+
+    for payload, expected_kind in cases:
         resp = post(app, "/v1/translations", payload, token=token)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["kind"] == expected_kind
-        assert body["prompt_references"] == empty_pr
+        assert body["prompt_references"] == _EMPTY_PR
+
+    assert kb_queries == 0
 
 
 def test_timeout_fallback_paragraph_repair_and_pre_transport_failure(
@@ -690,19 +705,11 @@ def test_long_text_kb_swap_between_calls_and_protected_fallback(
     )
     assert len(long_text) > 2000
 
-    resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": long_text,
-                "to": "en",
-                "allow_long_text": True,
-                "include_prompt_references": True,
-            },
-            headers=bearer(token),
-        )
+    resp = post(
+        app,
+        "/v1/translations",
+        {"text": long_text, "to": "en", "allow_long_text": True, "include_prompt_references": True},
+        token=token,
     )
     assert resp.status_code == 200, resp.text
     pr = resp.json()["prompt_references"]
@@ -711,69 +718,30 @@ def test_long_text_kb_swap_between_calls_and_protected_fallback(
     assert pr["calls"][1]["knowledge_revision"] == rev2_holder[0]
     assert pr["knowledge_revisions"] == [rev1, rev2_holder[0]]
 
-    # Protected translation + fallback to plain text
     prot_calls = 0
 
     def protected_fallback_handler(request: httpx.Request) -> httpx.Response:
         nonlocal prot_calls
         prot_calls += 1
         if prot_calls == 1:
-            # Drop HTML placeholder -> triggers protected_text_integrity -> fallback_to_plain
-            return httpx.Response(
-                200, json={"choices": [{"message": {"content": "missing structural placeholder"}}]}
-            )
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": "Jinhsi Glacio plain fallback"}}]}
-        )
+            return httpx.Response(200, json={"choices": [{"message": {"content": "missing structural placeholder"}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Jinhsi Glacio plain fallback"}}]})
 
-    app_p, store_p, _ = _build_api_app(
-        tmp_path / "prot", db_path, protected_fallback_handler, kb_path=kb_path
-    )
+    app_p, store_p, _ = _build_api_app(tmp_path / "prot", db_path, protected_fallback_handler, kb_path=kb_path)
     _, token_p = issue_device(store_p, "prot-client")
 
-    # Default protected keeps existing keys without prompt_references
-    prot_default = run(
-        call(
-            app_p,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": "今汐冷凝",
-                "to": "en",
-                "protected": {
-                    "visible_segments": ["今汐", "冷凝"],
-                    "structures": [{"visible_context": ""}],
-                    "fallback_to_plain": True,
-                },
-            },
-            headers=bearer(token_p),
-        )
-    )
-    assert prot_default.status_code == 200, prot_default.text
-    assert "prompt_references" not in prot_default.json()
+    prot_payload = {
+        "text": "今汐冷凝",
+        "to": "en",
+        "protected": {"visible_segments": ["今汐", "冷凝"], "structures": [{"visible_context": ""}], "fallback_to_plain": True},
+    }
+    prot_default = post(app_p, "/v1/translations", prot_payload, token=token_p)
+    assert prot_default.status_code == 200 and "prompt_references" not in prot_default.json()
     assert prot_default.json()["protected_used"] is False
 
-    # Opt-in protected + fallback records both call 0 (protected) and call 1 (plain fallback)
     prot_calls = 0
-    prot_opt = run(
-        call(
-            app_p,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": "今汐冷凝",
-                "to": "en",
-                "protected": {
-                    "visible_segments": ["今汐", "冷凝"],
-                    "structures": [{"visible_context": ""}],
-                    "fallback_to_plain": True,
-                },
-                "include_prompt_references": True,
-            },
-            headers=bearer(token_p),
-        )
-    )
-    assert prot_opt.status_code == 200, prot_opt.text
+    prot_opt = post(app_p, "/v1/translations", {**prot_payload, "include_prompt_references": True}, token=token_p)
+    assert prot_opt.status_code == 200
     prot_pr = prot_opt.json()["prompt_references"]
     assert len(prot_pr["calls"]) == 2
     assert prot_pr["calls"][0]["outcome"] == "response_received"
@@ -825,169 +793,56 @@ def test_concurrent_requests_isolated_and_no_logging_leak(
 
 
 def test_truncation_60kib_budget_and_oversized_translation_never_truncated():
-    # Build a large snapshot with many items + glosses
-    calls = tuple(
-        PromptReferenceCall(
-            index=i,
-            attempt_kind="initial",
-            outcome="response_received",
-            knowledge_revision="b" * 64,
-        )
-        for i in range(10)
-    )
-    items = tuple(
-        PromptReferenceItem(
-            kind="domain_knowledge",
-            source=f"表面词{i}",
-            zh=f"中文名{i}",
-            en=f"EnglishName{i}",
-            entity_id=f"entity:{i}",
-            entity_type="lore",
-            trust_tier="official_authoritative",
-            retrieval_channel="fts5_trigram",
-            gloss="G" * 800,
-            call_indexes=(0, 1),
-        )
-        for i in range(90)
-    )
-    snap = PromptReferencesSnapshot(
-        calls=calls,
-        items=items,
-        knowledge_revisions=("b" * 64,),
-        truncated=False,
-    )
+    snap = _large_snapshot(10, 90, suffix="词")
 
-    # 1. Ordinary translation total response <= 60 KiB
     base_response = {
-        "kind": "llm",
-        "text": "Normal translation output.",
-        "direction": "en",
-        "dictionary_miss": False,
-        "request_id": "req-123",
+        "kind": "llm", "text": "Normal translation output.", "direction": "en",
+        "dictionary_miss": False, "request_id": "req-123",
     }
-    projected = project_prompt_references(
-        snap,
-        base_response=base_response,
-        max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    )
+    projected = project_prompt_references(snap, base_response=base_response, max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES)
     full_payload = {**base_response, "prompt_references": projected}
-    wire = json.dumps(
-        full_payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    ).encode("utf-8")
+    wire = json.dumps(full_payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     assert len(wire) <= PROMPT_REFERENCES_MAX_RESPONSE_BYTES
-    assert projected["truncated"] is True
-    assert full_payload["text"] == "Normal translation output."
+    assert projected["truncated"] is True and full_payload["text"] == "Normal translation output."
 
-    # 2. Oversized ordinary translation (> 60 KiB text alone) -> empty records + truncated=True, text intact
     huge_text = "X" * (PROMPT_REFERENCES_MAX_RESPONSE_BYTES + 2048)
     oversized_base = {**base_response, "text": huge_text}
-    projected_over = project_prompt_references(
-        snap,
-        base_response=oversized_base,
-        max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    )
-    assert projected_over == {
-        "calls": [],
-        "items": [],
-        "knowledge_revisions": [],
-        "truncated": True,
-    }
+    assert project_prompt_references(snap, base_response=oversized_base, max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES) == {**_EMPTY_PR, "truncated": True}
     assert oversized_base["text"] == huge_text
 
-    # 3. Protected / long-text attachment cap <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES
-    projected_att = project_prompt_references(
-        snap,
-        max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
-    )
-    att_wire = json.dumps(
-        projected_att, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    ).encode("utf-8")
-    assert len(att_wire) <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES
-    assert projected_att["truncated"] is True
+    projected_att = project_prompt_references(snap, max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES)
+    att_wire = json.dumps(projected_att, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    assert len(att_wire) <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES and projected_att["truncated"] is True
 
 
 def test_scoped_competing_senses_unrendered_ambiguous_and_zero_kb_revision():
-    # Multiple scoped items (including NOT at: snippets and competing senses)
-    # plus an unrendered AmbiguousMention (exposure="off") and a KB candidate
-    # that is filtered out by lock collision (so knowledge_revision must be None).
     locked_text = "欢迎椿和红椿蕊，延奏释放后用__WUWA_TERM_0123456789abcdef_0000__"
-    scoped_camellya = TermReference(
-        source="椿",
-        zh="椿",
-        en="Camellya",
-        category="resonator",
-        occurrences=(
-            TermOccurrence(start=2, end=3, matched_text="椿", model_start=2, model_end=3),
-        ),
-        origin="dictionary",
-        reason="single_char_name_mention",
-    )
-    scoped_skill = TermReference(
-        source="延奏",
-        zh="延奏技能",
-        en="Outro Skill",
-        category="skill",
-        occurrences=(
-            TermOccurrence(start=8, end=10, matched_text="延奏", model_start=8, model_end=10),
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
-    competing_speaker = TermReference(
-        source="Tuner",
-        zh="调音师",
-        en="Tuner",
-        category="speaker",
-    )
-    competing_item = TermReference(
-        source="Tuner",
-        zh="调谐器",
-        en="Tuner",
-        category="item",
-    )
+    scoped_camellya = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
+    scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 8, 10, origin="scoped_skill_stem", reason="local_skill_action")
+    competing_speaker = TermReference(source="Tuner", zh="调音师", en="Tuner", category="speaker")
+    competing_item = TermReference(source="Tuner", zh="调谐器", en="Tuner", category="item")
     unrendered_ambiguous = AmbiguousMention(
-        source="椿",
-        zh="椿",
-        en="Camellya",
-        category="resonator",
+        source="椿", zh="椿", en="Camellya", category="resonator",
         occurrence=TermOccurrence(start=5, end=6, matched_text="椿", model_start=5, model_end=6),
         evaluation=ContextEvaluation(),
     )
-    blocked_kb = DomainKnowledgeCandidate(
-        entity_id="item:astrite",
-        source_surface="星声",
-        zh="星声",
-        en="Astrite",
-        entity_type="item",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.99,
-        context_gloss="Blocked by locked term.",
-    )
+    blocked_kb = _kb_cand("item:astrite", "星声", "星声", "Astrite", "item", gloss="Blocked by locked term.", score=0.99)
     plan = TranslationPlan(
         source_text="欢迎椿和红椿蕊，延奏释放后用星声",
         prepared_text="欢迎椿和红椿蕊，延奏释放后用星声",
         locked_text=locked_text,
         locks=(("__WUWA_TERM_0123456789abcdef_0000__", "星声", "Astrite"),),
         references=(competing_speaker, competing_item, scoped_camellya, scoped_skill),
-        to_chinese=False,
-        ambiguous=(unrendered_ambiguous,),
-        domain_knowledge_candidates=(blocked_kb,),
-        knowledge_revision="c" * 64,
+        to_chinese=False, ambiguous=(unrendered_ambiguous,),
+        domain_knowledge_candidates=(blocked_kb,), knowledge_revision="c" * 64,
     )
 
     built = build_translation_prompt(plan)
     sys_prompt = built.messages[0]["content"]
-    assert "NOT at:" in sys_prompt
-    assert "Domain knowledge background references" not in sys_prompt
-    # No KB candidate was written -> knowledge_revision MUST be None
+    assert "NOT at:" in sys_prompt and "Domain knowledge background references" not in sys_prompt
     assert built.rendered_references.knowledge_revision is None
-    assert not any(
-        item.kind == "domain_knowledge" for item in built.rendered_references.items
-    )
-    dict_items = [
-        item for item in built.rendered_references.items if item.kind == "dictionary_reference"
-    ]
+    assert not any(item.kind == "domain_knowledge" for item in built.rendered_references.items)
+    dict_items = [item for item in built.rendered_references.items if item.kind == "dictionary_reference"]
     assert [(i.source, i.zh, i.en, i.category) for i in dict_items] == [
         ("Tuner", "调音师", "Tuner", "speaker"),
         ("Tuner", "调谐器", "Tuner", "item"),
@@ -1139,143 +994,28 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
     assert "prompt_references" in r_on.json()
 
     # 2. Protected compat alias `protected_text` + noop protected
-    r_compat_off = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "protected_text": {
-                    "visible_segments": ["   ", "   "],
-                    "structures": [{"visible_context": ""}],
-                },
-            },
-            headers=bearer(token),
-        )
-    )
-    assert r_compat_off.status_code == 200
-    assert "prompt_references" not in r_compat_off.json()
-    assert "visible_segments" in r_compat_off.json()
-
-    r_compat_on = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "protected_text": {
-                    "visible_segments": ["   ", "   "],
-                    "structures": [{"visible_context": ""}],
-                },
-                "include_prompt_references": True,
-            },
-            headers=bearer(token),
-        )
-    )
-    assert r_compat_on.status_code == 200
-    assert r_compat_on.json()["prompt_references"] == {
-        "calls": [],
-        "items": [],
-        "knowledge_revisions": [],
-        "truncated": False,
+    compat_payload = {
+        "to": "en",
+        "protected_text": {"visible_segments": ["   ", "   "], "structures": [{"visible_context": ""}]},
     }
+    r_compat_off = post(app, "/v1/translations", compat_payload, token=token)
+    assert r_compat_off.status_code == 200
+    assert "prompt_references" not in r_compat_off.json() and "visible_segments" in r_compat_off.json()
+
+    r_compat_on = post(app, "/v1/translations", {**compat_payload, "include_prompt_references": True}, token=token)
+    assert r_compat_on.status_code == 200
+    assert r_compat_on.json()["prompt_references"] == _EMPTY_PR
 
     # 3. Ordinary translation whose translated text alone exceeds 60 KiB:
-    # text must NOT be truncated; prompt_references becomes empty + truncated=True.
     return_huge = True
     app.state.translation_cache.clear()
-    r_huge = post(
-        app,
-        "/v1/translations",
-        {"text": "今汐使用冷凝属性", "to": "en", "include_prompt_references": True},
-        token=token,
-    )
-    assert r_huge.status_code == 200, r_huge.text
+    r_huge = post(app, "/v1/translations", {"text": "今汐使用冷凝属性", "to": "en", "include_prompt_references": True}, token=token)
+    assert r_huge.status_code == 200
     huge_body = r_huge.json()
-    assert huge_body["text"] == huge_reply
-    assert huge_body["prompt_references"] == {
-        "calls": [],
-        "items": [],
-        "knowledge_revisions": [],
-        "truncated": True,
-    }
+    assert huge_body["text"] == huge_reply and huge_body["prompt_references"] == {**_EMPTY_PR, "truncated": True}
 
     # 4. request_trace stays clean (no prompt_references fields added)
-    trace = request_trace.RequestTrace()
-    fields = request_trace.completion_fields(trace)
-    assert "prompt_references" not in fields
-
-
-def test_non_llm_paths_never_query_kb_when_prompt_references_enabled(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    db_path = tmp_path / "terms.db"
-    kb_path = tmp_path / "knowledge.db"
-    terms_rev = _create_terms_db(db_path)
-    _create_kb_db(kb_path, terms_db_revision=terms_rev)
-    disable_llm(monkeypatch)
-
-    app, store, kb_runtime = _build_api_app(
-        tmp_path, db_path, lambda req: httpx.Response(500), kb_path=kb_path
-    )
-    _, token = issue_device(store, "no-llm-kb-client")
-
-    kb_queries = 0
-    orig_with_rev = kb_runtime.query_candidates_with_revision
-    orig_cands = kb_runtime.query_candidates
-
-    def spy_with_rev(*args: Any, **kwargs: Any):
-        nonlocal kb_queries
-        kb_queries += 1
-        return orig_with_rev(*args, **kwargs)
-
-    def spy_cands(*args: Any, **kwargs: Any):
-        nonlocal kb_queries
-        kb_queries += 1
-        return orig_cands(*args, **kwargs)
-
-    monkeypatch.setattr(kb_runtime, "query_candidates_with_revision", spy_with_rev)
-    monkeypatch.setattr(kb_runtime, "query_candidates", spy_cands)
-
-    empty_pr = {
-        "calls": [],
-        "items": [],
-        "knowledge_revisions": [],
-        "truncated": False,
-    }
-    cases = [
-        ({"text": "声骸", "include_prompt_references": True}, "exact"),
-        ({"text": "shenghai", "include_prompt_references": True}, "fuzzy"),
-        ({"text": "   ", "include_prompt_references": True}, "noop"),
-        (
-            {
-                "text": "今天使用冷凝与声骸",
-                "fallback": "dictionary",
-                "include_prompt_references": True,
-            },
-            "dictionary_fallback",
-        ),
-        (
-            {
-                "protected": {
-                    "visible_segments": ["   ", "   "],
-                    "structures": [{"visible_context": ""}],
-                },
-                "include_prompt_references": True,
-            },
-            "noop",
-        ),
-    ]
-    for payload, expected_kind in cases:
-        resp = post(app, "/v1/translations", payload, token=token)
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["kind"] == expected_kind
-        assert body["prompt_references"] == empty_pr
-
-    assert kb_queries == 0
+    assert "prompt_references" not in request_trace.completion_fields(request_trace.RequestTrace())
 
 
 def test_adversarial_emoji_quotes_utf8_byte_ceilings_ordinary_and_protected(
@@ -1283,118 +1023,42 @@ def test_adversarial_emoji_quotes_utf8_byte_ceilings_ordinary_and_protected(
 ):
     from fastapi.responses import JSONResponse
 
-    calls = tuple(
-        PromptReferenceCall(
-            index=i,
-            attempt_kind="initial",
-            outcome="response_received",
-            knowledge_revision="a" * 64,
-        )
-        for i in range(6)
-    )
     adversarial = '🔥🚀✨"quoted\\slash"\n'
-    items = tuple(
-        PromptReferenceItem(
-            kind="domain_knowledge",
-            source=f"表面{adversarial}{i}",
-            zh=f"中文{adversarial}{i}",
-            en=f"English{adversarial}{i}",
-            entity_id=f"entity:{i}",
-            entity_type="lore",
-            trust_tier="official_authoritative",
-            retrieval_channel="fts5_trigram",
-            gloss=adversarial * 24,
-            call_indexes=(0, 1, 2, 3, 4, 5),
-        )
-        for i in range(60)
-    )
-    snap = PromptReferencesSnapshot(
-        calls=calls,
-        items=items,
-        knowledge_revisions=("a" * 64,),
-    )
+    snap = _large_snapshot(6, 60, rev="a" * 64, gloss=adversarial * 24, suffix=adversarial, call_indexes=(0, 1, 2, 3, 4, 5))
 
-    # 1. Protected / long-text attachment strictly <= 32,768 UTF-8 bytes
-    projected_att = project_prompt_references(
-        snap,
-        max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
-    )
-    att_body_bytes = len(JSONResponse(content=projected_att).body)
-    assert att_body_bytes <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES
+    projected_att = project_prompt_references(snap, max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES)
+    assert len(JSONResponse(content=projected_att).body) <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES
     assert projected_att["truncated"] is True
 
-    # 2a. Ordinary translation with ~50 KiB emoji/quote text strictly <= 61,440 UTF-8 bytes
-    long_text = ('🔥"quoted\\text"译文' * 1900)
+    long_text = '🔥"quoted\\text"译文' * 1900
     base_response = {
-        "kind": "llm",
-        "text": long_text,
-        "direction": "en",
-        "dictionary_miss": False,
-        "request_id": "req-adversarial-utf8",
+        "kind": "llm", "text": long_text, "direction": "en",
+        "dictionary_miss": False, "request_id": "req-adversarial-utf8",
     }
-    projected_ord = project_prompt_references(
-        snap,
-        base_response=base_response,
-        max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    )
+    projected_ord = project_prompt_references(snap, base_response=base_response, max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES)
     full_payload = {**base_response, "prompt_references": projected_ord}
-    full_wire_bytes = len(JSONResponse(content=full_payload).body)
-    assert full_wire_bytes <= PROMPT_REFERENCES_MAX_RESPONSE_BYTES
-    assert full_payload["text"] == long_text
-    assert projected_ord["truncated"] is True
+    assert len(JSONResponse(content=full_payload).body) <= PROMPT_REFERENCES_MAX_RESPONSE_BYTES
+    assert full_payload["text"] == long_text and projected_ord["truncated"] is True
 
-    # 2b. Ordinary translation whose emoji/quote text alone exceeds 61,440 bytes:
-    # text is never truncated; prompt_references returns empty + truncated=True.
-    oversized_text = ('🔥"quoted\\text"译文' * 2400)
+    oversized_text = '🔥"quoted\\text"译文' * 2400
     oversized_base = {**base_response, "text": oversized_text}
-    projected_over = project_prompt_references(
-        snap,
-        base_response=oversized_base,
-        max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    )
-    assert projected_over == {
-        "calls": [],
-        "items": [],
-        "knowledge_revisions": [],
-        "truncated": True,
-    }
+    assert project_prompt_references(snap, base_response=oversized_base, max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES) == {**_EMPTY_PR, "truncated": True}
     assert oversized_base["text"] == oversized_text
 
-    # 3. End-to-end HTTP ordinary translation with near-ceiling emoji+quote reply
-    db_path = tmp_path / "terms.db"
-    kb_path = tmp_path / "knowledge.db"
+    db_path, kb_path = tmp_path / "terms.db", tmp_path / "knowledge.db"
     terms_rev = _create_terms_db(db_path)
     _create_kb_db(kb_path, terms_db_revision=terms_rev)
     _configure_llm(monkeypatch)
 
-    near_limit_reply = ('🔥"quoted\\reply"冷凝' * 2255)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": near_limit_reply}}]},
-        )
-
-    app, store, _ = _build_api_app(tmp_path, db_path, handler, kb_path=kb_path)
-    _, token = issue_device(store, "utf8-ceiling-client")
-    resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": "今汐使用冷凝与夜归属性",
-                "to": "en",
-                "include_prompt_references": True,
-            },
-            headers=bearer(token),
-        )
+    near_limit_reply = '🔥"quoted\\reply"冷凝' * 2255
+    app, store, _ = _build_api_app(
+        tmp_path, db_path, lambda req: httpx.Response(200, json={"choices": [{"message": {"content": near_limit_reply}}]}), kb_path=kb_path,
     )
-    assert resp.status_code == 200, resp.text
-    assert len(resp.content) <= PROMPT_REFERENCES_MAX_RESPONSE_BYTES
+    _, token = issue_device(store, "utf8-ceiling-client")
+    resp = post(app, "/v1/translations", {"text": "今汐使用冷凝与夜归属性", "to": "en", "include_prompt_references": True}, token=token)
+    assert resp.status_code == 200 and len(resp.content) <= PROMPT_REFERENCES_MAX_RESPONSE_BYTES
     body = resp.json()
-    assert body["text"] == near_limit_reply
-    assert body["prompt_references"]["truncated"] is True
+    assert body["text"] == near_limit_reply and body["prompt_references"]["truncated"] is True
 
 
 def test_scoped_references_truncated_at_render_match_system_prompt_exactly(
@@ -1403,39 +1067,9 @@ def test_scoped_references_truncated_at_render_match_system_prompt_exactly(
     from wuwaterm import translation_plan as tp
 
     locked_text = "欢迎椿与延奏释放，还有椿的另一义项"
-    scoped_sense_a = TermReference(
-        source="椿",
-        zh="椿",
-        en="Camellya",
-        category="resonator",
-        occurrences=(
-            TermOccurrence(start=2, end=3, matched_text="椿", model_start=2, model_end=3),
-        ),
-        origin="dictionary",
-        reason="single_char_name_mention",
-    )
-    scoped_sense_b = TermReference(
-        source="椿",
-        zh="椿",
-        en="Tsubaki",
-        category="speaker",
-        occurrences=(
-            TermOccurrence(start=2, end=3, matched_text="椿", model_start=2, model_end=3),
-        ),
-        origin="dictionary",
-        reason="single_char_name_mention",
-    )
-    scoped_skill = TermReference(
-        source="延奏",
-        zh="延奏技能",
-        en="Outro Skill",
-        category="skill",
-        occurrences=(
-            TermOccurrence(start=4, end=6, matched_text="延奏", model_start=4, model_end=6),
-        ),
-        origin="scoped_skill_stem",
-        reason="local_skill_action",
-    )
+    scoped_sense_a = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
+    scoped_sense_b = _scoped_ref("椿", "椿", "Tsubaki", "speaker", 2, 3)
+    scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 4, 6, origin="scoped_skill_stem", reason="local_skill_action")
 
     real_format_scoped = tp.format_scoped_reference_lines
 

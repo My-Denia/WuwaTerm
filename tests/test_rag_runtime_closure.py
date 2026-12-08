@@ -23,7 +23,6 @@ from tests.test_api import (
     _TRANSLATION_EXACT_5_KEYS,
     bearer,
     build_settings,
-    call,
     disable_llm,
     issue_device,
     run,
@@ -87,66 +86,12 @@ TERMS_RECORDS = (
 )
 
 KB_ENTITIES = (
-    EntitySpec(
-        "element:glacio",
-        "element",
-        "BinData/element.json",
-        "1",
-        "冷凝",
-        "Glacio",
-        "official_authoritative",
-        "Ice-aligned Resonator damage attribute.",
-    ),
-    EntitySpec(
-        "faction:midnight_rangers",
-        "faction",
-        "BinData/faction.json",
-        "2",
-        "夜归",
-        "Midnight Rangers",
-        "official_authoritative",
-        "Huanglong military defense corps.",
-    ),
-    EntitySpec(
-        "resonator:camellya",
-        "resonator",
-        "BinData/role/camellya.json",
-        "1603",
-        "椿",
-        "Camellya",
-        "official_authoritative",
-        "Black Shores Bloom Bearer resonator.",
-    ),
-    EntitySpec(
-        "resonator:encore",
-        "resonator",
-        "BinData/role/encore.json",
-        "1203",
-        "安可",
-        "Encore",
-        "official_authoritative",
-        "Black Shores Fusion resonator.",
-    ),
-    EntitySpec(
-        "mechanic:echo_system",
-        "mechanic",
-        "BinData/echo.json",
-        "3001",
-        "声骸系统",
-        "Echo",
-        "official_derived",
-        "Equipable Tacet Discord echo system.",
-    ),
-    EntitySpec(
-        "location:black_shores",
-        "location",
-        "BinData/area.json",
-        "103",
-        "黑海岸",
-        "Black Shores",
-        "official_authoritative",
-        "Secretive island organization.",
-    ),
+    EntitySpec("element:glacio", "element", "BinData/element.json", "1", "冷凝", "Glacio", "official_authoritative", "Ice-aligned Resonator damage attribute."),
+    EntitySpec("faction:midnight_rangers", "faction", "BinData/faction.json", "2", "夜归", "Midnight Rangers", "official_authoritative", "Huanglong military defense corps."),
+    EntitySpec("resonator:camellya", "resonator", "BinData/role/camellya.json", "1603", "椿", "Camellya", "official_authoritative", "Black Shores Bloom Bearer resonator."),
+    EntitySpec("resonator:encore", "resonator", "BinData/role/encore.json", "1203", "安可", "Encore", "official_authoritative", "Black Shores Fusion resonator."),
+    EntitySpec("mechanic:echo_system", "mechanic", "BinData/echo.json", "3001", "声骸系统", "Echo", "official_derived", "Equipable Tacet Discord echo system."),
+    EntitySpec("location:black_shores", "location", "BinData/area.json", "103", "黑海岸", "Black Shores", "official_authoritative", "Secretive island organization."),
 )
 
 KB_ALIASES = (
@@ -157,13 +102,7 @@ KB_ALIASES = (
 )
 
 KB_RELATIONS = (
-    RelationSpec(
-        "resonator:camellya",
-        "belongs_to",
-        "location:black_shores",
-        "BinData/role/camellya.json",
-        "Role_1603_Faction",
-    ),
+    RelationSpec("resonator:camellya", "belongs_to", "location:black_shores", "BinData/role/camellya.json", "Role_1603_Faction"),
 )
 
 
@@ -199,6 +138,34 @@ def _create_knowledge_db(
         commit=commit,
         game_version=game_version,
     )
+
+
+def _kb_app(
+    tmp_path: Path,
+    terms_db: Path,
+    kb_path: Path,
+    *,
+    name: str = "meta reader",
+    scopes: list[str] | None = None,
+    **overrides: Any,
+):
+    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path, **overrides)
+    store = DeviceStore(settings.device_db_path)
+    store.initialize()
+    app = create_app(settings, device_store=store)
+    _, token = issue_device(store, name, [SCOPE_META] if scopes is None else scopes)
+    return app, store, token
+
+
+def _assert_kb_capability(app: Any, token: str, *, expected: bool) -> list[str]:
+    caps_resp = get(app, "/v1/capabilities", token=token)
+    assert caps_resp.status_code == 200
+    caps_list = caps_resp.json()["capabilities"]
+    meta_resp = get(app, "/v1/meta", headers={**bearer(token), "X-WuwaTerm-Meta-Features": "capabilities-v1"})
+    assert meta_resp.status_code == 200
+    assert meta_resp.json()["capabilities"] == caps_list
+    assert (CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_list) is expected
+    return caps_list
 
 
 def _mock_llm_app(
@@ -488,25 +455,17 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     )
     _, token_no_kb = issue_device(store_no_kb, "tg-no-kb")
 
-    resp_no_kb = run(
-        call(
-            app_no_kb,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "protected": {
-                    "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
-                    "structures": [
-                        {"visible_context": ""},
-                        {"visible_context": ""},
-                        {"visible_context": ""},
-                        {"visible_context": ""},
-                    ],
-                },
+    resp_no_kb = post(
+        app_no_kb,
+        "/v1/translations",
+        {
+            "to": "en",
+            "protected": {
+                "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
+                "structures": [{"visible_context": ""}] * 4,
             },
-            headers=bearer(token_no_kb),
-        )
+        },
+        token=token_no_kb,
     )
     assert resp_no_kb.status_code == 200, resp_no_kb.text
     assert len(base_captured) == 1
@@ -536,25 +495,22 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     )
     _, token_kb = issue_device(store_kb, "tg-kb")
 
-    prot_resp = run(
-        call(
-            app_kb,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "protected_text": {
-                    "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
-                    "structures": [
-                        {"original": "<b data-tag='椿'>", "visible_context": ""},
-                        {"original": "</b>", "visible_context": ""},
-                        {"original": "<i>", "visible_context": ""},
-                        {"original": "</i>", "visible_context": ""},
-                    ],
-                },
+    prot_resp = post(
+        app_kb,
+        "/v1/translations",
+        {
+            "to": "en",
+            "protected_text": {
+                "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
+                "structures": [
+                    {"original": "<b data-tag='椿'>", "visible_context": ""},
+                    {"original": "</b>", "visible_context": ""},
+                    {"original": "<i>", "visible_context": ""},
+                    {"original": "</i>", "visible_context": ""},
+                ],
             },
-            headers=bearer(token_kb),
-        )
+        },
+        token=token_kb,
     )
     assert prot_resp.status_code == 200, prot_resp.text
     prot_body = prot_resp.json()
@@ -617,21 +573,18 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     # 4. retrieval_mode="off" disables KB retrieval even when KB is mounted;
     # retrieval_mode="lexical" works when mounted and fails closed when unmounted;
     # retrieval_mode="hybrid" always fails closed with 400 invalid_request.
-    off_resp = run(
-        call(
-            app_kb,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "context": {"retrieval_mode": "off"},
-                "protected": {
-                    "visible_segments": ["", "夜归", "释放了冷凝。"],
-                    "structures": [{"visible_context": ""}, {"visible_context": ""}],
-                },
+    off_resp = post(
+        app_kb,
+        "/v1/translations",
+        {
+            "to": "en",
+            "context": {"retrieval_mode": "off"},
+            "protected": {
+                "visible_segments": ["", "夜归", "释放了冷凝。"],
+                "structures": [{"visible_context": ""}, {"visible_context": ""}],
             },
-            headers=bearer(token_kb),
-        )
+        },
+        token=token_kb,
     )
     assert off_resp.status_code == 200, off_resp.text
     assert DOMAIN_KNOWLEDGE_HEADER not in kb_captured[-1]["messages"][0]["content"]
@@ -967,14 +920,10 @@ def test_knowledge_query_filters_categories_before_top_k_truncation(
         source_provenance=_test_provenance(),
     )
 
-    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    _, meta_token = issue_device(store, "meta reader", [SCOPE_META])
-    app = create_app(settings, device_store=store)
+    app, _, token = _kb_app(tmp_path, terms_db, kb_path)
 
     # Alias-channel hit past 39 higher-ranked distractors with top_k=1.
-    resp = post(app, "/v1/knowledge/query", {"query": "星环共鸣", "top_k": 1, "categories": ["boss"]}, token=meta_token)
+    resp = post(app, "/v1/knowledge/query", {"query": "星环共鸣", "top_k": 1, "categories": ["boss"]}, token=token)
     assert resp.status_code == 200, resp.text
     hits = resp.json()["hits"]
     assert len(hits) == 1
@@ -985,10 +934,7 @@ def test_knowledge_query_filters_categories_before_top_k_truncation(
 
     # FTS5-channel gloss/surface match past 39 distractors with top_k=1.
     fts_resp = post(
-        app,
-        "/v1/knowledge/query",
-        {"query": "Ring Resonant", "top_k": 1, "categories": ["boss"]},
-        token=meta_token,
+        app, "/v1/knowledge/query", {"query": "Ring Resonant", "top_k": 1, "categories": ["boss"]}, token=token,
     )
     assert fts_resp.status_code == 200, fts_resp.text
     fts_hits = fts_resp.json()["hits"]
@@ -1003,8 +949,7 @@ def test_missing_required_table_and_query_error_withdraw_capability(
     terms_db = tmp_path / "terms.db"
     rev = _create_terms_db(terms_db)
 
-    # 1. Missing required retrieval table (`kb_aliases` dropped): rejected at open/status,
-    # never advertised as knowledge-retrieval-v1, and /v1/knowledge/query returns 503.
+    # 1. Missing required retrieval table (`kb_aliases` dropped): rejected at open/status.
     broken_dir = tmp_path / "missing_table_case"
     broken_dir.mkdir()
     broken_kb = broken_dir / "knowledge.db"
@@ -1013,89 +958,41 @@ def test_missing_required_table_and_query_error_withdraw_capability(
         conn.execute("DROP TABLE kb_aliases")
         conn.commit()
 
-    broken_settings = build_settings(broken_dir, terms_db, knowledge_db_path=broken_kb)
-    broken_store = DeviceStore(broken_settings.device_db_path)
-    broken_store.initialize()
-    _, broken_token = issue_device(broken_store, "meta reader", [SCOPE_META])
-    broken_app = create_app(broken_settings, device_store=broken_store)
-
+    broken_app, _, broken_token = _kb_app(broken_dir, terms_db, broken_kb)
     assert broken_app.state.knowledge_runtime.status(broken_app.state.term_service).available is False
-    broken_caps = get(broken_app, "/v1/capabilities", token=broken_token)
-    assert broken_caps.status_code == 200
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in broken_caps.json()["capabilities"]
-
-    broken_meta = get(
-        broken_app,
-        "/v1/meta",
-        headers={**bearer(broken_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
-    )
-    assert broken_meta.status_code == 200
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in broken_meta.json()["capabilities"]
-
+    _assert_kb_capability(broken_app, broken_token, expected=False)
     broken_query = post(broken_app, "/v1/knowledge/query", {"query": "夜归"}, token=broken_token)
     assert broken_query.status_code == 503
     assert broken_query.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
 
-    # 2. Runtime SQLite query error closes reader and withdraws knowledge-retrieval-v1
-    # until the underlying knowledge.db file changes.
+    # 2. Runtime SQLite query error closes reader and withdraws capability until file changes.
     live_dir = tmp_path / "query_error_case"
     live_dir.mkdir()
     live_kb = live_dir / "knowledge.db"
     _create_knowledge_db(live_kb, terms_db_revision=rev)
 
-    live_settings = build_settings(live_dir, terms_db, knowledge_db_path=live_kb)
-    live_store = DeviceStore(live_settings.device_db_path)
-    live_store.initialize()
-    _, live_token = issue_device(live_store, "meta reader", [SCOPE_META])
-    live_app = create_app(live_settings, device_store=live_store)
+    live_app, _, live_token = _kb_app(live_dir, terms_db, live_kb)
+    _assert_kb_capability(live_app, live_token, expected=True)
 
-    # Healthy initially.
-    caps_before = get(live_app, "/v1/capabilities", token=live_token)
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_before.json()["capabilities"]
-
-    # Inject a persistent SQLite query failure on the cached reader.
     cached_reader = live_app.state.knowledge_runtime._reader
     assert cached_reader is not None
-
-    def _boom(*_args, **_kwargs):
-        raise sqlite3.DatabaseError("simulated corrupt b-tree")
-
-    monkeypatch.setattr(cached_reader, "query_with_evidence", _boom)
+    monkeypatch.setattr(cached_reader, "query_with_evidence", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.DatabaseError("simulated corrupt b-tree")))
 
     failed_query = post(live_app, "/v1/knowledge/query", {"query": "夜归"}, token=live_token)
     assert failed_query.status_code == 503
     assert failed_query.json()["error"]["code"] == ERROR_KNOWLEDGE_UNAVAILABLE
-
-    # Capability must now be withdrawn immediately on both /v1/capabilities and opt-in /v1/meta.
     assert live_app.state.knowledge_runtime.status(live_app.state.term_service).available is False
-    caps_after = get(live_app, "/v1/capabilities", token=live_token)
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_after.json()["capabilities"]
-    meta_after = get(
-        live_app,
-        "/v1/meta",
-        headers={**bearer(live_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"},
-    )
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in meta_after.json()["capabilities"]
+    _assert_kb_capability(live_app, live_token, expected=False)
 
-    # Replacing knowledge.db with a fresh valid file clears the failure and restores capability.
+    # Replacing knowledge.db with a fresh valid file restores capability.
     _create_knowledge_db(
         live_kb,
         terms_db_revision=rev,
         extra_entities=(
-            EntitySpec(
-                "location:septimont",
-                "location",
-                "BinData/area.json",
-                "299",
-                "七丘",
-                "Septimont",
-                "official_authoritative",
-                "Arena city-state.",
-            ),
+            EntitySpec("location:septimont", "location", "BinData/area.json", "299", "七丘", "Septimont", "official_authoritative", "Arena city-state."),
         ),
     )
-    caps_recovered = get(live_app, "/v1/capabilities", token=live_token)
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_recovered.json()["capabilities"]
+    _assert_kb_capability(live_app, live_token, expected=True)
     recovered_query = post(live_app, "/v1/knowledge/query", {"query": "七丘"}, token=live_token)
     assert recovered_query.status_code == 200
     assert any(hit["en"] == "Septimont" for hit in recovered_query.json()["hits"])
@@ -1249,66 +1146,12 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
     rev = _create_terms_db(terms_db, commit="commit-k1", game_version="3.1")
 
     entities = [
-        EntitySpec(
-            "location:black_shores",
-            "location",
-            "BinData/area.json",
-            "103",
-            "黑海岸",
-            "Black Shores",
-            "official_authoritative",
-            "Secretive island organization.",
-        ),
-        EntitySpec(
-            "resonator:camellya",
-            "resonator",
-            "BinData/role/camellya.json",
-            "1603",
-            "椿华",
-            "Camellya",
-            "official_authoritative",
-            "Bloom Bearer of the Black Shores.",
-        ),
-        EntitySpec(
-            "faction:midnight_rangers",
-            "faction",
-            "BinData/faction.json",
-            "2",
-            "夜归",
-            "Midnight Rangers",
-            "official_authoritative",
-            "Huanglong frontier defense legion.",
-        ),
-        EntitySpec(
-            "weapon:broadblade",
-            "weapon",
-            "BinData/weapon.json",
-            "401",
-            "苍鳞千嶂",
-            "Verdant Summit",
-            "official_authoritative",
-            "Signature broadblade of the vanguard general.",
-        ),
-        EntitySpec(
-            "element:glacio",
-            "element",
-            "BinData/element.json",
-            "1",
-            "冷凝",
-            "Glacio",
-            "official_authoritative",
-            "Crystalline frost resonance attribute.",
-        ),
-        EntitySpec(
-            "lore:starlight_archive",
-            "lore",
-            "BinData/lore.json",
-            "901",
-            "星辉秘录",
-            "Starlight Archive",
-            "official_derived",
-            "Ancient celestial observatory chronicle about nebula resonance.",
-        ),
+        EntitySpec("location:black_shores", "location", "BinData/area.json", "103", "黑海岸", "Black Shores", "official_authoritative", "Secretive island organization."),
+        EntitySpec("resonator:camellya", "resonator", "BinData/role/camellya.json", "1603", "椿华", "Camellya", "official_authoritative", "Bloom Bearer of the Black Shores."),
+        EntitySpec("faction:midnight_rangers", "faction", "BinData/faction.json", "2", "夜归", "Midnight Rangers", "official_authoritative", "Huanglong frontier defense legion."),
+        EntitySpec("weapon:broadblade", "weapon", "BinData/weapon.json", "401", "苍鳞千嶂", "Verdant Summit", "official_authoritative", "Signature broadblade of the vanguard general."),
+        EntitySpec("element:glacio", "element", "BinData/element.json", "1", "冷凝", "Glacio", "official_authoritative", "Crystalline frost resonance attribute."),
+        EntitySpec("lore:starlight_archive", "lore", "BinData/lore.json", "901", "星辉秘录", "Starlight Archive", "official_derived", "Ancient celestial observatory chronicle about nebula resonance."),
     ]
     aliases = [
         AliasSpec("faction:midnight_rangers", "夜归", "zh", "canonical", "official_authoritative"),
@@ -1316,38 +1159,15 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
         AliasSpec("element:glacio", "Glacio", "en", "canonical", "official_authoritative"),
     ]
     relations = [
-        # Anchor pair 1: black_shores <-> camellya
-        RelationSpec(
-            "resonator:camellya",
-            "belongs_to",
-            "location:black_shores",
-            "BinData/role/camellya.json",
-            "Role_1603_Faction",
-        ),
-        # Anchor pair 2: midnight_rangers <-> broadblade
-        RelationSpec(
-            "weapon:broadblade",
-            "used_by_faction",
-            "faction:midnight_rangers",
-            "BinData/weapon.json",
-            "Wpn_401_Faction",
-        ),
+        RelationSpec("resonator:camellya", "belongs_to", "location:black_shores", "BinData/role/camellya.json", "Role_1603_Faction"),
+        RelationSpec("weapon:broadblade", "used_by_faction", "faction:midnight_rangers", "BinData/weapon.json", "Wpn_401_Faction"),
     ]
     create_knowledge_database(
-        kb_path,
-        entities=entities,
-        aliases=aliases,
-        contexts=[],
-        relations=relations,
-        terms_db_revision=rev,
-        source_provenance=_test_provenance(commit="commit-k1", game_version="3.1"),
+        kb_path, entities=entities, aliases=aliases, contexts=[], relations=relations,
+        terms_db_revision=rev, source_provenance=_test_provenance(commit="commit-k1", game_version="3.1"),
     )
 
-    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    app = create_app(settings, device_store=store)
-    _, token = issue_device(store, "k1-meta", [SCOPE_META])
+    app, _, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-meta")
 
     # 1. Mixed CJK + English + emoji + leading whitespace + multi-channel + graph boost isolation.
     raw_query = "  \t🌟 黑海岸 Camellya 夜归 Glacio  "
@@ -1455,125 +1275,30 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
     kb_path = tmp_path / "knowledge.db"
     rev = _create_terms_db(terms_db, commit="commit-batch", game_version="3.2")
 
-    # Five entities: E0 has 25 contexts and 25 relations (bidirectional), E1..E3 have 1 each, E4 has 0.
     entities = [
-        EntitySpec(
-            f"resonator:e{i}",
-            "resonator",
-            f"BinData/role/e{i}.json",
-            str(100 + i),
-            f"共鸣者{i}号",
-            f"ResonatorUnit{i}",
-            "official_authoritative",
-            f"Unit {i} gloss.",
-        )
+        EntitySpec(f"resonator:e{i}", "resonator", f"BinData/role/e{i}.json", str(100 + i), f"共鸣者{i}号", f"ResonatorUnit{i}", "official_authoritative", f"Unit {i} gloss.")
         for i in range(5)
+    ] + [
+        EntitySpec(f"item:rel{j:02d}", "item", "BinData/item.json", str(2000 + j), f"关联物品{j:02d}", f"RelatedItem{j:02d}", "official_derived", "")
+        for j in range(25)
     ]
-    # Extra target entities for E0's 25 relations so FK constraints pass.
-    for j in range(25):
-        entities.append(
-            EntitySpec(
-                f"item:rel{j:02d}",
-                "item",
-                "BinData/item.json",
-                str(2000 + j),
-                f"关联物品{j:02d}",
-                f"RelatedItem{j:02d}",
-                "official_derived",
-                "",
-            )
-        )
 
-    long_zh = "甲" * 200  # > 160 scalars
-    long_en = "E" * 400  # > 320 scalars
-    short_zh = "乙" * 160  # == 160 scalars (not truncated)
-    short_en = "A" * 320  # == 320 scalars (not truncated)
+    long_zh, long_en = "甲" * 200, "E" * 400
+    short_zh, short_en = "乙" * 160, "A" * 320
 
     contexts = [
-        ContextSpec(
-            "resonator:e0",
-            "01_long",
-            "BinData/role/e0.json",
-            "k_000",
-            long_zh,
-            long_en,
-        ),
-        ContextSpec(
-            "resonator:e0",
-            "02_exact",
-            "BinData/role/e0.json",
-            "k_001",
-            short_zh,
-            short_en,
-        ),
-        *(
-            ContextSpec(
-                "resonator:e0",
-                f"03_extra_{k:02d}",
-                "BinData/role/e0.json",
-                f"k_{k + 2:03d}",
-                f"多余中文{k}",
-                f"Extra English {k}",
-            )
-            for k in range(23)
-        ),
-        *(
-            ContextSpec(
-                f"resonator:e{i}",
-                "profile",
-                f"BinData/role/e{i}.json",
-                f"p_{i}",
-                f"角色{i}简介",
-                f"Profile for unit {i}",
-            )
-            for i in range(1, 4)
-        ),
+        ContextSpec("resonator:e0", "01_long", "BinData/role/e0.json", "k_000", long_zh, long_en),
+        ContextSpec("resonator:e0", "02_exact", "BinData/role/e0.json", "k_001", short_zh, short_en),
+        *(ContextSpec("resonator:e0", f"03_extra_{k:02d}", "BinData/role/e0.json", f"k_{k + 2:03d}", f"多余中文{k}", f"Extra English {k}") for k in range(23)),
+        *(ContextSpec(f"resonator:e{i}", "profile", f"BinData/role/e{i}.json", f"p_{i}", f"角色{i}简介", f"Profile for unit {i}") for i in range(1, 4)),
     ]
 
     relations = [
-        # E0 has 12 outgoing and 13 incoming relations.
-        *(
-            RelationSpec(
-                "resonator:e0",
-                "uses_item",
-                f"item:rel{j:02d}",
-                "BinData/role/e0.json",
-                f"ev_out_{j:02d}",
-            )
-            for j in range(12)
-        ),
-        *(
-            RelationSpec(
-                f"item:rel{j:02d}",
-                "referenced_by",
-                "resonator:e0",
-                "BinData/item.json",
-                f"ev_in_{j:02d}",
-            )
-            for j in range(12, 25)
-        ),
-        # E1 has 1 outgoing and 1 incoming relation to verify bidirectional output.
-        RelationSpec(
-            "resonator:e1",
-            "equips",
-            "item:rel00",
-            "BinData/role/e1.json",
-            "ev_e1_out",
-        ),
-        RelationSpec(
-            "item:rel01",
-            "belongs_to_unit",
-            "resonator:e1",
-            "BinData/item.json",
-            "ev_e1_in",
-        ),
-        RelationSpec(
-            "resonator:e2",
-            "equips",
-            "item:rel02",
-            "BinData/role/e2.json",
-            "ev_e2_out",
-        ),
+        *(RelationSpec("resonator:e0", "uses_item", f"item:rel{j:02d}", "BinData/role/e0.json", f"ev_out_{j:02d}") for j in range(12)),
+        *(RelationSpec(f"item:rel{j:02d}", "referenced_by", "resonator:e0", "BinData/item.json", f"ev_in_{j:02d}") for j in range(12, 25)),
+        RelationSpec("resonator:e1", "equips", "item:rel00", "BinData/role/e1.json", "ev_e1_out"),
+        RelationSpec("item:rel01", "belongs_to_unit", "resonator:e1", "BinData/item.json", "ev_e1_in"),
+        RelationSpec("resonator:e2", "equips", "item:rel02", "BinData/role/e2.json", "ev_e2_out"),
     ]
 
     create_knowledge_database(
@@ -1671,106 +1396,15 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
         runtime.close()
 
 
-def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _make_synthetic_query_result(
+    terms_rev: str,
+    *,
+    prefix: str,
+    gloss_fn: Any,
+    with_evidence: bool = True,
+    emoji_mult: int = 0,
+    kb_rev: str = "a" * 64,
 ):
-    disable_llm(monkeypatch)
-    terms_db = tmp_path / "terms.db"
-    kb_path = tmp_path / "knowledge.db"
-    rev1 = _create_terms_db(terms_db, commit="commit-swap-v1", game_version="3.3")
-
-    # Build 10 hits with worst-case oversized fields (> 48 KiB before trimming).
-    entities: list[EntitySpec] = []
-    contexts: list[ContextSpec] = []
-    relations: list[RelationSpec] = []
-    for i in range(10):
-        eid = f"resonator:huge_{i:02d}"
-        token = f"MaxToken{i:02d}"
-        entities.append(
-            EntitySpec(
-                eid,
-                "resonator",
-                "BinData/role/" + ("path_" * 40) + f"{i}.json",
-                "SID_" + ("9" * 160) + f"_{i}",
-                f"超长名{i:02d}共鸣者实体",
-                f"{token} Resonator",
-                "official_authoritative",
-                f"Gloss{i:02d} " + ("星" * 170),
-            )
-        )
-        for c in range(2):
-            contexts.append(
-                ContextSpec(
-                    eid,
-                    f"ctx_{c}",
-                    "BinData/ctx/" + ("seg_" * 40) + f"{c}.json",
-                    f"key_{i}_{c}_" + ("k" * 150),
-                    "🌟" * 170,
-                    "🔥" * 340,
-                )
-            )
-    for j in range(3):
-        target_id = f"item:target_{j}"
-        entities.append(
-            EntitySpec(
-                target_id,
-                "item",
-                "BinData/item/" + ("dir_" * 40) + f"{j}.json",
-                f"T_{j}",
-                "目标" + ("雪" * 180),
-                "Target " + ("W" * 240),
-                "official_derived",
-                "",
-            )
-        )
-        for i in range(10):
-            relations.append(
-                RelationSpec(
-                    f"resonator:huge_{i:02d}",
-                    "rel_" + ("r" * 80) + f"_{j}",
-                    target_id,
-                    "BinData/rel/" + ("src_" * 40) + f"{j}.json",
-                    f"ev_{i}_{j}_" + ("e" * 150),
-                )
-            )
-
-    create_knowledge_database(
-        kb_path,
-        entities=entities,
-        aliases=[],
-        contexts=contexts,
-        relations=relations,
-        terms_db_revision=rev1,
-        source_provenance=_test_provenance(commit="commit-swap-v1", game_version="3.3"),
-    )
-
-    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    app = create_app(settings, device_store=store)
-    _, token = issue_device(store, "k1-worst", [SCOPE_META])
-
-    query_all_10 = " ".join(f"MaxToken{i:02d}" for i in range(10))
-    resp = post(app, "/v1/knowledge/query", {"query": query_all_10, "top_k": 10}, token=token)
-    assert resp.status_code == 200, resp.text
-    assert len(resp.content) <= 48 * 1024
-    body = resp.json()
-    assert len(body["hits"]) == 10  # Progressive trimming must NEVER delete hits.
-    assert all(h["lock_eligible"] is False for h in body["hits"])
-
-    # Verify progressive order: relations are trimmed from lowest-ranked hit first.
-    # For a smaller top_k that only slightly exceeds 48 KiB, higher-ranked hits retain
-    # contexts/relations while lower-ranked hits are trimmed first.
-    rel_counts = [len(h["relations"]) for h in body["hits"]]
-    ctx_counts = [len(h["contexts"]) for h in body["hits"]]
-    assert rel_counts == sorted(rel_counts, reverse=True)
-    assert ctx_counts == sorted(ctx_counts, reverse=True)
-    # If any hit still has a context, no lower-ranked hit may retain a relation.
-    if any(c > 0 for c in ctx_counts):
-        assert all(r == 0 for r in rel_counts)
-
-    # Also verify Stage 3 (gloss trimming) under an absolute worst-case synthetic
-    # 10-hit payload with 4-byte emoji and quotes in every dynamic field.
     from wuwaterm.knowledge_db import (
         KnowledgeContextSnippet,
         KnowledgeMatchReason,
@@ -1779,133 +1413,136 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
         KnowledgeSourceProvenance,
     )
     from wuwaterm.knowledge_runtime import DomainKnowledgeQueryResult
+
+    hits = tuple(
+        KnowledgeQueryHit(
+            entity_id=f"{prefix}:{i}:" + ("🌟" * (40 * emoji_mult) if emoji_mult else ""),
+            source_surface=f"s{i}_" + ("🌟" * (120 * emoji_mult) if emoji_mult else f"Unit{i:02d}"),
+            zh=f"中{i}_" + ("🌟" * (120 * emoji_mult) if emoji_mult else f"单位{i:02d}"),
+            en=f"En{i}_" + ('"' * (200 * emoji_mult) if emoji_mult else f"Unit{i:02d}"),
+            entity_type="resonator_" + ("🌟" * (20 * emoji_mult) if emoji_mult else "base"),
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0 - i * 0.01,
+            context_gloss=gloss_fn(i),
+            source_file="BinData/" + ("🌟" * (80 * emoji_mult) if emoji_mult else f"role/s_{i}.json"),
+            source_id=f"ID_{i}_" + ("🌟" * (40 * emoji_mult) if emoji_mult else str(i)),
+            match_reason=KnowledgeMatchReason(
+                primary_channel="lexical_alias",
+                channels=("lexical_alias", "short_ngram", "fts5_trigram") if with_evidence else ("lexical_alias",),
+                evidence_kind="surface",
+                matched_spans=tuple((k * 2, k * 2 + 1) for k in range(20 if emoji_mult == 1 else 30)) if emoji_mult else ((0, 12),),
+                graph_boosted=bool(emoji_mult),
+                anchor_entity_ids=tuple(f"anc:{k}:" + ("🌟" * (40 * emoji_mult)) for k in range(10 if emoji_mult == 1 else 15)) if emoji_mult else (),
+            ),
+            contexts=tuple(
+                KnowledgeContextSnippet(f"k{c}", "BinData/c.json", f"tk_{i}_{c}", "🌟" * 160, "🔥" * 320, True)
+                for c in range(2)
+            ) if with_evidence else (),
+            relations=tuple(
+                KnowledgeRelationEvidence(f"rel_{r}", "outgoing", f"rel:{r}", "🌟" * 120, "🔥" * 200, "BinData/r.json", f"ek_{r}")
+                for r in range(3)
+            ) if with_evidence else (),
+            lock_eligible=False,
+        )
+        for i in range(10)
+    )
+    prov = KnowledgeSourceProvenance(
+        source_profile="🌟" * (60 * emoji_mult) if emoji_mult else "arikatsu",
+        source_commit="🌟" * (60 * emoji_mult) if emoji_mult else "commit-stage3",
+        source_game_version="🌟" * (60 * emoji_mult) if emoji_mult else "3.3",
+        source_resource_version="🌟" * (60 * emoji_mult) if emoji_mult else "3.3.0",
+        source_changelist="🌟" * (60 * emoji_mult) if emoji_mult else "100001",
+        terms_db_revision=terms_rev,
+    )
+    return DomainKnowledgeQueryResult(knowledge_revision=kb_rev, mode_used="lexical", source_provenance=prov, hits=hits)
+
+
+def _write_swap_kb(
+    path: Path,
+    rev: str,
+    *,
+    source_file: str,
+    sid: str,
+    zh: str,
+    gloss: str,
+    commit: str,
+) -> None:
+    create_knowledge_database(
+        path,
+        entities=[EntitySpec("resonator:swap_target", "resonator", source_file, sid, zh, "SwapTarget", "official_authoritative", gloss)],
+        aliases=[],
+        contexts=[],
+        relations=[],
+        terms_db_revision=rev,
+        source_provenance=_test_provenance(commit=commit, game_version="3.5"),
+    )
+
+
+def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    disable_llm(monkeypatch)
+    terms_db = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev1 = _create_terms_db(terms_db, commit="commit-swap-v1", game_version="3.3")
+
+    entities = [
+        EntitySpec(
+            f"resonator:huge_{i:02d}", "resonator", "BinData/role/" + ("path_" * 40) + f"{i}.json",
+            "SID_" + ("9" * 160) + f"_{i}", f"超长名{i:02d}共鸣者实体", f"MaxToken{i:02d} Resonator",
+            "official_authoritative", f"Gloss{i:02d} " + ("星" * 170),
+        )
+        for i in range(10)
+    ] + [
+        EntitySpec(f"item:target_{j}", "item", "BinData/item/" + ("dir_" * 40) + f"{j}.json", f"T_{j}", "目标" + ("雪" * 180), "Target " + ("W" * 240), "official_derived", "")
+        for j in range(3)
+    ]
+    contexts = [
+        ContextSpec(f"resonator:huge_{i:02d}", f"ctx_{c}", "BinData/ctx/" + ("seg_" * 40) + f"{c}.json", f"key_{i}_{c}_" + ("k" * 150), "🌟" * 170, "🔥" * 340)
+        for i in range(10) for c in range(2)
+    ]
+    relations = [
+        RelationSpec(f"resonator:huge_{i:02d}", "rel_" + ("r" * 80) + f"_{j}", f"item:target_{j}", "BinData/rel/" + ("src_" * 40) + f"{j}.json", f"ev_{i}_{j}_" + ("e" * 150))
+        for j in range(3) for i in range(10)
+    ]
+
+    create_knowledge_database(
+        kb_path, entities=entities, aliases=[], contexts=contexts, relations=relations,
+        terms_db_revision=rev1, source_provenance=_test_provenance(commit="commit-swap-v1", game_version="3.3"),
+    )
+
+    app, _, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-worst")
+    query_all_10 = " ".join(f"MaxToken{i:02d}" for i in range(10))
+    resp = post(app, "/v1/knowledge/query", {"query": query_all_10, "top_k": 10}, token=token)
+    assert resp.status_code == 200 and len(resp.content) <= 48 * 1024
+    body = resp.json()
+    assert len(body["hits"]) == 10 and all(h["lock_eligible"] is False for h in body["hits"])
+
+    rel_counts = [len(h["relations"]) for h in body["hits"]]
+    ctx_counts = [len(h["contexts"]) for h in body["hits"]]
+    assert rel_counts == sorted(rel_counts, reverse=True)
+    assert ctx_counts == sorted(ctx_counts, reverse=True)
+    if any(c > 0 for c in ctx_counts):
+        assert all(r == 0 for r in rel_counts)
+
     from wuwaterm_api.schemas import (
         KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
         _build_bounded_knowledge_query_response,
         _knowledge_response_wire_bytes,
     )
 
-    adversarial_hits = tuple(
-        KnowledgeQueryHit(
-            entity_id=f"adv:{i}:" + ("🌟" * 40),
-            source_surface=f's{i}"' + ("🌟" * 120),
-            zh=f"中{i}" + ("🌟" * 120),
-            en=f"En{i}" + ('"' * 200),
-            entity_type="resonator_" + ("🌟" * 20),
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0 - i * 0.01,
-            context_gloss=f"G{i}_" + ("🔥" * 240),
-            source_file="BinData/" + ("🌟" * 80),
-            source_id=f"ID_{i}_" + ("🌟" * 40),
-            match_reason=KnowledgeMatchReason(
-                primary_channel="lexical_alias",
-                channels=("lexical_alias", "short_ngram", "fts5_trigram"),
-                evidence_kind="surface",
-                matched_spans=tuple((k * 2, k * 2 + 1) for k in range(20)),
-                graph_boosted=True,
-                anchor_entity_ids=tuple(f"anc:{k}:" + ("🌟" * 40) for k in range(10)),
-            ),
-            contexts=tuple(
-                KnowledgeContextSnippet(
-                    context_kind=f"k{c}",
-                    source_file="BinData/c.json",
-                    text_key=f"tk_{i}_{c}",
-                    zh_text="🌟" * 160,
-                    en_text="🔥" * 320,
-                    truncated=True,
-                )
-                for c in range(2)
-            ),
-            relations=tuple(
-                KnowledgeRelationEvidence(
-                    relation_type=f"rel_{r}",
-                    direction="outgoing",
-                    related_entity_id=f"rel:{r}",
-                    related_zh="🌟" * 120,
-                    related_en="🔥" * 200,
-                    source_file="BinData/r.json",
-                    evidence_key=f"ek_{r}",
-                )
-                for r in range(3)
-            ),
-            lock_eligible=False,
-        )
-        for i in range(10)
-    )
-    adversarial_result = DomainKnowledgeQueryResult(
-        knowledge_revision="a" * 64,
-        mode_used="lexical",
-        source_provenance=KnowledgeSourceProvenance(
-            source_profile="🌟" * 60,
-            source_commit="🌟" * 60,
-            source_game_version="🌟" * 60,
-            source_resource_version="🌟" * 60,
-            source_changelist="🌟" * 60,
-            terms_db_revision=rev1,
-        ),
-        hits=adversarial_hits,
-    )
+    adversarial_result = _make_synthetic_query_result(rev1, prefix="adv", gloss_fn=lambda i: f"G{i}_" + ("🔥" * 240), emoji_mult=1)
     bounded = _build_bounded_knowledge_query_response("req-adv-test", adversarial_result)
     assert len(bounded.hits) == 10
     assert _knowledge_response_wire_bytes(bounded) <= KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES
-    assert all(h.relations == [] for h in bounded.hits)
-    assert all(h.contexts == [] for h in bounded.hits)
-    assert all(h.lock_eligible is False for h in bounded.hits)
-    assert [h.score for h in bounded.hits] == [h.score for h in adversarial_hits]
+    assert all(h.relations == [] and h.contexts == [] and h.lock_eligible is False for h in bounded.hits)
+    assert [h.score for h in bounded.hits] == [h.score for h in adversarial_result.hits]
 
-    # Trigger Stage 3 explicitly on normal-sized fields: gloss trimmed from
-    # lowest-ranked hit upward while higher-ranked hits keep full gloss and all
-    # 10 hits stay intact without touching legacy fields.
-    normal_hits = tuple(
-        KnowledgeQueryHit(
-            entity_id=f"resonator:stage3_{i:02d}",
-            source_surface=f"Stage3Unit{i:02d}",
-            zh=f"三阶段单位{i:02d}",
-            en=f"Stage3Unit{i:02d}",
-            entity_type="resonator",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0 - i * 0.01,
-            context_gloss=f"Gloss{i:02d} " + ("星" * 180),
-            source_file=f"BinData/role/s3_{i}.json",
-            source_id=str(300 + i),
-            match_reason=KnowledgeMatchReason(
-                primary_channel="lexical_alias",
-                channels=("lexical_alias",),
-                evidence_kind="surface",
-                matched_spans=((0, 12),),
-                graph_boosted=False,
-                anchor_entity_ids=(),
-            ),
-            contexts=(),
-            relations=(),
-            lock_eligible=False,
-        )
-        for i in range(10)
-    )
-    normal_result = DomainKnowledgeQueryResult(
-        knowledge_revision="a" * 64,
-        mode_used="lexical",
-        source_provenance=KnowledgeSourceProvenance(
-            source_profile="arikatsu",
-            source_commit="commit-stage3",
-            source_game_version="3.3",
-            source_resource_version="3.3.0",
-            source_changelist="100001",
-            terms_db_revision=rev1,
-        ),
-        hits=normal_hits,
-    )
-    full_normal = _build_bounded_knowledge_query_response(
-        "req-stage3-full", normal_result, max_response_bytes=10**9
-    )
+    normal_result = _make_synthetic_query_result(rev1, prefix="stage3", gloss_fn=lambda i: f"Gloss{i:02d} " + ("星" * 180), with_evidence=False)
+    full_normal = _build_bounded_knowledge_query_response("req-stage3-full", normal_result, max_response_bytes=10**9)
     gloss_trimmed_budget = _knowledge_response_wire_bytes(full_normal) - 1200
-    stage3 = _build_bounded_knowledge_query_response(
-        "req-stage3-trim",
-        normal_result,
-        max_response_bytes=gloss_trimmed_budget,
-    )
+    stage3 = _build_bounded_knowledge_query_response("req-stage3-trim", normal_result, max_response_bytes=gloss_trimmed_budget)
     assert len(stage3.hits) == 10
     assert _knowledge_response_wire_bytes(stage3) <= gloss_trimmed_budget
     assert stage3.hits[0].context_gloss == full_normal.hits[0].context_gloss
@@ -1989,64 +1626,20 @@ def test_knowledge_runtime_atomic_open_retries_on_replace_between_hash_and_reade
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     import hashlib
-
     import wuwaterm.knowledge_runtime as kr_mod
     from wuwaterm.knowledge_runtime import KnowledgeRuntime
 
     terms_db = tmp_path / "terms.db"
     rev = _create_terms_db(terms_db, commit="commit-v1", game_version="3.5")
+    kb_path, kb_v2, kb_v3 = tmp_path / "knowledge.db", tmp_path / "knowledge.v2.db", tmp_path / "knowledge.v3.db"
+    _write_swap_kb(kb_path, rev, source_file="BinData/v1.json", sid="1", zh="旧版共鸣者", gloss="v1 gloss", commit="commit-open-v1")
+    _write_swap_kb(kb_v2, rev, source_file="BinData/v2.json", sid="2", zh="新版共鸣者", gloss="v2 gloss", commit="commit-open-v2")
+    _write_swap_kb(kb_v3, rev, source_file="BinData/v3.json", sid="3", zh="三版共鸣者", gloss="v3 gloss", commit="commit-open-v3")
 
-    kb_path = tmp_path / "knowledge.db"
-    kb_v2 = tmp_path / "knowledge.v2.db"
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                "resonator:swap_target",
-                "resonator",
-                "BinData/v1.json",
-                "1",
-                "旧版共鸣者",
-                "SwapTarget",
-                "official_authoritative",
-                "v1 gloss",
-            )
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_test_provenance(commit="commit-open-v1", game_version="3.5"),
-    )
-    create_knowledge_database(
-        kb_v2,
-        entities=[
-            EntitySpec(
-                "resonator:swap_target",
-                "resonator",
-                "BinData/v2.json",
-                "2",
-                "新版共鸣者",
-                "SwapTarget",
-                "official_authoritative",
-                "v2 gloss",
-            )
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_test_provenance(commit="commit-open-v2", game_version="3.5"),
-    )
-    v1_sha = hashlib.sha256(kb_path.read_bytes()).hexdigest()
-    v2_sha = hashlib.sha256(kb_v2.read_bytes()).hexdigest()
-    assert v1_sha != v2_sha
+    v1_sha, v2_sha, v3_sha = (hashlib.sha256(p.read_bytes()).hexdigest() for p in (kb_path, kb_v2, kb_v3))
+    assert v1_sha != v2_sha and v3_sha != v2_sha
 
     service = TermService(terms_db)
-
-    # Window A: atomic os.replace happens right after hashing v1 and before opening
-    # KnowledgeBaseReader. Runtime must detect the inode/stat change, discard the
-    # torn open, retry, and return v2's digest paired with v2's content.
     real_reader_cls = kr_mod.KnowledgeBaseReader
     swapped_a = False
 
@@ -2061,47 +1654,17 @@ def test_knowledge_runtime_atomic_open_retries_on_replace_between_hash_and_reade
     runtime_a = KnowledgeRuntime(kb_path)
     try:
         res_a = runtime_a.query_domain_knowledge(service, "SwapTarget", top_k=1)
-        assert swapped_a is True
-        assert res_a.knowledge_revision == v2_sha
+        assert swapped_a is True and res_a.knowledge_revision == v2_sha
         assert res_a.source_provenance.source_commit == "commit-open-v2"
         assert res_a.hits[0].source_file == "BinData/v2.json"
     finally:
         runtime_a.close()
 
-    # Window B: atomic os.replace happens right AFTER KnowledgeBaseReader opens v2
-    # (before post-open os.stat). Runtime must close the old reader, retry, and
-    # converge cleanly on v3 without mixing v2's digest and v3's reader.
-    kb_v3 = tmp_path / "knowledge.v3.db"
-    create_knowledge_database(
-        kb_v3,
-        entities=[
-            EntitySpec(
-                "resonator:swap_target",
-                "resonator",
-                "BinData/v3.json",
-                "3",
-                "三版共鸣者",
-                "SwapTarget",
-                "official_authoritative",
-                "v3 gloss",
-            )
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_test_provenance(commit="commit-open-v3", game_version="3.5"),
-    )
-    v3_sha = hashlib.sha256(kb_v3.read_bytes()).hexdigest()
-    assert v3_sha != v2_sha
-
     swapped_b = False
 
     def _reader_with_post_swap(path: Path, *, expected_terms_db_revision: str):
         nonlocal swapped_b
-        instance = real_reader_cls(
-            path, expected_terms_db_revision=expected_terms_db_revision
-        )
+        instance = real_reader_cls(path, expected_terms_db_revision=expected_terms_db_revision)
         if not swapped_b:
             swapped_b = True
             os.replace(kb_v3, path)
@@ -2111,8 +1674,7 @@ def test_knowledge_runtime_atomic_open_retries_on_replace_between_hash_and_reade
     runtime_b = KnowledgeRuntime(kb_path)
     try:
         res_b = runtime_b.query_domain_knowledge(service, "SwapTarget", top_k=1)
-        assert swapped_b is True
-        assert res_b.knowledge_revision == v3_sha
+        assert swapped_b is True and res_b.knowledge_revision == v3_sha
         assert res_b.source_provenance.source_commit == "commit-open-v3"
         assert res_b.hits[0].source_file == "BinData/v3.json"
     finally:
@@ -2127,111 +1689,36 @@ def test_knowledge_query_preserves_long_legacy_fields_under_48kib_and_caps_over_
     kb_path = tmp_path / "knowledge.db"
     rev = _create_terms_db(terms_db, commit="commit-long-alias", game_version="3.5")
 
-    long_alias = "长别名验证" + ("甲" * 135)  # 140 Unicode scalars (> 120)
-    long_en = "ExtendedOfficialTitle " + ("Word " * 45).strip()  # > 200 scalars
+    long_alias = "长别名验证" + ("甲" * 135)
+    long_en = "ExtendedOfficialTitle " + ("Word " * 45).strip()
     create_knowledge_database(
         kb_path,
-        entities=[
-            EntitySpec(
-                "lore:long_alias_entity",
-                "lore",
-                "BinData/lore/long_alias.json",
-                "7001",
-                "长别名本体",
-                long_en,
-                "official_authoritative",
-                "Detailed official gloss that stays untouched below 48 KiB.",
-            )
-        ],
-        aliases=[
-            AliasSpec(
-                "lore:long_alias_entity",
-                long_alias,
-                "zh",
-                "title_alias",
-                "official_authoritative",
-            )
-        ],
+        entities=[EntitySpec("lore:long_alias_entity", "lore", "BinData/lore/long_alias.json", "7001", "长别名本体", long_en, "official_authoritative", "Detailed official gloss that stays untouched below 48 KiB.")],
+        aliases=[AliasSpec("lore:long_alias_entity", long_alias, "zh", "title_alias", "official_authoritative")],
         contexts=[],
         relations=[],
         terms_db_revision=rev,
         source_provenance=_test_provenance(commit="commit-long-alias", game_version="3.5"),
     )
 
-    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    app = create_app(settings, device_store=store)
-    _, token = issue_device(store, "k1-long-alias", [SCOPE_META])
-
+    app, _, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-long-alias")
     raw_query = f"  {long_alias}  "
     resp = post(app, "/v1/knowledge/query", {"query": raw_query, "top_k": 5}, token=token)
-    assert resp.status_code == 200, resp.text
-    assert len(resp.content) < 48 * 1024
+    assert resp.status_code == 200 and len(resp.content) < 48 * 1024
     hits = resp.json()["hits"]
     assert len(hits) == 1
     hit = hits[0]
-    assert hit["source_surface"] == long_alias
-    assert len(hit["source_surface"]) == 140
+    assert hit["source_surface"] == long_alias and len(hit["source_surface"]) == 140
     assert hit["en"] == long_en
-    spans = hit["match_reason"]["matched_spans"]
-    assert spans
-    assert [raw_query[sp["start"] : sp["end"]] for sp in spans] == [long_alias]
+    assert [raw_query[sp["start"] : sp["end"]] for sp in hit["match_reason"]["matched_spans"]] == [long_alias]
 
-    # Verify Stage 4 last-resort fallback guarantees <= 48 KiB even when 10 hits
-    # have multi-kilobyte legacy fields and zero contexts/relations/gloss.
-    from wuwaterm.knowledge_db import (
-        KnowledgeMatchReason,
-        KnowledgeQueryHit,
-        KnowledgeSourceProvenance,
-    )
-    from wuwaterm.knowledge_runtime import DomainKnowledgeQueryResult
     from wuwaterm_api.schemas import (
         KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES,
         _build_bounded_knowledge_query_response,
         _knowledge_response_wire_bytes,
     )
 
-    mega_hits = tuple(
-        KnowledgeQueryHit(
-            entity_id=f"mega:{i}:" + ("🌟" * 200),
-            source_surface=f"surf_{i}_" + ("🌟" * 1000),
-            zh=f"中_{i}_" + ("🌟" * 1000),
-            en=f"En_{i}_" + ('"' * 1000),
-            entity_type="type_" + ("🌟" * 200),
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0 - i * 0.01,
-            context_gloss="",
-            source_file="BinData/" + ("🌟" * 500),
-            source_id="SID_" + ("🌟" * 500),
-            match_reason=KnowledgeMatchReason(
-                primary_channel="lexical_alias",
-                channels=("lexical_alias",),
-                evidence_kind="surface",
-                matched_spans=tuple((k * 2, k * 2 + 1) for k in range(30)),
-                graph_boosted=True,
-                anchor_entity_ids=tuple(f"anc:{k}:" + ("🌟" * 200) for k in range(15)),
-            ),
-            contexts=(),
-            relations=(),
-            lock_eligible=False,
-        )
-        for i in range(10)
-    )
-    mega_res = DomainKnowledgeQueryResult(
-        knowledge_revision="c" * 64,
-        mode_used="lexical",
-        source_provenance=KnowledgeSourceProvenance(
-            source_profile="🌟" * 500,
-            source_commit="🌟" * 500,
-            source_game_version="🌟" * 500,
-            source_resource_version="🌟" * 500,
-            source_changelist="🌟" * 500,
-            terms_db_revision=rev,
-        ),
-        hits=mega_hits,
-    )
+    mega_res = _make_synthetic_query_result(rev, prefix="mega", gloss_fn=lambda _i: "", with_evidence=False, emoji_mult=9, kb_rev="c" * 64)
     bounded_mega = _build_bounded_knowledge_query_response("req-mega", mega_res)
     assert len(bounded_mega.hits) == 10
     assert _knowledge_response_wire_bytes(bounded_mega) <= KNOWLEDGE_QUERY_MAX_RESPONSE_BYTES

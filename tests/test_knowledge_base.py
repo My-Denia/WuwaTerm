@@ -415,6 +415,74 @@ def _build_synthetic_wutheringdata(root: Path) -> Path:
     return root
 
 
+def _ent(
+    entity_id: str,
+    entity_type: str,
+    zh: str,
+    en: str,
+    *,
+    src: str = "BinData/weapon/weaponconf.json",
+    sid: str = "1",
+    gloss: str = "",
+) -> EntitySpec:
+    return EntitySpec(
+        entity_id=entity_id,
+        entity_type=entity_type,
+        source_file=src,
+        source_id=sid,
+        zh=zh,
+        en=en,
+        context_gloss=gloss,
+    )
+
+
+def _create_kb(
+    tmp_path: Path,
+    name: str,
+    entities: list[EntitySpec],
+    *,
+    rev: str = "a" * 64,
+    aliases: list[AliasSpec] = (),
+    relations: list[RelationSpec] = (),
+) -> tuple[Path, str]:
+    kb_path = tmp_path / name
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=aliases,
+        contexts=[],
+        relations=relations,
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+    )
+    return kb_path, rev
+
+
+def _cand(
+    entity_id: str = "resonator:1603",
+    source_surface: str = "椿",
+    *,
+    zh: str = "椿",
+    en: str = "Camellya",
+    entity_type: str = "resonator",
+    trust_tier: str = "official_authoritative",
+    retrieval_channel: str = "short_ngram",
+    score: float = 1.0,
+    **kwargs: Any,
+) -> DomainKnowledgeCandidate:
+    return DomainKnowledgeCandidate(
+        entity_id=entity_id,
+        source_surface=source_surface,
+        zh=zh,
+        en=en,
+        entity_type=entity_type,
+        trust_tier=trust_tier,
+        retrieval_channel=retrieval_channel,
+        score=score,
+        **kwargs,
+    )
+
+
 def _synthetic_kb(tmp_path: Path, *, atomic: bool = False):
     """The fixture tree, a terms.db built from it, and a knowledge.db bound to that revision.
 
@@ -443,40 +511,18 @@ def test_terms_db_revision_matches_lookup_identity(tmp_path: Path):
 def test_kb_aliases_lock_eligible_check_constraint_and_candidate_isolation(tmp_path: Path):
     # (a) Runtime isolation on DomainKnowledgeCandidate
     with pytest.raises(ValueError, match="lock_eligible must always be False"):
-        DomainKnowledgeCandidate(
-            entity_id="resonator:1603",
-            source_surface="椿",
-            zh="椿",
-            en="Camellya",
-            entity_type="resonator",
-            trust_tier="official_authoritative",
-            retrieval_channel="short_ngram",
-            score=1.0,
-            lock_eligible=True,  # type: ignore[arg-type]
-        )
+        _cand(lock_eligible=True)  # type: ignore[arg-type]
 
-    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
+    _data_dir, _terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 
     # (a) SQLite hard CHECK(lock_eligible = 0) refuses both INSERT and UPDATE
     with closing(sqlite3.connect(kb_path)) as conn:
         conn.execute("PRAGMA foreign_keys = ON;")
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
-                """
-                INSERT INTO kb_aliases(
-                  entity_id, alias_surface, alias_norm, lang, alias_kind,
-                  trust_tier, lock_eligible
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    "resonator:1402",
-                    "非法锁词",
-                    "非法锁词",
-                    "zh",
-                    "manual",
-                    "official_authoritative",
-                    1,
-                ),
+                "INSERT INTO kb_aliases(entity_id, alias_surface, alias_norm, lang, alias_kind, trust_tier, lock_eligible) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("resonator:1402", "非法锁词", "非法锁词", "zh", "manual", "official_authoritative", 1),
             )
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("UPDATE kb_aliases SET lock_eligible = 1")
@@ -722,70 +768,26 @@ def test_pure_selection_gate_conflicts_and_budgets():
     assert not is_single_cjk_char("A")
 
     candidates = [
-        DomainKnowledgeCandidate(
-            entity_id="resonator:1603",
-            source_surface="椿",
-            zh="椿",
-            en="Camellya",
-            entity_type="resonator",
-            trust_tier="official_authoritative",
-            retrieval_channel="short_ngram",
-            score=0.95,
-            context_gloss="红椿共鸣者",
-        ),
-        DomainKnowledgeCandidate(
-            entity_id="element:1",
-            source_surface="冷凝",
-            zh="冷凝",
-            en="Glacio",
-            entity_type="element",
-            trust_tier="official_authoritative",
-            retrieval_channel="short_ngram",
-            score=0.90,
-            context_gloss="寒冰属性" * 20,
-        ),
-        DomainKnowledgeCandidate(
-            entity_id="term:850086",
-            source_surface="夜归",
-            zh="夜归",
-            en="Midnight Rangers",
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=0.88,
-            context_gloss="守卫今州的军队",
-        ),
+        _cand("resonator:1603", "椿", zh="椿", en="Camellya", score=0.95, context_gloss="红椿共鸣者"),
+        _cand("element:1", "冷凝", zh="冷凝", en="Glacio", entity_type="element", score=0.90, context_gloss="寒冰属性" * 20),
+        _cand("term:850086", "夜归", zh="夜归", en="Midnight Rangers", entity_type="term", retrieval_channel="lexical_alias", score=0.88, context_gloss="守卫今州的军队"),
     ]
 
     # Locked/reference conflict drops 冷凝 and 夜归
     filtered = select_domain_knowledge_candidates(
-        "欢迎椿使用冷凝技能加入夜归",
-        candidates,
-        locked_surfaces=("冷凝",),
-        reference_surfaces=("Midnight Rangers",),
+        "欢迎椿使用冷凝技能加入夜归", candidates, locked_surfaces=("冷凝",), reference_surfaces=("Midnight Rangers",),
     )
     assert [c.entity_id for c in filtered] == ["resonator:1603"]
 
     # Span-covered conflict drops 冷凝 when only covered by locked superstring 冷凝伤害
-    span_filtered = select_domain_knowledge_candidates(
-        "提升冷凝伤害效果",
-        candidates,
-        locked_surfaces=("冷凝伤害",),
-    )
+    span_filtered = select_domain_knowledge_candidates("提升冷凝伤害效果", candidates, locked_surfaces=("冷凝伤害",))
     assert not any(c.entity_id == "element:1" for c in span_filtered)
 
     # Budget truncation: default max_candidates=8 and max_scalars=400
     many = [
-        DomainKnowledgeCandidate(
-            entity_id=f"term:{i}",
-            source_surface=f"术语{i:02d}",
-            zh=f"术语{i:02d}",
-            en=f"Term {i:02d}",
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="fts5_trigram",
-            score=1.0 - i * 0.01,
-            context_gloss="说明文字" * 25,
+        _cand(
+            f"term:{i}", f"术语{i:02d}", zh=f"术语{i:02d}", en=f"Term {i:02d}",
+            entity_type="term", retrieval_channel="fts5_trigram", score=1.0 - i * 0.01, context_gloss="说明文字" * 25,
         )
         for i in range(15)
     ]
@@ -838,61 +840,17 @@ def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
 
 def test_edge_validation_and_error_paths(tmp_path: Path):
     # DomainKnowledgeCandidate validation errors
-    with pytest.raises(ValueError, match="non-empty"):
-        DomainKnowledgeCandidate(
-            entity_id="",
-            source_surface="椿",
-            zh="椿",
-            en="Camellya",
-            entity_type="resonator",
-            trust_tier="official_authoritative",
-            retrieval_channel="short_ngram",
-            score=1.0,
-        )
-    with pytest.raises(ValueError, match="trust_tier"):
-        DomainKnowledgeCandidate(
-            entity_id="resonator:1",
-            source_surface="椿",
-            zh="椿",
-            en="Camellya",
-            entity_type="resonator",
-            trust_tier="untrusted",  # type: ignore[arg-type]
-            retrieval_channel="short_ngram",
-            score=1.0,
-        )
-    with pytest.raises(ValueError, match="retrieval_channel"):
-        DomainKnowledgeCandidate(
-            entity_id="resonator:1",
-            source_surface="椿",
-            zh="椿",
-            en="Camellya",
-            entity_type="resonator",
-            trust_tier="official_authoritative",
-            retrieval_channel="magic",  # type: ignore[arg-type]
-            score=1.0,
-        )
+    for overrides, pattern in (
+        ({"entity_id": ""}, "non-empty"),
+        ({"entity_id": "resonator:1", "trust_tier": "untrusted"}, "trust_tier"),
+        ({"entity_id": "resonator:1", "retrieval_channel": "magic"}, "retrieval_channel"),
+    ):
+        with pytest.raises(ValueError, match=pattern):
+            _cand(**overrides)
 
     # Empty text / zero budget / duplicate pair / oversized core
-    c1 = DomainKnowledgeCandidate(
-        entity_id="term:1",
-        source_surface="冷凝",
-        zh="冷凝",
-        en="Glacio",
-        entity_type="element",
-        trust_tier="official_derived",
-        retrieval_channel="short_ngram",
-        score=0.9,
-    )
-    c_dup_pair = DomainKnowledgeCandidate(
-        entity_id="term:2",
-        source_surface="冷凝",
-        zh="冷凝",
-        en="Glacio",
-        entity_type="element",
-        trust_tier="community_curated",
-        retrieval_channel="lexical_alias",
-        score=0.8,
-    )
+    c1 = _cand("term:1", "冷凝", zh="冷凝", en="Glacio", entity_type="element", trust_tier="official_derived", score=0.9)
+    c_dup_pair = _cand("term:2", "冷凝", zh="冷凝", en="Glacio", entity_type="element", trust_tier="community_curated", retrieval_channel="lexical_alias", score=0.8)
     assert select_domain_knowledge_candidates("", [c1]) == ()
     assert select_domain_knowledge_candidates("冷凝", [c1], max_candidates=0) == ()
     assert select_domain_knowledge_candidates("冷凝", [c1], max_scalars=3) == ()
@@ -976,59 +934,20 @@ def test_edge_validation_and_error_paths(tmp_path: Path):
 
 def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     # Finding 1a: "心大人今天心情很好" with locked "心大人" must not emit "心"
-    # (occ 1 is a name_mention but covered by lock; occ 2 is uncovered but ordinary_word).
-    hsin_candidate = DomainKnowledgeCandidate(
-        entity_id="resonator:1699",
-        source_surface="心",
-        zh="心",
-        en="Hsin",
-        entity_type="resonator",
-        trust_tier="official_authoritative",
-        retrieval_channel="short_ngram",
-        score=0.95,
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "心大人今天心情很好",
-            [hsin_candidate],
-            locked_surfaces=("心大人",),
-        )
-        == ()
-    )
+    hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
+    assert select_domain_knowledge_candidates("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)) == ()
 
     # Finding 1b: case/whitespace-normalized span coverage blocks "Iron Forge"
-    # when "Ancient IRON FORGE" is locked.
-    forge_candidate = DomainKnowledgeCandidate(
-        entity_id="area:900",
-        source_surface="Iron Forge",
-        zh="铁砧炉",
-        en="Iron Forge",
-        entity_type="area",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.9,
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "Ancient IRON FORGE",
-            [forge_candidate],
-            locked_surfaces=("Ancient IRON FORGE",),
-        )
-        == ()
-    )
+    forge_candidate = _cand("area:900", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
+    assert select_domain_knowledge_candidates("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)) == ()
     # Uncovered second occurrence is still admitted.
-    kept = select_domain_knowledge_candidates(
-        "Ancient IRON FORGE near Iron Forge",
-        [forge_candidate],
-        locked_surfaces=("Ancient IRON FORGE",),
-    )
+    kept = select_domain_knowledge_candidates("Ancient IRON FORGE near Iron Forge", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",))
     assert [c.entity_id for c in kept] == ["area:900"]
 
     # End-to-end reader verification on "心大人今天心情很好"
-    data_dir, terms_db, kb_path, rev = _synthetic_kb(tmp_path)
+    _data_dir, _terms_db, kb_path, rev = _synthetic_kb(tmp_path)
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        hits = reader.query("心大人今天心情很好", locked_surfaces=("心大人",))
-        assert not any(c.zh == "心" for c in hits), hits
+        assert not any(c.zh == "心" for c in reader.query("心大人今天心情很好", locked_surfaces=("心大人",)))
 
 
 def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path: Path):
@@ -1242,585 +1161,158 @@ def test_verify_knowledge_db_rejects_emptied_fts_and_short_ngram_indexes(tmp_pat
         verify_knowledge_database(empty_short, terms_db_path=terms_db)
 
 
-def test_unicode_nfd_nfc_lock_coverage_and_fts_substring_lock_regression(
-    tmp_path: Path,
-):
+def test_unicode_nfd_nfc_lock_coverage_and_fts_substring_lock_regression(tmp_path: Path):
     # Repro 1a: NFC lock "Café Forge" must cover NFD source "Cafe\u0301 Forge" so "Forge" is dropped.
-    forge_candidate = DomainKnowledgeCandidate(
-        entity_id="area:901",
-        source_surface="Forge",
-        zh="熔炉",
-        en="Forge",
-        entity_type="area",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.9,
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "Cafe\u0301 Forge",
-            [forge_candidate],
-            locked_surfaces=("Café Forge",),
-        )
-        == ()
-    )
+    forge_candidate = _cand("area:901", "Forge", zh="熔炉", en="Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
+    assert select_domain_knowledge_candidates("Cafe\u0301 Forge", [forge_candidate], locked_surfaces=("Café Forge",)) == ()
 
     # Repro 1b: Querying "Ice" with locked "Ice" must not emit FTS hit "Ice Blade".
-    ice_blade = DomainKnowledgeCandidate(
-        entity_id="weapon:902",
-        source_surface="Ice Blade",
-        zh="冰刃",
-        en="Ice Blade",
-        entity_type="weapon",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.85,
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "Ice",
-            [ice_blade],
-            locked_surfaces=("Ice",),
-        )
-        == ()
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "Cast Ice today",
-            [ice_blade],
-            locked_surfaces=("Ice",),
-        )
-        == ()
-    )
-    kept = select_domain_knowledge_candidates(
-        "Cast Ice and Blade",
-        [ice_blade],
-        locked_surfaces=("Ice",),
-    )
+    ice_blade = _cand("weapon:902", "Ice Blade", zh="冰刃", en="Ice Blade", entity_type="weapon", retrieval_channel="fts5_trigram", score=0.85)
+    assert select_domain_knowledge_candidates("Ice", [ice_blade], locked_surfaces=("Ice",)) == ()
+    assert select_domain_knowledge_candidates("Cast Ice today", [ice_blade], locked_surfaces=("Ice",)) == ()
+    kept = select_domain_knowledge_candidates("Cast Ice and Blade", [ice_blade], locked_surfaces=("Ice",))
     assert [c.entity_id for c in kept] == ["weapon:902"]
 
-    # End-to-end reader check on "Ice" -> "Ice Blade"
-    kb_path = tmp_path / "ice_kb.db"
-    rev = "a" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="weapon:902",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="902",
-                zh="冰刃",
-                en="Ice Blade",
-            )
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
-    )
+    kb_path, rev = _create_kb(tmp_path, "ice_kb.db", [_ent("weapon:902", "weapon", "冰刃", "Ice Blade", sid="902")])
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert any(c.en == "Ice Blade" for c in reader.query("Blade"))
         assert reader.query("Blade", locked_surfaces=("Blade",)) == ()
 
 
-def test_verify_knowledge_db_checks_per_row_ngram_len_and_nfkc_expanding_fts_probe(
-    tmp_path: Path,
-):
+def test_verify_knowledge_db_checks_per_row_ngram_len_and_nfkc_expanding_fts_probe(tmp_path: Path):
     # Repro 2a: tampering 心's ngram_len from 1 to 2 must fail verification.
-    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    _build_synthetic_terms_db(terms_db)
-    kb_path = tmp_path / "knowledge.db"
-    build_knowledge_database(
-        data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
-    )
+    _data_dir, terms_db, kb_path, _rev = _synthetic_kb(tmp_path)
 
     bad_len_db = tmp_path / "bad_ngram_len.db"
     bad_len_db.write_bytes(kb_path.read_bytes())
     with closing(sqlite3.connect(bad_len_db)) as conn:
-        conn.execute(
-            "UPDATE kb_short_ngrams SET ngram_len = 2 WHERE ngram = '心'"
-        )
+        conn.execute("UPDATE kb_short_ngrams SET ngram_len = 2 WHERE ngram = '心'")
         conn.commit()
     with pytest.raises(VerificationError, match="invalid ngram_len"):
         verify_knowledge_database(bad_len_db, terms_db_path=terms_db)
 
-    # Repro 2b: single-codepoint "Ⅲ" (\u2162, NFKC-expands to "iii") must verify cleanly
-    # without false failure when it is the only FTS entry.
-    roman_kb = tmp_path / "roman_kb.db"
-    rev = "b" * 64
-    create_knowledge_database(
-        roman_kb,
-        entities=[
-            EntitySpec(
-                entity_id="term:3",
-                entity_type="term",
-                source_file="BinData/Term/termconfig.json",
-                source_id="3",
-                zh="Ⅲ",
-                en="3",
-            )
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
-    )
-    counts, _meta = verify_knowledge_database(
-        roman_kb, expected_terms_db_revision=rev
-    )
+    # Repro 2b: single-codepoint "Ⅲ" (\u2162, NFKC-expands to "iii") must verify cleanly.
+    roman_kb, rev = _create_kb(tmp_path, "roman_kb.db", [_ent("term:3", "term", "Ⅲ", "3", src="BinData/Term/termconfig.json", sid="3")], rev="b" * 64)
+    counts, _meta = verify_knowledge_database(roman_kb, expected_terms_db_revision=rev)
     assert counts == {"term": 1}
 
 
 def test_te_anchor_parses_href_strictly_at_html_attribute_boundaries():
     # Repro 3: title="href=12" must never shadow the actual href="34" attribute.
-    assert extract_te_anchors('<te title="href=12" href="34">术语</te>') == [
-        ("34", "术语")
-    ]
+    assert extract_te_anchors('<te title="href=12" href="34">术语</te>') == [("34", "术语")]
     assert extract_te_anchors('<te title="href=12">无真实属性</te>') == []
-    assert extract_te_anchors(
-        '<te data-href="12" title="a>b" href="34">术语</te>'
-    ) == [("34", "术语")]
+    assert extract_te_anchors('<te data-href="12" title="a>b" href="34">术语</te>') == [("34", "术语")]
 
 
-def test_matched_source_spans_gate_icebound_and_winter_blade_regressions(
-    tmp_path: Path,
-):
-    # Invalid matched_source_spans fail closed on construction
+def test_matched_source_spans_gate_icebound_and_winter_blade_regressions(tmp_path: Path):
     with pytest.raises(ValueError, match="invalid matched_source_span"):
-        DomainKnowledgeCandidate(
-            entity_id="weapon:1",
-            source_surface="Icebound",
-            zh="冰封",
-            en="Icebound",
-            entity_type="weapon",
-            trust_tier="official_authoritative",
-            retrieval_channel="fts5_trigram",
-            score=0.8,
-            matched_source_spans=((4, 4),),
-        )
+        _cand("weapon:1", "Icebound", zh="冰封", en="Icebound", entity_type="weapon", retrieval_channel="fts5_trigram", score=0.8, matched_source_spans=((4, 4),))
 
-    kb_path = tmp_path / "span_gate_kb.db"
-    rev = "c" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="weapon:910",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="910",
-                zh="冰封",
-                en="Frostbound",
-                context_gloss="Use Frostbound in combat",
-            ),
-            EntitySpec(
-                entity_id="weapon:911",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="911",
-                zh="寒冬之刃",
-                en="Winter Blade",
-            ),
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "span_gate_kb.db",
+        [
+            _ent("weapon:910", "weapon", "冰封", "Frostbound", sid="910", gloss="Use Frostbound in combat"),
+            _ent("weapon:911", "weapon", "寒冬之刃", "Winter Blade", sid="911"),
         ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+        rev="c" * 64,
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         # Case 1: "Use Frost now" with locked "Frost" must NOT emit "Frostbound"
-        # because its only real matched source span is the locked "Frost" (4, 9).
-        unfiltered_frost = reader.query("Use Frost now")
-        assert any(
-            c.en == "Frostbound" and c.matched_source_spans == ((4, 9),)
-            for c in unfiltered_frost
-        ), unfiltered_frost
-        assert not any(
-            c.en == "Frostbound"
-            for c in reader.query("Use Frost now", locked_surfaces=("Frost",))
-        )
+        assert any(c.en == "Frostbound" and c.matched_source_spans == ((4, 9),) for c in reader.query("Use Frost now"))
+        assert not any(c.en == "Frostbound" for c in reader.query("Use Frost now", locked_surfaces=("Frost",)))
 
-        # Case 2: "Use Winter or Blad" with locked "Winter" MUST still retain
-        # "Winter Blade" via the uncovered matched source span "Blad" (14, 18).
+        # Case 2: "Use Winter or Blad" with locked "Winter" retains "Winter Blade" via "Blad" (14, 18).
         kept = reader.query("Use Winter or Blad", locked_surfaces=("Winter",))
-        assert any(
-            c.en == "Winter Blade"
-            and (14, 18) in c.matched_source_spans
-            and c.lock_eligible is False
-            for c in kept
-        ), kept
-
-        # Locking both matched spans filters "Winter Blade" out cleanly.
-        assert not any(
-            c.en == "Winter Blade"
-            for c in reader.query(
-                "Use Winter or Blad", locked_surfaces=("Winter", "Blad")
-            )
-        )
+        assert any(c.en == "Winter Blade" and (14, 18) in c.matched_source_spans and c.lock_eligible is False for c in kept), kept
+        assert not any(c.en == "Winter Blade" for c in reader.query("Use Winter or Blad", locked_surfaces=("Winter", "Blad")))
 
 
-def test_exact_probe_spans_entity_priority_and_out_of_bounds_span_regressions(
-    tmp_path: Path,
-):
-    kb_path = tmp_path / "exact_spans_kb.db"
-    rev = "d" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="weapon:920",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="920",
-                zh="冰封之刃",
-                en="Icebound",
-            ),
-            EntitySpec(
-                entity_id="weapon:921",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="921",
-                zh="甲乙融合",
-                en="A B1 Ion",
-            ),
-            EntitySpec(
-                entity_id="weapon:922",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="922",
-                zh="北境之锋",
-                en="Northern Edge",
-                context_gloss="Use this blade in northern winds.",
-            ),
+def test_exact_probe_spans_entity_priority_and_out_of_bounds_span_regressions(tmp_path: Path):
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "exact_spans_kb.db",
+        [
+            _ent("weapon:920", "weapon", "冰封之刃", "Icebound", sid="920"),
+            _ent("weapon:921", "weapon", "甲乙融合", "A B1 Ion", sid="921"),
+            _ent("weapon:922", "weapon", "北境之锋", "Northern Edge", sid="922", gloss="Use this blade in northern winds."),
         ],
-        aliases=[
-            AliasSpec(
-                entity_id="weapon:922",
-                alias_surface="Icebound",
-                lang="en",
-                alias_kind="nickname",
-            )
-        ],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+        rev="d" * 64,
+        aliases=[AliasSpec(entity_id="weapon:922", alias_surface="Icebound", lang="en", alias_kind="nickname")],
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Repro 1a: "Use Ice boost at this price" locked "Ice boost" must NOT return
-        # "Icebound" (FTS matched token "Ice" at (4, 7), never "ice" inside "price").
-        assert not any(
-            c.entity_id == "weapon:920"
-            for c in reader.query(
-                "Use Ice boost at this price", locked_surfaces=("Ice boost",)
-            )
-        )
-
-        # Repro 1b: "Use A B1 now" locked "A B1" must NOT return "A B1 Ion"
-        # (raw 4-char FTS probe "A B1" at (4, 8) keeps its exact span despite 3-char norm "ab1").
+        assert not any(c.entity_id == "weapon:920" for c in reader.query("Use Ice boost at this price", locked_surfaces=("Ice boost",)))
         assert any(c.entity_id == "weapon:921" for c in reader.query("Use A B1 now"))
-        assert not any(
-            c.entity_id == "weapon:921"
-            for c in reader.query("Use A B1 now", locked_surfaces=("A B1",))
-        )
+        assert not any(c.entity_id == "weapon:921" for c in reader.query("Use A B1 now", locked_surfaces=("A B1",)))
+        assert not any(c.entity_id == "weapon:922" for c in reader.query("Use Icebound now", locked_surfaces=("Icebound",)))
 
-        # Repro 2: "Northern Edge" has alias "Icebound" and gloss containing "Use".
-        # Querying "Use Icebound now" with locked "Icebound" must NOT let Northern Edge
-        # re-enter via the lower-priority gloss hit "Use".
-        assert not any(
-            c.entity_id == "weapon:922"
-            for c in reader.query("Use Icebound now", locked_surfaces=("Icebound",))
-        )
-
-    # Repro 3: Out-of-bounds matched_source_spans ((40, 50),) must be rejected,
-    # never treated as an uncovered match on "Ancient Iron Forge".
-    oob_candidate = DomainKnowledgeCandidate(
-        entity_id="area:923",
-        source_surface="Iron Forge",
-        zh="铁砧炉",
-        en="Iron Forge",
-        entity_type="area",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.9,
-        matched_source_spans=((40, 50),),
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "Ancient Iron Forge",
-            [oob_candidate],
-            locked_surfaces=("Ancient Iron Forge",),
-        )
-        == ()
-    )
-    assert (
-        select_domain_knowledge_candidates(
-            "Ancient Iron Forge",
-            [oob_candidate],
-        )
-        == ()
-    )
+    # Repro 3: Out-of-bounds matched_source_spans ((40, 50),) must be rejected.
+    oob_candidate = _cand("area:923", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="fts5_trigram", score=0.9, matched_source_spans=((40, 50),))
+    assert select_domain_knowledge_candidates("Ancient Iron Forge", [oob_candidate], locked_surfaces=("Ancient Iron Forge",)) == ()
+    assert select_domain_knowledge_candidates("Ancient Iron Forge", [oob_candidate]) == ()
 
 
 def test_unified_probe_sqlite_alignment_and_tier_truncation_invariants(tmp_path: Path):
-    kb_path = tmp_path / "invariants_kb.db"
-    rev = "e" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="weapon:930",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="930",
-                zh="北境之锋",
-                en="Northern Edge",
-            ),
-            EntitySpec(
-                entity_id="weapon:931",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="931",
-                zh="冻霜甲乙",
-                en="Frozen AB",
-            ),
-            EntitySpec(
-                entity_id="stat:932",
-                entity_type="term",
-                source_file="BinData/Term/termconfig.json",
-                source_id="932",
-                zh="生命值",
-                en="HP",
-                context_gloss="Use HP to withstand enemy strikes.",
-            ),
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "invariants_kb.db",
+        [
+            _ent("weapon:930", "weapon", "北境之锋", "Northern Edge", sid="930"),
+            _ent("weapon:931", "weapon", "冻霜甲乙", "Frozen AB", sid="931"),
+            _ent("stat:932", "term", "生命值", "HP", src="BinData/Term/termconfig.json", sid="932", gloss="Use HP to withstand enemy strikes."),
         ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+        rev="e" * 64,
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Invariant 1: multi-word probes never cross punctuation or Chinese text.
-        # "Northern，随后 Edge" with locked ("Northern", "Edge") must NOT fabricate
-        # an unlocked "Northern Edge" span across "，随后 ".
-        assert (
-            reader.query(
-                "Northern，随后 Edge", locked_surfaces=("Northern", "Edge")
-            )
-            == ()
-        )
-
-        # Invariant 2: FTS5 attribution matches raw casefolded substrings, never
-        # space-stripped norms. "Frozen effect uses A B" locked "Frozen effect"
-        # only matched "Frozen" in "Frozen AB" (not "A B"), so must return ().
-        assert not any(
-            c.entity_id == "weapon:931"
-            for c in reader.query(
-                "Frozen effect uses A B", locked_surfaces=("Frozen effect",)
-            )
-        )
-
-        # Invariant 3: entity-level tier truncation runs BEFORE merging spans.
-        # "Use HP boost now" locked "HP boost" has tier-0 name/short_ngram hit on
-        # "HP" (4, 6); tier-1 gloss hit on "Use" (0, 3) is discarded before merge.
+        assert reader.query("Northern，随后 Edge", locked_surfaces=("Northern", "Edge")) == ()
+        assert not any(c.entity_id == "weapon:931" for c in reader.query("Frozen effect uses A B", locked_surfaces=("Frozen effect",)))
         assert any(c.entity_id == "stat:932" for c in reader.query("Use HP boost now"))
-        assert (
-            reader.query("Use HP boost now", locked_surfaces=("HP boost",)) == ()
-        )
+        assert reader.query("Use HP boost now", locked_surfaces=("HP boost",)) == ()
 
 
 def test_fts5_authoritative_per_probe_unicode_folding_regression(tmp_path: Path):
-    # Python .casefold() folds "ß" -> "ss", while SQLite FTS5 trigram does not.
-    # Attribution must come directly from SQLite FTS5 column-qualified queries,
-    # never Python .casefold() guessing.
-    kb_path = tmp_path / "unicode_fts_kb.db"
-    rev = "f" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="area:940",
-                entity_type="area",
-                source_file="BinData/area/area.json",
-                source_id="940",
-                zh="冬日街道",
-                en="Winter Straße",
-            ),
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
-    )
+    # Attribution must come from SQLite FTS5 column-qualified queries, never Python .casefold() guessing.
+    kb_path, rev = _create_kb(tmp_path, "unicode_fts_kb.db", [_ent("area:940", "area", "冬日街道", "Winter Straße", src="BinData/area/area.json", sid="940")], rev="f" * 64)
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # "Winter gear for Strasse" locked "Winter gear": SQLite only matches
-        # "Winter" (0, 6), NOT "Strasse", so Winter Straße must be filtered out.
-        assert (
-            reader.query(
-                "Winter gear for Strasse", locked_surfaces=("Winter gear",)
-            )
-            == ()
-        )
-        # Actual unlocked "Straße" in source IS matched by SQLite and retained.
-        kept = reader.query(
-            "Winter gear for Straße", locked_surfaces=("Winter gear",)
-        )
+        assert reader.query("Winter gear for Strasse", locked_surfaces=("Winter gear",)) == ()
+        kept = reader.query("Winter gear for Straße", locked_surfaces=("Winter gear",))
         assert [c.entity_id for c in kept] == ["area:940"]
         assert kept[0].lock_eligible is False
 
 
 def test_two_phase_fts_evidence_completion_avoids_limit_32_truncation(tmp_path: Path):
-    # Give a single distractor entity (en="Blade") 80 distinct non-Blade aliases.
-    # Each alias inserts a kb_fts_trigram row carrying en="Blade", so SQLite FTS5
-    # sees 81 matching rows for "Blade" (pushing target entities past LIMIT 32
-    # while collapsing all distractor hits onto one (entity_id, "Blade") key
-    # under default max_candidates=8).
-    entities: list[EntitySpec] = [
-        EntitySpec(
-            entity_id="weapon:1000",
-            entity_type="weapon",
-            source_file="BinData/weapon/weaponconf.json",
-            source_id="1000",
-            zh="Blade",
-            en="Blade",
-        ),
-        # Target 1: Blade Relic (en="Blade Relic" ranks past row 80 on "Blade",
-        # while context_gloss="Ancient ..." ranks #1 on "Ancient").
-        EntitySpec(
-            entity_id="weapon:9991",
-            entity_type="weapon",
-            source_file="BinData/weapon/weaponconf.json",
-            source_id="9991",
-            zh="剑缚长锋",
-            en="Blade Relic",
-            context_gloss="Ancient relic to cleave shadows.",
-        ),
-        # Target 2: Frost Blade (unique hit on "Frost" ranks #1,
-        # while "Blade" hit ranks past row 80 beyond LIMIT 32).
-        EntitySpec(
-            entity_id="weapon:9992",
-            entity_type="weapon",
-            source_file="BinData/weapon/weaponconf.json",
-            source_id="9992",
-            zh="冬缚长剑",
-            en="Frost Blade",
-        ),
+    entities = [
+        _ent("weapon:1000", "weapon", "Blade", "Blade", sid="1000"),
+        _ent("weapon:9991", "weapon", "剑缚长锋", "Blade Relic", sid="9991", gloss="Ancient relic to cleave shadows."),
+        _ent("weapon:9992", "weapon", "冬缚长剑", "Frost Blade", sid="9992"),
     ]
-    aliases: list[AliasSpec] = [
-        AliasSpec(
-            entity_id="weapon:1000",
-            alias_surface=f"DistractorAlias{idx:02d}",
-            lang="en",
-            alias_kind="nickname",
-        )
-        for idx in range(80)
-    ]
-
-    kb_path = tmp_path / "limit_truncation_kb.db"
-    rev = "9" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=entities,
-        aliases=aliases,
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
-    )
+    aliases = [AliasSpec("weapon:1000", f"DistractorAlias{idx:02d}", "en", "nickname") for idx in range(80)]
+    kb_path, rev = _create_kb(tmp_path, "limit_truncation_kb.db", entities, rev="9" * 64, aliases=aliases)
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Case 1 (default max_candidates=8): without lock, Blade Relic is recalled;
-        # when "Blade boost" is locked, Phase 2 must still recover Blade Relic's
-        # Tier-0 "Blade" match past row 80 so its Tier-1 gloss "Ancient" hit is
-        # discarded and Blade Relic is filtered out (returning empty).
-        assert any(
-            c.entity_id == "weapon:9991"
-            for c in reader.query("Ancient Blade boost now")
-        )
-        hits_case1 = reader.query(
-            "Ancient Blade boost now", locked_surfaces=("Blade boost",)
-        )
-        assert not any(c.entity_id == "weapon:9991" for c in hits_case1), hits_case1
-
-        # Case 2 (default max_candidates=8): "Frost gear or Blade" locked
-        # "Frost gear" — Phase 2 must recover Frost Blade's uncovered
-        # Tier-0 "Blade" match past row 80 so Frost Blade is retained.
-        hits_case2 = reader.query(
-            "Frost gear or Blade", locked_surfaces=("Frost gear",)
-        )
-        assert any(
-            c.entity_id == "weapon:9992"
-            and (14, 19) in c.matched_source_spans
-            and c.lock_eligible is False
-            for c in hits_case2
-        ), hits_case2
+        assert any(c.entity_id == "weapon:9991" for c in reader.query("Ancient Blade boost now"))
+        assert not any(c.entity_id == "weapon:9991" for c in reader.query("Ancient Blade boost now", locked_surfaces=("Blade boost",)))
+        hits_case2 = reader.query("Frost gear or Blade", locked_surfaces=("Frost gear",))
+        assert any(c.entity_id == "weapon:9992" and (14, 19) in c.matched_source_spans and c.lock_eligible is False for c in hits_case2), hits_case2
 
 
 def test_union_of_adjacent_and_overlapping_locks_filters_compound_span(tmp_path: Path):
-    kb_path = tmp_path / "union_locks_kb.db"
-    rev = "a" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="term_concept:glacio_dmg",
-                entity_type="term_concept",
-                source_file="BinData/property/property.json",
-                source_id="glacio_dmg",
-                zh="冷凝伤害",
-                en="Glacio DMG",
-            ),
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+    kb_path, rev = _create_kb(
+        tmp_path, "union_locks_kb.db",
+        [_ent("term_concept:glacio_dmg", "term_concept", "冷凝伤害", "Glacio DMG", src="BinData/property/property.json", sid="glacio_dmg")],
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # Adjacent locks (0, 2) + (2, 4) cover the full compound hit (0, 4).
-        assert (
-            reader.query("冷凝伤害", locked_surfaces=("冷凝", "伤害")) == ()
-        )
-        # Overlapping locks (0, 3) + (1, 4) cover (0, 4).
-        assert (
-            reader.query("冷凝伤害", locked_surfaces=("冷凝伤", "凝伤害")) == ()
-        )
-        # Combined locked + reference spans covering (0, 4) also filter out.
-        assert (
-            reader.query(
-                "冷凝伤害",
-                locked_surfaces=("冷凝",),
-                reference_surfaces=("伤害",),
-            )
-            == ()
-        )
-        # Adjacent English locks separated only by whitespace cover the full span.
-        assert (
-            reader.query("Glacio DMG", locked_surfaces=("Glacio", "DMG")) == ()
-        )
-
-        # Partially covered compound span is still recalled as soft context.
-        partial = reader.query("冷凝伤害", locked_surfaces=("冷凝",))
-        assert [c.entity_id for c in partial] == ["term_concept:glacio_dmg"]
-        assert partial[0].lock_eligible is False
-
-        # Non-adjacent locks with an uncovered middle slice still recall it.
-        gapped = reader.query("冷凝伤害加成", locked_surfaces=("冷凝", "加成"))
-        assert [c.entity_id for c in gapped] == ["term_concept:glacio_dmg"]
-        assert gapped[0].lock_eligible is False
+        for locked, refs in ((("冷凝", "伤害"), ()), (("冷凝伤", "凝伤害"), ()), (("冷凝",), ("伤害",)), (("Glacio", "DMG"), ())):
+            assert reader.query("Glacio DMG" if locked == ("Glacio", "DMG") else "冷凝伤害", locked_surfaces=locked, reference_surfaces=refs) == ()
+        for text, locked in (("冷凝伤害", ("冷凝",)), ("冷凝伤害加成", ("冷凝", "加成"))):
+            hits = reader.query(text, locked_surfaces=locked)
+            assert [c.entity_id for c in hits] == ["term_concept:glacio_dmg"]
+            assert hits[0].lock_eligible is False
 
 
 def test_build_knowledge_database_enforces_terms_source_commit_parity(tmp_path: Path):
@@ -2000,29 +1492,16 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
     capsys.readouterr()
 
     # Mutual exclusion: positional KB path + --check-terms-source is a CLI usage error.
-    with pytest.raises(SystemExit) as sys_exit:
-        verify_kb_main([str(kb_path), "--check-terms-source", str(terms_pinned)])
-    assert sys_exit.value.code == 2
-
-    with pytest.raises(SystemExit) as sys_exit_terms:
-        verify_kb_main(
-            ["--check-terms-source", str(terms_pinned), "--terms-db", str(terms_pinned)]
-        )
-    assert sys_exit_terms.value.code == 2
-
-    with pytest.raises(SystemExit) as sys_exit_req_check:
-        verify_kb_main(
-            ["--check-terms-source", str(terms_pinned), "--require-source-commit"]
-        )
-    assert sys_exit_req_check.value.code == 2
-
-    with pytest.raises(SystemExit) as sys_exit_req_no_terms:
-        verify_kb_main([str(kb_path), "--require-source-commit"])
-    assert sys_exit_req_no_terms.value.code == 2
-
-    with pytest.raises(SystemExit) as sys_exit_empty:
-        verify_kb_main([])
-    assert sys_exit_empty.value.code == 2
+    for bad_args in (
+        [str(kb_path), "--check-terms-source", str(terms_pinned)],
+        ["--check-terms-source", str(terms_pinned), "--terms-db", str(terms_pinned)],
+        ["--check-terms-source", str(terms_pinned), "--require-source-commit"],
+        [str(kb_path), "--require-source-commit"],
+        [],
+    ):
+        with pytest.raises(SystemExit) as sys_exit:
+            verify_kb_main(bad_args)
+        assert sys_exit.value.code == 2
 
 
 def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_abstention(
@@ -2030,159 +1509,59 @@ def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_absten
 ):
     from wuwaterm.domain_knowledge import evaluate_knowledge_admission
 
-    kb_path = tmp_path / "evidence_gate_kb.db"
-    rev = "b" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                "area:forest",
-                "area",
-                "BinData/area/area.json",
-                "7",
-                "无光之森",
-                "Dim Forest",
-                context_gloss="Dark misty forest outside Huanglong.",
-            ),
-            EntitySpec(
-                "resonator:cantarella",
-                "resonator",
-                "BinData/role/roleinfo.json",
-                "1607",
-                "坎特蕾拉",
-                "Cantarella",
-                context_gloss="Head of the Fisalia family wielding poison and illusions.",
-            ),
-            EntitySpec(
-                "weapon:discord",
-                "weapon",
-                "BinData/weapon/weaponconf.json",
-                "21010024",
-                "异响空灵",
-                "Discord",
-                context_gloss="Four-star broadblade granting Concerto Energy.",
-            ),
-            EntitySpec(
-                "weapon:thunderbolt",
-                "weapon",
-                "BinData/weapon/weaponconf.json",
-                "21030074",
-                "奔雷",
-                "Thunderbolt",
-                context_gloss="Four-star pistol boosting Resonance Skill DMG.",
-            ),
-            EntitySpec(
-                "term:echo_convergent",
-                "term",
-                "BinData/Term/termconfig.json",
-                "141205",
-                "回声",
-                "Convergent",
-                context_gloss="Resonator combat mechanic.",
-            ),
-            EntitySpec(
-                "term:bank",
-                "term",
-                "BinData/Term/termconfig.json",
-                "850135",
-                "银行",
-                "Bank",
-                context_gloss="Averardo vault financial office.",
-            ),
-            EntitySpec(
-                "term:echo_main",
-                "term",
-                "BinData/Term/termconfig.json",
-                "850082",
-                "声骸",
-                "Echo",
-                context_gloss="记录于数据坞中的残象频率，可在战斗中释放声骸技能。",
-            ),
-            EntitySpec(
-                "weapon_reson:observer",
-                "weapon_passive",
-                "BinData/weapon/weaponreson.json",
-                "21050045",
-                "观测者",
-                "Path Observer",
-                context_gloss="Ancient guide from the stars.",
-            ),
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "evidence_gate_kb.db",
+        [
+            _ent("area:forest", "area", "无光之森", "Dim Forest", src="BinData/area/area.json", sid="7", gloss="Dark misty forest outside Huanglong."),
+            _ent("resonator:cantarella", "resonator", "坎特蕾拉", "Cantarella", src="BinData/role/roleinfo.json", sid="1607", gloss="Head of the Fisalia family wielding poison and illusions."),
+            _ent("weapon:discord", "weapon", "异响空灵", "Discord", sid="21010024", gloss="Four-star broadblade granting Concerto Energy."),
+            _ent("weapon:thunderbolt", "weapon", "奔雷", "Thunderbolt", sid="21030074", gloss="Four-star pistol boosting Resonance Skill DMG."),
+            _ent("term:echo_convergent", "term", "回声", "Convergent", src="BinData/Term/termconfig.json", sid="141205", gloss="Resonator combat mechanic."),
+            _ent("term:bank", "term", "银行", "Bank", src="BinData/Term/termconfig.json", sid="850135", gloss="Averardo vault financial office."),
+            _ent("term:echo_main", "term", "声骸", "Echo", src="BinData/Term/termconfig.json", sid="850082", gloss="记录于数据坞中的残象频率，可在战斗中释放声骸技能。"),
+            _ent("weapon_reson:observer", "weapon_passive", "观测者", "Path Observer", src="BinData/weapon/weaponreson.json", sid="21050045", gloss="Ancient guide from the stars."),
         ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+        rev="b" * 64,
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # 1. Stopwords & Latin word-boundary filtering: "for" must NOT hit "Dim Forest",
-        # "can" must NOT hit "Cantarella", "server"/"UID" must NOT hit "Observer"/"guide".
+        # 1. Stopwords & Latin word-boundary filtering
         assert reader.query("Can you check for a server UID update?") == ()
 
         # 2. Single-probe gloss hit ("数据坞") must abstain (below_evidence_threshold).
-        gloss_outcome = reader.query_with_evidence(
-            "联觉等级升到六十级之后，数据坞吸收率是不是固定百分百掉金？",
-            include_decision=True,
-        )
-        assert gloss_outcome.hits == ()
-        assert gloss_outcome.abstained is True
+        gloss_outcome = reader.query_with_evidence("联觉等级升到六十级之后，数据坞吸收率是不是固定百分百掉金？", include_decision=True)
+        assert gloss_outcome.hits == () and gloss_outcome.abstained is True
         assert gloss_outcome.decision_reason == "below_evidence_threshold"
 
-        # 3. 2-char ordinary CJK words & capitalized English brand homographs abstain
-        # without game domain context, with decision_reason="homograph_suppressed".
+        # 3. 2-char ordinary CJK words & capitalized English brand homographs abstain without domain context.
         for non_game_query in (
             "刚交房的毛坯房里空荡荡的，说话回声特别大。",
             "下午请假去银行办张借记卡顺便换点日元。",
             "Hop into the Discord voice call in five minutes.",
             "My laptop only has one Thunderbolt port left.",
         ):
-            outcome = reader.query_with_evidence(
-                non_game_query, include_decision=True
-            )
-            assert outcome.hits == (), (non_game_query, outcome)
-            assert outcome.abstained is True
-            assert outcome.decision_reason == "homograph_suppressed", (
-                non_game_query,
-                outcome,
-            )
+            outcome = reader.query_with_evidence(non_game_query, include_decision=True)
+            assert outcome.hits == () and outcome.abstained is True
+            assert outcome.decision_reason == "homograph_suppressed", (non_game_query, outcome)
 
-        # 4. With explicit game domain context, the exact same homograph entities recall!
-        ctx_zh = reader.query_with_evidence(
-            "这位共鸣者的声骸配队触发回声机制。", include_decision=True
-        )
-        assert ctx_zh.abstained is False
-        assert ctx_zh.decision_reason == "matched"
-        assert any(h.entity_id == "term:echo_convergent" for h in ctx_zh.hits)
-
-        ctx_en = reader.query_with_evidence(
-            "Is Discord a good Broadblade for my Resonator?", include_decision=True
-        )
-        assert ctx_en.abstained is False
-        assert ctx_en.decision_reason == "matched"
-        assert any(h.entity_id == "weapon:discord" for h in ctx_en.hits)
+        # 4. With explicit game domain context, the exact same homograph entities recall.
+        for query, expected_id in (
+            ("这位共鸣者的声骸配队触发回声机制。", "term:echo_convergent"),
+            ("Is Discord a good Broadblade for my Resonator?", "weapon:discord"),
+        ):
+            ctx_out = reader.query_with_evidence(query, include_decision=True)
+            assert ctx_out.abstained is False and ctx_out.decision_reason == "matched"
+            assert any(h.entity_id == expected_id for h in ctx_out.hits)
 
     # 5. Direct unit check on evaluate_knowledge_admission single-probe gloss rejection.
-    single_probe_gloss = DomainKnowledgeCandidate(
-        entity_id="term:850082",
-        source_surface="声骸",
-        zh="声骸",
-        en="Echo",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.015,
-        matched_source_spans=((0, 3),),
-        evidence_tier="gloss",
-        raw_bm25=-7.1,
-        surface_coverage=0.0,
-        matched_char_len=3,
-        matched_probe_count=1,
+    single_probe_gloss = _cand(
+        "term:850082", "声骸", zh="声骸", en="Echo", entity_type="term", retrieval_channel="fts5_trigram",
+        score=0.015, matched_source_spans=((0, 3),), evidence_tier="gloss", raw_bm25=-7.1,
+        surface_coverage=0.0, matched_char_len=3, matched_probe_count=1,
     )
     adm = evaluate_knowledge_admission("数据坞吸收率", [single_probe_gloss])
-    assert adm.candidates == ()
-    assert adm.abstained is True
-    assert adm.decision_reason == "below_evidence_threshold"
+    assert adm.candidates == () and adm.abstained is True and adm.decision_reason == "below_evidence_threshold"
 
 
 def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context():
@@ -2210,51 +1589,21 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
     domain_sentence = "Tacet Discord spawns where Calcharo is fighting."
 
     def partial_title_hit(
-        spans: tuple[tuple[int, int], ...],
-        *,
-        surface: str = "Tacet Discord",
-        entity_id: str = "term:tacet_discord",
+        spans: tuple[tuple[int, int], ...], *, surface: str = "Tacet Discord", entity_id: str = "term:tacet_discord",
     ) -> DomainKnowledgeCandidate:
-        # "Discord" alone covers 7 of the 13 characters in "Tacet Discord".
-        return DomainKnowledgeCandidate(
-            entity_id=entity_id,
-            source_surface=surface,
-            zh="残象",
-            en=surface,
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="fts5_trigram",
-            score=0.021,
-            matched_source_spans=spans,
-            evidence_tier="partial_surface",
-            raw_bm25=-7.9,
-            surface_coverage=7 / 13,
-            matched_char_len=7,
-            matched_probe_count=2,
+        return _cand(
+            entity_id, surface, zh="残象", en=surface, entity_type="term", retrieval_channel="fts5_trigram",
+            score=0.021, matched_source_spans=spans, evidence_tier="partial_surface",
+            raw_bm25=-7.9, surface_coverage=7 / 13, matched_char_len=7, matched_probe_count=2,
         )
 
     def gloss_prose_hit(
-        spans: tuple[tuple[int, int], ...],
-        *,
-        surface: str = "Calcharo",
-        entity_id: str = "resonator:1301",
-        entity_type: str = "resonator",
+        spans: tuple[tuple[int, int], ...], *, surface: str = "Calcharo", entity_id: str = "resonator:1301", entity_type: str = "resonator",
     ) -> DomainKnowledgeCandidate:
-        return DomainKnowledgeCandidate(
-            entity_id=entity_id,
-            source_surface=surface,
-            zh="卡卡罗",
-            en=surface,
-            entity_type=entity_type,
-            trust_tier="official_authoritative",
-            retrieval_channel="fts5_trigram",
-            score=0.019,
-            matched_source_spans=spans,
-            evidence_tier="gloss",
-            raw_bm25=-4.4,
-            surface_coverage=0.0,
-            matched_char_len=12,
-            matched_probe_count=2,
+        return _cand(
+            entity_id, surface, zh="卡卡罗", en=surface, entity_type=entity_type, retrieval_channel="fts5_trigram",
+            score=0.019, matched_source_spans=spans, evidence_tier="gloss",
+            raw_bm25=-4.4, surface_coverage=0.0, matched_char_len=12, matched_probe_count=2,
         )
 
     # "group" (13, 18) plus "Discord" (27, 34) are the probes that hit Calcharo.
@@ -2340,60 +1689,25 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
     ]
 
 
-def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(
-    tmp_path: Path,
-):
-    kb_path = tmp_path / "casefold_cjk_boundary_kb.db"
-    rev = "d" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="weapon:gross_blade",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="9101",
-                zh="大刃",
-                en="Groß Blade",
-            ),
-            EntitySpec(
-                entity_id="weapon:cjk_blade",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="9102",
-                zh="中文Blade测试",
-                en="CjkBladeTerm",
-            ),
-            EntitySpec(
-                entity_id="weapon:latin_mid_blade",
-                entity_type="weapon",
-                source_file="BinData/weapon/weaponconf.json",
-                source_id="9103",
-                zh="子串剑",
-                en="fooBladebar",
-            ),
+def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(tmp_path: Path):
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "casefold_cjk_boundary_kb.db",
+        [
+            _ent("weapon:gross_blade", "weapon", "大刃", "Groß Blade", sid="9101"),
+            _ent("weapon:cjk_blade", "weapon", "中文Blade测试", "CjkBladeTerm", sid="9102"),
+            _ent("weapon:latin_mid_blade", "weapon", "子串剑", "fooBladebar", sid="9103"),
         ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+        rev="d" * 64,
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        hits = reader.query("看看Blade效果")
-        by_id = {c.entity_id: c for c in hits}
-        # Groß -> "gross" expands under casefold() without IndexError;
-        # CJK-adjacent "中文Blade测试" is admitted while Latin-embedded "fooBladebar" stays rejected.
-        assert "weapon:gross_blade" in by_id, hits
+        by_id = {c.entity_id: c for c in reader.query("看看Blade效果")}
         assert by_id["weapon:gross_blade"].surface_coverage == pytest.approx(5 / 11)
         assert by_id["weapon:gross_blade"].lock_eligible is False
-
-        assert "weapon:cjk_blade" in by_id, hits
         assert by_id["weapon:cjk_blade"].surface_coverage == pytest.approx(5 / 9)
         assert by_id["weapon:cjk_blade"].lock_eligible is False
-
-        assert "weapon:latin_mid_blade" not in by_id, hits
+        assert "weapon:latin_mid_blade" not in by_id
 
 
 def _span_of(text: str, needle: str) -> tuple[int, int]:
@@ -2410,173 +1724,67 @@ def _partial_surface_candidate(
     matched_probe_count: int = 1,
     graph_anchor_count: int = 0,
 ) -> DomainKnowledgeCandidate:
-    return DomainKnowledgeCandidate(
-        entity_id=entity_id,
-        source_surface=surface,
-        zh=zh,
-        en=surface,
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.02,
-        matched_source_spans=matched_source_spans,
-        evidence_tier="partial_surface",
-        raw_bm25=-7.5,
-        surface_coverage=0.5,
-        matched_char_len=5,
-        matched_probe_count=matched_probe_count,
-        graph_anchor_count=graph_anchor_count,
+    return _cand(
+        entity_id, surface, zh=zh, en=surface, entity_type="term", retrieval_channel="fts5_trigram",
+        score=0.02, matched_source_spans=matched_source_spans, evidence_tier="partial_surface",
+        raw_bm25=-7.5, surface_coverage=0.5, matched_char_len=5,
+        matched_probe_count=matched_probe_count, graph_anchor_count=graph_anchor_count,
     )
 
 
-def test_one_word_of_a_longer_proper_noun_phrase_injects_no_neighbor_entities(
-    tmp_path: Path,
-):
-    """``Heart`` inside ``Simulacrum of the Heart`` must not reach other titles.
-
-    Three unrelated titles each contain the plain word the chapter name happens
-    to share: ``Heartpour``, ``Qin Heart``, ``Heart Realm``. A trigram hit on
-    the shared word reports coverage borrowed from those titles, while the title
-    words that would identify them (``pour``, ``qin``, ``realm``) never appear in
-    the paragraph. The real chapter name in the same paragraph keeps its recall.
-    """
-    kb_path = tmp_path / "proper_noun_phrase_kb.db"
-    rev = "e" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="term:heartpour",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9301",
-                zh="饮心",
-                en="Heartpour",
-            ),
-            EntitySpec(
-                entity_id="term:qin_heart",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9302",
-                zh="琴心",
-                en="Qin Heart",
-            ),
-            EntitySpec(
-                entity_id="term:heart_realm",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9303",
-                zh="心域",
-                en="Heart Realm",
-            ),
-            EntitySpec(
-                entity_id="term:simulacrum_nexus",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9304",
-                zh="拟像中枢",
-                en="Simulacrum Nexus",
-            ),
+def test_one_word_of_a_longer_proper_noun_phrase_injects_no_neighbor_entities(tmp_path: Path):
+    """``Heart`` inside ``Simulacrum of the Heart`` must not reach other titles."""
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "proper_noun_phrase_kb.db",
+        [
+            _ent("term:heartpour", "term", "饮心", "Heartpour", src="BinData/knowledge/story.json", sid="9301"),
+            _ent("term:qin_heart", "term", "琴心", "Qin Heart", src="BinData/knowledge/story.json", sid="9302"),
+            _ent("term:heart_realm", "term", "心域", "Heart Realm", src="BinData/knowledge/story.json", sid="9303"),
+            _ent("term:simulacrum_nexus", "term", "拟像中枢", "Simulacrum Nexus", src="BinData/knowledge/story.json", sid="9304"),
         ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
+        rev="e" * 64,
     )
     paragraph = (
         "Version 3.7 opens the Simulacrum of the Heart, a new chapter deep in the "
-        "Simulacrum Nexus. Resonators who clear it earn Echo drops during the "
-        "Waking Moon Festival."
+        "Simulacrum Nexus. Resonators who clear it earn Echo drops during the Waking Moon Festival."
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         hits = {c.entity_id: c for c in reader.query(paragraph)}
 
-    assert "term:heartpour" not in hits, hits
-    assert "term:qin_heart" not in hits, hits
-    assert "term:heart_realm" not in hits, hits
-    # The chapter the paragraph really names keeps its recall, and every
-    # admitted candidate stays non-locking soft context.
+    assert {"term:heartpour", "term:qin_heart", "term:heart_realm"}.isdisjoint(hits), hits
     assert "term:simulacrum_nexus" in hits
-    for candidate in hits.values():
-        assert candidate.lock_eligible is False
+    assert all(candidate.lock_eligible is False for candidate in hits.values())
 
 
 def test_multi_word_and_graph_anchored_partial_recall_survive(tmp_path: Path):
     """The tighter shapes must leave genuine partial recall alone."""
-    kb_path = tmp_path / "partial_recall_kb.db"
-    rev = "f" * 64
-    create_knowledge_database(
-        kb_path,
-        entities=[
-            EntitySpec(
-                entity_id="term:order_deep_acolyte",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9402",
-                zh="深海侍祭之令",
-                en="Order of the Deep Acolyte",
-            ),
-            EntitySpec(
-                entity_id="term:qin_heart",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9404",
-                zh="琴心",
-                en="Qin Heart",
-            ),
-            EntitySpec(
-                entity_id="term:heart_realm",
-                entity_type="term",
-                source_file="BinData/knowledge/story.json",
-                source_id="9405",
-                zh="心域",
-                en="Heart Realm",
-            ),
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "partial_recall_kb.db",
+        [
+            _ent("term:order_deep_acolyte", "term", "深海侍祭之令", "Order of the Deep Acolyte", src="BinData/knowledge/story.json", sid="9402"),
+            _ent("term:qin_heart", "term", "琴心", "Qin Heart", src="BinData/knowledge/story.json", sid="9404"),
+            _ent("term:heart_realm", "term", "心域", "Heart Realm", src="BinData/knowledge/story.json", sid="9405"),
         ],
-        aliases=[],
-        contexts=[],
+        rev="f" * 64,
         relations=[
-            RelationSpec(
-                src_entity_id="term:qin_heart",
-                relation_type="related_to",
-                dst_entity_id="term:heart_realm",
-                source_file="BinData/knowledge/story.json",
-                evidence_key="rel:qin_heart",
-            ),
-            RelationSpec(
-                src_entity_id="term:heart_realm",
-                relation_type="related_to",
-                dst_entity_id="term:qin_heart",
-                source_file="BinData/knowledge/story.json",
-                evidence_key="rel:heart_realm",
-            ),
+            RelationSpec("term:qin_heart", "related_to", "term:heart_realm", "BinData/knowledge/story.json", "rel:qin_heart"),
+            RelationSpec("term:heart_realm", "related_to", "term:qin_heart", "BinData/knowledge/story.json", "rel:heart_realm"),
         ],
-        terms_db_revision=rev,
-        source_provenance=_provenance(),
     )
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        # A genuine multi-word partial title still recalls with several probes.
         partial_hits = {c.entity_id: c for c in reader.query("Order of the Deep")}
-        assert "term:order_deep_acolyte" in partial_hits
-        assert partial_hits["term:order_deep_acolyte"].evidence_tier == (
-            "partial_surface"
-        )
+        assert partial_hits["term:order_deep_acolyte"].evidence_tier == "partial_surface"
         assert partial_hits["term:order_deep_acolyte"].matched_probe_count >= 2
 
-        # A 1-hop graph anchor still admits a single-token partial hit: the
-        # paragraph names ``Heart Realm`` and ``Heart`` reaches its neighbour.
         anchored = {
             c.entity_id: c
-            for c in reader.query(
-                "The Heart Realm anomalies returned, and the Simulacrum of the "
-                "Heart is next."
-            )
+            for c in reader.query("The Heart Realm anomalies returned, and the Simulacrum of the Heart is next.")
         }
         assert "term:heart_realm" in anchored
-        assert "term:qin_heart" in anchored, anchored
         assert anchored["term:qin_heart"].graph_anchor_count >= 1
         assert anchored["term:qin_heart"].lock_eligible is False
 
@@ -2589,133 +1797,32 @@ def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
     )
 
     chapter = "The Simulacrum of the Heart chapter is open."
-    heart_span = (_span_of(chapter, "Heart"),)
+    cases = [
+        (chapter, "Qin Heart", "term:qin_heart", "Heart", True, {}),
+        (chapter, "Qin Heart", "term:qin_heart", "Heart", False, {"graph_anchor_count": 1}),
+        (chapter, "Qin Heart", "term:qin_heart", "Heart", False, {"matched_probe_count": 2}),
+        (chapter, "Heartpour", "term:heartpour", "Heart", False, {}),
+        ("Qin Heart trial began.", "Qin Heart", "term:qin_heart", "Heart", False, {}),
+        ("We finally reached the Heart.", "Qin Heart", "term:qin_heart", "Heart", False, {}),
+        ("The Heart is open.", "Qin Heart", "term:qin_heart", "Heart", False, {}),
+        ("今天 Rover 去打副本拿到 Heart 道具。", "Qin Heart", "term:qin_heart", "Heart", False, {}),
+        ("Search the Order of the Deep for clues.", "Order of the Deep Acolyte", "term:order_deep_acolyte", "Order of the Deep", False, {}),
+        ("Ancient Blade boost now", "Blade Relic", "weapon:9991", "Blade", False, {}),
+    ]
+    for text, surface, entity_id, needle, expected, extra in cases:
+        assert (
+            _is_isolated_single_token_partial_mismatch(
+                text, _partial_surface_candidate(surface, entity_id=entity_id, **extra), [_span_of(text, needle)]
+            )
+            is expected
+        ), (text, surface, extra)
 
-    # 1-4 all hold: one probe, two content words, one of them unmatched, and the
-    # matched word is only one token of a longer capitalized proper name.
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            chapter,
-            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
-            list(heart_span),
-        )
-        is True
-    )
-    # No graph anchor in this shape.
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            chapter,
-            _partial_surface_candidate(
-                "Qin Heart",
-                entity_id="term:qin_heart",
-                graph_anchor_count=1,
-            ),
-            list(heart_span),
-        )
-        is False
-    )
-    # A second probe is cross-confirmation and keeps the hit.
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            chapter,
-            _partial_surface_candidate(
-                "Qin Heart", entity_id="term:qin_heart", matched_probe_count=2
-            ),
-            list(heart_span),
-        )
-        is False
-    )
-    # A single-content-word surface has no unmatched distinguishing word.
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            chapter,
-            _partial_surface_candidate("Heartpour", entity_id="term:heartpour"),
-            list(heart_span),
-        )
-        is False
-    )
-    # The phrase's own capitalized words carry the distinguishing word.
-    qin_text = "Qin Heart trial began."
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            qin_text,
-            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
-            [_span_of(qin_text, "Heart")],
-        )
-        is False
-    )
-    # A lone capitalized word is not embedded in a longer proper name.
-    lone_text = "We finally reached the Heart."
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            lone_text,
-            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
-            [_span_of(lone_text, "Heart")],
-        )
-        is False
-    )
-    # A sentence-initial stopword is not a name word, so a capitalized word
-    # right after it stands alone rather than inside a proper-noun phrase.
-    sentence_text = "The Heart is open."
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            sentence_text,
-            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
-            [_span_of(sentence_text, "Heart")],
-        )
-        is False
-    )
-    # Mixed-script prose does not glue a Latin word to a neighboring name: only
-    # a plain space joins two words of one proper name, so CJK gaps break it.
-    mixed_text = "今天 Rover 去打副本拿到 Heart 道具。"
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            mixed_text,
-            _partial_surface_candidate("Qin Heart", entity_id="term:qin_heart"),
-            [_span_of(mixed_text, "Heart")],
-        )
-        is False
-    )
-    # A multi-word matched fragment is a real title match, not a borrowed word.
-    deep_text = "Search the Order of the Deep for clues."
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            deep_text,
-            _partial_surface_candidate(
-                "Order of the Deep Acolyte",
-                entity_id="term:order_deep_acolyte",
-            ),
-            [_span_of(deep_text, "Order of the Deep")],
-        )
-        is False
-    )
-    # A short, unpunctuated typed query is player input, not prose, and is
-    # judged by the same query shape the surface prefix rule uses.
-    typed_text = "Ancient Blade boost now"
-    assert (
-        _is_isolated_single_token_partial_mismatch(
-            typed_text,
-            _partial_surface_candidate("Blade Relic", entity_id="weapon:9991"),
-            [_span_of(typed_text, "Blade")],
-        )
-        is False
-    )
-
-    # The same four conditions reject through the unified admission gate and
-    # report a non-homograph evidence decision.
     admission = evaluate_knowledge_admission(
         chapter,
-        [
-            _partial_surface_candidate(
-                "Qin Heart",
-                entity_id="term:qin_heart",
-                matched_source_spans=heart_span,
-            )
-        ],
+        [_partial_surface_candidate("Qin Heart", entity_id="term:qin_heart", matched_source_spans=(_span_of(chapter, "Heart"),))],
         reference_surfaces=("Resonator",),
     )
-    assert admission.abstained is True
-    assert admission.decision_reason == "below_evidence_threshold"
+    assert admission.abstained is True and admission.decision_reason == "below_evidence_threshold"
 
 
 def test_curated_aliases_structural_derivations_and_context_disambiguation(
@@ -2728,12 +1835,15 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     )
 
     # 1. Auto _ctx enforcement catches single CJK, ordinary CJK, <=3 Latin, ordinary EN.
-    assert enforce_alias_domain_context_kind("椿", "community_nickname") == "community_nickname_ctx"
-    assert enforce_alias_domain_context_kind("船长", "community_nickname") == "community_nickname_ctx"
-    assert enforce_alias_domain_context_kind("SK", "community_abbrev") == "community_abbrev_ctx"
-    assert enforce_alias_domain_context_kind("Calculator", "community_nickname") == "community_nickname_ctx"
-    assert enforce_alias_domain_context_kind("Carte", "community_abbrev") == "community_abbrev_ctx"
-    assert enforce_alias_domain_context_kind("岸宝", "community_nickname") == "community_nickname"
+    for surface, kind, expected in (
+        ("椿", "community_nickname", "community_nickname_ctx"),
+        ("船长", "community_nickname", "community_nickname_ctx"),
+        ("SK", "community_abbrev", "community_abbrev_ctx"),
+        ("Calculator", "community_nickname", "community_nickname_ctx"),
+        ("Carte", "community_abbrev", "community_abbrev_ctx"),
+        ("岸宝", "community_nickname", "community_nickname"),
+    ):
+        assert enforce_alias_domain_context_kind(surface, kind) == expected
 
     # Packaged curated_aliases.json loads cleanly with valid entries.
     packaged = load_curated_aliases()
@@ -2741,10 +1851,8 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     assert any(e.entity_id == "resonator:1505" and e.alias_surface == "岸宝" for e in packaged)
     assert not any(e.entity_id == "weapon:21050024" and e.alias_surface == "变奏" for e in packaged)
     assert any(
-        e.entity_id == "resonator:1409"
-        and e.alias_surface == "Carte"
-        and e.alias_kind == "community_abbrev_ctx"
-        and e.requires_domain_context is True
+        e.entity_id == "resonator:1409" and e.alias_surface == "Carte"
+        and e.alias_kind == "community_abbrev_ctx" and e.requires_domain_context is True
         for e in packaged
     )
 
@@ -2752,99 +1860,28 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     # phantomfettergroup 2pc/5pc, 4-char weapon derivation, and curated alias guards.
     root = tmp_path / "wd_pr3"
     bin_root = root / "BinData"
-    _write_json(
-        bin_root / "element_info" / "elementinfo.json",
-        [
-            {"Id": 1, "Name": "Elem_1", "Describe": "Elem_1_Desc"},
-            {"Id": 5, "Name": "Elem_5", "Describe": "Elem_5_Desc"},
-        ],
-    )
-    _write_json(
-        bin_root / "role" / "roleinfo.json",
-        [
-            {
-                "Id": 1505,
-                "RoleType": 1,
-                "Name": "Role_1505_Name",
-                "NickName": "",
-                "Introduction": "Role_1505_Intro",
-                "ElementId": 5,
-                "Tag": [],
-                "PartyId": 0,
-                "InitWeaponItemId": 0,
-            },
-            {
-                "Id": 5099,
-                "RoleType": 2,
-                "Name": "Role_1505_Name",
-                "NickName": "",
-                "Introduction": "",
-                "ElementId": 5,
-                "Tag": [],
-                "PartyId": 0,
-                "InitWeaponItemId": 0,
-            },
-        ],
-    )
-    _write_json(
-        bin_root / "weapon" / "weaponconf.json",
-        [
-            {
-                "ItemId": 21050036,
-                "WeaponName": "W_21050036_Name",
-                "ResonId": 21050036,
-                "Desc": "W_21050036_Desc",
-                "BgDescription": "",
-            },
-            {
-                "ItemId": 21020015,
-                "WeaponName": "W_21020015_Name",
-                "ResonId": 21020015,
-                "Desc": "W_21020015_Desc",
-                "BgDescription": "",
-            },
-        ],
-    )
-    _write_json(
-        bin_root / "phantom" / "phantomfetter.json",
-        [
-            {
-                "Id": 102,
-                "Name": "PF_102_Name",
-                "EffectDescription": "PF_102_Desc",
-                "SimplyEffectDesc": "",
-            },
-            {
-                "Id": 105,
-                "Name": "PF_102_Name",
-                "EffectDescription": "PF_105_Desc",
-                "SimplyEffectDesc": "",
-            },
-        ],
-    )
-    _write_json(
-        bin_root / "phantom" / "phantomfettergroup.json",
-        [
-            {
-                "Id": 10,
-                "FetterMap": [{"Key": 2, "Value": 102}, {"Key": 5, "Value": 105}],
-                "FetterGroupName": "PF_102_Name",
-            },
-        ],
-    )
-    _write_json(
-        bin_root / "monster_Info" / "monsterinfo.json",
-        [
-            {
-                "Id": 340000120,
-                "Name": "M_340000120_Name",
-                "ElementIdArray": [],
-                "DiscoveredDes": "M_340000120_Desc",
-                "UndiscoveredDes": "",
-                "PerchId": [],
-            },
-        ],
-    )
+    _write_json(bin_root / "element_info" / "elementinfo.json", [
+        {"Id": 1, "Name": "Elem_1", "Describe": "Elem_1_Desc"},
+        {"Id": 5, "Name": "Elem_5", "Describe": "Elem_5_Desc"},
+    ])
+    _write_json(bin_root / "role" / "roleinfo.json", [
+        {"Id": 1505, "RoleType": 1, "Name": "Role_1505_Name", "NickName": "", "Introduction": "Role_1505_Intro", "ElementId": 5, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+        {"Id": 5099, "RoleType": 2, "Name": "Role_1505_Name", "NickName": "", "Introduction": "", "ElementId": 5, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+    ])
+    _write_json(bin_root / "weapon" / "weaponconf.json", [
+        {"ItemId": 21050036, "WeaponName": "W_21050036_Name", "ResonId": 21050036, "Desc": "W_21050036_Desc", "BgDescription": ""},
+        {"ItemId": 21020015, "WeaponName": "W_21020015_Name", "ResonId": 21020015, "Desc": "W_21020015_Desc", "BgDescription": ""},
+    ])
+    _write_json(bin_root / "phantom" / "phantomfetter.json", [
+        {"Id": 102, "Name": "PF_102_Name", "EffectDescription": "PF_102_Desc", "SimplyEffectDesc": ""},
+        {"Id": 105, "Name": "PF_102_Name", "EffectDescription": "PF_105_Desc", "SimplyEffectDesc": ""},
+    ])
+    _write_json(bin_root / "phantom" / "phantomfettergroup.json", [
+        {"Id": 10, "FetterMap": [{"Key": 2, "Value": 102}, {"Key": 5, "Value": 105}], "FetterGroupName": "PF_102_Name"},
+    ])
+    _write_json(bin_root / "monster_Info" / "monsterinfo.json", [
+        {"Id": 340000120, "Name": "M_340000120_Name", "ElementIdArray": [], "DiscoveredDes": "M_340000120_Desc", "UndiscoveredDes": "", "PerchId": []},
+    ])
     zh_entries = {
         "Elem_1": "冷凝",
         "Elem_1_Desc": "冷凝属性伤害。",

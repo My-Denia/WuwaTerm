@@ -104,6 +104,16 @@ def disable_llm(monkeypatch) -> None:
 # --------------------------------------------------------------------------
 
 
+def _client_app(tmp_path: Path, db_path: Path, *, name: str = "owner desktop", scopes=None, **overrides):
+    app, store = build_client_app(tmp_path, db_path, **overrides)
+    _, token = issue_device(store, name, scopes)
+    return app, store, token
+
+
+def _load_openapi() -> dict:
+    return json.loads((ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8"))
+
+
 def test_healthz_needs_no_credential(tmp_path, sample_db):
     app, _ = build_client_app(tmp_path, sample_db)
 
@@ -218,13 +228,30 @@ def test_the_store_never_returns_credential_material(tmp_path):
     assert "x" * MIN_SECRET_LENGTH not in json.dumps(result.__dict__, default=str)
 
 
-def test_a_weak_supplied_secret_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "short",
+        "   ",
+        f" {'x' * MIN_SECRET_LENGTH}",
+        f"{'x' * MIN_SECRET_LENGTH} ",
+        f"\t{'x' * MIN_SECRET_LENGTH}\n",
+        f"{'x' * MIN_SECRET_LENGTH} with space",
+        f"{'x' * MIN_SECRET_LENGTH}\nnewline",
+        f"{'x' * MIN_SECRET_LENGTH}\ttab",
+        f"{'x' * MIN_SECRET_LENGTH}\x7fdel",
+        f"{'x' * MIN_SECRET_LENGTH}密码",
+    ],
+    ids=[
+        "short", "whitespace-only", "leading-space", "trailing-space",
+        "tab-newline", "internal-space", "newline", "tab", "del", "non-ascii",
+    ],
+)
+def test_invalid_supplied_secret_is_refused(tmp_path, secret):
+    """Weak, whitespace-padded, or non-header-safe secrets must be refused."""
     store = DeviceStore(tmp_path / "devices.db")
-
     with pytest.raises(DeviceStoreError):
-        store.issue("owner desktop", None, secret="short")
-    with pytest.raises(DeviceStoreError):
-        store.issue("owner desktop", None, secret="   ")
+        store.issue("owner desktop", None, secret=secret)
     assert store.list_devices() == []
 
 
@@ -348,29 +375,14 @@ def test_revocation_and_rotation_apply_immediately_after_a_cache_hit(tmp_path):
 
 
 def test_rate_limit_returns_the_stable_code(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db, rate_limit_per_minute=2)
-    _, token = issue_device(store, "owner desktop")
-
-    statuses = [
-        run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": "声骸"},
-                headers=bearer(token),
-            )
-        )
-        for _ in range(3)
-    ]
-
+    app, _, token = _client_app(tmp_path, sample_db, rate_limit_per_minute=2)
+    statuses = [post(app, "/v1/translations", {"text": "声骸"}, token=token) for _ in range(3)]
     assert [item.status_code for item in statuses] == [200, 200, 429]
     assert statuses[-1].json()["error"]["code"] == "rate_limited"
 
 
 def test_rate_limit_is_per_device(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db, rate_limit_per_minute=1)
-    _, first = issue_device(store, "device one")
+    app, store, first = _client_app(tmp_path, sample_db, name="device one", rate_limit_per_minute=1)
     _, second = issue_device(store, "device two")
 
     post(app, "/v1/translations", {"text": "声骸"}, token=first)
@@ -595,33 +607,22 @@ def test_auth_status_errors_from_outer_layers_are_not_cacheable(tmp_path, sample
 
     monkeypatch.setattr(store, "_connect_readonly", unexpected_error)
 
-    async def exercise():
-        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
-            return await client.get("/v1/auth/status", headers=bearer(token))
-
-    assert_status_error(run(exercise()), 500, "internal")
+    assert_status_error(
+        get(app, "/v1/auth/status", token=token, raise_app_exceptions=False), 500, "internal"
+    )
 
 
 def test_oversized_body_is_refused_before_parsing(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=256)
-    _, token = issue_device(store, "owner desktop")
-
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=256)
     response = post(app, "/v1/translations", {"text": "x" * 4000}, token=token)
-
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "payload_too_large"
 
 
-def test_translation_limit_keeps_stable_input_too_long_error(
-    monkeypatch, tmp_path, sample_db
-):
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, token = issue_device(store, "owner desktop")
+def test_translation_limit_keeps_stable_input_too_long_error(monkeypatch, tmp_path, sample_db):
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
     disable_llm(monkeypatch)
-
     response = post(app, "/v1/translations", {"text": "中" * (LLM_INPUT_CHAR_LIMIT + 1)}, token=token)
-
     assert response.status_code == 422
     assert response.json()["error"] == {
         "code": ERROR_INPUT_TOO_LONG,
@@ -788,24 +789,12 @@ def test_declared_truncation_is_refused_not_returned_as_a_translation(
     store = DeviceStore(settings.device_db_path)
     store.initialize()
     translator = SentenceTranslator(
-        sample_db,
-        llm_transport=httpx.MockTransport(model),
-        en_zh_protocol=True,
+        sample_db, llm_transport=httpx.MockTransport(model), en_zh_protocol=True
     )
     app = create_app(settings, device_store=store, translator=translator)
     _, token = issue_device(store, "owner desktop")
 
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            content=json.dumps(
-                {"text": "今汐装备了声骸。"}, ensure_ascii=False
-            ).encode(),
-            headers={**bearer(token), "Content-Type": "application/json"},
-        )
-    )
+    response = post(app, "/v1/translations", {"text": "今汐装备了声骸。"}, token=token)
 
     assert len(model_calls) == 1
     assert response.status_code == 503
@@ -947,37 +936,31 @@ def test_api_translations_preserve_prose_comparators_hashtags_and_headers(
         return locked_text
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_llm)
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, translate_token = issue_device(store, "owner translate")
-
-    for text in (
-        ">50% Energy Regen",
-        "#spoilersafe Please do not reveal the ending.",
-        "[Wuthering Waves 3.7]\n\nBody text.",
+    for key, value in (
+        ("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1"),
+        ("WUWATERM_OPENAI_API_KEY", "test-key"),
+        ("WUWATERM_OPENAI_MODEL", "test-model"),
     ):
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={
-                    "text": text,
-                    "to": "zh",
-                    "context": {"before": None, "precedents": []},
-                },
-                headers=bearer(translate_token),
-            )
-        )
-        assert response.status_code == 200
-        assert response.json()["text"] == text
-    assert captured == [
+        monkeypatch.setenv(key, value)
+    app, _, translate_token = _client_app(
+        tmp_path, sample_db, name="owner translate", max_body_bytes=64 * 1024
+    )
+
+    samples = [
         ">50% Energy Regen",
         "#spoilersafe Please do not reveal the ending.",
         "[Wuthering Waves 3.7]\n\nBody text.",
     ]
+    for text in samples:
+        response = post(
+            app,
+            "/v1/translations",
+            {"text": text, "to": "zh", "context": {"before": None, "precedents": []}},
+            token=translate_token,
+        )
+        assert response.status_code == 200
+        assert response.json()["text"] == text
+    assert captured == samples
 
 
 def test_terms_preserves_backend_category_order_and_limit(tmp_path, sample_db):
@@ -1053,137 +1036,79 @@ def test_meta_exposes_provenance_without_paths_or_secrets(
     assert token not in text
 
 
-def test_meta_versions_stay_null_when_the_database_did_not_record_them(
-    monkeypatch, tmp_path, sample_db
-):
-    """An arikatsu profile name must not backfill versions the DB never stored."""
-    bare = tmp_path / "bare.db"
-    bare.write_bytes(sample_db.read_bytes())
-    with connect(bare) as conn:
-        conn.execute(
-            """
-            DELETE FROM metadata
-            WHERE key IN (
-                'source_game_version',
-                'source_resource_version',
-                'source_changelist'
+@pytest.mark.parametrize("recorded", [False, True])
+def test_meta_versions_respect_stored_database_state(monkeypatch, tmp_path, sample_db, recorded):
+    """An arikatsu profile name must not backfill missing versions; stored versions round-trip."""
+    db_copy = tmp_path / ("recorded.db" if recorded else "bare.db")
+    db_copy.write_bytes(sample_db.read_bytes())
+    with connect(db_copy) as conn:
+        stored_commit = conn.execute("SELECT value FROM metadata WHERE key = 'source_commit'").fetchone()[0]
+        if recorded:
+            conn.executemany(
+                "UPDATE metadata SET value = ? WHERE key = ?",
+                (
+                    ("recorded-game-9.9.9", "source_game_version"),
+                    ("recorded-resource-8.8.8", "source_resource_version"),
+                    ("recorded-changelist-111", "source_changelist"),
+                ),
             )
-            """
-        )
-        conn.execute(
-            "UPDATE metadata SET value = 'arikatsu' WHERE key = 'source_profile'"
-        )
+        else:
+            conn.execute(
+                "DELETE FROM metadata WHERE key IN ('source_game_version', 'source_resource_version', 'source_changelist')"
+            )
+            conn.execute("UPDATE metadata SET value = 'arikatsu' WHERE key = 'source_profile'")
 
-    app, store = build_client_app(tmp_path, bare)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, db_copy)
     disable_llm(monkeypatch)
-
     response = get(app, "/v1/meta", token=token)
-
     body = response.json()
     assert response.status_code == 200
-    assert body["source_profile"] == "arikatsu"
-    assert body["source_game_version"] is None
-    assert body["source_resource_version"] is None
-    assert body["source_changelist"] is None
-    text = response.text
-    assert "3.8.0" not in text
-    assert "3.8.9" not in text
-    assert "9436312" not in text
-    assert "a96f6c6e87717d528a340de37374d9fc5a5ba563" not in text
-
-
-def test_meta_versions_round_trip_the_strings_stored_in_the_open_database(
-    monkeypatch, tmp_path, sample_db
-):
-    recorded = tmp_path / "recorded.db"
-    recorded.write_bytes(sample_db.read_bytes())
-    with connect(recorded) as conn:
-        stored_commit = conn.execute(
-            "SELECT value FROM metadata WHERE key = 'source_commit'"
-        ).fetchone()[0]
-        conn.executemany(
-            "UPDATE metadata SET value = ? WHERE key = ?",
-            (
-                ("recorded-game-9.9.9", "source_game_version"),
-                ("recorded-resource-8.8.8", "source_resource_version"),
-                ("recorded-changelist-111", "source_changelist"),
-            ),
-        )
-
-    app, store = build_client_app(tmp_path, recorded)
-    _, token = issue_device(store, "owner desktop")
-    disable_llm(monkeypatch)
-
-    response = get(app, "/v1/meta", token=token)
-
-    body = response.json()
-    assert response.status_code == 200
-    assert body["source_commit"] == stored_commit
-    assert body["source_game_version"] == "recorded-game-9.9.9"
-    assert body["source_resource_version"] == "recorded-resource-8.8.8"
-    assert body["source_changelist"] == "recorded-changelist-111"
-    text = response.text
-    assert "fixture-unavailable" not in text
-    assert "3.8.0" not in text
-    assert "3.8.9" not in text
-    assert "9436312" not in text
+    if recorded:
+        assert body["source_commit"] == stored_commit
+        assert body["source_game_version"] == "recorded-game-9.9.9"
+        assert body["source_resource_version"] == "recorded-resource-8.8.8"
+        assert body["source_changelist"] == "recorded-changelist-111"
+        assert "fixture-unavailable" not in response.text
+    else:
+        assert body["source_profile"] == "arikatsu"
+        assert body["source_game_version"] is None
+        assert body["source_resource_version"] is None
+        assert body["source_changelist"] is None
+        assert "a96f6c6e87717d528a340de37374d9fc5a5ba563" not in response.text
+    for leaked in ("3.8.0", "3.8.9", "9436312"):
+        assert leaked not in response.text
 
 
 def test_dictionary_returns_authoritative_identity_matching_reviews_and_preserves_meta(
     monkeypatch, tmp_path, sample_db
 ):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, meta_token = issue_device(store, "owner meta", [SCOPE_META])
+    app, store, meta_token = _client_app(tmp_path, sample_db, name="owner meta", scopes=[SCOPE_META])
     _, review_token = issue_device(store, "owner review", [SCOPE_TRANSLATE])
     disable_llm(monkeypatch)
 
     dict_response = get(app, "/v1/dictionary", token=meta_token)
     meta_response = get(app, "/v1/meta", token=meta_token)
-    review_response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐拿到了声骸。",
-                "target": "Jinhsi got an Echo.",
-                "direction": "en",
-            },
-            headers=bearer(review_token),
-        )
+    review_response = post(
+        app,
+        "/v1/reviews",
+        {
+            "review_version": "review-v2",
+            "source": "今汐拿到了声骸。",
+            "target": "Jinhsi got an Echo.",
+            "direction": "en",
+        },
+        token=review_token,
     )
 
     assert dict_response.status_code == 200, dict_response.text
     assert meta_response.status_code == 200, meta_response.text
     assert review_response.status_code == 200, review_response.text
 
-    dict_body = dict_response.json()
-    meta_body = meta_response.json()
-    review_body = review_response.json()
-
+    dict_body, meta_body, review_body = dict_response.json(), meta_response.json(), review_response.json()
     assert set(dict_body) == {
-        "revision",
-        "schema_version",
-        "source_commit",
-        "source_game_version",
-        "term_count",
-        "request_id",
+        "revision", "schema_version", "source_commit", "source_game_version", "term_count", "request_id",
     }
-    assert set(meta_body) == {
-        "service_version",
-        "api_version",
-        "schema_version",
-        "source_profile",
-        "source_commit",
-        "source_game_version",
-        "source_resource_version",
-        "source_changelist",
-        "term_count",
-        "llm_configured",
-        "request_id",
-    }
+    assert set(meta_body) == _META_EXACT_11_KEYS
     assert re.fullmatch(r"[0-9a-f]{64}", dict_body["revision"])
     assert dict_body["revision"] == review_body["dictionary"]["revision"]
     assert dict_body["schema_version"] == meta_body["schema_version"]
@@ -1191,75 +1116,21 @@ def test_dictionary_returns_authoritative_identity_matching_reviews_and_preserve
     assert dict_body["source_game_version"] == meta_body["source_game_version"]
     assert dict_body["term_count"] == meta_body["term_count"] > 0
     assert dict_response.headers["X-Request-Id"] == dict_body["request_id"]
-    assert str(sample_db) not in dict_response.text
-    assert "terms.db" not in dict_response.text
-    assert "devices.db" not in dict_response.text
-    assert meta_token not in dict_response.text
+    for leaked in (str(sample_db), "terms.db", "devices.db", meta_token):
+        assert leaked not in dict_response.text
 
 
 def test_dictionary_requires_meta_scope(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, meta_only = issue_device(store, "reader", [SCOPE_META])
+    app, store, meta_only = _client_app(tmp_path, sample_db, name="reader", scopes=[SCOPE_META])
     _, translate_only = issue_device(store, "translator", [SCOPE_TRANSLATE])
 
     unauthenticated = get(app, "/v1/dictionary")
     forbidden = get(app, "/v1/dictionary", token=translate_only)
     allowed = get(app, "/v1/dictionary", token=meta_only)
 
-    assert unauthenticated.status_code == 401
-    assert unauthenticated.json()["error"]["code"] == "unauthorized"
-    assert forbidden.status_code == 403
-    assert forbidden.json()["error"]["code"] == "forbidden"
+    assert unauthenticated.status_code == 401 and unauthenticated.json()["error"]["code"] == "unauthorized"
+    assert forbidden.status_code == 403 and forbidden.json()["error"]["code"] == "forbidden"
     assert allowed.status_code == 200
-
-
-def test_dictionary_revision_changes_when_terms_change_with_unchanged_meta_triple(
-    monkeypatch, tmp_path, sample_db
-):
-    mutated = tmp_path / "mutated.db"
-    mutated.write_bytes(sample_db.read_bytes())
-    app, store = build_client_app(tmp_path, mutated)
-    _, token = issue_device(store, "owner", [SCOPE_META, SCOPE_TRANSLATE])
-    disable_llm(monkeypatch)
-
-    meta_before = run(call(app, "GET", "/v1/meta", headers=bearer(token))).json()
-    dict_before = run(call(app, "GET", "/v1/dictionary", headers=bearer(token))).json()
-
-    with connect(mutated) as conn:
-        row = conn.execute("SELECT id, en FROM terms ORDER BY id LIMIT 1").fetchone()
-        assert row is not None
-        updated_en = ("Z" if row["en"][0] != "Z" else "Q") + row["en"][1:]
-        conn.execute("UPDATE terms SET en = ? WHERE id = ?", (updated_en, row["id"]))
-        conn.commit()
-
-    meta_after = run(call(app, "GET", "/v1/meta", headers=bearer(token))).json()
-    dict_after = run(call(app, "GET", "/v1/dictionary", headers=bearer(token))).json()
-    review_after = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐拿到了声骸。",
-                "target": "Jinhsi got an Echo.",
-                "direction": "en",
-            },
-            headers=bearer(token),
-        )
-    ).json()
-
-    assert (
-        meta_after["schema_version"],
-        meta_after["source_commit"],
-        meta_after["term_count"],
-    ) == (
-        meta_before["schema_version"],
-        meta_before["source_commit"],
-        meta_before["term_count"],
-    )
-    assert dict_after["revision"] != dict_before["revision"]
-    assert dict_after["revision"] == review_after["dictionary"]["revision"]
 
 
 def test_dictionary_handles_null_game_version_and_concurrent_requests(
@@ -1270,85 +1141,65 @@ def test_dictionary_handles_null_game_version_and_concurrent_requests(
     with connect(bare) as conn:
         conn.execute("DELETE FROM metadata WHERE key = 'source_game_version'")
         conn.commit()
-    app, store = build_client_app(tmp_path, bare, auth_max_concurrency=8)
-    _, token = issue_device(store, "reader", [SCOPE_META])
+    app, _, token = _client_app(tmp_path, bare, name="reader", scopes=[SCOPE_META], auth_max_concurrency=8)
     disable_llm(monkeypatch)
 
     async def fetch_many():
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://api.test"
-        ) as client:
-            return await asyncio.gather(
-                *[
-                    client.get("/v1/dictionary", headers=bearer(token))
-                    for _ in range(8)
-                ]
-            )
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as client:
+            return await asyncio.gather(*[client.get("/v1/dictionary", headers=bearer(token)) for _ in range(8)])
 
     responses = run(fetch_many())
-    revisions = set()
-    for resp in responses:
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["source_game_version"] is None
-        revisions.add(body["revision"])
-    assert len(revisions) == 1
+    assert all(resp.status_code == 200 and resp.json()["source_game_version"] is None for resp in responses)
+    assert len({resp.json()["revision"] for resp in responses}) == 1
 
 
-def test_dictionary_reflects_wal_commits_immediately_without_stale_cache(
-    monkeypatch, tmp_path, sample_db
+@pytest.mark.parametrize("wal_mode", [False, True])
+def test_dictionary_revision_reflects_term_mutations_and_wal_commits(
+    monkeypatch, tmp_path, sample_db, wal_mode
 ):
-    wal_db = tmp_path / "wal-dict.db"
-    wal_db.write_bytes(sample_db.read_bytes())
-    with connect(wal_db) as conn:
-        mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
-        assert mode is not None and mode[0].lower() == "wal"
-        conn.commit()
+    db_copy = tmp_path / ("wal-dict.db" if wal_mode else "mutated.db")
+    db_copy.write_bytes(sample_db.read_bytes())
+    if wal_mode:
+        with connect(db_copy) as conn:
+            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            assert mode is not None and mode[0].lower() == "wal"
+            conn.commit()
 
-    app, store = build_client_app(tmp_path, wal_db)
-    _, token = issue_device(store, "owner", [SCOPE_META, SCOPE_TRANSLATE])
+    app, _, token = _client_app(tmp_path, db_copy, scopes=[SCOPE_META, SCOPE_TRANSLATE])
     disable_llm(monkeypatch)
 
-    meta_before = run(call(app, "GET", "/v1/meta", headers=bearer(token))).json()
-    dict_before = run(call(app, "GET", "/v1/dictionary", headers=bearer(token))).json()
+    meta_before = get(app, "/v1/meta", token=token).json()
+    dict_before = get(app, "/v1/dictionary", token=token).json()
 
-    writer = connect(wal_db)
+    writer = connect(db_copy)
     try:
-        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        if wal_mode:
+            writer.execute("PRAGMA wal_autocheckpoint = 0")
         row = writer.execute("SELECT id, en FROM terms ORDER BY id LIMIT 1").fetchone()
         assert row is not None
-        updated_en = ("W" if row["en"][0] != "W" else "V") + row["en"][1:]
+        updated_en = ("W" if row["en"][0] != "W" else "Q") + row["en"][1:]
         writer.execute("UPDATE terms SET en = ? WHERE id = ?", (updated_en, row["id"]))
         writer.commit()
     finally:
         writer.close()
 
-    meta_after = run(call(app, "GET", "/v1/meta", headers=bearer(token))).json()
-    dict_after = run(call(app, "GET", "/v1/dictionary", headers=bearer(token))).json()
-    review_after = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐拿到了声骸。",
-                "target": "Jinhsi got an Echo.",
-                "direction": "en",
-            },
-            headers=bearer(token),
-        )
+    meta_after = get(app, "/v1/meta", token=token).json()
+    dict_after = get(app, "/v1/dictionary", token=token).json()
+    review_after = post(
+        app,
+        "/v1/reviews",
+        {
+            "review_version": "review-v2",
+            "source": "今汐拿到了声骸。",
+            "target": "Jinhsi got an Echo.",
+            "direction": "en",
+        },
+        token=token,
     ).json()
 
-    assert (
-        meta_after["schema_version"],
-        meta_after["source_commit"],
-        meta_after["term_count"],
-    ) == (
-        meta_before["schema_version"],
-        meta_before["source_commit"],
-        meta_before["term_count"],
+    assert (meta_after["schema_version"], meta_after["source_commit"], meta_after["term_count"]) == (
+        meta_before["schema_version"], meta_before["source_commit"], meta_before["term_count"],
     )
     assert dict_after["revision"] != dict_before["revision"]
     assert dict_after["revision"] == review_after["dictionary"]["revision"]
@@ -1475,70 +1326,48 @@ def test_committed_openapi_snapshot_matches_the_application():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def _assert_openapi_limits(
+    document: dict,
+    *,
+    long_text_limit: int = DEFAULT_LONG_TEXT_INPUT_LIMIT,
+    check_if_else: bool = True,
+    check_terms: bool = True,
+) -> None:
+    tr = document["components"]["schemas"]["TranslationRequestBody"]
+    assert tr["properties"]["text"]["maxLength"] == long_text_limit
+    if check_if_else:
+        assert tr["if"] == {"properties": {"allow_long_text": {"const": True}}, "required": ["allow_long_text"]}
+        assert tr["then"] == {"properties": {"text": {"maxLength": long_text_limit}}}
+        assert tr["else"] == {"properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}}
+    if check_terms:
+        q = next(p["schema"] for p in document["paths"]["/v1/terms"]["get"]["parameters"] if p["name"] == "q")
+        assert q["maxLength"] == TERM_QUERY_MAX_LENGTH
+    rev = document["components"]["schemas"]["ReviewRequestBody"]["properties"]
+    assert rev["source"]["maxLength"] == MAX_SIDE_SCALARS
+    assert rev["target"]["maxLength"] == MAX_SIDE_SCALARS
+
+
 def test_openapi_snapshot_documents_the_versioned_surface():
-    raw = (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
-    document = json.loads(raw)
+    document = _load_openapi()
 
     assert sorted(document["paths"]) == [
-        "/healthz",
-        "/readyz",
-        "/v1/auth/status",
-        "/v1/capabilities",
-        "/v1/dictionary",
-        "/v1/knowledge/query",
-        "/v1/meta",
-        "/v1/reviews",
-        "/v1/semantic-reviews",
-        "/v1/structure-checks",
-        "/v1/terms",
-        "/v1/translations",
+        "/healthz", "/readyz", "/v1/auth/status", "/v1/capabilities", "/v1/dictionary",
+        "/v1/knowledge/query", "/v1/meta", "/v1/reviews", "/v1/semantic-reviews",
+        "/v1/structure-checks", "/v1/terms", "/v1/translations",
     ]
     status = document["paths"]["/v1/auth/status"]["get"]
-    assert status["security"]
-    assert "content" not in status["responses"]["204"]
+    assert status["security"] and "content" not in status["responses"]["204"]
     for code in ("204", "401", "403", "429", "503"):
-        assert set(status["responses"][code]["headers"]) == {
-            "Cache-Control", "X-Request-Id"
-        }
+        assert set(status["responses"][code]["headers"]) == {"Cache-Control", "X-Request-Id"}
 
 
 def test_openapi_documents_conservative_client_limits():
-    document = json.loads(
-        (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
-    )
-
-    text_schema = document["components"]["schemas"]["TranslationRequestBody"][
-        "properties"
-    ]["text"]
-    query_schema = next(
-        parameter["schema"]
-        for parameter in document["paths"]["/v1/terms"]["get"]["parameters"]
-        if parameter["name"] == "q"
-    )
-
-    assert text_schema["maxLength"] == DEFAULT_LONG_TEXT_INPUT_LIMIT
-    translation_schema = document["components"]["schemas"]["TranslationRequestBody"]
-    assert translation_schema["if"] == {
-        "properties": {"allow_long_text": {"const": True}},
-        "required": ["allow_long_text"],
-    }
-    assert translation_schema["then"] == {
-        "properties": {"text": {"maxLength": DEFAULT_LONG_TEXT_INPUT_LIMIT}}
-    }
-    assert translation_schema["else"] == {
-        "properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}
-    }
-    assert query_schema["maxLength"] == TERM_QUERY_MAX_LENGTH
-    review_properties = document["components"]["schemas"]["ReviewRequestBody"][
-        "properties"
-    ]
-    assert review_properties["source"]["maxLength"] == MAX_SIDE_SCALARS
-    assert review_properties["target"]["maxLength"] == MAX_SIDE_SCALARS
-    span_properties = document["components"]["schemas"]["ReviewSpanBody"]["properties"]
-    assert "Unicode scalars" in span_properties["start"]["description"]
-    assert "Half-open" in span_properties["start"]["description"]
-    assert "Unicode scalars" in span_properties["end"]["description"]
-    assert "Half-open" in span_properties["end"]["description"]
+    document = _load_openapi()
+    _assert_openapi_limits(document)
+    span_props = document["components"]["schemas"]["ReviewSpanBody"]["properties"]
+    for edge in ("start", "end"):
+        assert "Unicode scalars" in span_props[edge]["description"]
+        assert "Half-open" in span_props[edge]["description"]
 
 
 def test_openapi_limit_postprocessor_handles_pydantic1_shapes():
@@ -1548,38 +1377,16 @@ def test_openapi_limit_postprocessor_handles_pydantic1_shapes():
         "components": {
             "schemas": {
                 "TranslationRequestBody": {
-                    "properties": {
-                        "text": {
-                            "type": "string",
-                            "json_schema_extra": {
-                                "maxLength": 1,
-                                "x-preserved": "body",
-                            },
-                        }
-                    }
+                    "properties": {"text": {"type": "string", "json_schema_extra": {"maxLength": 1, "x-preserved": "body"}}}
                 },
-                "ReviewRequestBody": {
-                    "properties": {
-                        "source": {"type": "string"},
-                        "target": {"type": "string"},
-                    }
-                },
+                "ReviewRequestBody": {"properties": {"source": {"type": "string"}, "target": {"type": "string"}}},
             }
         },
         "paths": {
             "/v1/terms": {
                 "get": {
                     "parameters": [
-                        {
-                            "name": "q",
-                            "schema": {
-                                "type": "string",
-                                "json_schema_extra": {
-                                    "maxLength": 2,
-                                    "x-preserved": "query",
-                                },
-                            },
-                        }
+                        {"name": "q", "schema": {"type": "string", "json_schema_extra": {"maxLength": 2, "x-preserved": "query"}}}
                     ]
                 }
             }
@@ -1587,32 +1394,9 @@ def test_openapi_limit_postprocessor_handles_pydantic1_shapes():
     }
 
     result = _apply_openapi_client_limits(document)
-
-    text_schema = result["components"]["schemas"]["TranslationRequestBody"][
-        "properties"
-    ]["text"]
-    query_schema = result["paths"]["/v1/terms"]["get"]["parameters"][0]["schema"]
-    assert text_schema["maxLength"] == DEFAULT_LONG_TEXT_INPUT_LIMIT
-    translation_schema = document["components"]["schemas"]["TranslationRequestBody"]
-    assert translation_schema["if"] == {
-        "properties": {"allow_long_text": {"const": True}},
-        "required": ["allow_long_text"],
-    }
-    assert translation_schema["then"] == {
-        "properties": {"text": {"maxLength": DEFAULT_LONG_TEXT_INPUT_LIMIT}}
-    }
-    assert translation_schema["else"] == {
-        "properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}
-    }
-    assert text_schema["json_schema_extra"] == {"x-preserved": "body"}
-    assert query_schema["maxLength"] == TERM_QUERY_MAX_LENGTH
-    assert query_schema["json_schema_extra"] == {"x-preserved": "query"}
-    assert result["components"]["schemas"]["ReviewRequestBody"]["properties"][
-        "source"
-    ]["maxLength"] == MAX_SIDE_SCALARS
-    assert result["components"]["schemas"]["ReviewRequestBody"]["properties"][
-        "target"
-    ]["maxLength"] == MAX_SIDE_SCALARS
+    _assert_openapi_limits(result)
+    assert result["components"]["schemas"]["TranslationRequestBody"]["properties"]["text"]["json_schema_extra"] == {"x-preserved": "body"}
+    assert result["paths"]["/v1/terms"]["get"]["parameters"][0]["schema"]["json_schema_extra"] == {"x-preserved": "query"}
 
 
 def test_openapi_limit_postprocessor_is_idempotent_and_overrides_conflicts():
@@ -1621,45 +1405,17 @@ def test_openapi_limit_postprocessor_is_idempotent_and_overrides_conflicts():
     document = {
         "components": {
             "schemas": {
-                "TranslationRequestBody": {
-                    "properties": {"text": {"type": "string", "maxLength": 7}}
-                },
-                "ReviewRequestBody": {
-                    "properties": {
-                        "source": {"type": "string", "maxLength": 9},
-                        "target": {"type": "string", "maxLength": 9},
-                    }
-                },
+                "TranslationRequestBody": {"properties": {"text": {"type": "string", "maxLength": 7}}},
+                "ReviewRequestBody": {"properties": {"source": {"type": "string", "maxLength": 9}, "target": {"type": "string", "maxLength": 9}}},
             }
         },
-        "paths": {
-            "/v1/terms": {
-                "get": {
-                    "parameters": [
-                        {"name": "q", "schema": {"type": "string", "maxLength": 8}}
-                    ]
-                }
-            }
-        },
+        "paths": {"/v1/terms": {"get": {"parameters": [{"name": "q", "schema": {"type": "string", "maxLength": 8}}]}}},
     }
 
     first = _apply_openapi_client_limits(document)
     second = _apply_openapi_client_limits(first)
-
-    assert first is document
-    assert second is document
-    assert document["components"]["schemas"]["TranslationRequestBody"][
-        "properties"
-    ]["text"]["maxLength"] == DEFAULT_LONG_TEXT_INPUT_LIMIT
-    assert document["paths"]["/v1/terms"]["get"]["parameters"][0]["schema"][
-        "maxLength"
-    ] == TERM_QUERY_MAX_LENGTH
-    assert document["components"]["schemas"]["ReviewRequestBody"]["properties"][
-        "source"
-    ]["maxLength"] == MAX_SIDE_SCALARS
-    assert document["components"]["schemas"]["ReviewRequestBody"]["properties"][
-        "target"
-    ]["maxLength"] == MAX_SIDE_SCALARS
+    assert first is document and second is document
+    _assert_openapi_limits(document, check_if_else=False)
 
 
 @pytest.mark.parametrize(
@@ -1667,13 +1423,7 @@ def test_openapi_limit_postprocessor_is_idempotent_and_overrides_conflicts():
     [
         {},
         {
-            "components": {
-                "schemas": {
-                    "TranslationRequestBody": {
-                        "properties": {"text": {"type": "string"}}
-                    }
-                }
-            },
+            "components": {"schemas": {"TranslationRequestBody": {"properties": {"text": {"type": "string"}}}}},
             "paths": {"/v1/terms": {"get": {"parameters": []}}},
         },
     ],
@@ -1686,27 +1436,10 @@ def test_openapi_limit_postprocessor_fails_on_missing_paths(document):
 
 
 def test_openapi_schema_cache_uses_postprocessed_document(tmp_path, sample_db):
-    app, _store = build_client_app(tmp_path, sample_db)
-
+    app, _ = build_client_app(tmp_path, sample_db)
     first = app.openapi()
-    second = app.openapi()
-
-    assert first is second
-    assert first is app.openapi_schema
-    assert first["components"]["schemas"]["TranslationRequestBody"]["properties"][
-        "text"
-    ]["maxLength"] == DEFAULT_LONG_TEXT_INPUT_LIMIT
-    assert next(
-        parameter["schema"]["maxLength"]
-        for parameter in first["paths"]["/v1/terms"]["get"]["parameters"]
-        if parameter["name"] == "q"
-    ) == TERM_QUERY_MAX_LENGTH
-    assert first["components"]["schemas"]["ReviewRequestBody"]["properties"][
-        "source"
-    ]["maxLength"] == MAX_SIDE_SCALARS
-    assert first["components"]["schemas"]["ReviewRequestBody"]["properties"][
-        "target"
-    ]["maxLength"] == MAX_SIDE_SCALARS
+    assert first is app.openapi() and first is app.openapi_schema
+    _assert_openapi_limits(first, check_if_else=False)
 
 
 API_NUMERIC_SETTING_CASES = (
@@ -1935,23 +1668,13 @@ def test_body_cap_holds_without_a_content_length_header(tmp_path, sample_db):
 
 
 def test_negative_content_length_is_an_invalid_request(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            content=b'{"text": "hi"}',
-            headers={
-                **bearer(token),
-                "Content-Type": "application/json",
-                "Content-Length": "-1",
-            },
-        )
+    app, _, token = _client_app(tmp_path, sample_db)
+    response = post(
+        app,
+        "/v1/translations",
+        content=b'{"text": "hi"}',
+        headers={**bearer(token), "Content-Type": "application/json", "Content-Length": "-1"},
     )
-
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
 
@@ -2044,9 +1767,7 @@ def test_model_path_is_refused_when_no_model_is_configured(
 
 
 def test_openapi_declares_the_credential_scheme_and_every_failure_shape():
-    document = json.loads(
-        (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
-    )
+    document = _load_openapi()
 
     schemes = document["components"]["securitySchemes"]
     assert any(
@@ -2129,17 +1850,6 @@ def test_a_secret_containing_the_token_separator_round_trips(tmp_path, sample_db
     assert response.status_code == 200
 
 
-def test_a_secret_with_surrounding_whitespace_is_refused(tmp_path):
-    """Refuse rather than trim: a trimmed secret would never authenticate."""
-    store = DeviceStore(tmp_path / "devices.db")
-    body = "x" * MIN_SECRET_LENGTH
-
-    for candidate in (f" {body}", f"{body} ", f"\t{body}\n"):
-        with pytest.raises(DeviceStoreError):
-            store.issue("owner desktop", None, secret=candidate)
-    assert store.list_devices() == []
-
-
 def test_a_store_written_by_an_older_shape_is_reported_clearly(tmp_path):
     import sqlite3
 
@@ -2156,73 +1866,43 @@ def test_a_store_written_by_an_older_shape_is_reported_clearly(tmp_path):
     assert "older device store" in str(excinfo.value)
 
 
-def test_a_store_left_at_the_old_default_path_is_not_silently_abandoned(tmp_path):
-    """The store moved out of the bot's writable mount between builds.
-
-    An installation that ran on the old default keeps every verifier in
-    state/api/devices.db. Creating an empty store at the new path would look
-    like a clean start while every registered device stopped authenticating,
-    so the move has to be refused loudly instead.
-    """
+@pytest.mark.parametrize(
+    ("create_legacy", "rel_path", "preseed_current", "guard_legacy", "should_fail"),
+    [
+        (True, "state-api/devices.db", False, True, True),
+        (True, "state-api/devices.db", True, True, True),
+        (True, "somewhere-else/devices.db", False, True, False),
+        (True, "state-api/devices.db", False, False, False),
+        (False, "state-api/devices.db", False, True, False),
+    ],
+    ids=["refused-missing-current", "refused-both-exist", "explicit-path-ok", "named-in-state-api-ok", "no-legacy-ok"],
+)
+def test_legacy_default_store_guard(
+    tmp_path, create_legacy, rel_path, preseed_current, guard_legacy, should_fail
+):
+    """Refuse silently abandoning state/api/devices.db while allowing explicit/clean paths."""
     legacy = tmp_path / "state" / "api" / "devices.db"
-    legacy.parent.mkdir(parents=True)
-    DeviceStore(legacy).initialize()
-    assert legacy.exists()
+    if create_legacy:
+        legacy.parent.mkdir(parents=True)
+        DeviceStore(legacy).initialize()
+        assert legacy.exists()
 
-    current = tmp_path / "state-api" / "devices.db"
-    with pytest.raises(DeviceStoreError) as excinfo:
-        DeviceStore(current).initialize()
+    target = tmp_path / rel_path
+    if preseed_current:
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"SQLite format 3\x00")
 
-    message = str(excinfo.value)
-    assert str(legacy) in message
-    assert str(current) in message
-    assert not current.exists()
-
-
-def test_a_store_at_both_paths_is_refused_rather_than_guessed(tmp_path):
-    """An earlier start may already have created an empty store here."""
-    legacy = tmp_path / "state" / "api" / "devices.db"
-    legacy.parent.mkdir(parents=True)
-    DeviceStore(legacy).initialize()
-
-    current = tmp_path / "state-api" / "devices.db"
-    current.parent.mkdir(parents=True)
-    current.write_bytes(b"SQLite format 3\x00")
-
-    with pytest.raises(DeviceStoreError) as excinfo:
-        DeviceStore(current).initialize()
-
-    assert str(legacy) in str(excinfo.value)
-
-
-def test_an_explicit_store_path_never_looks_for_the_old_default(tmp_path):
-    """Only the default layout ever had the old path."""
-    legacy = tmp_path / "state" / "api" / "devices.db"
-    legacy.parent.mkdir(parents=True)
-    DeviceStore(legacy).initialize()
-
-    chosen = tmp_path / "somewhere-else" / "devices.db"
-    DeviceStore(chosen).initialize()
-
-    assert chosen.exists()
-
-
-def test_a_named_store_is_used_even_when_it_sits_in_a_state_api_directory(tmp_path):
-    """The exemption is about being NAMED, not about the directory's name.
-
-    An operator who sets WUWATERM_API_DEVICE_DB_PATH means that store, and the
-    obvious value to set is a path under state-api/. Deciding by the parent
-    directory's name would make the escape hatch unusable in exactly the case
-    the message suggests it for.
-    """
-    legacy = tmp_path / "state" / "api" / "devices.db"
-    legacy.parent.mkdir(parents=True)
-    DeviceStore(legacy).initialize()
-
-    named = tmp_path / "state-api" / "devices.db"
-    DeviceStore(named, guard_legacy_default=False).initialize()
-
-    assert named.exists()
+    store = DeviceStore(target, guard_legacy_default=guard_legacy)
+    if should_fail:
+        with pytest.raises(DeviceStoreError) as excinfo:
+            store.initialize()
+        assert str(legacy) in str(excinfo.value)
+        if not preseed_current:
+            assert str(target) in str(excinfo.value)
+            assert not target.exists()
+    else:
+        store.initialize()
+        assert target.exists()
 
 
 def test_settings_report_whether_the_store_path_was_chosen(tmp_path, monkeypatch):
@@ -2236,14 +1916,6 @@ def test_settings_report_whether_the_store_path_was_chosen(tmp_path, monkeypatch
     chosen = ApiSettings.from_env()
     assert chosen.device_db_is_default is False
     assert chosen.device_db_path == tmp_path / "state-api" / "devices.db"
-
-
-def test_the_moved_store_starts_normally_once_it_is_in_place(tmp_path):
-    """The guard must not fire when there is nothing left behind."""
-    current = tmp_path / "state-api" / "devices.db"
-    DeviceStore(current).initialize()
-
-    assert current.exists()
 
 
 def test_credential_verification_is_bounded_before_any_device_limit(
@@ -2312,23 +1984,6 @@ def test_an_unusable_store_is_one_more_uniform_rejection(tmp_path, sample_db):
     # The operator still gets the real reason where it has an audience.
     with pytest.raises(DeviceStoreError):
         DeviceStore(settings.device_db_path).initialize()
-
-
-def test_a_secret_that_cannot_be_sent_in_a_header_is_refused(tmp_path):
-    """Registering an unusable credential is the worst kind of failure."""
-    store = DeviceStore(tmp_path / "devices.db")
-    body = "x" * MIN_SECRET_LENGTH
-
-    for candidate in (
-        f"{body} with space",
-        f"{body}\nnewline",
-        f"{body}\ttab",
-        f"{body}\x7fdel",
-        f"{body}密码",
-    ):
-        with pytest.raises(DeviceStoreError):
-            store.issue("owner desktop", None, secret=candidate)
-    assert store.list_devices() == []
 
 
 @pytest.mark.skipif(
@@ -2509,101 +2164,70 @@ def test_validate_loopback_bind_accepts_only_numeric_loopback():
             validate_loopback_bind(bad)
 
 
-def test_serve_rejects_a_zone_scoped_ipv6_bind_with_exit_2(monkeypatch, tmp_path):
-    """A scoped-IPv6 bind must fail as a config error, not a socket error.
-
-    `::1%does-not-exist` satisfies ipaddress.is_loopback, so without the zone-id
-    refusal it reached uvicorn and getaddrinfo raised, escaping main() as an
-    unhandled socket error instead of the intended ApiConfigError -> exit 2.
-    """
+@pytest.mark.parametrize(
+    ("bind_env", "cli_args"),
+    [
+        ("::1%does-not-exist", ["serve"]),
+        (None, ["serve", "--host", "::1%does-not-exist"]),
+        ("0.0.0.0", ["serve"]),
+        (None, ["serve", "--host", "0.0.0.0"]),
+        (None, ["serve", "--port", "999999"]),
+        (None, ["serve", "--port", "-1"]),
+        (None, ["serve", "--port", "0"]),
+        (None, ["serve", "--port", "65536"]),
+    ],
+)
+def test_serve_rejects_invalid_bind_and_port(monkeypatch, tmp_path, bind_env, cli_args):
+    """Invalid bind hosts (including zone-scoped IPv6) and ports fail before uvicorn.run."""
     import wuwaterm_api.cli as cli
 
     called = {}
-    monkeypatch.setenv("WUWATERM_API_BIND", "::1%does-not-exist")
-    monkeypatch.setenv(
-        "WUWATERM_API_DEVICE_DB_PATH", str(tmp_path / "state-api" / "devices.db")
-    )
+    monkeypatch.setenv("WUWATERM_API_DEVICE_DB_PATH", str(tmp_path / "state-api" / "devices.db"))
+    if bind_env is not None:
+        monkeypatch.setenv("WUWATERM_API_BIND", bind_env)
+    else:
+        monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
+    monkeypatch.delenv("WUWATERM_API_PORT", raising=False)
     monkeypatch.setattr("uvicorn.run", lambda app, **kw: called.setdefault("kw", kw))
 
-    assert cli.main(["serve"]) == 2
-    assert "kw" not in called  # never reached uvicorn.run / getaddrinfo
-
-    # Same for the override path.
-    monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
-    assert cli.main(["serve", "--host", "::1%does-not-exist"]) == 2
+    assert cli.main(cli_args) == 2
     assert "kw" not in called
 
 
-def test_serve_rejects_a_non_loopback_env_bind(monkeypatch, tmp_path):
-    """A non-loopback WUWATERM_API_BIND refuses to SERVE (exit 2, nothing bound)."""
-    import wuwaterm_api.cli as cli
-
-    called = {}
-    monkeypatch.setenv("WUWATERM_API_BIND", "0.0.0.0")
-    monkeypatch.setenv(
-        "WUWATERM_API_DEVICE_DB_PATH", str(tmp_path / "state-api" / "devices.db")
-    )
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: called.setdefault("kw", kw))
-
-    assert cli.main(["serve"]) == 2
-    assert "kw" not in called  # never reached uvicorn.run
-
-
 def test_operator_commands_are_not_gated_on_the_serve_bind(monkeypatch, tmp_path, capsys):
-    """Credential revocation must never depend on serve-time network config.
-
-    The loopback guard belongs on the serve path only: a mistyped or deliberately
-    public WUWATERM_API_BIND must not block `device issue|list|revoke`, which is
-    the one operation that has to work when something is wrong (AC5/AC14).
-    """
+    """Credential revocation must never depend on serve-time network config."""
     import wuwaterm_api.cli as cli
 
     db = tmp_path / "state-api" / "devices.db"
     monkeypatch.setenv("WUWATERM_API_DEVICE_DB_PATH", str(db))
-    # A value the serve path refuses outright.
     monkeypatch.setenv("WUWATERM_API_BIND", "0.0.0.0")
     store = DeviceStore(db, guard_legacy_default=False)
     device, _ = issue_device(store, "owner desktop")
 
     assert cli.main(["device", "list"]) == 0
     assert cli.main(["device", "revoke", "--device-id", device.device_id]) == 0
-
     assert capsys.readouterr().out.count(device.device_id) >= 2
     assert DeviceStore(db, guard_legacy_default=False).authenticate(
         f"{TOKEN_SCHEME}.{device.device_id}.{TEST_SECRET_BASE}-owner-desktop"
-    ) is None  # revoked, and the revocation went through with a bad bind set
+    ) is None
 
 
-def test_serve_refuses_a_non_loopback_host_override(monkeypatch):
-    """The --host override goes through the same guard, before anything binds."""
-    import wuwaterm_api.cli as cli
-
-    called = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: called.setdefault("kw", kw))
-
-    code = cli.main(["serve", "--host", "0.0.0.0"])
-
-    assert code == 2
-    assert "kw" not in called  # never reached uvicorn.run
-
-
-def test_serve_binds_the_validated_loopback_host(monkeypatch):
-    """The happy path binds the validated loopback bind."""
+@pytest.mark.parametrize(("cli_args", "expected_port"), [(["serve"], 8788), (["serve", "--port", "9001"], 9001)])
+def test_serve_binds_validated_host_and_port(monkeypatch, cli_args, expected_port):
+    """Happy-path serve binds validated loopback host and optional --port override."""
     import types
-
     import wuwaterm_api.cli as cli
 
     captured = {}
     monkeypatch.setattr("uvicorn.run", lambda app, **kw: captured.update(kw))
-    monkeypatch.setattr(
-        cli, "DeviceStore", lambda *a, **k: types.SimpleNamespace(initialize=lambda: None)
-    )
+    monkeypatch.setattr(cli, "DeviceStore", lambda *a, **k: types.SimpleNamespace(initialize=lambda: None))
     monkeypatch.setattr("wuwaterm_api.app.create_app", lambda *a, **k: object())
     for name in ("WUWATERM_API_BIND", "WUWATERM_API_PORT"):
         monkeypatch.delenv(name, raising=False)
 
-    assert cli.main(["serve"]) == 0
+    assert cli.main(cli_args) == 0
     assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == expected_port
 
 
 def test_auth_admission_sheds_load_when_the_verifier_is_full(tmp_path, sample_db):
@@ -2725,51 +2349,26 @@ def test_is_active_propagates_a_transient_store_error(tmp_path):
         DeviceStore._connect_readonly = real
 
 
-def test_a_transient_recheck_store_error_is_503_not_401(tmp_path, sample_db):
-    """A transient store failure on the post-auth re-check must not tell a
-    valid device to re-pair: it is the service-unavailable envelope, not
-    unauthorized."""
-    import sqlite3
+@pytest.mark.parametrize("method_name", ["is_active", "record_use", "_verify"])
+def test_transient_store_error_returns_503_not_401_or_500(tmp_path, sample_db, monkeypatch, method_name):
+    """Transient store failures on auth/admission/recheck return 503, never 401 or 500."""
+    app, store, token = _client_app(tmp_path, sample_db)
 
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-    real = DeviceStore.is_active
-
-    def boom(self, device_id):
+    def boom(self, *args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
-    DeviceStore.is_active = boom
-    try:
-        response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-    finally:
-        DeviceStore.is_active = real
-
+    monkeypatch.setattr(DeviceStore, method_name, boom)
+    response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "internal"
-    # The one thing it must never be: a credential rejection.
-    assert response.json()["error"]["code"] != "unauthorized"
 
-
-def test_a_transient_record_use_store_error_is_503_not_500(tmp_path, sample_db):
-    """A transient failure on the admission write is infrastructure (503), not a
-    generic 500 or a credential rejection."""
-    import sqlite3
-
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-    real = DeviceStore.record_use
-
-    def boom(self, device_id, *, now=None):
-        raise sqlite3.OperationalError("database is locked")
-
-    DeviceStore.record_use = boom
-    try:
-        response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-    finally:
-        DeviceStore.record_use = real
-
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "internal"
+    if method_name == "_verify":
+        monkeypatch.undo()
+        device2, _ = issue_device(store, "another")
+        wrong = "wtd1.%s.%s" % (device2.device_id, "z" * 40)
+        rejected = post(app, "/v1/translations", {"text": "声骸"}, token=wrong)
+        assert rejected.status_code == 401
+        assert rejected.json()["error"]["code"] == "unauthorized"
 
 
 def test_a_post_model_store_hiccup_still_serves_the_paid_translation(
@@ -2813,38 +2412,6 @@ def test_a_post_model_store_hiccup_still_serves_the_paid_translation(
     assert response.json()["kind"] == "llm"
     assert len(model_calls) == 1  # the paid call happened once and was not wasted
     assert checks == [False, False, True]  # two pre-model reads, one post-model failure
-
-
-def test_a_locked_store_on_the_auth_read_is_503_a_wrong_secret_is_401(
-    tmp_path, sample_db
-):
-    """The verification READ failing (store unusable) is 503, not 401; a genuine
-    wrong secret is still a credential rejection (401)."""
-    import sqlite3
-
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-    real = DeviceStore._verify
-
-    def boom(self, device_id, secret):
-        raise sqlite3.OperationalError("database is locked")
-
-    DeviceStore._verify = boom
-    try:
-        locked = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-    finally:
-        DeviceStore._verify = real
-
-    assert locked.status_code == 503
-    assert locked.json()["error"]["code"] == "internal"
-
-    # Store readable again: a genuine wrong secret is still a rejection.
-    device2, _ = issue_device(store, "another")
-    wrong = "wtd1.%s.%s" % (device2.device_id, "z" * 40)
-    rejected = post(app, "/v1/translations", {"text": "声骸"}, token=wrong)
-
-    assert rejected.status_code == 401
-    assert rejected.json()["error"]["code"] == "unauthorized"
 
 
 # --------------------------------------------------------------------------
@@ -3088,44 +2655,6 @@ def test_the_verification_bound_holds_under_a_flood_of_cancellations(
     # this width the derivations pile up: 8 cancels 0.15s apart against a 1.0s
     # verification overlapped 7 deep on the shared executor.
     assert state["peak"] == 1, state["peak"]
-
-
-def test_serve_validates_the_port_override_like_the_environment(monkeypatch, tmp_path):
-    """--port used to bypass the range WUWATERM_API_PORT is held to.
-
-    999999 and -1 reached uvicorn and escaped as a raw socket error rather than
-    a config error, and 0 was silently discarded by `args.port or settings.port`
-    — the operator asked for one port and got another with no diagnostic. Same
-    class the bind guard closed for --host.
-    """
-    import types
-
-    import wuwaterm_api.cli as cli
-
-    monkeypatch.setenv(
-        "WUWATERM_API_DEVICE_DB_PATH", str(tmp_path / "state-api" / "devices.db")
-    )
-    monkeypatch.delenv("WUWATERM_API_PORT", raising=False)
-    monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
-
-    called = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: called.setdefault("kw", kw))
-
-    for bad in ("999999", "-1", "0", "65536"):
-        called.clear()
-        assert cli.main(["serve", "--port", bad]) == 2, bad
-        assert "kw" not in called, bad  # never reached uvicorn.run
-
-    # A valid override is honoured, and honoured explicitly.
-    captured = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: captured.update(kw))
-    monkeypatch.setattr(
-        cli, "DeviceStore", lambda *a, **k: types.SimpleNamespace(initialize=lambda: None)
-    )
-    monkeypatch.setattr("wuwaterm_api.app.create_app", lambda *a, **k: object())
-
-    assert cli.main(["serve", "--port", "9001"]) == 0
-    assert captured["port"] == 9001
 
 
 def test_a_refused_env_bind_is_recoverable_with_a_host_override(
@@ -3434,53 +2963,37 @@ def test_review_success_exact_keys(tmp_path, sample_db):
     assert body["coverage"]["not_evaluated"] > 0
 
 
-def test_review_empty_source_is_4xx_not_a_report(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = post(app, "/v1/reviews", {"source": "", "target": "Jinhsi", "direction": "en"}, token=token)
-
-    assert response.status_code == 400
-    assert set(response.json()) == {"error", "request_id"}
-    assert response.json()["error"]["code"] == "invalid_request"
-    assert "findings" not in response.json()
-
-
-def test_review_empty_target_is_4xx_not_a_report(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = post(app, "/v1/reviews", {"source": "今汐", "target": "", "direction": "en"}, token=token)
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
+@pytest.mark.parametrize(
+    ("source", "target", "expected_status", "expected_code"),
+    [
+        ("", "Jinhsi", 400, "invalid_request"),
+        ("今汐", "", 400, "invalid_request"),
+        ("今" * 2001, "Jinhsi", 422, "input_too_long"),
+    ],
+    ids=["empty-source", "empty-target", "overlong-source"],
+)
+def test_review_rejects_invalid_sides(tmp_path, sample_db, source, target, expected_status, expected_code):
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=32 * 1024)
+    response = post(app, "/v1/reviews", {"source": source, "target": target, "direction": "en"}, token=token)
+    assert response.status_code == expected_status
+    body = response.json()
+    assert set(body) == {"error", "request_id"}
+    assert body["error"]["code"] == expected_code
+    assert "findings" not in body
 
 
 def test_review_without_resolutions_never_emits_confirmed_conflict(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
+    app, _, token = _client_app(tmp_path, sample_db)
     response = post(
         app,
         "/v1/reviews",
         {"source": "今汐拿到了声骸。", "target": "Jinhsi got a phantom.", "direction": "en"},
         token=token,
     )
-
     assert response.status_code == 200, response.text
     body = response.json()
     _assert_review_exact_keys(body)
     assert all(item["verdict"] != "confirmed_conflict" for item in body["findings"])
-
-
-def test_review_overlong_side_is_input_too_long(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=32 * 1024)
-    _, token = issue_device(store, "owner desktop")
-
-    response = post(app, "/v1/reviews", {"source": "今" * 2001, "target": "Jinhsi", "direction": "en"}, token=token)
-
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "input_too_long"
 
 
 def test_review_does_not_call_translate_request(tmp_path, sample_db, monkeypatch):
@@ -3491,100 +3004,64 @@ def test_review_does_not_call_translate_request(tmp_path, sample_db, monkeypatch
 
     monkeypatch.setattr(application, "translate_request", boom)
     monkeypatch.setattr(application, "translate_request_async", boom)
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     response = post(app, "/v1/reviews", {"source": "今汐", "target": "Jinhsi", "direction": "en"}, token=token)
-
     assert response.status_code == 200, response.text
     _assert_review_exact_keys(response.json())
 
 
-def test_review_capped_json_fits_max_upstream_bytes(tmp_path, sample_db):
-    from wuwaterm.db import connect, insert_records
-    from wuwaterm.models import TermRecord
-
-    with connect(sample_db) as conn:
-        extra = []
-        for candidate in range(8):
-            for source_index in range(8):
-                extra.append(
-                    TermRecord(
-                        category="resonator",
-                        source_file=("RoleInfoExtra.json/" + "N" * 180) + f"{candidate}_{source_index}",
-                        source_id=f"RoleInfo_extra_{candidate}_{source_index}_Name",
-                        text_key=f"RoleInfo_extra_{candidate}_{source_index}_Name",
-                        zh="今汐",
-                        en=f"Jinhsi{candidate}",
-                    )
+def _seed_extra_jinhsi(db_path: Path, prefix: str) -> None:
+    with connect(db_path) as conn:
+        insert_records(
+            conn,
+            [
+                TermRecord(
+                    category="resonator",
+                    source_file=f"{prefix}.json/" + "N" * 180 + f"{c}_{s}",
+                    source_id=f"{prefix}_{c}_{s}_Name",
+                    text_key=f"{prefix}_{c}_{s}_Name",
+                    zh="今汐",
+                    en=f"Jinhsi{c}",
                 )
-        insert_records(conn, extra)
+                for c in range(8)
+                for s in range(8)
+            ],
+        )
         conn.commit()
 
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=32 * 1024)
-    _, token = issue_device(store, "owner desktop")
-    source = "今汐，" * 32
-    target = "Jinhsi0, " * 32
-    response = post(app, "/v1/reviews", {"source": source, "target": target, "direction": "en"}, token=token)
 
+def test_review_capped_json_fits_max_upstream_bytes(tmp_path, sample_db):
+    _seed_extra_jinhsi(sample_db, "RoleInfoExtra")
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=32 * 1024)
+    response = post(
+        app,
+        "/v1/reviews",
+        {"source": "今汐，" * 32, "target": "Jinhsi0, " * 32, "direction": "en"},
+        token=token,
+    )
     assert response.status_code == 200, response.text
-    raw = response.content
-    assert len(raw) <= 65536
+    assert len(response.content) <= 65536
     body = response.json()
     _assert_review_exact_keys(body)
     assert len(body["findings"]) <= 32
     if len(body["findings"]) == 32 or body["truncated"]:
-        assert body["truncated"] is True or all(
-            len(item["candidates"]) <= 8 for item in body["findings"]
-        )
+        assert body["truncated"] is True or all(len(item["candidates"]) <= 8 for item in body["findings"])
 
 
 def test_review_v2_matcher_opt_in_adds_matcher_to_wire(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐拿到了声骸。",
-                "target": "Jinhsi got an Echo.",
-                "direction": "en",
-            },
-            headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": "1"},
-        )
-    )
-
+    app, _, token = _client_app(tmp_path, sample_db)
+    response = _review_call(app, token, "今汐拿到了声骸。", "Jinhsi got an Echo.")
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == REVIEW_TOP_KEYS | {"matcher_revision"}
     assert body["rule_version"] == "review-v2"
-    assert len(body["matcher_revision"]) == 64
-    assert all(
-        character in "0123456789abcdef" for character in body["matcher_revision"]
-    )
-    assert set(body["dictionary"]) == {
-        "revision",
-        "schema_version",
-        "source_commit",
-        "term_count",
-    }
-    assert len(body["dictionary"]["revision"]) == 64
-    assert all(
-        character in "0123456789abcdef" for character in body["dictionary"]["revision"]
-    )
+    assert re.fullmatch(r"[0-9a-f]{64}", body["matcher_revision"])
+    assert set(body["dictionary"]) == {"revision", "schema_version", "source_commit", "term_count"}
+    assert re.fullmatch(r"[0-9a-f]{64}", body["dictionary"]["revision"])
     for finding in body["findings"]:
         for candidate in finding["candidates"]:
-            assert set(candidate) == {
-                "candidate_id",
-                "category",
-                "en",
-                "sources",
-                "zh",
-            }
+            assert set(candidate) == {"candidate_id", "category", "en", "sources", "zh"}
             assert len(candidate["candidate_id"]) == 64
 
 
@@ -3683,18 +3160,11 @@ def test_review_v2_rollout_resolution_compatibility(tmp_path, sample_db, opt_in)
     assert stale.status_code == 400, stale.text
     assert stale.json()["error"]["code"] == "invalid_request"
     assert "stale" in stale.json()["error"]["message"]
-    current = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                k: v
-                for k, v in request.items()
-                if k not in ("resolutions", "resolution_context")
-            },
-            headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": "1"},
-        )
+    current = post(
+        app,
+        "/v1/reviews",
+        {k: v for k, v in request.items() if k not in ("resolutions", "resolution_context")},
+        headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": "1"},
     ).json()
     request["resolution_context"]["matcher_revision"] = current["matcher_revision"]
     accepted = post(app, "/v1/reviews", request, headers=headers)
@@ -3703,21 +3173,12 @@ def test_review_v2_rollout_resolution_compatibility(tmp_path, sample_db, opt_in)
 
 @pytest.mark.parametrize("value", ["", "0", "2", "true", " 1", "1, 1"])
 def test_review_v2_rejects_unknown_matcher_capability(tmp_path, sample_db, value):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "synthetic desktop")
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐。",
-                "target": "Jinhsi.",
-                "direction": "en",
-            },
-            headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": value},
-        )
+    app, _, token = _client_app(tmp_path, sample_db, name="synthetic desktop")
+    response = post(
+        app,
+        "/v1/reviews",
+        {"review_version": "review-v2", "source": "今汐。", "target": "Jinhsi.", "direction": "en"},
+        headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": value},
     )
     assert response.status_code == 400, response.text
     assert response.json()["error"]["code"] == "invalid_request"
@@ -3725,21 +3186,12 @@ def test_review_v2_rejects_unknown_matcher_capability(tmp_path, sample_db, value
 
 @pytest.mark.parametrize("value", ["1", "unknown"])
 def test_review_v1_ignores_matcher_capability(tmp_path, sample_db, value):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "synthetic desktop")
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v1",
-                "source": "今汐。",
-                "target": "Jinhsi.",
-                "direction": "en",
-            },
-            headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": value},
-        )
+    app, _, token = _client_app(tmp_path, sample_db, name="synthetic desktop")
+    response = post(
+        app,
+        "/v1/reviews",
+        {"review_version": "review-v1", "source": "今汐。", "target": "Jinhsi.", "direction": "en"},
+        headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": value},
     )
     assert response.status_code == 200, response.text
     assert set(response.json()) == REVIEW_TOP_KEYS
@@ -3788,27 +3240,18 @@ def test_review_v2_proxy_rejects_malformed_alignment_before_core(
         raise AssertionError("syntactically malformed alignment reached review core")
 
     monkeypatch.setattr(app_module, "review_pair", boom)
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐",
-                "target": "Jinhsi",
-                "direction": "en",
-                "alignments": [
-                    {
-                        "source": {"start": True, "end": 2, "text": "今汐"},
-                        "target": {"start": 0, "end": 6, "text": "Jinhsi"},
-                    }
-                ],
-            },
-            headers=bearer(token),
-        )
+    app, _, token = _client_app(tmp_path, sample_db)
+    response = post(
+        app,
+        "/v1/reviews",
+        {
+            "review_version": "review-v2",
+            "source": "今汐",
+            "target": "Jinhsi",
+            "direction": "en",
+            "alignments": [{"source": {"start": True, "end": 2, "text": "今汐"}, "target": {"start": 0, "end": 6, "text": "Jinhsi"}}],
+        },
+        token=token,
     )
     assert response.status_code == 400, response.text
     assert response.json()["error"]["code"] == "invalid_request"
@@ -3817,72 +3260,45 @@ def test_review_v2_proxy_rejects_malformed_alignment_before_core(
 def test_review_v2_semantic_term_cut_and_stale_context_are_invalid_request(
     tmp_path, sample_db
 ):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-    cut = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐。",
-                "target": "Jinhsi.",
-                "direction": "en",
-                "alignments": [
-                    {
-                        "source": {"start": 1, "end": 3, "text": "汐。"},
-                        "target": {"start": 0, "end": 7, "text": "Jinhsi."},
-                    }
-                ],
-            },
-            headers=bearer(token),
-        )
+    app, _, token = _client_app(tmp_path, sample_db)
+    cut = post(
+        app,
+        "/v1/reviews",
+        {
+            "review_version": "review-v2",
+            "source": "今汐。",
+            "target": "Jinhsi.",
+            "direction": "en",
+            "alignments": [{"source": {"start": 1, "end": 3, "text": "汐。"}, "target": {"start": 0, "end": 7, "text": "Jinhsi."}}],
+        },
+        token=token,
     )
-    assert cut.status_code == 400, cut.text
-    assert cut.json()["error"]["code"] == "invalid_request"
+    assert cut.status_code == 400 and cut.json()["error"]["code"] == "invalid_request"
 
-    baseline = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐",
-                "target": "Jinhsi",
-                "direction": "en",
-            },
-            headers=bearer(token),
-        )
+    baseline = post(
+        app,
+        "/v1/reviews",
+        {"review_version": "review-v2", "source": "今汐", "target": "Jinhsi", "direction": "en"},
+        token=token,
     ).json()
-    stale = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐",
-                "target": "Jinhsi",
-                "direction": "en",
-                "resolutions": [
-                    {
-                        "mention_id": baseline["findings"][0]["id"],
-                        "choice": "not_a_term",
-                    }
-                ],
-                "resolution_context": {
-                    "source_revision": "0" * 64,
-                    "rule_version": "review-v2",
-                    "dictionary_revision": baseline["dictionary"]["revision"],
-                },
+    stale = post(
+        app,
+        "/v1/reviews",
+        {
+            "review_version": "review-v2",
+            "source": "今汐",
+            "target": "Jinhsi",
+            "direction": "en",
+            "resolutions": [{"mention_id": baseline["findings"][0]["id"], "choice": "not_a_term"}],
+            "resolution_context": {
+                "source_revision": "0" * 64,
+                "rule_version": "review-v2",
+                "dictionary_revision": baseline["dictionary"]["revision"],
             },
-            headers=bearer(token),
-        )
+        },
+        token=token,
     )
-    assert stale.status_code == 400, stale.text
-    assert stale.json()["error"]["code"] == "invalid_request"
+    assert stale.status_code == 400 and stale.json()["error"]["code"] == "invalid_request"
 
 
 @pytest.mark.parametrize("change, expected", [("revoke", 401), ("store_error", 503), ("active", 200)])
@@ -3983,24 +3399,18 @@ def _many_mentions(count: int) -> tuple[str, str]:
 
 
 def _review_call(app, token, source, target, *, version="review-v2", features=None):
-    headers = {**bearer(token)}
+    headers: list[tuple[str, str]] = [("Authorization", f"Bearer {token}")]
     if version == "review-v2":
-        headers["X-WuwaTerm-Matcher-Basis"] = "1"
-    if features is not None:
-        headers["X-WuwaTerm-Review-Features"] = features
-    return run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": version,
-                "source": source,
-                "target": target,
-                "direction": "en",
-            },
-            headers=headers,
-        )
+        headers.append(("X-WuwaTerm-Matcher-Basis", "1"))
+    if isinstance(features, str):
+        headers.append(("X-WuwaTerm-Review-Features", features))
+    elif features is not None:
+        headers.extend(("X-WuwaTerm-Review-Features", item) for item in features)
+    return post(
+        app,
+        "/v1/reviews",
+        {"review_version": version, "source": source, "target": target, "direction": "en"},
+        headers=headers,
     )
 
 
@@ -4050,209 +3460,57 @@ def test_review_reason_v1_adds_reason_only_to_unassessed_findings(tmp_path, samp
     }
 
 
-def test_review_reason_is_absent_without_the_header(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(app, token, "今汐与今汐。", "Jinhsi.")
-
+@pytest.mark.parametrize(
+    ("features", "expected_echo"),
+    [
+        (None, None),
+        ("reason-v1, dense-128", "dense-128,reason-v1"),
+        (["reason-v1", "dense-128"], "dense-128,reason-v1"),
+    ],
+    ids=["absent", "single-header-sorted", "two-header-lines"],
+)
+def test_review_feature_header_negotiation(tmp_path, sample_db, features, expected_echo):
+    app, _, token = _client_app(tmp_path, sample_db)
+    response = _review_call(app, token, "今汐与今汐。", "Jinhsi.", features=features)
     assert response.status_code == 200, response.text
-    for finding in response.json()["findings"]:
-        assert "reason" not in finding
-
-
-def test_review_feature_header_echoes_sorted_active_tokens(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(
-        app, token, "今汐。", "Jinhsi.", features="reason-v1, dense-128"
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.headers["X-WuwaTerm-Review-Features"] == "dense-128,reason-v1"
-
-
-def test_review_unknown_feature_token_is_invalid_request(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(app, token, "今汐。", "Jinhsi.", features="dense-128,fast")
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
-
-
-def test_review_feature_header_on_v1_is_invalid_request(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(
-        app, token, "今汐。", "Jinhsi.", version="review-v1", features="reason-v1"
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
-
-
-def test_review_absent_feature_header_enables_nothing(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(app, token, "今汐。", "Jinhsi.")
-
-    assert response.status_code == 200, response.text
-    assert "X-WuwaTerm-Review-Features" not in response.headers
+    if expected_echo is None:
+        assert "X-WuwaTerm-Review-Features" not in response.headers
+        assert all("reason" not in finding for finding in response.json()["findings"])
+    else:
+        assert response.headers["X-WuwaTerm-Review-Features"] == expected_echo
 
 
 @pytest.mark.parametrize(
-    "features",
-    ("dense-128,", "reason-v1, ", " , ", "dense-128,,reason-v1"),
-    ids=["trailing-comma", "trailing-space", "blank-list", "empty-entry"],
+    ("version", "features"),
+    [
+        ("review-v2", "dense-128,fast"),
+        ("review-v1", "reason-v1"),
+        ("review-v2", "dense-128,"),
+        ("review-v2", "reason-v1, "),
+        ("review-v2", " , "),
+        ("review-v2", "dense-128,,reason-v1"),
+        ("review-v2", "dense-128,dense-128"),
+        ("review-v2", ["dense-128", "dense-128"]),
+        ("review-v2", ["dense-128", "bogus-unknown"]),
+    ],
+    ids=[
+        "unknown-token", "header-on-v1", "trailing-comma", "trailing-space",
+        "blank-list", "empty-entry", "duplicate-inline", "duplicate-multi-line", "second-unknown-line",
+    ],
 )
-def test_review_feature_header_with_an_empty_entry_is_invalid_request(
-    tmp_path, sample_db, features
-):
-    # A present header must name tokens: an empty part is refused rather than
-    # read as "nothing asked for", so no client is left thinking it switched a
-    # feature on that the server quietly ignored.
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(app, token, "今汐。", "Jinhsi.", features=features)
-
+def test_review_invalid_feature_headers(tmp_path, sample_db, version, features):
+    app, _, token = _client_app(tmp_path, sample_db)
+    response = _review_call(app, token, "今汐。", "Jinhsi.", version=version, features=features)
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
-
-
-def test_review_duplicate_feature_token_is_invalid_request(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = _review_call(
-        app, token, "今汐。", "Jinhsi.", features="dense-128,dense-128"
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
-
-
-def test_review_duplicate_token_across_header_lines_is_invalid_request(
-    tmp_path, sample_db,
-):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐。",
-                "target": "Jinhsi.",
-                "direction": "en",
-            },
-            headers=[
-                ("Authorization", f"Bearer {token}"),
-                ("X-WuwaTerm-Matcher-Basis", "1"),
-                ("X-WuwaTerm-Review-Features", "dense-128"),
-                ("X-WuwaTerm-Review-Features", "dense-128"),
-            ],
-        )
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
-
-
-def test_review_second_unknown_header_line_is_invalid_request(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐。",
-                "target": "Jinhsi.",
-                "direction": "en",
-            },
-            headers=[
-                ("Authorization", f"Bearer {token}"),
-                ("X-WuwaTerm-Matcher-Basis", "1"),
-                ("X-WuwaTerm-Review-Features", "dense-128"),
-                ("X-WuwaTerm-Review-Features", "bogus-unknown"),
-            ],
-        )
-    )
-
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
-
-
-def test_review_two_known_header_lines_are_both_used(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/reviews",
-            json={
-                "review_version": "review-v2",
-                "source": "今汐。",
-                "target": "Jinhsi.",
-                "direction": "en",
-            },
-            headers=[
-                ("Authorization", f"Bearer {token}"),
-                ("X-WuwaTerm-Matcher-Basis", "1"),
-                ("X-WuwaTerm-Review-Features", "reason-v1"),
-                ("X-WuwaTerm-Review-Features", "dense-128"),
-            ],
-        )
-    )
-
-    assert response.status_code == 200, response.text
-    assert response.headers["X-WuwaTerm-Review-Features"] == "dense-128,reason-v1"
 
 
 def test_review_dense_page_stays_within_the_json_ceiling(tmp_path, sample_db):
-    from wuwaterm.db import connect, insert_records
-    from wuwaterm.models import TermRecord
-
-    with connect(sample_db) as conn:
-        extra = []
-        for candidate in range(8):
-            for source_index in range(8):
-                extra.append(
-                    TermRecord(
-                        category="resonator",
-                        source_file=(
-                            "RoleInfoDense.json/" + "N" * 180
-                        )
-                        + f"{candidate}_{source_index}",
-                        source_id=f"RoleInfo_dense_{candidate}_{source_index}_Name",
-                        text_key=f"RoleInfo_dense_{candidate}_{source_index}_Name",
-                        zh="今汐",
-                        en=f"Jinhsi{candidate}",
-                    )
-                )
-        insert_records(conn, extra)
-        conn.commit()
-
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, token = issue_device(store, "owner desktop")
+    _seed_extra_jinhsi(sample_db, "RoleInfoDense")
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
     source, target = _many_mentions(129)
 
     response = _review_call(app, token, source, target, features="dense-128")
-
     assert response.status_code == 200, response.text
     assert len(response.content) <= 65536
     body = response.json()
@@ -4432,98 +3690,65 @@ def test_translations_protected_and_compat_modes_preserve_default_5_keys(
     assert set(plain_resp.json()) == _TRANSLATION_EXACT_5_KEYS
 
     # 2. Blueprint `protected` mode returns `translated_segments` + `protected_used=True`.
-    prot_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "protected": {
-                    "visible_segments": ["", "椿", " joins."],
-                    "structures": [{"visible_context": "香"}, {"visible_context": ""}],
-                },
+    prot_resp = post(
+        app,
+        "/v1/translations",
+        {
+            "to": "en",
+            "protected": {
+                "visible_segments": ["", "椿", " joins."],
+                "structures": [{"visible_context": "香"}, {"visible_context": ""}],
             },
-            headers=bearer(token),
-        )
+        },
+        token=token,
     )
     assert prot_resp.status_code == 200, prot_resp.text
     prot_body = prot_resp.json()
-    assert set(prot_body) == _TRANSLATION_EXACT_5_KEYS | {
-        "translated_segments",
-        "protected_used",
-    }
+    assert set(prot_body) == _TRANSLATION_EXACT_5_KEYS | {"translated_segments", "protected_used"}
     assert prot_body["protected_used"] is True
     assert prot_body["translated_segments"] == ["", "椿", " joins."]
 
     # 3. Telegram `protected_text` compat mode accepts and strips `original`, returns `visible_segments`.
-    compat_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": "今汐来了。",
-                "to": "en",
-                "protected_text": {
-                    "visible_segments": ["", "今汐", "来了。"],
-                    "structures": [
-                        {"original": "<b>SECRET_HTML_TAG</b>", "visible_context": ""},
-                        {"original": "</b>", "visible_context": ""},
-                    ],
-                },
+    compat_resp = post(
+        app,
+        "/v1/translations",
+        {
+            "text": "今汐来了。",
+            "to": "en",
+            "protected_text": {
+                "visible_segments": ["", "今汐", "来了。"],
+                "structures": [
+                    {"original": "<b>SECRET_HTML_TAG</b>", "visible_context": ""},
+                    {"original": "</b>", "visible_context": ""},
+                ],
             },
-            headers=bearer(token),
-        )
+        },
+        token=token,
     )
     assert compat_resp.status_code == 200, compat_resp.text
     compat_body = compat_resp.json()
-    assert set(compat_body) == _TRANSLATION_EXACT_5_KEYS | {
-        "visible_segments",
-        "protected_used",
-    }
+    assert set(compat_body) == _TRANSLATION_EXACT_5_KEYS | {"visible_segments", "protected_used"}
     assert compat_body["protected_used"] is True
     assert len(compat_body["visible_segments"]) == 3
     assert all("SECRET_HTML_TAG" not in p for p in seen_user_prompts)
 
     # 4. Integrity failure: fallback_to_plain=False -> 503; fallback_to_plain=True -> plain retry.
+    prot_payload = {
+        "text": "测试句子。",
+        "protected": {
+            "visible_segments": ["", "测试句子", "。"],
+            "structures": [{"visible_context": ""}, {"visible_context": ""}],
+            "fallback_to_plain": False,
+        },
+    }
     forced_responses.append("broken output missing placeholder")
-    fail_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": "测试句子。",
-                "protected": {
-                    "visible_segments": ["", "测试句子", "。"],
-                    "structures": [{"visible_context": ""}, {"visible_context": ""}],
-                    "fallback_to_plain": False,
-                },
-            },
-            headers=bearer(token),
-        )
-    )
+    fail_resp = post(app, "/v1/translations", prot_payload, token=token)
     assert fail_resp.status_code == 503
     assert fail_resp.json()["error"]["code"] == "llm_unavailable"
 
+    prot_payload["protected"]["fallback_to_plain"] = True
     forced_responses.extend(["broken output missing placeholder", "Recovered plain text."])
-    recover_resp = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "text": "测试句子。",
-                "protected": {
-                    "visible_segments": ["", "测试句子", "。"],
-                    "structures": [{"visible_context": ""}, {"visible_context": ""}],
-                    "fallback_to_plain": True,
-                },
-            },
-            headers=bearer(token),
-        )
-    )
+    recover_resp = post(app, "/v1/translations", prot_payload, token=token)
     assert recover_resp.status_code == 200, recover_resp.text
     recover_body = recover_resp.json()
     assert recover_body["protected_used"] is False
@@ -4628,20 +3853,17 @@ def test_protected_translation_without_llm_spares_budget_and_transport(
     app = create_app(settings, device_store=store, translator=translator)
     _, token = issue_device(store, "telegram client")
 
-    response = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={
-                "to": "en",
-                "protected": {
-                    "visible_segments": ["", "今天使用声骸", ""],
-                    "structures": [{"visible_context": ""}, {"visible_context": ""}],
-                },
+    response = post(
+        app,
+        "/v1/translations",
+        {
+            "to": "en",
+            "protected": {
+                "visible_segments": ["", "今天使用声骸", ""],
+                "structures": [{"visible_context": ""}, {"visible_context": ""}],
             },
-            headers=bearer(token),
-        )
+        },
+        token=token,
     )
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "llm_unavailable"
@@ -4649,36 +3871,15 @@ def test_protected_translation_without_llm_spares_budget_and_transport(
     assert app.state.llm_budget.in_window() == 0
 
 
+@pytest.mark.parametrize(
+    ("subdir", "overrides", "expected_limit"),
+    [("default", {}, DEFAULT_LONG_TEXT_INPUT_LIMIT), ("custom", {"long_text_input_limit": 6000}, 6000)],
+)
 def test_openapi_translation_request_schema_expresses_default_and_long_text_limits(
-    tmp_path, sample_db
+    tmp_path, sample_db, subdir, overrides, expected_limit
 ):
-    default_app, _ = build_client_app(tmp_path / "default", sample_db)
-    default_schema = default_app.openapi()["components"]["schemas"][
-        "TranslationRequestBody"
-    ]
-    assert default_schema["properties"]["text"]["maxLength"] == DEFAULT_LONG_TEXT_INPUT_LIMIT
-    assert default_schema["if"] == {
-        "properties": {"allow_long_text": {"const": True}},
-        "required": ["allow_long_text"],
-    }
-    assert default_schema["then"] == {
-        "properties": {"text": {"maxLength": DEFAULT_LONG_TEXT_INPUT_LIMIT}}
-    }
-    assert default_schema["else"] == {
-        "properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}
-    }
-
-    custom_app, _ = build_client_app(
-        tmp_path / "custom", sample_db, long_text_input_limit=6000
-    )
-    custom_schema = custom_app.openapi()["components"]["schemas"][
-        "TranslationRequestBody"
-    ]
-    assert custom_schema["properties"]["text"]["maxLength"] == 6000
-    assert custom_schema["then"] == {"properties": {"text": {"maxLength": 6000}}}
-    assert custom_schema["else"] == {
-        "properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}
-    }
+    app, _ = build_client_app(tmp_path / subdir, sample_db, **overrides)
+    _assert_openapi_limits(app.openapi(), long_text_limit=expected_limit, check_terms=False)
 
 
 @pytest.mark.parametrize(
@@ -4741,9 +3942,7 @@ def test_knowledge_query_openapi_contract_and_dead_types_removed():
     ):
         assert not hasattr(app_module, dead_symbol), dead_symbol
 
-    document = json.loads(
-        (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
-    )
+    document = _load_openapi()
     schemas = document["components"]["schemas"]
     resp_props = schemas["KnowledgeQueryResponseBody"]["properties"]
     assert "source_provenance" in resp_props
@@ -4777,9 +3976,7 @@ def test_knowledge_query_openapi_contract_and_dead_types_removed():
 
 
 def test_prompt_references_openapi_contract_and_capability_token():
-    document = json.loads(
-        (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
-    )
+    document = _load_openapi()
     schemas = document["components"]["schemas"]
 
     req_props = schemas["TranslationRequestBody"]["properties"]

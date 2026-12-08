@@ -37,25 +37,20 @@ def _git(*args: str, cwd: Path) -> str:
     return result.stdout.strip()
 
 
+def _init_git_checkout(root: Path, profile_name: str, monkeypatch: pytest.MonkeyPatch):
+    _git("init", "-b", "main", cwd=root)
+    _git("add", ".", cwd=root)
+    _git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture", cwd=root)
+    commit = _git("rev-parse", "HEAD", cwd=root)
+    profile = replace(SOURCE_PROFILES[profile_name], pinned_commit=commit)
+    monkeypatch.setitem(SOURCE_PROFILES, profile_name, profile)
+    _git("remote", "add", "origin", profile.repo_url, cwd=root)
+    return root, profile
+
+
 @pytest.fixture()
 def legacy_checkout(monkeypatch, sample_data_dir):
-    _git("init", "-b", "main", cwd=sample_data_dir)
-    _git("add", ".", cwd=sample_data_dir)
-    _git(
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-m",
-        "fixture",
-        cwd=sample_data_dir,
-    )
-    commit = _git("rev-parse", "HEAD", cwd=sample_data_dir)
-    profile = replace(SOURCE_PROFILES["dimbreath_legacy"], pinned_commit=commit)
-    monkeypatch.setitem(SOURCE_PROFILES, "dimbreath_legacy", profile)
-    _git("remote", "add", "origin", profile.repo_url, cwd=sample_data_dir)
-    return sample_data_dir, profile
+    return _init_git_checkout(sample_data_dir, "dimbreath_legacy", monkeypatch)
 
 
 def test_builder_extracts_required_categories(sample_db):
@@ -167,21 +162,31 @@ def _fixture_provenance(profile) -> SourceProvenance:
     )
 
 
-def _records_only_db(tmp_path: Path) -> Path:
-    profile = get_source_profile("dimbreath_legacy")
-    db_path = tmp_path / "exclusions.db"
+def _make_terms_db(
+    tmp_path: Path, name: str, records: list[TermRecord], *, profile_name: str = "dimbreath_legacy"
+) -> Path:
+    profile = get_source_profile(profile_name)
+    db_path = tmp_path / name
     create_database(
         db_path,
+        records,
+        source_profile=profile,
+        source_provenance=_fixture_provenance(profile),
+    )
+    return db_path
+
+
+def _records_only_db(tmp_path: Path) -> Path:
+    return _make_terms_db(
+        tmp_path,
+        "exclusions.db",
         [
             TermRecord("speaker", "fixture", "1", "1", "雷恩", "Wren"),
             TermRecord("speaker", "fixture", "2", "2", "布鲁克", "Brook"),
             TermRecord("location", "fixture", "3", "3", "布鲁克谷", "Brook Vale"),
             TermRecord("resonator", "fixture", "4", "4", "维米拉", "Velmira"),
         ],
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
     )
-    return db_path
 
 
 def _exclusion_corpus() -> tuple[dict[str, str], dict[str, str]]:
@@ -231,55 +236,21 @@ def test_create_database_alone_writes_no_exclusions(tmp_path):
     assert "free_text_lock_exclusions" not in keys
 
 
-def test_build_database_records_exclusions_deterministically(legacy_checkout, tmp_path):
-    sample_data_dir, _profile = legacy_checkout
-    first = tmp_path / "first.db"
-    second = tmp_path / "second.db"
-    build_database(sample_data_dir, first, profile_name="dimbreath_legacy")
-    build_database(sample_data_dir, second, profile_name="dimbreath_legacy")
-
-    def exclusions(path: Path) -> str:
-        with connect(path) as conn:
-            return conn.execute(
-                "SELECT value FROM metadata WHERE key = 'free_text_lock_exclusions'"
-            ).fetchone()[0]
-
-    # Every fixture name occurs once and is aligned, so nothing is excluded.
-    assert json.loads(exclusions(first)) == {
-        "version": 1,
-        "min_occurrences": 10,
-        "max_aligned_ratio": [1, 5],
-        "surfaces": [],
-    }
-    assert exclusions(first) == exclusions(second)
-
-
-# Chinese-surface free-text lock exclusions (the zh metadata key).
 def _zh_records_only_db(tmp_path: Path) -> Path:
-    profile = get_source_profile("dimbreath_legacy")
-    db_path = tmp_path / "zh_exclusions.db"
-    create_database(
-        db_path,
+    return _make_terms_db(
+        tmp_path,
+        "zh_exclusions.db",
         [
             TermRecord("speaker", "fixture", "1", "1", "雷恩", "Wren"),
             TermRecord("speaker", "fixture", "2", "2", "布鲁克", "Brook"),
             TermRecord("location", "fixture", "3", "3", "布鲁克谷", "Brook Vale"),
             TermRecord("resonator", "fixture", "4", "4", "维米拉", "Velmira"),
-            # Quote-wrapped official English: aligned only when the parallel
-            # line is matched casefolded and quote-stripped.
             TermRecord("speaker", "fixture", "5", "5", "角先生", '"Jue"'),
-            # A second record carrying 布鲁克; the first record owns the
-            # surface, but this record's English still counts as aligned.
             TermRecord("speaker", "fixture", "6", "6", "布鲁克", "Brook the Guard"),
             TermRecord("speaker", "fixture", "7", "7", "小小", "Teensy"),
-            # Corner-bracket-wrapped official English: aligned only when
-            # both the opening and closing brackets strip.
             TermRecord("speaker", "fixture", "8", "8", "岸鹭", "「Heron」"),
         ],
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
     )
-    return db_path
 
 
 def _zh_exclusion_corpus() -> tuple[dict[str, str], dict[str, str]]:
@@ -359,51 +330,33 @@ def test_create_database_alone_writes_no_zh_exclusions(tmp_path):
     assert "free_text_lock_exclusions_zh" not in keys
 
 
-def test_build_database_records_zh_exclusions_deterministically(
+def test_build_database_records_exclusions_deterministically(
     legacy_checkout, tmp_path
 ):
     sample_data_dir, _profile = legacy_checkout
-    first = tmp_path / "first.db"
-    second = tmp_path / "second.db"
+    first, second = tmp_path / "first.db", tmp_path / "second.db"
     build_database(sample_data_dir, first, profile_name="dimbreath_legacy")
     build_database(sample_data_dir, second, profile_name="dimbreath_legacy")
 
-    def zh_exclusions(path: Path) -> str:
+    def exclusion(path: Path, key: str) -> str:
         with connect(path) as conn:
-            return conn.execute(
-                "SELECT value FROM metadata WHERE key = 'free_text_lock_exclusions_zh'"
-            ).fetchone()[0]
+            return conn.execute("SELECT value FROM metadata WHERE key = ?", (key,)).fetchone()[0]
 
-    # Every fixture name occurs once and is aligned, so nothing is excluded.
-    assert json.loads(zh_exclusions(first)) == {
-        "version": 1,
-        "min_occurrences": 10,
-        "max_aligned_ratio": [1, 5],
-        "surfaces": [],
-    }
-    assert zh_exclusions(first) == zh_exclusions(second)
+    for key in ("free_text_lock_exclusions", "free_text_lock_exclusions_zh"):
+        assert json.loads(exclusion(first, key)) == {
+            "version": 1, "min_occurrences": 10, "max_aligned_ratio": [1, 5], "surfaces": [],
+        }
+        assert exclusion(first, key) == exclusion(second, key)
 
-    # The zh key is written after the English key.
     with connect(first) as conn:
-        keys = [
-            key
-            for (key,) in conn.execute("SELECT key FROM metadata ORDER BY rowid")
-            if key.startswith("free_text_lock_exclusions")
-        ]
+        keys = [k for (k,) in conn.execute("SELECT key FROM metadata ORDER BY rowid") if k.startswith("free_text_lock_exclusions")]
     assert keys == ["free_text_lock_exclusions", "free_text_lock_exclusions_zh"]
 
 
 def test_measure_free_text_exclusions_stays_on_raw_surfaces(tmp_path: Path):
-    # The runtime can compare a raw surface through its pure NFKC spelling in
-    # prepared plain text; the builder measures the official raw corpus, so a
-    # canonical spelling in that corpus must not be counted as this surface.
-    profile = get_source_profile("dimbreath_legacy")
-    db_path = tmp_path / "raw-surface-exclusions.db"
-    create_database(
-        db_path,
+    db_path = _make_terms_db(
+        tmp_path, "raw-surface-exclusions.db",
         [TermRecord("term", "fixture", "1", "1", "回声（稀有）", "Echo（Rare）")],
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
     )
     en = {f"line_{index}": "Echo(Rare) appears here." for index in range(12)}
     zh = {f"line_{index}": "这里没有对应内容。" for index in range(12)}
@@ -412,61 +365,44 @@ def test_measure_free_text_exclusions_stays_on_raw_surfaces(tmp_path: Path):
 
 
 def test_english_plural_number_variants_bidirectional_and_guards():
-    assert number_variants("Waveworn Phenomena") == ("Waveworn Phenomenon",)
-    assert number_variants("Waveworn Phenomenon") == ("Waveworn Phenomena",)
-    assert number_variants("WAVEWORN PHENOMENA") == ("WAVEWORN PHENOMENON",)
-    assert number_variants("Main Quests") == ("Main Quest",)
-    assert number_variants("Main Quest") == ("Main Quests",)
-    assert number_variants("Companion Stories") == ("Companion Story",)
-    assert number_variants("Companion Story") == ("Companion Stories",)
-    assert number_variants("Bosses") == ("Boss",)
-    # Singular -ss/-us/-is surfaces must never drop trailing s; non-phenomenon
-    # -on nouns must never mutate to -a.
-    for invariant_singular in ("Solaris", "Genesis", "Status"):
-        assert number_variants(invariant_singular) == ()
-    assert number_variants("Boss") == ("Bosses",)
+    for surface, expected in (
+        ("Waveworn Phenomena", ("Waveworn Phenomenon",)),
+        ("Waveworn Phenomenon", ("Waveworn Phenomena",)),
+        ("WAVEWORN PHENOMENA", ("WAVEWORN PHENOMENON",)),
+        ("Main Quests", ("Main Quest",)),
+        ("Main Quest", ("Main Quests",)),
+        ("Companion Stories", ("Companion Story",)),
+        ("Companion Story", ("Companion Stories",)),
+        ("Bosses", ("Boss",)),
+        ("Boss", ("Bosses",)),
+        ("Solaris", ()),
+        ("Genesis", ()),
+        ("Status", ()),
+    ):
+        assert number_variants(surface) == expected
     for regular_on in ("Weapon", "Beacon", "Dragon", "Subphenomenon"):
         assert number_variants(regular_on) == (f"{regular_on}s",)
-    # Existing sentence-locking helpers keep their exact singular->plural rules.
     assert plural_forms("Waveworn Phenomena") == ("Waveworn Phenomenas",)
     assert plural_suffix_candidates("Solaris", ("索拉里斯", "Solaris")) == ()
 
 
 def test_number_variants_never_invents_a_short_ordinary_word():
-    # Silent final e takes a bare s, so the plural must not lose its es.
-    assert number_variants("Prizes") == ("Prize",)
-    assert number_variants("Shoes") == ("Shoe",)
-    assert number_variants("Toes") == ("Toe",)
-    # A -ies plural only becomes -y when the stem and the result are long
-    # enough, so the short forms stay out of the variant set.
-    assert number_variants("Lies") == ("Lie",)
-    assert number_variants("Ties") == ("Tie",)
-    assert number_variants("Stories") == ("Story",)
-    # -os/-as endings and the invariant words keep their s: "Mar" must never
-    # answer for the speaker "Mars" and "Na" never for "Nas".
-    for kept in ("Chaos", "Kronos", "Atlas", "Elias", "Nas"):
-        assert number_variants(kept) == ()
-    for invariant in ("Lens", "News", "Mars", "Series", "Species"):
+    for surface, expected in (("Prizes", ("Prize",)), ("Shoes", ("Shoe",)), ("Toes", ("Toe",)), ("Lies", ("Lie",)), ("Ties", ("Tie",)), ("Stories", ("Story",))):
+        assert number_variants(surface) == expected
+    for invariant in ("Chaos", "Kronos", "Atlas", "Elias", "Nas", "Lens", "News", "Mars", "Series", "Species", "TDs"):
         assert number_variants(invariant) == ()
-    # Two letters is too short to be a dictionary surface.
-    assert number_variants("TDs") == ()
 
 
-def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(
-    tmp_path: Path,
-):
-    profile = get_source_profile("dimbreath_legacy")
-    db_path = tmp_path / "plural-zh-exclusions.db"
-    create_database(
-        db_path,
+def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(tmp_path: Path):
+    db_path = _make_terms_db(
+        tmp_path,
+        "plural-zh-exclusions.db",
         [
             TermRecord("core_term", "fixture", "1", "1", "海蚀", "Waveworn Phenomena"),
             TermRecord("core_term", "fixture", "2", "2", "潮汐任务", "Main Quests"),
             TermRecord("core_term", "fixture", "3", "3", "伴星任务", "Companion Stories"),
             TermRecord("core_term", "fixture", "4", "4", "索拉里斯", "Solaris"),
         ],
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
     )
     zh = {}
     en = {}
@@ -481,6 +417,13 @@ def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(
 
     excluded = json.loads(measure_free_text_zh_exclusions(db_path, zh, en))["surfaces"]
     assert excluded == [["索拉里斯", 12, 0]]
+
+
+def _write_speaker_json(root: Path, ids: list[int]) -> Path:
+    path = root / "BinData" / "speaker" / "speaker.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([{"Id": item_id} for item_id in ids]), encoding="utf-8")
+    return root
 
 
 def _write_arikatsu(
@@ -679,25 +622,15 @@ def names_checkout(tmp_path: Path) -> Path:
         ],
     }
     root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
-    (root / "BinData" / "speaker").mkdir()
-    (root / "BinData" / "speaker" / "speaker.json").write_text(
-        json.dumps([{"Id": 1513}]), encoding="utf-8"
-    )
-    return root
+    return _write_speaker_json(root, [1513])
 
 
 @pytest.fixture()
 def names_db(names_checkout: Path, tmp_path: Path) -> Path:
     """A terms DB built from names_checkout."""
-    profile = get_source_profile("arikatsu")
-    db_path = tmp_path / "names.db"
-    create_database(
-        db_path,
-        iter_records(names_checkout, profile.name),
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
+    return _make_terms_db(
+        tmp_path, "names.db", iter_records(names_checkout, "arikatsu"), profile_name="arikatsu",
     )
-    return db_path
 
 
 @pytest.fixture()
@@ -744,38 +677,13 @@ def test_arikatsu_derives_base_row_only_for_complete_tier_families(
     # Revival Inhaler beside the core term 复苏吸雾 / Revival Mist; a repeated
     # identical pair is still dropped.
     assert [r for r in records if r.source_id.startswith("tier-base:")] == [
-        TermRecord(
-            "item",
-            "BinData/item/iteminfo.json",
-            "tier-base:42100013",
-            "tier-base:42100013",
-            "复苏吸雾",
-            "Revival Inhaler",
-        ),
-        TermRecord(
-            "item",
-            "BinData/item/iteminfo.json",
-            "tier-base:43020001",
-            "tier-base:43020001",
-            "能源核心",
-            "Energy Core",
-        ),
-        TermRecord(
-            "item",
-            "BinData/item/iteminfo.json",
-            "tier-base:42100022",
-            "tier-base:42100022",
-            "能量袋",
-            "Energy Bag",
-        ),
-        TermRecord(
-            "item",
-            "BinData/item/iteminfo.json",
-            "tier-base:36000011",
-            "tier-base:36000011",
-            "调谐器",
-            "Tuner",
-        ),
+        TermRecord("item", "BinData/item/iteminfo.json", f"tier-base:{sid}", f"tier-base:{sid}", zh, en)
+        for sid, zh, en in (
+            ("42100013", "复苏吸雾", "Revival Inhaler"),
+            ("43020001", "能源核心", "Energy Core"),
+            ("42100022", "能量袋", "Energy Bag"),
+            ("36000011", "调谐器", "Tuner"),
+        )
     ]
     assert [(r.category, r.source_id) for r in records if r.zh == "营养块"] == [
         ("core_term", "Term900002_Title")
@@ -1021,21 +929,9 @@ def test_iter_records_filters_test_punct_non_cjk_and_error_noise(tmp_path: Path)
             {"AreaId": 1500001, "Title": "Area_1500001_Title"},
         ],
     }
-    root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
-    (root / "BinData" / "speaker").mkdir()
-    (root / "BinData" / "speaker" / "speaker.json").write_text(
-        json.dumps(
-            [
-                {"Id": 100086},
-                {"Id": 250058},
-                {"Id": 850743},
-                {"Id": 850744},
-                {"Id": 40},
-                {"Id": 750088},
-                {"Id": 1304},
-            ]
-        ),
-        encoding="utf-8",
+    root = _write_speaker_json(
+        _write_arikatsu(tmp_path / "arikatsu", texts, table_rows),
+        [100086, 250058, 850743, 850744, 40, 750088, 1304],
     )
 
     records = [
@@ -1058,7 +954,6 @@ def test_iter_records_filters_test_punct_non_cjk_and_error_noise(tmp_path: Path)
 def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
     tmp_path: Path,
 ):
-    from wuwaterm.constants import SOURCE_PROFILES
     from wuwaterm.lookup import TermService
 
     texts = {
@@ -1067,8 +962,7 @@ def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
         # Exact-pair duplicate comm entry (same zh_norm & en_norm) is dropped.
         "Speaker_800498_Name": ("穗穗（通讯中）", "Suisui"),
         "Speaker_1110_Name": ("穗穗", "Suisui"),
-        # Single-sided conflict comm entries keep their original suffix so they
-        # neither shadow existing primaries nor disappear from exact lookup.
+        # Single-sided conflict comm entries keep their original suffix.
         "Speaker_850656_Name": ("知远（通讯中）", "Zhiyuan"),
         "Speaker_858_Name": ("致远", "Zhiyuan"),
         "Speaker_850632_Name": ("残星会会长（通讯中）", "Fractsidus Grand Architect"),
@@ -1081,36 +975,10 @@ def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
         "Speaker_50121_Name": ("{PlayerName}（通讯中）", "{PlayerName}"),
         "Speaker_1001_Name": ("景燃", "Jingran"),
     }
-    root = _write_arikatsu(tmp_path / "arikatsu", texts, {})
-    (root / "BinData" / "speaker").mkdir()
-    (root / "BinData" / "speaker" / "speaker.json").write_text(
-        json.dumps(
-            [
-                {"Id": 288},
-                {"Id": 900220},
-                {"Id": 800498},
-                {"Id": 1110},
-                {"Id": 850656},
-                {"Id": 858},
-                {"Id": 850632},
-                {"Id": 250069},
-                {"Id": 200014},
-                {"Id": 750563},
-                {"Id": 100058},
-                {"Id": 50092},
-                {"Id": 50121},
-                {"Id": 1001},
-            ]
-        ),
-        encoding="utf-8",
-    )
+    speaker_ids = [288, 900220, 800498, 1110, 850656, 858, 850632, 250069, 200014, 750563, 100058, 50092, 50121, 1001]
+    root = _write_speaker_json(_write_arikatsu(tmp_path / "arikatsu", texts, {}), speaker_ids)
 
-    records = [
-        r
-        for r in iter_records(root, "arikatsu")
-        if r.source_file != "official_announcement"
-    ]
-
+    records = [r for r in iter_records(root, "arikatsu") if r.source_file != "official_announcement"]
     assert [(r.source_id, r.zh, r.en) for r in records] == [
         ("1110", "穗穗", "Suisui"),
         ("858", "致远", "Zhiyuan"),
@@ -1123,38 +991,19 @@ def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
         ("100058", "布兰特", "Brant"),
     ]
 
-    profile = SOURCE_PROFILES["arikatsu"]
-    db_path = tmp_path / "speaker_lookup.db"
-    create_database(
-        db_path,
-        iter_records(root, profile.name),
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
-    )
+    db_path = _make_terms_db(tmp_path, "speaker_lookup.db", iter_records(root, "arikatsu"), profile_name="arikatsu")
     service = TermService(db_path)
-    assert [
-        (c.entry.zh, c.entry.en) for c in service.lookup_exact("Zhiyuan").candidates
-    ] == [("致远", "Zhiyuan"), ("知远（通讯中）", "Zhiyuan")]
-    assert [
-        (c.entry.zh, c.entry.en)
-        for c in service.lookup_exact("知远（通讯中）").candidates
-    ] == [("知远（通讯中）", "Zhiyuan")]
-    assert [
-        (c.entry.zh, c.entry.en)
-        for c in service.lookup_exact("残星会会长").candidates
-    ] == [("残星会会长", "Grand Architect")]
-    assert [
-        (c.entry.zh, c.entry.en)
-        for c in service.lookup_exact("Fractsidus Grand Architect").candidates
-    ] == [("残星会会长（通讯中）", "Fractsidus Grand Architect")]
-    assert [
-        (c.entry.zh, c.entry.en)
-        for c in service.lookup_exact("《All Eyes On You》").candidates
-    ] == []  # synthetic speaker DB has no item rows
+    for query, expected in (
+        ("Zhiyuan", [("致远", "Zhiyuan"), ("知远（通讯中）", "Zhiyuan")]),
+        ("知远（通讯中）", [("知远（通讯中）", "Zhiyuan")]),
+        ("残星会会长", [("残星会会长", "Grand Architect")]),
+        ("Fractsidus Grand Architect", [("残星会会长（通讯中）", "Fractsidus Grand Architect")]),
+        ("《All Eyes On You》", []),
+    ):
+        assert [(c.entry.zh, c.entry.en) for c in service.lookup_exact(query).candidates] == expected
 
 
 def test_titled_non_cjk_item_exact_lookup(tmp_path: Path):
-    from wuwaterm.constants import SOURCE_PROFILES
     from wuwaterm.lookup import TermService
 
     texts = {
@@ -1168,23 +1017,10 @@ def test_titled_non_cjk_item_exact_lookup(tmp_path: Path):
         ],
     }
     root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
-    profile = SOURCE_PROFILES["arikatsu"]
-    db_path = tmp_path / "titled_lookup.db"
-    create_database(
-        db_path,
-        iter_records(root, profile.name),
-        source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
-    )
+    db_path = _make_terms_db(tmp_path, "titled_lookup.db", iter_records(root, "arikatsu"), profile_name="arikatsu")
     service = TermService(db_path)
-    assert [
-        (c.entry.zh, c.entry.en)
-        for c in service.lookup_exact("「All Eyes On You」").candidates
-    ] == [("「All Eyes On You」", '"All Eyes On You"')]
-    assert [
-        (c.entry.zh, c.entry.en)
-        for c in service.lookup_exact("《All Eyes On You》").candidates
-    ] == [("《All Eyes On You》", '"All Eyes On You"')]
+    for surface in ("「All Eyes On You」", "《All Eyes On You》"):
+        assert [(c.entry.zh, c.entry.en) for c in service.lookup_exact(surface).candidates] == [(surface, '"All Eyes On You"')]
 
 
 def test_iter_records_filters_generic_cooking_staple_items(tmp_path: Path):
@@ -1223,8 +1059,6 @@ def test_iter_records_filters_generic_cooking_staple_items(tmp_path: Path):
 def test_build_database_excludes_cleaned_noise_and_keeps_schema_v2(
     monkeypatch, tmp_path: Path
 ):
-    from wuwaterm.constants import SOURCE_PROFILES
-
     texts = {
         "ItemInfo_80050003_Name": ("糖", "Sugar"),
         "ItemInfo_31000013_Name": ("存在异常，如有疑问请联系官方客服", "Sundial"),
@@ -1245,32 +1079,12 @@ def test_build_database_excludes_cleaned_noise_and_keeps_schema_v2(
             {"Id": 1002008, "SkillName": "Skill_1002008_SkillName"},
         ],
     }
-    root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
+    root = _write_speaker_json(_write_arikatsu(tmp_path / "arikatsu", texts, table_rows), [288, 800498])
     (root / "README.md").write_text(
         "# WW_Data\n\n> Game Version: 3.8.0</br>\n> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n",
         encoding="utf-8",
     )
-    (root / "BinData" / "speaker").mkdir()
-    (root / "BinData" / "speaker" / "speaker.json").write_text(
-        json.dumps([{"Id": 288}, {"Id": 800498}]),
-        encoding="utf-8",
-    )
-    _git("init", "-b", "main", cwd=root)
-    _git("add", ".", cwd=root)
-    _git(
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-m",
-        "fixture",
-        cwd=root,
-    )
-    commit = _git("rev-parse", "HEAD", cwd=root)
-    profile = replace(SOURCE_PROFILES["arikatsu"], pinned_commit=commit)
-    monkeypatch.setitem(SOURCE_PROFILES, "arikatsu", profile)
-    _git("remote", "add", "origin", profile.repo_url, cwd=root)
+    _init_git_checkout(root, "arikatsu", monkeypatch)
 
     db_path = tmp_path / "cleaned.db"
     build_database(root, db_path, profile_name="arikatsu")
