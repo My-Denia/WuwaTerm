@@ -1,0 +1,53 @@
+{
+  "schema_version": "1",
+  "description": "Compact anti-hijack fixture pinning PR #427 pinyin matching boundaries and core English/pinyin expectations.",
+  "terms": [
+    {"category": "resonator", "source_id": "1304", "zh": "今汐", "en": "Jinhsi"},
+    {"category": "resonator", "source_id": "1205", "zh": "长离", "en": "Changli"},
+    {"category": "resonator", "source_id": "1505", "zh": "守岸人", "en": "Shorekeeper"},
+    {"category": "core_term", "source_id": "rover", "zh": "漂泊者", "en": "Rover"},
+    {"category": "core_term", "source_id": "echo", "zh": "声骸", "en": "Echo"},
+    {"category": "core_term", "source_id": "resonator", "zh": "共鸣者", "en": "Resonator"},
+    {"category": "item", "source_id": "hijack-yes-abbrev", "zh": "一、二、三……", "en": "One, Two, Three..."},
+    {"category": "item", "source_id": "hijack-yes-substr", "zh": "夜色织成的梦", "en": "A Dream Spun from Night"},
+    {"category": "item", "source_id": "hijack-hand", "zh": "寒地星苔", "en": "Frostwort"},
+    {"category": "speaker", "source_id": "hijack-want", "zh": "婉恬", "en": "Wantian"},
+    {"category": "item", "source_id": "hijack-data", "zh": "大堂中机器人", "en": "Lobby Robot"},
+    {"category": "speaker", "source_id": "hijack-at", "zh": "阿塔", "en": "Ata"},
+    {"category": "speaker", "source_id": "hijack-here", "zh": "阴狠的男人", "en": "Ruthless Man"},
+    {"category": "echo", "source_id": "hijack-carapace", "zh": "车刃镰", "en": "Carapace"},
+    {"category": "item", "source_id": "hijack-nana", "zh": "N.A.N.A.", "en": "N.A.N.A."},
+    {"category": "item", "source_id": "hijack-game", "zh": "那颗星梦见的春日(Game Ver.)", "en": "Vernal Days (Game Ver.)"}
+  ],
+  "legacy_ascii_pinyin_row": {
+    "category": "speaker",
+    "source_id": "legacy-sigma",
+    "zh": "S.I.G.M.A.",
+    "en": "S.I.G.M.A.",
+    "stale_pinyin": "sigma",
+    "stale_pinyin_abbrev": "sigma"
+  },
+  "blocked_common_words": [
+    "yes", "hand", "want", "data", "at",
+    "an", "as", "by", "do", "go", "he", "in", "is", "it", "me",
+    "my", "no", "of", "on", "or", "so", "to", "up", "we",
+    "and", "are", "but", "can", "day", "for", "get", "has", "her",
+    "him", "his", "how", "its", "let", "man", "new", "not", "now",
+    "old", "one", "our", "out", "put", "say", "see", "she", "the",
+    "too", "two", "use", "was", "way", "who", "you",
+    "here", "game", "name", "time", "work", "good", "make", "know",
+    "take", "come", "look", "about", "water", "world", "house",
+    "small", "large", "nana", "sigma"
+  ],
+  "expected_pinyin": [
+    {"query": "jinxi", "zh": "今汐", "reason": "pinyin"},
+    {"query": "shenghai", "zh": "声骸", "reason": "pinyin"},
+    {"query": "shengha", "zh": "声骸", "reason": "pinyin-prefix"}
+  ],
+  "expected_exact_en": [
+    {"query": "echo", "zh": "声骸"},
+    {"query": "resonator", "zh": "共鸣者"},
+    {"query": "rover", "zh": "漂泊者"},
+    {"query": "shorekeeper", "zh": "守岸人"}
+  ]
+}
