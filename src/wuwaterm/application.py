@@ -1207,6 +1207,7 @@ async def translate_protected_request_async(
         retrieval_mode=effective_mode,
         visible_segments=request.visible_segments,
         visible_contexts=tuple(item.visible_context for item in request.structures),
+        forced_to_chinese=request.forced_to_chinese,
         fallback_to_plain=request.fallback_to_plain,
         fallback_text=request.fallback_text,
         context=request.context,
@@ -1260,12 +1261,11 @@ async def translate_protected_request_async(
                     execution_budget=op_budget,
                     retrieval_mode=effective_mode,
                 )
-                return _store_protected_outcome(
-                    _plain_to_protected_outcome(plain),
-                    translation_cache=translation_cache,
-                    cache_key=cache_key,
-                    collector=collector,
-                )
+                # Do not store the degraded plain-text fallback in the TTL cache:
+                # structural boundaries were lost (protected_used=False) due to a
+                # transient integrity failure and the shared collector holds the
+                # failed protected attempt alongside the plain retry.
+                return _plain_to_protected_outcome(plain)
             return _plain_to_protected_outcome(_llm_failure_outcome(exc, to_chinese))
     rendered = "".join(
         _interleave_visible_context(

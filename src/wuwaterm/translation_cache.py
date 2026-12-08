@@ -265,6 +265,7 @@ def build_translation_cache_key(
     prepared_text: str = "",
     visible_segments: Sequence[str] = (),
     visible_contexts: Sequence[str] = (),
+    forced_to_chinese: bool | None = None,
     fallback_to_plain: bool = False,
     fallback_text: str | None = None,
     context: Any = None,
@@ -295,6 +296,7 @@ def build_translation_cache_key(
         input_payload: Any = {
             "visible_segments": list(visible_segments),
             "visible_contexts": list(visible_contexts),
+            "forced_to_chinese": forced_to_chinese,
             "fallback_to_plain": bool(fallback_to_plain),
             "fallback_text": fallback_text,
         }
