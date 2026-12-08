@@ -151,9 +151,6 @@ def _parse_llm_call_log(message: str) -> SimpleNamespace:
         cancel_reason=_opt("cancel_reason"),
         attempt_kind=_opt("attempt_kind"),
     )
-    record.to_metadata_dict = lambda: {
-        k: v for k, v in vars(record).items() if k != "to_metadata_dict"
-    }
     return record
 
 
@@ -485,7 +482,7 @@ def test_auto_high_timeout_falls_back_to_disabled_and_records_redacted_metadata(
     assert (trace.configured_thinking, trace.initial_thinking_mode, trace.provider_profile, trace.timeout_fallback_attempts, trace.timeout_fallback_succeeded) == (
         "auto", "high", "openai_compatible_deepseek", 1, 1
     )
-    dumped = caplog.text + json.dumps([r.to_metadata_dict() for r in records])
+    dumped = caplog.text
     for forbidden in (TEST_API_KEY, "mock-gateway.invalid", "安可", "Encore used Resonance Skill"):
         assert forbidden not in dumped
 
@@ -736,7 +733,7 @@ def test_without_ambiguous_locks_remaps_scoped_reference_and_ambiguous_mention_o
 def test_custom_profile_name_and_free_text_cancel_reason_are_redacted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Finding 5: custom profile names and free-text cancel reasons never leak to logs/observers."""
+    """Finding 5: custom profile names and free-text cancel reasons never leak to logs."""
     secret_profile_name, secret_cancel_reason, secret_effort_wire = (
         "sk-secret-gateway-name-777",
         "abort-token-secret-888",
@@ -767,7 +764,7 @@ def test_custom_profile_name_and_free_text_cancel_reason_are_redacted(
     exec_meta = spec.execution_metadata_dict(cancelled=True, cancel_reason=secret_cancel_reason)
     assert exec_meta["provider_profile"].startswith("custom:") and exec_meta["cancel_reason"] == "custom"
 
-    combined = caplog.text + json.dumps(records[0].to_metadata_dict()) + json.dumps(exec_meta) + str(trace.provider_profile) + str(trace.effective_effort)
+    combined = caplog.text + json.dumps(exec_meta) + str(trace.provider_profile) + str(trace.effective_effort)
     for forbidden in (secret_profile_name, secret_cancel_reason, secret_effort_wire):
         assert forbidden not in combined
 
@@ -836,7 +833,7 @@ def test_paragraph_repair_downgrades_high_to_low_when_remaining_window_is_tight(
     assert records[1].timeout_seconds == pytest.approx(18.0)
 
 
-def test_cooperative_cancel_during_truncated_response_records_cancelled_in_observer(
+def test_cooperative_cancel_during_truncated_response_records_cancelled_in_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Follow-up 2: finish_reason=length racing with cancel records cancelled everywhere."""
