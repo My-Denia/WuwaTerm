@@ -1754,6 +1754,7 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
+        prose_translation: bool = False,
     ) -> _RetrievalDetails:
         empty_details = _RetrievalDetails(
             selected=(), graph_outcome=_empty_graph_outcome(),
@@ -1975,6 +1976,7 @@ class KnowledgeBaseReader:
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
             categories=category_filter, max_candidates=max_candidates,
             max_scalars=max_scalars, corpus_size=self._entity_count,
+            prose_translation=prose_translation,
         )
         return _RetrievalDetails(
             selected=admission.candidates, graph_outcome=graph_outcome,
@@ -1994,6 +1996,7 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
+        prose_translation: bool = False,
     ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
         """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
 
@@ -2010,6 +2013,7 @@ class KnowledgeBaseReader:
             use_graph=use_graph,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
+            prose_translation=prose_translation,
         )
         return details.selected, details.graph_outcome
 
@@ -2201,6 +2205,7 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
+        prose_translation: bool = False,
     ) -> tuple[DomainKnowledgeCandidate, ...]:
         """Run hybrid Lexical RAG retrieval (exact alias + short-ngram + FTS5 trigram) with RRF fusion.
 
@@ -2217,5 +2222,6 @@ class KnowledgeBaseReader:
             use_graph=use_graph,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
+            prose_translation=prose_translation,
         )
         return selected

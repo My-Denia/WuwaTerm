@@ -679,6 +679,10 @@ _PARTIAL_MISMATCH_BRIDGE_WORDS: frozenset[str] = frozenset(
 # (``Rejuv``, ``Ancient Blade boost now``), not announcement prose or dialogue.
 SHORT_TYPED_QUERY_MAX_CHARS = 40
 _SENTENCE_END_PUNCTUATION: frozenset[str] = frozenset({".", ";", "。", "；"})
+_BARE_SHORT_QUERY_MAX_CHARS = 32
+_BARE_SHORT_QUERY_RE = re.compile(
+    r"^(?:[A-Za-z]+(?:\s+[A-Za-z]+)?|[\u3400-\u9fff]{1,6})$"
+)
 
 
 def is_short_typed_query(text: str) -> bool:
@@ -687,6 +691,40 @@ def is_short_typed_query(text: str) -> bool:
     if not stripped or len(stripped) > SHORT_TYPED_QUERY_MAX_CHARS:
         return False
     return not any(ch in _SENTENCE_END_PUNCTUATION for ch in stripped)
+
+
+def _is_bare_short_query(text: str) -> bool:
+    """Return True only for bare 1-2 word queries, never prose or titled headings."""
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) > _BARE_SHORT_QUERY_MAX_CHARS:
+        return False
+    return _BARE_SHORT_QUERY_RE.fullmatch(stripped) is not None
+
+
+def _distinct_capitalized_content_words(
+    text: str, spans: Collection[tuple[int, int]]
+) -> set[str]:
+    """Return casefolded distinct capitalized content words within ``spans``."""
+    text_len = len(text)
+    in_bounds = sorted(
+        (start, end) for start, end in spans if 0 <= start < end <= text_len
+    )
+    if not in_bounds:
+        return set()
+    merged: list[tuple[int, int]] = [in_bounds[0]]
+    for start, end in in_bounds[1:]:
+        prev_start, prev_end = merged[-1]
+        if start < prev_end:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    words: set[str] = set()
+    for start, end in merged:
+        for match in _LATIN_WORD_RE.finditer(text[start:end]):
+            token = match.group(0)
+            if _is_capitalized_content_word(token):
+                words.add(token.strip("'").casefold())
+    return words
 
 
 def _latin_content_words(value: str) -> list[str]:
@@ -908,6 +946,7 @@ def _evaluate_tier_admission(
     norm_index: NormalizedTextIndex,
     occupied: list[tuple[int, int]],
     corpus_size: int | None,
+    prose_translation: bool = False,
 ) -> Literal["admit", "homograph", "evidence"]:
     """Evaluate per-tier cross-query admission thresholds for one candidate."""
     tier: EvidenceTier = (
@@ -961,6 +1000,17 @@ def _evaluate_tier_admission(
             or _is_isolated_single_token_partial_mismatch(text, candidate, uncovered_spans)
         ):
             return "evidence"
+        # In the prose translation path, Latin partial_surface hits require at least
+        # two distinct capitalized content words on candidate.matched_source_spans
+        # (not uncovered_spans, so locked head words like "Phantom" still count).
+        # Bare 1-2 word short queries keep single-word partial recall intact.
+        if (
+            prose_translation
+            and not is_cjk_match
+            and not _is_bare_short_query(text)
+            and len(_distinct_capitalized_content_words(text, candidate.matched_source_spans)) < 2
+        ):
+            return "evidence"
         # Everyday word matched only as a token of a multi-word title requires
         # domain context or a 1-hop anchor, just like whole-word homographs.
         if (
@@ -991,6 +1041,8 @@ def _evaluate_tier_admission(
         return "admit"
 
     if tier == "gloss":
+        if prose_translation:
+            return "evidence"
         bm25_ceiling = _effective_gloss_bm25_ceiling(corpus_size)
         is_cjk_gloss = any(has_cjk(frag) for frag in in_bounds_fragments) or (
             not uncovered_spans and has_cjk(text)
@@ -1105,6 +1157,7 @@ def evaluate_knowledge_admission(
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
     corpus_size: int | None = None,
+    prose_translation: bool = False,
 ) -> KnowledgeAdmissionResult:
     """Unified cross-query evidence admission, homograph suppression, and abstention gate.
 
@@ -1185,6 +1238,7 @@ def evaluate_knowledge_admission(
             norm_index=norm_index,
             occupied=occupied,
             corpus_size=corpus_size,
+            prose_translation=prose_translation,
         )
         if tier_verdict != "admit":
             if tier_verdict == "homograph":
@@ -1276,6 +1330,7 @@ def prepare_prompt_domain_knowledge_candidates(
             reference_surfaces=reference_surfaces,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
+            prose_translation=True,
         ).candidates
 
     # Fallback when rendered without segment text: still enforce lock/reference
