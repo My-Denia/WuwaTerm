@@ -4,10 +4,8 @@ Everything here is a pydantic request or response body, a literal that spells
 out a published vocabulary, or a pure function that maps a plain value onto the
 wire. No route is registered here, no middleware is declared, and no
 application, credential or budget is read: importing this module builds
-nothing. It depends on pydantic, on the application layer's published
-constants and value types, and on the sibling ``errors`` module (itself
-application-only) for the refusal vocabulary it reuses. Nothing else: no route,
-no middleware, no credentials, no database.
+nothing. It depends on pydantic and on the application layer's published
+constants and value types, and on nothing else.
 
 Field names ARE the wire names; the projection helpers preserve the published
 envelope byte for byte, including the bounded knowledge response.

@@ -595,7 +595,7 @@ protocol.
 |------------|--------------|-------------------------|
 | LLM HTTP | Timeout, 4xx/5xx, empty content | API: enumerated code (`llm_unavailable`, `llm_budget_exhausted`) in the standard envelope. Core library callers receive `LLMTranslationError` |
 | SQLite terms DB | Missing/corrupt file | Startup/use fails when `TermService` cannot read; `/readyz` answers `503`; deploy keeps previous DB on failed promotion |
-| Credential store | Missing, deleted, locked, corrupt | `503` (store unusable), never `401` — a valid device is never told to re-pair because of a database hiccup; `/readyz` answers `503` and names the component, so the deploy gate sees the same state a request sees |
+| Credential store | Missing, deleted, locked, corrupt | `503` (store unusable), never `401` — a valid device is never told to re-pair because of a database hiccup; `/readyz` answers `503` and logs which component failed, so the deploy gate sees the same state a request sees |
 | Ingress route | Proxy down, route removed | Clients render an offline or timeout state; `wuwaterm-api` keeps running on loopback |
 | Docker / Compose | Image/build failure, wrong revision | `vps-update.sh` aborts before stop, or rolls back image + DB + pointer for `wuwaterm-api` after failed post-promote steps |
 
