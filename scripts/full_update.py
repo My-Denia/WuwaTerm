@@ -272,7 +272,8 @@ def _check_old_manifest_kb_consistency(
 
 def _validate_backup_and_candidate(
     backup_val: object, old_sha: object, new_sha: object, candidate_val: object,
-    *, backup_re: re.Pattern[str], candidate_re: re.Pattern[str], transaction_id: str | None = None,
+    *, backup_re: re.Pattern[str], candidate_re: re.Pattern[str],
+    transaction_id: str | None = None, require_new_sha: bool = True,
 ) -> None:
     if type(backup_val) is not str:
         raise FullUpdateError("invalid_full_journal")
@@ -285,7 +286,7 @@ def _validate_backup_and_candidate(
         match = backup_re.fullmatch(backup_val)
         if match is None or match.group(2) != old_sha or (transaction_id is not None and match.group(1) != transaction_id):
             raise FullUpdateError("invalid_full_journal")
-    if new_sha is not None and not _is_sha256(new_sha):
+    if require_new_sha and not _is_sha256(new_sha):
         raise FullUpdateError("invalid_full_journal")
     if type(candidate_val) is not str:
         raise FullUpdateError("invalid_full_journal")
@@ -860,7 +861,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     old_db_sha = None if args.old_db_sha == "none" else args.old_db_sha
     _validate_backup_and_candidate(
         args.db_backup, old_db_sha, None, args.candidate_path,
-        backup_re=BACKUP_RE, candidate_re=CANDIDATE_RE,
+        backup_re=BACKUP_RE, candidate_re=CANDIDATE_RE, require_new_sha=False,
     )
 
     kb_args = (args.kb_path, args.kb_backup, args.old_kb_sha, args.kb_candidate_path)
@@ -875,7 +876,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         old_kb_sha = None if args.old_kb_sha == "none" else args.old_kb_sha
         _validate_backup_and_candidate(
             args.kb_backup, old_kb_sha, None, args.kb_candidate_path,
-            backup_re=KB_BACKUP_RE, candidate_re=KB_CANDIDATE_RE,
+            backup_re=KB_BACKUP_RE, candidate_re=KB_CANDIDATE_RE, require_new_sha=False,
         )
 
     parsed_surfaces: list[tuple[str | None, str | None, bool]] = []

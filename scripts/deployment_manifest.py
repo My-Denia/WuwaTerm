@@ -398,7 +398,7 @@ def docker_surface_state(
     try:
         returncode, stdout, stderr = execute_with_fd9(
             ["docker", "inspect", "--format", "{{.State.Running}}", container],
-            cwd=cwd, is_interrupted=is_interrupted, error_factory=error_factory,
+            cwd=cwd, timeout=60.0, is_interrupted=is_interrupted, error_factory=error_factory,
         )
     except OSError:
         raise error_factory(fail_code) from None

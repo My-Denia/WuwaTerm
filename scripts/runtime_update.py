@@ -299,11 +299,13 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["schema_version"]) is not int or payload["schema_version"] != JOURNAL_SCHEMA_VERSION:
         raise RuntimeUpdateError("invalid_journal")
-    if payload["mode"] != "runtime-only":
+    if type(payload["mode"]) is not str or payload["mode"] != "runtime-only":
         raise RuntimeUpdateError("invalid_journal")
-    if payload["status"] not in {"active", "unresolved", "rolled_back", "committed"}:
+    if type(payload["status"]) is not str or payload["status"] not in {
+        "active", "unresolved", "rolled_back", "committed",
+    }:
         raise RuntimeUpdateError("invalid_journal")
-    if payload["phase"] not in {
+    if type(payload["phase"]) is not str or payload["phase"] not in {
         "prepared", "rollback_tag", "image_build", "image_ready", "stopping", "starting",
         "health", "manifest", "pointer", "rollback_quiesce", "rollback_restore",
         "recovery_rollback_tag", "rollback_pointer", "rolled_back", "committed",
@@ -1339,8 +1341,8 @@ def _recovery() -> str:
     if _tool_hash() != journal["tool_hash"]:
         raise RuntimeUpdateError("recovery_tool_mismatch")
     _assert_directories()
-    db_snapshot = _verify_journal_db_snapshot(journal)
     if journal["status"] == "committed":
+        db_snapshot = _verify_journal_db_snapshot(journal)
         if not _idempotent_target(
             journal["source_commit"], db_snapshot, _pointer(ROOT / ".deploy_commit"), committed_journal=journal
         ):
@@ -1352,6 +1354,7 @@ def _recovery() -> str:
     _in_rollback = True
     _termination_requested = False
     try:
+        db_snapshot = _verify_journal_db_snapshot(journal)
         old_manifest = _verify_existing_manifest(
             ROOT / journal["old_manifest_path"], source_commit=journal["old_pointer"],
             db_path=ROOT / "data" / "terms.db", immutable=True,
