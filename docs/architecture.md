@@ -79,8 +79,8 @@ unset, empty, or falsy (`0`, `false`, `no`, `off`) is silently ignored for
 existing `.env` compatibility, while any truthy or unrecognised value fails
 closed on `wuwaterm-api serve` and `create_app()` with migration guidance
 pointing to [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (and
-rollback release `v0.16.0`). See [web-presentation-layer.md](web-presentation-layer.md)
-and historical [ADR 0014](adr/0014-private-web-presentation-layer.md).
+rollback release `v0.16.0`). See historical
+[ADR 0014](adr/0014-private-web-presentation-layer.md).
 
 The public beta Site and standalone Web workbench live in
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web): they run outside the
@@ -89,8 +89,7 @@ credential. The public beta Site holds `WUWATERM_SITE_DEVICE_TOKEN` on the
 Worker and has **no visitor account or authentication in application code**. It
 currently serves anonymous visitors from the public URL documented in
 [sites.md](sites.md), under one site-wide first-come quota pool. Details,
-environment, and the operator checklist are in [sites.md](sites.md). Do not add
-Sites setup to [web-presentation-layer.md](web-presentation-layer.md).
+environment, and the operator checklist are in [sites.md](sites.md).
 
 ### Users and actors
 
@@ -98,7 +97,7 @@ Sites setup to [web-presentation-layer.md](web-presentation-layer.md).
 |-------|------|----------|
 | Telegram users / admins / linked channels | Served by standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) consuming Core's library and `ProtectedText` (legacy inline Core bot retired after `v0.16.0`) | [docs/telegram-behavior.md](telegram-behavior.md) |
 | API device principal | Any registered, unrevoked device: translate and dictionary reads over HTTP | `src/wuwaterm_api/auth.py`, [ADR 0010](adr/0010-device-principal-authentication.md) |
-| Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web), [docs/web-presentation-layer.md](web-presentation-layer.md) |
+| Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) |
 | Anonymous public beta visitor | Same-origin `/api/*` on the Hosted origin; the Worker then calls `/v1` as one device | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web), [sites.md](sites.md) |
 | Operator on VPS | Deploy, data refresh, Compose up/down, device issuance and revocation | `deploy/vps-update.sh`, `docs/deployment.md` |
 
@@ -264,7 +263,7 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/app.py` |
+| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/app.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
 | Prometheus exposition | The loopback-only scrape body: integer counters in the 0.0.4 text format, the address and forwarding-header test that guards it, and nothing caller-supplied | `src/wuwaterm_api/metrics.py` |
 | Middleware | Server-minted request id, body size/arrival cap, request time budget | `src/wuwaterm_api/app.py` |
@@ -524,7 +523,7 @@ top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
 |------|-----|
 | Exact dictionary hit (`lookup_exact` + early returns in the shared pipeline) | Official string from SQLite |
 | Fuzzy dictionary short answers (`_fuzzy_dictionary_answer`) | DB-only |
-| `GET /v1/terms`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), and probes only |
+| `GET /v1/terms`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), deterministic review targeting and repair preview ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)), and probes only |
 | Unauthorized / rate-limited / malformed HTTP requests | Rejected before translation work |
 | LLM env incomplete | Core HTTP API refuses with `llm_unavailable` (`503`); offline `SentenceTranslator` library/CLI callers fall back to deterministic term substitution without inventing terms |
 
@@ -544,7 +543,11 @@ two kinds of result are separate tracks that a client requests separately.
 Structure checks (`POST /v1/structure-checks`, `structure-check-v1`) are a
 third deterministic track for numbers, placeholders and tags, paragraph layout
 and empty targets; they leave both review responses unchanged
-([ADR 0022](adr/0022-deterministic-structure-checks.md)).
+([ADR 0022](adr/0022-deterministic-structure-checks.md)). A fourth track selects
+the segments worth a second look (`POST /v1/reviews/targets`,
+`targeted-review-v1`) and previews one bounded edit on one of them
+(`POST /v1/reviews/repair-preview`, `targeted-repair-v1`), reusing the same
+readers ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)).
 
 The response contract of the model path lives in
 `semantic_review_contract` (domain core, no model code): field limits, display
@@ -658,7 +661,6 @@ Until those triggers are real, adding the machinery would be ceremony.
 ## Related documents
 
 - [Deployment](deployment.md)
-- [The private web presentation layer](web-presentation-layer.md)
 - [Telegram Behavior](telegram-behavior.md)
 - [Privacy And LLM](privacy-and-llm.md)
 - [Data Refresh](data-refresh.md)

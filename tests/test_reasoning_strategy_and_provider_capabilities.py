@@ -18,6 +18,7 @@ import json
 import logging
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -36,7 +37,6 @@ from wuwaterm.provider_capabilities import (
     PROVIDER_CAPABILITIES_JSON_ENV,
     PROVIDER_PROFILE_ENV,
     ConcreteThinkingMode,
-    build_custom_provider_profile,
     provider_profile_from_config,
     redact_provider_profile_name,
     resolve_provider_profile_from_env,
@@ -55,7 +55,7 @@ from wuwaterm.translation_plan import (
     analyze_term_planning,
     build_translation_request_spec,
     canonical_json,
-    demote_ambiguous_locks,
+    demote_ambiguous_locks_with_mentions,
     resolve_request_policy_from_env,
     sha256_bytes,
 )
@@ -126,21 +126,66 @@ def _plain_plan(
     )
 
 
+def _parse_llm_call_log(message: str) -> SimpleNamespace:
+    fields: dict[str, str] = {}
+    for token in message.removeprefix("llm call ").split():
+        key, _, value = token.partition("=")
+        fields[key] = value
+
+    def _opt(key: str) -> str | None:
+        val = fields.get(key)
+        return None if val in (None, "-") else val
+
+    timeout_raw = _opt("timeout_s")
+    status_raw = fields.get("status")
+    record = SimpleNamespace(
+        purpose=fields["purpose"],
+        outcome=fields["outcome"],
+        status_code=None if status_raw in (None, "None") else int(status_raw),
+        elapsed_ms=int(fields["elapsed_ms"]),
+        requested_effort=_opt("requested_effort"),
+        effective_effort=_opt("effective_effort"),
+        provider_profile=_opt("provider_profile"),
+        timeout_seconds=None if timeout_raw is None else float(timeout_raw),
+        cancelled=fields.get("cancelled") == "true",
+        cancel_reason=_opt("cancel_reason"),
+        attempt_kind=_opt("attempt_kind"),
+    )
+    return record
+
+
+class _LlmLogCollector(logging.Handler):
+    def __init__(self, records: list[SimpleNamespace]) -> None:
+        super().__init__(logging.INFO)
+        self._records = records
+
+    def emit(self, record: logging.LogRecord) -> None:
+        msg = record.getMessage()
+        if msg.startswith("llm call "):
+            self._records.append(_parse_llm_call_log(msg))
+
+
 def _run_with_translator(
     translator: SentenceTranslator,
     fn,
     *,
     with_trace: bool = False,
-) -> tuple[Any, list[llm_transport.LlmCallRecord], request_trace.RequestTrace | None]:
-    records: list[llm_transport.LlmCallRecord] = []
-    remove_obs = llm_transport.add_call_observer(records.append)
+) -> tuple[Any, list[SimpleNamespace], request_trace.RequestTrace | None]:
+    records: list[SimpleNamespace] = []
+    logger = logging.getLogger("wuwaterm.llm_transport")
+    prev_level = logger.level
+    if prev_level == logging.NOTSET or prev_level > logging.INFO:
+        logger.setLevel(logging.INFO)
+    handler = _LlmLogCollector(records)
+    logger.addHandler(handler)
     trace = request_trace.start() if with_trace else None
     try:
         result = asyncio.run(fn(translator))
     finally:
+        logger.removeHandler(handler)
+        logger.setLevel(prev_level)
         if with_trace:
             request_trace.reset()
-        remove_obs()
         asyncio.run(translator.aclose())
     return result, records, trace
 
@@ -245,9 +290,6 @@ def test_custom_openai_compatible_and_neon_gateway_profiles(tmp_path: Path, monk
 
     inherited = provider_profile_from_config({"base_profile": "neon_gateway", "name": "neon_tier_b", "effort_mapping": {"ultra": "xhigh"}})
     assert inherited.resolve_effort("ultra").effective_effort == "xhigh"
-    built = build_custom_provider_profile(name="custom_proxy", effort_mapping={"high": "deep"}, disabled_extra_body={"reasoning_effort": "off"})
-    assert built.resolve_effort("high").extra_body == {"reasoning_effort": "deep"}
-    assert built.resolve_effort("disabled").extra_body == {"reasoning_effort": "off"}
 
 
 def test_invalid_provider_profile_env_falls_back_safely_without_leaking_value(
@@ -392,12 +434,13 @@ def test_demote_ambiguous_locks_rescues_erroneous_ambiguous_placeholder() -> Non
     assert meta.has_ambiguous_candidates is True and meta.lock_candidate_collisions == ()
 
     p_astrite = "__WUWA_TERM_2222222222222222_0000__"
-    text, locks, refs = demote_ambiguous_locks(
+    text, locks, refs, mentions = demote_ambiguous_locks_with_mentions(
         f"{placeholder} collected {p_astrite}.",
         ((placeholder, "安可", "Encore"), (p_astrite, "星声", "Astrite")),
         (),
         to_chinese=True,
     )
+    assert mentions == ()
     assert locks == ((p_astrite, "星声", "Astrite"),) and text == f"Encore collected {p_astrite}."
     assert [r.source for r in refs] == ["Encore"]
     mixed_meta = analyze_term_planning(locks, refs, to_chinese=True)
@@ -439,7 +482,7 @@ def test_auto_high_timeout_falls_back_to_disabled_and_records_redacted_metadata(
     assert (trace.configured_thinking, trace.initial_thinking_mode, trace.provider_profile, trace.timeout_fallback_attempts, trace.timeout_fallback_succeeded) == (
         "auto", "high", "openai_compatible_deepseek", 1, 1
     )
-    dumped = caplog.text + json.dumps([r.to_metadata_dict() for r in records])
+    dumped = caplog.text
     for forbidden in (TEST_API_KEY, "mock-gateway.invalid", "安可", "Encore used Resonance Skill"):
         assert forbidden not in dumped
 
@@ -690,13 +733,13 @@ def test_without_ambiguous_locks_remaps_scoped_reference_and_ambiguous_mention_o
 def test_custom_profile_name_and_free_text_cancel_reason_are_redacted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Finding 5: custom profile names and free-text cancel reasons never leak to logs/observers."""
+    """Finding 5: custom profile names and free-text cancel reasons never leak to logs."""
     secret_profile_name, secret_cancel_reason, secret_effort_wire = (
         "sk-secret-gateway-name-777",
         "abort-token-secret-888",
         "sk-secret-wire-effort-999",
     )
-    custom_profile = build_custom_provider_profile(name=secret_profile_name, effort_mapping={"high": secret_effort_wire})
+    custom_profile = provider_profile_from_config({"name": secret_profile_name, "effort_mapping": {"high": secret_effort_wire}})
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "high")
     budget = OperationExecutionBudget.for_segments(1)
     llm = ScriptedLlm(responder=lambda _req, _body, _idx: (budget.cancel(secret_cancel_reason), "late")[1])
@@ -721,7 +764,7 @@ def test_custom_profile_name_and_free_text_cancel_reason_are_redacted(
     exec_meta = spec.execution_metadata_dict(cancelled=True, cancel_reason=secret_cancel_reason)
     assert exec_meta["provider_profile"].startswith("custom:") and exec_meta["cancel_reason"] == "custom"
 
-    combined = caplog.text + json.dumps(records[0].to_metadata_dict()) + json.dumps(exec_meta) + str(trace.provider_profile) + str(trace.effective_effort)
+    combined = caplog.text + json.dumps(exec_meta) + str(trace.provider_profile) + str(trace.effective_effort)
     for forbidden in (secret_profile_name, secret_cancel_reason, secret_effort_wire):
         assert forbidden not in combined
 
@@ -790,7 +833,7 @@ def test_paragraph_repair_downgrades_high_to_low_when_remaining_window_is_tight(
     assert records[1].timeout_seconds == pytest.approx(18.0)
 
 
-def test_cooperative_cancel_during_truncated_response_records_cancelled_in_observer(
+def test_cooperative_cancel_during_truncated_response_records_cancelled_in_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Follow-up 2: finish_reason=length racing with cancel records cancelled everywhere."""
@@ -816,7 +859,7 @@ def test_custom_prefix_profile_name_cannot_bypass_hashing_and_matches_across_lay
 ) -> None:
     """Follow-up 4: custom:<8-hex>-shaped raw names still hash once identically everywhere."""
     spoofed_name, spoofed_effort = "custom:deadbeef", "custom:01234567"
-    profile = build_custom_provider_profile(name=spoofed_name, effort_mapping={"high": spoofed_effort})
+    profile = provider_profile_from_config({"name": spoofed_name, "effort_mapping": {"high": spoofed_effort}})
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "high")
     llm = ScriptedLlm("Hi.")
     translator = SentenceTranslator(_make_encore_db(tmp_path), llm_transport=llm.transport, provider_profile=profile)

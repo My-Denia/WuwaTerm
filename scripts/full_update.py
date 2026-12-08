@@ -30,6 +30,7 @@ from scripts.deployment_manifest import (  # noqa: E402
     compute_tool_hash,
     confine_kb_path,
     confine_relpath,
+    discard_sqlite_sidecars,
     docker_runtime_env,
     docker_surface_state,
     durable_remove,
@@ -519,12 +520,19 @@ def _verify_old_binding(journal: dict[str, Any]) -> None:
     elif present:
         raise FullUpdateError("full_recovery_unresolved")
     expected_db = "old" if journal["old_db_sha256"] is not None else "absent"
-    if _live_db_state(journal) not in (expected_db, "both"):
+    # A residual sidecar means SQLite may replay those pages into the file the
+    # next reader opens, so a binding proven over it is not the binding this
+    # record describes - a recorded absence included.
+    if _live_db_state(journal) not in (expected_db, "both") or has_sqlite_sidecars(
+        ROOT / "data" / "terms.db"
+    ):
         raise FullUpdateError("full_recovery_unresolved")
     if "knowledge_db" in journal:
         kb_info = journal["knowledge_db"]
         expected_kb = "old" if kb_info["old_sha256"] is not None else "absent"
-        if _live_kb_state(journal) not in (expected_kb, "both"):
+        if _live_kb_state(journal) not in (expected_kb, "both") or has_sqlite_sidecars(
+            _confined(kb_info["path"])
+        ):
             raise FullUpdateError("full_recovery_unresolved")
     if journal["old_pointer_present"]:
         manifest_path = _confined(journal["old_manifest_path"])
@@ -632,7 +640,8 @@ def _preflight_old_manifest(journal: dict[str, Any], path: Path) -> str:
         or image.get("revision") != journal["old_pointer"]
         or (recorded_id is not None and image.get("id") != recorded_id)
         or not isinstance(database, dict)
-        or (journal["old_db_sha256"] is not None and database.get("sha256") != journal["old_db_sha256"])
+        or journal["old_db_sha256"] is None
+        or database.get("sha256") != journal["old_db_sha256"]
     ):
         raise FullUpdateError("full_recovery_unresolved")
     if "knowledge_database" in payload and "knowledge_db" in journal:
@@ -672,6 +681,14 @@ def _preflight_old_side(journal: dict[str, Any]) -> None:
 def _restore_single_file(
     *, target_path: Path, live_state: str, old_sha: str | None, backup_rel: str, transaction_id: str
 ) -> None:
+    if has_sqlite_sidecars(target_path):
+        # SQLite replays a residual write-ahead log over whatever bytes appear
+        # under it, so a restore must never create, replace or bless the base
+        # file while one exists: the bytes this function verifies would be the
+        # wrong content before the container ever opened it.
+        # `_restore_old_binding` discards them once every managed surface is
+        # proven stopped.
+        raise FullUpdateError("full_recovery_unresolved")
     if old_sha is not None:
         _verify_backup_file(backup_rel, old_sha)
         backup = _confined(backup_rel)
@@ -731,6 +748,27 @@ def _restore_database(journal: dict[str, Any]) -> None:
         )
 
 
+def _managed_db_paths(journal: dict[str, Any]) -> tuple[Path, ...]:
+    """The database files this transaction owns, live, in restore order."""
+    paths = [ROOT / "data" / "terms.db"]
+    if "knowledge_db" in journal:
+        paths.append(_confined(journal["knowledge_db"]["path"]))
+    return tuple(paths)
+
+
+def _discard_orphan_sidecars(journal: dict[str, Any]) -> None:
+    """Drop a killed writer's residual write-ahead files before restoring.
+
+    Restoring under a residual ``-wal``/``-shm`` would let SQLite replay those
+    pages over the restored bytes, so the sidecars go first. This is only sound
+    once every managed surface is proven stopped, which the caller does: the
+    serving runtime opens both dictionaries read-only, so a sidecar left behind
+    is the interrupted build/promotion's, never a live writer's pending data.
+    """
+    for path in _managed_db_paths(journal):
+        discard_sqlite_sidecars(path, FullUpdateError, "full_recovery_unresolved")
+
+
 def _restore_nonrunning_surface(journal: dict[str, Any], service: str) -> None:
     image_key, ref_key, _running_key, rollback_key = SURFACE_KEYS[service]
     state = _container_state(CONTAINERS[service])
@@ -766,6 +804,7 @@ def _restore_old_binding(journal: dict[str, Any]) -> None:
         if any((st := _container_state(CONTAINERS[s])) is not None and st[0] for s in SERVICES):
             raise FullUpdateError("full_recovery_stop_failed")
     _check_termination()
+    _discard_orphan_sidecars(journal)
     _restore_database(journal)
     _check_termination()
 
@@ -826,6 +865,29 @@ def cmd_resolve_kb(_args: argparse.Namespace) -> int:
     if relpath is not None:
         print(relpath)
     return 0
+
+
+def _discard_orphan_candidates(transaction_id: str) -> None:
+    """Drop candidate databases an earlier run built but never recorded.
+
+    A run killed between building its candidate and writing the record leaves a
+    whole database copy under `data/candidates/` that no journal references and
+    no later transaction reuses, because every run carries its own transaction
+    id. `prepare` owns those files: it holds the deployment lock and refuses to
+    arm while any record exists, so nothing else can be building here. Backups
+    are never discarded — they are the preimages recovery restores.
+    """
+    directory = ROOT / "data" / "candidates"
+    if not directory.is_dir() or directory.is_symlink():
+        return
+    for entry in directory.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        relpath = f"data/candidates/{entry.name}"
+        match = CANDIDATE_RE.fullmatch(relpath) or KB_CANDIDATE_RE.fullmatch(relpath)
+        if match is None or match.group(1) == transaction_id:
+            continue
+        durable_remove(entry)
 
 
 def cmd_prepare(args: argparse.Namespace) -> int:
@@ -986,6 +1048,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     if kb_journal is not None:
         journal["knowledge_db"] = kb_journal
     _validate_journal(journal)
+    _discard_orphan_candidates(transaction_id)
     _write_journal_atomic(journal)
     print("full transaction journal prepared")
     return 0
@@ -1104,6 +1167,43 @@ def _settle(kind: str) -> int:
     return 0
 
 
+def _recovery_side(journal: dict[str, Any]) -> str:
+    """The side this record describes, refusing a pointer it cannot have published.
+
+    Observed state decides the outcome; the phase only rejects a binding this
+    transaction cannot own. `published` is written after the new manifest was
+    verified and `committed` only after the pointer was published and read back,
+    so a pointer on the target commit before `published` was published by
+    something else. The opposite observation is not a contradiction: one
+    rollback drops the pointer and one interrupts a restart, and both legitimately
+    leave the old pointer under any phase, so recovery must stay reentrant there.
+    """
+    phase, side = journal["phase"], _classify(journal)
+    if side == "shared":
+        # A redeploy of the source commit: previous and target binding are the
+        # same commit, so the pointer never moves and every phase agrees.
+        return side
+    if side == "new" and phase not in ("published", "committed"):
+        raise FullUpdateError("full_recovery_unresolved")
+    return side
+
+
+def _stops_a_surface_the_record_left_stopped(journal: dict[str, Any]) -> bool:
+    """True when a surface this record recorded stopped is running anyway.
+
+    Falling back from the target pointer stops whatever serves it. A surface
+    that was recorded stopped was started by something outside this transaction,
+    so stopping it would take out a service this record never owned.
+    """
+    for service in SERVICES:
+        if journal[SURFACE_KEYS[service][2]]:
+            continue
+        state = _container_state(CONTAINERS[service])
+        if state is not None and state[0]:
+            return True
+    return False
+
+
 def cmd_recover(_args: argparse.Namespace) -> int:
     _require_held_lock()
     if not full_journal_exists():
@@ -1111,23 +1211,43 @@ def cmd_recover(_args: argparse.Namespace) -> int:
         return _settle("no-journal")
     journal = _load_journal()
     _require_tool_match(journal)
-    side = _classify(journal)
+    phase = journal["phase"]
+    side = _recovery_side(journal)
     if side in ("new", "shared"):
         try:
             _verify_new_binding(journal)
         except FullUpdateError as exc:
-            if side != "shared" or exc.code != "full_recovery_unresolved":
+            if exc.code != "full_recovery_unresolved":
                 raise
+            # The observed new binding is incomplete: its surface is not serving
+            # the target image, or the database/manifest under the published
+            # pointer is not the one this transaction promoted. While the record
+            # still owns a previous binding, the deterministic outcome is to
+            # return to it. Leaving the services down on a journal nothing can
+            # clear is the deadlock.
+            #
+            # Two states have no previous binding to return to and keep the
+            # record instead: a first deployment (nothing is recorded), and one
+            # where falling back would stop a surface this record recorded
+            # stopped - that service is not this transaction's to take down.
+            if not journal["old_pointer_present"] or _stops_a_surface_the_record_left_stopped(
+                journal
+            ):
+                raise
+            _human(
+                f"new binding does not verify at phase {phase}: "
+                "restoring the recorded previous binding"
+            )
         else:
             _clear_journal(journal)
-            _human("full transaction confirmed on the new binding; journal cleared")
+            _human(f"full transaction confirmed on the new binding (phase {phase}); journal cleared")
             return _settle("new-verified")
-    if side in ("old", "shared"):
-        _restore_old_binding(journal)
-        _clear_journal(journal)
-        _human("full transaction rolled back to the previous binding")
-        return _settle("old-verified")
-    raise FullUpdateError("full_recovery_unresolved")
+    if side == "unknown":
+        raise FullUpdateError("full_recovery_unresolved")
+    _restore_old_binding(journal)
+    _clear_journal(journal)
+    _human(f"full transaction rolled back to the previous binding (phase {phase})")
+    return _settle("old-verified")
 
 
 def cmd_check(_args: argparse.Namespace) -> int:

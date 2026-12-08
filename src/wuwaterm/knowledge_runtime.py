@@ -32,6 +32,7 @@ from .knowledge_db import (
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
     DEFAULT_MAX_CONTEXTS_PER_HIT as DEFAULT_MAX_CONTEXTS_PER_HIT,
     DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
+    KB_BUILDER_VERSION,
     KnowledgeBaseError,
     KnowledgeBaseReader,
     KnowledgeBaseRevisionMismatchError,
@@ -42,6 +43,7 @@ from .knowledge_db import (
     KnowledgeRelationDirection as KnowledgeRelationDirection,
     KnowledgeRelationEvidence as KnowledgeRelationEvidence,
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
+    compute_kb_feature_fingerprint,
 )
 from .lookup import TermService
 
@@ -180,6 +182,7 @@ class KnowledgeRuntime:
         self._reader_revision: str | None = None
         self._reader_stat: tuple[int, int, int, int, int] | None = None
         self._knowledge_revision: str | None = None
+        self._stale_warned_key: tuple[object, ...] | None = None
         # The artifact this runtime last failed to QUERY, and the monotonic
         # instant before which resolving it again would only repeat the same
         # failure. Kept across a successful re-open so a fifth consecutive
@@ -405,10 +408,31 @@ class KnowledgeRuntime:
                     terms_db_revision=expected_revision,
                     reason="unreadable",
                 )
+            reader_meta = reader.metadata
+            actual_builder_version = reader_meta.get("kb_builder_version")
+            actual_fingerprint = reader_meta.get("kb_feature_fingerprint")
+            expected_fingerprint = compute_kb_feature_fingerprint()
+            builder_stale = (
+                actual_builder_version != KB_BUILDER_VERSION
+                or actual_fingerprint != expected_fingerprint
+            )
             self._reader = reader
             self._reader_revision = expected_revision
             self._reader_stat = before_key
             self._knowledge_revision = kb_revision
+            if builder_stale:
+                stale_key = (kb_revision, actual_builder_version, actual_fingerprint)
+                if self._stale_warned_key != stale_key:
+                    self._stale_warned_key = stale_key
+                    self._logger.warning(
+                        "companion knowledge database builder metadata is stale or drifted "
+                        "(builder_version=%s, expected=%s); continuing with existing artifact "
+                        "until rebuilt",
+                        actual_builder_version or "missing",
+                        KB_BUILDER_VERSION,
+                    )
+            else:
+                self._stale_warned_key = None
             # The artifact opens again, so a retry is allowed from now on. The
             # failure key and its streak stay put: if this same artifact fails
             # its queries again, the cooldown must continue backing off rather

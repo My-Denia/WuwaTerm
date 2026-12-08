@@ -5,6 +5,65 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### Targeted Review And Repair Preview
+
+- Add two deterministic, stateless review endpoints for ADR 0024 stages 2, 4
+  and 5, both listing themselves in `GET /v1/capabilities` and both calling no
+  model: `POST /v1/reviews/targets` (`targeted-review-v1`) returns the 1-64
+  submitted segments that need a second look, ordered by `priority`, with the
+  reasons that fired (`structure`, `numeric_attribution`, `negation_polarity`,
+  `term_ambiguity`, `extreme_length_ratio`) and no entry for a clean segment;
+  `POST /v1/reviews/repair-preview` (`targeted-repair-v1`) applies one bounded
+  edit (`target_span` of at most 200 scalars plus a replacement of at most 240)
+  to one segment in memory and reports `term_effect`, the Layer 1 rules the edit
+  resolves and introduces, whether a number-attribution candidate is gone and
+  `safe_to_apply`, the last true only when the edit introduces no rule and
+  removes no verified official match. A span that does not describe the
+  submitted target is refused with `invalid_request` (422) instead of editing
+  the wrong characters. Both reuse the shipped readers
+  (`check_segment_structure`, review-v2 behind one `_SnapshotOnce` dictionary
+  snapshot, `evaluate_targeted_triggers`, `detect_attribution_candidates`,
+  `term_effect`) rather than re-deriving any of them, and neither changes
+  `/v1/reviews`, `/v1/structure-checks` or `/v1/semantic-reviews`: the published
+  OpenAPI document gains two paths, their schemas and the two capability names,
+  and no existing path or schema changes shape.
+
+### Full-Data Update Recovery
+
+- `full_update.py recover` (`--recover-full`) no longer strands a host on a
+  record it cannot clear. When the pointer already names the target commit but
+  the observed new binding is incomplete — the api surface is not serving the
+  target image, for instance because it crashed after publication — recovery now
+  restores the recorded previous binding it still owns, instead of reporting
+  `full_recovery_unresolved` while every deployment mode keeps refusing, and
+  only when the record still owns a verifiable previous binding — the old
+  manifest must carry the recorded database preimage, and a surface the record
+  left stopped is never stopped on its behalf. It also reads the record's
+  `phase`: a target pointer before `published` is a binding this transaction
+  never published and is refused instead of silently rolled back, while the old
+  pointer under any phase stays recoverable because a dropped pointer and an
+  interrupted restart both leave it there.
+- A writer killed mid-promotion leaves SQLite `-wal`/`-shm`/`-journal` sidecars
+  beside the live database. `live_file_state` now classifies the base file's
+  recorded preimage instead of calling the path unknown, and recovery discards
+  those sidecars before restoring, so the replayed-log corruption the old
+  refusal was protecting against cannot happen — the sidecars go only once every
+  managed surface is proven stopped, and never through a symlinked sidecar. A
+  stop that cannot be confirmed keeps them and the database untouched, and a
+  binding is not certified over a path that still has one.
+- Remove `scripts/validate_state_file.py` with the migration step that was its
+  only production caller, together with `tests/test_validate_state_file.py` and
+  the two validator tests in `tests/test_deploy_scripts.py`. The state files
+  themselves stay unsupported runtime data that hygiene and package audits keep
+  rejecting.
+- `prepare` discards candidate databases an interrupted earlier run built but
+  never recorded, which otherwise leak a full database copy per kill, and never
+  touches the candidate it validates or the hash-named backups recovery restores.
+- Remove the retired inline bot's `chat_settings.json` / `channel_replies.json`
+  migration step from `deploy/vps-update.sh`. Core has shipped no bot service
+  since `v0.17.0` and the runtime it starts reads neither file; pre-`state/`
+  hosts keep `docs/deployment.md`'s historical `v0.16.0` procedure.
+
 ### Readiness And Retry Signals
 
 - The companion knowledge base no longer withdraws itself for the life of the
@@ -75,6 +134,30 @@ does not distribute generated game data or generated SQLite databases.
   string, `POST /v1/knowledge/query` and every `/v1` behaviour are unchanged.
   The dated reports under `docs/benchmarks/` and `docs/eval/` keep their
   measurements and now say which files they described.
+
+### CI And Test Infrastructure
+
+- Core CI no longer runs the same gate five times or every test on one core. The
+  static gates (hygiene, architecture, API contract, release manifest, ruff,
+  mypy) and the deployment subprocess tests now share one job per workflow
+  instead of one gate run per matrix leg, and the matrix legs run the rest of
+  the suite with `pytest-xdist` (`-n auto --dist loadfile`). Both selections are
+  new flags on the existing entry point
+  (`python scripts/validate.py --parallel`, `--suite fast|deploy`) rather than a
+  second command list, and the Python 3.11 leg now installs the locked
+  resolution, so the `--cov` floor rides on the same dependencies the runtime
+  image ships. In the suite itself, the `sample_db` fixture builds its database
+  once per process and hands each test a copy
+  instead of rebuilding it 989 times, and the credential KDF runs with a cheap
+  work factor for the session while `tests/test_api.py` keeps asserting the
+  production `SCRYPT_N` of 2**14 that was read before the suite lowered it. The
+  `deploy_subprocess` marker is applied by module in `tests/conftest.py`, so the
+  deployment tests cannot drift out of the selection they belong to. Two
+  wall-clock assertions that measured the runner rather than the code now
+  measure what they claim: the adversarial-pair linearity test compares the
+  cost at full length against the same pair at half length (a quadratic rescan
+  costs four times as much, a linear pass about two), and the guarded-paragraph
+  budget measures CPU time instead of elapsed time on a loaded machine.
 
 ## 0.19.0 - 2026-12-07
 

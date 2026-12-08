@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 
@@ -70,15 +71,13 @@ def test_default_max_transient_retries_zero_does_not_resend(monkeypatch):
 
 
 @pytest.mark.parametrize("status_code", [502, 503, 504])
-def test_retryable_5xx_succeeds_and_records_hooks_observers_and_trace(
-    monkeypatch, status_code: int
+def test_retryable_5xx_succeeds_and_records_logs_and_trace(
+    monkeypatch, caplog, status_code: int
 ):
     sleeps = _record_sleeps(monkeypatch)
     monkeypatch.setattr(lt.random, "uniform", lambda low, high: (low + high) / 2.0)
 
     attempts = 0
-    hook_calls: list[str] = []
-    records: list[lt.LlmCallRecord] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
@@ -87,8 +86,6 @@ def test_retryable_5xx_succeeds_and_records_hooks_observers_and_trace(
             return httpx.Response(status_code, json={"error": "bad gateway"})
         return _ok("recovered")
 
-    remove_hook = lt.add_pre_send_hook(hook_calls.append)
-    remove_obs = lt.add_call_observer(records.append)
     metrics = request_trace.RuntimeMetrics()
 
     async def go() -> tuple[str, request_trace.RequestTrace]:
@@ -108,21 +105,21 @@ def test_retryable_5xx_succeeds_and_records_hooks_observers_and_trace(
             metrics.record_request(status_code=200, elapsed_ms=10.0, trace=trace)
             request_trace.reset()
 
-    try:
+    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
         result, trace = asyncio.run(go())
-    finally:
-        remove_hook()
-        remove_obs()
 
     assert result == "recovered"
     assert attempts == 3
     assert sleeps == [0.5, 1.0]
-    assert hook_calls == ["translation", "translation", "translation"]
-    assert [(r.outcome, r.status_code) for r in records] == [
-        ("http_error", status_code),
-        ("http_error", status_code),
-        ("ok", 200),
+    log_lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "wuwaterm.llm_transport" and r.getMessage().startswith("llm call ")
     ]
+    assert len(log_lines) == 3
+    assert f"purpose=translation outcome=http_error status={status_code}" in log_lines[0]
+    assert f"purpose=translation outcome=http_error status={status_code}" in log_lines[1]
+    assert "purpose=translation outcome=ok status=200" in log_lines[2]
     assert trace.llm_calls == 3
     assert trace.transient_retry_attempts == 2
     assert trace.transient_retry_succeeded == 1

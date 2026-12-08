@@ -143,9 +143,10 @@ Core now carries the format and the three candidates as code that is off until a
 caller asks for it:
 
 - `src/wuwaterm/termbase.py` — `parse_termbase` (the §2 schema, every bound and
-  every rejection), `match_user_glossary`, and `select_prompt_references`, the
-  gate that drops an entry whose surface the segment's own official locks or
-  references already own.
+  every rejection) and `select_prompt_references`, the gate that drops an
+  entry whose surface the segment's own official locks or references already
+  own (`match_user_glossary` removed after this date: no production caller; Arm C
+  must restore a matcher).
 - `src/wuwaterm/document_anchor.py` — `DocumentAnchor`, `bounded_anchor_fields`
   and `extract_document_anchor`, with the 280-scalar total bound and a
   deterministic, dictionary-free extraction.

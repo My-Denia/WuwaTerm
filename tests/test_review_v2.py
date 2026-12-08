@@ -377,10 +377,14 @@ def test_guarded_paragraph_performance_and_no_form_verdicts(v2_service):
     target = ", ".join(["Jinhsi", "Echo"] * 140) + ". Indeed."
     assert len(source) <= 2000 and len(target) <= 2000
     _differing_counts(source, target)
-    started = time.perf_counter()
+    # CPU time, not wall clock: this asserts what the review costs, and the
+    # suite now runs in parallel under coverage instrumentation, where wall
+    # clock measures the scheduler and the trace hooks as much as the review
+    # (1.39 s wall against the same 1.0 s bound on a loaded runner).
+    started = time.process_time()
     perf_report = _pair(v2_service, source, target)
     assert {item.reason for item in perf_report.findings} == {REASON_AMBIGUOUS_REPEAT}
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
     s2, t2 = "今汐登场。\n\n声骸出现。", "Someone appears. Truly.\n\nSomething appears."
     _differing_counts(s2, t2)

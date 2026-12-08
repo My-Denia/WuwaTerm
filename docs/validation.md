@@ -15,6 +15,8 @@ python scripts/validate.py            # every gate, in order
 python scripts/validate.py --list     # what it would run; runs nothing
 python scripts/validate.py --quick    # every gate except the test suite
 python scripts/validate.py --cov      # run tests with coverage and floor gate
+python scripts/validate.py --parallel # run the test suite across processes
+python scripts/validate.py --parallel=worksteal # ... handing tests out one at a time
 python scripts/validate.py --only ruff
 ```
 
@@ -23,11 +25,27 @@ The steps, in order: `hygiene`, `architecture`, `api-contract`,
 its failure means. The run stops at the first failing step and names it, and
 the exit status is that step's.
 
-This is the entry point the **server test matrix** uses: the `pytest (py3.x)`
-jobs install the source-appropriate development dependencies and then run `python scripts/validate.py`. The Python 3.11 baseline job runs `python scripts/validate.py --cov` to enforce the coverage regression floor, while other matrix versions run `python scripts/validate.py` without coverage to avoid unnecessary runtime overhead. A green run
-here and a green matrix job are the same claim, on the same file. Before it
-existed, CI carried one list, the README a shorter one, and this page a third,
-and a gate added to one of them was invisible in the others.
+This is the entry point CI uses, and the two ways it is called are the whole
+story of what a green pull request means. The `pytest (py3.x)` jobs install the
+source-appropriate development dependencies and run
+`python scripts/validate.py --only pytest --suite fast --parallel`: the suite
+spread across worker processes, with the deployment subprocess tests left out,
+because running every test serially in every matrix leg is what made this
+workflow take ten minutes for a three-thousand-test suite. The Python 3.11
+baseline leg installs the locked resolution and adds `--cov` to enforce the
+coverage regression floor over that same selection; the deployment tests drive
+`deploy/`'s shell tooling rather than the package, so excluding them from the
+percentage is not a coverage cut. The locked job (`uv locked runtime behavior
+(py3.11)`) is the one that runs the other half — the static gates, once for the
+entire workflow rather than once per matrix leg, and those `deploy_subprocess`
+modules, asking for `--parallel=worksteal`: one of them is minutes long by
+itself, so that run hands tests out one at a time instead of leaving a whole
+module on a single worker while the others finish. Between the two, every test
+in the repository runs, and nothing is skipped to make the workflow fast.
+
+A green run here and a green matrix job are the same claim, on the same file.
+Before it existed, CI carried one list, the README a shorter one, and this page
+a third, and a gate added to one of them was invisible in the others.
 
 It is **not** the whole pull request. CI separately checks the lock, the
 package, the Docker boundary, the contracts against pinned Web and Windows
@@ -180,12 +198,10 @@ workflow after every candidate gate passes.
 ## Live Telegram Smoke (Standalone Product / Historical Core)
 
 The legacy inline Telegram bot has been retired from WuwaTerm Core after
-`v0.16.0`; handler tests and live Telegram smoke for active bot deployments
+`v0.16.0`, and Core's `scripts/deploy_smoke.py` reachability helper has also
+been retired; handler tests and live Telegram smoke for active bot deployments
 live in standalone [My-Denia/WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram).
-Live Telegram smoke is owner-gated. `scripts/deploy_smoke.py` (retained as a
-standalone reachability helper) verifies `getMe`, and when
-`TELEGRAM_TEST_CHAT_ID` is set sends one diagnostic message without printing
-the token or chat id; it is not a polling handler E2E test.
+Live Telegram smoke is owner-gated and is not a polling handler E2E test.
 
 `check_repo_hygiene.py` is narrower than its name suggests and **is not a secret scanner**.
 
@@ -215,7 +231,7 @@ function bodies, so a lazily imported reverse edge fails the same gate (see
 
 | Gate | What it proves | Where it runs |
 |---|---|---|
-| `scripts/check_api_contract.py` | The committed `docs/api/openapi.json` still equals the document the application generates. A route, model or error code cannot change without the published contract changing in the same commit | `scripts/validate.py`, offline and in every CI matrix job, before the suite |
+| `scripts/check_api_contract.py` | The committed `docs/api/openapi.json` still equals the document the application generates. A route, model or error code cannot change without the published contract changing in the same commit | `scripts/validate.py`, offline and once per workflow in `uv locked runtime behavior (py3.11)`, before the suite |
 | `tests/test_api_request_logging.py` | Every HTTP request leaves exactly one server-side **completion** record — on the authenticated path, on `401`, on a failure that never reaches a handler — carrying the same `request_id` the caller was given; and that no record the deployed process would write holds any of what the service itself knows: a credential, the device id behind an authenticated principal, or submitted text. A caller-supplied target is recorded escaped, bounded, and replaced entirely when it could be a credential. The adapter's other diagnostic lines are outside the one-per-request count and inside the privacy scan. Asserted against captured records rather than by reading the source, because a field added later is invisible to inspection | The repository `pytest` run |
 | `WUWATERM_WEB_ROOT=... python -m pytest -m cross_component tests/test_meta_site_contract.py`; Web `npm run test:contract` | Real API metadata through the pinned BFF plus category/reason/client-label compatibility; strict response projection retained | Backend CI `web-contract`; Web CI also tests a pinned backend |
 

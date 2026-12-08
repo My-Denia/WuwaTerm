@@ -1148,25 +1148,6 @@ def _longer_reference_shares_official_target(
     )
 
 
-def _lock_mixed_single_char_names(
-    locked_text: str,
-    locks: list[Lock],
-    references: list[TermReference],
-    *,
-    placeholder_prefix: str,
-    placeholder_offset: int = 0,
-) -> tuple[str, tuple[Lock, ...], tuple[TermReference, ...]]:
-    """Selectively lock mixed one-character names; see the ``_with_deltas`` core."""
-    text_after, locks_after, refs_after, _deltas = _lock_mixed_single_char_names_with_deltas(
-        locked_text,
-        locks,
-        references,
-        placeholder_prefix=placeholder_prefix,
-        placeholder_offset=placeholder_offset,
-    )
-    return text_after, locks_after, refs_after
-
-
 def _lock_mixed_single_char_names_with_deltas(
     locked_text: str,
     locks: Sequence[Lock],

@@ -210,10 +210,11 @@ section records the rules a schema cannot express.
 
 ## Measured false alarms and misses (MY-504, MY-515)
 
-`python scripts/eval_structure_checks.py` measures the number rule offline
-with no model call. Numbers below cover both the initial numeric-facts
-rollout (MY-504) and the subsequent false-alarm reduction and boundary fixes
-(MY-515).
+`python scripts/eval_structure_checks.py` *(retired offline harness; see
+[docs/eval/README.md](../eval/README.md) and git tag `v0.19.0`)* measures the
+number rule offline with no model call. Numbers below cover both the initial
+numeric-facts rollout (MY-504) and the subsequent false-alarm reduction and
+boundary fixes (MY-515).
 
 - **Fixture.** `tests/fixtures/structure-numeric-facts.json` holds 108
   hand-written guide, announcement, skill and story pairs, labelled before the
@@ -276,5 +277,6 @@ rollout (MY-504) and the subsequent false-alarm reduction and boundary fixes
 - `src/wuwaterm/application.py` (`check_structure`, `service_capabilities`)
 - `src/wuwaterm_api/app.py` (`POST /v1/structure-checks`)
 - `tests/test_structural_checks.py`, `tests/test_api_structure_checks.py`
-- `scripts/eval_structure_checks.py`, `tests/fixtures/structure-numeric-facts.json`,
-  `tests/test_eval_structure_checks.py`
+- `scripts/eval_structure_checks.py` and `tests/test_eval_structure_checks.py`
+  *(retired offline harness; see [docs/eval/README.md](../eval/README.md) and
+  git tag `v0.19.0`)*, `tests/fixtures/structure-numeric-facts.json`

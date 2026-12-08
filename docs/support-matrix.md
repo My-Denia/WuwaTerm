@@ -10,7 +10,7 @@ an intention.
 | --- | --- |
 | Declared range | `requires-python >=3.11`, no upper bound (`pyproject.toml`) |
 | Tested in CI | Python **3.11, 3.12, 3.13 and 3.14**, on `ubuntu-latest`, through the `pytest (py3.x)` matrix. `main` pushes and release dispatches execute every version; a pull request runs 3.11 and 3.14 to shorten feedback, and the intermediate versions stay supported and are covered by the main push that follows a merge. |
-| Entry point the matrix runs | `python scripts/validate.py` — one file, run by the matrix on every pull request, so a green run of it and a green matrix job are the same claim. It is not the whole pull request: the lock-drift check, the packaging build and audit, the Docker boundary job and the Web and Windows contract jobs run separately ([Validation](validation.md)) |
+| Entry point the matrix runs | `python scripts/validate.py` — one file, split across the matrix (`--only pytest --suite fast --parallel`) and `uv locked runtime behavior (py3.11)` (`--suite deploy --parallel=worksteal`), so together they make the same claim. It is not the whole pull request: the lock-drift check, the packaging build and audit, the Docker boundary job and the Web and Windows contract jobs run separately ([Validation](validation.md)) |
 | Container image | `python:3.11-slim` (`deploy/Dockerfile`). The image pins the low end of the range; the matrix covers the rest. |
 | Published images from v0.4.0 onward | `ghcr.io/my-denia/wuwaterm` (runtime) and `ghcr.io/my-denia/wuwaterm-builder` (builder), tagged `vX.Y.Z`, `X.Y` and `sha-<7>`. They save the local image build and nothing else — the generic path still needs a source checkout at the release tag. Verify that the pull succeeds before planning around it; if it is denied, build from source. |
 | Supported development platform | **Linux.** The suite is green there. |
@@ -51,7 +51,7 @@ Windows and Web product CI own full manuscript file interoperability.
 The legacy in-process Python Web UI (`/wuwaterm-web`) has been retired from Core
 (roll back to `v0.16.0` if needed); both self-hosted private Web and the
 anonymous public beta are now served by standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
-See [Web Presentation Layer](web-presentation-layer.md) and [Public Beta Site](sites.md).
+See [Public Beta Site](sites.md).
 
 ## Public beta Site
 
