@@ -32,16 +32,16 @@ source-appropriate development dependencies and run
 spread across worker processes, with the deployment subprocess tests left out,
 because running every test serially in every matrix leg is what made this
 workflow take ten minutes for a three-thousand-test suite. The Python 3.11
-baseline leg adds `--cov` to enforce the coverage regression floor over that
-same selection; the deployment tests drive `deploy/`'s shell tooling rather
-than the package, so excluding them from the percentage is not a coverage cut.
-The locked job (`uv locked runtime behavior (py3.11)`) is the one that runs the
-script whole — the static gates, once for the entire workflow rather than once
-per matrix leg, and then the full suite including the `deploy_subprocess`
-modules under the exact locked resolution, asking for
-`--parallel=worksteal`: one of those modules is minutes long by itself, so that
-run hands tests out one at a time instead of leaving a whole module on a single
-worker while the others finish.
+baseline leg installs the locked resolution and adds `--cov` to enforce the
+coverage regression floor over that same selection; the deployment tests drive
+`deploy/`'s shell tooling rather than the package, so excluding them from the
+percentage is not a coverage cut. The locked job (`uv locked runtime behavior
+(py3.11)`) is the one that runs the other half — the static gates, once for the
+entire workflow rather than once per matrix leg, and those `deploy_subprocess`
+modules, asking for `--parallel=worksteal`: one of them is minutes long by
+itself, so that run hands tests out one at a time instead of leaving a whole
+module on a single worker while the others finish. Between the two, every test
+in the repository runs, and nothing is skipped to make the workflow fast.
 
 A green run here and a green matrix job are the same claim, on the same file.
 Before it existed, CI carried one list, the README a shorter one, and this page

@@ -80,15 +80,15 @@ does not distribute generated game data or generated SQLite databases.
 
 - Core CI no longer runs the same gate five times or every test on one core. The
   static gates (hygiene, architecture, API contract, release manifest, ruff,
-  mypy) run once per workflow, in the locked job, instead of once per matrix
-  leg; the matrix legs run the suite with `pytest-xdist`
-  (`-n auto --dist loadfile`) and leave the deployment subprocess tests to the
-  locked job, which is the one that exercises `deploy/`'s shell tooling. Both
-  selections are new flags on the existing entry point
-  (`python scripts/validate.py --parallel`, `--suite fast`) rather than a second
-  command list, and the `--cov` floor rides on the same selection the matrix
-  runs. In the suite itself, the `sample_db` fixture builds its database once
-  per process and hands each test a copy
+  mypy) and the deployment subprocess tests now share one job per workflow
+  instead of one gate run per matrix leg, and the matrix legs run the rest of
+  the suite with `pytest-xdist` (`-n auto --dist loadfile`). Both selections are
+  new flags on the existing entry point
+  (`python scripts/validate.py --parallel`, `--suite fast|deploy`) rather than a
+  second command list, and the Python 3.11 leg now installs the locked
+  resolution, so the `--cov` floor rides on the same dependencies the runtime
+  image ships. In the suite itself, the `sample_db` fixture builds its database
+  once per process and hands each test a copy
   instead of rebuilding it 989 times, and the credential KDF runs with a cheap
   work factor for the session while `tests/test_api.py` keeps asserting the
   production `SCRYPT_N` of 2**14 that was read before the suite lowered it. The

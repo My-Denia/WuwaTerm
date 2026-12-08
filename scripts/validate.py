@@ -25,6 +25,7 @@ file's location and every step is run there.
     python scripts/validate.py --only ruff
     python scripts/validate.py --parallel # run the suite across processes
     python scripts/validate.py --suite fast  # skip the deployment subprocess tests
+    python scripts/validate.py --suite deploy  # only the deployment subprocess tests
     python scripts/validate.py --parallel=worksteal  # hand tests out one at a time
 
 The ``--cov`` flag measures test coverage and enforces the regression floor
@@ -39,9 +40,10 @@ tests out one at a time; it is what the CI job running the deployment tests
 asks for, because a single module there can be minutes long and loadfile would
 leave it on one worker while the rest idle.
 
-The ``--suite fast`` selection leaves out the ``deploy_subprocess`` marker that
-``tests/conftest.py`` applies to the modules driving the deployment tooling;
-those run in the CI job that has the deployment surface, not in the matrix.
+The ``--suite`` selection is how one command serves three jobs: ``fast`` leaves
+out the ``deploy_subprocess`` marker that ``tests/conftest.py`` applies to the
+modules driving the deployment tooling, ``deploy`` is that group on its own, and
+the default ``all`` runs everything.
 
 Exit status is 0 only when every selected step passed. The first failing step
 stops the run and its name is printed, so the output says which gate failed
@@ -73,12 +75,14 @@ class Step(NamedTuple):
 
 # Marker expressions for `--suite`. `all` passes none: the default
 # ``addopts`` in pyproject.toml already excludes the cross-component tests that
-# need a pinned external checkout. The fast selection writes the expression out
-# in full instead of relying on that default, because a command-line `-m`
-# replaces it rather than adding to it.
+# need a pinned external checkout. The other two write the expression out in
+# full instead of relying on that default, because a command-line `-m` replaces
+# it rather than adding to it. `fast` and `deploy` partition the suite, which is
+# how CI gives the deployment subprocess modules a job of their own.
 SUITE_SELECTION = {
     "all": None,
     "fast": "not cross_component and not deploy_subprocess",
+    "deploy": "not cross_component and deploy_subprocess",
 }
 
 
@@ -252,7 +256,10 @@ def main(argv: list[str] | None = None) -> int:
         "--suite",
         choices=sorted(SUITE_SELECTION),
         default="all",
-        help="'fast' leaves out the deployment subprocess tests; default is every test",
+        help=(
+            "'fast' leaves out the deployment subprocess tests, 'deploy' runs only "
+            "those; the default is every test"
+        ),
     )
     parser.add_argument(
         "--only",

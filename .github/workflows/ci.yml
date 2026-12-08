@@ -114,11 +114,20 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -U pip
+      # The 3.11 leg is the baseline and the leg the coverage floor rides on, so
+      # it installs the same locked resolution and serving extras as the runtime
+      # image, with uv, exactly as the locked job does. The other legs keep the
+      # floating resolution on purpose: that is what makes them a compatibility
+      # check instead of a second baseline.
+      - name: Install uv (Python 3.11)
+        if: matrix.python-version == '3.11'
+        run: python -m pip install -U pip uv==0.11.3
       - name: Install source dependencies
+        if: matrix.python-version != '3.11'
         env:
           TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
         run: |
+          python -m pip install -U pip
           if [ "$TELEGRAM_MODE" = optional ]; then
             python -m pip install -e ".[dev,telegram]"
           else
@@ -128,8 +137,8 @@ jobs:
       # arguments CI needs and a contributor's own run does not: `--parallel`
       # spreads the suite across processes, and `--suite fast` leaves the
       # deployment subprocess tests to the locked job, which is the one that
-      # exercises the deployment surface. Running every test on one core, and
-      # running the same tests again in each matrix leg, is what made this
+      # installs and exercises the deployment surface. Running every test on one
+      # core, and running the same tests again in every leg, is what made this
       # workflow take ten minutes for a three-thousand-test suite.
       # The static gates are not repeated per leg either: they run once, in the
       # locked job, where the linter and type checker versions are the ones the
@@ -138,7 +147,13 @@ jobs:
       # Python 3.11 job only, avoiding the wall-clock cost on every matrix leg.
       - name: Validate with coverage floor (Python 3.11)
         if: matrix.python-version == '3.11'
-        run: python scripts/validate.py --only pytest --cov --suite fast --parallel
+        env:
+          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
+        run: |
+          extras=(--extra api --extra dev)
+          if [ "$TELEGRAM_MODE" = optional ]; then extras+=(--extra telegram); fi
+          uv run --locked --python 3.11 "${extras[@]}" \
+            python scripts/validate.py --only pytest --suite fast --cov --parallel
       - name: Validate
         if: matrix.python-version != '3.11'
         run: python scripts/validate.py --only pytest --suite fast --parallel
@@ -177,13 +192,13 @@ jobs:
           else
             .venv/bin/python -c "import sys, importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ['fastapi','starlette','pydantic','httpx','python-telegram-bot']})"
           fi
-      # The whole gate on one runner: the static gates run once here for the
-      # entire workflow, and the suite that runs is the full one, deployment
-      # subprocess tests included, because this is the job that installs and
-      # exercises the deployment surface. Those modules are minutes long each,
-      # so the stealing scheduler hands tests out one at a time instead of
-      # leaving a whole module on one worker while the others finish.
-      - run: .venv/bin/python scripts/validate.py --parallel=worksteal
+      # Everything the matrix legs leave out, once per workflow: the static
+      # gates (each leg used to run them again) and the deployment subprocess
+      # tests, which drive deploy/'s shell tooling and are the reason this job
+      # installs the runtime image's serving extras. Those modules are minutes
+      # long, so the stealing scheduler hands tests out one at a time instead of
+      # idling workers behind one module.
+      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal
 
   web-contract:
     needs: source

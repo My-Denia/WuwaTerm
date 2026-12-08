@@ -430,6 +430,35 @@ def test_suite_fast_composes_with_coverage_and_parallel(
     ]
 
 
+def test_suite_deploy_selects_only_the_marked_modules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--suite deploy` is the other half of `--suite fast`, not a subset of it."""
+    executed_commands: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed_commands.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+
+    ret = validate.main(["--only", "pytest", "--suite", "deploy", "--parallel=worksteal"])
+    assert ret == 0
+    assert executed_commands == [
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-m",
+            "not cross_component and deploy_subprocess",
+            "-n",
+            "auto",
+            "--dist",
+            "worksteal",
+        ]
+    ]
+
+
 def test_selected_steps_leave_the_suite_selection_alone_by_default() -> None:
     """Without the flags, the pytest command is exactly the declared one."""
     args = argparse.Namespace(only=None, quick=False, cov=False, parallel=False, suite="all")

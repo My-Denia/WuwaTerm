@@ -119,10 +119,12 @@ python scripts/validate.py
 
 That is the whole server gate, and it is the same file CI runs — the one the
 matrix legs call with `--only pytest --parallel --suite fast`, and the one the
-locked job calls whole. **CI is where it runs.** Push the branch and open a
-pull request (a draft is enough): `CI` starts on `pull_request` and on pushes to
-`main`, and a push to any other branch alone starts nothing. To reproduce one
-failing test, run it by node id:
+locked job calls as `--suite deploy --parallel=worksteal` so that the static
+gates and the deployment tests run once per workflow instead of once per leg.
+**CI is where it runs.** Push the branch and open a pull request (a draft is
+enough): `CI` starts on `pull_request` and on pushes to `main`, and a push to
+any other branch alone starts nothing. To reproduce one failing test, run it by
+node id:
 
 ```bash
 python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step
@@ -168,8 +170,8 @@ instead — tests handed out one at a time — which is what the CI job running 
 deployment tests uses, because one of those modules can be minutes long on its
 own. `--suite fast` leaves out the tests carrying the `deploy_subprocess`
 marker, which `tests/conftest.py` applies to the modules that drive `deploy/`'s
-shell tooling as a subprocess; those need the deployment surface installed and
-run in the locked job instead of in every matrix leg.
+shell tooling as a subprocess; `--suite deploy` is that group on its own, and
+the default runs both.
 
 [docs/validation.md](docs/validation.md) has the longer account, including the
 candidate-database checks that belong to a data refresh rather than to every
@@ -182,8 +184,8 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 
 | Check | Where CI runs it | When |
 |---|---|---|
-| `python scripts/validate.py`, all seven steps | `CI` job `uv locked runtime behavior (py3.11)`, on the locked resolution | every pull request, every `main` push |
-| `python scripts/validate.py --only pytest --suite fast --parallel`, with `--cov` on 3.11 | `CI` jobs `pytest (py3.11)` and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches | every pull request, every `main` push |
+| `python scripts/validate.py --suite deploy --parallel=worksteal` — the six static gates plus the deployment subprocess tests | `CI` job `uv locked runtime behavior (py3.11)`, on the locked resolution | every pull request, every `main` push |
+| `python scripts/validate.py --only pytest --suite fast --parallel`, with `--cov` on 3.11 | `CI` jobs `pytest (py3.11)` and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches. The 3.11 leg installs the locked resolution, the others the floating one | every pull request, every `main` push |
 | `uv lock --check` | `CI` job `uv locked runtime behavior (py3.11)` | every pull request, every `main` push |
 | Wheel and sdist build, package audit, clean install | `CI` job `wheel/sdist build, audit, install` (`python-package.yml`) | every pull request, every `main` push |
 | Docker runtime and builder boundary | `CI` job `docker runtime/builder boundary` | every pull request, every `main` push |
