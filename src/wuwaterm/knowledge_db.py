@@ -45,46 +45,27 @@ from .normalize import has_cjk, normalize_text
 
 KB_SCHEMA_VERSION = "1"
 KB_BUILDER_VERSION = "2"
-KB_ACTIVE_FEATURES: tuple[str, ...] = (
-    "cjk_leading_2char_stems",
-    "curated_aliases_ctx_guarded",
-    "derived_sonata_weapon_aliases",
-)
 RRF_K = 60
 
 
-def compute_curated_aliases_sha256(path: str | Path | None = None) -> str:
-    """Return SHA-256 hex digest of packaged (or explicit) ``curated_aliases.json``."""
-    if path is not None:
-        raw_bytes = Path(path).read_bytes()
-    else:
-        package = __package__ or "wuwaterm"
-        resource = importlib.resources.files(package).joinpath("curated_aliases.json")
-        if not resource.is_file():
-            return hashlib.sha256(b"").hexdigest()
-        raw_bytes = resource.read_bytes()
-    return hashlib.sha256(raw_bytes).hexdigest()
+def read_packaged_curated_aliases_bytes() -> bytes | None:
+    """Read packaged ``curated_aliases.json`` bytes, or return ``None`` if absent."""
+    package = __package__ or "wuwaterm"
+    resource = importlib.resources.files(package).joinpath("curated_aliases.json")
+    if not resource.is_file():
+        return None
+    return resource.read_bytes()
 
 
-def compute_kb_feature_fingerprint(
-    *,
-    schema_version: str = KB_SCHEMA_VERSION,
-    builder_version: str = KB_BUILDER_VERSION,
-    active_features: Collection[str] = KB_ACTIVE_FEATURES,
-    curated_aliases_sha256: str | None = None,
-) -> str:
+def compute_kb_feature_fingerprint() -> str:
     """Compute canonical SHA-256 fingerprint of the active KB builder contract."""
-    aliases_digest = (
-        curated_aliases_sha256
-        if curated_aliases_sha256 is not None
-        else compute_curated_aliases_sha256()
-    )
+    raw_bytes = read_packaged_curated_aliases_bytes()
+    aliases_digest = hashlib.sha256(raw_bytes if raw_bytes is not None else b"").hexdigest()
     payload = json.dumps(
         {
-            "active_features": sorted(set(active_features)),
-            "builder_version": builder_version,
+            "builder_version": KB_BUILDER_VERSION,
             "curated_aliases_sha256": aliases_digest,
-            "schema_version": schema_version,
+            "schema_version": KB_SCHEMA_VERSION,
         },
         ensure_ascii=False,
         allow_nan=False,

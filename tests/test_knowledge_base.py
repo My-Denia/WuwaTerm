@@ -2402,7 +2402,7 @@ def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
         assert reader.query("他从此不见踪影。", prose_translation=True) == ()
 
 
-def test_kb_metadata_fingerprint_anti_forgery_and_legacy_flag(
+def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
     tmp_path: Path,
 ):
     """Builder v2 fingerprint rejects stem-stripped or forged DBs and gates legacy DBs behind --allow-legacy-builder."""
@@ -2492,10 +2492,10 @@ def test_kb_metadata_fingerprint_anti_forgery_and_legacy_flag(
     )
 
 
-def test_knowledge_runtime_flags_stale_builder_fingerprint_without_blocking(
+def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blocking(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):
-    """KnowledgeRuntime marks builder_stale and emits one sanitized warning without blocking legacy DBs."""
+    """KnowledgeRuntime emits one sanitized warning on drifted builder metadata without blocking."""
     from wuwaterm.knowledge_runtime import KnowledgeRuntime
     from wuwaterm.lookup import TermService
 
@@ -2514,18 +2514,19 @@ def test_knowledge_runtime_flags_stale_builder_fingerprint_without_blocking(
     fresh_runtime = KnowledgeRuntime(kb_path)
     drifted_runtime = KnowledgeRuntime(drifted_kb)
     try:
-        fresh_status = fresh_runtime.status(service)
-        assert fresh_status.available is True
-        assert fresh_status.builder_stale is False
-        assert fresh_runtime.builder_stale is False
-
         with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
+            fresh_status = fresh_runtime.status(service)
+            assert fresh_status.available is True
+            assert not [
+                rec
+                for rec in caplog.records
+                if "builder metadata is stale or drifted" in rec.getMessage()
+            ]
+
             s1 = drifted_runtime.status(service)
             s2 = drifted_runtime.status(service)
             hits = drifted_runtime.query_candidates(service, "欢迎椿")
-        assert s1.available is True and s1.builder_stale is True
-        assert s2.available is True and s2.builder_stale is True
-        assert drifted_runtime.builder_stale is True
+        assert s1.available is True and s2.available is True
         assert hits  # Startup and queries remain unblocked on stale artifacts.
         stale_warnings = [
             rec.getMessage()

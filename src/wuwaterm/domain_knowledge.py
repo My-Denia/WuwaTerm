@@ -1080,12 +1080,7 @@ def _evaluate_tier_admission(
         # two distinct capitalized content words on candidate.matched_source_spans
         # (not uncovered_spans, so locked head words like "Phantom" still count).
         # Bare 1-2 word short queries keep single-word partial recall intact.
-        if (
-            prose_translation
-            and not is_cjk_match
-            and not _is_bare_short_query(text)
-            and len(_distinct_capitalized_content_words(text, candidate.matched_source_spans)) < 2
-        ):
+        if prose_translation and is_weak_prose_latin_partial(text, candidate):
             return "evidence"
         # Everyday word matched only as a token of a multi-word title requires
         # domain context or a 1-hop anchor, just like whole-word homographs.

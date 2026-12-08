@@ -92,7 +92,6 @@ class KnowledgeBaseStatus:
     knowledge_revision: str | None = None
     terms_db_revision: str | None = None
     reason: KnowledgeStatusReason = "unconfigured"
-    builder_stale: bool = False
 
 
 @dataclass(frozen=True)
@@ -183,7 +182,6 @@ class KnowledgeRuntime:
         self._reader_revision: str | None = None
         self._reader_stat: tuple[int, int, int, int, int] | None = None
         self._knowledge_revision: str | None = None
-        self._builder_stale: bool = False
         self._stale_warned_key: tuple[object, ...] | None = None
         # The artifact this runtime last failed to QUERY, and the monotonic
         # instant before which resolving it again would only repeat the same
@@ -198,12 +196,6 @@ class KnowledgeRuntime:
     def path(self) -> Path | None:
         return self._path
 
-    @property
-    def builder_stale(self) -> bool:
-        """True when the active ``knowledge.db`` has missing or drifted builder fingerprint."""
-        with self._lock:
-            return self._builder_stale
-
     def close(self) -> None:
         """Close any cached read-only ``KnowledgeBaseReader``."""
         with self._lock:
@@ -215,7 +207,6 @@ class KnowledgeRuntime:
         self._reader_revision = None
         self._reader_stat = None
         self._knowledge_revision = None
-        self._builder_stale = False
         if reader is not None:
             try:
                 reader.close()
@@ -317,7 +308,6 @@ class KnowledgeRuntime:
                 knowledge_revision=self._knowledge_revision,
                 terms_db_revision=expected_revision,
                 reason="ok",
-                builder_stale=self._builder_stale,
             )
         self._close_locked()
         for attempt in range(_OPEN_RETRY_LIMIT):
@@ -430,7 +420,6 @@ class KnowledgeRuntime:
             self._reader_revision = expected_revision
             self._reader_stat = before_key
             self._knowledge_revision = kb_revision
-            self._builder_stale = builder_stale
             if builder_stale:
                 stale_key = (kb_revision, actual_builder_version, actual_fingerprint)
                 if self._stale_warned_key != stale_key:
@@ -455,7 +444,6 @@ class KnowledgeRuntime:
                 knowledge_revision=kb_revision,
                 terms_db_revision=expected_revision,
                 reason="ok",
-                builder_stale=builder_stale,
             )
 
         self._clear_failed_locked()
