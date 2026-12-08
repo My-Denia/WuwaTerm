@@ -76,6 +76,13 @@ English surface by its case-folded spelling, plus the bounded plural from
 the word sequences its own text contains, so nothing is scanned per dictionary
 surface and the runtime's Aho-Corasick matcher is neither doubled nor rebuilt.
 
+The scan joins words with a single space, so a spelling whose own words do not
+rebuild it exactly — `Type-S Restorative`, `No. 1` — gets no entry at all
+instead of a spaced alias the official surface never matches. Word boundaries
+come from the visible context, not from one segment: in `<b>Echo</b>s` the
+segment holds `Echo` while the context reads `Echos`, so the glued stem is not
+a word of its own.
+
 A hit is **always** a reference — origin `dictionary_soft_casing`, reason
 `soft_casing`, no placeholder, `locked_text` unchanged — and it must pass the
 same natural-paragraph gate the derived soft casing uses, through either of two

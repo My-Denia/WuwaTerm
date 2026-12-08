@@ -1462,7 +1462,7 @@ def prepare_term_segment(
     # segment's own words, and every one of them is a reference: none can
     # become a placeholder.
     soft_matches: tuple[SoftCasingMatch, ...] = (
-        soft_casing_index.matches(text)
+        soft_casing_index.matches(text, context_text, context_offset)
         if to_chinese is True and soft_casing_index
         else ()
     )
@@ -1781,9 +1781,17 @@ def prepare_protected_terms(
     resolved_soft_sources: frozenset[str] = frozenset()
     para_spans: tuple[tuple[int, int], ...] | None = None
     official_paragraphs: frozenset[int] | None = None
-    if to_chinese is not None and (
-        candidates or context_gated_reference_only or soft_casing_index
-    ):
+    # The case-relaxed channel needs the same one-per-request precomputation:
+    # without it every visible segment re-derives the paragraph spans and the
+    # official paragraphs for the whole context on its own.
+    soft_casing_hits = bool(
+        to_chinese is True
+        and soft_casing_index
+        and soft_casing_index.matches(context_text)
+    )
+    if (
+        to_chinese is not None and (candidates or context_gated_reference_only)
+    ) or soft_casing_hits:
         if soft_sources is not None:
             resolved_soft_sources = soft_sources
         elif candidates:
@@ -1795,6 +1803,7 @@ def prepare_protected_terms(
                 context_gated_reference_only
                 and any(source in context_text for source in context_gated_reference_only)
             )
+            or soft_casing_hits
         ):
             para_spans = _paragraph_spans(context_text)
             official_paragraphs = _paragraphs_with_official_terms(

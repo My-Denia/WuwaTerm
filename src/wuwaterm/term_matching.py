@@ -945,16 +945,29 @@ class SoftCasingReferenceIndex:
     def __bool__(self) -> bool:
         return bool(self.spellings)
 
-    def matches(self, text: str) -> tuple[SoftCasingMatch, ...]:
+    def matches(
+        self,
+        text: str,
+        context_text: str | None = None,
+        context_offset: int = 0,
+    ) -> tuple[SoftCasingMatch, ...]:
         """Return every case-relaxed official spelling occurring in ``text``.
 
         Consecutive words only join into a phrase across a single space, so a
         match always lands on whole words and never inside ``retuner``. Both a
         phrase and its own prefix are returned when the dictionary holds both;
         the caller takes the longest because that is the existing span rule.
+
+        ``context_text`` is the surrounding visible text that ``text`` starts at
+        ``context_offset`` in (plain callers omit both and use ``text`` itself),
+        because a segment boundary is not a word boundary: with ``<b>Echo</b>s``
+        the visible segment holds ``Echo`` while the visible context reads
+        ``Echos``, and only the context can see the glued ``s``. The same gate as
+        every other non-exact spelling applies (``has_latin_word_boundaries``).
         """
         if not text or not self.spellings:
             return ()
+        full_context = text if context_text is None else context_text
         words = [
             (match.start(), match.end(), match.group(0).casefold())
             for match in _SOFT_CASING_WORD_RE.finditer(text)
@@ -973,15 +986,22 @@ class SoftCasingReferenceIndex:
                 previous_end = word_end
                 parts.append(folded)
                 pairs = self.spellings.get(" ".join(parts))
-                if pairs is not None:
-                    found.append(
-                        SoftCasingMatch(
-                            start=start,
-                            end=word_end,
-                            spelling=text[start:word_end],
-                            pairs=pairs,
-                        )
+                if pairs is None:
+                    continue
+                if not has_latin_word_boundaries(
+                    full_context,
+                    context_offset + start,
+                    context_offset + word_end,
+                ):
+                    continue
+                found.append(
+                    SoftCasingMatch(
+                        start=start,
+                        end=word_end,
+                        spelling=text[start:word_end],
+                        pairs=pairs,
                     )
+                )
         return tuple(found)
 
 
@@ -1015,7 +1035,16 @@ def soft_casing_reference_index(
             continue
         for form in (english, *plural_forms(english)):
             words = _SOFT_CASING_WORD_RE.findall(form)
-            if not words or len(words) > SOFT_CASING_MAX_WORDS:
+            # A spelling is only referenced when its own words, joined the way
+            # the scan joins them, rebuild it exactly. ``Type-S Restorative``
+            # and ``No. 1`` would otherwise become the space spellings
+            # ``type s restorative`` / ``no 1``, which match text the official
+            # surface never matches.
+            if (
+                not words
+                or len(words) > SOFT_CASING_MAX_WORDS
+                or " ".join(words) != form
+            ):
                 continue
             key = " ".join(word.casefold() for word in words)
             if key:

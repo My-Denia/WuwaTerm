@@ -14,12 +14,15 @@ from __future__ import annotations
 import pytest
 
 from tests._product_test_helpers import make_terms_db
+from wuwaterm import term_preparation
 from wuwaterm.lookup import build_lockable_snapshot
 from wuwaterm.models import TermEntry, TermRecord
+from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_matching import soft_casing_reference_index
 from wuwaterm.term_preparation import (
     PreparedTerms,
+    prepare_protected_terms,
     prepare_term_segment,
     references_need_scope_instruction,
 )
@@ -98,6 +101,30 @@ def _soft_sources(prepared: PreparedTerms) -> set[str]:
         for reference in prepared.references
         if reference.origin == SOFT_ORIGIN
     }
+
+
+def _prepare_protected(
+    segments: tuple[str, ...],
+    structures: tuple[ProtectedStructure, ...],
+    entries: tuple[TermEntry, ...] = GAME_TERMS,
+) -> PreparedTerms:
+    snapshot = build_lockable_snapshot({}, entries)
+    return prepare_protected_terms(
+        ProtectedText(segments, structures),
+        lockable=snapshot.eligible_lockable,
+        categories=snapshot.source_categories,
+        reference_only=snapshot.reference_only_sources,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        placeholder_prefix="__P_",
+        reference_candidates=snapshot.reference_candidates,
+        soft_sources=snapshot.soft_sources,
+        context_gated_reference_only=snapshot.context_gated_reference_only_sources,
+        matcher=snapshot.matcher,
+        extended_lockable=snapshot.extended_lockable,
+        extended_matcher_factory=snapshot.extended_matcher,
+        soft_casing_index=snapshot.soft_casing_index,
+    )
 
 
 def test_lowercase_game_sentence_reaches_references_and_never_locks():
@@ -257,3 +284,51 @@ def test_snapshot_bundle_carries_the_case_relaxed_channel(monkeypatch, tmp_path)
         for reference in prepared.references
         if reference.origin == SOFT_ORIGIN
     ] == [("echoes", "声骸", "Echo", "soft_casing")]
+
+
+def test_hyphenated_and_punctuated_surfaces_get_no_space_spelling():
+    entries = GAME_TERMS + (
+        _entry(10, "item", "某物", "Type-S Restorative"),
+        _entry(11, "item", "另一物", "No. 1"),
+    )
+    index = soft_casing_reference_index(entries)
+
+    # The scan joins words with a single space, so a surface whose own words do
+    # not rebuild it exactly must not become a spaced alias.
+    assert "type-s restorative" not in index.spellings
+    assert "type s restorative" not in index.spellings
+    assert "no 1" not in index.spellings
+    assert _prepare("the type-s restorative works", entries).references == ()
+
+
+def test_a_visible_segment_boundary_is_not_a_word_boundary():
+    index = soft_casing_reference_index(GAME_TERMS)
+
+    # "<b>Echo</b>s" splits into the visible segment "Echo" and a trailing "s"
+    # that no structure hides, so the context reads "Echos" and the glued stem
+    # is not a word of its own.
+    assert index.matches("Echo", "Echos", 0) == ()
+    assert [match.spelling for match in index.matches("Echo", "Echo", 0)] == ["Echo"]
+
+
+def test_protected_request_derives_paragraph_context_once(monkeypatch):
+    # A protected request is many visible segments over one context. Deriving
+    # the paragraph spans and official paragraphs per segment would rescan the
+    # whole context once per segment, so the request must do it once.
+    calls: list[int] = []
+    original = term_preparation._paragraphs_with_official_terms
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        term_preparation, "_paragraphs_with_official_terms", counting
+    )
+    prepared = _prepare_protected(
+        ("Jinhsi needs more echoes.", "spend waveplates on echoes.", ""),
+        (ProtectedStructure("<b>", " "), ProtectedStructure("</b>", " ")),
+    )
+
+    assert len(calls) == 1
+    assert _soft_sources(prepared) == {"echoes", "waveplates"}
