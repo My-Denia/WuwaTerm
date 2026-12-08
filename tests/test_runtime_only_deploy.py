@@ -747,6 +747,44 @@ def test_runtime_only_refuses_when_the_api_is_not_running(runtime_harness):
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
 
 
+@pytest.mark.parametrize("status", ["committed", "rolled_back", "unresolved_running_bot"])
+def test_v019_runtime_journal_with_old_bot_keys_is_accepted_read_only(runtime_harness, status):
+    root, env, _oh, _nh = runtime_harness
+    db = root / "data" / "terms.db"
+    info = db.stat()
+    commit = OLD_COMMIT if status == "committed" else NEW_COMMIT
+    target_image_id = OLD_RUNTIME_IMAGE_ID if status == "committed" else NEW_RUNTIME_IMAGE_ID
+    txn = f"{commit[:12]}-77"
+    (root / ".deployments" / ".runtime-transaction.json").write_text(json.dumps({
+        "schema_version": 1, "mode": "runtime-only",
+        "status": "unresolved" if status == "unresolved_running_bot" else status,
+        "phase": "committed" if status == "committed" else "stopping",
+        "transaction_id": txn, "source_commit": commit,
+        "target_image_ref": f"wuwaterm-runtime:{commit}", "target_image_id": target_image_id,
+        "target_image_digest": target_image_id, "target_image_revision": commit,
+        "old_pointer": OLD_COMMIT, "old_manifest_path": f".deployments/{OLD_COMMIT}.json",
+        "old_image_ref": "wuwaterm-runtime:old", "old_image_id": OLD_RUNTIME_IMAGE_ID,
+        "old_bot_present": status == "unresolved_running_bot",
+        "old_bot_running": status == "unresolved_running_bot",
+        "old_api_running": True,
+        "rollback_image_ref": f"wuwaterm-runtime:rollback-runtime-{txn}",
+        "db_sha256": hashlib.sha256(db.read_bytes()).hexdigest(),
+        "db_stat": {"ino": info.st_ino, "size": info.st_size, "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns},
+        "tool_hash": "0" * 64,
+    }) + "\n", encoding="ascii")
+    if status in {"committed", "rolled_back"}:
+        res = _run_runtime(root, env)
+        assert res.returncode == 0, res.stderr
+        assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+        rewritten = json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="ascii"))
+        assert "old_bot_present" not in rewritten and "old_bot_running" not in rewritten
+    else:
+        blocked = _run_runtime(root, env)
+        assert blocked.returncode == 1 and "recovery_required" in blocked.stderr
+        rec = _run_runtime(root, env, recover=True)
+        assert rec.returncode == 1 and "recovery_tool_mismatch" in rec.stderr
+
+
 # --- companion knowledge.db binding & protection (C1 / MY-534) --------------
 
 

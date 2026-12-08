@@ -606,12 +606,9 @@ build_data() {
     reject_kb_destination_sidecars
     if [ -f "$kb_host_path" ]; then
         ensure_api_image
-        api_verify_rc=0
-        compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
+        if compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
             scripts/verify_knowledge_db.py "/app/$kb_relpath" \
-            --terms-db /app/data/terms.db --require-source-commit \
-            || api_verify_rc=$?
-        if [ "$api_verify_rc" -eq 0 ]; then
+            --terms-db /app/data/terms.db --require-source-commit; then
             printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
             return 0
         fi

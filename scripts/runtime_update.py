@@ -93,6 +93,7 @@ JOURNAL_KEYS = {
 }
 DUAL_DB_JOURNAL_KEYS = JOURNAL_KEYS | {"knowledge_db"}
 KB_JOURNAL_KEYS = frozenset({"path", "sha256", "stat", "terms_db_revision", "active"})
+_COMPAT_BOT_JOURNAL_KEYS = frozenset({"old_bot_present", "old_bot_running"})
 _CONTAINER_KB_PROBE_SCRIPT = """
 import hashlib, os, sqlite3, sys
 from contextlib import closing
@@ -290,7 +291,11 @@ def _is_sha256(value: object) -> bool:
 def _load_journal(path: Path | None = None) -> dict[str, Any]:
     path = _journal_path() if path is None else path
     payload = load_json_dict(path, RuntimeUpdateError, "invalid_journal", encoding="ascii")
-    if set(payload) not in (JOURNAL_KEYS, DUAL_DB_JOURNAL_KEYS):
+    keys = set(payload)
+    if keys - (DUAL_DB_JOURNAL_KEYS | _COMPAT_BOT_JOURNAL_KEYS) or (keys - _COMPAT_BOT_JOURNAL_KEYS) not in (
+        JOURNAL_KEYS,
+        DUAL_DB_JOURNAL_KEYS,
+    ):
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["schema_version"]) is not int or payload["schema_version"] != JOURNAL_SCHEMA_VERSION:
         raise RuntimeUpdateError("invalid_journal")
@@ -325,6 +330,11 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
     _image_id(payload["old_image_id"])
     _image_id(payload["target_image_id"])
     if type(payload["old_api_running"]) is not bool:
+        raise RuntimeUpdateError("invalid_journal")
+    for compat_key in _COMPAT_BOT_JOURNAL_KEYS:
+        if compat_key in payload and type(payload[compat_key]) is not bool:
+            raise RuntimeUpdateError("invalid_journal")
+    if payload.get("old_bot_running") and payload.get("old_bot_present") is False:
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["target_image_digest"]) is not str or not payload["target_image_digest"]:
         raise RuntimeUpdateError("invalid_journal")
@@ -516,10 +526,6 @@ def _present_surfaces() -> dict[str, bool]:
     return {service: _surface_state(CONTAINERS[service]) is not None for service in SERVICES}
 
 
-def _recorded_presence(_journal: dict[str, Any]) -> dict[str, bool]:
-    return {"wuwaterm-api": True}
-
-
 def _surface_flags(journal: dict[str, Any]) -> dict[str, bool]:
     return {service: journal[_SURFACE_RUNNING_KEYS[service]] for service in SERVICES}
 
@@ -540,7 +546,7 @@ def _assert_bound_surface(
 def _assert_surfaces(
     journal: dict[str, Any], *, expected_ref: str, expected_image_id: str, expected_revision: str
 ) -> None:
-    present = _recorded_presence(journal)
+    present = {"wuwaterm-api": True}
     flags = _surface_flags(journal)
     observed = _observed_surfaces()
     for service in SERVICES:
@@ -1017,7 +1023,7 @@ def _restore_old(
         _set_journal(journal, phase="rollback_restore")
         _ensure_rollback_alias(journal, phase="rollback_tag")
         _start_surfaces(
-            _surface_flags(journal), _recorded_presence(journal),
+            _surface_flags(journal), {"wuwaterm-api": True},
             journal["rollback_image_ref"], source_commit=journal["old_pointer"],
         )
         _assert_surfaces(
@@ -1293,6 +1299,8 @@ def _recovery() -> str:
     journal = _load_journal()
     if journal["status"] == "rolled_back":
         raise RuntimeUpdateError("no_recovery_needed")
+    if journal.get("old_bot_running"):
+        raise RuntimeUpdateError("recovery_tool_mismatch")
     if _run_output(["git", "status", "--porcelain", "--untracked-files=all"], allow_empty=True):
         raise RuntimeUpdateError("dirty_checkout")
     if _commit(_run_output(["git", "rev-parse", "HEAD"])) != journal["source_commit"]:
@@ -1332,7 +1340,7 @@ def _recovery() -> str:
             raise RuntimeUpdateError("recovery_stop_failed")
         _set_journal(journal, phase="recovery_restore")
         _start_surfaces(
-            _surface_flags(journal), _recorded_presence(journal),
+            _surface_flags(journal), {"wuwaterm-api": True},
             journal["rollback_image_ref"], source_commit=journal["old_pointer"],
         )
         _assert_surfaces(

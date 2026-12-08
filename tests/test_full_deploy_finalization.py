@@ -86,8 +86,7 @@ def test_equal_hash_restore_failure_does_not_restart_services(full_harness):
     assert "verified database restoration failed" in result.stderr
     assert (root / JOURNAL_RELPATH).exists()
     assert (root / "data" / "terms.db").read_bytes() == old_bytes
-    for surface in ("bot", "api"):
-        assert (root / f"{surface}-running").read_text().strip() == "false"
+    assert (root / "api-running").read_text().strip() == "false"
     assert not any(" up -d " in line and "rollback" in line
                    for line in _docker_log(root))
 

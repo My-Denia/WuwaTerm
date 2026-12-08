@@ -396,7 +396,26 @@ def test_first_deploy_restores_recorded_absence(full_harness):
 
 
 def test_api_rollback_image_restores_exactly(full_harness):
+    from scripts.deployment_manifest import build_manifest, write_manifest
+
     root, env, old_hash, _nh, _ob, _nb, backup_rel = full_harness
+    manifest = root / ".deployments" / f"{OLD_COMMIT}.json"
+    manifest.chmod(0o600)
+    manifest.unlink()
+    write_manifest(
+        manifest,
+        build_manifest(
+            source_commit=OLD_COMMIT,
+            image_ref=OLD_REF,
+            image_id=API_ALT_IMAGE,
+            image_digest=API_ALT_IMAGE,
+            image_revision=OLD_COMMIT,
+            db_path=root / "data" / "terms.db",
+            db_display_path="data/terms.db",
+            backup_path="legacy",
+            deployment_utc=OLD_DEPLOYED,
+        ),
+    )
     _plant_tx(root, phase="armed", old_hash=old_hash, backup_rel=backup_rel, api_id=API_ALT_IMAGE)
     (root / f"tag-{API_ROLLBACK_REF}").write_text(f"{API_ALT_IMAGE}\n", encoding="ascii")
     _surface(root, "api", image=API_ALT_IMAGE, ref=OLD_REF, running=False)

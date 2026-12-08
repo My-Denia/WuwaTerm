@@ -79,30 +79,28 @@ case "$*" in
       exit "$check_rc"
     fi ;;
   *"wuwaterm-api"*"--require-source-commit"*)
-    if [ -n "${STUB_API_KB_VERIFY_EXIT:-}" ]; then
-      if [ "$STUB_API_KB_VERIFY_EXIT" != 0 ]; then
-        printf 'Error: simulated api verify_knowledge_db exit %s\\n' "$STUB_API_KB_VERIFY_EXIT" >&2
-        exit "$STUB_API_KB_VERIFY_EXIT"
-      fi
-    else
-      api_kb_fail="${STUB_API_KB_VERIFY_FAIL:-${STUB_KB_EXISTING_VERIFY_FAIL:-0}}"
-      if [ "$api_kb_fail" = 1 ]; then
-        printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
-        exit 1
-      fi
+    api_kb_fail="${STUB_API_KB_VERIFY_FAIL:-${STUB_KB_EXISTING_VERIFY_FAIL:-0}}"
+    if [ "$api_kb_fail" = 1 ]; then
+      printf 'Error: simulated api verify_knowledge_db failure\\n' >&2
+      exit 1
     fi ;;
   *"wuwaterm-builder"*"--require-source-commit"*)
-    if [ -n "${STUB_BUILDER_KB_VERIFY_EXIT:-}" ]; then
-      if [ "$STUB_BUILDER_KB_VERIFY_EXIT" != 0 ]; then
-        printf 'Error: simulated builder verify_knowledge_db exit %s\\n' "$STUB_BUILDER_KB_VERIFY_EXIT" >&2
-        exit "$STUB_BUILDER_KB_VERIFY_EXIT"
-      fi
-    else
-      if [ "${STUB_KB_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then
-        printf 'Error: simulated builder verify_knowledge_db failure\\n' >&2
-        exit 1
-      fi
+    if [ "${STUB_KB_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated builder verify_knowledge_db failure\\n' >&2
+      exit 1
     fi ;;
+  "load -i "*)
+    if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated load failure\\n' >&2
+      exit 1
+    fi
+    printf '%s\\n' "${STUB_TELEGRAM_LOAD_OUTPUT:-Loaded image: wuwaterm-telegram:v0.7.0}" ;;
+  "image inspect "*)
+    if [ "${STUB_TELEGRAM_IMAGE_PRESENT:-1}" = 1 ]; then
+      printf 'sha256:0000000000000000000000000000000000000000000000000000000000000000\\n'
+      exit 0
+    fi
+    exit 1 ;;
   "exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health")
     if [ "${STUB_TELEGRAM_HEALTH_FAIL:-0}" = 1 ]; then
       exit 1

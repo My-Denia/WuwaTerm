@@ -372,6 +372,23 @@ def test_a_per_surface_old_binding_is_settled_without_moving_current(
     commit = push_tool_change(host)
     assert create_release(host, commit) == "r2"
     release = base / "releases" / "r2"
+    old_manifest = base / ".deployments" / f"{old_pointer}.json"
+    old_manifest.chmod(0o600)
+    old_manifest.unlink()
+    write_manifest(
+        old_manifest,
+        build_manifest(
+            source_commit=old_pointer,
+            image_ref=OLD_REF,
+            image_id=API_ALT_IMAGE,
+            image_digest=API_ALT_IMAGE,
+            image_revision=old_pointer,
+            db_path=base / "data" / "terms.db",
+            db_display_path="data/terms.db",
+            backup_path="legacy",
+            deployment_utc="2026-07-15T00:00:00Z",
+        ),
+    )
     old_bytes = _plant_rollback_state(
         base,
         release,

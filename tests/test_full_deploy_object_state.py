@@ -42,7 +42,6 @@ def _reality(harness, *, old_api="stopped", observed="target"):
     _surface(root, "api", image=OLD_IMAGE if observed == "original" else NEW_IMAGE,
              ref=OLD_REF if observed == "original" else f"wuwaterm-runtime:{NEW_COMMIT}",
              running=observed == "running", present=observed != "missing")
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     return root, env, old_bytes
 
 
