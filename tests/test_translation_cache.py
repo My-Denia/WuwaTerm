@@ -665,3 +665,118 @@ def test_protected_translation_and_api_end_to_end_cache_and_settings(
     bad_settings = ApiSettings.from_env()
     with pytest.raises(ApiConfigError):
         validate_serve_numeric_settings(bad_settings)
+
+
+def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import re
+
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+
+    responses: list[str] = [
+        # 1. Protected attempt breaks placeholder -> triggers plain fallback.
+        "broken output missing placeholder",
+        "Plain fallback translation.",
+    ]
+    llm_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal llm_calls
+        llm_calls += 1
+        if responses:
+            return _ok_json(responses.pop(0))
+        payload = request.read().decode("utf-8")
+        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_\d{4,}__", payload)
+        content = f"Hello {tokens[0]} world" if tokens else "Plain response."
+        return _ok_json(content)
+
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(handler),
+    )
+    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+    segments = ("你好 ", " 世界")
+    structures = (ProtectedStructure(original="<b>", visible_context=""),)
+    fallback_text = "你好 世界"
+
+    # Degraded fallback_to_plain=True result (protected_used=False) skips TTL cache.
+    fb_job = ProtectedTranslationJob(
+        visible_segments=segments,
+        structures=structures,
+        forced_to_chinese=False,
+        fallback_text=fallback_text,
+        fallback_to_plain=True,
+    )
+    fb_out = asyncio.run(
+        translate_protected_request_async(
+            translator.service, translator, fb_job, translation_cache=cache
+        )
+    )
+    assert (fb_out.kind, fb_out.protected_used, fb_out.text) == (
+        KIND_LLM,
+        False,
+        "Plain fallback translation.",
+    )
+    assert cache.stats()["entries"] == 0
+    assert llm_calls == 2
+
+    # Subsequent healthy call with fallback_to_plain=True succeeds and caches.
+    ok_fb = asyncio.run(
+        translate_protected_request_async(
+            translator.service, translator, fb_job, translation_cache=cache
+        )
+    )
+    assert ok_fb.protected_used is True
+    assert cache.stats()["entries"] == 1
+    assert llm_calls == 3
+
+    # Identical source/target with fallback_to_plain=False must NOT share cache entry.
+    strict_job = ProtectedTranslationJob(
+        visible_segments=segments,
+        structures=structures,
+        forced_to_chinese=False,
+        fallback_text=fallback_text,
+        fallback_to_plain=False,
+    )
+    strict_out = asyncio.run(
+        translate_protected_request_async(
+            translator.service, translator, strict_job, translation_cache=cache
+        )
+    )
+    assert strict_out.protected_used is True
+    assert llm_calls == 4
+    assert cache.stats()["entries"] == 2
+    assert cache.stats()["hits"] == 0
+
+    # forced_to_chinese=None vs True must produce distinct keys even when
+    # combined_visible resolves to the same direction (e.g. English visible text
+    # paired with Chinese fallback_text).
+    auto_key = build_translation_cache_key(
+        translator,
+        request_kind="protected",
+        to_chinese=True,
+        retrieval_mode="auto",
+        include_prompt_references=False,
+        visible_segments=("Hello ", " world"),
+        visible_contexts=("",),
+        forced_to_chinese=None,
+        fallback_to_plain=True,
+        fallback_text="你好世界",
+    )
+    forced_key = build_translation_cache_key(
+        translator,
+        request_kind="protected",
+        to_chinese=True,
+        retrieval_mode="auto",
+        include_prompt_references=False,
+        visible_segments=("Hello ", " world"),
+        visible_contexts=("",),
+        forced_to_chinese=True,
+        fallback_to_plain=True,
+        fallback_text="你好世界",
+    )
+    assert auto_key != forced_key
