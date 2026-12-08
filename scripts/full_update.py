@@ -520,12 +520,19 @@ def _verify_old_binding(journal: dict[str, Any]) -> None:
     elif present:
         raise FullUpdateError("full_recovery_unresolved")
     expected_db = "old" if journal["old_db_sha256"] is not None else "absent"
-    if _live_db_state(journal) not in (expected_db, "both"):
+    # A residual sidecar means SQLite may replay those pages into the file the
+    # next reader opens, so a binding proven over it is not the binding this
+    # record describes - a recorded absence included.
+    if _live_db_state(journal) not in (expected_db, "both") or has_sqlite_sidecars(
+        ROOT / "data" / "terms.db"
+    ):
         raise FullUpdateError("full_recovery_unresolved")
     if "knowledge_db" in journal:
         kb_info = journal["knowledge_db"]
         expected_kb = "old" if kb_info["old_sha256"] is not None else "absent"
-        if _live_kb_state(journal) not in (expected_kb, "both"):
+        if _live_kb_state(journal) not in (expected_kb, "both") or has_sqlite_sidecars(
+            _confined(kb_info["path"])
+        ):
             raise FullUpdateError("full_recovery_unresolved")
     if journal["old_pointer_present"]:
         manifest_path = _confined(journal["old_manifest_path"])
@@ -633,7 +640,8 @@ def _preflight_old_manifest(journal: dict[str, Any], path: Path) -> str:
         or image.get("revision") != journal["old_pointer"]
         or (recorded_id is not None and image.get("id") != recorded_id)
         or not isinstance(database, dict)
-        or (journal["old_db_sha256"] is not None and database.get("sha256") != journal["old_db_sha256"])
+        or journal["old_db_sha256"] is None
+        or database.get("sha256") != journal["old_db_sha256"]
     ):
         raise FullUpdateError("full_recovery_unresolved")
     if "knowledge_database" in payload and "knowledge_db" in journal:
@@ -673,14 +681,13 @@ def _preflight_old_side(journal: dict[str, Any]) -> None:
 def _restore_single_file(
     *, target_path: Path, live_state: str, old_sha: str | None, backup_rel: str, transaction_id: str
 ) -> None:
-    if has_sqlite_sidecars(target_path) and (
-        live_state == "new" or (old_sha is not None and live_state == "absent")
-    ):
+    if has_sqlite_sidecars(target_path):
         # SQLite replays a residual write-ahead log over whatever bytes appear
-        # under it, so a restore must never create or replace the base file
-        # while one exists: the bytes this function verifies would be the wrong
-        # content before the container ever opened it. `_restore_old_binding`
-        # discards them once every managed surface is proven stopped.
+        # under it, so a restore must never create, replace or bless the base
+        # file while one exists: the bytes this function verifies would be the
+        # wrong content before the container ever opened it.
+        # `_restore_old_binding` discards them once every managed surface is
+        # proven stopped.
         raise FullUpdateError("full_recovery_unresolved")
     if old_sha is not None:
         _verify_backup_file(backup_rel, old_sha)
@@ -1161,15 +1168,15 @@ def _settle(kind: str) -> int:
 
 
 def _recovery_side(journal: dict[str, Any]) -> str:
-    """The side this record describes, refusing a record that contradicts itself.
+    """The side this record describes, refusing a pointer it cannot have published.
 
     Observed state decides the outcome; the phase only rejects a binding this
     transaction cannot own. `published` is written after the new manifest was
     verified and `committed` only after the pointer was published and read back,
     so a pointer on the target commit before `published` was published by
-    something else, and the old pointer at `committed` was moved outside this
-    transaction. Rolling back either would stomp an unrelated deployment, so
-    both keep the record and change nothing.
+    something else. The opposite observation is not a contradiction: one
+    rollback drops the pointer and one interrupts a restart, and both legitimately
+    leave the old pointer under any phase, so recovery must stay reentrant there.
     """
     phase, side = journal["phase"], _classify(journal)
     if side == "shared":
@@ -1178,9 +1185,23 @@ def _recovery_side(journal: dict[str, Any]) -> str:
         return side
     if side == "new" and phase not in ("published", "committed"):
         raise FullUpdateError("full_recovery_unresolved")
-    if side == "old" and phase == "committed":
-        raise FullUpdateError("full_recovery_unresolved")
     return side
+
+
+def _stops_a_surface_the_record_left_stopped(journal: dict[str, Any]) -> bool:
+    """True when a surface this record recorded stopped is running anyway.
+
+    Falling back from the target pointer stops whatever serves it. A surface
+    that was recorded stopped was started by something outside this transaction,
+    so stopping it would take out a service this record never owned.
+    """
+    for service in SERVICES:
+        if journal[SURFACE_KEYS[service][2]]:
+            continue
+        state = _container_state(CONTAINERS[service])
+        if state is not None and state[0]:
+            return True
+    return False
 
 
 def cmd_recover(_args: argparse.Namespace) -> int:
@@ -1203,9 +1224,15 @@ def cmd_recover(_args: argparse.Namespace) -> int:
             # pointer is not the one this transaction promoted. While the record
             # still owns a previous binding, the deterministic outcome is to
             # return to it. Leaving the services down on a journal nothing can
-            # clear is the deadlock; a first deployment has no previous binding
-            # to return to and keeps the record instead.
-            if not journal["old_pointer_present"]:
+            # clear is the deadlock.
+            #
+            # Two states have no previous binding to return to and keep the
+            # record instead: a first deployment (nothing is recorded), and one
+            # where falling back would stop a surface this record recorded
+            # stopped - that service is not this transaction's to take down.
+            if not journal["old_pointer_present"] or _stops_a_surface_the_record_left_stopped(
+                journal
+            ):
                 raise
             _human(
                 f"new binding does not verify at phase {phase}: "

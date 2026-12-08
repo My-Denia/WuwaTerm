@@ -12,18 +12,27 @@ does not distribute generated game data or generated SQLite databases.
   the observed new binding is incomplete — the api surface is not serving the
   target image, for instance because it crashed after publication — recovery now
   restores the recorded previous binding it still owns, instead of reporting
-  `full_recovery_unresolved` while every deployment mode keeps refusing. It also
-  reads the record's `phase`: a target pointer before `published`, and the old
-  pointer at `committed`, are bindings this transaction never published and are
-  now refused instead of silently rolled back. A first deployment still has no
-  previous binding to return to and keeps its record.
+  `full_recovery_unresolved` while every deployment mode keeps refusing, and
+  only when the record still owns a verifiable previous binding — the old
+  manifest must carry the recorded database preimage, and a surface the record
+  left stopped is never stopped on its behalf. It also reads the record's
+  `phase`: a target pointer before `published` is a binding this transaction
+  never published and is refused instead of silently rolled back, while the old
+  pointer under any phase stays recoverable because a dropped pointer and an
+  interrupted restart both leave it there.
 - A writer killed mid-promotion leaves SQLite `-wal`/`-shm`/`-journal` sidecars
   beside the live database. `live_file_state` now classifies the base file's
   recorded preimage instead of calling the path unknown, and recovery discards
   those sidecars before restoring, so the replayed-log corruption the old
   refusal was protecting against cannot happen — the sidecars go only once every
   managed surface is proven stopped, and never through a symlinked sidecar. A
-  stop that cannot be confirmed keeps them and the database untouched.
+  stop that cannot be confirmed keeps them and the database untouched, and a
+  binding is not certified over a path that still has one.
+- Remove `scripts/validate_state_file.py` with the migration step that was its
+  only production caller, together with `tests/test_validate_state_file.py` and
+  the two validator tests in `tests/test_deploy_scripts.py`. The state files
+  themselves stay unsupported runtime data that hygiene and package audits keep
+  rejecting.
 - `prepare` discards candidate databases an interrupted earlier run built but
   never recorded, which otherwise leak a full database copy per kill, and never
   touches the candidate it validates or the hash-named backups recovery restores.

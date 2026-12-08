@@ -72,7 +72,6 @@ COPIED_SCRIPTS = (
     "scripts/deployment_admission.py",
     "scripts/deployment_manifest.py",
     "scripts/full_update.py",
-    "scripts/validate_state_file.py",
     "scripts/verify_db.py",
     "scripts/verify_knowledge_db.py",
 )

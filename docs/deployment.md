@@ -1187,8 +1187,12 @@ sh /opt/wuwaterm/releases/rN/deploy/vps-update.sh --recover-full
   returns to the recorded previous binding through the same admissibility
   preflight the old-binding case uses, and reports the phase the record stood
   at. A target that dies after publication would otherwise leave the host with
-  its services down and a record nothing can clear. A first deploy has no
-  previous binding to return to and is reported unresolved instead.
+  its services down and a record nothing can clear. Falling back needs a
+  previous binding the record actually owns: a first deploy has none, a
+  previous manifest that does not carry the recorded database preimage cannot
+  corroborate one, and a surface the record says it left stopped but which is
+  running anyway is not this transaction's to stop. Each of those is reported
+  unresolved instead.
 - Observed OLD binding: the recorded previous binding is restored — known
   surfaces are quiesced and verified stopped first, a writer killed mid-write
   leaves `-wal`/`-shm`/`-journal` sidecars beside the database and those are
@@ -1207,12 +1211,13 @@ sh /opt/wuwaterm/releases/rN/deploy/vps-update.sh --recover-full
   a known incomplete binding can return to the recorded old state only through
   the same full admissibility preflight. Pointer equality alone never decides
   that recovery succeeded. Unobservable/unsafe states still refuse.
-- A record whose pointer contradicts its own phase was moved by something
-  other than this transaction: a target pointer before `published` (which is
-  written only after the new manifest was verified, and `committed` only after
-  the pointer was published and read back), or the old pointer at `committed`.
-  Both are reported unresolved and change nothing, because rolling back either
-  would overwrite a binding this record does not own.
+- A target pointer before `published` — which is written only after the new
+  manifest was verified, and `committed` only after the pointer was published
+  and read back — was published by something other than this transaction, so it
+  is reported unresolved and changes nothing. The old pointer under any phase,
+  `committed` included, is a rollback in progress rather than a contradiction:
+  the EXIT rollback drops the pointer and an interrupted restart leaves it, and
+  both must stay reentrant.
 - Anything else — unknown pointer, unknown live database or companion
   `knowledge.db`, a distinct new pointer whose previous binding cannot be
   re-verified, missing or modified backup (for either database),

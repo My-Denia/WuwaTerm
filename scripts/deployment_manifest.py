@@ -741,11 +741,14 @@ def discard_sqlite_sidecars(
         if sidecar.is_symlink():
             raise error_factory(code)
     for sidecar in sidecars:
-        if not sidecar.exists():
-            continue
-        durable_remove(sidecar)
-        if sidecar.exists() or sidecar.is_symlink():
-            raise error_factory(code)
+        try:
+            if not sidecar.exists():
+                continue
+            durable_remove(sidecar)
+            if sidecar.exists() or sidecar.is_symlink():
+                raise error_factory(code)
+        except OSError:
+            raise error_factory(code) from None
 
 
 def validate_kb_relpath(value: object) -> str:
