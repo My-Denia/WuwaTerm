@@ -41,6 +41,8 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
@@ -77,6 +79,25 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SALT_BYTES = 16
+
+# A credential that verified once is remembered, so a REPEAT request does not
+# pay a second derivation: measured at ~21 ms of the ~23 ms floor of every
+# authenticated `/v1` route, which capped the whole surface at the derivation
+# rate. What is remembered is neither a secret nor a Device: the key is a
+# SHA-256 digest of the presented secret under a per-process random pepper,
+# joined to the exact ``(device_id, salt, token_hash)`` the verification
+# succeeded against. A hit therefore only ever matches a secret that already
+# verified against that very row, a restart drops every entry, and a stored
+# key cannot be replayed as a credential.
+#
+# The store stays the authority: the row is still read on every request and
+# ``revoked_at`` is checked live, so a revocation, a scope change or a
+# replaced verifier takes effect on the next request rather than at expiry.
+# 256 bounds a cache that holds one entry per principal (this is a
+# single-owner surface) by a wide margin while keeping memory flat if it is
+# ever not.
+VERIFIER_CACHE_MAX_ENTRIES = 256
+CACHE_PEPPER_BYTES = 32
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -197,6 +218,15 @@ class DeviceStore:
         # directory called state-api, so callers that know the path was chosen
         # turn this off.
         self.guard_legacy_default = guard_legacy_default
+        # See VERIFIER_CACHE_MAX_ENTRIES. The pepper is per INSTANCE, created
+        # with it and never written anywhere: the digests in this mapping are
+        # only comparable inside this process, and only against the same
+        # instance's store rows.
+        self._verifier_cache: OrderedDict[tuple[str, bytes, bytes, bytes], None] = (
+            OrderedDict()
+        )
+        self._cache_pepper = secrets.token_bytes(CACHE_PEPPER_BYTES)
+        self._cache_lock = threading.Lock()
 
     def initialize(self) -> None:
         # Whether or not a store already exists here: an earlier start may
@@ -411,6 +441,11 @@ class DeviceStore:
                 row = conn.execute(
                     "SELECT * FROM devices WHERE device_id = ?", (device_id,)
                 ).fetchone()
+        # Correctness does not rest on this: the request path checks the live
+        # `revoked_at` and would refuse either way. Dropping the entry here just
+        # means the next presentation of a withdrawn credential costs a
+        # derivation again, like any other refusal.
+        self._forget_verifiers(device_id)
         return _row_to_device(row)
 
     # -- request path ------------------------------------------------------
@@ -454,6 +489,7 @@ class DeviceStore:
         return self._verify(device_id, secret)
 
     def _verify(self, device_id: str, secret: str) -> Device | None:
+        digest = self._secret_digest(secret)
         with closing(self._connect_readonly()) as conn:
             row = conn.execute(
                 "SELECT * FROM devices WHERE device_id = ?", (device_id,)
@@ -461,9 +497,7 @@ class DeviceStore:
             if row is None:
                 # Still spend a derivation so a missing device and a wrong
                 # secret take a similar amount of work.
-                hmac.compare_digest(
-                    _derive(secret, b"\x00" * SALT_BYTES), b"\x00" * SCRYPT_DKLEN
-                )
+                self._spend_dummy_derivation(secret)
                 return None
             try:
                 salt = bytes(row["salt"])
@@ -477,15 +511,62 @@ class DeviceStore:
                 # unknown device id still paid for a full derivation, which is
                 # exactly the device-id oracle the dummy derivation above
                 # exists to close, so spend the same work before refusing.
-                hmac.compare_digest(
-                    _derive(secret, b"\x00" * SALT_BYTES), b"\x00" * SCRYPT_DKLEN
-                )
+                self._spend_dummy_derivation(secret)
                 return None
+            key = (device_id, salt, stored, digest)
+            if self._remembered_verifier(key):
+                # This exact secret already verified against this exact row, so
+                # the derivation is the only thing skipped. The live row is
+                # still what decides: a revocation that committed since then is
+                # still a refusal.
+                if row["revoked_at"] is not None:
+                    return None
+                return _row_to_device(row)
             if not hmac.compare_digest(_derive(secret, salt), stored):
                 return None
             if row["revoked_at"] is not None:
                 return None
+            self._remember_verifier(key)
         return _row_to_device(row)
+
+    # -- verified-credential cache -----------------------------------------
+
+    def _secret_digest(self, secret: str) -> bytes:
+        """A keyed digest of the presented secret. Never the secret itself."""
+        return hmac.digest(self._cache_pepper, secret.encode("utf-8"), hashlib.sha256)
+
+    def _remembered_verifier(self, key: tuple[str, bytes, bytes, bytes]) -> bool:
+        """Whether ``key`` is cached, promoting it to most-recently-used."""
+        with self._cache_lock:
+            if key not in self._verifier_cache:
+                return False
+            self._verifier_cache.move_to_end(key)
+            return True
+
+    def _remember_verifier(self, key: tuple[str, bytes, bytes, bytes]) -> None:
+        with self._cache_lock:
+            self._verifier_cache[key] = None
+            self._verifier_cache.move_to_end(key)
+            while len(self._verifier_cache) > VERIFIER_CACHE_MAX_ENTRIES:
+                self._verifier_cache.popitem(last=False)
+
+    def _forget_verifiers(self, device_id: str) -> None:
+        """Drop every remembered verifier for ``device_id``.
+
+        Not required for correctness — a revocation is answered from the live
+        row, and a rotated verifier no longer matches the cached ``salt`` and
+        ``token_hash`` — but it keeps the cache from holding entries that can
+        never hit again.
+        """
+        with self._cache_lock:
+            for key in [item for item in self._verifier_cache if item[0] == device_id]:
+                del self._verifier_cache[key]
+
+    @staticmethod
+    def _spend_dummy_derivation(secret: str) -> None:
+        hmac.compare_digest(
+            _derive(secret, b"\x00" * SALT_BYTES), b"\x00" * SCRYPT_DKLEN
+        )
 
     def record_use(self, device_id: str, *, now: str | None = None) -> int:
         """Stamp last_used_at for an ADMITTED request; return affected rows.

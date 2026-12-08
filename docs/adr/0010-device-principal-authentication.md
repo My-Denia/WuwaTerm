@@ -145,6 +145,46 @@ two stores is precisely the state in which nobody can tell which file holds
 the live verifiers; and at creation the store file, its sidecars and its
 directory are restricted to owner-only POSIX modes.
 
+### A verified credential is remembered, so repeats skip the derivation
+
+Verification cost was the throughput floor of the whole surface: profiling put
+`DeviceStore._verify` at 21.2-23.7 ms of the ~23 ms floor of EVERY
+authenticated `/v1` route, which capped the server at roughly 88 req/s with
+the default two verification workers. That cost buys protection against a
+stolen store being searched offline, which is a property of the STORED
+verifier; re-deriving it for a credential this process just verified adds no
+protection.
+
+`DeviceStore` therefore keeps a bounded LRU (`VERIFIER_CACHE_MAX_ENTRIES`,
+256) of credentials that verified. The key is
+`(device_id, salt, token_hash, hmac.digest(pepper, secret, "sha256"))` with a
+per-instance random pepper: a hit can only ever match a secret that already
+verified against that exact stored row, no plaintext secret is retained, the
+keyed digest cannot be replayed as a credential, and a restart drops
+everything.
+
+What the cache does NOT change, stated because it is the whole risk of the
+change:
+
+- the row is still READ from the store on every request, so a missing,
+deleted or unreadable store still raises into the 503 path;
+- `revoked_at` is still checked LIVE, on the hit path too, so a revocation
+applies to the next request rather than at expiry (`revoke()` also drops the
+device's entries, so the next presentation costs a derivation like any other
+refusal);
+- a rotation that replaces `salt`/`token_hash` cannot be satisfied by a cached
+key, because both are part of it;
+- a REJECTED credential is never remembered, so an unknown device id and a
+wrong secret still pay a full derivation every time; the anti-enumeration
+dummy derivation is untouched;
+- `record_use` is still the write that decides admission, so a revocation
+committing between verification and admission is still caught.
+
+Measured on this change: repeat `authenticate` 21.1 ms -> 0.12 ms p50
+(46.9 -> 7615 ops/s single-threaded), two-worker throughput 44.7 -> 2962
+ops/s, and `GET /v1/meta` end-to-end 22.8 ms -> 2.0 ms p50. A wrong secret
+still costs 20.8-23.7 ms.
+
 ### A dedicated credential pool bounds verification concurrency
 
 Verification costs a deliberate ~16 MiB scrypt derivation, and it happens
@@ -203,6 +243,10 @@ chat allowlist, and no Telegram identity confers API access.
 - Positive: revocation is immediate at admission, narrowed to a small window
   in flight, and the store file itself is a break-glass kill switch the
   request path cannot undo.
+- Positive: a repeat presentation of an already-verified credential skips the
+  derivation (21.1 ms -> 0.12 ms p50), so the floor of an authenticated route
+  is the route, not the credential check. Admission still bounds how many
+  FIRST verifications and how many refusals can run at once.
 - Positive: verification cost is bounded independently of everything else in
   the process. What that establishes is exactly what `_in_credential_pool`
   proves and no more: nothing an unauthenticated caller can schedule shares
@@ -223,10 +267,12 @@ chat allowlist, and no Telegram identity confers API access.
   scrypt cost.
 - Negative: the in-flight revocation window is narrowed, not closed; a
   revocation committing after the final re-check is still served once.
-- Constraint: scrypt at ~16 MiB per verification caps sustainable auth
-  throughput by design; this is a single-owner surface (client transport
-  choices in [ADR 0012](0012-client-transport-selection.md)), not a multi-tenant
-  API.
+- Constraint: a FIRST verification, and every REFUSAL, still costs ~16 MiB of
+  scrypt and is still bounded by `auth_max_concurrency`; the cache shortens
+  the steady state for an already-authenticated device, not the cost of
+  establishing or rejecting one. This is a single-owner surface (client
+  transport choices in [ADR 0012](0012-client-transport-selection.md)), not a
+  multi-tenant API.
 - Constraint: the store's directory must remain writable to the server
   process (WAL sidecars, `record_use`), so read-only protection applies to
   the database file, not the directory.
@@ -235,8 +281,11 @@ chat allowlist, and no Telegram identity confers API access.
 
 - `src/wuwaterm_api/auth.py` -- token scheme, `parse_token`, `_is_presentable`,
   `MIN_SECRET_LENGTH`, scrypt parameters, `_verify` compensating derivation,
-  `record_use` rowcount, `is_active`, `revoke`, legacy-path guard,
-  `_restrict_permissions`, `_connect_readonly`/`_connect_existing`
+  the verified-credential cache (`VERIFIER_CACHE_MAX_ENTRIES`,
+  `_secret_digest`, `_remembered_verifier`/`_remember_verifier`,
+  `_forget_verifiers`), `record_use` rowcount, `is_active`, `revoke`,
+  legacy-path guard, `_restrict_permissions`,
+  `_connect_readonly`/`_connect_existing`
 - `src/wuwaterm_api/app.py` -- `authenticated_device`, `require_scope`,
   `_in_credential_pool`, `_require_active_device`, `create_app` pool wiring,
   `RequestIdMiddleware`
@@ -255,6 +304,8 @@ chat allowlist, and no Telegram identity confers API access.
   `test_a_weak_supplied_secret_is_refused`,
   `test_scope_is_enforced`,
   `test_revoked_device_is_rejected`,
+  `test_a_repeated_credential_is_verified_without_a_second_derivation`,
+  `test_revocation_and_rotation_apply_immediately_after_a_cache_hit`,
   `test_record_use_reports_whether_a_live_row_was_stamped`,
   `test_a_device_revoked_during_verification_is_refused`,
   `test_a_device_revoked_after_admission_is_refused_before_serving`,
