@@ -135,7 +135,6 @@ from .errors import (
     MESSAGE_BY_CODE,
     RATE_LIMIT_CAUSE_AUTH_CAPACITY,
     RATE_LIMIT_CAUSE_DEVICE_WINDOW,
-    RATE_LIMIT_RESPONSE_HEADERS,
     ApiError,
     error_body,
     rate_limited,
@@ -1652,20 +1651,7 @@ def _register_routes(app: FastAPI) -> None:
                 "headers": AUTH_STATUS_RESPONSE_HEADERS,
             },
             **{
-                code: {
-                    **ERROR_RESPONSES[code],
-                    "headers": (
-                        # A 429 from this endpoint can be either budget, so it
-                        # documents both the no-store pair and the refusal's
-                        # wait-and-cause pair.
-                        {
-                            **AUTH_STATUS_RESPONSE_HEADERS,
-                            **RATE_LIMIT_RESPONSE_HEADERS,
-                        }
-                        if code == 429
-                        else AUTH_STATUS_RESPONSE_HEADERS
-                    ),
-                }
+                code: {**ERROR_RESPONSES[code], "headers": AUTH_STATUS_RESPONSE_HEADERS}
                 for code in (400, 401, 403, 413, 429, 500, 503, 504)
             },
         },

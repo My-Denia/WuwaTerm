@@ -6,8 +6,8 @@ wire. No route is registered here, no middleware is declared, and no
 application, credential or budget is read: importing this module builds
 nothing. It depends on pydantic, on the application layer's published
 constants and value types, and on the sibling ``errors`` module (itself
-application-only) for the vocabulary shared with the error handler. Nothing
-else: no route, no middleware, no credentials, no database.
+application-only) for the refusal vocabulary it reuses. Nothing else: no route,
+no middleware, no credentials, no database.
 
 Field names ARE the wire names; the projection helpers preserve the published
 envelope byte for byte, including the bounded knowledge response.
@@ -21,8 +21,6 @@ import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-from .errors import RATE_LIMIT_RESPONSE_HEADERS
 
 from wuwaterm.application import (
     KNOWLEDGE_RETRIEVAL_MODES,
@@ -1454,18 +1452,7 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorResponseBody, "description": "Scope not granted"},
     413: {"model": ErrorResponseBody, "description": "Body too large"},
     422: {"model": ErrorResponseBody, "description": "Input rejected"},
-    429: {
-        "model": ErrorResponseBody,
-        "description": (
-            "Rate limited. The refusal names the budget that ran out in"
-            " `X-WuwaTerm-Rate-Limit-Cause`: this device's own window"
-            " (`device-window`, with `Retry-After` in seconds) or the"
-            " process-wide bound on unauthenticated credential verification"
-            " (`auth-capacity`, no `Retry-After`, because that bound is a"
-            " count of in-flight verifications rather than a duration)."
-        ),
-        "headers": RATE_LIMIT_RESPONSE_HEADERS,
-    },
+    429: {"model": ErrorResponseBody, "description": "Rate limited"},
     500: {"model": ErrorResponseBody, "description": "Internal error"},
     503: {
         "model": ErrorResponseBody,

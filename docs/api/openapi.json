@@ -3031,7 +3031,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
+            "description": "Rate limited",
             "headers": {
               "Cache-Control": {
                 "description": "Always no-store",
@@ -3039,25 +3039,9 @@
                   "type": "string"
                 }
               },
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
               "X-Request-Id": {
                 "description": "Server-generated request ID",
                 "schema": {
-                  "type": "string"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
                   "type": "string"
                 }
               }
@@ -3220,25 +3204,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -3355,25 +3321,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -3500,25 +3448,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -3635,25 +3565,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -3780,25 +3692,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -3925,25 +3819,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -4070,25 +3946,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -4219,25 +4077,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {
@@ -4364,25 +4204,7 @@
                 }
               }
             },
-            "description": "Rate limited. The refusal names the budget that ran out in `X-WuwaTerm-Rate-Limit-Cause`: this device's own window (`device-window`, with `Retry-After` in seconds) or the process-wide bound on unauthenticated credential verification (`auth-capacity`, no `Retry-After`, because that bound is a count of in-flight verifications rather than a duration).",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until this device's own window admits again. Present on a `device-window` refusal, absent on an `auth-capacity` one.",
-                "schema": {
-                  "type": "integer"
-                }
-              },
-              "X-WuwaTerm-Rate-Limit-Cause": {
-                "description": "Which budget refused the request.",
-                "schema": {
-                  "enum": [
-                    "device-window",
-                    "auth-capacity"
-                  ],
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Rate limited"
           },
           "500": {
             "content": {

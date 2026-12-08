@@ -25,7 +25,9 @@ does not distribute generated game data or generated SQLite databases.
   (`device-window` for the per-device sliding window, `auth-capacity` for the
   admission bound on credential verification) and carries `Retry-After` in
   seconds read from that window when one exists. No limit, message, status or
-  admit/deny decision changed; `docs/api/openapi.json` documents both headers.
+  admit/deny decision changed. The headers are additive and stay out of the
+  hash-frozen `/v1/reviews` snapshot subset; `docs/architecture.md` describes
+  them.
 
 ### Offline Evaluation Harness Retirement
 

@@ -1457,13 +1457,7 @@ def test_openapi_snapshot_documents_the_versioned_surface():
     status = document["paths"]["/v1/auth/status"]["get"]
     assert status["security"] and "content" not in status["responses"]["204"]
     for code in ("204", "401", "403", "429", "503"):
-        documented = set(status["responses"][code]["headers"])
-        expected = {"Cache-Control", "X-Request-Id"}
-        if code == "429":
-            # The probe can be refused by either budget, so its 429 also
-            # documents the wait-and-cause headers a client acts on.
-            expected |= {"Retry-After", "X-WuwaTerm-Rate-Limit-Cause"}
-        assert documented == expected
+        assert set(status["responses"][code]["headers"]) == {"Cache-Control", "X-Request-Id"}
 
 
 def test_openapi_documents_conservative_client_limits():

@@ -98,28 +98,19 @@ class ApiError(Exception):
 # move differs: one is this device's own sliding window, the other is the
 # process-wide admission bound for unauthenticated verification work. They used
 # to be the same 429 with the same message, so a client could only guess.
+#
+# Both travel as response headers rather than as body fields, because the
+# `{error, request_id}` envelope is a published contract. They are deliberately
+# NOT added to docs/api/openapi.json either: that snapshot's `/v1/reviews`
+# subset is hash-frozen for byte identity, and the 429 documents itself through
+# the shared error-response entry every route reuses. The headers are described
+# in docs/architecture.md instead.
 RATE_LIMIT_CAUSE_HEADER = "X-WuwaTerm-Rate-Limit-Cause"
 RATE_LIMIT_CAUSE_DEVICE_WINDOW = "device-window"
 RATE_LIMIT_CAUSE_AUTH_CAPACITY = "auth-capacity"
-# Documented next to the 429 in docs/api/openapi.json. Retry-After is present
-# only when a window exists to read it from: the admission bound is a count of
-# in-flight verifications, not a duration, so there is no honest number for it.
-RATE_LIMIT_RESPONSE_HEADERS: dict[str, dict[str, Any]] = {
-    "Retry-After": {
-        "description": (
-            "Seconds until this device's own window admits again. Present on a"
-            " `device-window` refusal, absent on an `auth-capacity` one."
-        ),
-        "schema": {"type": "integer"},
-    },
-    RATE_LIMIT_CAUSE_HEADER: {
-        "description": "Which budget refused the request.",
-        "schema": {
-            "type": "string",
-            "enum": [RATE_LIMIT_CAUSE_DEVICE_WINDOW, RATE_LIMIT_CAUSE_AUTH_CAPACITY],
-        },
-    },
-}
+# `Retry-After` is present only when a window exists to read it from: the
+# admission bound is a count of in-flight verifications, not a duration, so
+# there is no honest number for it.
 
 
 def rate_limited(
