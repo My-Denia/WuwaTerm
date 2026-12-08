@@ -27,7 +27,6 @@ from wuwaterm.termbase import (
     TermbaseEntry,
     TermbaseError,
     UserGlossaryReference,
-    match_user_glossary,
     parse_termbase,
     select_prompt_references,
 )
@@ -251,27 +250,6 @@ def _entries(*rows: tuple[str, str, str]) -> tuple[TermbaseEntry, ...]:
     return tuple(_tb_entry(src, tgt, kind="community_term", entry_id=f"tb-{i:04d}") for i, (src, tgt, _k) in enumerate(rows))
 
 
-def test_match_direction_count_order_boundaries_and_exclusions():
-    entries = _entries(*((f"词条{i}", f"term {i}", "community_term") for i in range(20)))
-    text = "".join(f"词条{i} " for i in range(20))
-    matched = match_user_glossary(entries, text, direction="en")
-    assert len(matched) == MAX_USER_GLOSSARY_REFERENCES and [i.source for i in matched] == [f"词条{i}" for i in range(16)]
-    assert len(match_user_glossary(entries, text, direction="en", limit=3)) == 3
-    assert len(match_user_glossary(entries, text, direction="en", limit=999)) == 16
-    assert match_user_glossary(entries, text, direction="en", limit=0) == () and match_user_glossary(entries, text, direction="zh") == ()
-    with pytest.raises(ValueError, match="direction"):
-        match_user_glossary(entries, text, direction="fr")  # type: ignore[arg-type]
-
-    assert [i.source for i in match_user_glossary(_entries(("甲词", "alpha", ""), ("乙词", "beta", "")), "先出现乙词，后来才是甲词。", direction="en")] == ["乙词", "甲词"]
-
-    edge_entries = _entries(("DPS", "damage per second", ""), ("主C", "main DPS", ""))
-    for sample, exp in (("3 DPS here", ["DPS"]), ("DPS-meter", ["DPS"]), ("xDPS", []), ("DPS5", []), ("dps 也可以", ["DPS"]), ("二号主C位", ["主C"])):
-        assert [i.source for i in match_user_glossary(edge_entries, sample, direction="en")] == exp
-
-    drop_entries = _entries(("今汐", "Jinxi", ""), ("主C", "main DPS", ""))
-    assert [i.source for i in match_user_glossary(drop_entries, "今汐是主C。", direction="en", excluded_surfaces=("今汐",))] == ["主C"]
-
-
 def test_official_precedence_rules_and_render_gate():
     official = TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator")
     beside_ref = _plan("今汐来了。", context=TranslationContext(user_glossary_references=_glossary(_tb_entry("今汐", "Jinxi"))), references=(official,))
@@ -299,7 +277,6 @@ def test_official_precedence_rules_and_render_gate():
 
     padded = _tb_entry("  今汐  ", "Jinxi")
     assert select_prompt_references(_glossary(padded), direction="en", official_surfaces=("今汐",)) == ()
-    assert match_user_glossary((padded,), "  今汐  ", direction="en", excluded_surfaces=("今汐",)) == ()
     assert ZH_EN_GLOSSARY not in _prompt(_plan("  今汐  ", context=TranslationContext(user_glossary_references=_glossary(padded)), references=(official,)))
 
     glossary20 = _glossary(*_entries(*((f"词条{i}", f"term {i}", "") for i in range(20))))

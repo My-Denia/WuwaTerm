@@ -79,8 +79,8 @@ unset, empty, or falsy (`0`, `false`, `no`, `off`) is silently ignored for
 existing `.env` compatibility, while any truthy or unrecognised value fails
 closed on `wuwaterm-api serve` and `create_app()` with migration guidance
 pointing to [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (and
-rollback release `v0.16.0`). See [web-presentation-layer.md](web-presentation-layer.md)
-and historical [ADR 0014](adr/0014-private-web-presentation-layer.md).
+rollback release `v0.16.0`). See historical
+[ADR 0014](adr/0014-private-web-presentation-layer.md).
 
 The public beta Site and standalone Web workbench live in
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web): they run outside the
@@ -89,8 +89,7 @@ credential. The public beta Site holds `WUWATERM_SITE_DEVICE_TOKEN` on the
 Worker and has **no visitor account or authentication in application code**. It
 currently serves anonymous visitors from the public URL documented in
 [sites.md](sites.md), under one site-wide first-come quota pool. Details,
-environment, and the operator checklist are in [sites.md](sites.md). Do not add
-Sites setup to [web-presentation-layer.md](web-presentation-layer.md).
+environment, and the operator checklist are in [sites.md](sites.md).
 
 ### Users and actors
 
@@ -98,7 +97,7 @@ Sites setup to [web-presentation-layer.md](web-presentation-layer.md).
 |-------|------|----------|
 | Telegram users / admins / linked channels | Served by standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) consuming Core's library and `ProtectedText` (legacy inline Core bot retired after `v0.16.0`) | [docs/telegram-behavior.md](telegram-behavior.md) |
 | API device principal | Any registered, unrevoked device: translate and dictionary reads over HTTP | `src/wuwaterm_api/auth.py`, [ADR 0010](adr/0010-device-principal-authentication.md) |
-| Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web), [docs/web-presentation-layer.md](web-presentation-layer.md) |
+| Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) |
 | Anonymous public beta visitor | Same-origin `/api/*` on the Hosted origin; the Worker then calls `/v1` as one device | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web), [sites.md](sites.md) |
 | Operator on VPS | Deploy, data refresh, Compose up/down, device issuance and revocation | `deploy/vps-update.sh`, `docs/deployment.md` |
 
@@ -658,7 +657,6 @@ Until those triggers are real, adding the machinery would be ceremony.
 ## Related documents
 
 - [Deployment](deployment.md)
-- [The private web presentation layer](web-presentation-layer.md)
 - [Telegram Behavior](telegram-behavior.md)
 - [Privacy And LLM](privacy-and-llm.md)
 - [Data Refresh](data-refresh.md)
