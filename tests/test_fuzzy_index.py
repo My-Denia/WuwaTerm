@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 
+from wuwaterm.constants import CATEGORY_ORDER
 from wuwaterm.db import connect, initialize, insert_records
-from wuwaterm.fuzzy_index import FuzzyIndex
+from wuwaterm.fuzzy_index import (
+    FuzzyIndex,
+    allow_pinyin_abbrev,
+    allow_pinyin_partial,
+    source_priority,
+)
 from wuwaterm.lookup import TermService
-from wuwaterm.models import LookupCandidate, TermRecord
+from wuwaterm.models import LookupCandidate, TermEntry, TermRecord
+from wuwaterm.normalize import has_cjk, normalize_ascii, normalize_text
 
 
 def _candidate_signature(
@@ -24,6 +34,199 @@ def _candidate_signature(
         )
         for c in candidates
     ]
+
+
+@dataclass(frozen=True)
+class _OracleRow:
+    """One dictionary row with the normalized forms an all-rows scorer needs."""
+
+    entry: TermEntry
+    zh_norm: str
+    en_norm: str
+    pinyin: str
+    pinyin_abbrev: str
+    zh_chars: frozenset[str]
+    en_chars: frozenset[str]
+    pinyin_chars: frozenset[str]
+    zh_counter: Counter[str]
+    en_counter: Counter[str]
+    pinyin_counter: Counter[str]
+
+
+@dataclass(frozen=True)
+class _OracleQuery:
+    """Per-query precomputations for the oracle's row scoring."""
+
+    q_norm: str
+    q_ascii: str
+    allow_partial: bool
+    allow_abbrev: bool
+    q_norm_chars: frozenset[str]
+    q_ascii_chars: frozenset[str]
+    q_norm_counter: Counter[str]
+    q_ascii_counter: Counter[str]
+    # Best possible SequenceMatcher ratio given character multisets alone
+    # (2 * sum(min-counts) / total length). A side whose upper bound cannot
+    # reach the publish floor of 45.0 can never be the published max: either
+    # another side reaches the floor (max unaffected) or none does (the row
+    # is rejected as low-score either way).
+    floor: float = 45.0
+
+
+def _oracle_row(entry: TermEntry) -> _OracleRow:
+    zh_norm = normalize_text(entry.zh)
+    en_norm = normalize_text(entry.en)
+    py = entry.pinyin if has_cjk(entry.zh) else ""
+    ab = entry.pinyin_abbrev if py else ""
+    return _OracleRow(
+        entry=entry,
+        zh_norm=zh_norm,
+        en_norm=en_norm,
+        pinyin=py,
+        pinyin_abbrev=ab,
+        zh_chars=frozenset(zh_norm),
+        en_chars=frozenset(en_norm),
+        pinyin_chars=frozenset(py),
+        zh_counter=Counter(zh_norm),
+        en_counter=Counter(en_norm),
+        pinyin_counter=Counter(py),
+    )
+
+
+def _bounded_ratio(
+    numerator_counter: Counter[str],
+    denominator_counter: Counter[str],
+    left_len: int,
+    right_len: int,
+) -> float:
+    """Upper bound for 2*M/T over shared character multisets.
+
+    SequenceMatcher's match count M can never exceed the sum of per-char
+    minima, so this bounds ratio() without running it.
+    """
+    total = left_len + right_len
+    if total == 0:
+        return 0.0
+    matched = sum(
+        min(count, denominator_counter.get(char, 0))
+        for char, count in numerator_counter.items()
+    )
+    return 2.0 * matched / total
+
+
+def _oracle_score(row: _OracleRow, query: _OracleQuery) -> tuple[float, str]:
+    py = row.pinyin
+    q_norm = query.q_norm
+    q_ascii = query.q_ascii
+    if q_ascii and py:
+        # normalize_ascii strips to [0-9A-Za-z] and casefolds, the same shape
+        # pinyin columns are stored in, so raw comparison and character sets
+        # are sound on this side.
+        if py == q_ascii:
+            return 100.0, "pinyin"
+        if query.allow_partial and py.startswith(q_ascii):
+            return max(80.0, 96.0 - (len(py) - len(q_ascii)) * 0.5), "pinyin-prefix"
+        if query.allow_abbrev and row.pinyin_abbrev == q_ascii:
+            return 92.0, "pinyin-abbrev"
+        if query.allow_partial and q_ascii in py:
+            return 86.0, "pinyin-substring"
+    # A ratio is 0 when the sides share no characters, and cannot reach the
+    # publish floor when the multiset upper bound says so; both gates skip
+    # SequenceMatcher, which dominates the per-row cost.
+    if not query.q_norm_chars & row.zh_chars or (
+        _bounded_ratio(
+            query.q_norm_counter,
+            row.zh_counter,
+            len(q_norm),
+            len(row.zh_norm),
+        )
+        * 80.0
+        < query.floor
+    ):
+        zh_ratio = 0.0
+    else:
+        zh_ratio = SequenceMatcher(None, q_norm, row.zh_norm).ratio() * 80.0
+    if not query.q_norm_chars & row.en_chars or (
+        _bounded_ratio(
+            query.q_norm_counter,
+            row.en_counter,
+            len(q_norm),
+            len(row.en_norm),
+        )
+        * 70.0
+        < query.floor
+    ):
+        en_ratio = 0.0
+    else:
+        en_ratio = SequenceMatcher(None, q_norm, row.en_norm).ratio() * 70.0
+    if not q_ascii or not query.q_ascii_chars & row.pinyin_chars:
+        py_ratio = 0.0
+    elif (
+        _bounded_ratio(
+            query.q_ascii_counter,
+            row.pinyin_counter,
+            len(q_ascii),
+            len(py),
+        )
+        * 82.0
+        < query.floor
+    ):
+        py_ratio = 0.0
+    else:
+        py_ratio = SequenceMatcher(None, q_ascii, py).ratio() * 82.0
+    score = max(zh_ratio, en_ratio, py_ratio)
+    if score < query.floor:
+        return 0.0, "low-score"
+    return score, "fuzzy"
+
+
+def _full_scan(service: TermService, query: str, limit: int) -> list[LookupCandidate]:
+    """Reference all-rows fuzzy scan that :class:`FuzzyIndex` must match.
+
+    This is the pre-index scorer, kept as the parity oracle. Production resolves
+    fuzzy queries through :meth:`FuzzyIndex.search` only, so an all-rows scorer
+    is test machinery and lives here rather than on the runtime path.
+    """
+    rows = tuple(_oracle_row(entry) for entry in service.snapshot().entries)
+    q_norm = normalize_text(query)
+    q_ascii = normalize_ascii(query)
+    oracle_query = _OracleQuery(
+        q_norm=q_norm,
+        q_ascii=q_ascii,
+        allow_partial=allow_pinyin_partial(q_ascii),
+        allow_abbrev=allow_pinyin_abbrev(q_ascii),
+        q_norm_chars=frozenset(q_norm),
+        q_ascii_chars=frozenset(q_ascii),
+        q_norm_counter=Counter(q_norm),
+        q_ascii_counter=Counter(q_ascii),
+    )
+    scored: list[LookupCandidate] = []
+    for row in rows:
+        score, reason = _oracle_score(row, oracle_query)
+        if score <= 0:
+            continue
+        scored.append(LookupCandidate(entry=row.entry, score=score, reason=reason))
+    scored.sort(
+        key=lambda c: (
+            -c.score,
+            CATEGORY_ORDER.get(c.entry.category, 999),
+            source_priority(c.entry),
+            len(c.entry.zh),
+            c.entry.en,
+            c.entry.source_id,
+        )
+    )
+    deduped: list[LookupCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for candidate in scored:
+        key = (candidate.entry.zh, candidate.entry.en)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(candidate)
+        if len(deduped) >= limit:
+            break
+    return deduped
 
 
 def _build_rich_synthetic_db(db_path: Path) -> None:
@@ -170,7 +373,7 @@ def test_differential_parity_against_full_scan_on_rich_synthetic_db(tmp_path: Pa
         for limit in (0, 1, 3, 5, 25):
             for query in queries:
                 indexed = service._fuzzy(query, limit)
-                reference = service._fuzzy_full_scan(query, limit)
+                reference = _full_scan(service, query, limit)
                 assert _candidate_signature(indexed) == _candidate_signature(
                     reference
                 ), f"Parity mismatch for query={query!r}, limit={limit}"
@@ -216,7 +419,7 @@ def test_differential_parity_on_sample_db_and_warm_snapshot(sample_db: Path):
             for query in queries:
                 assert _candidate_signature(
                     service._fuzzy(query, limit)
-                ) == _candidate_signature(service._fuzzy_full_scan(query, limit))
+                ) == _candidate_signature(_full_scan(service, query, limit))
     finally:
         service.close()
 
@@ -313,7 +516,7 @@ def test_six_tuple_tie_preserves_snapshot_row_order_across_distinct_pairs(
     try:
         for limit in (1, 2):
             indexed = service._fuzzy("abcdefgh", limit)
-            reference = service._fuzzy_full_scan("abcdefgh", limit)
+            reference = _full_scan(service, "abcdefgh", limit)
             assert _candidate_signature(indexed) == _candidate_signature(reference)
             assert indexed[0].entry.zh == "00000000"
     finally:
@@ -366,7 +569,7 @@ def test_six_tuple_tie_preserves_snapshot_row_order_for_same_pair(tmp_path: Path
     service = TermService(db_path)
     try:
         indexed = service._fuzzy("xyzwvuts", 5)
-        reference = service._fuzzy_full_scan("xyzwvuts", 5)
+        reference = _full_scan(service, "xyzwvuts", 5)
         assert _candidate_signature(indexed) == _candidate_signature(reference)
         assert indexed[0].entry.source_file == "A.json"
         assert indexed[0].reason == "fuzzy"
@@ -418,7 +621,7 @@ def test_pinyin_index_blocks_english_hijacks_and_preserves_valid_pinyin(tmp_path
                     f"{query!r} matched {cand}"
                 )
             assert _candidate_signature(service._fuzzy(query, 5)) == _candidate_signature(
-                service._fuzzy_full_scan(query, 5)
+                _full_scan(service, query, 5)
             )
 
         assert (service.lookup("jinxi").best.entry.zh, service.lookup("jinxi").best.reason) == ("今汐", "pinyin")
@@ -483,7 +686,7 @@ def test_pinyin_consonant_abbreviations_resolve_without_english_hijacks(tmp_path
             for cand in res.candidates:
                 assert not cand.reason.startswith("pinyin"), f"{query!r} matched {cand}"
             assert _candidate_signature(service._fuzzy(query, 5)) == _candidate_signature(
-                service._fuzzy_full_scan(query, 5)
+                _full_scan(service, query, 5)
             )
 
         # `sql` is not a blocked word: the dictionary's own exact term wins, so

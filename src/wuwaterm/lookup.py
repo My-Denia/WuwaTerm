@@ -9,10 +9,8 @@ import os
 import sqlite3
 import sys
 import threading
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from pathlib import Path
 from types import MappingProxyType
 
@@ -26,14 +24,9 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
 )
-from .fuzzy_index import (
-    FuzzyIndex,
-    allow_pinyin_abbrev,
-    allow_pinyin_partial,
-    source_priority as _source_priority,
-)
+from .fuzzy_index import FuzzyIndex, source_priority as _source_priority
 from .models import LookupCandidate, LookupResult, TermEntry
-from .normalize import has_cjk, normalize_ascii, normalize_text
+from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
     derived_context_gated_sources,
@@ -176,49 +169,6 @@ def dictionary_revision(entries: Sequence[TermEntry]) -> str:
 
 
 @dataclass(frozen=True)
-class _ScoringRow:
-    """One dictionary row with its normalized forms precomputed.
-
-    Fuzzy scoring used to normalize both sides of every row on every query;
-    at tens of thousands of rows the repeated NFKC/casefold work dominates.
-    The rows live on the immutable :class:`DictionarySnapshot`, so the
-    normalization cost is paid once per dictionary revision, not once per query.
-    """
-
-    entry: TermEntry
-    zh_norm: str
-    en_norm: str
-    pinyin: str
-    pinyin_abbrev: str
-    zh_chars: frozenset[str]
-    en_chars: frozenset[str]
-    pinyin_chars: frozenset[str]
-    zh_counter: Counter[str]
-    en_counter: Counter[str]
-    pinyin_counter: Counter[str]
-
-
-@dataclass(frozen=True)
-class _FuzzyQuery:
-    """Per-query precomputations for fuzzy scoring."""
-
-    q_norm: str
-    q_ascii: str
-    allow_partial: bool
-    allow_abbrev: bool
-    q_norm_chars: frozenset[str]
-    q_ascii_chars: frozenset[str]
-    q_norm_counter: Counter[str]
-    q_ascii_counter: Counter[str]
-    # Best possible SequenceMatcher ratio given character multisets alone
-    # (2 * sum(min-counts) / total length). A side whose upper bound cannot
-    # reach the publish floor of 45.0 can never be the published max: either
-    # another side reaches the floor (max unaffected) or none does (the row
-    # is rejected as low-score either way).
-    floor: float = 45.0
-
-
-@dataclass(frozen=True)
 class LockableSnapshot:
     """Immutable term-locking, reference, and Aho-Corasick bundle for one revision."""
 
@@ -357,36 +307,51 @@ def build_lockable_snapshot(
     )
 
 
-def _build_scoring_rows(entries: tuple[TermEntry, ...]) -> tuple[_ScoringRow, ...]:
-    rows: list[_ScoringRow] = []
-    for entry in entries:
+def _build_exact_index(
+    entries: tuple[TermEntry, ...],
+) -> Mapping[str, tuple[TermEntry, ...]]:
+    """Group entries by normalized surface, pre-ordered for exact lookup.
+
+    Reproduces the retired exact-lookup statement's row order,
+    ``ORDER BY priority, length(zh), category, source_file, source_id``. The
+    stored ``terms.priority`` column is ``CATEGORY_ORDER[category]`` (see
+    :func:`wuwaterm.db.insert_records`), so that tie-break is derivable from the
+    entry alone and no extra column is carried here. ``length()`` counts
+    characters, which is what ``len()`` counts too. The row id only settles keys
+    the statement leaves fully tied, where SQLite returns table order.
+
+    One hit is shared by both normalized sides: a surface that is both some
+    ``zh_norm`` and some ``en_norm`` appears once, exactly as the ``OR`` in that
+    statement returned the row once.
+    """
+    ordered = sorted(
+        entries,
+        key=lambda entry: (
+            CATEGORY_ORDER.get(entry.category, 999),
+            len(entry.zh),
+            entry.category,
+            entry.source_file,
+            entry.source_id,
+            entry.id,
+        ),
+    )
+    grouped: dict[str, list[TermEntry]] = {}
+    for entry in ordered:
         zh_norm = normalize_text(entry.zh)
+        grouped.setdefault(zh_norm, []).append(entry)
         en_norm = normalize_text(entry.en)
-        py = entry.pinyin if has_cjk(entry.zh) else ""
-        ab = entry.pinyin_abbrev if py else ""
-        rows.append(
-            _ScoringRow(
-                entry=entry,
-                zh_norm=zh_norm,
-                en_norm=en_norm,
-                pinyin=py,
-                pinyin_abbrev=ab,
-                zh_chars=frozenset(zh_norm),
-                en_chars=frozenset(en_norm),
-                pinyin_chars=frozenset(py),
-                zh_counter=Counter(zh_norm),
-                en_counter=Counter(en_norm),
-                pinyin_counter=Counter(py),
-            )
-        )
-    return tuple(rows)
+        if en_norm != zh_norm:
+            grouped.setdefault(en_norm, []).append(entry)
+    return MappingProxyType(
+        {surface: tuple(rows) for surface, rows in grouped.items()}
+    )
 
 
 class DictionarySnapshot:
     """Unified immutable snapshot for a single committed dictionary revision.
 
     All derived views — cryptographic :class:`DictionaryIdentity`,
-    :class:`ReviewSnapshot`, normalized fuzzy-scoring rows, and
+    :class:`ReviewSnapshot`, the normalized exact-lookup index, and
     :class:`LockableSnapshot` (including the compiled Aho-Corasick
     :class:`TermSpanMatcher`) — are derived deterministically from this single
     atomic SQLite read and cached on the snapshot instance. In-flight requests
@@ -400,7 +365,7 @@ class DictionarySnapshot:
         "_entries",
         "_derived_lock",
         "_dictionary_identity",
-        "_scoring_rows",
+        "_exact_index",
         "_fuzzy_index",
         "_lockable_snapshot",
         "_review_cache",
@@ -418,7 +383,7 @@ class DictionarySnapshot:
         self._entries = entries
         self._derived_lock = threading.Lock()
         self._dictionary_identity: DictionaryIdentity | None = None
-        self._scoring_rows: tuple[_ScoringRow, ...] | None = None
+        self._exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
         self._fuzzy_index: FuzzyIndex | None = None
         self._lockable_snapshot: LockableSnapshot | None = None
         self._review_cache = ReviewSnapshotCache()
@@ -479,14 +444,15 @@ class DictionarySnapshot:
         )
 
     @property
-    def scoring_rows(self) -> tuple[_ScoringRow, ...]:
-        rows = self._scoring_rows
-        if rows is not None:
-            return rows
+    def exact_index(self) -> Mapping[str, tuple[TermEntry, ...]]:
+        """Normalized ``zh_norm``/``en_norm`` surface -> entries, in exact order."""
+        index = self._exact_index
+        if index is not None:
+            return index
         with self._derived_lock:
-            if self._scoring_rows is None:
-                self._scoring_rows = _build_scoring_rows(self._entries)
-            return self._scoring_rows
+            if self._exact_index is None:
+                self._exact_index = _build_exact_index(self._entries)
+            return self._exact_index
 
     @property
     def fuzzy_index(self) -> FuzzyIndex:
@@ -518,7 +484,7 @@ class DictionarySnapshot:
         """Materialize all derived indices and matchers on this snapshot."""
         _ = self.dictionary_identity
         _ = self.review_snapshot
-        _ = self.scoring_rows
+        _ = self.exact_index
         _ = self.fuzzy_index
         _ = self.lockable_snapshot(logger=logger)
         return self
@@ -535,14 +501,6 @@ def _optional_stat_tuple(path: Path) -> tuple[int, int, int, int, int] | None:
     except OSError:
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-
-
-_EXACT_LOOKUP_SQL = """
-SELECT id, category, source_file, source_id, text_key, zh, en, pinyin, pinyin_abbrev
-FROM terms
-WHERE zh_norm = ? OR en_norm = ?
-ORDER BY priority, length(zh), category, source_file, source_id
-"""
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:
@@ -1083,97 +1041,20 @@ class TermService:
         return self.snapshot().dictionary_identity
 
     def _exact(self, query: str) -> list[LookupCandidate]:
-        # One normalization serves both sides: the query is matched against
-        # zh_norm and en_norm with the same normalized form via SQLite's
-        # indexed query, reusing the idle DELETE-mode ?mode=ro handle when
-        # safe so steady-state exact lookups avoid per-call connect/close
-        # overhead while preserving exact tie-breaking across both ANALYZE and
-        # non-ANALYZE query plans.
-        norm = normalize_text(query)
-        rows: list[sqlite3.Row] = []
-        got_rows = False
-        with self._lock:
-            path = self.db_path.resolve(strict=False)
-            main_stat = _optional_stat_tuple(path)
-            has_wal_or_shm = (
-                self._sidecar_stats(path)[4] if main_stat is not None else True
-            )
-            if main_stat is None:
-                self._close_version_conn()
-                self._snapshot_cache = None
-                self._snapshot_stamp = None
-            elif has_wal_or_shm:
-                self._close_version_conn()
-            elif self._version_conn is not None:
-                inode = (main_stat[0], main_stat[1])
-                if self._version_inode != inode:
-                    self._close_version_conn()
-                else:
-                    try:
-                        rows = self._version_conn.execute(
-                            _EXACT_LOOKUP_SQL, (norm, norm)
-                        ).fetchall()
-                        got_rows = True
-                    except sqlite3.Error:
-                        self._close_version_conn()
-
-            if not got_rows:
-                for attempt in range(2):
-                    conn = _connect_readonly(path)
-                    keep_conn = False
-                    try:
-                        rows = conn.execute(
-                            _EXACT_LOOKUP_SQL, (norm, norm)
-                        ).fetchall()
-                        if main_stat is not None and not has_wal_or_shm:
-                            mode_row = conn.execute("PRAGMA journal_mode").fetchone()
-                            journal_mode = (
-                                str(mode_row[0]).lower()
-                                if mode_row is not None
-                                else "delete"
-                            )
-                            main_stat_after = _optional_stat_tuple(path)
-                            if (
-                                journal_mode == "delete"
-                                and main_stat_after == main_stat
-                                and not self._sidecar_stats(path)[4]
-                            ):
-                                self._close_version_conn()
-                                self._version_conn = conn
-                                self._version_inode = (main_stat[0], main_stat[1])
-                                keep_conn = True
-                        break
-                    except sqlite3.OperationalError as exc:
-                        conn.close()
-                        if attempt == 0 and _maybe_recover_hot_journal(path, exc):
-                            path = self.db_path.resolve(strict=False)
-                            main_stat = _optional_stat_tuple(path)
-                            has_wal_or_shm = (
-                                self._sidecar_stats(path)[4]
-                                if main_stat is not None
-                                else True
-                            )
-                            continue
-                        raise
-                    finally:
-                        if not keep_conn:
-                            try:
-                                conn.close()
-                            except sqlite3.Error:
-                                pass
-
+        # One normalization serves both sides: the surface is resolved against
+        # the snapshot's zh_norm/en_norm key space, which is built in the row
+        # order the retired per-call SQLite statement returned. Steady state is
+        # therefore one dict probe against the cached revision, with freshness
+        # still decided by the snapshot's stat/PRAGMA data_version validation,
+        # so no stat, connection, or long-held service lock stays on this path.
+        rows = self.snapshot().exact_index.get(normalize_text(query), ())
         if not rows:
             return []
         if len(rows) == 1:
-            return [
-                LookupCandidate(
-                    entry=row_to_entry(rows[0]), score=100.0, reason="exact"
-                )
-            ]
+            return [LookupCandidate(entry=rows[0], score=100.0, reason="exact")]
         candidates: list[LookupCandidate] = []
         seen: set[tuple[str, str, str]] = set()
-        for row in rows:
-            entry = row_to_entry(row)
+        for entry in rows:
             key = (entry.zh, entry.en, entry.category)
             if key in seen:
                 continue
@@ -1191,142 +1072,8 @@ class TermService:
             )
         return candidates
 
-    def _scoring_rows(self) -> tuple[_ScoringRow, ...]:
-        """Snapshot-cached rows with normalized forms, paid once per dictionary."""
-        return self.snapshot().scoring_rows
-
     def _fuzzy(self, query: str, limit: int) -> list[LookupCandidate]:
         return self.snapshot().fuzzy_index.search(query, limit=limit)
-
-    def _fuzzy_full_scan(self, query: str, limit: int) -> list[LookupCandidate]:
-        q_norm = normalize_text(query)
-        q_ascii = normalize_ascii(query)
-        fuzzy_query = _FuzzyQuery(
-            q_norm=q_norm,
-            q_ascii=q_ascii,
-            allow_partial=allow_pinyin_partial(q_ascii),
-            allow_abbrev=allow_pinyin_abbrev(q_ascii),
-            q_norm_chars=frozenset(q_norm),
-            q_ascii_chars=frozenset(q_ascii),
-            q_norm_counter=Counter(q_norm),
-            q_ascii_counter=Counter(q_ascii),
-        )
-        scored: list[LookupCandidate] = []
-        for row in self._scoring_rows():
-            score, reason = self._score(row, fuzzy_query)
-            if score <= 0:
-                continue
-            scored.append(
-                LookupCandidate(entry=row.entry, score=score, reason=reason)
-            )
-        scored.sort(
-            key=lambda c: (
-                -c.score,
-                CATEGORY_ORDER.get(c.entry.category, 999),
-                self._source_priority(c.entry),
-                len(c.entry.zh),
-                c.entry.en,
-                c.entry.source_id,
-            )
-        )
-        deduped: list[LookupCandidate] = []
-        seen: set[tuple[str, str]] = set()
-        for candidate in scored:
-            key = (candidate.entry.zh, candidate.entry.en)
-            if key in seen:
-                continue
-            seen.add(key)
-            deduped.append(candidate)
-            if len(deduped) >= limit:
-                break
-        return deduped
-
-    @staticmethod
-    def _bounded_ratio(
-        numerator_counter: Counter[str],
-        denominator_counter: Counter[str],
-        left_len: int,
-        right_len: int,
-    ) -> float:
-        """Upper bound for 2*M/T over shared character multisets.
-
-        SequenceMatcher's match count M can never exceed the sum of per-char
-        minima, so this bounds ratio() without running it.
-        """
-        total = left_len + right_len
-        if total == 0:
-            return 0.0
-        matched = sum(
-            min(count, denominator_counter.get(char, 0))
-            for char, count in numerator_counter.items()
-        )
-        return 2.0 * matched / total
-
-    @classmethod
-    def _score(cls, row: _ScoringRow, query: _FuzzyQuery) -> tuple[float, str]:
-        py = row.pinyin
-        q_norm = query.q_norm
-        q_ascii = query.q_ascii
-        if q_ascii and py:
-            # normalize_ascii strips to [0-9A-Za-z] and casefolds, the same
-            # shape pinyin columns are stored in, so raw comparison and
-            # character sets are sound on this side.
-            if py == q_ascii:
-                return 100.0, "pinyin"
-            if query.allow_partial and py.startswith(q_ascii):
-                return max(80.0, 96.0 - (len(py) - len(q_ascii)) * 0.5), "pinyin-prefix"
-            if query.allow_abbrev and row.pinyin_abbrev == q_ascii:
-                return 92.0, "pinyin-abbrev"
-            if query.allow_partial and q_ascii in py:
-                return 86.0, "pinyin-substring"
-        # A ratio is 0 when the sides share no characters, and cannot reach
-        # the publish floor when the multiset upper bound says so; both gates
-        # skip SequenceMatcher, which dominates the per-row cost.
-        if not query.q_norm_chars & row.zh_chars or (
-            cls._bounded_ratio(
-                query.q_norm_counter,
-                row.zh_counter,
-                len(q_norm),
-                len(row.zh_norm),
-            )
-            * 80.0
-            < query.floor
-        ):
-            zh_ratio = 0.0
-        else:
-            zh_ratio = SequenceMatcher(None, q_norm, row.zh_norm).ratio() * 80.0
-        if not query.q_norm_chars & row.en_chars or (
-            cls._bounded_ratio(
-                query.q_norm_counter,
-                row.en_counter,
-                len(q_norm),
-                len(row.en_norm),
-            )
-            * 70.0
-            < query.floor
-        ):
-            en_ratio = 0.0
-        else:
-            en_ratio = SequenceMatcher(None, q_norm, row.en_norm).ratio() * 70.0
-        if not q_ascii or not query.q_ascii_chars & row.pinyin_chars:
-            py_ratio = 0.0
-        elif (
-            cls._bounded_ratio(
-                query.q_ascii_counter,
-                row.pinyin_counter,
-                len(q_ascii),
-                len(py),
-            )
-            * 82.0
-            < query.floor
-        ):
-            py_ratio = 0.0
-        else:
-            py_ratio = SequenceMatcher(None, q_ascii, py).ratio() * 82.0
-        score = max(zh_ratio, en_ratio, py_ratio)
-        if score < query.floor:
-            return 0.0, "low-score"
-        return score, "fuzzy"
 
     @staticmethod
     def _source_priority(entry: TermEntry) -> int:

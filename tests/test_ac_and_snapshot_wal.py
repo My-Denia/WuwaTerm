@@ -354,7 +354,7 @@ def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_in
 
     inflight_snapshot: DictionarySnapshot = service.snapshot()
     inflight_lockable = inflight_snapshot.lockable_snapshot()
-    inflight_scoring_count = len(inflight_snapshot.scoring_rows)
+    inflight_exact_surfaces = frozenset(inflight_snapshot.exact_index)
     inflight_identity = inflight_snapshot.dictionary_identity
     main_stat_before = _stat_tuple(wal_db)
 
@@ -381,7 +381,9 @@ def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_in
 
         assert service.snapshot() is not inflight_snapshot
         assert inflight_snapshot.dictionary_identity == inflight_identity
-        assert inflight_snapshot.term_count == inflight_scoring_count
+        assert inflight_snapshot.term_count == len(inflight_snapshot.entries)
+        assert "星尘魔核" not in inflight_exact_surfaces
+        assert "星尘魔核" in service.snapshot().exact_index
         assert all(entry.zh != "星尘魔核" for entry in inflight_snapshot.entries)
         assert inflight_snapshot.lockable_snapshot() is inflight_lockable
         assert all(src != "星尘魔核" for src, _ in inflight_lockable.eligible_lockable)
