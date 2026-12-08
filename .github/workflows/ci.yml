@@ -149,12 +149,16 @@ jobs:
       # lock pins.
       # Coverage measurement and regression floor are enforced on the baseline
       # Python 3.11 job only, avoiding the wall-clock cost on every matrix leg.
+      # Three workers on the runner's four cores, not one per core: a handful of
+      # tests in this suite make wall-clock assertions about linear behaviour,
+      # and they were written on an idle machine. One free core keeps their
+      # margin while the legs still finish well inside the workflow.
       - name: Validate with coverage floor (Python 3.11)
         if: matrix.python-version == '3.11'
-        run: .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel
+        run: .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel --workers 3
       - name: Validate
         if: matrix.python-version != '3.11'
-        run: python scripts/validate.py --only pytest --suite fast --parallel
+        run: python scripts/validate.py --only pytest --suite fast --parallel --workers 3
 
   lock:
     needs: source
