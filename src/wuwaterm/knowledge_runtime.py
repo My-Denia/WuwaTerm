@@ -478,6 +478,7 @@ class KnowledgeRuntime:
                     use_graph=use_graph,
                     max_candidates=max_candidates,
                     max_scalars=max_scalars,
+                    prose_translation=True,
                 )
             except (KnowledgeBaseError, sqlite3.Error):
                 if self._mark_query_failed_locked():
