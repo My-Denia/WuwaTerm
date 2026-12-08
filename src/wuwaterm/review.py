@@ -9,7 +9,6 @@ half-open), never on ``prepare_text`` output.
 from __future__ import annotations
 
 import bisect
-from collections import deque
 import hashlib
 import json
 import logging
@@ -46,6 +45,7 @@ from .single_char_context import (
     RequestContextIndex,
     evaluate_ambiguous_mention,
 )
+from .term_matching import AhoCorasickAutomaton
 from .text_spans import (
     WHITESPACE as WHITESPACE,
     paragraph_ranges as paragraph_ranges,
@@ -516,10 +516,7 @@ class _ReviewIndex:
         "single_char_resonators",
         "target_lookup_en",
         "target_lookup_zh",
-        "_children",
-        "_fail",
-        "_outputs",
-        "_has_patterns",
+        "_automaton",
     )
 
     def __init__(
@@ -530,20 +527,14 @@ class _ReviewIndex:
         single_char_resonators: tuple[tuple[int, str, str], ...],
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
-        children: tuple[dict[str, int], ...],
-        fail: tuple[int, ...],
-        outputs: tuple[tuple[_ReviewACPattern, ...] | None, ...],
-        has_patterns: bool,
+        automaton: AhoCorasickAutomaton[_ReviewACPattern],
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
         self.single_char_resonators = single_char_resonators
         self.target_lookup_en = target_lookup_en
         self.target_lookup_zh = target_lookup_zh
-        self._children = children
-        self._fail = fail
-        self._outputs = outputs
-        self._has_patterns = has_patterns
+        self._automaton = automaton
 
     @classmethod
     def build(
@@ -558,37 +549,12 @@ class _ReviewIndex:
             if reference_only_sources is not None
             else derived_reference_only_sources(entries)
         )
-        children: list[dict[str, int]] = [{}]
-        fail: list[int] = [0]
-        raw_outputs: list[list[_ReviewACPattern] | None] = [None]
-        has_patterns = False
+        patterns: list[tuple[str, _ReviewACPattern]] = []
         single_char: list[tuple[int, str, str]] = []
 
-        def add_pattern(pattern: str, record: _ReviewACPattern) -> None:
-            nonlocal has_patterns
-            if not pattern:
-                return
-            state = 0
-            for ch in pattern:
-                node = children[state]
-                nxt = node.get(ch)
-                if nxt is None:
-                    nxt = len(children)
-                    node[ch] = nxt
-                    children.append({})
-                    fail.append(0)
-                    raw_outputs.append(None)
-                state = nxt
-            bucket = raw_outputs[state]
-            if bucket is None:
-                raw_outputs[state] = [record]
-            else:
-                bucket.append(record)
-            has_patterns = True
-
         for order, (surface, surface_entries) in enumerate(surfaces.items()):
-            add_pattern(
-                surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface)
+            patterns.append(
+                (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
             )
             if len(surface) == 1 and _is_cjk_character(surface):
                 winner = _winning_entry(surface_entries)
@@ -596,48 +562,18 @@ class _ReviewIndex:
                     single_char.append((order, surface, winner.en))
             if any(entry.en == surface for entry in surface_entries):
                 for inflected in plural_forms(surface):
-                    add_pattern(
-                        inflected,
+                    patterns.append(
                         (
-                            _REVIEW_AC_PLURAL,
-                            order,
-                            len(inflected),
-                            surface,
                             inflected,
-                        ),
+                            (
+                                _REVIEW_AC_PLURAL,
+                                order,
+                                len(inflected),
+                                surface,
+                                inflected,
+                            ),
+                        )
                     )
-
-        outputs: list[tuple[_ReviewACPattern, ...] | None] = [None] * len(children)
-        queue: deque[int] = deque()
-        for child in children[0].values():
-            fail[child] = 0
-            child_raw = raw_outputs[child]
-            if child_raw is not None:
-                outputs[child] = tuple(child_raw)
-            queue.append(child)
-
-        while queue:
-            state = queue.popleft()
-            state_children = children[state]
-            if not state_children:
-                continue
-            state_fail = fail[state]
-            for ch, child in state_children.items():
-                f = state_fail
-                while f != 0 and ch not in children[f]:
-                    f = fail[f]
-                target = children[f].get(ch, 0)
-                fail[child] = target
-                child_raw = raw_outputs[child]
-                target_out = outputs[target]
-                if child_raw is None:
-                    if target_out is not None:
-                        outputs[child] = target_out
-                elif target_out is None:
-                    outputs[child] = tuple(child_raw)
-                else:
-                    outputs[child] = (*child_raw, *target_out)
-                queue.append(child)
 
         return cls(
             surfaces=surfaces,
@@ -649,10 +585,7 @@ class _ReviewIndex:
             target_lookup_zh=_TargetSurfaceLookup.build(
                 entry.zh for entry in entries if entry.zh
             ),
-            children=tuple(children),
-            fail=tuple(fail),
-            outputs=tuple(outputs),
-            has_patterns=has_patterns,
+            automaton=AhoCorasickAutomaton.build(patterns),
         )
 
     def collect_mentions(
@@ -663,38 +596,19 @@ class _ReviewIndex:
         allow_plural_inflection: bool = False,
         excluded_sources: frozenset[str] = frozenset(),
     ) -> list[_TermSpan]:
-        if not source or not self._has_patterns:
+        if not source or self._automaton.pattern_count == 0:
             return []
 
-        children = self._children
-        fail = self._fail
-        outputs = self._outputs
         surfaces = self.surfaces
-
         exact_hits: list[tuple[int, int, int, str]] = []
         plural_hits: list[tuple[int, int, int, str, str]] = []
 
-        state = 0
-        cur_children = children[0]
-        for pos, ch in enumerate(source):
-            nxt = cur_children.get(ch)
-            while nxt is None and state != 0:
-                state = fail[state]
-                cur_children = children[state]
-                nxt = cur_children.get(ch)
-            if nxt is not None:
-                state = nxt
-                cur_children = children[state]
-                outs = outputs[state]
-                if outs is not None:
-                    end = pos + 1
-                    for kind, order, length, surface, matched in outs:
-                        if kind == _REVIEW_AC_EXACT:
-                            exact_hits.append((end - length, end, order, surface))
-                        elif allow_plural_inflection:
-                            plural_hits.append(
-                                (end - length, end, order, surface, matched)
-                            )
+        for end, outs in self._automaton.iter_matches(source):
+            for kind, order, length, surface, matched in outs:
+                if kind == _REVIEW_AC_EXACT:
+                    exact_hits.append((end - length, end, order, surface))
+                elif allow_plural_inflection:
+                    plural_hits.append((end - length, end, order, surface, matched))
 
         spans: list[_TermSpan] = []
         for start, end, order, surface in exact_hits:
@@ -774,12 +688,12 @@ def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
         snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
         snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),
     )
-    if cache.auto_exclusions is not None and cache.auto_exclusions_key == key:
-        return cache.auto_exclusions
+    entry = cache.auto_exclusions_entry
+    if entry is not None and entry[0] == key:
+        return entry[1]
     parsed = _automatic_term_exclusions(snapshot.metadata)
     with cache.lock:
-        cache.auto_exclusions_key = key
-        cache.auto_exclusions = parsed
+        cache.auto_exclusions_entry = (key, parsed)
     return parsed
 
 
@@ -917,7 +831,7 @@ def _ambiguous_mention_spans(
     mentions: Sequence[_TermSpan],
     excluded_sources: frozenset[str],
     *,
-    single_char_resonators: Sequence[tuple[int, str, str]] | None = None,
+    single_char_resonators: Sequence[tuple[int, str, str]],
 ) -> list[_TermSpan]:
     """One-character names that are ``ambiguous_mention`` yet well supported.
 
@@ -930,28 +844,9 @@ def _ambiguous_mention_spans(
     from outside the submitted source.
     """
     found: list[tuple[_TermSpan, str]] = []
-    if single_char_resonators is not None:
-        candidates_iter: Iterable[tuple[int, str, str]] = (
-            (order, surface, official_en)
-            for order, surface, official_en in single_char_resonators
-            if surface not in excluded_sources
-        )
-    else:
-        candidates_list: list[tuple[int, str, str]] = []
-        for order, surface in enumerate(surfaces):
-            if (
-                len(surface) != 1
-                or not _is_cjk_character(surface)
-                or surface in excluded_sources
-            ):
-                continue
-            winner = _winning_entry(surfaces[surface])
-            if surface != winner.zh or winner.category != "resonator":
-                continue
-            candidates_list.append((order, surface, winner.en))
-        candidates_iter = candidates_list
-
-    for order, surface, official_en in candidates_iter:
+    for order, surface, official_en in single_char_resonators:
+        if surface in excluded_sources:
+            continue
         start = source.find(surface)
         while start != -1:
             end = start + 1
@@ -1403,13 +1298,6 @@ def _asserted_forms(
     return _candidate_forms(candidates, direction)
 
 
-def _find_dictionary_spans(
-    target: str, surfaces: frozenset[str]
-) -> frozenset[tuple[int, int]]:
-    """Every occurrence of a dictionary surface in ``target``."""
-    return _TargetSurfaceLookup.build(surfaces).find_spans(target, frozenset())
-
-
 class _ContainmentIndex:
     """Answers whether a span lies strictly inside one of a fixed span set."""
 
@@ -1456,9 +1344,9 @@ class _OccurrenceModel:
     - The dictionary supplies enclosing forms too. A longer official target
       form owns its span even when the source never mentioned it, so the
       "Echo" of a target "Echo Set" is never a standalone 声骸 hit
-      (``_find_dictionary_spans``). Ordinary-word exclusions and a dismissed
-      term keep their surfaces out of that set: neither may create a reserved
-      span out of a word the review already treats as prose.
+      (``_TargetSurfaceLookup.find_spans``). Ordinary-word exclusions and a
+      dismissed term keep their surfaces out of that set: neither may create a
+      reserved span out of a word the review already treats as prose.
 
     The judge, its elsewhere veto and the repeat guard all read occurrences
     here, so none of them can disagree about which spans a mention could take.
@@ -1469,9 +1357,8 @@ class _OccurrenceModel:
         target: str,
         direction: str,
         reserving: Iterable[tuple[Sequence[ReviewCandidate], tuple[str, ...]]],
-        dictionary_forms: Iterable[str] = (),
         *,
-        dictionary_spans: frozenset[tuple[int, int]] | None = None,
+        dictionary_spans: frozenset[tuple[int, int]] = frozenset(),
     ) -> None:
         self._target = target
         self._direction = direction
@@ -1481,17 +1368,7 @@ class _OccurrenceModel:
             for form in forms:
                 asserted.update(finder(target, form))
         self._asserted = _ContainmentIndex(asserted)
-        if dictionary_spans is not None:
-            self._dictionary = _ContainmentIndex(dictionary_spans)
-        else:
-            frozenset_forms = (
-                dictionary_forms
-                if isinstance(dictionary_forms, frozenset)
-                else frozenset(dictionary_forms)
-            )
-            self._dictionary = _ContainmentIndex(
-                _find_dictionary_spans(target, frozenset_forms)
-            )
+        self._dictionary = _ContainmentIndex(dictionary_spans)
         self._own: dict[str, _ContainmentIndex] = {}
         self._cache: dict[
             tuple[str, tuple[str, ...], str], list[tuple[int, int]]

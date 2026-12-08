@@ -104,16 +104,16 @@ class ReviewSnapshotCache:
         "lock",
         "derived_reference_only",
         "review_index",
-        "auto_exclusions_key",
-        "auto_exclusions",
+        "auto_exclusions_entry",
     )
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.derived_reference_only: frozenset[str] | None = None
         self.review_index: object = None
-        self.auto_exclusions_key: tuple[str | None, str | None] | None = None
-        self.auto_exclusions: frozenset[str] | None = None
+        self.auto_exclusions_entry: (
+            tuple[tuple[str | None, str | None], frozenset[str]] | None
+        ) = None
 
 
 @dataclass(frozen=True)
@@ -1106,7 +1106,7 @@ class TermService:
 
             if not got_rows:
                 for attempt in range(2):
-                    conn = _connect_readonly(self.db_path)
+                    conn = _connect_readonly(path)
                     keep_conn = False
                     try:
                         rows = conn.execute(
@@ -1132,9 +1132,8 @@ class TermService:
                         break
                     except sqlite3.OperationalError as exc:
                         conn.close()
-                        if attempt == 0 and _maybe_recover_hot_journal(
-                            self.db_path, exc
-                        ):
+                        if attempt == 0 and _maybe_recover_hot_journal(path, exc):
+                            path = self.db_path.resolve(strict=False)
                             main_stat = _optional_stat_tuple(path)
                             has_wal_or_shm = (
                                 self._sidecar_stats(path)[4]

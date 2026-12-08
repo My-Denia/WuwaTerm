@@ -9,8 +9,9 @@ from __future__ import annotations
 import threading
 import unicodedata
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from typing import Generic, TypeVar
 
 from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
@@ -302,64 +303,46 @@ _EMPTY_CHILDREN: dict[str, int] = {}
 _ACPattern = tuple[int, int, int, str, tuple[str, str], str]
 
 
-class TermSpanMatcher:
-    """Immutable pure-Python Unicode-scalar Aho-Corasick term span matcher.
+_ACPayload = TypeVar("_ACPayload")
 
-    Compiled once per dictionary snapshot (or cached by lockable tuple
-    identity for standalone callers) to scan text in a single O(len(text)) pass
-    while preserving 100% of the exact, NFKC-spelling, plural-inflection,
-    ``exact_bounds`` priority, boundary-gate, and global longest non-overlapping
-    selection semantics of :func:`select_term_spans`.
+
+class AhoCorasickAutomaton(Generic[_ACPayload]):
+    """Immutable pure-Python Unicode-scalar Aho-Corasick trie and scanner.
+
+    Shares ``_EMPTY_CHILDREN`` across all leaf states so large dictionaries
+    keep compact memory overhead while scanning text in a single O(len(text))
+    pass.
     """
 
-    __slots__ = (
-        "_children",
-        "_fail",
-        "_outputs",
-        "lockable",
-        "nfkc_spelling_sources",
-        "include_plural",
-        "pattern_count",
-        "state_count",
-    )
+    __slots__ = ("children", "fail", "outputs", "pattern_count", "state_count")
 
     def __init__(
         self,
         *,
-        lockable: tuple[tuple[str, tuple[str, str]], ...],
-        nfkc_spelling_sources: frozenset[str],
-        include_plural: bool,
         children: tuple[dict[str, int], ...],
         fail: tuple[int, ...],
-        outputs: tuple[tuple[_ACPattern, ...] | None, ...],
+        outputs: tuple[tuple[_ACPayload, ...] | None, ...],
         pattern_count: int,
     ) -> None:
-        self.lockable = lockable
-        self.nfkc_spelling_sources = nfkc_spelling_sources
-        self.include_plural = include_plural
-        self._children = children
-        self._fail = fail
-        self._outputs = outputs
+        self.children = children
+        self.fail = fail
+        self.outputs = outputs
         self.pattern_count = pattern_count
         self.state_count = len(children)
 
     @classmethod
     def build(
         cls,
-        lockable: tuple[tuple[str, tuple[str, str]], ...],
-        *,
-        nfkc_spelling_sources: frozenset[str] = frozenset(),
-        include_plural: bool = True,
-    ) -> TermSpanMatcher:
+        patterns: Iterable[tuple[str, _ACPayload]],
+    ) -> AhoCorasickAutomaton[_ACPayload]:
         children: list[dict[str, int]] = [{}]
         fail: list[int] = [0]
-        raw_outputs: list[list[_ACPattern] | None] = [None]
+        raw_outputs: list[list[_ACPayload] | None] = [None]
         pattern_count = 0
 
-        def add_pattern(pattern: str, entry: _ACPattern) -> None:
-            nonlocal pattern_count
+        for pattern, entry in patterns:
             if not pattern:
-                return
+                continue
             pattern_count += 1
             cur = 0
             for ch in pattern:
@@ -381,42 +364,7 @@ class TermSpanMatcher:
             else:
                 bucket.append(entry)
 
-        for order, (source, official) in enumerate(lockable):
-            if source:
-                add_pattern(
-                    source,
-                    (_KIND_EXACT, order, len(source), source, official, source),
-                )
-
-        if nfkc_spelling_sources:
-            for order, (source, official) in enumerate(lockable):
-                if source not in nfkc_spelling_sources:
-                    continue
-                spelling = _nfkc_spelling(source)
-                if not spelling or spelling == source:
-                    continue
-                add_pattern(
-                    spelling,
-                    (_KIND_NFKC, order, len(spelling), source, official, spelling),
-                )
-
-        if include_plural:
-            for order, (source, official) in enumerate(lockable):
-                for suffix in _plural_suffix_candidates(source, official):
-                    inflected = source + suffix
-                    add_pattern(
-                        inflected,
-                        (
-                            _KIND_PLURAL,
-                            order,
-                            len(inflected),
-                            inflected,
-                            official,
-                            source,
-                        ),
-                    )
-
-        outputs: list[tuple[_ACPattern, ...] | None] = [None] * len(children)
+        outputs: list[tuple[_ACPayload, ...] | None] = [None] * len(children)
         queue: deque[int] = deque()
         for child in children[0].values():
             fail[child] = 0
@@ -449,13 +397,131 @@ class TermSpanMatcher:
                 queue.append(child)
 
         return cls(
-            lockable=lockable,
-            nfkc_spelling_sources=nfkc_spelling_sources,
-            include_plural=include_plural,
             children=tuple(children),
             fail=tuple(fail),
             outputs=tuple(outputs),
             pattern_count=pattern_count,
+        )
+
+    def iter_matches(self, text: str) -> Iterator[tuple[int, tuple[_ACPayload, ...]]]:
+        """Yield ``(end_index, outputs)`` for each matching state along ``text``."""
+        if not text or self.pattern_count == 0:
+            return
+        children = self.children
+        fail = self.fail
+        outputs = self.outputs
+        state = 0
+        cur_children = children[0]
+        for pos, ch in enumerate(text):
+            nxt = cur_children.get(ch)
+            while nxt is None and state != 0:
+                state = fail[state]
+                cur_children = children[state]
+                nxt = cur_children.get(ch)
+            if nxt is not None:
+                state = nxt
+                cur_children = children[state]
+                outs = outputs[state]
+                if outs is not None:
+                    yield pos + 1, outs
+
+
+class TermSpanMatcher:
+    """Immutable pure-Python Unicode-scalar Aho-Corasick term span matcher.
+
+    Compiled once per dictionary snapshot (or cached by lockable tuple
+    identity for standalone callers) to scan text in a single O(len(text)) pass
+    while preserving 100% of the exact, NFKC-spelling, plural-inflection,
+    ``exact_bounds`` priority, boundary-gate, and global longest non-overlapping
+    selection semantics of :func:`select_term_spans`.
+    """
+
+    __slots__ = (
+        "_automaton",
+        "_children",
+        "_fail",
+        "_outputs",
+        "lockable",
+        "nfkc_spelling_sources",
+        "include_plural",
+        "pattern_count",
+        "state_count",
+    )
+
+    def __init__(
+        self,
+        *,
+        lockable: tuple[tuple[str, tuple[str, str]], ...],
+        nfkc_spelling_sources: frozenset[str],
+        include_plural: bool,
+        automaton: AhoCorasickAutomaton[_ACPattern],
+    ) -> None:
+        self.lockable = lockable
+        self.nfkc_spelling_sources = nfkc_spelling_sources
+        self.include_plural = include_plural
+        self._automaton = automaton
+        self._children = automaton.children
+        self._fail = automaton.fail
+        self._outputs = automaton.outputs
+        self.pattern_count = automaton.pattern_count
+        self.state_count = automaton.state_count
+
+    @classmethod
+    def build(
+        cls,
+        lockable: tuple[tuple[str, tuple[str, str]], ...],
+        *,
+        nfkc_spelling_sources: frozenset[str] = frozenset(),
+        include_plural: bool = True,
+    ) -> TermSpanMatcher:
+        patterns: list[tuple[str, _ACPattern]] = []
+
+        for order, (source, official) in enumerate(lockable):
+            if source:
+                patterns.append(
+                    (
+                        source,
+                        (_KIND_EXACT, order, len(source), source, official, source),
+                    )
+                )
+
+        if nfkc_spelling_sources:
+            for order, (source, official) in enumerate(lockable):
+                if source not in nfkc_spelling_sources:
+                    continue
+                spelling = _nfkc_spelling(source)
+                if not spelling or spelling == source:
+                    continue
+                patterns.append(
+                    (
+                        spelling,
+                        (_KIND_NFKC, order, len(spelling), source, official, spelling),
+                    )
+                )
+
+        if include_plural:
+            for order, (source, official) in enumerate(lockable):
+                for suffix in _plural_suffix_candidates(source, official):
+                    inflected = source + suffix
+                    patterns.append(
+                        (
+                            inflected,
+                            (
+                                _KIND_PLURAL,
+                                order,
+                                len(inflected),
+                                inflected,
+                                official,
+                                source,
+                            ),
+                        )
+                    )
+
+        return cls(
+            lockable=lockable,
+            nfkc_spelling_sources=nfkc_spelling_sources,
+            include_plural=include_plural,
+            automaton=AhoCorasickAutomaton.build(patterns),
         )
 
     def can_serve(
@@ -494,59 +560,42 @@ class TermSpanMatcher:
         )
         want_plural = allow_plural_inflection
 
-        children = self._children
-        fail = self._fail
-        outputs = self._outputs
-
         exact_hits: list[tuple[int, int, int, str, tuple[str, str]]] = []
         nfkc_hits: list[tuple[int, int, int, str, tuple[str, str], str]] = []
         plural_hits: list[tuple[int, int, int, str, tuple[str, str], str]] = []
 
-        state = 0
-        cur_children = children[0]
-        for pos, ch in enumerate(text):
-            nxt = cur_children.get(ch)
-            while nxt is None and state != 0:
-                state = fail[state]
-                cur_children = children[state]
-                nxt = cur_children.get(ch)
-            if nxt is not None:
-                state = nxt
-                cur_children = children[state]
-                outs = outputs[state]
-                if outs is not None:
-                    end = pos + 1
-                    for kind, order, length, span_source, official, gate_text in outs:
-                        if kind == _KIND_EXACT:
-                            exact_hits.append(
-                                (end - length, end, order, span_source, official)
+        for end, outs in self._automaton.iter_matches(text):
+            for kind, order, length, span_source, official, gate_text in outs:
+                if kind == _KIND_EXACT:
+                    exact_hits.append(
+                        (end - length, end, order, span_source, official)
+                    )
+                elif kind == _KIND_NFKC:
+                    if want_nfkc and (
+                        not nfkc_filter
+                        or span_source in nfkc_spelling_sources
+                    ):
+                        nfkc_hits.append(
+                            (
+                                end - length,
+                                end,
+                                order,
+                                span_source,
+                                official,
+                                gate_text,
                             )
-                        elif kind == _KIND_NFKC:
-                            if want_nfkc and (
-                                not nfkc_filter
-                                or span_source in nfkc_spelling_sources
-                            ):
-                                nfkc_hits.append(
-                                    (
-                                        end - length,
-                                        end,
-                                        order,
-                                        span_source,
-                                        official,
-                                        gate_text,
-                                    )
-                                )
-                        elif want_plural:
-                            plural_hits.append(
-                                (
-                                    end - length,
-                                    end,
-                                    order,
-                                    span_source,
-                                    official,
-                                    gate_text,
-                                )
-                            )
+                        )
+                elif want_plural:
+                    plural_hits.append(
+                        (
+                            end - length,
+                            end,
+                            order,
+                            span_source,
+                            official,
+                            gate_text,
+                        )
+                    )
 
         spans: list[TermSpan] = []
         for start, end, order, source, official in exact_hits:

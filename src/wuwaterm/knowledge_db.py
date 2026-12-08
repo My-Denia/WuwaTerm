@@ -974,19 +974,19 @@ def _find_case_insensitive_spans(
     column_text: str,
     probe: str,
 ) -> list[tuple[int, int]] | None:
-    """Return merged case-insensitive substring spans, or ``None`` if lowercasing shifts indices."""
+    """Return merged case-insensitive substring spans, or ``None`` if casefolding shifts indices."""
     if not column_text or not probe:
         return []
-    col_lower = column_text.lower()
-    probe_lower = probe.lower()
-    if len(col_lower) != len(column_text) or len(probe_lower) != len(probe):
+    col_folded = column_text.casefold()
+    probe_folded = probe.casefold()
+    if len(col_folded) != len(column_text) or len(probe_folded) != len(probe):
         return None
     spans: list[tuple[int, int]] = []
-    plen = len(probe_lower)
-    pos = col_lower.find(probe_lower)
+    plen = len(probe_folded)
+    pos = col_folded.find(probe_folded)
     while pos != -1:
         spans.append((pos, pos + plen))
-        pos = col_lower.find(probe_lower, pos + 1)
+        pos = col_folded.find(probe_folded, pos + 1)
     return _merge_intervals(spans) if len(spans) > 1 else spans
 
 
