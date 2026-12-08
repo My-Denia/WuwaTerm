@@ -129,6 +129,7 @@ operators who turn it on; it never replaces, hides, or alters that endpoint.
 | Benchmark | `scripts/eval_structure_checks.py attribution`, `tests/fixtures/structure-attribution.json` | 21/21 swap recall, 0/33 negative-bucket candidates, slowest adversarial input 2.35 ms |
 | Official corpus | 27,385 zh-Hans/en pairs of `data/9218d61`, both directions | 54,770 runs, 2 candidates (one pair), 0.0037% |
 | Opt-in prompt hint | `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` in `src/wuwaterm/semantic_review.py` | Implemented, default off, byte-identical off, prompt-injection tests |
+| Opt-in targeted triggers | `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` in `src/wuwaterm/semantic_review.py` | Implemented, default off, 0-call skip when no trigger fires, narrows categories + `term_sense` post-filter |
 | Tests | `tests/test_attribution_candidates.py` | 24 tests over the reader and the gate |
 | Target selection, repair preview, incremental recheck | — | Not implemented |
 

@@ -16,7 +16,6 @@ from wuwaterm.lookup import TermService
 from wuwaterm.review import review_pair
 from wuwaterm.semantic_review import (
     PRECEDENT_WORDING,
-    SEMANTIC_MODE_TARGETED,
     SEMANTIC_TARGETED_TRIGGERS_ENV,
     ContextBefore,
     Precedent,
@@ -52,7 +51,7 @@ def _issue(**overrides) -> dict:
     return issue
 
 
-def _run(sample_db, job, content, calls=None, *, mode=None):
+def _run(sample_db, job, content, calls=None):
     seen = calls if calls is not None else []
 
     async def complete(messages):
@@ -63,11 +62,7 @@ def _run(sample_db, job, content, calls=None, *, mode=None):
 
     return asyncio.run(
         review_segment(
-            job,
-            request_id="req-1",
-            complete=complete,
-            term_reviewer=_reviewer(sample_db),
-            mode=mode,
+            job, request_id="req-1", complete=complete, term_reviewer=_reviewer(sample_db)
         )
     )
 
@@ -343,106 +338,96 @@ def test_targeted_triggers_skips_model_for_clean_pair(sample_db, monkeypatch):
     default_res = _run(sample_db, clean_job, json.dumps({"issues": []}), default_calls)
     assert default_res.model_calls == 1 and len(default_calls) == 1
 
-    explicit_calls: list = []
-    explicit_res = _run(
-        sample_db,
-        clean_job,
-        json.dumps({"issues": []}),
-        explicit_calls,
-        mode=SEMANTIC_MODE_TARGETED,
-    )
-    assert explicit_res.model_calls == 0
-    assert explicit_calls == []
-    assert explicit_res.response.body["status"] == "complete"
-    assert explicit_res.response.body["issues"] == []
-
-    monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, "1")
-    env_calls: list = []
-    env_res = _run(sample_db, clean_job, json.dumps({"issues": []}), env_calls)
-    assert env_res.model_calls == 0
-    assert env_calls == []
-    assert env_res.response.body["issues"] == []
-
-
-def test_post_filter_suppresses_false_quantity_change_and_keeps_real_numeric_risk(sample_db):
-    clean_num_job = SemanticReviewJob(
-        source="暴击率提升20%。",
-        target="CRIT Rate +20%.",
-        direction="en",
-        explain_language="zh",
-    )
-    false_qty = json.dumps(
-        {
-            "issues": [
-                _issue(category="quantity_change", source_quote="20%", target_quote="20%")
-            ]
-        }
-    )
-    suppressed = _run(sample_db, clean_num_job, false_qty)
-    assert suppressed.response.body["issues"] == []
-    assert suppressed.dropped_unanchored == 0
-
-    missing_num_job = SemanticReviewJob(
-        source="暴击率提升20%。",
-        target="CRIT Rate +30%.",
-        direction="en",
-        explain_language="zh",
-    )
-    real_mismatch = json.dumps(
-        {
-            "issues": [
-                _issue(category="quantity_change", source_quote="20%", target_quote="30%")
-            ]
-        }
-    )
-    kept_mismatch = _run(sample_db, missing_num_job, real_mismatch)
-    assert [i["category"] for i in kept_mismatch.response.body["issues"]] == ["quantity_change"]
-
-    swap_job = SemanticReviewJob(
-        source="攻击力提升20%，暴击率提升10%。",
-        target="ATK +10%, CRIT Rate +20%.",
-        direction="en",
-        explain_language="zh",
-    )
-    real_swap = json.dumps(
-        {
-            "issues": [
-                _issue(
-                    category="quantity_change",
-                    source_quote="攻击力提升20%",
-                    target_quote="ATK +10%",
-                )
-            ]
-        }
-    )
-    kept_swap = _run(sample_db, swap_job, real_swap)
-    assert [i["category"] for i in kept_swap.response.body["issues"]] == ["quantity_change"]
+    for env_val in ("1", "targeted_triggers_v1"):
+        monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, env_val)
+        env_calls: list = []
+        env_res = _run(sample_db, clean_job, json.dumps({"issues": []}), env_calls)
+        assert env_res.model_calls == 0
+        assert env_calls == []
+        assert env_res.response.body["status"] == "complete"
+        assert env_res.response.body["issues"] == []
 
 
 def test_post_filter_suppresses_verified_non_homograph_term_sense_and_narrows_triggered_categories(
     sample_db, monkeypatch
 ):
+    # Default full mode preserves model output without deterministic post-filtering.
+    monkeypatch.delenv(SEMANTIC_TARGETED_TRIGGERS_ENV, raising=False)
+    zh_num_job = SemanticReviewJob(
+        source="持续三秒。",
+        target="Lasts five seconds.",
+        direction="en",
+        explain_language="zh",
+    )
+    zh_num_res = _run(
+        sample_db,
+        zh_num_job,
+        json.dumps(
+            {
+                "issues": [
+                    _issue(
+                        category="quantity_change",
+                        source_quote="三秒",
+                        target_quote="five seconds",
+                    )
+                ]
+            }
+        ),
+    )
+    assert [i["category"] for i in zh_num_res.response.body["issues"]] == ["quantity_change"]
+
     verified_job = SemanticReviewJob(
         source="今汐在云陵谷。",
         target="Jinhsi is in Gorges of Spirits.",
         direction="en",
         explain_language="zh",
     )
-    false_term = json.dumps(
-        {
-            "issues": [
-                _issue(
-                    category="term_sense",
-                    source_quote="今汐",
-                    target_quote="Jinhsi",
-                )
-            ]
-        }
+    full_term_res = _run(
+        sample_db,
+        verified_job,
+        json.dumps(
+            {
+                "issues": [
+                    _issue(
+                        category="term_sense",
+                        source_quote="今汐",
+                        target_quote="Jinhsi",
+                    )
+                ]
+            }
+        ),
     )
-    suppressed = _run(sample_db, verified_job, false_term)
-    assert suppressed.response.body["issues"] == []
+    assert [i["category"] for i in full_term_res.response.body["issues"]] == ["term_sense"]
 
-    monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, "targeted_triggers_v1")
+    # Targeted mode suppresses verified non-homograph term_sense and narrows categories.
+    monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, "1")
+    mixed_term_job = SemanticReviewJob(
+        source="Encore joined Jinhsi.",
+        target="艾可加入了今汐。",
+        direction="zh",
+        explain_language="zh",
+    )
+    mixed_term_calls: list = []
+    mixed_term_res = _run(
+        sample_db,
+        mixed_term_job,
+        json.dumps(
+            {
+                "issues": [
+                    _issue(category="term_sense", source_quote="Encore", target_quote="艾可"),
+                    _issue(category="term_sense", source_quote="Jinhsi", target_quote="今汐"),
+                ]
+            }
+        ),
+        mixed_term_calls,
+    )
+    assert mixed_term_res.model_calls == 1
+    term_payload = json.loads(mixed_term_calls[0][1]["content"].split("\n", 1)[1])
+    assert term_payload["allowed_categories"] == ["term_sense"]
+    assert [i["source_span"]["text"] for i in mixed_term_res.response.body["issues"]] == [
+        "Encore"
+    ]
+
     neg_job = SemanticReviewJob(
         source="甲乙不会出发。",
         target="Jia and Yi will leave.",

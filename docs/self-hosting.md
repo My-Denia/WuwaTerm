@@ -506,6 +506,12 @@ server without the switch, which a test pins. It is a hint, not a finding:
 nothing appears in a response body, and a pair with no candidate is prompted
 exactly as before.
 
+`WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` enables opt-in deterministic Layer 2
+trigger gating (`targeted_triggers_v1`, off by default): clean pairs with zero
+triggers return `complete` with no model call, triggered pairs restrict the
+prompt and output to the triggered categories and filter verified non-homograph
+`term_sense` false positives, and default full mode remains unchanged when off.
+
 **Legacy in-process Python Web UI (retired):** The old `/wuwaterm-web`
 in-process Python Web UI (`WUWATERM_API_WEB_*`) has been removed from Core; use
 the standalone `My-Denia/WuwaTerm-Web` workbench (`./deploy/setup.sh --with-web`)
