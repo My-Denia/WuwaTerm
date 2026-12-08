@@ -52,7 +52,6 @@ def _same_source(harness):
         db_path=root / "data" / "terms.db", db_display_path="data/terms.db",
         backup_path="legacy", deployment_utc=OLD_DEPLOYED,
     ))
-    _surface(root, "bot", image=OLD_IMAGE, ref=CANONICAL_REF, running=False)
     _surface(root, "api", image=OLD_IMAGE, ref=CANONICAL_REF, running=True)
     return root, env, old_hash, old_bytes, backup
 
@@ -63,7 +62,7 @@ def _shared_record(harness):
         root, phase="armed", source_commit=OLD_COMMIT,
         old_db_sha=old_hash, db_backup=backup, new_db_sha=old_hash,
         candidate_rel=f"data/candidates/terms.{TXN}.db",
-        bot_id=None, bot_ref=None, bot_running=False, api_ref=CANONICAL_REF,
+        api_ref=CANONICAL_REF,
     )
     journal["target_image_id"] = OLD_IMAGE
     journal["target_image_digest"] = OLD_IMAGE
@@ -114,7 +113,6 @@ def test_same_source_sigkill_after_stop_and_real_promotion_recovers(full_harness
         assert journal["old_db_sha256"] == journal["new_db_sha256"] == old_hash
         assert journal["phase"] == "armed"
         assert (root / "data" / "terms.db").read_bytes() == old_bytes
-        assert (root / "bot-running").read_text().strip() == "false"
         assert (root / "api-running").read_text().strip() == "false"
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate(timeout=30)
@@ -128,7 +126,6 @@ def test_same_source_sigkill_after_stop_and_real_promotion_recovers(full_harness
         assert (root / "data" / "terms.db").read_bytes() == old_bytes
         assert (root / "api-running").read_text().strip() == "true"
         assert (root / "api-image").read_text().strip() == OLD_IMAGE
-        assert (root / "bot-running").read_text().strip() == "false"
         assert _run_recover(root, env).returncode == 0
     finally:
         if process.poll() is None:

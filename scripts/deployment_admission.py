@@ -2,8 +2,6 @@
 """Shared, read-only admission for current deployment entrypoints.
 
 The lock is the deployment root's inherited FD 9, not a newly opened file.
-Historical source capsules contain their own original tools and do not use this
-module.
 """
 from __future__ import annotations
 

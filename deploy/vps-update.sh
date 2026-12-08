@@ -1,5 +1,4 @@
 #!/bin/sh
-# WUWATERM-LEGACY-ADMISSION-FINGERPRINT: v2
 set -eu
 
 mode="full"
@@ -96,8 +95,7 @@ case "$code_root" in
       # A release run without its shared state would find no deployment
       # pointer and start a first deployment of empty state. Refuse first.
       if [ ! -f "$state_root/.env" ]; then
-        echo "refusing deployment: $code_root is a release, but $state_root" >&2
-        echo "holds no .env; run deploy/migrate-layout.sh first" >&2
+        echo "refusing deployment: $code_root is a release, but $state_root holds no .env" >&2
         exit 1
       fi
       cd "$state_root"
@@ -635,10 +633,6 @@ manifest_dir=".deployments"
 manifest_path="$manifest_dir/$source_commit.json"
 pointer_path=".deploy_commit"
 new_image_ref="wuwaterm-runtime:$source_commit"
-rollback_image_ref="wuwaterm-runtime:rollback-$deployment_id"
-# Each surface gets its own rollback tag. They normally run the same image, but
-# a host recovered by hand can have them on different ones, and restoring both
-# from a single tag would move a surface onto an image it was never running.
 rollback_api_image_ref="wuwaterm-runtime:rollback-api-$deployment_id"
 
 mkdir -p data/candidates "$backup_dir" "$manifest_dir" state
@@ -751,26 +745,13 @@ capture_running_state() {
   exit 1
 }
 
-old_bot_running="$(capture_running_state wuwaterm-bot)"
-old_image_id="$(docker inspect --format '{{.Image}}' wuwaterm-bot 2>/dev/null || true)"
-if [ "$old_bot_running" = "true" ]; then
-  echo "refusing deployment: legacy wuwaterm-bot container is running; stop it" >&2
-  echo "and migrate to standalone WuwaTerm-Telegram" >&2
-  echo "(https://github.com/My-Denia/WuwaTerm-Telegram) before running this updater." >&2
-  exit 1
-fi
-if [ -n "$old_image_id" ]; then
-  echo "note: stopped legacy wuwaterm-bot container detected; leaving it untouched" >&2
-  echo "while upgrading wuwaterm-api (you can remove it manually with: docker rm wuwaterm-bot)" >&2
-fi
 old_api_image_id="$(docker inspect --format '{{.Image}}' wuwaterm-api 2>/dev/null || true)"
 old_api_running="$(capture_running_state wuwaterm-api)"
 old_api_ref="$(docker inspect --format '{{.Config.Image}}' wuwaterm-api 2>/dev/null || true)"
 
-# A deployment publishes code and data for wuwaterm-api; the legacy in-Core
-# bot is no longer managed here. Every refusal below happens before the
-# transaction is armed, before the builder runs and before any database or
-# service is touched.
+# A deployment publishes code and data for wuwaterm-api. Every refusal below
+# happens before the transaction is armed, before the builder runs and before
+# any database or service is touched.
 if [ "$old_pointer_present" -eq 1 ] && [ "$old_api_running" != "true" ]; then
   echo "refusing deployment: wuwaterm-api is not running, but $pointer_path" >&2
   echo "records a deployment. A host with no serving surface cannot be updated" >&2
@@ -1038,13 +1019,9 @@ set -- \
   --db-backup "$db_backup" \
   --old-db-sha "${old_db_hash:-none}" \
   --candidate-path "$candidate_path" \
-  --old-image-id none \
   --old-api-image-id "${old_api_image_id:-none}" \
-  --old-ref none \
   --old-api-ref "${old_api_ref:-none}" \
-  --old-bot-running false \
   --old-api-running "$old_api_running" \
-  --rollback-image-ref "$rollback_image_ref" \
   --rollback-api-image-ref "$rollback_api_image_ref" \
   --target-image-ref "$new_image_ref" \
   --target-image-id "$image_id" \
@@ -1102,8 +1079,7 @@ for state_file in chat_settings.json channel_replies.json; do
 done
 fail_if state
 
-# Start wuwaterm-api on the validated image; the retired legacy wuwaterm-bot
-# container is never created, stopped or started by this updater.
+# Start wuwaterm-api on the validated image.
 if [ "$target_api_running" = "true" ]; then
   WUWATERM_RUNTIME_IMAGE="$new_image_ref" compose up -d --no-build \
     --force-recreate wuwaterm-api
@@ -1261,9 +1237,6 @@ backup_retention_prune "$devices_backup_dir" 5 "$deployment_id" ||
 echo "deployment source commit: $source_commit"
 echo "deployment image id: $image_id"
 echo "deployment api surface: $api_surface_state"
-if [ -n "$old_image_id" ]; then
-  echo "deployment legacy bot: stopped (untouched; remove manually with: docker rm wuwaterm-bot)"
-fi
 echo "deployment image digest: $image_digest"
 echo "deployment database sha256: $db_hash"
 if [ "$kb_enabled" -eq 1 ]; then

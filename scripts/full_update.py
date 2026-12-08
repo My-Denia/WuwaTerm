@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# WUWATERM-LEGACY-ADMISSION-FINGERPRINT: v2
 """Durable journal, admission gate and recovery for full-data deployments."""
 
 from __future__ import annotations
@@ -66,7 +65,6 @@ CANDIDATE_RE = re.compile(r"^data/candidates/terms\.([0-9]{8}T[0-9]{6}Z-[0-9]+)\
 BACKUP_RE = re.compile(r"^data/deployment-backups/terms\.([0-9]{8}T[0-9]{6}Z-[0-9]+)\.([0-9a-f]{64})\.db$")
 KB_CANDIDATE_RE = re.compile(r"^data/candidates/knowledge\.([0-9]{8}T[0-9]{6}Z-[0-9]+)\.db$")
 KB_BACKUP_RE = re.compile(r"^data/deployment-backups/knowledge\.([0-9]{8}T[0-9]{6}Z-[0-9]+)\.([0-9a-f]{64})\.db$")
-ROLLBACK_REF_RE = re.compile(r"^wuwaterm-runtime:rollback-([0-9]{8}T[0-9]{6}Z-[0-9]+)$")
 ROLLBACK_API_REF_RE = re.compile(r"^wuwaterm-runtime:rollback-api-([0-9]{8}T[0-9]{6}Z-[0-9]+)$")
 
 JOURNAL_NAME = ".full-transaction.json"
@@ -81,9 +79,8 @@ JOURNAL_KEYS = {
     "schema_version", "transaction_id", "source_commit", "phase",
     "old_pointer_present", "old_pointer", "old_manifest_path",
     "db_backup", "old_db_sha256", "new_db_sha256", "candidate_path", "new_manifest_path",
-    "old_bot_image_id", "old_bot_ref", "old_bot_running",
     "old_api_image_id", "old_api_ref", "old_api_running",
-    "rollback_image_ref", "rollback_api_image_ref",
+    "rollback_api_image_ref",
     "target_image_ref", "target_image_id", "target_image_digest", "target_image_revision",
     "tool_hash", "updated_utc",
 }
@@ -320,20 +317,15 @@ def _validate_journal(payload: object) -> dict[str, Any]:
     )
     if payload["new_manifest_path"] != f".deployments/{source_commit}.json":
         raise FullUpdateError("invalid_full_journal")
-    for image_key, ref_key, running_key in (
-        ("old_bot_image_id", "old_bot_ref", "old_bot_running"),
-        ("old_api_image_id", "old_api_ref", "old_api_running"),
-    ):
-        image_id = _optional_image_id(payload[image_key])
-        ref = _surface_ref(payload[ref_key])
-        if type(payload[running_key]) is not bool or (image_id is None) != (ref is None) or (image_id is None and payload[running_key]):
-            raise FullUpdateError("invalid_full_journal")
-    for key, pattern in (("rollback_image_ref", ROLLBACK_REF_RE), ("rollback_api_image_ref", ROLLBACK_API_REF_RE)):
-        if type(payload[key]) is not str:
-            raise FullUpdateError("invalid_full_journal")
-        match = pattern.fullmatch(payload[key])
-        if match is None or match.group(1) != transaction_id:
-            raise FullUpdateError("invalid_full_journal")
+    image_id = _optional_image_id(payload["old_api_image_id"])
+    ref = _surface_ref(payload["old_api_ref"])
+    if type(payload["old_api_running"]) is not bool or (image_id is None) != (ref is None) or (image_id is None and payload["old_api_running"]):
+        raise FullUpdateError("invalid_full_journal")
+    if type(payload["rollback_api_image_ref"]) is not str:
+        raise FullUpdateError("invalid_full_journal")
+    match = ROLLBACK_API_REF_RE.fullmatch(payload["rollback_api_image_ref"])
+    if match is None or match.group(1) != transaction_id:
+        raise FullUpdateError("invalid_full_journal")
     if payload["target_image_ref"] != f"wuwaterm-runtime:{source_commit}":
         raise FullUpdateError("invalid_full_journal")
     _image_id(payload["target_image_id"])
@@ -632,13 +624,13 @@ def _preflight_journal_paths(journal: dict[str, Any]) -> None:
 def _preflight_old_manifest(journal: dict[str, Any], path: Path) -> str:
     payload = load_json_dict(path, FullUpdateError, "full_recovery_unresolved")
     image, database = payload.get("image"), payload.get("database")
-    recorded_ids = {journal[key] for key in ("old_bot_image_id", "old_api_image_id") if journal[key]}
+    recorded_id = journal["old_api_image_id"]
     if (
         payload.get("schema_version") != 1
         or payload.get("source_commit") != journal["old_pointer"]
         or not isinstance(image, dict)
         or image.get("revision") != journal["old_pointer"]
-        or (recorded_ids and image.get("id") not in recorded_ids)
+        or (recorded_id is not None and image.get("id") != recorded_id)
         or not isinstance(database, dict)
         or (journal["old_db_sha256"] is not None and database.get("sha256") != journal["old_db_sha256"])
     ):
@@ -848,10 +840,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     _image_id(args.target_image_id)
     if not args.target_image_digest or args.target_image_revision != source_commit:
         raise FullUpdateError("invalid_full_journal")
-    if (
-        args.rollback_image_ref != f"wuwaterm-runtime:rollback-{transaction_id}"
-        or args.rollback_api_image_ref != f"wuwaterm-runtime:rollback-api-{transaction_id}"
-    ):
+    if args.rollback_api_image_ref != f"wuwaterm-runtime:rollback-api-{transaction_id}":
         raise FullUpdateError("invalid_full_journal")
 
     old_pointer_present = args.old_pointer_present == "1"
@@ -879,27 +868,18 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             backup_re=KB_BACKUP_RE, candidate_re=KB_CANDIDATE_RE, require_new_sha=False,
         )
 
-    parsed_surfaces: list[tuple[str | None, str | None, bool]] = []
-    for image_arg, ref_arg, running_arg in (
-        (args.old_image_id, args.old_ref, args.old_bot_running),
-        (args.old_api_image_id, args.old_api_ref, args.old_api_running),
-    ):
-        image_id = None if image_arg == "none" else image_arg
-        reference = None if ref_arg == "none" else ref_arg
-        if image_id is None and reference is not None:
+    api_id = None if args.old_api_image_id == "none" else args.old_api_image_id
+    api_ref = None if args.old_api_ref == "none" else args.old_api_ref
+    if api_id is None and api_ref is not None:
+        raise FullUpdateError("invalid_full_journal")
+    if api_id is not None:
+        _image_id(api_id)
+        if api_ref is None or not api_ref or len(api_ref) > 200:
             raise FullUpdateError("invalid_full_journal")
-        if image_id is not None:
-            _image_id(image_id)
-            if reference is None or not reference or len(reference) > 200:
-                raise FullUpdateError("invalid_full_journal")
-        running = running_arg == "true"
-        if image_id is None and running:
-            raise FullUpdateError("invalid_full_journal")
-        parsed_surfaces.append((image_id, reference, running))
-    (bot_id, bot_ref, bot_running), (api_id, api_ref, api_running) = parsed_surfaces
+    api_running = args.old_api_running == "true"
+    if api_id is None and api_running:
+        raise FullUpdateError("invalid_full_journal")
 
-    if bot_running:
-        raise FullUpdateError("legacy_bot_running")
     if old_pointer_present and not api_running:
         raise FullUpdateError("no_serving_surface")
 
@@ -992,13 +972,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
         "new_db_sha256": new_db_sha,
         "candidate_path": args.candidate_path,
         "new_manifest_path": f".deployments/{source_commit}.json",
-        "old_bot_image_id": bot_id,
-        "old_bot_ref": bot_ref,
-        "old_bot_running": bot_running,
         "old_api_image_id": api_id,
         "old_api_ref": api_ref,
         "old_api_running": api_running,
-        "rollback_image_ref": args.rollback_image_ref,
         "rollback_api_image_ref": args.rollback_api_image_ref,
         "target_image_ref": args.target_image_ref,
         "target_image_id": args.target_image_id,
@@ -1189,13 +1165,9 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument("--kb-backup", default=None)
     prepare.add_argument("--old-kb-sha", default=None)
     prepare.add_argument("--kb-candidate-path", default=None)
-    prepare.add_argument("--old-image-id", required=True)
     prepare.add_argument("--old-api-image-id", required=True)
-    prepare.add_argument("--old-ref", required=True)
     prepare.add_argument("--old-api-ref", required=True)
-    prepare.add_argument("--old-bot-running", required=True, choices=["true", "false"])
     prepare.add_argument("--old-api-running", required=True, choices=["true", "false"])
-    prepare.add_argument("--rollback-image-ref", required=True)
     prepare.add_argument("--rollback-api-image-ref", required=True)
     prepare.add_argument("--target-image-ref", required=True)
     prepare.add_argument("--target-image-id", required=True)

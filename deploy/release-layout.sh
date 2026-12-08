@@ -1,5 +1,5 @@
-# Release layout helpers, sourced by deploy/vps-update.sh and
-# deploy/migrate-layout.sh. POSIX sh; the host is Linux, so GNU `mv -T` is used.
+# Release layout helpers, sourced by deploy/vps-update.sh. POSIX sh;
+# the host is Linux, so GNU `mv -T` is used.
 #
 #   <base>/releases/rN   one checkout per release (N counts up, never reused)
 #   <base>/current       symlink to releases/rN, switched only after the health check
@@ -168,19 +168,6 @@ release_handoff() {
   exec sh "$rh_dir/$rh_name/deploy/vps-update.sh" "$@"
 }
 
-# The migration leaves data, state and state-api in releases/r1 as links to the
-# shared directories, so containers created at the old paths keep resolving.
-# An update that passed recreated them on the shared paths.
-release_drop_compat() {
-  for rd_dir in "$1"/releases/r[1-9]*; do
-    for rd_name in data state state-api; do
-      if [ -L "$rd_dir/$rd_name" ] && [ "$(readlink "$rd_dir/$rd_name")" = "../../$rd_name" ]; then
-        rm -f "$rd_dir/$rd_name"
-      fi
-    done
-  done
-}
-
 # release_finish BASE NAME: called only after the updater's health check has
 # passed. Switch `current`, then prune. A failed prune is reported, not fatal:
 # the deployment is already committed.
@@ -189,7 +176,6 @@ release_finish() {
     echo "deployment committed, but $1/current could not be switched to $2" >&2
     return 1
   fi
-  release_drop_compat "$1"
   echo "deployment release: $2 (current), previous: $(cat "$1/releases/$2/.release-previous" 2>/dev/null || echo none)"
   release_prune "$1" || echo "warning: release pruning failed; releases were left in place" >&2
 }

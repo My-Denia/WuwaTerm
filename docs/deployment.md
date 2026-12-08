@@ -74,35 +74,6 @@ of the release it names, so it works unchanged in a fresh shell, and
 `WUWATERM_DEPLOY_ROOT` stays available for naming a checkout explicitly. The
 next update that passes removes the release.
 
-A host that still runs the old in-place checkout (`/opt/wuwaterm/current` as a
-directory holding its own `data/`, `.env` and `.deployments/`) moves with
-`deploy/migrate-layout.sh`:
-
-```bash
-sh deploy/migrate-layout.sh --dry-run /opt/wuwaterm   # prints every step and its undo, writes nothing
-sh deploy/migrate-layout.sh /opt/wuwaterm
-```
-
-It refuses unless the deployment lock is free, no runtime or full
-transaction journal is open, the checkout is clean and has this layout's
-scripts, and git ignores nothing in it but caches (anything else would be
-deleted with the release). It then renames the checkout to `releases/r1`,
-renames the shared state and `.env*` files up to `/opt/wuwaterm`, and creates
-`current`. Only renames inside one filesystem happen; nothing is copied and no
-container is touched. Until the containers are recreated, links inside
-`releases/r1` keep their old mount paths resolving (the first update that
-passes removes them), and `telegram/data` is repointed at
-`/opt/wuwaterm/data` (a link through `current` in any other form makes it
-refuse). Running it again changes nothing, and an interrupted run resumes: the
-two temporary links it builds beside `current` and `telegram/data` are renamed
-into place rather than followed, so a run that stopped between building one and
-renaming it reuses it instead of creating a link inside the release or data
-directory it already points at. The first update afterwards must be a full one
-(it recreates the API container, a pause of a few seconds): `--runtime-only` refuses
-while a container still mounts the old paths. Source-capsule recovery with
-`scripts/legacy_recovery.py` expects a checkout that holds its own state, so it
-does not apply to a release.
-
 `wuwaterm-api` reads that `.env` file through Compose `env_file`; the
 builder has no `env_file` at all, and `.env` is ignored and excluded from the
 image build context. What reaches the API container is narrowed by its own
@@ -886,13 +857,8 @@ The updater requires the release it deploys to be clean and at freshly fetched
 [Release layout](#release-layout)).
 It builds and moves `wuwaterm-api` to one immutable image, so the existing
 manifest's single source/image identity describes the Core API service. It does
-not build, stop, recreate, or start the legacy inline `wuwaterm-bot` container:
-if `wuwaterm-bot` is running, preflight refuses (`legacy_bot_running`) and
-directs the operator to migrate to standalone `WuwaTerm-Telegram`; if a stopped
-`wuwaterm-bot` container is still present, the updater leaves it untouched on
-its old image, prints a manual `docker rm wuwaterm-bot` cleanup hint, and
-continues upgrading `wuwaterm-api`. It does not change Telegram configuration
-or send a Telegram test message.
+not manage standalone `WuwaTerm-Telegram` configuration or send a Telegram test
+message.
 
 Admission requires an existing, consistent pointer, an immutable manifest, a
 running `wuwaterm-api`, and a read-only `/app/data` mount. A host where
@@ -1029,76 +995,6 @@ Recovery never restores or rewrites `terms.db`. If another process changed it,
 or the journal/image binding cannot be trusted, stop and resolve that condition
 before serving. Do not delete the journal, rewrite a manifest, or manually tag
 another image merely to make a precondition pass.
-
-### Retaining historical recovery source
-
-If a later source tree removes these legacy tools, retain a source capsule for
-each historical commit that may have an unfinished transaction. A core Python
-wheel does not contain the deployment scripts. From a trusted local Git
-repository containing the exact commit, create a capsule in a new directory:
-
-```bash
-python3 -I scripts/package_recovery_source.py --repository /path/to/repository \
-  --source-commit <full-commit-sha> --output /path/to/new-capsule
-```
-
-The archive covers the complete tracked tree; the Git bundle contains the
-selected commit and its reachable history. The manifest records the tree,
-file blobs and modes, SHA-256 digests, supported recovery kinds and their
-original tool fingerprints. An older runtime-only source can legitimately lack
-the later full-recovery tool; its full fingerprint is absent. The packager
-refuses protected deployment files in the tree or reachable history,
-symlinks and unsupported Git tree entries. It does not read `.env`, deployment
-state, ignored files, reflogs or unrelated refs. Preserve the capsule in trusted
-storage: its manifest is an integrity record, not authority to recover an
-arbitrary transaction. The trusted journal supplies the commit and tool hash.
-
-Keep copies of `scripts/legacy_recovery.py`, `scripts/deployment_admission.py`
-and `scripts/package_recovery_source.py` together outside the checkout before
-retiring them from that tree. For an existing runtime schema 1 or full schema 2
-journal, run the copied dispatcher with the real deployment root and the
-matching capsule. Without `--recover` it performs read-only preflight:
-
-```bash
-python3 -I /path/to/tools/legacy_recovery.py --root /path/to/deployment \
-  --capsule /path/to/capsule --kind runtime
-```
-
-Use `--kind full` for a full-data journal. After reviewing the preflight,
-repeat the command with `--recover` to acquire the existing shared lock,
-preserve the current clean source under `.deployments/legacy-source-return-*`,
-restore the exact journal commit in this same checkout, and invoke its original
-shell recovery entry. The selected journal kind must be supported by that exact
-source and match its recorded fingerprint. The shared lock remains held by Git
-while it writes the backup, imports objects or checks out source, even if the
-dispatcher is killed. The dispatcher leaves the checkout detached at that
-commit. The original recovery still decides whether the observed images,
-database, pointers and other state permit recovery; the capsule does not waive
-any of its checks. A dirty source tree, an overwrite of an untracked or ignored
-file, an unsupported journal, or a mismatch refuses the operation.
-
-The dispatcher checks for component metadata before taking the lock, again
-under the lock and after the historical checkout. Older source retains its
-original four-file tool fingerprint; source carrying the paired v2 marker
-also fingerprints `deployment_admission.py`. Existing journals and capsules
-are never rewritten to change their original fingerprint.
-
-The return directory contains a bundle and `return.json` identifying the
-previous commit and branch. Keep it until the source transition is settled.
-Before returning to that source, verify the backup against the separately
-recorded previous commit:
-
-```bash
-python3 -I /path/to/tools/package_recovery_source.py --verify \
-  --source-commit <previous-full-commit-sha> --output /path/to/return-directory
-```
-
-Any subsequent source switch must hold the same deployment lock, preserve the
-clean checkout and use a non-forced checkout in the same deployment root.
-This manual recovery tool does not integrate or deploy a new topology.
-
-This path activates reviewed runtime code; it does not prove a translation
-provider is reliable or establish the cause of an earlier LLM failure.
 
 ## State Migration
 

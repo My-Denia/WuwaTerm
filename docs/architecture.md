@@ -599,7 +599,7 @@ protocol.
 | SQLite terms DB | Missing/corrupt file | Startup/use fails when `TermService` cannot read; `/readyz` answers `503`; deploy keeps previous DB on failed promotion |
 | Credential store | Missing, deleted, locked, corrupt | `503` (store unusable), never `401` — a valid device is never told to re-pair because of a database hiccup |
 | Ingress route | Proxy down, route removed | Clients render an offline or timeout state; `wuwaterm-api` keeps running on loopback |
-| Docker / Compose | Image/build failure, wrong revision | `vps-update.sh` aborts before stop (and refuses preflight if legacy `wuwaterm-bot` is still running; a stopped `wuwaterm-bot` is left untouched with a manual `docker rm` hint), or rolls back image + DB + pointer for `wuwaterm-api` after failed post-promote steps |
+| Docker / Compose | Image/build failure, wrong revision | `vps-update.sh` aborts before stop, or rolls back image + DB + pointer for `wuwaterm-api` after failed post-promote steps |
 
 No automatic cross-region failover. Recovery is restart, restore from
 timestamped backups under `data/deployment-backups` (the newest five snapshots;

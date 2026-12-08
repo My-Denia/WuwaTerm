@@ -120,7 +120,6 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
         "scripts/runtime_update.py",
         "scripts/component_artifact.py",
         "scripts/install_probe.py",
-        "scripts/package_recovery_source.py",
     ):
         shutil.copy2(ROOT / name, root / name)
     (root / ".env").write_text("fixture=only\n", encoding="ascii")
@@ -226,10 +225,9 @@ def _writers(root: Path) -> list[list[str]]:
         "--source-commit", NEXT_COMMIT, "--old-pointer-present", "1",
         "--old-pointer", COMMIT, "--db-backup", "none", "--old-db-sha", "1" * 64,
         "--candidate-path", "data/candidates/terms.20260101T000000Z-1.db",
-        "--old-image-id", "sha256:" + "1" * 64, "--old-api-image-id", "sha256:" + "1" * 64,
-        "--old-ref", "fixture:old", "--old-api-ref", "fixture:old",
-        "--old-bot-running", "true", "--old-api-running", "true",
-        "--rollback-image-ref", "wuwaterm-runtime:rollback-20260101T000000Z-1",
+        "--old-api-image-id", "sha256:" + "1" * 64,
+        "--old-api-ref", "fixture:old",
+        "--old-api-running", "true",
         "--rollback-api-image-ref", "wuwaterm-runtime:rollback-api-20260101T000000Z-1",
         "--target-image-ref", "wuwaterm-runtime:" + NEXT_COMMIT,
         "--target-image-id", "sha256:" + "2" * 64,
@@ -534,7 +532,7 @@ def test_real_legacy_parent_can_call_manifest_child_during_active_phase(checkout
         "target_image_digest": image, "target_image_revision": NEXT_COMMIT,
         "old_pointer": COMMIT, "old_manifest_path": ".deployments/" + COMMIT + ".json",
         "old_image_ref": "fixture:old", "old_image_id": image,
-        "old_bot_present": True, "old_bot_running": True, "old_api_running": True,
+        "old_api_running": True,
         "rollback_image_ref": "wuwaterm-runtime:rollback-runtime-" + "a" * 12 + "-1",
         "db_sha256": "1" * 64, "db_stat": {"ino": 1, "size": 1, "mtime_ns": 1, "ctime_ns": 1},
         "tool_hash": "2" * 64,
