@@ -247,24 +247,31 @@ def test_write_guards_accept_equivalent_permissions_yaml():
     _assert_write_guards(_workflow_config(text))
 
 
+def _write_exe(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+def _bash(tmp_path: Path, script: str, *, env: dict[str, str] | None = None, **extra_env: str):
+    merged = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    if env is not None:
+        merged = {**env, "PATH": str(tmp_path) + os.pathsep + env.get("PATH", os.environ["PATH"])}
+    merged.update(extra_env)
+    return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=merged, text=True, capture_output=True, timeout=10)
+
+
 @pytest.mark.parametrize("remove_draft", [False, True])
 def test_backend_create_command_requires_draft(tmp_path, remove_draft):
     script = _step_run(_job_block("draft-release"), "Create the draft release")
     if remove_draft:
         script = script.replace("--draft ", "", 1)
-    gh = tmp_path / "gh"
-    gh.write_text("""#!/usr/bin/env python3
-import sys
-from pathlib import Path
-args = sys.argv[1:]
-if args[:2] != ['release', 'create'] or '--draft' not in args or '--draft=false' in args:
-    sys.exit(1)
-Path('draft-created').touch()
-""")
-    gh.chmod(0o755)
-    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True,
-        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-             "TAG": "v1.0.0", "TARGET_COMMIT": "a" * 40, "RUNNER_TEMP": str(tmp_path)})
+    _write_exe(
+        tmp_path / "gh",
+        "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        "if args[:2] != ['release', 'create'] or '--draft' not in args or '--draft=false' in args:\n    sys.exit(1)\n"
+        "Path('draft-created').touch()\n",
+    )
+    result = _bash(tmp_path, script, TAG="v1.0.0", TARGET_COMMIT="a" * 40, RUNNER_TEMP=str(tmp_path))
     assert (result.returncode == 0) == (not remove_draft), result.stderr
     assert (tmp_path / "draft-created").exists() == (not remove_draft)
 
@@ -306,32 +313,23 @@ def _step_run(block: str, name: str) -> str:
 
 
 def test_promotion_download_resolves_repository_without_a_checkout(tmp_path):
-    """The release runner starts outside Git; gh needs explicit repository context."""
-    gh = tmp_path / "gh"
-    gh.write_text("""#!/usr/bin/env python3
-import os
-import sys
-from pathlib import Path
-args = sys.argv[1:]
-if args[:2] != ['release', 'download']:
-    sys.exit(2)
-if '--repo' not in args and not os.environ.get('GH_REPO'):
-    print('fatal: not a git repository', file=sys.stderr)
-    sys.exit(1)
-dest = Path(args[args.index('--dir') + 1])
-dest.mkdir(parents=True, exist_ok=True)
-(dest / 'release-manifest.json').write_text('''{"dry_run":false,"tag":"v0.6.0","images":{"runtime":{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"builder":{"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}}''')
-""")
-    gh.chmod(0o755)
+    _write_exe(
+        tmp_path / "gh",
+        "#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        "if args[:2] != ['release', 'download']:\n    sys.exit(2)\n"
+        "if '--repo' not in args and not os.environ.get('GH_REPO'):\n"
+        "    print('fatal: not a git repository', file=sys.stderr)\n    sys.exit(1)\n"
+        "dest = Path(args[args.index('--dir') + 1])\ndest.mkdir(parents=True, exist_ok=True)\n"
+        "(dest / 'release-manifest.json').write_text('''{\"dry_run\":false,\"tag\":\"v0.6.0\","
+        "\"images\":{\"runtime\":{\"digest\":\"sha256:" + "a" * 64 + "\"},"
+        "\"builder\":{\"digest\":\"sha256:" + "b" * 64 + "\"}}}''')\n",
+    )
     block = _job_block("promote-images")
     step = _step_run(block, "Download the published release manifest")
-    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-           "TAG": "v0.6.0", "GH_TOKEN": "fixture"}
-    env.pop("GH_REPO", None)
+    env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
     if "GH_REPO: ${{ github.repository }}" in block:
         env["GH_REPO"] = "My-Denia/WuwaTerm"
-    result = subprocess.run(["bash", "-c", step], cwd=tmp_path, env=env,
-                            text=True, capture_output=True, timeout=10)
+    result = _bash(tmp_path, step, env=env, TAG="v0.6.0", GH_TOKEN="fixture")
     assert result.returncode == 0, result.stderr
 
 
@@ -438,20 +436,17 @@ def _stub_registry(tmp_path, *, tag="v0.5.1", old_version=None, multi=False):
             state["tags"][name + ":" + version.rsplit(".", 1)[0]] = previous[kind]
     (tmp_path / "staging").mkdir()
     (tmp_path / "staging/release-manifest.json").write_text(json.dumps(manifest))
-    docker = tmp_path / "docker"
-    docker.write_text(REGISTRY_STUB)
-    docker.chmod(0o755)
+    _write_exe(tmp_path / "docker", REGISTRY_STUB)
     return state, names, digests
 
 
 def _run_promotion(tmp_path, state, tag="v0.5.1"):
     state_path = tmp_path / "registry.json"
     state_path.write_text(json.dumps(state))
-    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-           "TAG": tag, "STUB_REGISTRY": str(state_path),
-           "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")}
-    result = subprocess.run(["bash", "-c", _promotion_script()], cwd=tmp_path,
-                            env=env, text=True, capture_output=True, timeout=10)
+    result = _bash(
+        tmp_path, _promotion_script(),
+        TAG=tag, STUB_REGISTRY=str(state_path), GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"),
+    )
     final = json.loads(state_path.read_text())
     assert final["reads"], "promotion did not execute registry inspections"
     return result, final
@@ -680,35 +675,27 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
     if case == "snapshot":
         audited.write_text(audited.read_text() + " ")
     (tmp_path / "remote.json").write_text(json.dumps(current))
-    gh = tmp_path / "gh"
-    gh.write_text("""#!/usr/bin/env python3
-import os, sys
-from pathlib import Path
-args = sys.argv[1:]
-if args[0] == 'api':
-    assert args[1] == 'https://api.github.com/repos/My-Denia/WuwaTerm/releases/123'
-    print(Path('remote.json').read_text())
-elif args[:2] == ['release', 'edit']:
-    assert args[2] == 'v0.6.1'
-    assert '--draft=false' in args and '--latest' in args and '--prerelease=false' in args
-    assert args[args.index('--repo') + 1] == 'My-Denia/WuwaTerm'
-    assert args[args.index('--target') + 1] == os.environ['reviewed_main_commit']
-    Path('published').touch()
-else:
-    sys.exit(3)
-""")
-    gh.chmod(0o755)
-    git = tmp_path / "git"
-    git.write_text('#!/bin/sh\nexit "$MOCK_TAG_STATUS"\n')
-    git.chmod(0o755)
-    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-           "NEXT_VERSION": tag, "reviewed_main_commit": source, "verify_dir": str(tmp_path),
-           "audited_snapshot_sha256": digest,
-           "MOCK_TAG_STATUS": "0" if case == "existing_tag" else "128" if case == "lookup_error" else "2"}
+    _write_exe(
+        tmp_path / "gh",
+        "#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        "if args[0] == 'api':\n"
+        "    assert args[1] == 'https://api.github.com/repos/My-Denia/WuwaTerm/releases/123'\n"
+        "    print(Path('remote.json').read_text())\n"
+        "elif args[:2] == ['release', 'edit']:\n"
+        "    assert args[2] == 'v0.6.1' and '--draft=false' in args and '--latest' in args and '--prerelease=false' in args\n"
+        "    assert args[args.index('--repo') + 1] == 'My-Denia/WuwaTerm'\n"
+        "    assert args[args.index('--target') + 1] == os.environ['reviewed_main_commit']\n"
+        "    Path('published').touch()\nelse:\n    sys.exit(3)\n",
+    )
+    _write_exe(tmp_path / "git", '#!/bin/sh\nexit "$MOCK_TAG_STATUS"\n')
+    extra = {
+        "NEXT_VERSION": tag, "reviewed_main_commit": source, "verify_dir": str(tmp_path),
+        "audited_snapshot_sha256": digest,
+        "MOCK_TAG_STATUS": "0" if case == "existing_tag" else "128" if case == "lookup_error" else "2",
+    }
     if case.startswith("optimized_"):
-        env["PYTHONOPTIMIZE"] = "1"
-    result = subprocess.run(["bash", "-c", _checklist_bash("# Publication guard:")],
-                            cwd=tmp_path, env=env, text=True, capture_output=True)
+        extra["PYTHONOPTIMIZE"] = "1"
+    result = _bash(tmp_path, _checklist_bash("# Publication guard:"), **extra)
     assert (result.returncode == 0) == (case in {"valid", "optimized_valid"}), result.stderr
     assert (tmp_path / "published").exists() == (case in {"valid", "optimized_valid"})
 
@@ -734,15 +721,15 @@ def test_draft_registry_guard_preserves_existing_minor_tag(tmp_path, case):
       esac
     }
 '''
-    env = {**os.environ, "NEXT_VERSION": "v0.6.1", "reviewed_main_commit": "a" * 40,
-           "verify_dir": str(tmp_path), "MOCK_SOURCE": "200 " + digest,
-           "MOCK_CASE": case, "MOCK_MINOR": previous}
-    result = subprocess.run(["bash", "-c", stub + _checklist_bash("# Draft registry guard:")],
-                            cwd=tmp_path, env=env, capture_output=True, text=True)
+    result = _bash(
+        tmp_path, stub + _checklist_bash("# Draft registry guard:"),
+        NEXT_VERSION="v0.6.1", reviewed_main_commit="a" * 40, verify_dir=str(tmp_path),
+        MOCK_SOURCE="200 " + digest, MOCK_CASE=case, MOCK_MINOR=previous,
+    )
     probes = (tmp_path / "probes").read_text().splitlines()
-    assert probes, "probe never ran"
+    assert probes
     if case in {"existing_minor", "first_minor"}:
-        assert len(probes) == 6, "both image repositories must be inspected"
+        assert len(probes) == 6
     assert (result.returncode == 0) == (case in {"existing_minor", "first_minor"}), result.stderr
 
 
@@ -752,8 +739,7 @@ def test_published_readback_downloads_fresh_bytes_and_preserves_draft(tmp_path, 
 
     source = "a" * 40
     data = {
-        "wuwaterm-0.6.1-py3-none-any.whl": "wheel bytes",
-        "wuwaterm-0.6.1.tar.gz": "sdist bytes",
+        "wuwaterm-0.6.1-py3-none-any.whl": "wheel bytes", "wuwaterm-0.6.1.tar.gz": "sdist bytes",
         "release-manifest.json": json.dumps({"tag": "v0.6.1", "source_commit": source, "dry_run": False}),
     }
     data["SHA256SUMS"] = "".join(
@@ -761,32 +747,26 @@ def test_published_readback_downloads_fresh_bytes_and_preserves_draft(tmp_path, 
         for name in ["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz"])
     for name, body in data.items():
         (tmp_path / name).write_text(body)
-    snapshot = {"assets": [{"name": name, "digest": "sha256:" + hashlib.sha256(body.encode()).hexdigest()}
-                           for name, body in data.items()]}
-    (tmp_path / "audited-release.json").write_text(json.dumps(snapshot))
+    (tmp_path / "audited-release.json").write_text(json.dumps({
+        "assets": [{"name": name, "digest": "sha256:" + hashlib.sha256(body.encode()).hexdigest()}
+                   for name, body in data.items()]
+    }))
     remote = dict(data)
     if changed:
         remote["release-manifest.json"] += " "
     (tmp_path / "remote-assets.json").write_text(json.dumps(remote))
-    gh = tmp_path / "gh"
-    gh.write_text("""#!/usr/bin/env python3
-import json, sys
-from pathlib import Path
-args = sys.argv[1:]
-assert args[:3] == ['release', 'download', 'v0.6.1']
-assert args[args.index('--repo') + 1] == 'My-Denia/WuwaTerm'
-root = Path(args[args.index('--dir') + 1])
-Path('download-dir').write_text(str(root))
-for name, body in json.loads(Path('remote-assets.json').read_text()).items():
-    target = root / name
-    assert not target.exists(), 'download refuses existing files without clobber'
-    target.write_text(body)
-""")
-    gh.chmod(0o755)
-    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-           "verify_dir": str(tmp_path), "NEXT_VERSION": "v0.6.1", "reviewed_main_commit": source}
-    result = subprocess.run(["bash", "-c", _checklist_bash("# Published artifact readback:")],
-                            cwd=tmp_path, env=env, text=True, capture_output=True)
+    _write_exe(
+        tmp_path / "gh",
+        "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        "assert args[:3] == ['release', 'download', 'v0.6.1'] and args[args.index('--repo') + 1] == 'My-Denia/WuwaTerm'\n"
+        "root = Path(args[args.index('--dir') + 1])\nPath('download-dir').write_text(str(root))\n"
+        "for name, body in json.loads(Path('remote-assets.json').read_text()).items():\n"
+        "    target = root / name\n    assert not target.exists()\n    target.write_text(body)\n",
+    )
+    result = _bash(
+        tmp_path, _checklist_bash("# Published artifact readback:"),
+        verify_dir=str(tmp_path), NEXT_VERSION="v0.6.1", reviewed_main_commit=source,
+    )
     assert (result.returncode == 0) == (not changed), result.stderr
     downloaded = Path((tmp_path / "download-dir").read_text())
     assert downloaded != tmp_path and downloaded.parent == tmp_path
@@ -799,54 +779,48 @@ for name, body in json.loads(Path('remote-assets.json').read_text()).items():
 @pytest.mark.parametrize("case", ["valid", "draft", "prerelease", "target", "tag_mismatch"])
 def test_post_publish_state_requires_stable_release_and_exact_source(tmp_path, case):
     source = "a" * 40
-    release = {"isDraft": case == "draft", "isPrerelease": case == "prerelease",
-               "tagName": "v0.6.1", "targetCommitish": "b" * 40 if case == "target" else source}
-    (tmp_path / "remote.json").write_text(json.dumps(release))
-    gh = tmp_path / "gh"
-    gh.write_text("""#!/usr/bin/env python3
-import sys
-from pathlib import Path
-args = sys.argv[1:]
-assert args[:3] == ['release', 'view', 'v0.6.1']
-assert args[args.index('--repo') + 1] == 'My-Denia/WuwaTerm'
-assert 'isPrerelease' in args[args.index('--json') + 1]
-print(Path('remote.json').read_text())
-""")
-    gh.chmod(0o755)
-    git = tmp_path / "git"
-    git.write_text('#!/bin/sh\nprintf "%s\\trefs/tags/v0.6.1\\n" "$MOCK_TAG_SHA"\n')
-    git.chmod(0o755)
-    env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-           "NEXT_VERSION": "v0.6.1", "reviewed_main_commit": source, "verify_dir": str(tmp_path),
-           "PYTHONOPTIMIZE": "1", "MOCK_TAG_SHA": "c" * 40 if case == "tag_mismatch" else source}
-    result = subprocess.run(["bash", "-c", _checklist_bash("# Published release state:")],
-                            cwd=tmp_path, env=env, text=True, capture_output=True)
+    (tmp_path / "remote.json").write_text(json.dumps({
+        "isDraft": case == "draft", "isPrerelease": case == "prerelease",
+        "tagName": "v0.6.1", "targetCommitish": "b" * 40 if case == "target" else source,
+    }))
+    _write_exe(
+        tmp_path / "gh",
+        "#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+        "assert args[:3] == ['release', 'view', 'v0.6.1'] and args[args.index('--repo') + 1] == 'My-Denia/WuwaTerm'\n"
+        "assert 'isPrerelease' in args[args.index('--json') + 1]\nprint(Path('remote.json').read_text())\n",
+    )
+    _write_exe(tmp_path / "git", '#!/bin/sh\nprintf "%s\\trefs/tags/v0.6.1\\n" "$MOCK_TAG_SHA"\n')
+    result = _bash(
+        tmp_path, _checklist_bash("# Published release state:"),
+        NEXT_VERSION="v0.6.1", reviewed_main_commit=source, verify_dir=str(tmp_path),
+        PYTHONOPTIMIZE="1", MOCK_TAG_SHA="c" * 40 if case == "tag_mismatch" else source,
+    )
     assert (result.returncode == 0) == (case == "valid"), result.stderr
 
 
 def test_release_resolves_epoch_from_control_before_exact_target_checkout(tmp_path):
     steps = _workflow_config()["jobs"]["preflight"]["steps"]
-    control = next(i for i, step in enumerate(steps) if step.get("with", {}).get("ref") == "${{ github.workflow_sha }}")
-    admission = next(i for i, step in enumerate(steps) if step.get("name") == "Runs on main accept only main source")
-    epoch = next(i for i, step in enumerate(steps) if step.get("name") == "Resolve source epoch from workflow control")
-    target = next(i for i, step in enumerate(steps) if step.get("with", {}).get("ref") == "${{ inputs.target_commit }}")
-    assert control < admission < epoch < target
-    assert steps[control]["with"]["fetch-depth"] == "0"
+    control = next(i for i, s in enumerate(steps) if s.get("with", {}).get("ref") == "${{ github.workflow_sha }}")
+    admission = next(i for i, s in enumerate(steps) if s.get("name") == "Runs on main accept only main source")
+    epoch = next(i for i, s in enumerate(steps) if s.get("name") == "Resolve source epoch from workflow control")
+    target = next(i for i, s in enumerate(steps) if s.get("with", {}).get("ref") == "${{ inputs.target_commit }}")
+    assert control < admission < epoch < target and steps[control]["with"]["fetch-depth"] == "0"
     assert 'test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"' in steps[admission]["run"]
     assert 'git merge-base --is-ancestor "$TARGET" origin/main' in steps[admission]["run"]
     assert steps[epoch]["run"] == 'python scripts/ci_source_epoch.py resolve "$TARGET" --workflow .github/workflows/ci.yml'
     assert steps[epoch]["env"]["TARGET"] == "${{ inputs.target_commit }}"
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-                    "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "fixture"], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "fixture"],
+        check=True,
+    )
     sha = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
     step = next(item for item in steps if item.get("id") == "commit")
     output = tmp_path / "output"
     for target_sha, succeeds in ((sha, True), ("0" * 40, False)):
-        result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True,
-                                env={**os.environ, "TARGET": target_sha, "GITHUB_OUTPUT": str(output)}, text=True)
+        result = _bash(tmp_path, step["run"], TARGET=target_sha, GITHUB_OUTPUT=str(output))
         assert (result.returncode == 0) == succeeds, result.stderr
     assert output.read_text() == f"source_commit={sha}\n"
 
@@ -854,10 +828,7 @@ def test_release_resolves_epoch_from_control_before_exact_target_checkout(tmp_pa
 @pytest.mark.parametrize("version,accepted", [("0.6.1", True), ("0.7.0.dev1", False), ("v1.2.3", False)])
 def test_release_dry_run_does_not_bypass_stable_version_check(tmp_path, version, accepted):
     (tmp_path / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
-    output = tmp_path / "output"
-    steps = _workflow_config()["jobs"]["preflight"]["steps"]
-    step = next(item for item in steps if item.get("id") == "versions")
+    step = next(item for item in _workflow_config()["jobs"]["preflight"]["steps"] if item.get("id") == "versions")
     assert "if" not in step
-    result = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, capture_output=True,
-                            env={**os.environ, "GITHUB_OUTPUT": str(output)}, text=True)
+    result = _bash(tmp_path, step["run"], GITHUB_OUTPUT=str(tmp_path / "output"))
     assert (result.returncode == 0) == accepted, result.stderr

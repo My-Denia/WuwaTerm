@@ -23,38 +23,35 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
-from test_deploy_scripts import NEW_IMAGE, OLD_COMMIT, OLD_IMAGE
-from scripts.deployment_manifest import build_manifest, publish_commit_pointer, write_manifest
-from test_full_deploy_recovery import (
-    API_ALT_IMAGE,
+from _deploy_harness import (
+    ALT_IMAGE as API_ALT_IMAGE,
     API_ROLLBACK_REF,
     BOT_ROLLBACK_REF,
-    JOURNAL_RELPATH,
+    FULL_JOURNAL as JOURNAL_RELPATH,
+    NEW_IMAGE,
+    OLD_COMMIT,
+    OLD_IMAGE,
     OLD_REF,
+    REPO as ROOT,
+    RUNTIME_JOURNAL,
+    ReleaseHost as Host,
     TXN,
-    _journal,
-    _plant,
-    _surface,
-    _write_full_fake_docker,
-    _write_full_fake_python,
+    file_digest as digest,
+    kill_process_group as kill_group,
+    run_locked_script,
+    surface as _surface,
+    wait_for_barrier,
 )
-from test_release_layout import Host
-
-ROOT = Path(__file__).resolve().parents[1]
-RUNTIME_JOURNAL = ".deployments/.runtime-transaction.json"
+from scripts.deployment_manifest import build_manifest, publish_commit_pointer, write_manifest
+from test_full_deploy_recovery import _journal, _plant
 
 
 def current_target(base: Path) -> str:
     return os.readlink(base / "current")
-
-
-def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def push_tool_change(host: Host) -> str:
@@ -130,19 +127,7 @@ def recover(host: Host, release: Path, mode: str, **extra: str) -> subprocess.Co
 
 
 def wait_for(path: Path, process: subprocess.Popen, what: str) -> None:
-    for _ in range(600):
-        if path.exists():
-            return
-        if process.poll() is not None:
-            pytest.fail(f"the updater exited before {what}")
-        time.sleep(0.05)
-    pytest.fail(f"{what} was never reached")
-
-
-def kill_group(process: subprocess.Popen) -> None:
-    os.killpg(process.pid, signal.SIGKILL)
-    process.communicate(timeout=30)
-    assert process.returncode == -signal.SIGKILL
+    wait_for_barrier(path, process, what, timeout=30.0)
 
 
 def stops(log: Path) -> list[str]:
@@ -184,17 +169,60 @@ def adopt_release_commit(host: Host) -> str:
 @pytest.fixture()
 def full_host(tmp_path):
     """The migrated release layout, with the per-surface fake daemon."""
-
     host = Host(tmp_path)
-    # The fake daemon and the wrapper interpreter live in the harness PATH
-    # directory, so the generators are given a root whose parent is it.
-    _write_full_fake_docker(host.fake_bin.parent / "install")
-    _write_full_fake_python(host.fake_bin.parent / "install")
     assert host.migrate().returncode == 0
     adopt_release_commit(host)
     _surface(host.base, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(host.base, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
     return host
+
+
+def _plant_rollback_state(
+    base: Path,
+    release: Path,
+    *,
+    old_pointer: str,
+    commit: str,
+    phase: str,
+    api_id: str = OLD_IMAGE,
+    running_image: str = NEW_IMAGE,
+    running_ref: str | None = None,
+    bot_running: bool = False,
+    promote_db: bool = True,
+) -> bytes:
+    old_bytes = (base / "data" / "terms.db").read_bytes()
+    new_bytes = (base / "data" / "candidate-seed.db").read_bytes()
+    old_hash = hashlib.sha256(old_bytes).hexdigest()
+    backup_rel = f"data/deployment-backups/terms.{TXN}.{old_hash}.db"
+    (base / backup_rel).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(base / "data" / "terms.db", base / backup_rel)
+    if promote_db:
+        (base / "data" / "terms.db").write_bytes(new_bytes)
+    ref = running_ref or f"wuwaterm-runtime:{commit}"
+    _surface(base, "bot", image=running_image if bot_running else OLD_IMAGE,
+             ref=ref if bot_running else OLD_REF, running=bot_running)
+    _surface(base, "api", image=running_image, ref=ref, running=True)
+    (base / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
+    (base / f"tag-{API_ROLLBACK_REF}").write_text(f"{api_id}\n", encoding="ascii")
+    _plant(
+        base,
+        _journal(
+            release,
+            phase=phase,
+            old_db_sha=old_hash,
+            db_backup=backup_rel,
+            old_pointer=old_pointer,
+            source_commit=commit,
+            new_db_sha=hashlib.sha256(new_bytes).hexdigest() if promote_db else "0" * 64,
+            candidate_rel=f"data/candidates/terms.{TXN}.db",
+            bot_id=OLD_IMAGE if api_id != OLD_IMAGE else None,
+            bot_ref=OLD_REF if api_id != OLD_IMAGE else None,
+            api_id=api_id,
+            bot_running=False,
+            api_running=True,
+        ),
+    )
+    return old_bytes
 
 
 def interrupted_full_deploy(host: Host, stage: str) -> str:
@@ -286,38 +314,12 @@ def test_a_rollback_keeps_current_on_the_serving_release(full_host):
     base = host.base
     old_pointer = host.head
     commit = push_tool_change(host)
-    # The failed candidate: the release the interrupted deployment created.
     assert create_release(host, commit) == "r2"
     release = base / "releases" / "r2"
-    old_bytes = (base / "data" / "terms.db").read_bytes()
-    new_bytes = (base / "data" / "candidate-seed.db").read_bytes()
-    old_hash = hashlib.sha256(old_bytes).hexdigest()
-    backup_rel = f"data/deployment-backups/terms.{TXN}.{old_hash}.db"
-    (base / backup_rel).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(base / "data" / "terms.db", base / backup_rel)
-    # The interruption: the database was promoted and the API runs the
-    # candidate, before the manifest and pointer were published.
-    (base / "data" / "terms.db").write_bytes(new_bytes)
-    _surface(base, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
-    _surface(base, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{commit}", running=True)
-    (base / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
-    (base / f"tag-{API_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
-    _plant(
-        base,
-        _journal(
-            release,
-            phase="started",
-            old_db_sha=old_hash,
-            db_backup=backup_rel,
-            old_pointer=old_pointer,
-            source_commit=commit,
-            new_db_sha=hashlib.sha256(new_bytes).hexdigest(),
-            candidate_rel=f"data/candidates/terms.{TXN}.db",
-        ),
+    old_bytes = _plant_rollback_state(
+        base, release, old_pointer=old_pointer, commit=commit, phase="started"
     )
 
-    # Recovery's own outcome line names the side it really settled, and it is
-    # the whole of stdout while the flag is in use.
     raw = _run_recovery_script(
         host, release, "full_update.py", "recover", "--settle-result"
     )
@@ -340,17 +342,8 @@ def test_a_rollback_keeps_current_on_the_serving_release(full_host):
 
 @pytest.fixture()
 def migrated_host(tmp_path):
-    """The release layout as `migrate-layout.sh` left it.
-
-    The migration records the in-place HEAD as r1's commit while the deployment
-    pointer keeps naming the commit that was deployed before it, so r1's marker
-    legitimately leads the pointer and a rollback restores a commit no release
-    carries.
-    """
-
+    """The release layout as `migrate-layout.sh` left it."""
     host = Host(tmp_path)
-    _write_full_fake_docker(host.fake_bin.parent / "install")
-    _write_full_fake_python(host.fake_bin.parent / "install")
     assert host.migrate().returncode == 0
     _surface(host.base, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(host.base, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
@@ -397,32 +390,16 @@ def test_a_per_surface_old_binding_is_settled_without_moving_current(
     commit = push_tool_change(host)
     assert create_release(host, commit) == "r2"
     release = base / "releases" / "r2"
-    old_bytes = (base / "data" / "terms.db").read_bytes()
-    old_hash = hashlib.sha256(old_bytes).hexdigest()
-    backup_rel = f"data/deployment-backups/terms.{TXN}.{old_hash}.db"
-    (base / backup_rel).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(base / "data" / "terms.db", base / backup_rel)
-    _surface(base, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
-    _surface(base, "api", image=API_ALT_IMAGE, ref=OLD_REF, running=True)
-    (base / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
-    (base / f"tag-{API_ROLLBACK_REF}").write_text(f"{API_ALT_IMAGE}\n", encoding="ascii")
-    _plant(
+    old_bytes = _plant_rollback_state(
         base,
-        _journal(
-            release,
-            phase="armed",
-            old_db_sha=old_hash,
-            db_backup=backup_rel,
-            old_pointer=old_pointer,
-            source_commit=commit,
-            new_db_sha="0" * 64,
-            candidate_rel=f"data/candidates/terms.{TXN}.db",
-            bot_id=OLD_IMAGE,
-            bot_ref=OLD_REF,
-            api_id=API_ALT_IMAGE,
-            bot_running=False,
-            api_running=True,
-        ),
+        release,
+        old_pointer=old_pointer,
+        commit=commit,
+        phase="armed",
+        api_id=API_ALT_IMAGE,
+        running_image=API_ALT_IMAGE,
+        running_ref=OLD_REF,
+        promote_db=False,
     )
 
     result = recover(host, release, "--recover-full")
@@ -601,35 +578,8 @@ def test_a_migrated_full_rollback_reports_success_without_switching_current(
     commit = push_tool_change(host)
     assert create_release(host, commit) == "r2"
     release = base / "releases" / "r2"
-    old_bytes = (base / "data" / "terms.db").read_bytes()
-    new_bytes = (base / "data" / "candidate-seed.db").read_bytes()
-    old_hash = hashlib.sha256(old_bytes).hexdigest()
-    backup_rel = f"data/deployment-backups/terms.{TXN}.{old_hash}.db"
-    (base / backup_rel).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(base / "data" / "terms.db", base / backup_rel)
-    # The interruption: the database and both surfaces already run the
-    # candidate, so recovery has to put the recorded old binding back.
-    (base / "data" / "terms.db").write_bytes(new_bytes)
-    _surface(
-        base, "bot", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{commit}", running=True
-    )
-    _surface(
-        base, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{commit}", running=True
-    )
-    (base / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
-    (base / f"tag-{API_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
-    _plant(
-        base,
-        _journal(
-            release,
-            phase="started",
-            old_db_sha=old_hash,
-            db_backup=backup_rel,
-            old_pointer=OLD_COMMIT,
-            source_commit=commit,
-            new_db_sha=hashlib.sha256(new_bytes).hexdigest(),
-            candidate_rel=f"data/candidates/terms.{TXN}.db",
-        ),
+    old_bytes = _plant_rollback_state(
+        base, release, old_pointer=OLD_COMMIT, commit=commit, phase="started", bot_running=True
     )
 
     result = recover(host, release, "--recover-full")
@@ -651,163 +601,78 @@ def migrated_runtime_host(tmp_path):
     return host
 
 
-def test_a_migrated_runtime_rollback_reports_success_without_switching_current(
-    migrated_runtime_host,
-):
-    """The same misalignment after a runtime-only rollback.
-
-    The runtime record restores the pointer it recorded, which is the commit
-    the in-place deployment published, not the commit the migrated release
-    carries. The rollout did roll back and the link does need no move.
-    """
-
-    host = migrated_runtime_host
-    base = host.base
-    _assert_the_marker_leads_the_pointer(host)
+def _run_runtime_failure(host: Host) -> None:
     push_tool_change(host)
     failed = subprocess.run(
         ["sh", str(host.current / "deploy" / "vps-update.sh"), "--runtime-only"],
-        cwd=base,
-        env={
-            **host.env,
-            "RUNTIME_FAKE_READINESS_FAIL": "1",
-            "RUNTIME_FAKE_ROLLBACK_START": "api",
-        },
-        text=True,
-        capture_output=True,
-        timeout=180,
-        check=False,
+        cwd=host.base,
+        env={**host.env, "RUNTIME_FAKE_READINESS_FAIL": "1", "RUNTIME_FAKE_ROLLBACK_START": "api"},
+        text=True, capture_output=True, timeout=180, check=False,
     )
     assert failed.returncode != 0
-    assert '"status": "unresolved"' in (base / RUNTIME_JOURNAL).read_text(
-        encoding="utf-8"
-    )
-    assert current_target(base) == "releases/r1"
+    assert '"status": "unresolved"' in (host.base / RUNTIME_JOURNAL).read_text(encoding="utf-8")
+    assert current_target(host.base) == "releases/r1"
 
+
+def test_a_migrated_runtime_rollback_reports_success_without_switching_current(migrated_runtime_host):
+    host = migrated_runtime_host
+    base = host.base
+    _assert_the_marker_leads_the_pointer(host)
+    _run_runtime_failure(host)
     result = recover(host, base / "releases" / "r2", "--recover-runtime")
-
     assert result.returncode == 0, result.stderr
-    assert '"status": "rolled_back"' in (base / RUNTIME_JOURNAL).read_text(
-        encoding="utf-8"
-    )
+    assert '"status": "rolled_back"' in (base / RUNTIME_JOURNAL).read_text(encoding="utf-8")
     assert current_target(base) == "releases/r1"
     assert (base / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
     assert "is not switched on a guess" in result.stderr
-
-    # A rolled-back runtime record stays closed: repeating the recovery is
-    # refused exactly as before, and the settlement never runs. This change
-    # added no idempotency to that path.
     again = recover(host, base / "releases" / "r2", "--recover-runtime")
-    assert again.returncode == 1
-    assert "no_recovery_needed" in again.stderr
-    assert current_target(base) == "releases/r1"
+    assert again.returncode == 1 and "no_recovery_needed" in again.stderr and current_target(base) == "releases/r1"
 
 
 def test_an_unprovable_binding_is_refused_without_moving_current(full_host):
     host = full_host
-    base = host.base
     interrupted_full_deploy(host, "after")
-    release = base / "releases" / "r2"
-    # A live database that no longer matches the published manifest: the
-    # pointer alone must never be taken as the answer.
-    with (base / "data" / "terms.db").open("ab") as stream:
+    with (host.base / "data" / "terms.db").open("ab") as stream:
         stream.write(b"drift")
-
-    result = recover(host, release, "--recover-full")
-
-    assert result.returncode == 1
-    assert current_target(base) == "releases/r1"
-    assert "could not be proven" in result.stderr
+    result = recover(host, host.base / "releases" / "r2", "--recover-full")
+    assert result.returncode == 1 and current_target(host.base) == "releases/r1" and "could not be proven" in result.stderr
 
 
-def test_a_pointer_this_release_did_not_publish_is_refused_and_named(full_host):
+@pytest.mark.parametrize("variant", ["stranger", "missing_marker", "fake_current_marker"])
+def test_unsettled_release_selection_refuses_stranger_or_mislabelled_release(full_host, variant):
     host = full_host
     base = host.base
     commit = interrupted_full_deploy(host, "after")
-    # An unrelated release, built at the commit that is still serving: it is a
-    # real checkout, it is clean, and it did not publish the pointer.
+    if variant == "missing_marker":
+        (base / "releases" / "r2" / ".release-commit").unlink()
+    elif variant == "fake_current_marker":
+        (base / "releases" / "r1" / ".release-commit").write_text(f"{commit}\n", encoding="ascii")
     assert create_release(host, host.head) == "r3"
-    stranger = base / "releases" / "r3"
 
-    refused = recover(host, stranger, "--recover-full")
-
-    assert refused.returncode == 1
-    assert current_target(base) == "releases/r1"
-    assert commit in refused.stderr
+    refused = recover(host, base / "releases" / "r3", "--recover-full")
+    assert refused.returncode == 1 and current_target(base) == "releases/r1"
     assert "run recovery from r2" in refused.stderr
-
-    # The release the pointer names still settles the link.
-    settled = recover(host, base / "releases" / "r2", "--recover-full")
-    assert settled.returncode == 0, settled.stderr
-    assert current_target(base) == "releases/r2"
+    if variant == "fake_current_marker":
+        assert "is current for" not in refused.stdout and "does not carry" in refused.stderr
+    else:
+        assert commit in refused.stderr
+        if variant == "missing_marker":
+            assert "--recover-runtime" not in refused.stderr
+        else:
+            settled = recover(host, base / "releases" / "r2", "--recover-full")
+            assert settled.returncode == 0 and current_target(base) == "releases/r2"
 
 
 def test_an_open_runtime_transaction_is_not_settled_by_the_full_entry(runtime_host):
-    host = runtime_host
-    base = host.base
-    push_tool_change(host)
-    # The runtime transaction cannot finish its own rollback, so its record
-    # stays open and the pointer may be anywhere in that transition. Nothing
-    # settles `current` from it.
-    failed = subprocess.run(
-        ["sh", str(host.current / "deploy" / "vps-update.sh"), "--runtime-only"],
-        cwd=base,
-        env={
-            **host.env,
-            "RUNTIME_FAKE_READINESS_FAIL": "1",
-            "RUNTIME_FAKE_ROLLBACK_START": "api",
-        },
-        text=True,
-        capture_output=True,
-        timeout=180,
-        check=False,
-    )
-    assert failed.returncode != 0
-    journal = (base / RUNTIME_JOURNAL).read_text(encoding="utf-8")
-    assert '"status": "unresolved"' in journal
-    assert current_target(base) == "releases/r1"
-
-    result = recover(host, base / "releases" / "r2", "--recover-full")
-
-    assert result.returncode == 1
-    assert "open runtime-only transaction" in result.stderr
-    assert current_target(base) == "releases/r1"
-
-
-def _write_runtime_tail_python(root: Path) -> None:
-    """A python3 wrapper that stops after the runtime transaction committed.
-
-    The real command runs first, so the record is in its committed state; the
-    wrapper then waits, which is the window in which the release link has not
-    been switched yet.
-    """
-
-    fake_python = root.parent / "bin" / "python3"
-    fake_python.write_text(
-        "#!/bin/sh\n"
-        "set -u\n"
-        f"real_python={sys.executable!r}\n"
-        "case \"$*\" in\n"
-        "  *'runtime_update.py --runtime-only'*)\n"
-        "    \"$real_python\" \"$@\"\n"
-        "    rc=$?\n"
-        "    if [ -n \"${RUNTIME_TAIL_BARRIER_FILE:-}\" ]; then\n"
-        "      printf ready > \"$RUNTIME_TAIL_BARRIER_FILE\"\n"
-        "      while [ ! -e \"${RUNTIME_TAIL_RELEASE_FILE:-/nonexistent}\" ]; do sleep 0.05; done\n"
-        "    fi\n"
-        "    exit \"$rc\"\n"
-        "    ;;\n"
-        "esac\n"
-        "exec \"$real_python\" \"$@\"\n",
-        encoding="utf-8",
-    )
-    fake_python.chmod(0o755)
+    _run_runtime_failure(runtime_host)
+    result = recover(runtime_host, runtime_host.base / "releases" / "r2", "--recover-full")
+    assert result.returncode == 1 and "open runtime-only transaction" in result.stderr
+    assert current_target(runtime_host.base) == "releases/r1"
 
 
 @pytest.fixture()
 def runtime_host(tmp_path):
     host = Host(tmp_path, runtime=True)
-    _write_runtime_tail_python(host.fake_bin.parent / "install")
     assert host.migrate().returncode == 0
     return host
 
@@ -924,120 +789,33 @@ def test_a_candidate_that_cannot_be_authenticated_never_moves_current(
     assert "no release" not in result.stderr
 
 
-def test_a_missing_marker_does_not_hide_the_release_that_carries_the_commit(
-    full_host,
-):
-    """The scan reads HEAD as well as the marker.
-
-    A checkout whose `.release-commit` was removed still holds the commit at
-    HEAD. Running the settlement from an unrelated release must name that one,
-    not report that no release carries the commit.
-    """
-
-    host = full_host
-    base = host.base
-    commit = interrupted_full_deploy(host, "after")
-    (base / "releases" / "r2" / ".release-commit").unlink()
-    assert create_release(host, host.head) == "r3"
-
-    refused = recover(host, base / "releases" / "r3", "--recover-full")
-
-    assert refused.returncode == 1
-    assert current_target(base) == "releases/r1"
-    assert commit in refused.stderr
-    assert "run recovery from r2" in refused.stderr
-    # A runtime record is always terminal for a second recovery here, so the
-    # hint names the mode that can settle it.
-    assert "--recover-runtime" not in refused.stderr
-
-
-def test_the_current_marker_alone_does_not_make_the_link_right(full_host):
-    """A marker is a label; the link is right only when the source matches.
-
-    Here `current` labels the deployed commit while its HEAD is still the
-    release before it - a checkout that cannot serve what the marker claims.
-    The settlement must not read that label as "already current" and stop: it
-    names the release whose source really carries the commit.
-    """
-
-    host = full_host
-    base = host.base
-    commit = interrupted_full_deploy(host, "after")
-    (base / "releases" / "r1" / ".release-commit").write_text(
-        f"{commit}\n", encoding="ascii"
-    )
-    # An unrelated release, so the candidate's own record is not the one the
-    # settlement is asked about.
-    assert create_release(host, host.head) == "r3"
-
-    refused = recover(host, base / "releases" / "r3", "--recover-full")
-
-    assert refused.returncode == 1
-    assert current_target(base) == "releases/r1"
-    assert "is current for" not in refused.stdout
-    assert "does not carry" in refused.stderr
-    assert "run recovery from r2" in refused.stderr
-
-
 def _write_outcome_mangling_python(fake_bin: Path, sed_expression: str) -> None:
-    """A python3 wrapper that corrupts the recovery command's outcome line.
-
-    The settlement reads that line from a separate process, so the boundary is
-    where a wrong or truncated answer can arrive. Only the recovery invocation
-    is piped through `sed`; every other call runs unchanged.
-    """
-
     assert "'" not in sed_expression
     fake_python = fake_bin / "python3"
     fake_python.write_text(
-        "#!/bin/sh\n"
-        "set -u\n"
+        "#!/bin/sh\nset -u\n"
         f"real_python={sys.executable!r}\n"
         'case "$*" in\n'
         "  *'full_update.py recover --settle-result'*)\n"
-        f"    \"$real_python\" \"$@\" | sed -e '{sed_expression}'\n"
-        "    exit 0\n"
-        "    ;;\n"
-        "esac\n"
+        f"    \"$real_python\" \"$@\" | sed -e '{sed_expression}'\n    exit 0\n    ;;\nesac\n"
         'exec "$real_python" "$@"\n',
         encoding="utf-8",
     )
     fake_python.chmod(0o755)
 
 
-@pytest.mark.parametrize(
-    ("expression", "expected", "why"),
-    [
-        (
-            "s/^settle-result.*/settle-result v1 kind=rolled-back pointer=absent/",
-            "not a result this settlement can act on",
-            "an unknown kind",
-        ),
-        (
-            "s/^settle-result.*/settle-result v1 kind=new-verified pointer=present:"
-            + "0" * 40
-            + "/",
-            "they disagree",
-            "a commit the pointer does not name",
-        ),
-        ("s/^settle-result.*/recovery done/", "not a result", "no outcome at all"),
-    ],
-)
-def test_an_outcome_the_settlement_cannot_act_on_is_refused(
-    full_host, expression, expected, why
-):
-    """Nothing moves on an outcome that is unknown or contradicts the pointer."""
-
+@pytest.mark.parametrize(("expression", "expected", "why"), [
+    ("s/^settle-result.*/settle-result v1 kind=rolled-back pointer=absent/", "not a result this settlement can act on", "an unknown kind"),
+    ("s/^settle-result.*/settle-result v1 kind=new-verified pointer=present:" + "0" * 40 + "/", "they disagree", "a commit the pointer does not name"),
+    ("s/^settle-result.*/recovery done/", "not a result", "no outcome at all"),
+])
+def test_an_outcome_the_settlement_cannot_act_on_is_refused(full_host, expression, expected, why):
     host = full_host
-    base = host.base
     interrupted_full_deploy(host, "after")
     _write_outcome_mangling_python(host.fake_bin, expression)
-
-    result = recover(host, base / "releases" / "r2", "--recover-full")
-
+    result = recover(host, host.base / "releases" / "r2", "--recover-full")
     assert result.returncode == 1, why
-    assert current_target(base) == "releases/r1"
-    assert expected in result.stderr
+    assert current_target(host.base) == "releases/r1" and expected in result.stderr
 
 
 def test_a_settlement_with_nothing_to_do_claims_no_recovery(full_host):
@@ -1131,29 +909,8 @@ def test_the_recovery_entry_also_settles_from_a_relative_invocation(full_host):
 
 
 def _run_recovery_script(host: Host, release: Path, script: str, *args: str):
-    """Run one recovery tool directly, under the deployment lock it requires.
-
-    The updater opens the lock on fd 9 and the tools inherit it, so a direct run
-    has to bind that descriptor itself - the same way `migrate-layout.sh` does.
-    """
-
-    return subprocess.run(
-        [
-            "sh",
-            "-c",
-            'set -eu\nexec 9>>"$1/.deployments/.deployment.lock"\nshift\nexec "$@"',
-            "sh",
-            str(host.base),
-            sys.executable,
-            str(release / "scripts" / script),
-            *args,
-        ],
-        cwd=release,
-        env=fresh_shell_env(host),
-        text=True,
-        capture_output=True,
-        timeout=120,
-        check=False,
+    return run_locked_script(
+        host.base, release, fresh_shell_env(host), release / "scripts" / script, *args, timeout=120
     )
 
 

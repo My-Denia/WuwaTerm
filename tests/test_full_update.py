@@ -25,6 +25,26 @@ from pathlib import Path
 
 import pytest
 
+from _deploy_harness import (
+    ALT_COMMIT,
+    ALT_IMAGE as ALT_RUNTIME_IMAGE_ID,
+    API_ROLLBACK_REF,
+    BOT_ROLLBACK_REF,
+    FULL_JOURNAL as JOURNAL_RELPATH,
+    NEW_COMMIT,
+    NEW_IMAGE,
+    OLD_COMMIT,
+    OLD_IMAGE,
+    OLD_REF,
+    REPO as ROOT,
+    TXN,
+    make_checkout,
+    run_deployment as _run_vps_update,
+    run_locked_script,
+    run_script,
+    surface as _surface,
+    terms_hash,
+)
 from scripts import full_update
 from scripts.deployment_manifest import (
     ManifestError,
@@ -35,33 +55,11 @@ from scripts.deployment_manifest import (
 )
 from scripts.verify_knowledge_db import main as verify_kb_main
 from scripts.verify_knowledge_db import verify_knowledge_database
-from test_deploy_scripts import (
-    NEW_COMMIT,
-    NEW_IMAGE,
-    OLD_COMMIT,
-    OLD_IMAGE,
-    _make_deploy_harness,
-    _run_vps_update,
-)
-from test_full_deploy_recovery import (
-    API_ROLLBACK_REF,
-    BOT_ROLLBACK_REF,
-    JOURNAL_RELPATH,
-    OLD_REF,
-    TXN,
-    _journal,
-    _plant,
-    _run_recover,
-    _surface,
-    _write_full_fake_docker,
-    _write_full_fake_python,
-)
+from test_full_deploy_recovery import _journal, _plant
 from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
 from wuwaterm.cli import main as cli_main
 from wuwaterm.knowledge_builder import build_knowledge_database
 from wuwaterm.knowledge_db import compute_terms_db_revision
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def _build_matching_kb(
@@ -86,11 +84,7 @@ def _augment_harness_with_kb(
     env_kb_value: str = "/app/data/knowledge.db",
     mismatch_candidate_kb: bool = False,
 ) -> dict[str, object]:
-    root, env, old_db_hash, new_db_hash = _make_deploy_harness(tmp_path)
-    shutil.copy2(
-        ROOT / "scripts" / "verify_knowledge_db.py",
-        root / "scripts" / "verify_knowledge_db.py",
-    )
+    root, env, old_db_hash, new_db_hash = make_checkout(tmp_path)
 
     synth_data = _build_synthetic_wutheringdata(tmp_path / "synth-wutheringdata")
     old_terms = root / "data" / "terms.db"
@@ -338,94 +332,51 @@ def test_vps_update_auto_manages_existing_knowledge_db_without_env_knob(tmp_path
     verify_knowledge_database(live_kb, terms_db_path=root / "data" / "terms.db")
 
 
-def test_vps_update_rejects_mismatched_candidate_kb_before_stopping_container(
-    tmp_path: Path,
-):
-    ctx = _augment_harness_with_kb(
-        tmp_path,
-        enable_in_env=True,
-        seed_old_kb=True,
-        mismatch_candidate_kb=True,
-    )
-    root: Path = ctx["root"]  # type: ignore[assignment]
-    env: dict[str, str] = ctx["env"]  # type: ignore[assignment]
+def _assert_rollback_kept_old(root: Path, ctx: dict[str, object], *, check_kb: bool = True) -> None:
     live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-
-    result = _run_vps_update(root, env)
-
-    assert result.returncode != 0
-    assert "terms_db_revision mismatch" in result.stderr
-    # Live DBs, pointer, and running container were NEVER touched.
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == ctx["old_db_hash"]
-    assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == ctx["old_kb_hash"]
+    assert terms_hash(root) == ctx["old_db_hash"]
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
     assert (root / "running-image").read_text(encoding="ascii").strip() == OLD_IMAGE
     assert not (root / JOURNAL_RELPATH).exists()
+    if check_kb:
+        assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == ctx["old_kb_hash"]
+        verify_knowledge_database(live_kb, terms_db_path=root / "data" / "terms.db")
+
+
+def test_vps_update_rejects_mismatched_candidate_kb_before_stopping_container(tmp_path: Path):
+    ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=True, mismatch_candidate_kb=True)
+    root, env = ctx["root"], ctx["env"]
+    result = _run_vps_update(root, env)
+    assert result.returncode != 0 and "terms_db_revision mismatch" in result.stderr
+    _assert_rollback_kept_old(root, ctx)
     docker_lines = (root / "docker.log").read_text(encoding="utf-8").splitlines()
-    assert not any("stop wuwaterm" in line for line in docker_lines)
-    assert not any("up -d" in line for line in docker_lines)
+    assert not any("stop wuwaterm" in line or "up -d" in line for line in docker_lines)
 
 
-@pytest.mark.parametrize("failure_step", ("smoke", "manifest", "pointer"))
+@pytest.mark.parametrize(("seed_old_kb", "env_key", "env_val", "expected_rc", "err_match"), [
+    (True, "WUWATERM_FAIL_STEP", "smoke", 97, None),
+    (True, "WUWATERM_FAIL_STEP", "manifest", 97, None),
+    (True, "WUWATERM_FAIL_STEP", "pointer", 97, None),
+    (True, "FAKE_POST_PROMOTE_VERIFY_KB_FAIL", "1", None, "injected post-promote verify-kb failure"),
+    (False, "WUWATERM_FAIL_STEP", "smoke", 97, None),
+])
 def test_vps_update_post_promote_failure_rolls_back_both_terms_and_kb(
-    tmp_path: Path, failure_step: str
+    tmp_path: Path, seed_old_kb, env_key, env_val, expected_rc, err_match
 ):
-    ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=True)
+    ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=seed_old_kb)
     root: Path = ctx["root"]  # type: ignore[assignment]
-    env: dict[str, str] = dict(ctx["env"])  # type: ignore[arg-type]
+    env = {**dict(ctx["env"]), env_key: env_val}  # type: ignore[arg-type]
     live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-    env["WUWATERM_FAIL_STEP"] = failure_step
-
     result = _run_vps_update(root, env)
-
-    assert result.returncode == 97, result.stdout + result.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == ctx["old_db_hash"]
-    assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == ctx["old_kb_hash"]
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert (root / "running-image").read_text(encoding="ascii").strip() == OLD_IMAGE
-    assert not (root / JOURNAL_RELPATH).exists()
-    verify_knowledge_database(live_kb, terms_db_path=root / "data" / "terms.db")
-
-
-def test_vps_update_post_promote_builder_verify_kb_failure_rolls_back_both(
-    tmp_path: Path,
-):
-    ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=True)
-    root: Path = ctx["root"]  # type: ignore[assignment]
-    env: dict[str, str] = dict(ctx["env"])  # type: ignore[arg-type]
-    live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-    env["FAKE_POST_PROMOTE_VERIFY_KB_FAIL"] = "1"
-
-    result = _run_vps_update(root, env)
-
-    assert result.returncode != 0
-    assert "injected post-promote verify-kb failure" in result.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == ctx["old_db_hash"]
-    assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == ctx["old_kb_hash"]
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert (root / "running-image").read_text(encoding="ascii").strip() == OLD_IMAGE
-    assert not (root / JOURNAL_RELPATH).exists()
-    verify_knowledge_database(live_kb, terms_db_path=root / "data" / "terms.db")
-
-
-def test_vps_update_post_promote_failure_cleans_up_new_kb_when_none_existed(
-    tmp_path: Path,
-):
-    ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=False)
-    root: Path = ctx["root"]  # type: ignore[assignment]
-    env: dict[str, str] = dict(ctx["env"])  # type: ignore[arg-type]
-    live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-    assert not live_kb.exists()
-    env["WUWATERM_FAIL_STEP"] = "smoke"
-
-    result = _run_vps_update(root, env)
-
-    assert result.returncode == 97, result.stdout + result.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == ctx["old_db_hash"]
-    assert not live_kb.exists()
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert (root / "running-image").read_text(encoding="ascii").strip() == OLD_IMAGE
-    assert not (root / JOURNAL_RELPATH).exists()
+    if expected_rc is not None:
+        assert result.returncode == expected_rc, result.stdout + result.stderr
+    else:
+        assert result.returncode != 0
+    if err_match:
+        assert err_match in result.stderr
+    if not seed_old_kb:
+        assert not live_kb.exists()
+    _assert_rollback_kept_old(root, ctx, check_kb=seed_old_kb)
 
 
 def test_recover_full_rolls_back_and_confirms_paired_terms_and_kb(tmp_path: Path):
@@ -433,8 +384,6 @@ def test_recover_full_rolls_back_and_confirms_paired_terms_and_kb(tmp_path: Path
     root: Path = ctx["root"]  # type: ignore[assignment]
     env: dict[str, str] = ctx["env"]  # type: ignore[assignment]
     live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-    _write_full_fake_docker(root)
-    _write_full_fake_python(root)
     _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
     (root / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
@@ -474,9 +423,9 @@ def test_recover_full_rolls_back_and_confirms_paired_terms_and_kb(tmp_path: Path
     }
     _plant(root, payload)
 
-    rec = _run_recover(root, env)
+    rec = run_script(root, env, "--recover-full")
     assert rec.returncode == 0, rec.stdout + rec.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_db_hash
+    assert terms_hash(root) == old_db_hash
     assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == old_kb_hash
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
     assert not (root / JOURNAL_RELPATH).exists()
@@ -507,10 +456,10 @@ def test_recover_full_rolls_back_and_confirms_paired_terms_and_kb(tmp_path: Path
     payload["phase"] = "committed"
     _plant(root, payload)
 
-    confirm = _run_recover(root, env)
+    confirm = run_script(root, env, "--recover-full")
     assert confirm.returncode == 0, confirm.stdout + confirm.stderr
     assert "confirmed on the new binding" in confirm.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == new_db_hash
+    assert terms_hash(root) == new_db_hash
     assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == new_kb_hash
     assert not (root / JOURNAL_RELPATH).exists()
 
@@ -518,7 +467,7 @@ def test_recover_full_rolls_back_and_confirms_paired_terms_and_kb(tmp_path: Path
 def test_single_db_flow_remains_fully_compatible_when_kb_disabled_and_absent(
     tmp_path: Path,
 ):
-    root, env, _old_hash, new_hash = _make_deploy_harness(tmp_path)
+    root, env, _old_hash, new_hash = make_checkout(tmp_path)
     assert not (root / "data" / "knowledge.db").exists()
 
     result = _run_vps_update(root, env)
@@ -622,26 +571,7 @@ def _mutate_kb_inplace(kb_path: Path) -> str:
 def _run_full_update_locked(
     root: Path, env: dict[str, str], *args: str
 ) -> subprocess.CompletedProcess[str]:
-    import sys
-
-    lock_file = root / ".deployments" / ".deployment.lock"
-    return subprocess.run(
-        [
-            "sh",
-            "-c",
-            'lock="$1"; py="$2"; shift 2; exec 9>>"$lock"; flock -n 9; exec "$py" -B scripts/full_update.py "$@"',
-            "full-update-lock",
-            str(lock_file),
-            sys.executable,
-            *args,
-        ],
-        cwd=root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
+    return run_locked_script(root, root, env, root / "scripts" / "full_update.py", *args)
 
 
 def _run_resolve_kb_locked(root: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -658,268 +588,141 @@ def test_full_update_resolve_kb_rejects_old_manifest_kb_drift_before_candidates_
     live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
     _bind_old_manifest_with_kb(root, live_kb)
 
-    if drift_mode == "in_place_rebuild":
+    if drift_mode in ("in_place_rebuild", "disabled_after_drift"):
         _mutate_kb_inplace(live_kb)
-    elif drift_mode == "disabled_after_drift":
-        _mutate_kb_inplace(live_kb)
-        env_file = root / ".env"
-        env_file.write_text("TELEGRAM_BOT_TOKEN=x\nWUWATERM_API_KNOWLEDGE_DB_PATH=\n", encoding="utf-8")
-        env_file.chmod(0o600)
-    else:  # env_path_differs
+    else:
         alt_kb = root / "data" / "kb" / "alt.db"
         alt_kb.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(live_kb, alt_kb)
-        env_file = root / ".env"
-        env_file.write_text(
-            "TELEGRAM_BOT_TOKEN=x\nWUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/kb/alt.db\n",
-            encoding="utf-8",
-        )
-        env_file.chmod(0o600)
+    if drift_mode != "in_place_rebuild":
+        kb_val = "" if drift_mode == "disabled_after_drift" else "/app/data/kb/alt.db"
+        (root / ".env").write_text(f"TELEGRAM_BOT_TOKEN=x\nWUWATERM_API_KNOWLEDGE_DB_PATH={kb_val}\n", encoding="utf-8")
+        (root / ".env").chmod(0o600)
 
-    # 1. Direct resolve-kb: stdout must stay empty, stderr carries error and hint.
     direct = _run_resolve_kb_locked(root, env)
-    assert direct.returncode != 0
-    assert direct.stdout == ""
-    assert "knowledge_database_drift" in direct.stderr
+    assert direct.returncode != 0 and direct.stdout == "" and "knowledge_database_drift" in direct.stderr
 
-    # 2. Full vps-update.sh: exits before creating candidates, backups, journal, or rollback handler.
     result = _run_vps_update(root, env)
-    assert result.returncode != 0
-    assert "knowledge_database_drift" in result.stderr
-    assert "restoring previous database" not in result.stderr
+    assert result.returncode != 0 and "knowledge_database_drift" in result.stderr and "restoring previous database" not in result.stderr
     assert not (root / JOURNAL_RELPATH).exists()
-    candidates = list((root / "data" / "candidates").glob("*")) if (root / "data" / "candidates").exists() else []
-    backups = list((root / "data" / "deployment-backups").glob("*")) if (root / "data" / "deployment-backups").exists() else []
-    assert candidates == []
-    assert backups == []
-    docker_log = (root / "docker.log").read_text(encoding="utf-8") if (root / "docker.log").exists() else ""
-    assert "stop wuwaterm-api" not in docker_log
-    assert "up -d" not in docker_log
+    assert not any((root / "data" / sub).exists() and list((root / "data" / sub).glob("*")) for sub in ("candidates", "deployment-backups"))
+    dlog = (root / "docker.log").read_text(encoding="utf-8") if (root / "docker.log").exists() else ""
+    assert "stop wuwaterm-api" not in dlog and "up -d" not in dlog
     actions = (root / "actions.log").read_text(encoding="utf-8") if (root / "actions.log").exists() else ""
-    assert "rollback-clear" not in actions
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    assert "rollback-clear" not in actions and (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
 
 
-def test_full_update_prepare_rechecks_kb_drift_during_build_and_retains_candidates_and_backups(
-    tmp_path: Path,
-):
+def test_full_update_prepare_rechecks_kb_drift_during_build_and_retains_candidates_and_backups(tmp_path: Path):
     ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=True)
     root: Path = ctx["root"]  # type: ignore[assignment]
     env: dict[str, str] = dict(ctx["env"])  # type: ignore[arg-type]
-    live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
-    _bind_old_manifest_with_kb(root, live_kb)
+    _bind_old_manifest_with_kb(root, ctx["live_kb"])  # type: ignore[arg-type]
 
-    # Inject a KB mutation AFTER resolve-kb passes (during the build-kb step in fake docker).
     fake_docker = root.parent / "bin" / "docker"
     docker_text = fake_docker.read_text(encoding="utf-8")
     assert "*'build-kb --atomic'*)" in docker_text
-    docker_text = docker_text.replace(
-        "*'build-kb --atomic'*)\n",
-        "*'build-kb --atomic'*)\n"
-        '    python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); '
-        "c.execute(\\\"INSERT OR REPLACE INTO kb_metadata(key,value) VALUES ('mid_build','1')\\\"); "
-        'c.commit(); c.close()" "$FAKE_DEPLOY_ROOT/data/knowledge.db"\n',
-        1,
+    fake_docker.write_text(
+        docker_text.replace(
+            "*'build-kb --atomic'*)\n",
+            "*'build-kb --atomic'*)\n"
+            '    python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); '
+            "c.execute(\\\"INSERT OR REPLACE INTO kb_metadata(key,value) VALUES ('mid_build','1')\\\"); "
+            'c.commit(); c.close()" "$FAKE_DEPLOY_ROOT/data/knowledge.db"\n',
+            1,
+        ),
+        encoding="utf-8",
     )
-    fake_docker.write_text(docker_text, encoding="utf-8")
     fake_docker.chmod(0o755)
 
     result = _run_vps_update(root, env)
-
-    assert result.returncode != 0
-    assert "knowledge_database_drift" in result.stderr
-    # API container was never stopped or restarted and no full journal was written.
+    assert result.returncode != 0 and "knowledge_database_drift" in result.stderr
     assert not (root / JOURNAL_RELPATH).exists()
-    docker_log = (root / "docker.log").read_text(encoding="utf-8")
-    assert "stop wuwaterm-api" not in docker_log
-    assert "up -d" not in docker_log
+    dlog = (root / "docker.log").read_text(encoding="utf-8")
+    assert "stop wuwaterm-api" not in dlog and "up -d" not in dlog
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == ctx["old_db_hash"]
-    # Explicit contract: candidates and backups generated before `prepare` are RETAINED on disk.
-    term_candidates = list((root / "data" / "candidates").glob("terms.*.db"))
-    kb_candidates = list((root / "data" / "candidates").glob("knowledge.*.db"))
-    term_backups = list((root / "data" / "deployment-backups").glob("terms.*.db"))
-    kb_backups = list((root / "data" / "deployment-backups").glob("knowledge.*.db"))
-    assert len(term_candidates) == 1
-    assert len(kb_candidates) == 1
-    assert len(term_backups) == 1
-    assert len(kb_backups) == 1
+    for folder, pat in (("candidates", "terms.*.db"), ("candidates", "knowledge.*.db"),
+                        ("deployment-backups", "terms.*.db"), ("deployment-backups", "knowledge.*.db")):
+        assert len(list((root / "data" / folder).glob(pat))) == 1
 
 
 @pytest.mark.parametrize("exit_path", ["rebind_current_kb", "explicit_disable_kb"])
-def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_recovery(
-    tmp_path: Path, exit_path: str
-):
-    """Prove both documented exits from old-manifest KB drift work end-to-end,
-    including crash recovery on the subsequent full-update."""
-    from test_runtime_only_deploy import (
-        ALT_COMMIT,
-        ALT_RUNTIME_IMAGE_ID,
-        OLD_RUNTIME_IMAGE_ID,
-        _run_runtime,
-        _write_runtime_fake_docker,
-    )
-
+def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_recovery(tmp_path: Path, exit_path: str):
     ctx = _augment_harness_with_kb(tmp_path, enable_in_env=True, seed_old_kb=True)
     root: Path = ctx["root"]  # type: ignore[assignment]
     env: dict[str, str] = dict(ctx["env"])  # type: ignore[arg-type]
     live_kb: Path = ctx["live_kb"]  # type: ignore[assignment]
     (root / "state-api").mkdir(exist_ok=True)
-    _bind_old_manifest_with_kb(root, live_kb, image_id=OLD_RUNTIME_IMAGE_ID)
+    _bind_old_manifest_with_kb(root, live_kb, image_id=OLD_IMAGE)
 
-    # Drift KB in place (e.g. operator rebuilt KB against existing terms.db).
     rebuilt_kb_sha = _mutate_kb_inplace(live_kb)
     if exit_path == "explicit_disable_kb":
-        env_file = root / ".env"
-        env_file.write_text("TELEGRAM_BOT_TOKEN=x\nWUWATERM_API_KNOWLEDGE_DB_PATH=\n", encoding="utf-8")
-        env_file.chmod(0o600)
+        (root / ".env").write_text("TELEGRAM_BOT_TOKEN=x\nWUWATERM_API_KNOWLEDGE_DB_PATH=\n", encoding="utf-8")
+        (root / ".env").chmod(0o600)
 
-    # Direct full-update is refused by resolve-kb in BOTH cases.
     direct_refusal = _run_resolve_kb_locked(root, env)
-    assert direct_refusal.returncode != 0
-    assert "knowledge_database_drift" in direct_refusal.stderr
+    assert direct_refusal.returncode != 0 and "knowledge_database_drift" in direct_refusal.stderr
 
-    # Step 1: Run runtime-only on a NEW commit (ALT_COMMIT) to publish a manifest matching current state.
-    _write_runtime_fake_docker(root)
-    fake_git = root.parent / "bin" / "git"
-    fake_git.write_text(
-        "#!/bin/sh\n"
-        "set -eu\n"
-        "case \"$*\" in\n"
-        "  'fetch --quiet origin main:refs/remotes/origin/main') exit 0 ;;\n"
-        "  'status --porcelain --untracked-files=all') exit 0 ;;\n"
-        "  'rev-parse HEAD') printf '%s\\n' \"${RUNTIME_FAKE_HEAD_COMMIT:?}\"; exit 0 ;;\n"
-        "  'rev-parse refs/remotes/origin/main') printf '%s\\n' \"${RUNTIME_FAKE_REMOTE_COMMIT:?}\"; exit 0 ;;\n"
-        "esac\n"
-        "exit 2\n",
-        encoding="utf-8",
-    )
-    fake_git.chmod(0o755)
-    env["RUNTIME_FAKE_HEAD_COMMIT"] = ALT_COMMIT
-    env["RUNTIME_FAKE_REMOTE_COMMIT"] = ALT_COMMIT
-
-    rebind = _run_runtime(root, env)
-    assert rebind.returncode == 0, rebind.stdout + rebind.stderr
+    env.update({"PYTHONPATH": "", "RUNTIME_FAKE_HEAD_COMMIT": ALT_COMMIT, "RUNTIME_FAKE_REMOTE_COMMIT": ALT_COMMIT})
+    assert run_script(root, env, "--runtime-only").returncode == 0
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{ALT_COMMIT}\n"
     alt_manifest = json.loads((root / ".deployments" / f"{ALT_COMMIT}.json").read_text(encoding="utf-8"))
-    if exit_path == "rebind_current_kb":
-        assert alt_manifest["knowledge_database"]["sha256"] == rebuilt_kb_sha
-    else:
-        assert "knowledge_database" not in alt_manifest
+    assert (alt_manifest["knowledge_database"]["sha256"] == rebuilt_kb_sha) if exit_path == "rebind_current_kb" else ("knowledge_database" not in alt_manifest)
 
-    # Step 2: Now resolve-kb passes on the next commit (NEW_COMMIT)!
-    env["RUNTIME_FAKE_HEAD_COMMIT"] = NEW_COMMIT
-    env["RUNTIME_FAKE_REMOTE_COMMIT"] = NEW_COMMIT
+    env.update({"RUNTIME_FAKE_HEAD_COMMIT": NEW_COMMIT, "RUNTIME_FAKE_REMOTE_COMMIT": NEW_COMMIT})
     resolved = _run_resolve_kb_locked(root, env)
-    assert resolved.returncode == 0, resolved.stderr
-    if exit_path == "rebind_current_kb":
-        assert resolved.stdout.strip() == "data/knowledge.db"
-    else:
-        assert resolved.stdout.strip() == ""
+    assert resolved.returncode == 0
+    assert resolved.stdout.strip() == ("data/knowledge.db" if exit_path == "rebind_current_kb" else "")
 
-    # Step 3: Run the real `scripts/full_update.py prepare` + `mark --phase started`
-    # path from ALT_COMMIT -> NEW_COMMIT, simulate crash after promoting live DB(s)
-    # and starting the new API container, and verify `--recover-full` restores ALT_COMMIT.
-    _write_full_fake_docker(root)
-    _write_full_fake_python(root)
     _surface(root, "bot", image=ALT_RUNTIME_IMAGE_ID, ref=f"wuwaterm-runtime:{ALT_COMMIT}", running=False)
     _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
     (root / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{ALT_RUNTIME_IMAGE_ID}\n", encoding="ascii")
     (root / f"tag-{API_ROLLBACK_REF}").write_text(f"{ALT_RUNTIME_IMAGE_ID}\n", encoding="ascii")
 
-    old_db_hash = str(ctx["old_db_hash"])
-    new_db_hash = str(ctx["new_db_hash"])
-    db_backup_rel = f"data/deployment-backups/terms.{TXN}.{old_db_hash}.db"
-    db_candidate_rel = f"data/candidates/terms.{TXN}.db"
+    old_db_hash, new_db_hash = str(ctx["old_db_hash"]), str(ctx["new_db_hash"])
+    db_backup_rel, db_candidate_rel = f"data/deployment-backups/terms.{TXN}.{old_db_hash}.db", f"data/candidates/terms.{TXN}.db"
     (root / db_backup_rel).parent.mkdir(parents=True, exist_ok=True)
     (root / db_candidate_rel).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(root / "data" / "terms.db", root / db_backup_rel)
     shutil.copy2(root / "data" / "candidate-seed.db", root / db_candidate_rel)
 
     prepare_args = [
-        "prepare",
-        "--transaction-id",
-        TXN,
-        "--source-commit",
-        NEW_COMMIT,
-        "--old-pointer-present",
-        "1",
-        "--old-pointer",
-        ALT_COMMIT,
-        "--db-backup",
-        db_backup_rel,
-        "--old-db-sha",
-        old_db_hash,
-        "--candidate-path",
-        db_candidate_rel,
-        "--old-image-id",
-        ALT_RUNTIME_IMAGE_ID,
-        "--old-api-image-id",
-        ALT_RUNTIME_IMAGE_ID,
-        "--old-ref",
-        f"wuwaterm-runtime:{ALT_COMMIT}",
-        "--old-api-ref",
-        f"wuwaterm-runtime:{ALT_COMMIT}",
-        "--old-bot-running",
-        "false",
-        "--old-api-running",
-        "true",
-        "--rollback-image-ref",
-        BOT_ROLLBACK_REF,
-        "--rollback-api-image-ref",
-        API_ROLLBACK_REF,
-        "--target-image-ref",
-        f"wuwaterm-runtime:{NEW_COMMIT}",
-        "--target-image-id",
-        NEW_IMAGE,
-        "--target-image-digest",
-        NEW_IMAGE,
-        "--target-image-revision",
-        NEW_COMMIT,
+        "prepare", "--transaction-id", TXN, "--source-commit", NEW_COMMIT,
+        "--old-pointer-present", "1", "--old-pointer", ALT_COMMIT,
+        "--db-backup", db_backup_rel, "--old-db-sha", old_db_hash, "--candidate-path", db_candidate_rel,
+        "--old-image-id", ALT_RUNTIME_IMAGE_ID, "--old-api-image-id", ALT_RUNTIME_IMAGE_ID,
+        "--old-ref", f"wuwaterm-runtime:{ALT_COMMIT}", "--old-api-ref", f"wuwaterm-runtime:{ALT_COMMIT}",
+        "--old-bot-running", "false", "--old-api-running", "true",
+        "--rollback-image-ref", BOT_ROLLBACK_REF, "--rollback-api-image-ref", API_ROLLBACK_REF,
+        "--target-image-ref", f"wuwaterm-runtime:{NEW_COMMIT}", "--target-image-id", NEW_IMAGE,
+        "--target-image-digest", NEW_IMAGE, "--target-image-revision", NEW_COMMIT,
     ]
     if exit_path == "rebind_current_kb":
         kb_backup_rel = f"data/deployment-backups/knowledge.{TXN}.{rebuilt_kb_sha}.db"
         kb_candidate_rel = f"data/candidates/knowledge.{TXN}.db"
         shutil.copy2(live_kb, root / kb_backup_rel)
         shutil.copy2(root / "data" / "candidate-kb-seed.db", root / kb_candidate_rel)
-        prepare_args.extend(
-            [
-                "--kb-path",
-                "data/knowledge.db",
-                "--kb-backup",
-                kb_backup_rel,
-                "--old-kb-sha",
-                rebuilt_kb_sha,
-                "--kb-candidate-path",
-                kb_candidate_rel,
-            ]
-        )
+        prepare_args.extend(["--kb-path", "data/knowledge.db", "--kb-backup", kb_backup_rel,
+                             "--old-kb-sha", rebuilt_kb_sha, "--kb-candidate-path", kb_candidate_rel])
 
-    prep = _run_full_update_locked(root, env, *prepare_args)
-    assert prep.returncode == 0, prep.stdout + prep.stderr
+    assert _run_full_update_locked(root, env, *prepare_args).returncode == 0
     journal = json.loads((root / JOURNAL_RELPATH).read_text(encoding="utf-8"))
-    assert journal["phase"] == "armed"
-    assert journal["old_pointer"] == ALT_COMMIT
-    assert journal["source_commit"] == NEW_COMMIT
-    assert journal["new_db_sha256"] == new_db_hash
+    assert journal["phase"] == "armed" and journal["old_pointer"] == ALT_COMMIT
+    assert journal["source_commit"] == NEW_COMMIT and journal["new_db_sha256"] == new_db_hash
     if exit_path == "rebind_current_kb":
         assert journal["knowledge_db"]["path"] == "data/knowledge.db"
-        assert journal["knowledge_db"]["old_sha256"] == rebuilt_kb_sha
-        assert journal["knowledge_db"]["new_sha256"] == str(ctx["new_kb_hash"])
+        assert journal["knowledge_db"]["old_sha256"] == rebuilt_kb_sha and journal["knowledge_db"]["new_sha256"] == str(ctx["new_kb_hash"])
     else:
         assert "knowledge_db" not in journal
 
     shutil.copy2(root / db_candidate_rel, root / "data" / "terms.db")
     if exit_path == "rebind_current_kb":
         shutil.copy2(root / kb_candidate_rel, live_kb)
-    marked = _run_full_update_locked(root, env, "phase", "started")
-    assert marked.returncode == 0, marked.stdout + marked.stderr
+    assert _run_full_update_locked(root, env, "phase", "started").returncode == 0
 
-    rec = _run_recover(root, env)
-    assert rec.returncode == 0, rec.stdout + rec.stderr
-    assert "rolled back to the previous binding" in rec.stderr
-    assert not (root / JOURNAL_RELPATH).exists()
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{ALT_COMMIT}\n"
+    rec = run_script(root, env, "--recover-full")
+    assert rec.returncode == 0 and "rolled back to the previous binding" in rec.stderr
+    assert not (root / JOURNAL_RELPATH).exists() and (root / ".deploy_commit").read_text(encoding="ascii") == f"{ALT_COMMIT}\n"
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_db_hash
     if exit_path == "rebind_current_kb":
         assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == rebuilt_kb_sha

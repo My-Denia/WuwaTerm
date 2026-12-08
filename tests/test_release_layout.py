@@ -15,13 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from test_deploy_scripts import NEW_COMMIT, _make_deploy_harness
-from test_runtime_only_deploy import _make_runtime_harness
+from _deploy_harness import ReleaseHost
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "deploy" / "release-layout.sh"
 MIGRATE = ROOT / "deploy" / "migrate-layout.sh"
-GIT = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com")
 
 
 def lib(script: str, cwd: Path) -> subprocess.CompletedProcess:
@@ -184,105 +182,14 @@ def test_finish_prunes_nothing_when_the_switch_fails(tmp_path):
     assert os.readlink(base / "current") == "releases/r1"
 
 
-class Host:
-    """A temporary /opt/wuwaterm in the old layout: one in-place git checkout."""
-
-    def __init__(self, tmp_path: Path, *, runtime: bool = False):
-        make = _make_runtime_harness if runtime else _make_deploy_harness
-        root, self.env, self.old_hash, self.new_hash = make(tmp_path)
-        self.base = tmp_path / "opt-wuwaterm"
-        self.base.mkdir()
-        self.fake_bin = Path(self.env["PATH"].split(os.pathsep)[0])
-        (self.fake_bin / "git").unlink()  # the stub; this host has real git
-        # What the fake Docker keeps in files belongs to the host, not the checkout.
-        tracked = {"deploy", "scripts", "src"}
-        shared = {"data", "state", "state-api", ".deployments", ".env", ".deploy_commit"}
-        for entry in list(root.iterdir()):
-            if entry.name not in tracked | shared:
-                shutil.move(str(entry), self.base / entry.name)
-        (self.base / "scripts").mkdir()
-        shutil.copy2(root / "scripts" / "verify_db.py", self.base / "scripts" / "verify_db.py")
-        self.current = self.base / "current"
-        root.rename(self.current)
-        (self.current / ".deployments" / ".deployment.lock").touch(mode=0o600)
-        # A secret backup that is git-ignored, and the standalone Telegram
-        # product's data directory: a hand-made link through current.
-        (self.current / ".env.bak-test").write_text("backup\n")
-        (self.base / "telegram" / "state").mkdir(parents=True)
-        (self.base / "telegram" / "data").symlink_to(self.current / "data")
-        shutil.copy2(ROOT / ".gitignore", self.current / ".gitignore")
-        for name in ("release-layout.sh", "migrate-layout.sh"):
-            shutil.copy2(ROOT / "deploy" / name, self.current / "deploy" / name)
-        self.origin = tmp_path / "origin.git"
-        self.work = tmp_path / "work"
-        self.git(self.current, "init", "-q", "-b", "main")
-        self.git(self.current, "add", "-A")
-        self.git(self.current, "commit", "-q", "-m", "c1")
-        subprocess.run(["git", "clone", "-q", "--bare", self.current, self.origin], check=True)
-        subprocess.run(["git", "clone", "-q", self.origin, self.work], check=True)
-        self.git(self.current, "remote", "add", "origin", str(self.origin))
-        self.git(self.current, "fetch", "-q", "origin")
-        self.head = self.rev(self.current)
-        self.env["WUWATERM_DEPLOY_ROOT"] = str(self.current)
-        self.env["FAKE_DEPLOY_ROOT"] = str(self.base)
-        self.target = NEW_COMMIT
-
-    @staticmethod
-    def git(cwd: Path, *args: str) -> str:
-        done = subprocess.run([*GIT, *args], cwd=cwd, text=True, capture_output=True, check=True)
-        return done.stdout.strip()
-
-    def rev(self, cwd: Path) -> str:
-        return self.git(cwd, "rev-parse", "HEAD")
-
-    def push(self, name: str) -> str:
-        """A new commit on origin/main; the fake Docker is told it is what gets built."""
-        (self.work / f"{name}.txt").write_text(name)
-        self.git(self.work, "add", "-A")
-        self.git(self.work, "commit", "-q", "-m", name)
-        self.git(self.work, "push", "-q", "origin", "main")
-        sha = self.rev(self.work)
-        self.retarget(sha)
-        return sha
-
-    def retarget(self, sha: str) -> None:
-        """Tell the fake Docker which commit the next deployment builds."""
-        for stub in self.fake_bin.iterdir():
-            stub.write_text(stub.read_text().replace(self.target, sha))
-        self.target = sha
-
-    def run(self, script: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["sh", str(script), *args], cwd=self.base, text=True, capture_output=True,
-            env={**self.env, **env}, timeout=120, check=False,
-        )
-
-    def migrate(self, *args: str) -> subprocess.CompletedProcess:
-        return self.run(MIGRATE, *args, str(self.base))
-
-    def deploy(self, *args: str, **env: str) -> subprocess.CompletedProcess:
-        return self.run(self.base / "current" / "deploy" / "vps-update.sh", *args, **env)
-
-    def tree(self) -> dict[str, str]:
-        """Every path below the base with its type, link target and mtime."""
-        seen = {}
-        for path in sorted(self.base.rglob("*")):
-            if path.parent == self.base and path.suffix == ".log":
-                continue  # the fake Docker's own call logs
-            info = path.lstat()
-            link = os.readlink(path) if path.is_symlink() else ""
-            seen[str(path.relative_to(self.base))] = f"{info.st_mode:o} {info.st_mtime_ns} {link}"
-        return seen
-
-
 @pytest.fixture()
 def host(tmp_path):
-    return Host(tmp_path)
+    return ReleaseHost(tmp_path)
 
 
 @pytest.fixture()
 def runtime_host(tmp_path):
-    return Host(tmp_path, runtime=True)
+    return ReleaseHost(tmp_path, runtime=True)
 
 
 def test_migration_dry_run_prints_every_step_and_changes_nothing(host):
@@ -363,7 +270,7 @@ def test_migration_refuses_a_telegram_link_through_current_in_any_other_form(hos
     assert host.tree() == before
 
 
-def interrupted(host: Host, stage: str) -> None:
+def interrupted(host: ReleaseHost, stage: str) -> None:
     """Leave the host as an interrupted migration would have."""
     base, release = host.base, host.base / "releases/r1"
     if stage == "checkout":
@@ -394,7 +301,7 @@ def interrupted(host: Host, stage: str) -> None:
         (base / "telegram/data").symlink_to(base / "current/data")
 
 
-def _migrate_apart_from_its_temp_link(host: Host, stage: str) -> None:
+def _migrate_apart_from_its_temp_link(host: ReleaseHost, stage: str) -> None:
     """Leave a temporary link behind with its rename not done.
 
     Both links are built beside their destination and renamed into place, so an
@@ -535,7 +442,7 @@ def test_a_cut_off_migration_still_refuses_what_it_did_not_create(host, foreign,
 EXCLUDE = "/.release-commit\n/.release-previous\n/data\n/state\n/state-api\n/state-web\n"
 
 
-def cut_off_after_the_marker(host: Host) -> Path:
+def cut_off_after_the_marker(host: ReleaseHost) -> Path:
     """The host as a run stopped at the marker left it; returns the release."""
 
     interrupted(host, "marker")
@@ -673,7 +580,7 @@ def test_migration_refuses_with_an_open_transaction_journal(host):
     assert host.tree() == before
 
 
-def committed(host: Host) -> str:
+def committed(host: ReleaseHost) -> str:
     return (host.base / ".deploy_commit").read_text().strip()
 
 
@@ -800,7 +707,7 @@ def test_only_a_release_directory_has_a_separate_state_root(path, expected):
     assert deployment_admission.state_root(Path(path)) == Path(expected)
 
 
-def runtime_host_with_leftovers(host: Host) -> Path:
+def runtime_host_with_leftovers(host: ReleaseHost) -> Path:
     assert host.migrate().returncode == 0
     (host.base / "releases/r2").mkdir()
     (host.base / "releases/r3").mkdir()
