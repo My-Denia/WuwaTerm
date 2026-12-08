@@ -54,6 +54,7 @@ class CategorySpec:
     id_field: str
     text_fields: tuple[str, ...]
     row_filter: Callable[[dict[str, Any]], bool] | None = None
+    fallback_text_key_fmt: str | None = None
 
 
 def _keep_phone_cosmetic(row: dict[str, Any]) -> bool:
@@ -77,6 +78,18 @@ def _keep_phone_cosmetic(row: dict[str, Any]) -> bool:
 
 def _keep_quest_main_type(row: dict[str, Any]) -> bool:
     return row.get("Id") not in (0, 100)
+
+
+def _keep_non_zero_id(row: dict[str, Any]) -> bool:
+    return row.get("Id") != 0
+
+
+def _keep_real_quest_chapter(row: dict[str, Any]) -> bool:
+    return row.get("Id") != 999
+
+
+def _keep_visible_quest_tree(row: dict[str, Any]) -> bool:
+    return row.get("Name") != "QuestTree_Chapter_Hide"
 
 
 def _keep_item_info(row: dict[str, Any]) -> bool:
@@ -108,13 +121,15 @@ ARIKATSU_CORE_TEXT_IDS = frozenset(CORE_TERM_KEYS)
 # names, the gacha view types and the quest main types name a system the game
 # reuses verbatim, so they are imported whole apart from their built-in default
 # rows. The remaining cosmetic tables (motor stickers and decorations, frames,
-# skins, ornaments, glider skins, player heads, background cards, achievement
-# groups) also carry ordinary English words as row titles: importing
-# motorsticker.json added Sonic -> 索尼克 and Shadow -> 夏特, hard-locking the
-# official "Imitative Sonic Device" and changing "/tr Shadow"; ornament.json
-# added 无念 -> Stillmind over the speaker Wunian. Their verified individual rows
-# are pinned by CORE_TERM_KEYS instead, so one table import cannot drag an
-# unrelated everyday word into locking or review.
+# skins, ornaments, glider skins, player heads, background cards) also carry
+# ordinary English words as row titles: importing motorsticker.json added
+# Sonic -> 索尼克 and Shadow -> 夏特, hard-locking the official "Imitative
+# Sonic Device" and changing "/tr Shadow"; ornament.json added 无念 -> Stillmind
+# over the speaker Wunian. Their verified individual rows are pinned by
+# CORE_TERM_KEYS instead, so one table import cannot drag an unrelated everyday
+# word into locking or review.
+# Role tags, achievement groups, monster info, activities and quest chapters are
+# imported whole only as references (REFERENCE_ONLY_BIN_SOURCE_FILES).
 ARIKATSU_BIN_SPECS = (
     CategorySpec("resonator", "role/roleinfo.json", "Id", ("Name",)),
     CategorySpec("weapon", "weapon/weaponconf.json", "ItemId", ("WeaponName",)),
@@ -135,6 +150,41 @@ ARIKATSU_BIN_SPECS = (
         "Id",
         ("MainTypeName",),
         _keep_quest_main_type,
+    ),
+    CategorySpec("core_term", "element_info/elementinfo.json", "Id", ("Name",)),
+    CategorySpec(
+        "location",
+        "influence/country.json",
+        "Id",
+        ("Title",),
+        _keep_non_zero_id,
+    ),
+    CategorySpec(
+        "core_term",
+        "influence/influence.json",
+        "Id",
+        ("Title",),
+        _keep_non_zero_id,
+        "Influence_{id}_Title",
+    ),
+    # Non-core tables graded as reference-only via REFERENCE_ONLY_BIN_SOURCE_FILES.
+    CategorySpec("core_term", "role/roletag.json", "Id", ("TagName",)),
+    CategorySpec("echo", "monster_Info/monsterinfo.json", "Id", ("Name",)),
+    CategorySpec("core_term", "activity/activity.json", "Id", ("Name", "Title")),
+    CategorySpec("core_term", "achievement/achievementgroup.json", "Id", ("Name",)),
+    CategorySpec(
+        "core_term",
+        "quest_chapter/questchapter.json",
+        "Id",
+        ("ChapterName", "ActName", "ChapterNum"),
+        _keep_real_quest_chapter,
+    ),
+    CategorySpec(
+        "core_term",
+        "QuestTree/questtreechapter.json",
+        "Id",
+        ("Name", "RegionName", "TitleText"),
+        _keep_visible_quest_tree,
     ),
 )
 
@@ -450,7 +500,9 @@ def iter_arikatsu_records(
             for field in spec.text_fields:
                 raw_text_key = row.get(field)
                 if not isinstance(raw_text_key, str) or not raw_text_key:
-                    continue
+                    if spec.fallback_text_key_fmt is None:
+                        continue
+                    raw_text_key = spec.fallback_text_key_fmt.format(id=source_id)
                 record = _record_for_key(
                     category=spec.category,
                     source_file=f"BinData/{spec.config_file}",
