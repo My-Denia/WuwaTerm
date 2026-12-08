@@ -114,6 +114,19 @@ does not distribute generated game data or generated SQLite databases.
 
 ### CI And Test Infrastructure
 
+- Core CI gains an `API to Telegram contract` job, the third consumer contract
+  next to the Web and Windows ones. `My-Denia/WuwaTerm-Telegram` imports
+  `wuwaterm` in-process, so the job installs this source tree and runs that
+  pinned revision's own `verify_core_compatibility()` probe plus an import of
+  every one of its modules, instead of a second copy of the symbol list that
+  could drift from the check the adapter runs at start-up. The checkout follows
+  `contracts/telegram-ref.txt`, the adapter's Telegram client library is the one
+  its own `requirements.lock` names, and the pin is not a bound receipt field:
+  a source older than the pin finishes the job without the checkout and keeps
+  the receipt it always produced. The job is a selected job for post-split
+  sources, so `scripts/ci_source_epoch.py` and `scripts/verify_ci_source.py`
+  accept a policy that selects two contract jobs while still verifying receipts
+  recorded before this change.
 - Core CI no longer runs the same gate five times or every test on one core. The
   static gates (hygiene, architecture, API contract, release manifest, ruff,
   mypy) and the deployment subprocess tests now share one job per workflow

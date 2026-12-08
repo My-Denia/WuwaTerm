@@ -91,6 +91,16 @@ def load_config(raw: bytes) -> dict[str, Any]:
     _require(isinstance(legacy_job, str) and bool(legacy_job.strip())
              and legacy_job not in (*COMMON_JOBS, jobs["split_windows"]),
              "missing or invalid legacy Windows job")
+    # Optional so that a control config predating the Telegram consumer contract
+    # still loads, which is what lets an older control keep verifying its own
+    # receipts. The committed config always carries it; dropping it from the
+    # working tree fails tests/test_telegram_contract.py.
+    split_telegram = jobs.get("split_telegram")
+    _require(split_telegram is None or split_telegram == "API to Telegram contract",
+             "invalid split Telegram job")
+    _require(split_telegram is None
+             or split_telegram not in (*COMMON_JOBS, jobs["split_windows"], legacy_job),
+             "duplicate split Telegram job")
     return config
 
 
@@ -275,6 +285,13 @@ def resolve(source: str, config: dict[str, Any]) -> dict[str, Any]:
         _require(_blob(source, "contracts/windows-ref.txt").strip() == windows_revision,
                  "wrong source Windows pin")
     jobs = config["jobs"]
+    required_jobs = jobs["common"] + [jobs["legacy_windows" if epoch == "legacy" else "split_windows"]]
+    if epoch == "split" and jobs.get("split_telegram"):
+        # The third consumer's Core import surface is mandatory from this epoch
+        # on. A source older than contracts/telegram-ref.txt predates the
+        # contract and carries no such pin, so the job recognises that absence
+        # itself and finishes successfully rather than failing the run.
+        required_jobs.append(jobs["split_telegram"])
     return {
         "source_epoch": epoch,
         "telegram_mode": telegram_mode,
@@ -287,7 +304,7 @@ def resolve(source: str, config: dict[str, Any]) -> dict[str, Any]:
         "windows_revision": windows_revision,
         "windows_recipe_workflow": consumers["windows_recipe_workflow"],
         "windows_recipe_sha": consumers["windows_recipe_sha"],
-        "required_jobs": jobs["common"] + [jobs["legacy_windows" if epoch == "legacy" else "split_windows"]],
+        "required_jobs": required_jobs,
     }
 
 
