@@ -56,8 +56,7 @@ informative in both modes.
 Control-sentence false injection and false lock are deliberately narrow. A
 deterministic ``locked_term`` placeholder that replaced an ordinary word is a
 false lock; a ``domain_knowledge`` item from the companion knowledge base put in
-front of the model for a sentence with no game referent is a false injection -
-the same definition ``scripts/eval_rag_offline.py`` uses. A
+front of the model for a sentence with no game referent is a false injection. A
 ``dictionary_reference`` is neither: official hits travel as guidance in both
 arms, and the prompt tells the model to keep the ordinary meaning.
 
@@ -698,8 +697,7 @@ def _control_flags(
                         deterministic dictionary answer) replaced the sentence,
                         so the model never saw it.
     ``false_injection`` a ``domain_knowledge`` item from the companion
-                        knowledge base was put in front of the model. This is
-                        the same definition ``scripts/eval_rag_offline.py`` uses.
+                        knowledge base was put in front of the model.
 
     A ``dictionary_reference`` is deliberately neither. Official hits travel as
     guidance under ADR 0017 in both arms: the prompt tells the model to keep the

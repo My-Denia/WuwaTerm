@@ -160,10 +160,6 @@ Additional CI and offline evaluation gates outside `scripts/validate.py`:
   `.github/workflows/ci.yml`)**: runs 8 real-Docker acceptance suites covering
   atomic dual-DB `full-update` (`swap`, `install`, `keep`, `degrade`), crash
   recovery, and schema-6 runtime updates (`tests/test_component_full_docker.py`).
-- **Offline RAG player-query baseline (`.github/workflows/rag-offline-bench.yml`)**:
-  runs `scripts/eval_rag_offline.py --cases tests/fixtures/rag-player-queries-v1.json`
-  on the frozen 120-query blind-annotated simulated player dataset in isolated
-  subprocesses (see [docs/eval/rag-player-queries-v1.md](eval/rag-player-queries-v1.md)).
 
 Running `python scripts/validate.py --cov` appends `--cov=src --cov-report=term-missing`
 to the `pytest` step. Test coverage is measured with branch coverage enabled

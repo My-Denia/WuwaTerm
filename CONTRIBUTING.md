@@ -174,7 +174,6 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 | Windows contract: `tests/test_windows_contract.py` | `CI` job `API to Windows contract` | every pull request, every `main` push |
 | Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
-| Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
 
 The full Site suite runs in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
 CI publishes nothing.

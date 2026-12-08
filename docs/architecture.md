@@ -296,15 +296,12 @@ knowledge_builder (offline KB build)   scripts/verify_knowledge_db.py
 knowledge_runtime (thread-safe revision-checked runtime + query)
   |-> knowledge_db / lookup / domain_knowledge
   `<- sentence / application  (HTTP adapter reaches it only via application)
-scripts/build_knowledge_vectors.py
-  `-> retrieval_vector (optional dense vector backend, fail-closed)
-        `-> domain_knowledge (pure matching, lock_eligible=False)
 ```
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_runtime`, `lookup`, `native_kernel`, `normalize`, `models`, `retrieval_vector`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
-| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `retrieval_vector`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
+| Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_runtime`, `lookup`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -336,12 +333,8 @@ domain-knowledge references from `translation_plan.build_translation_prompt`
 when callers opt into `include_prompt_references: true` (`prompt-references-v1`,
 never logged or written to disk; see
 [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md));
-`retrieval_vector` sits in `DOMAIN_CORE`
-(also forbidden to `PURE_MATCHING`) as the optional pluggable vector backend and deterministic RRF
-fuser, defaulting to zero third-party ML dependencies (INT8 memmap over stdlib
-`mmap` when `numpy` is absent) and degrading fail-closed to pure Lexical RAG on
-missing/mismatched `knowledge_db_sha256` or `terms_db_revision`; `knowledge_builder`
-sits in `BUILDER` for offline extraction and atomic database generation.
+`knowledge_builder` sits in `BUILDER` for offline extraction and atomic database
+generation.
 
 Strict parsers for the builder's versioned free-text lock exclusion
 metadata live in `exclusion_metadata` — standard-library modules plus
@@ -493,7 +486,7 @@ Automated enforcement: `scripts/check_architecture_boundaries.py`,
 | Legacy inline `bot.py` / `channel.py` | Retired | Removed from Core after `v0.16.0`; chat presentation lives in standalone `WuwaTerm-Telegram` |
 | `sentence` → `telegram_html` | Resolved | Legacy HTML forwarding bridges and `telegram_html.py` retired from Core; `sentence.py` has zero presentation dependencies |
 | `db` top-level imports `data_source.SourceProvenance` | Mild storage/builder type coupling | Provenance metadata is shared with build path |
-| `segmentation`/`translation_plan`/`sentence` imported pure text helpers from `review` | Resolved | Pure Unicode-scalar span helpers (`WHITESPACE`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_core`, `paragraph_ranges`) live in stdlib-only `text_spans`; Rule #11 forbids `db`, `entity_graph`, `knowledge_db`, `lookup`, `retrieval_vector`, `review`, and `sqlite3` across all pure matching/text modules (checked transitively by `tests/test_architecture_boundaries.py`), while `review` re-exports compatible public/private aliases |
+| `segmentation`/`translation_plan`/`sentence` imported pure text helpers from `review` | Resolved | Pure Unicode-scalar span helpers (`WHITESPACE`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_core`, `paragraph_ranges`) live in stdlib-only `text_spans`; Rule #11 forbids `db`, `entity_graph`, `knowledge_db`, `lookup`, `review`, and `sqlite3` across all pure matching/text modules (checked transitively by `tests/test_architecture_boundaries.py`), while `review` re-exports compatible public/private aliases |
 | Core API and external consumers share one upstream LLM credential | Deliberate | When standalone `WuwaTerm-Telegram` or `WuwaTerm-Web` runs alongside `wuwaterm-api`, each container keeps its own state/identity isolation while upstream model keys remain operator-managed |
 
 ## Request flows

@@ -1,5 +1,7 @@
 # 独立编写的模拟玩家表达检索评估集（v2）
 
+> 评估工具已退役（2026-12-07）：`scripts/eval_rag_offline.py`、`scripts/build_knowledge_vectors.py`、`src/wuwaterm/retrieval_vector.py` 与 `.github/workflows/rag-offline-bench.yml` 随 `hybrid-rag-v1` 的 No-Go 裁定一并删除。本页保留数据集定义、分层口径、冻结值与预注册门槛，作为当时的评估记录与数据出处；下文提到的脚本、workflow 与 `tests/test_eval_rag_offline.py` 已不存在。
+
 本评估集是 `rag-player-queries-v1` 的继任数据集，用于离线评估伴生知识库（`knowledge.db`）的检索、消歧与提示词筛选。v2 针对 v1 暴露的两个短板**新增分层**：社区简称与正式名之间的歧义消解（`ambiguous_shorthand_disambiguation`），以及富含游戏高频词但库内无答案的对抗性负例（`hard_negative_unanswerable`）。冻结口径与 v1 相同：先提交数据、分层定义、文件 SHA-256 与预注册门槛，再首次在真实游戏库上运行评估。
 
 ## 命名与数据边界

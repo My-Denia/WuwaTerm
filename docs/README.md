@@ -35,16 +35,15 @@ desktop client guide and a few design and audit records are in Chinese.
   command, and what makes a pull request easy to accept.
 - [Architecture](architecture.md): modules, request flows, trust boundaries and
   the single-instance topology.
-- [Shared Rust Text Kernel](rust-text-kernel.md): optional multi-target Rust
-  workspace (`crates/`) for Core (PyO3) and Web (WASM), plus the non-breaking
-  `wuwaterm.native_kernel` Python adapter.
 - [Architecture Decision Records](adr/README.md): why the system is shaped the
   way it is.
 - [Validation](validation.md): what `python scripts/validate.py` runs, the
   candidate-database checks, and live smoke caveats.
 - [Offline RAG Player-Query Evaluation Baseline (v1)](eval/rag-player-queries-v1.md):
   frozen 120-query blind-annotated simulated player expression dataset and
-  offline `lexical_only` vs `lexical_graph` baseline. In Chinese.
+  offline `lexical_only` vs `lexical_graph` baseline. In Chinese. The offline
+  RAG tooling that produced it is retired; the page keeps the dataset and the
+  recorded results.
 - [Release Checklist](release-checklist.md): what a release carries and how a
   draft is built, read back and published.
 - [Changelog](../CHANGELOG.md): notable changes by release, including what is

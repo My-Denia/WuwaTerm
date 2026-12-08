@@ -1,9 +1,11 @@
 # Rust / PyO3 / WASM 跨端产品级采用研究与实测报告
 
+> 工作区与脚本已退役（2026-12-07）：`crates/`、`research/rust-text-kernel/`、`src/wuwaterm/native_kernel.py`、`scripts/benchmark_rust_adoption.py`、`tests/test_native_kernel.py` 与 `.github/workflows/rust-text-kernel.yml` 已删除：`native_kernel` 从未被生产路径调用，也从未进入 `deploy/Dockerfile` 或 `pyproject.toml` 的构建/安装。本页保留当时的实测数据、门槛与采用立场，作为“不引入原生扩展”的依据记录；下文的链接、命令与产物只描述当时的状态。
+
 日期：2026-11-28  
 基线提交：`93c33af`（`origin/main`）  
-复现脚本：[`scripts/benchmark_rust_adoption.py`](../../scripts/benchmark_rust_adoption.py)  
-关联工作区：[`crates/`](../../crates/README.md)、[`src/wuwaterm/native_kernel.py`](../../src/wuwaterm/native_kernel.py)
+复现脚本：`scripts/benchmark_rust_adoption.py`（已随工作区删除）  
+关联工作区：`crates/`、`src/wuwaterm/native_kernel.py`（均已删除）
 
 ---
 

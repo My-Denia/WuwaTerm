@@ -1,6 +1,6 @@
 # Rust Text Kernel Prototype (`research/rust-text-kernel`)
 
-> Historical research prototype (2026-11-24). The promoted multi-target shared workspace (pure-Rust core, PyO3 binding, and WASM binding) now lives under [`crates/`](../../crates/README.md) with maintainer docs in [`docs/rust-text-kernel.md`](../../docs/rust-text-kernel.md).
+> Historical research prototype (2026-11-24). Research-only: the promoted multi-target shared workspace and the Python adapter that followed it were retired on 2026-12-07 because no production path ever called them; this prototype stays as the recorded measurement baseline.
 
 Zero-dependency (`std`-only) Rust prototype porting `wuwaterm.text_spans`, `wuwaterm.segmentation`, and exact multi-pattern Aho–Corasick term scanning + longest non-overlapping interval selection from [the pure text primitives](../../src/wuwaterm/text_spans.py) and [the segmentation spec](../../docs/segmentation-v1.md).
 

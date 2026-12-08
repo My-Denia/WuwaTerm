@@ -1,5 +1,7 @@
 # 独立编写的模拟玩家表达检索评估集（v1）
 
+> 评估工具已退役（2026-12-07）：`scripts/eval_rag_offline.py`、`scripts/build_knowledge_vectors.py`、`src/wuwaterm/retrieval_vector.py` 与 `.github/workflows/rag-offline-bench.yml` 随 `hybrid-rag-v1` 的 No-Go 裁定一并删除。本页保留数据集定义、指标口径与冻结值，作为当时的评估记录与数据出处；下面的命令与入口只描述当时的状态。
+
 本评估集用于离线评估伴生知识库（`knowledge.db`）的检索与提示词筛选基线，替代合成模板正例，在真实游戏库上获得可复现的离线指标。
 
 ## 命名与数据边界

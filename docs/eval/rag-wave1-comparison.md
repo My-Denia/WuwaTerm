@@ -4,6 +4,8 @@
 
 结论先行：**质量增益真实存在但幅度有限，资源占用与两项安全门槛不达标，生产维持 `hybrid-rag-v1` 关闭（No-Go）**。判断依据逐项写在第六节。
 
+> 评估工具已退役（2026-12-07）：`scripts/eval_rag_offline.py`、`scripts/build_knowledge_vectors.py`、`src/wuwaterm/retrieval_vector.py` 与 `.github/workflows/rag-offline-bench.yml` 已删除。本文保留当时三臂实跑的结果、指纹与裁定依据，作为 `hybrid-rag-v1` 不上线的证据与复现条件记录；下文的重跑命令与 workflow 入口已不存在。
+
 ## 一、运行元信息与证据指纹
 
 两次运行都在 `main` 上手动触发同一 workflow `.github/workflows/rag-offline-bench.yml`，输入为 `model_preset=all`、`dataset=real`，其余参数取默认值（`dim=auto`、`quantization=int8`、`iterations=5`）。
