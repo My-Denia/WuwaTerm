@@ -5,6 +5,66 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.20.0 - 2026-12-09
+
+### Upgrade Guidance
+
+- **Full update required from `v0.19.0`:** rebuild both databases from this
+  checkout (`wuwaterm build-db` and `wuwaterm build-kb`, both `--atomic`, as
+  [docs/data-refresh.md](docs/data-refresh.md) describes) and run
+  `deploy/vps-update.sh` without `--runtime-only`, which keeps the old databases
+  against the new code. This release changes both: the term builder imports nine
+  more official BinData tables and 1,465 more rows (#438), and `knowledge.db`
+  records `kb_builder_version` `2` with a `kb_feature_fingerprint` (#437) and
+  indexes leading two-character CJK stems (#435). An older `knowledge.db` still
+  opens — the runtime logs one sanitized warning naming the stale builder
+  metadata and keeps serving it, because the companion base is optional — but it
+  lacks the stems, the disambiguation fixes and the fingerprint.
+- The updater the previous entry names, `deploy/product-update.sh`, is retired
+  here (#416). `deploy/vps-update.sh` with its `--runtime-only`,
+  `--recover-full` and `--recover-runtime` modes is the whole update surface.
+
+### Official Term Tables
+
+- Import nine more official WutheringData `3.8.0` BinData tables into `terms.db`
+  (#438): `element_info/elementinfo.json`, `influence/country.json`,
+  `influence/influence.json`, `role/roletag.json`,
+  `monster_Info/monsterinfo.json`, `activity/activity.json`,
+  `achievement/achievementgroup.json`, `quest_chapter/questchapter.json` and
+  `QuestTree/questtreechapter.json` — 1,465 rows in total (7, 5, 4, 39, 309,
+  784, 37, 265 and 15). A table whose row titles are ordinary English words
+  cannot be imported whole without hard-locking them, so the six non-core tables
+  are graded reference-only through `REFERENCE_ONLY_BIN_SOURCE_FILES`: context
+  for the model, never a lock, and never displacing an established pair.
+  `3.8.0`'s placeholder rows are filtered out (`Id` `0`, quest chapter `999`,
+  `QuestTree_Chapter_Hide`), and an `influence.json` row reads its bilingual
+  name from the `Influence_{id}_Title` text key because its own `Title` is
+  empty.
+
+### Dictionary Lookup And Fuzzy Matching
+
+- Stop plain English words from being answered by pinyin fuzzy matching (#427):
+  `hp`, `cd`, `st`, `lb` and their kind no longer reach a Chinese term through
+  an initials row, because pinyin-initials matching now needs six letters.
+- Restore the consonant-only initials style that gate removed (#432): a
+  vowel-free query of three or more letters is admitted again (`gmz` → 共鸣者,
+  `sh` → 声骸 at 92.0 `pinyin-abbrev`), while a two-letter vowel-free query is
+  admitted only for the initial clusters `sh`, `zh` and `ch`, since every other
+  consonant pair is an ordinary English abbreviation or unit. The admitted
+  three-letter family keeps its known cost (`css` → 常世身), and
+  `fuzzy_dictionary_answer` still refuses `pinyin-abbrev`, so the cost is a
+  disappointing lookup, never a wrong translation.
+- Serve an exact hit from an immutable per-snapshot surface index (#444) instead
+  of a SQLite round trip that held the service lock, and stop building the
+  `_ScoringRow` structure `DictionarySnapshot` carried for every row (12,026
+  rows × three frozensets and three `Counter`s, 8-15 MiB resident). Freshness
+  still comes from the snapshot's `PRAGMA data_version` and stat validation,
+  `FuzzyIndex` answers the fuzzy path, and `src/wuwaterm/lookup.py` loses 253
+  lines.
+- Reuse the cached Aho-Corasick index in review-v1 (#426), and cut the work per
+  call in review-v2, the snapshot cache, `FuzzyIndex` and the knowledge FTS
+  batching (#413).
+
 ### Case-Relaxed English Term Recall
 
 - `en->zh` sentence translation now hands the model the official pair for an
@@ -28,6 +88,83 @@ does not distribute generated game data or generated SQLite databases.
   waveplates.` gain the reference. Exact spellings keep their existing decision
   (an exact `Echo` may still lock), `zh->en` never consults the index, and both
   free-text exclusion keys still apply.
+
+### Mixed-Script Translation Naturalness
+
+- Replace the bare "Return Chinese only." ban on the `en->zh` prompt path with
+  an explicit naturalness instruction (#440): natural Simplified Chinese
+  register for the prose, while standard technical, platform, hardware and
+  gaming shorthand (`Android`, `iOS`, `PC`, `RAM`, `FPS`, `DPS`, `CD`, `S0R1`,
+  `3+1`) survives untranslated. The `zh->en` system prompt bytes, the context
+  rules and the fidelity instruction are unchanged, and the new
+  `en_zh_soft_reference_categories` policy field is empty (off) by default, so
+  every plan hash and default lock stays put.
+
+### Knowledge Base And Prose Recall
+
+- Drop gloss and single-word Latin `partial_surface` hits from prose
+  translation (#429): a lone capitalized word no longer pulls an entity into a
+  paragraph's references unless the paragraph itself supports it.
+- Index the leading two characters of proper-name entities as `kb_short_ngrams`
+  rows (#435), so a two-character fragment of a resonator, weapon, monster,
+  area, country, sonata fetter or term name still reaches the entity it belongs
+  to. Only a normalized CJK name of at least three characters produces a stem,
+  and only when the leading two characters are neither an ordinary Chinese word
+  nor an existing surface.
+- Disambiguate weapon subtypes for one-hop neighbours and let an anchored exact
+  hit win its span (#437): a `weapon_passive` no longer fans out to sibling
+  weapons of a different subtype, and an unanchored `partial_surface` sibling on
+  a span an anchored exact hit already won is suppressed, so the accuracy gate's
+  forbidden-entity set stays empty on the `amb-12`, `amb-15` and `amb-21` cases
+  across the standalone, prompt-admission and prose paths.
+- Write `kb_builder_version` `2` and `kb_feature_fingerprint` into `kb_metadata`
+  (#437) — a canonical SHA-256 over the schema version, the builder version and
+  the packaged `curated_aliases.json` — and verify it strictly in
+  `scripts/verify_knowledge_db.py`, which keeps `--allow-legacy-builder` for
+  offline inspection of a pre-`2` artifact. The runtime warns once on a stale or
+  drifted artifact instead of refusing it.
+- Give each thread its own read-only handle on `knowledge.db` with refcounted
+  teardown (#449), so concurrent `/v1/knowledge/query` and `/v1/translations`
+  stop queueing on one lock and one connection, an in-flight session survives a
+  reload, and a finished thread's descriptor is released.
+- Split the FTS5 phrase budget fairly between the CJK and the Latin probe family
+  (#449): charging every phrase in insertion order let the 3-grams of a long
+  mixed-script paragraph fill the budget before a single Latin word was probed,
+  so one weapon or skill name inside an 1,800-character CJK wall recalled
+  nothing. Each family now keeps half the budget before the other's overflow is
+  served, each FTS5 branch is ranked and truncated in SQL (one best row per
+  entity, `LIMIT per_probe_limit` entities) with the entity-type filter joined
+  in the same statement, and probe and span extraction moves to
+  `src/wuwaterm/knowledge_probes.py`, a pure matching module that opens no file
+  and imports no `sqlite3`.
+
+### Structure Checks And Attribution
+
+- Ignore the client's `<SapTag=…>` pluralization wrappers (#436): the
+  English-only tags no longer look like an untranslated placeholder, and their
+  arguments are masked before number extraction.
+- Stop `SOL-3` from reading as an attached signed number (#436): only the stat
+  abbreviations `ATK`, `DEF`, `HP`, `DMG`, `CRIT`, `RES` and `SPD` count as an
+  attached sign, and a capitalized non-stat hyphenated code without an attached
+  unit is excuse-only. `CLAUSE_END_RE` in `text_spans.py` becomes decimal- and
+  thousands-safe, and `attribution_candidates.py` and `skill_references.py`
+  reuse `BUILD_RE`, `CUS_TEMPLATE_RE` and `SAP_TAG_RE` instead of keeping
+  copies.
+
+### Semantic Review Determinism
+
+- Post-filter a review-v2 verdict before it is placed (#443): a
+  `quantity_change` is suppressed when Layer 1 reports no numeric warning and
+  no attribution candidate exists, and a `term_sense` is suppressed when
+  review-v2 already verified the matched span as an unambiguous official
+  rendering outside the homograph surfaces.
+- Add opt-in `targeted_triggers_v1` behind
+  `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` (off by default, #443): a pair
+  with no trigger returns `complete` with no model call, and a triggered pair is
+  prompted, post-filtered and answered only within the categories its triggers
+  allow (`quantity_change`, `negation_change`, `term_sense`, `omission` and
+  `unsupported_addition`). The four triggers are linear-time and ReDoS-safe, and
+  `/v1/semantic-reviews` keeps its wire schema.
 
 ### API Route Modules
 
@@ -74,6 +211,18 @@ does not distribute generated game data or generated SQLite databases.
   `/v1/reviews`, `/v1/structure-checks` or `/v1/semantic-reviews`: the published
   OpenAPI document gains two paths, their schemas and the two capability names,
   and no existing path or schema changes shape.
+
+### API Throughput
+
+- Remember a credential this process already verified (#412) in a bounded
+  256-entry LRU keyed by `(device_id, salt, token_hash,
+  hmac.digest(pepper, secret))` with a per-instance pepper, so repeat
+  authentication skips `scrypt` without retaining a plaintext secret or a key
+  that could be replayed as one. Measured on one host: repeat `authenticate`
+  22.2 ms → 0.14 ms p50, `GET /v1/meta` end to end 22.9 ms → 2.0 ms p50. The
+  stored row is still read on every request and its live `revoked_at` still
+  decides, so an out-of-process `device revoke` takes effect immediately; a
+  rejected credential is never remembered and still pays the full derivation.
 
 ### Full-Data Update Recovery
 
@@ -135,6 +284,46 @@ does not distribute generated game data or generated SQLite databases.
   hash-frozen `/v1/reviews` snapshot subset; `docs/architecture.md` describes
   them.
 
+### Deployment And Release Tooling
+
+- Retire the component B-stack transaction engine (#416):
+  `deploy/product-update.sh`, `docs/component-runtime.md`,
+  `scripts/product_manifest.py` and the 27 `scripts/component_*.py` modules go
+  with their 22 test and fixture files. The A-stack updater
+  (`deploy/vps-update.sh`, `runtime_update.py`, `full_update.py`,
+  `deployment_manifest.py`, `deployment_admission.py`),
+  `scripts/component_artifact.py` (which the standalone Telegram release and
+  `deploy/build-delivery.sh` consume), `scripts/install_probe.py` and every
+  installer path stay, and admission keeps its fail-closed checks for a retired
+  marker and an unresolved completed-artifact attempt.
+- Retire offline capsule recovery, `migrate-layout.sh` and the pre-`v0.18` shims
+  (#423), keeping a `v0.19` runtime journal readable.
+- Split `scripts/component_artifact.py` (2,949 lines) into
+  `scripts/_oci_archive.py` and `scripts/_docker_socket.py` (#445) with every
+  public entry point and re-export unchanged, so the OCI reader, the Engine
+  socket protocol and the artifact state machine can be read and tested apart;
+  every import route resolves one `ArtifactError`, and the `scripts/` import
+  graph stays acyclic.
+- Drill a real `SIGKILL` full update (#453): a dispatch-only `recovery_drill`
+  job in `selfhost-smoke.yml` builds the runtime image, installs a release the
+  way `deploy/setup.sh` does, kills the cutover at the `published` and
+  `promoted` windows — no poll, no sleep, no timer, because the cutover process
+  kills itself right after the step it just completed — and recovers it with
+  `sh <release>/deploy/vps-update.sh --recover-full`. Each run asserts the
+  previous image and a `200` from `/readyz`, the restored database hash and
+  commit pointer, and no journal, candidate, staging temp or leftover container.
+  It never runs on a pull request, and a dispatch at a ref that predates the
+  drill skips with a notice.
+
+### Compatibility And Dependencies
+
+- Restore `safe_text_len` and `safe_error_type` in
+  `src/wuwaterm/logging_utils.py` (#450): the pinned standalone Telegram adapter
+  imports both, and the new consumer contract job (#448) caught their removal
+  before a release could.
+- Bump the runtime and tooling set (#384): `httpx` `0.29.0`, `anyio` `4.16.0`,
+  `fastapi` `0.165.1`, `uvicorn` `0.55.0`, `PyYAML` `6.0.4` and `ruff` `0.17.6`.
+
 ### Offline Evaluation Harness Retirement
 
 - Remove the historical offline evaluation harnesses and the tests that only
@@ -181,6 +370,18 @@ does not distribute generated game data or generated SQLite databases.
   string, `POST /v1/knowledge/query` and every `/v1` behaviour are unchanged.
   The dated reports under `docs/benchmarks/` and `docs/eval/` keep their
   measurements and now say which files they described.
+- Remove the retired `scripts/deploy_smoke.py` and the test-only hooks nothing
+  in `src/` called (#441, #446): the wrappers in `llm_transport.py`,
+  `provider_capabilities.py` and `logging_utils.py` go with the tests that were
+  their only caller, `termbase.py` drops `match_user_glossary` — ADR 0021 now
+  records that it had no production caller — and `docs/client-ui-redesign.md`
+  retires with the in-process web layer it described.
+- Deduplicate the source and script layers (#414, #418, #420): one cache
+  replay/store pair, one retrieval-mode refusal and one protected-failure
+  wrapper replace the copies both `application.py` entry points carried, one
+  pipeline skeleton serves the core modules, and one updater and shell-helper
+  set serves `scripts/` and `deploy/`. No public symbol or wire field changes,
+  and the frozen prompt bytes and the OpenAPI document stay byte-identical.
 
 ### CI And Test Infrastructure
 
@@ -218,6 +419,25 @@ does not distribute generated game data or generated SQLite databases.
   cost at full length against the same pair at half length (a quadratic rescan
   costs four times as much, a linear pass about two), and the guarded-paragraph
   budget measures CPU time instead of elapsed time on a loaded machine.
+- The product and core test modules stop carrying private copies of the same
+  fixture builders and request stanzas (#419-#425): the shared kit lives in
+  `tests/conftest.py`, the deployment stubs in `tests/_deploy_harness.py`, and
+  the ops, release and CI cases are parametrized over one harness. No test
+  function is removed and no assertion is relaxed; the frozen prompt-byte and
+  review snapshots stay byte-identical.
+
+### Release Preparation
+
+- Bump the package to `0.20.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`; the regenerated OpenAPI document differs from the
+  `0.19.0` one only in `info.version`. `contracts/products.json` keeps Core's
+  recorded published snapshot at `v0.19.0` until this release is published and
+  its assets and image digests are recorded in a follow-up snapshot PR, which
+  `scripts/check_release_manifest.py` allows.
+- `scripts/check_package_artifacts.py` and its test fixture now also require
+  `wuwaterm/knowledge_probes.py` in both artifacts (#449), so a packaging change
+  that drops the module fails the gate instead of shipping a wheel whose
+  `knowledge_db` cannot import itself.
 
 ## 0.19.0 - 2026-12-07
 
