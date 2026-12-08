@@ -263,7 +263,7 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/app.py` |
+| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/app.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
 | Prometheus exposition | The loopback-only scrape body: integer counters in the 0.0.4 text format, the address and forwarding-header test that guards it, and nothing caller-supplied | `src/wuwaterm_api/metrics.py` |
 | Middleware | Server-minted request id, body size/arrival cap, request time budget | `src/wuwaterm_api/app.py` |
@@ -302,8 +302,8 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_runtime`, `lookup`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
-| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
+| Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -523,7 +523,7 @@ top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
 |------|-----|
 | Exact dictionary hit (`lookup_exact` + early returns in the shared pipeline) | Official string from SQLite |
 | Fuzzy dictionary short answers (`_fuzzy_dictionary_answer`) | DB-only |
-| `GET /v1/terms`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), and probes only |
+| `GET /v1/terms`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), deterministic review targeting and repair preview ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)), and probes only |
 | Unauthorized / rate-limited / malformed HTTP requests | Rejected before translation work |
 | LLM env incomplete | Core HTTP API refuses with `llm_unavailable` (`503`); offline `SentenceTranslator` library/CLI callers fall back to deterministic term substitution without inventing terms |
 
@@ -543,7 +543,11 @@ two kinds of result are separate tracks that a client requests separately.
 Structure checks (`POST /v1/structure-checks`, `structure-check-v1`) are a
 third deterministic track for numbers, placeholders and tags, paragraph layout
 and empty targets; they leave both review responses unchanged
-([ADR 0022](adr/0022-deterministic-structure-checks.md)).
+([ADR 0022](adr/0022-deterministic-structure-checks.md)). A fourth track selects
+the segments worth a second look (`POST /v1/reviews/targets`,
+`targeted-review-v1`) and previews one bounded edit on one of them
+(`POST /v1/reviews/repair-preview`, `targeted-repair-v1`), reusing the same
+readers ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)).
 
 The response contract of the model path lives in
 `semantic_review_contract` (domain core, no model code): field limits, display

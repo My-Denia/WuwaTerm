@@ -184,7 +184,7 @@ def test_strict_descendant_and_synchronized_pr_merge_select_split(config, tempor
     for source in (successor, synthetic_merge):
         result = epoch.resolve(source, config)
         assert result["source_epoch"] == "split"
-        assert result["web_revision"] == "0f220b3fcc64eabfecd97b1b42272213abfae3e7"
+        assert result["web_revision"] == "43293e58898f60687ad5b416cc492423960c70a3"
         assert result["windows_revision"] == "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2"
         assert result["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
     # Newer split CONTROL does not change the target's legacy source epoch.

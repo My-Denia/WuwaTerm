@@ -15,7 +15,8 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -161,6 +162,11 @@ class KnowledgeRuntime:
     failed query holds the artifact back for a bounded cooldown and then retries
     it, so a momentary lock or I/O error cannot leave the process in
     dictionary-only mode until it is restarted.
+
+    The lock guards the cached reader pointer, its revision, and the cooldown
+    state only. Queries run outside it against the reader's own per-thread read
+    handle, so concurrent ``/v1/knowledge/query`` and ``/v1/translations`` calls
+    no longer queue behind each other on a single vCPU.
     """
 
     def __init__(
@@ -232,12 +238,17 @@ class KnowledgeRuntime:
         self._failed_until = 0.0
         self._failed_streak = 0
 
-    def _mark_query_failed_locked(self) -> bool:
+    def _mark_query_failed_locked(self, failed_reader: KnowledgeBaseReader) -> bool:
         """Record a failed query and hold the artifact back for its cooldown.
 
         Returns whether this failure entered the degraded state; the caller
-        logs that transition once instead of once per retried request.
+        logs that transition once instead of once per retried request. A
+        failure reported against a reader that a concurrent reload has already
+        replaced says nothing about the artifact now in place, so it neither
+        closes nor throttles it.
         """
+        if self._reader is not failed_reader:
+            return False
         revision = self._reader_revision
         stat_key = self._reader_stat
         self._close_locked()
@@ -251,8 +262,15 @@ class KnowledgeRuntime:
         )
         return self._failed_streak == 1
 
-    def _note_query_ok_locked(self) -> None:
-        """A query succeeded: the artifact is usable again, so stop holding back."""
+    def _note_query_ok_locked(self, ok_reader: KnowledgeBaseReader) -> None:
+        """A query succeeded on ``ok_reader``: stop holding its artifact back.
+
+        A success reported by a reader the runtime has already replaced says
+        nothing about the artifact now in place, so it must not clear that
+        artifact's failure cooldown.
+        """
+        if self._reader is not ok_reader:
+            return
         if not self._failed_streak:
             return
         self._clear_failed_locked()
@@ -464,6 +482,36 @@ class KnowledgeRuntime:
             _reader, kb_status = self._resolve_reader_locked(service)
             return kb_status
 
+    @contextmanager
+    def _query_session(
+        self, service: TermService
+    ) -> Iterator[tuple[KnowledgeBaseReader, str]]:
+        """Resolve the reader and hold its read handles for one query.
+
+        Yields the reader and the exact ``knowledge_revision`` it was validated
+        against. The session is entered while the runtime lock still owns the
+        reader pointer, so a reload landing right after defers its close to this
+        query's end instead of closing a handle underneath it. The lock covers
+        that handover only, never the query itself.
+        """
+        with self._lock:
+            reader, kb_status = self._resolve_reader_locked(service)
+            if (
+                reader is None
+                or not kb_status.available
+                or kb_status.knowledge_revision is None
+            ):
+                raise KnowledgeUnavailableError(
+                    "domain knowledge base is unavailable"
+                )
+            revision = kb_status.knowledge_revision
+            session = reader.session()
+            session.__enter__()
+        try:
+            yield reader, revision
+        finally:
+            session.__exit__(None, None, None)
+
     def query_candidates_with_revision(
         self,
         service: TermService,
@@ -476,7 +524,7 @@ class KnowledgeRuntime:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
     ) -> DomainKnowledgeCandidatesResult:
-        """Retrieve soft prompt candidates and the exact ``knowledge_revision`` under one lock.
+        """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
         Degrades safely to empty candidates with ``knowledge_revision=None`` on
         any unavailability or SQLite error without blocking translation or
@@ -484,48 +532,46 @@ class KnowledgeRuntime:
         """
         if self._path is None or not text or not text.strip():
             return DomainKnowledgeCandidatesResult()
-        with self._lock:
-            reader, kb_status = self._resolve_reader_locked(service)
-            if (
-                reader is None
-                or not kb_status.available
-                or kb_status.knowledge_revision is None
-            ):
-                return DomainKnowledgeCandidatesResult()
-            revision = kb_status.knowledge_revision
-            try:
-                raw = reader.query(
-                    text,
-                    locked_surfaces=locked_surfaces,
-                    reference_surfaces=reference_surfaces,
-                    anchor_surfaces=anchor_surfaces,
-                    use_graph=use_graph,
-                    max_candidates=max_candidates,
-                    max_scalars=max_scalars,
-                    prose_translation=True,
-                )
-            except (KnowledgeBaseError, sqlite3.Error):
-                if self._mark_query_failed_locked():
-                    self._logger.warning(
-                        "companion knowledge database query failed; degrading to "
-                        "dictionary-only mode until a retry succeeds"
+        try:
+            with self._query_session(service) as (reader, revision):
+                try:
+                    raw = reader.query(
+                        text,
+                        locked_surfaces=locked_surfaces,
+                        reference_surfaces=reference_surfaces,
+                        anchor_surfaces=anchor_surfaces,
+                        use_graph=use_graph,
+                        max_candidates=max_candidates,
+                        max_scalars=max_scalars,
+                        prose_translation=True,
                     )
-                return DomainKnowledgeCandidatesResult()
-            self._note_query_ok_locked()
-            selected = prepare_prompt_domain_knowledge_candidates(
-                text,
-                raw,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=reference_surfaces,
-                max_candidates=max_candidates,
-                max_scalars=max_scalars,
-            )
-            if not selected:
-                return DomainKnowledgeCandidatesResult()
-            return DomainKnowledgeCandidatesResult(
-                candidates=selected,
-                knowledge_revision=revision,
-            )
+                except (KnowledgeBaseError, sqlite3.Error):
+                    with self._lock:
+                        degraded = self._mark_query_failed_locked(reader)
+                    if degraded:
+                        self._logger.warning(
+                            "companion knowledge database query failed; degrading to "
+                            "dictionary-only mode until a retry succeeds"
+                        )
+                    return DomainKnowledgeCandidatesResult()
+        except KnowledgeUnavailableError:
+            return DomainKnowledgeCandidatesResult()
+        with self._lock:
+            self._note_query_ok_locked(reader)
+        selected = prepare_prompt_domain_knowledge_candidates(
+            text,
+            raw,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+            max_candidates=max_candidates,
+            max_scalars=max_scalars,
+        )
+        if not selected:
+            return DomainKnowledgeCandidatesResult()
+        return DomainKnowledgeCandidatesResult(
+            candidates=selected,
+            knowledge_revision=revision,
+        )
 
     def query_candidates(
         self,
@@ -589,10 +635,7 @@ class KnowledgeRuntime:
             if normalized_categories:
                 category_filter = frozenset(normalized_categories)
 
-        with self._lock:
-            reader, kb_status = self._resolve_reader_locked(service)
-            if reader is None or not kb_status.available or kb_status.knowledge_revision is None:
-                raise KnowledgeUnavailableError("domain knowledge base is unavailable")
+        with self._query_session(service) as (reader, knowledge_revision):
             try:
                 provenance = reader.source_provenance()
                 outcome = reader.query_with_evidence(
@@ -604,7 +647,9 @@ class KnowledgeRuntime:
                     include_decision=True,
                 )
             except (KnowledgeBaseError, sqlite3.Error):
-                if self._mark_query_failed_locked():
+                with self._lock:
+                    degraded = self._mark_query_failed_locked(reader)
+                if degraded:
                     self._logger.warning(
                         "companion knowledge database query failed; degrading to "
                         "dictionary-only mode until a retry succeeds"
@@ -612,13 +657,14 @@ class KnowledgeRuntime:
                 raise KnowledgeUnavailableError(
                     "domain knowledge base is unavailable"
                 ) from None
-            self._note_query_ok_locked()
+        with self._lock:
+            self._note_query_ok_locked(reader)
 
-            return DomainKnowledgeQueryResult(
-                knowledge_revision=kb_status.knowledge_revision,
-                mode_used="lexical",
-                source_provenance=provenance,
-                hits=outcome.hits,
-                abstained=outcome.abstained,
-                decision_reason=outcome.decision_reason,
-            )
+        return DomainKnowledgeQueryResult(
+            knowledge_revision=knowledge_revision,
+            mode_used="lexical",
+            source_provenance=provenance,
+            hits=outcome.hits,
+            abstained=outcome.abstained,
+            decision_reason=outcome.decision_reason,
+        )
