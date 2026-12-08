@@ -429,3 +429,49 @@ def test_pinyin_index_blocks_english_hijacks_and_preserves_valid_pinyin(tmp_path
             assert res.exact is True and res.best is not None and res.best.entry.zh == expected_zh
     finally:
         service.close()
+
+
+def test_pinyin_consonant_abbreviations_resolve_without_english_hijacks(tmp_path: Path):
+    from wuwaterm.fuzzy_index import allow_pinyin_abbrev
+
+    # A vowel-free query is an initials query, not an English word: 3+ letters
+    # always, and at 2 letters only the real pinyin initial clusters.
+    for query in ("gmz", "sh", "zh", "ch"):
+        assert allow_pinyin_abbrev(query), query
+    for query in ("hp", "cd", "st", "lb", "by", "my", "why", "yes", "hand", "want"):
+        assert not allow_pinyin_abbrev(query), query
+
+    db_path = tmp_path / "pinyin_abbrev.db"
+    records = [
+        TermRecord("core_term", "Core.json", "LoadingTipsText_1005_Title", "LoadingTipsText_1005_Title", "共鸣者", "Resonator"),
+        TermRecord("core_term", "Core.json", "Term850082_Title", "Term850082_Title", "声骸", "Echo"),
+        # Consonant pairs an English query would actually type: "hp", "cd".
+        TermRecord("speaker", "Talk.json", "hp1", "HP1", "豪翩", "Haopian"),
+        TermRecord("speaker", "Talk.json", "cd1", "CD1", "策电", "Strategist"),
+        TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
+        TermRecord("item", "Item.json", "i1", "I1", "寒地星苔", "Frostwort"),
+        TermRecord("speaker", "Talk.json", "s2", "S2", "阴狠的男人", "Ruthless Man"),
+    ]
+    with connect(db_path) as conn:
+        initialize(conn)
+        insert_records(conn, records)
+        conn.commit()
+
+    service = TermService(db_path)
+    try:
+        for query, expected_zh in (("gmz", "共鸣者"), ("GMZ", "共鸣者"), ("sh", "声骸"), ("SH", "声骸")):
+            best = service.lookup(query, limit=5).best
+            assert best is not None and best.entry.zh == expected_zh
+            assert best.reason == "pinyin-abbrev", (query, best.reason)
+
+        blocked = ("hp", "cd", "st", "lb", "dps", "sql", "by", "my", "why", "yes", "hand", "want")
+        for query in blocked:
+            res = service.lookup(query, limit=5)
+            assert res.exact is False
+            for cand in res.candidates:
+                assert not cand.reason.startswith("pinyin"), f"{query!r} matched {cand}"
+            assert _candidate_signature(service._fuzzy(query, 5)) == _candidate_signature(
+                service._fuzzy_full_scan(query, 5)
+            )
+    finally:
+        service.close()

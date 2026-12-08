@@ -25,6 +25,9 @@ EN_WEIGHT = 70.0
 PY_WEIGHT = 82.0
 MIN_PINYIN_PARTIAL_LEN = 5
 MIN_PINYIN_ABBREV_LEN = 6
+# A vowel-free query of this length cannot be an ordinary English word, so it
+# is an initials query for this product (`gmz` -> 共鸣者).
+MIN_VOWEL_FREE_ABBREV_LEN = 3
 
 _ZH_BITSET_THRESHOLD = 128
 _OCC_BITSET_THRESHOLD = 64
@@ -64,6 +67,23 @@ _PINYIN_SYLLABLES: frozenset[str] = frozenset(
 )
 _MAX_SYLLABLE_LEN = 6
 
+_LATIN_VOWELS: frozenset[str] = frozenset("aeiouy")
+
+# Vowel-free two-letter queries are a different case from three letters and up:
+# every consonant pair is an ordinary English abbreviation or unit (`hp`, `cd`,
+# `st`, `lb`), and the 3.8 dictionary carries an initials row for nearly all of
+# them. Only the pairs that begin a longer Hanyu Pinyin syllable -- the initial
+# clusters `sh`, `zh`, `ch` -- are admitted. `lv`/`nv` fail the test because they
+# are whole syllables (and `v` is not an initials letter); deriving the set here
+# keeps it from drifting from `_PINYIN_SYLLABLES`.
+_PINYIN_TWO_LETTER_INITIALS: frozenset[str] = frozenset(
+    syllable[:2]
+    for syllable in _PINYIN_SYLLABLES
+    if len(syllable) >= 3
+    and not _LATIN_VOWELS.intersection(syllable[:2])
+    and syllable[:2] not in _PINYIN_SYLLABLES
+)
+
 
 def is_valid_pinyin_sequence(q_ascii: str) -> bool:
     """Return True when ``q_ascii`` segments cleanly into Hanyu Pinyin syllables."""
@@ -88,8 +108,27 @@ def allow_pinyin_partial(q_ascii: str) -> bool:
 
 
 def allow_pinyin_abbrev(q_ascii: str) -> bool:
-    """Whether ``q_ascii`` is long enough for pinyin-abbrev without short-word collisions."""
-    return len(q_ascii) >= MIN_PINYIN_ABBREV_LEN and q_ascii.isalpha()
+    """Whether ``q_ascii`` may match a term's pinyin initials.
+
+    Two shapes qualify. A 6+ letter query is long enough that an accidental
+    initials collision is implausible, and a vowel-free query of 3+ letters is
+    not an English word, so it can only be the initials style this product
+    supports (``gmz`` -> 共鸣者). Vowel-free two-letter queries reach the
+    dictionary only when they are themselves a pinyin initial cluster (``sh``,
+    ``zh``, ``ch``): any other consonant pair is a common English abbreviation or
+    unit (``hp``, ``cd``, ``st``) that the dictionary would otherwise answer with
+    an unrelated Chinese term.
+    """
+    if not q_ascii.isalpha():
+        return False
+    if len(q_ascii) >= MIN_PINYIN_ABBREV_LEN:
+        return True
+    if _LATIN_VOWELS.intersection(q_ascii):
+        return False
+    return (
+        len(q_ascii) >= MIN_VOWEL_FREE_ABBREV_LEN
+        or q_ascii in _PINYIN_TWO_LETTER_INITIALS
+    )
 
 Posting = tuple[int, ...] | int
 SortKey = tuple[float, int, int, int, str, str, int]
