@@ -166,12 +166,14 @@ job.
 `--parallel` hands the suite to `pytest-xdist` (`-n auto --dist loadfile`: the
 file is the unit of distribution, so a module's fixtures and module-level caches
 stay on one worker). `--parallel=worksteal` asks for the stealing scheduler
-instead — tests handed out one at a time — which is what the CI job running the
-deployment tests uses, because one of those modules can be minutes long on its
-own. `--suite fast` leaves out the tests carrying the `deploy_subprocess`
-marker, which `tests/conftest.py` applies to the modules that drive `deploy/`'s
-shell tooling as a subprocess; `--suite deploy` is that group on its own, and
-the default runs both.
+instead — tests handed out one at a time — and `--workers N` sets how many
+processes it starts. The CI job that runs the deployment tests uses both,
+because those tests spend their time waiting on the shell tooling they start
+rather than on Python; one of the modules is minutes long on its own.
+`--suite fast` leaves out the tests carrying the `deploy_subprocess` marker,
+which `tests/conftest.py` applies to the modules that drive `deploy/`'s shell
+tooling as a subprocess; `--suite deploy` is that group on its own, and the
+default runs both.
 
 [docs/validation.md](docs/validation.md) has the longer account, including the
 candidate-database checks that belong to a data refresh rather than to every

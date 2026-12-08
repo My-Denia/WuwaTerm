@@ -118,17 +118,21 @@ jobs:
       # it installs the same locked resolution and serving extras as the runtime
       # image, with uv, exactly as the locked job does. The other legs keep the
       # floating resolution on purpose: that is what makes them a compatibility
-      # check instead of a second baseline.
-      - name: Install uv (Python 3.11)
-        if: matrix.python-version == '3.11'
-        run: python -m pip install -U pip uv==0.11.3
+      # check instead of a second baseline. One install step, as before: a step
+      # is a cache consumer to the code-scanning query, and a second one in this
+      # job would be a new alert rather than the same step doing one more thing.
       - name: Install source dependencies
-        if: matrix.python-version != '3.11'
         env:
           TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
           python -m pip install -U pip
-          if [ "$TELEGRAM_MODE" = optional ]; then
+          if [ "$PYTHON_VERSION" = 3.11 ]; then
+            python -m pip install uv==0.11.3
+            extras=(--extra api --extra dev)
+            if [ "$TELEGRAM_MODE" = optional ]; then extras+=(--extra telegram); fi
+            uv sync --locked --python 3.11 "${extras[@]}"
+          elif [ "$TELEGRAM_MODE" = optional ]; then
             python -m pip install -e ".[dev,telegram]"
           else
             python -m pip install -e ".[dev]"
@@ -147,13 +151,7 @@ jobs:
       # Python 3.11 job only, avoiding the wall-clock cost on every matrix leg.
       - name: Validate with coverage floor (Python 3.11)
         if: matrix.python-version == '3.11'
-        env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
-        run: |
-          extras=(--extra api --extra dev)
-          if [ "$TELEGRAM_MODE" = optional ]; then extras+=(--extra telegram); fi
-          uv run --locked --python 3.11 "${extras[@]}" \
-            python scripts/validate.py --only pytest --suite fast --cov --parallel
+        run: .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel
       - name: Validate
         if: matrix.python-version != '3.11'
         run: python scripts/validate.py --only pytest --suite fast --parallel
@@ -198,7 +196,7 @@ jobs:
       # installs the runtime image's serving extras. Those modules are minutes
       # long, so the stealing scheduler hands tests out one at a time instead of
       # idling workers behind one module.
-      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal
+      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 8
 
   web-contract:
     needs: source

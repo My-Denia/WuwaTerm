@@ -38,7 +38,9 @@ that share a module's fixtures or its module-level caches stay together.
 ``--parallel=worksteal`` asks for the stealing scheduler instead, which hands
 tests out one at a time; it is what the CI job running the deployment tests
 asks for, because a single module there can be minutes long and loadfile would
-leave it on one worker while the rest idle.
+leave it on one worker while the rest idle. ``--workers N`` overrides the
+process count, which is `auto` (one per CPU) unless CI is running a suite whose
+tests spend their time waiting on the shell tooling they start.
 
 The ``--suite`` selection is how one command serves three jobs: ``fast`` leaves
 out the ``deploy_subprocess`` marker that ``tests/conftest.py`` applies to the
@@ -147,6 +149,7 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
 
     suite = getattr(args, "suite", "all")
     parallel = getattr(args, "parallel", None)
+    workers = getattr(args, "workers", None)
     cov = getattr(args, "cov", False)
     steps = [
         Step(
@@ -156,7 +159,9 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
                 if step.name == "pytest" and cov
                 else step.meaning
             ),
-            pytest_argv(step.argv, suite=suite, parallel=parallel, cov=cov)
+            pytest_argv(
+                step.argv, suite=suite, parallel=parallel, workers=workers, cov=cov
+            )
             if step.name == "pytest"
             else step.argv,
             step.cwd,
@@ -167,14 +172,19 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
 
 
 def pytest_argv(
-    argv: list[str], *, suite: str, parallel: str | None, cov: bool
+    argv: list[str],
+    *,
+    suite: str,
+    parallel: str | None,
+    workers: int | None,
+    cov: bool,
 ) -> list[str]:
     extended = list(argv)
     selection = SUITE_SELECTION[suite]
     if selection is not None:
         extended += ["-m", selection]
     if parallel:
-        extended += ["-n", "auto", "--dist", parallel]
+        extended += ["-n", "auto" if workers is None else str(workers), "--dist", parallel]
     if cov:
         extended += ["--cov=src", "--cov-report=term-missing"]
     return extended
@@ -253,6 +263,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--workers",
+        type=int,
+        metavar="N",
+        help=(
+            "worker processes for --parallel; the default is xdist's 'auto', "
+            "which is one per CPU"
+        ),
+    )
+    parser.add_argument(
         "--suite",
         choices=sorted(SUITE_SELECTION),
         default="all",
@@ -272,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "--cov cannot be combined with --quick (coverage requires running the test suite)"
         )
+    if args.workers is not None and not args.parallel:
+        parser.error("--workers needs --parallel (it sets how many of them to start)")
     if args.only and args.only != "pytest" and args.cov:
         parser.error(
             f"--cov cannot be combined with --only {args.only!r} (coverage applies only to the pytest step)"

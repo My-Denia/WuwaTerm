@@ -459,6 +459,38 @@ def test_suite_deploy_selects_only_the_marked_modules(
     ]
 
 
+def test_workers_overrides_the_process_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--workers N` is how the deployment suite asks for more than one per CPU."""
+    executed_commands: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed_commands.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+
+    ret = validate.main(["--only", "pytest", "--parallel", "--workers", "8"])
+    assert ret == 0
+    assert executed_commands == [
+        [sys.executable, "-m", "pytest", "-n", "8", "--dist", "loadfile"]
+    ]
+
+
+def test_workers_without_parallel_fails_and_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A process count for a serial run is a mistake, not a silent no-op."""
+    runner_mock = MagicMock()
+    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
+
+    with pytest.raises(SystemExit) as exc_info:
+        validate.main(["--workers", "8"])
+
+    assert exc_info.value.code != 0
+    runner_mock.assert_not_called()
+    assert "--workers needs --parallel" in capsys.readouterr().err
+
+
 def test_selected_steps_leave_the_suite_selection_alone_by_default() -> None:
     """Without the flags, the pytest command is exactly the declared one."""
     args = argparse.Namespace(only=None, quick=False, cov=False, parallel=False, suite="all")
