@@ -2063,11 +2063,8 @@ def test_default_and_explicit_disabled_into_chinese_modes(monkeypatch, sample_db
 
 
 def test_the_english_fidelity_clause_exists_only_into_english(monkeypatch, sample_db):
-    from wuwaterm.sentence import (
-        _CONTEXT_RULES_INSTRUCTION,
-        current_prompt_templates,
-        render_context_instruction,
-    )
+    from wuwaterm.sentence import _CONTEXT_RULES_INSTRUCTION, current_prompt_templates
+    from wuwaterm.translation_plan import render_context_instruction
 
     clause = (
         "Preserve numeric qualifiers and bounds faithfully (e.g., more than, "

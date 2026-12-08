@@ -142,7 +142,6 @@ from .translation_plan import (
     official_source_surfaces,
     redact_effective_effort,
     redact_provider_profile_name,
-    render_context_instruction,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
