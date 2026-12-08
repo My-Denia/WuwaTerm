@@ -242,6 +242,7 @@ def rag_gate_env(tmp_path_factory: pytest.TempPathFactory) -> _RagGateContext:
         relations=relations,
         terms_db_revision=terms_rev,
         source_provenance=provenance,
+        terms_db_path=terms_db,
     )
     return _RagGateContext(
         terms_db=terms_db,
@@ -582,6 +583,7 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
             resource_version="3.7.8",
             changelist="8975829",
         ),
+        terms_db_path=terms_db,
     )
 
     prose_text = (
