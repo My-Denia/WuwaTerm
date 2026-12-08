@@ -518,6 +518,10 @@ if [ "${1:-}" = compose ]; then
         while [ ! -e "${RUNTIME_FAKE_RELEASE_FILE:?}" ]; do sleep 0.05; done
         if [ -n "${RUNTIME_FAKE_DONE_FILE:-}" ]; then printf done > "$RUNTIME_FAKE_DONE_FILE"; fi
       fi
+      # Reentry fault and object-repair faults keep every recovery path honest.
+      if [ "${FULL_RECOVERY_FAIL_UP_ONCE:-0}" = 1 ] && [ ! -f "$root/up-failed-once" ]; then
+        printf '1\n' > "$root/up-failed-once"; exit 46
+      fi
       if [ "${FAKE_API_VANISHED_AFTER_START:-0}" = 1 ]; then
         case "$*" in *wuwaterm-api*) printf '1\n' > "$root/api-started" ;; esac
       fi
@@ -556,10 +560,6 @@ if [ "${1:-}" = compose ]; then
             case "$image" in *rollback*) ;; *) if [ "${RUNTIME_FAKE_START:-}" = api ]; then exit 43; fi ;; esac ;;
         esac
       done
-      # Reentry fault and object-repair faults keep every recovery path honest.
-      if [ "${FULL_RECOVERY_FAIL_UP_ONCE:-0}" = 1 ] && [ ! -f "$root/up-failed-once" ]; then
-        printf '1\n' > "$root/up-failed-once"; exit 46
-      fi
       ;;
     *' create '*wuwaterm*)
       image_id="$(resolved_image_id "$image")"
@@ -765,13 +765,14 @@ case "$*" in
     exit "$rc"
     ;;
   *'runtime_update.py --runtime-only'*)
-    "$real_python" "$@"
-    rc=$?
     if [ -n "${RUNTIME_TAIL_BARRIER_FILE:-}" ]; then
+      "$real_python" "$@"
+      rc=$?
       printf ready > "$RUNTIME_TAIL_BARRIER_FILE"
       while [ ! -e "${RUNTIME_TAIL_RELEASE_FILE:-/nonexistent}" ]; do sleep 0.05; done
+      exit "$rc"
     fi
-    exit "$rc"
+    exec "$real_python" "$@"
     ;;
 esac
 exec "$real_python" "$@"'''

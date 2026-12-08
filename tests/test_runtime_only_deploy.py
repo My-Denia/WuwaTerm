@@ -463,6 +463,7 @@ def test_runtime_only_preflight_refuses_before_docker(runtime_harness, case):
     elif case == "database_sidecar":
         sidecar = root / "data" / "terms.db-wal"
         sidecar.write_bytes(b"sqlite sidecar fixture")
+        before = _snapshot_database(root)
         result = _run_runtime(root, env)
         assert result.returncode != 0 and "database_sidecar" in result.stderr and sidecar.read_bytes() == b"sqlite sidecar fixture"
     elif case == "dangling_journal":
@@ -1183,6 +1184,7 @@ def _assert_runtime_rolled_back(root: Path, before: dict, *, phase: str | None =
         assert journal["phase"] == phase
 
 
+@pytest.mark.parametrize("old_has_kb", [True, False])
 def test_runtime_only_rollback_runs_container_kb_probe_only_when_old_manifest_bound_kb(
     runtime_harness, tmp_path: Path, old_has_kb: bool
 ):
@@ -1223,21 +1225,25 @@ def test_runtime_only_dual_db_forced_interruption_and_recovery_all_phases(
             "raise SystemExit(r.main(['--runtime-only']))\n",
             encoding="utf-8",
         )
+        target = "  *'runtime_update.py --runtime-only'*)\n"
+        assert target in original_python_text
         fake_python.write_text(
             original_python_text.replace(
-                'exec "$real_python" "$@"',
-                f'case "$*" in *runtime_update.py*--runtime-only*) exec "$real_python" "{killer_script}" ;; esac\nexec "$real_python" "$@"',
+                target,
+                target + f'    exec "$real_python" "{killer_script}"\n',
             ),
             encoding="utf-8",
         )
         fake_python.chmod(0o755)
     else:
+        target = f'  *"deployment_manifest.py publish-pointer --path .deploy_commit --source-commit {NEW_COMMIT}"*)\n'
+        assert target in original_python_text
         fake_python.write_text(
             original_python_text.replace(
-                f"  *'deployment_manifest.py publish-pointer --path .deploy_commit --source-commit {NEW_COMMIT}'*)\n",
-                f"  *'deployment_manifest.py publish-pointer --path .deploy_commit --source-commit {NEW_COMMIT}'*)\n"
-                '    printf ready > "$FAKE_DEPLOY_ROOT/pointer-ready"\n'
-                '    while [ ! -e "$FAKE_DEPLOY_ROOT/pointer-release" ]; do sleep 0.05; done\n',
+                target,
+                target
+                + '    printf ready > "$FAKE_DEPLOY_ROOT/pointer-ready"\n'
+                + '    while [ ! -e "$FAKE_DEPLOY_ROOT/pointer-release" ]; do sleep 0.05; done\n',
             ),
             encoding="utf-8",
         )
