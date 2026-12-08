@@ -90,11 +90,6 @@ def strip_telegram_wrapper_noise(value: str, *, keep_paragraphs: bool = False) -
     return "\n\n".join(part for part in parts if part)
 
 
-def normalize_user_text(value: str) -> str:
-    """Telegram-adapter alias for :func:`strip_telegram_wrapper_noise`."""
-    return strip_telegram_wrapper_noise(value)
-
-
 def normalize_ascii(value: str) -> str:
     if not value.isascii():
         value = unicodedata.normalize("NFKD", value)

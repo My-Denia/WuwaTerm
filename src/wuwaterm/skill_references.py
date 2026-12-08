@@ -8,12 +8,12 @@ import re
 
 from .cjk_span import span_inside_known_word
 from .models import TermEntry
+from .text_spans import CLAUSE_END_RE
 
 
 _SKILL_TYPE_IDS = frozenset({"2", "3", "5", "6", "11"})
 _AMBIGUOUS_SKILL_TYPE_IDS = frozenset({"2", "3", "6"})
 _SKILL_SOURCE = "BinData/skill/skilltype.json"
-_CLAUSE_BREAK = re.compile(r"[。！？；，\n.!?;,]")
 _ACTION_BEFORE = re.compile(r"(?:释放|施放|使用|发动|触发|打出|施展|衔接|切人|换人|切换|切|打).{0,3}$")
 _ACTION_AFTER = re.compile(r"^(?:技能|伤害|入场|出场|切入|切出)")
 _GAME_CONTEXT = re.compile(r"共鸣者|声骸|技能|伤害|战斗|攻击|普攻|切人|换人|切换角色")
@@ -99,10 +99,10 @@ def skill_occurrences(
                 continue
             before = context[max(0, context_start - 16) : context_start]
             after = context[context_end : context_end + 16]
-            breaks_before = list(_CLAUSE_BREAK.finditer(before))
+            breaks_before = list(CLAUSE_END_RE.finditer(before))
             if breaks_before:
                 before = before[breaks_before[-1].end() :]
-            match_after = _CLAUSE_BREAK.search(after)
+            match_after = CLAUSE_END_RE.search(after)
             if match_after:
                 after = after[: match_after.start()]
             local = before + surface + after

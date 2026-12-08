@@ -12,6 +12,12 @@ from collections.abc import Callable
 import re
 
 _SENTENCE_END = re.compile(r"[。．.！？!?\n]")
+# Clause delimiters shared across pure matching helpers. An ASCII `.` or `,`
+# flanked by digits on both sides (`1.5`, `1,000`) is a decimal point or
+# thousands separator rather than a clause break; trailing `.` / `,` after a
+# number (`1.5. Next`, `1,000, Next`) still splits. Kept separate from
+# ``sentence_ranges_v2`` so the segmentation-v1 contract cannot drift.
+CLAUSE_END_RE = re.compile(r"(?<![0-9])[.,]|[.,](?![0-9])|[，;；。！!？?、\n\r]")
 # Numbering such as "1. ", "12. " or "IV. " opens an item, and the dot closing
 # its label belongs to the numbering rather than to a sentence, so it may not
 # split one.

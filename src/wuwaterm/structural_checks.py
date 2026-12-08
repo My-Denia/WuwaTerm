@@ -61,8 +61,6 @@ _SPLIT_LINE_SHARE = 0.60
 _SPLIT_PAIR_LINE_SHARE = 0.65
 _SPLIT_PAIR_TOTAL = (0.75, 1.25)
 
-_OPAQUE_HTML_PLACEHOLDER_RE = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
-
 
 @dataclass(frozen=True)
 class ParagraphStructureReport:
@@ -246,44 +244,9 @@ def regroup_lines_into_source_paragraphs(source: str, answer: str) -> str:
     return answer[:start] + "\n\n".join(paragraphs) + answer[end:]
 
 
-def extract_numbers(text: str) -> tuple[str, ...]:
-    """Return Arabic-digit numeric tokens of the NFKC view of ``text`` in reading order."""
-    view = _numeric_view(text, ())[0]
-    return tuple(match.group() for match in _DIGIT_NUMBER_RE.finditer(view))
-
-
-def missing_numbers(source: str, answer: str) -> tuple[str, ...]:
-    """Return the numbers of ``source`` that ``answer`` does not account for.
-
-    The structure-check number rule, source side only: see
-    :func:`check_segment_structure`. Each is the text of its finding span, so
-    it carries the sign, unit or comparison written with it (`+20%`, `S0R1`).
-    """
-    return tuple(
-        finding.source_span.text
-        for finding in _number_findings(source, answer, (), ())
-        if finding.rule_id == "number_missing" and finding.source_span is not None
-    )
-
-
 def extract_placeholders(text: str) -> tuple[str, ...]:
     """Return opaque WuwaTerm, template and markup placeholders in reading order."""
     return tuple(match.group() for match in _MARKUP_RE.finditer(text))
-
-
-def check_placeholder_integrity(source: str, answer: str) -> bool:
-    """Check whether ``answer`` preserves all placeholders from ``source``.
-
-    All placeholder tokens must match in multiset multiplicity, and opaque HTML
-    structural placeholders must also retain their exact relative order.
-    """
-    src_tokens = extract_placeholders(source)
-    ans_tokens = extract_placeholders(answer)
-    if Counter(src_tokens) != Counter(ans_tokens):
-        return False
-    src_html = [t for t in src_tokens if _OPAQUE_HTML_PLACEHOLDER_RE.fullmatch(t)]
-    ans_html = [t for t in ans_tokens if _OPAQUE_HTML_PLACEHOLDER_RE.fullmatch(t)]
-    return src_html == ans_html
 
 
 # --------------------------------------------------------------------------
@@ -345,7 +308,12 @@ _GENDER_SWITCH_RE = re.compile(
 _SWITCH_KEY_RE = re.compile(r"(?:^\{|;)([A-Za-z_][A-Za-z0-9_]*)=")
 # One bounded attribute run and no separate trailing `\s*`/`/?`, so nothing in
 # the pattern can match the same character two ways; `/>` is read from the text.
-_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_-]{0,31})(?:[ =/][^<>\n]{0,96})?>")
+# `<SapTag=N>` / `</SapTag>` is an English-only client pluralization wrapper
+# paired with `{Cus:Sap,...}` in MultiText, so it is excluded from markup
+# placeholders and masked from number reading via `SAP_TAG_RE`.
+_TAG_RE = re.compile(
+    r"<(/?)(?!SapTag(?=[=>/\s]))([A-Za-z][A-Za-z0-9_-]{0,31})(?:[ =/][^<>\n]{0,96})?>"
+)
 _MARKUP_RE = re.compile(
     r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__"
     r"|\{\{[^{}\s]{1,64}\}\}"
@@ -359,12 +327,10 @@ _MARKUP_RE = re.compile(
     r"[diouxXeEfFgGcrs](?![A-Za-z0-9])"
 )
 # Client-side custom template directives (`{Cus:Sap,S=stack P=stacks SapTag=0}`,
-# `{Cus:Ipt,...}`) are masked from number reading so internal arguments such as
-# `SapTag=0` neither raise false alarms nor excuse real numbers. This pattern is
-# not added to `_MARKUP_RE`: space-containing `{Cus:...}` directives (all
-# occurrences in the 3.7.8 corpus) are not treated as placeholders, while
-# whitespace-free `{...}` forms stay under the existing plain-brace rule.
-_CUS_TEMPLATE_RE = re.compile(r"\{Cus:[A-Za-z]{1,16},[^{}<>\n]{0,160}\}")
+# `{Cus:Ipt,...}`) and `<SapTag=...>`/`</SapTag>` wrappers are masked from number
+# reading so internal arguments never raise false alarms or excuse real numbers.
+CUS_TEMPLATE_RE = re.compile(r"\{Cus:[A-Za-z]{1,16},[^{}<>\n]{0,160}\}")
+SAP_TAG_RE = re.compile(r"</?SapTag(?:[ =/][^<>\n]{0,96})?>")
 
 _DIGIT_NUMBER_RE = re.compile(r"(?:[0-9]{1,3}(?:,[0-9]{3})+(?![0-9])|[0-9]+)(?:\.[0-9]+)*")
 _EN_SCALE_AFTER_RE = re.compile(r"[ \t]*(thousand|million|billion)\b", re.IGNORECASE)
@@ -451,6 +417,9 @@ _MULTIPLIER = frozenset({"x"})
 _COUNT_OR_MULTIPLIER = frozenset({"", "x"})
 
 _SIGNS = {"+": "+", "-": "-", "−": "-", "–": "-"}
+# Stat abbreviations that may take an attached minus sign (`ATK-20%`, `ATK-100`)
+# rather than joining a hyphenated code (`SOL-3`, `XE-01`).
+_STAT_ABBREVS = frozenset({"ATK", "DEF", "HP", "DMG", "CRIT", "RES", "SPD"})
 # A dash right after one of these joins a range (`50%-60%`, `3秒-5秒`).
 _RANGE_BEFORE_DASH = frozenset("%秒米倍层次级个点")
 # Attached directly to the digits: `50%`, `1.5倍`, `2x`, `8s`, `20m`.
@@ -538,7 +507,7 @@ _RANGE_JOIN_RE = re.compile(r"[ \t]*[-–—~〜至到/][ \t]*|[ \t]+to[ \t]+")
 # wrong `S1R0` or `6链0精` is still one marker. The bare forms take only real
 # chain (0-6) and refinement (1-5) levels, and `1+1=2`, `3+1+1`, `5+1倍`,
 # `5+1x` or `1+2×3` is arithmetic left to the number rule.
-_BUILD_RE = re.compile(
+BUILD_RE = re.compile(
     r"(?<![A-Za-z0-9])[SsCc](?P<s1>[0-9])(?:[ \t]?[Rr](?P<r1>[0-9]))?(?![A-Za-z0-9])"
     r"|(?<![A-Za-z0-9])[Rr](?P<r2>[0-9])(?![A-Za-z0-9])"
     r"|(?<![0-9.+\-−–×*/=<>])(?P<s3>[0-6])\+(?P<r3>[1-5])(?![0-9.+\-−–×*/=<>%倍xX])"
@@ -823,12 +792,19 @@ def _is_list_label(view: str, start: int, end: int, token: str) -> bool:
     return not view[end + 1 :].lstrip(_HORIZONTAL_SPACE)[:1].isdigit()
 
 
+def _ascii_word_before(text: str, at: int) -> str:
+    start = at
+    while start > 0 and text[start - 1].isascii() and text[start - 1].isalpha():
+        start -= 1
+    return text[start:at]
+
+
 def _explicit_sign(fence: str, at: int) -> str:
     """The sign ``fence[at]`` gives the number right after it, or ``""``.
 
     A dash after a digit, a percent sign or a unit joins a range (`100-150`,
-    `50%-60%`, `3秒-5秒`); after a word it joins a compound (`Type-2`) unless
-    the word is a stat abbreviation (`ATK-20%`). `+` after a digit is
+    `50%-60%`, `3秒-5秒`); after a word it joins a compound (`Type-2`, `SOL-3`)
+    unless the word is a stat abbreviation (`ATK-20%`). `+` after a digit is
     arithmetic or a build marker (`3+1`). The em dash is never read as a sign.
     """
     char = fence[at]
@@ -843,16 +819,7 @@ def _explicit_sign(fence: str, at: int) -> str:
     if before in _RANGE_BEFORE_DASH:
         return ""
     if before.isascii() and before.isalpha():
-        word_start = at - 1
-        while (
-            word_start > 0
-            and at - word_start < 12
-            and fence[word_start - 1].isascii()
-            and fence[word_start - 1].isalpha()
-        ):
-            word_start -= 1
-        word = fence[word_start:at]
-        return sign if len(word) >= 2 and word.isupper() else ""
+        return sign if _ascii_word_before(fence, at) in _STAT_ABBREVS else ""
     if before in _SPACES:
         previous = at - 1
         while previous > 0 and fence[previous - 1] in _SPACES:
@@ -955,7 +922,7 @@ def _number_tokens(
     reversed_fence = fence[::-1]
     builds: list[_Build] = []
     in_build = bytearray(len(view))
-    for match in _BUILD_RE.finditer(fence):
+    for match in BUILD_RE.finditer(fence):
         start, end = origin[match.start()], origin[match.end() - 1] + 1
         builds.append(
             _Build(
@@ -983,19 +950,39 @@ def _number_tokens(
                 factor = _EN_SCALES[scale.group(1).casefold()]
                 values.add(_canonical(_EXACT.multiply(number, Decimal(factor))))
         # A list label, the `:00` of a clock time that the other language writes
-        # as `4点`, or digits glued directly after an ASCII letter (such as
-        # `SOL3` or `T-G0NG`, excluding a standalone `x`/`X` multiplier prefix
-        # and digits carrying an attached percent or unit like `HP50%`) is never
-        # reported on its own.
+        # as `4点`, or digits glued directly after an ASCII letter (`SOL3`,
+        # `T-G0NG`) or hyphenated identifier (`SOL-3`, `Sol-3`, excluding stat
+        # abbreviations like `ATK-100`, standalone `x`/`X` multiplier prefixes,
+        # and digits carrying an attached percent or unit like `HP50%`) is
+        # never reported on its own.
         label = _is_list_label(view, start, end, token)
         clock_zero = start > 0 and view[start - 1] == ":" and set(token) == {"0"}
+        hyphen_word = (
+            _ascii_word_before(view, start - 1)
+            if (
+                start >= 2
+                and view[start - 1] == "-"
+                and view[start - 2].isascii()
+                and view[start - 2].isalpha()
+            )
+            else ""
+        )
         letter_glued = (
-            start > 0
-            and view[start - 1].isascii()
-            and view[start - 1].isalpha()
-            and not (
-                view[start - 1] in "xX"
-                and not (start >= 2 and fence[start - 2].isascii() and fence[start - 2].isalnum())
+            (
+                (
+                    start > 0
+                    and view[start - 1].isascii()
+                    and view[start - 1].isalpha()
+                    and not (
+                        view[start - 1] in "xX"
+                        and not (start >= 2 and fence[start - 2].isascii() and fence[start - 2].isalnum())
+                    )
+                )
+                or (
+                    bool(hyphen_word)
+                    and hyphen_word[0].isupper()
+                    and hyphen_word not in _STAT_ABBREVS
+                )
             )
             and _UNIT_ATTACHED_RE.match(fence, end) is None
         )
@@ -1436,7 +1423,8 @@ def _finding_order(finding: StructureFinding) -> tuple[int, int]:
 def _number_masked(text: str, markup: Sequence[_Token]) -> list[tuple[int, int]]:
     return [
         *((token.span.start, token.span.end) for token in markup),
-        *(match.span() for match in _CUS_TEMPLATE_RE.finditer(text)),
+        *(match.span() for match in CUS_TEMPLATE_RE.finditer(text)),
+        *(match.span() for match in SAP_TAG_RE.finditer(text)),
     ]
 
 
