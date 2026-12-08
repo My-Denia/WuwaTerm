@@ -11,7 +11,7 @@
     "legacy_web_revision": "6cbba41bb934d44d1dde1b94f1b50d6d845af599",
     "split_web_revision": "43293e58898f60687ad5b416cc492423960c70a3",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
-    "split_windows_revision": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
+    "split_windows_revision": "0f731e756e62b234392788dfef225fac66b0436b",
     "historical_split_pins": [
       {
         "source_commit": "5d1435a38d9661a732e7e812f7a9a83827ad328c",
