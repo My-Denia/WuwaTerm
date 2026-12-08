@@ -47,8 +47,8 @@
         "windows",
         "web"
       ],
-      "specification": "https://github.com/My-Denia/WuwaTerm-Web/blob/43293e58898f60687ad5b416cc492423960c70a3/contracts/manuscript-v5/SPEC.md",
-      "note": "v1 and v2 keep their meaning, and an imported v1 or v2 report, a document-mode choice or a semantic decision stays history, not a fresh check. v3 adds per-segment term results for long manuscripts: a saved segment result is reused only when its content hashes, review basis and request inputs all match a live review-v2 basis. v4 keeps v3's 13 top-level keys, the 44 MiB file limit and the canonical bytes, and raises the findings, resolutions and choices limits from 32 to 128 while allowing a reason on a not_evaluated finding; only the label v4 brings those limits, so a v1, v2 or v3 file keeps its 32-item caps and rejects reason. A writer stores the lowest format that holds the content (v1/v2, then v3, then v4, then v5). v5 adds a review_features list, the ambiguous_mention reason and segmentation-v1-gaps segment records and otherwise keeps v4; it ships in Web 0.5.0 through 0.9.2 and Windows 0.7.0 through 0.12.0, and Web 0.4.5 and earlier and Windows 0.6.6 and earlier reject a v5 file. The v4 contract ships in Web 0.4.0, 0.4.1 and 0.4.2 and in Windows 0.6.0, 0.6.1 and 0.6.2, not in Web 0.3.1 or Windows 0.5.1, which reject a v4 file; the shipped-release records below keep the format each release was recorded with."
+      "specification": "https://github.com/My-Denia/WuwaTerm-Web/blob/ba9337e998ec8a78f32ba3911f88b832665c710b/contracts/manuscript-v5/SPEC.md",
+      "note": "v1 and v2 keep their meaning, and an imported v1 or v2 report, a document-mode choice or a semantic decision stays history, not a fresh check. v3 adds per-segment term results for long manuscripts: a saved segment result is reused only when its content hashes, review basis and request inputs all match a live review-v2 basis. v4 keeps v3's 13 top-level keys, the 44 MiB file limit and the canonical bytes, and raises the findings, resolutions and choices limits from 32 to 128 while allowing a reason on a not_evaluated finding; only the label v4 brings those limits, so a v1, v2 or v3 file keeps its 32-item caps and rejects reason. A writer stores the lowest format that holds the content (v1/v2, then v3, then v4, then v5). v5 adds a review_features list, the ambiguous_mention reason and segmentation-v1-gaps segment records and otherwise keeps v4; it ships in Web 0.5.0 through 0.10.0 and Windows 0.7.0 through 0.13.0, and Web 0.4.5 and earlier and Windows 0.6.6 and earlier reject a v5 file. The v4 contract ships in Web 0.4.0, 0.4.1 and 0.4.2 and in Windows 0.6.0, 0.6.1 and 0.6.2, not in Web 0.3.1 or Windows 0.5.1, which reject a v4 file; the shipped-release records below keep the format each release was recorded with."
     },
     "terms_database": {
       "schema_version": "2",
@@ -448,47 +448,69 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Windows",
       "responsibility": "Windows desktop client, local manuscript editing, packaging and independent release.",
       "main": {
-        "commit": "0f731e756e62b234392788dfef225fac66b0436b",
-        "tree": "d39dfa6faef5cadf95fc0cd687ead711a3ff5bc0",
+        "commit": "d1e0f52825d24cd3f97c495b08d4a3e44ac27010",
+        "tree": "90c3d9c2d7435c24ad03d2c2a2be4725ee53605d",
         "status": "success",
-        "status_note": "The v0.12.0 release source (#89, chore(release): prepare Windows 0.12.0), which is also this repository's main when this snapshot was recorded. CI push run 48134739321, Dependency audit run 48134739347 and release run 48135988244 all passed on this commit."
+        "status_note": "The v0.13.0 release source (#92, chore(release): prepare Windows 0.13.0), which is also this repository's main when this snapshot was recorded. CI push run 48148420202, Dependency audit run 48148419962 and release run 48148979415 all passed on this commit."
       },
       "release": {
-        "version": "0.12.0",
-        "tag": "v0.12.0",
+        "version": "0.13.0",
+        "tag": "v0.13.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.12.0",
-        "published_at": "2026-12-08T19:03:03Z",
-        "source_commit": "0f731e756e62b234392788dfef225fac66b0436b",
-        "source_tree": "d39dfa6faef5cadf95fc0cd687ead711a3ff5bc0",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.13.0",
+        "published_at": "2026-12-08T20:05:08Z",
+        "source_commit": "d1e0f52825d24cd3f97c495b08d4a3e44ac27010",
+        "source_tree": "90c3d9c2d7435c24ad03d2c2a2be4725ee53605d",
         "assets": [
-          "WuwaTerm-0.12.0-windows-x64.zip",
+          "WuwaTerm-0.13.0-windows-x64.zip",
           "manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "WuwaTerm-0.12.0-windows-x64.zip": "5056e0387c2185b36db2de4ce2f8a5bcd5481fbdcf1ca68e8cb2558d513ca4e9",
-          "manifest.json": "5606c0149ec71f008458a2632abd581e3c694069172d73813a5dbb10dc3b11e1",
-          "SHA256SUMS": "6f93a2e66c3c1ea2178e6bafa2e192d7ae862cf83b14b0eb218a8aa9415762e8"
+          "WuwaTerm-0.13.0-windows-x64.zip": "f7fdb84b08f6641d688363621dcff06bd8386c882bfa08c150972eb99a813111",
+          "manifest.json": "df2c988a5886ae66858d708cd0bdaf037ae401c535f674946203a1a7820d5a5d",
+          "SHA256SUMS": "7e3783b4516506416907febc3354a85e054eee9b70cea06165b44a951bb849f8"
         },
-        "zip_sha256": "5056e0387c2185b36db2de4ce2f8a5bcd5481fbdcf1ca68e8cb2558d513ca4e9",
+        "zip_sha256": "f7fdb84b08f6641d688363621dcff06bd8386c882bfa08c150972eb99a813111",
         "signed": false,
-        "note": "v0.12.0 adds IME viewport cursor/anchor rectangle mapping, single-refresh Layer 2 rendering, batched SQLite translation-memory lookup and Core v0.20.0 contract pin alignment on top of v0.11.0 (#83, #84, #85, #86, #87, #88, #89). #83 moves contracts/sources.json to Core v0.18.0 and Web v0.9.1; #84/#86 render Layer 2 rows once per committed edit and share term filter keys; #85 batches translation memory lookup on one connection; #87 maps IME cursor and anchor rectangles directly from viewport coordinates and upgrades locked dependencies (PySide6 6.12.1, httpx 0.29.0, PyYAML 6.0.4); #88 moves contracts/sources.json core commit to Core v0.20.0 (696efffd5fcf7e6a68bb92246e38311e02faf867) while keeping Web at v0.9.1 (0f220b3f); #89 bumps the package version to 0.12.0 in pyproject.toml, wuwaterm_client.__version__ and uv.lock. Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 58,726,345 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 0f731e75; release run 48135988244 succeeded."
+        "note": "v0.13.0 integrates Core v0.20.0 targeted review prioritization (POST /v1/reviews/targets, capability targeted-review-v1) and bounded repair preview (POST /v1/reviews/repair-preview, capability targeted-repair-v1) plus parallelized CI workflows on top of v0.12.0 (#90, #91, #92). #90 wires capability-gated targeted review and repair preview (ADR 0024) into ApiClient, ReviewCoordinator, DocumentRunController, SemanticTrackWidget and ManuscriptView without auto-apply; #91 parallelizes Windows build, test shards and screenshots in CI; #92 bumps the package version to 0.13.0 in pyproject.toml, wuwaterm_client.__version__ and uv.lock. contracts/sources.json keeps Core commit 696efffd5fcf7e6a68bb92246e38311e02faf867 (v0.20.0) and Web v0.9.1 (0f220b3fcc64eabfecd97b1b42272213abfae3e7). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 56,964,121 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from d1e0f528; release run 48148979415 succeeded."
       },
       "adoption": "unknown",
       "compatibility": {
         "api": "v1",
         "review": "review-v2",
         "manuscript": "wuwaterm-manuscript-v5",
-        "note": "The client reads wuwaterm-manuscript-v1 through v5 and writes the lowest format that holds the content: v5 only for a recorded review feature or gap-tolerant segment records. Windows 0.6.6 and earlier reject v5 files. The structure check and the single-character list need a service that lists structure-check-v1 and ambiguous-mention-v1; reading the served dictionary identity directly needs dictionary-identity-v1. Local manuscript editing works offline, and online features require a configured API and device credential."
+        "note": "The client reads wuwaterm-manuscript-v1 through v5 and writes the lowest format that holds the content: v5 only for a recorded review feature or gap-tolerant segment records. Windows 0.6.6 and earlier reject v5 files. The structure check and the single-character list need a service that lists structure-check-v1 and ambiguous-mention-v1; reading the served dictionary identity directly needs dictionary-identity-v1; targeted review prioritization and repair preview require targeted-review-v1 and targeted-repair-v1 in GET /v1/capabilities. Local manuscript editing works offline, and online features require a configured API and device credential."
       },
-      "validation": "0.12.0: main CI push run 48134739321 and Dependency audit run 48134739347 passed on 0f731e75, and release run 48135988244 passed on the same commit. GitHub Release metadata records WuwaTerm-0.12.0-windows-x64.zip (58,726,345 bytes, sha256 5056e038...), manifest.json (285 bytes, sha256 5606c014...) and SHA256SUMS (98 bytes, sha256 6f93a2e6...), matching the downloaded manifest.json (source_commit 0f731e75, validation_run_id 48134739321, signed false) and SHA256SUMS. No physical Windows desktop run is recorded for 0.12.0 yet.",
+      "validation": "0.13.0: main CI push run 48148420202 and Dependency audit run 48148419962 passed on d1e0f528, and release run 48148979415 passed on the same commit. GitHub Release metadata records WuwaTerm-0.13.0-windows-x64.zip (56,964,121 bytes, sha256 f7fdb84b...), manifest.json (285 bytes, sha256 df2c988a...) and SHA256SUMS (98 bytes, sha256 7e3783b4...), matching the downloaded manifest.json (source_commit d1e0f528, validation_run_id 48148420202, signed false) and SHA256SUMS. No physical Windows desktop run is recorded for 0.13.0 yet.",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Windows/blob/0f731e756e62b234392788dfef225fac66b0436b/README.md"
+        "https://github.com/My-Denia/WuwaTerm-Windows/blob/d1e0f52825d24cd3f97c495b08d4a3e44ac27010/README.md"
       ],
-      "source_version": "0.12.0",
-      "adoption_note": "0.12.0 is published. WuwaTerm-0.12.0-windows-x64.zip (58,726,345 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata and downloaded manifest/checksum files after CI run 48134739321; no physical Windows run receipt and no installed copy in the owner's own profile are recorded for 0.12.0 yet, so adoption is unknown.",
+      "source_version": "0.13.0",
+      "adoption_note": "0.13.0 is published. WuwaTerm-0.13.0-windows-x64.zip (56,964,121 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata and downloaded manifest/checksum files after CI run 48148420202; no physical Windows run receipt and no installed copy in the owner's own profile are recorded for 0.13.0 yet, so adoption is unknown.",
       "archived_releases": [
+        {
+          "version": "0.11.0",
+          "tag": "v0.11.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.11.0",
+          "published_at": "2026-12-07T01:45:54Z",
+          "source_commit": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
+          "source_tree": "38e98d6d38da4d0255c80ea393918db1d39a56fc",
+          "assets": [
+            "WuwaTerm-0.11.0-windows-x64.zip",
+            "manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "WuwaTerm-0.11.0-windows-x64.zip": "3b44fc043c06372c9912986548a8757e58c764ce5755660d2934f8bff3288a6e",
+            "manifest.json": "56b5cdcdd8baeb53c38a987a0cdee60669d02024110d50be9c28344eda20806d",
+            "SHA256SUMS": "e1cd32fe5f16543ce0e1dab2081bfedb28edacebe6b8622cc0647304c30f7abf"
+          },
+          "zip_sha256": "3b44fc043c06372c9912986548a8757e58c764ce5755660d2934f8bff3288a6e",
+          "signed": false,
+          "note": "v0.11.0 adds knowledge lookup, retrieval mode and prompt references UI plus workbench scaling optimizations on top of v0.10.0 (#72, #74, #75, #76, #77, #78, #79, #80, #81). #74/#75 migrate review lists to stable row identities with proxy filtering; #76 aligns CI validation docs; #77/#79 add the D2 500/1000/2000-segment scaling benchmark and remove Python/view-coordination hotspots; #78 adds companion knowledge lookup, retrieval mode and prompt references UI; #80 drops unused review projection helpers; #81 bumps the package version to 0.11.0 in pyproject.toml, wuwaterm_client.__version__ and uv.lock. contracts/sources.json keeps Core commit b7abb953b8e997328344064e85c9db28f55f40aa (with /v1/dictionary) and Web v0.5.0 (6cd0a7c5). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 58,690,007 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 649624c1; release run 47730211560 succeeded. Kept as history after v0.12.0; v0.11.0 and earlier remain published."
+        },
         {
           "version": "0.10.0",
           "tag": "v0.10.0",
@@ -579,26 +601,26 @@
         }
       ],
       "previous_release": {
-        "version": "0.11.0",
-        "tag": "v0.11.0",
+        "version": "0.12.0",
+        "tag": "v0.12.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.11.0",
-        "published_at": "2026-12-07T01:45:54Z",
-        "source_commit": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
-        "source_tree": "38e98d6d38da4d0255c80ea393918db1d39a56fc",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.12.0",
+        "published_at": "2026-12-08T19:03:03Z",
+        "source_commit": "0f731e756e62b234392788dfef225fac66b0436b",
+        "source_tree": "d39dfa6faef5cadf95fc0cd687ead711a3ff5bc0",
         "assets": [
-          "WuwaTerm-0.11.0-windows-x64.zip",
+          "WuwaTerm-0.12.0-windows-x64.zip",
           "manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "WuwaTerm-0.11.0-windows-x64.zip": "3b44fc043c06372c9912986548a8757e58c764ce5755660d2934f8bff3288a6e",
-          "manifest.json": "56b5cdcdd8baeb53c38a987a0cdee60669d02024110d50be9c28344eda20806d",
-          "SHA256SUMS": "e1cd32fe5f16543ce0e1dab2081bfedb28edacebe6b8622cc0647304c30f7abf"
+          "WuwaTerm-0.12.0-windows-x64.zip": "5056e0387c2185b36db2de4ce2f8a5bcd5481fbdcf1ca68e8cb2558d513ca4e9",
+          "manifest.json": "5606c0149ec71f008458a2632abd581e3c694069172d73813a5dbb10dc3b11e1",
+          "SHA256SUMS": "6f93a2e66c3c1ea2178e6bafa2e192d7ae862cf83b14b0eb218a8aa9415762e8"
         },
-        "zip_sha256": "3b44fc043c06372c9912986548a8757e58c764ce5755660d2934f8bff3288a6e",
+        "zip_sha256": "5056e0387c2185b36db2de4ce2f8a5bcd5481fbdcf1ca68e8cb2558d513ca4e9",
         "signed": false,
-        "note": "v0.11.0 adds knowledge lookup, retrieval mode and prompt references UI plus workbench scaling optimizations on top of v0.10.0 (#72, #74, #75, #76, #77, #78, #79, #80, #81). #74/#75 migrate review lists to stable row identities with proxy filtering; #76 aligns CI validation docs; #77/#79 add the D2 500/1000/2000-segment scaling benchmark and remove Python/view-coordination hotspots; #78 adds companion knowledge lookup, retrieval mode and prompt references UI; #80 drops unused review projection helpers; #81 bumps the package version to 0.11.0 in pyproject.toml, wuwaterm_client.__version__ and uv.lock. contracts/sources.json keeps Core commit b7abb953b8e997328344064e85c9db28f55f40aa (with /v1/dictionary) and Web v0.5.0 (6cd0a7c5). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 58,690,007 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 649624c1; release run 47730211560 succeeded. Kept as history after v0.12.0; v0.11.0 and earlier remain published."
+        "note": "v0.12.0 adds IME viewport cursor/anchor rectangle mapping, single-refresh Layer 2 rendering, batched SQLite translation-memory lookup and Core v0.20.0 contract pin alignment on top of v0.11.0 (#83, #84, #85, #86, #87, #88, #89). #83 moves contracts/sources.json to Core v0.18.0 and Web v0.9.1; #84/#86 render Layer 2 rows once per committed edit and share term filter keys; #85 batches translation memory lookup on one connection; #87 maps IME cursor and anchor rectangles directly from viewport coordinates and upgrades locked dependencies (PySide6 6.12.1, httpx 0.29.0, PyYAML 6.0.4); #88 moves contracts/sources.json core commit to Core v0.20.0 (696efffd5fcf7e6a68bb92246e38311e02faf867) while keeping Web at v0.9.1 (0f220b3f); #89 bumps the package version to 0.12.0 in pyproject.toml, wuwaterm_client.__version__ and uv.lock. Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 58,726,345 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 0f731e75; release run 48135988244 succeeded. Kept as history after v0.13.0; v0.12.0 and earlier remain published."
       }
     },
     {
@@ -606,52 +628,52 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Web",
       "responsibility": "One browser workbench and same-origin backend for public and self-hosted use; Sites is a hosting target.",
       "main": {
-        "commit": "43293e58898f60687ad5b416cc492423960c70a3",
-        "tree": "28df72ffb47f745dbb2491cbef1b1669ef695006",
+        "commit": "ba9337e998ec8a78f32ba3911f88b832665c710b",
+        "tree": "148a0991ca018e24b9723a299b4a8b9dc4e1910c",
         "status": "success",
-        "status_note": "The v0.9.2 release source (#105, chore(release): prepare Web 0.9.2, on top of #104 which reads Core lookup reasons from both modules), which is also this repository's main when this snapshot was recorded. Web CI run 48105762507, Dependency audit run 48105762217 and CodeQL run 48105762513 passed on this commit, and self-host candidate runs 48106936368 (root) and 48106960631 (prefix /private) plus self-host release publication runs 48107383346 and 48107496074 passed."
+        "status_note": "The v0.10.0 release source (#109, chore(release): prepare Web 0.10.0), which is also this repository's main when this snapshot was recorded. Web CI run 48148854028, Dependency audit run 48148853600 and CodeQL run 48148853875 passed on this commit, and self-host candidate runs 48149474543 (root) and 48149479576 (prefix /private) plus self-host release publication runs 48149868739 and 48150028484 passed."
       },
-      "source_version": "0.9.2",
+      "source_version": "0.10.0",
       "release": {
-        "version": "0.9.2",
-        "tag": "v0.9.2",
+        "version": "0.10.0",
+        "tag": "v0.10.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.2",
-        "published_at": "2026-12-08T16:34:45Z",
-        "source_commit": "43293e58898f60687ad5b416cc492423960c70a3",
-        "source_tree": "28df72ffb47f745dbb2491cbef1b1669ef695006",
+        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.10.0",
+        "published_at": "2026-12-08T20:08:01Z",
+        "source_commit": "ba9337e998ec8a78f32ba3911f88b832665c710b",
+        "source_tree": "148a0991ca018e24b9723a299b4a8b9dc4e1910c",
         "builds": {
           "root": {
             "manifest": "manifest-root.json",
-            "archive": "wuwaterm-web-v0.9.2-linux-x64-root.tar.gz",
+            "archive": "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": ""
           },
           "prefix": {
             "manifest": "manifest-prefix.json",
-            "archive": "wuwaterm-web-v0.9.2-linux-x64-prefix-71708eb255bc.tar.gz",
+            "archive": "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": "/private"
           }
         },
         "assets": [
-          "wuwaterm-web-v0.9.2-linux-x64-root.tar.gz",
+          "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz",
           "manifest-root.json",
           "SHA256SUMS-root",
-          "wuwaterm-web-v0.9.2-linux-x64-prefix-71708eb255bc.tar.gz",
+          "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz",
           "manifest-prefix.json",
           "SHA256SUMS-prefix"
         ],
         "asset_sha256": {
-          "wuwaterm-web-v0.9.2-linux-x64-root.tar.gz": "eafd81081ab2ee262265326ca80d688ccb3cfd675eb2f1bca857a67983d80bde",
-          "manifest-root.json": "c5bd4c170187543b31bcde903379746764b2d00d4c6a87c56b686f20f5a59cb9",
-          "SHA256SUMS-root": "4d4334f2571fa3161c62845d109d9ee234c3d1a9c55c3d3e1955d0afa9673c71",
-          "wuwaterm-web-v0.9.2-linux-x64-prefix-71708eb255bc.tar.gz": "ec093b9d76a4795c4bb4738e6ee03d37a995850d4319a1c8f24097d0abe9e898",
-          "manifest-prefix.json": "d4eb16cbbae99f3b952fae592222995169a1d12c4ff4a45044ec367c1b37cdb9",
-          "SHA256SUMS-prefix": "d0047fbbaf9fcaaf828f48fa6b871c8d847cba21b7ba5060dfb8f48f5fb0e413"
+          "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz": "11dfe5af90949a2e31002296b6464cd6b3e9f987db11fc61de43a07b6bce53e4",
+          "manifest-root.json": "4ce375fbf8bfd46ce2743925b092a12af3f7727e3f8052d066e9d96ef90807d2",
+          "SHA256SUMS-root": "d557fb1f0f9f9e8794fb71e5c85f4e0ea7d49c4db7825fbf4bafb3bea1729b2c",
+          "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz": "f55e6f5b55ad2e7a4b27cb33d1474753b9c6a8cc35a212011a217a750d598e09",
+          "manifest-prefix.json": "38079b510af539651c1c548ea9f6257ff6377db1ddb84de252b65d2d1016831d",
+          "SHA256SUMS-prefix": "11f803727d7aee091f15d621c46830064deb9129faee7d215f43cb1f53a2356c"
         },
-        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 48106936368 (artifact 16190155275) and 48106960631 (artifact 16188124924, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 48105762507 and carry tag_status proposed, so the release separately verifies that the v0.9.2 tag resolves to source_sha 43293e58. The root archive is 33,956,659 bytes and the prefix archive 33,953,879 bytes (manifest-root.json 758 bytes, SHA256SUMS-root 193 bytes, manifest-prefix.json 781 bytes, SHA256SUMS-prefix 210 bytes); each SHA256SUMS carries its own archive and manifest.",
-        "note": "v0.9.2 collects the eight changes merged after v0.9.1 (#98-#105): contracts/backend-ref.txt moves to the Core v0.18.0 tag commit (83a7e1df8e8ce79c8986df366dbfaf8a8de8b378) while contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2); the BFF caches structure hashes, coalesces pool refreshes and keeps a terms TTL cache with stale lookup retention (#99), unifies its upstream JSON pipeline and single-pass workfile serialization (#100), memoizes long-review and translation-memory hot paths (#101), makes the durable-limit race test deterministic (#102), returns 429 shared_pool_busy when the denial classification read fails and runs browser specs in parallel (#103); the dictionary label contract test reads Core lookup reasons from both src/wuwaterm/lookup.py and src/wuwaterm/fuzzy_index.py and keeps low-score through the desktop vocabulary (#104); package.json moves to 0.9.2. The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 48107383346 and 48107496074 succeeded."
+        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 48149474543 (artifact 16209686945) and 48149479576 (artifact 16211590191, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 48148854028 and carry tag_status proposed, so the release separately verifies that the v0.10.0 tag resolves to source_sha ba9337e9. The root archive is 33,970,110 bytes and the prefix archive 33,968,568 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
+        "note": "v0.10.0 collects the four changes merged after v0.9.2 (#106-#109): contracts/backend-ref.txt moves to Core v0.20.0 (696efffd5fcf7e6a68bb92246e38311e02faf867) while contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2) (#106); wires Core targeted-review-v1 (POST /v1/reviews/targets) and targeted-repair-v1 (POST /v1/reviews/repair-preview) through strict BFF validators, proxy routes, capability-gated UI and live Core contract tests without auto-persistence (#107); parallelizes Web CI checks and 3-shard Playwright browser suite (#108); package.json moves to 0.10.0 (#109). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 48149868739 and 48150028484 succeeded."
       },
       "candidate_source": {
         "commit": "c9dde012cf88b934a70aac18c12778e8057ffc63",
@@ -684,14 +706,55 @@
         "review": "review-v2",
         "manuscript": "wuwaterm-manuscript-v5",
         "selfhost_requires": "A compatible Core API with GET /v1/auth/status and an issued device credential, plus an authenticated HTTPS reverse proxy that sets X-WuwaTerm-Edge.",
-        "note": "The Web BFF validates response shapes strictly; a matching API version alone does not prove compatibility. The client writes wuwaterm-manuscript-v5 only for a recorded review feature or gap-tolerant segment records and keeps the lowest earlier format otherwise; Web 0.4.5 and earlier and Windows 0.6.6 and earlier reject v5 files. The structure check and ambiguous single characters appear only when the Core API lists structure-check-v1 and ambiguous-mention-v1."
+        "note": "The Web BFF validates response shapes strictly; a matching API version alone does not prove compatibility. The client writes wuwaterm-manuscript-v5 only for a recorded review feature or gap-tolerant segment records and keeps the lowest earlier format otherwise; Web 0.4.5 and earlier and Windows 0.6.6 and earlier reject v5 files. The structure check and ambiguous single characters appear only when the Core API lists structure-check-v1 and ambiguous-mention-v1; targeted review prioritization and repair preview appear only when the Core API lists targeted-review-v1 and targeted-repair-v1."
       },
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Web/blob/43293e58898f60687ad5b416cc492423960c70a3/README.md",
-        "https://github.com/My-Denia/WuwaTerm-Web/blob/43293e58898f60687ad5b416cc492423960c70a3/docs/self-hosting.md"
+        "https://github.com/My-Denia/WuwaTerm-Web/blob/ba9337e998ec8a78f32ba3911f88b832665c710b/README.md",
+        "https://github.com/My-Denia/WuwaTerm-Web/blob/ba9337e998ec8a78f32ba3911f88b832665c710b/docs/self-hosting.md"
       ],
-      "adoption_note": "Web v0.9.2 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.2, from source commit 43293e58898f60687ad5b416cc492423960c70a3 and tree 28df72ffb47f745dbb2491cbef1b1669ef695006. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive eafd8108..., /private archive ec093b9d...). v0.9.2 is also this Core checkout's and Core v0.20.0's installer default now, so deploy/setup.sh downloads it without an override. Public Sites is not deployed from v0.9.2 (this release publishes only the GitHub self-hosted bundles; public Sites deployment is handled separately by the owner). Public Sites previously published version 34 on 2026-11-22 and versions 35 and 36 on 2026-11-26, with version 36 published at 2026-11-26 13:06 UTC as the latest known public Sites deployment (its exact corresponding public Web tag is unknown because that source commit is not in the public WuwaTerm-Web repository; the earlier version 33 / v0.4.2 record is historical).",
+      "adoption_note": "Web v0.10.0 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.10.0, from source commit ba9337e998ec8a78f32ba3911f88b832665c710b and tree 148a0991ca018e24b9723a299b4a8b9dc4e1910c. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive 11dfe5af..., /private archive f55e6f5b...). v0.10.0 is also this Core checkout's installer default now, so deploy/setup.sh downloads it without an override (Core v0.20.0 tag defaulted to v0.9.2). Public Sites is not deployed from v0.10.0 (this release publishes only the GitHub self-hosted bundles; public Sites deployment is handled separately by the owner). Public Sites previously published version 34 on 2026-11-22 and versions 35 and 36 on 2026-11-26, with version 36 published at 2026-11-26 13:06 UTC as the latest known public Sites deployment (its exact corresponding public Web tag is unknown because that source commit is not in the public WuwaTerm-Web repository; the earlier version 33 / v0.4.2 record is historical).",
       "archived_releases": [
+        {
+          "version": "0.9.1",
+          "tag": "v0.9.1",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.1",
+          "published_at": "2026-12-07T02:56:36Z",
+          "source_commit": "0f220b3fcc64eabfecd97b1b42272213abfae3e7",
+          "source_tree": "da62acfbd66bbc54caa1a0540fcef70ec737f7b9",
+          "builds": {
+            "root": {
+              "manifest": "manifest-root.json",
+              "archive": "wuwaterm-web-v0.9.1-linux-x64-root.tar.gz",
+              "entry": "bundle/start.mjs",
+              "base_path": ""
+            },
+            "prefix": {
+              "manifest": "manifest-prefix.json",
+              "archive": "wuwaterm-web-v0.9.1-linux-x64-prefix-71708eb255bc.tar.gz",
+              "entry": "bundle/start.mjs",
+              "base_path": "/private"
+            }
+          },
+          "assets": [
+            "wuwaterm-web-v0.9.1-linux-x64-root.tar.gz",
+            "manifest-root.json",
+            "SHA256SUMS-root",
+            "wuwaterm-web-v0.9.1-linux-x64-prefix-71708eb255bc.tar.gz",
+            "manifest-prefix.json",
+            "SHA256SUMS-prefix"
+          ],
+          "asset_sha256": {
+            "wuwaterm-web-v0.9.1-linux-x64-root.tar.gz": "cefa3c757b1f9e3c840da7f837abc6b033163cea18878a9995940c40326b4f32",
+            "manifest-root.json": "06f3a421083416171f8f8a0ab03c63a04c6fbbded55adbf14c1b01591c72bf16",
+            "SHA256SUMS-root": "2d3acbfee74a8eac52105b5583f77c97bf181af9575db0cdaf60392d2ef93069",
+            "wuwaterm-web-v0.9.1-linux-x64-prefix-71708eb255bc.tar.gz": "2b06700a1a2d471b9ee4505313c126ffb4cb6c9572bff6d4c65083ba9d85b0d7",
+            "manifest-prefix.json": "0b781ca4197e148e22e62a3d51cc5f49071aa41970e199b579087834e4e77bcb",
+            "SHA256SUMS-prefix": "c42cece299217d24559e95c1e91073b9e15c02224db2712cda68cabae84a9e1e"
+          },
+          "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 47738580525 (artifact 16024633316) and 47738584674 (artifact 16025155712, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 47737803591 and carry tag_status proposed, so the release separately verifies that the v0.9.1 tag resolves to source_sha 0f220b3f. The root archive is 33,955,596 bytes and the prefix archive 33,955,499 bytes (manifest-root.json 758 bytes, SHA256SUMS-root 193 bytes, manifest-prefix.json 781 bytes, SHA256SUMS-prefix 210 bytes); each SHA256SUMS carries its own archive and manifest.",
+          "note": "v0.9.1 is a contract-alignment patch release on top of v0.9.0 (#97): adds abstained and decision_reason to KNOWLEDGE_WIRE_KEYS.KnowledgeQueryResponseBody, updates contracts/backend-ref.txt to Core main commit 5d1435a3 (with #388/#396) and contracts/windows-ref.txt to Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2), and bumps the package version to 0.9.1. The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 47738805778 and 47738883847 succeeded. Kept as history after v0.9.2; v0.9.1 and earlier remain published."
+        },
         {
           "version": "0.9.0",
           "tag": "v0.9.0",
@@ -899,52 +962,52 @@
         }
       ],
       "previous_release": {
-        "version": "0.9.1",
-        "tag": "v0.9.1",
+        "version": "0.9.2",
+        "tag": "v0.9.2",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.1",
-        "published_at": "2026-12-07T02:56:36Z",
-        "source_commit": "0f220b3fcc64eabfecd97b1b42272213abfae3e7",
-        "source_tree": "da62acfbd66bbc54caa1a0540fcef70ec737f7b9",
+        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.2",
+        "published_at": "2026-12-08T16:34:45Z",
+        "source_commit": "43293e58898f60687ad5b416cc492423960c70a3",
+        "source_tree": "28df72ffb47f745dbb2491cbef1b1669ef695006",
         "builds": {
           "root": {
             "manifest": "manifest-root.json",
-            "archive": "wuwaterm-web-v0.9.1-linux-x64-root.tar.gz",
+            "archive": "wuwaterm-web-v0.9.2-linux-x64-root.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": ""
           },
           "prefix": {
             "manifest": "manifest-prefix.json",
-            "archive": "wuwaterm-web-v0.9.1-linux-x64-prefix-71708eb255bc.tar.gz",
+            "archive": "wuwaterm-web-v0.9.2-linux-x64-prefix-71708eb255bc.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": "/private"
           }
         },
         "assets": [
-          "wuwaterm-web-v0.9.1-linux-x64-root.tar.gz",
+          "wuwaterm-web-v0.9.2-linux-x64-root.tar.gz",
           "manifest-root.json",
           "SHA256SUMS-root",
-          "wuwaterm-web-v0.9.1-linux-x64-prefix-71708eb255bc.tar.gz",
+          "wuwaterm-web-v0.9.2-linux-x64-prefix-71708eb255bc.tar.gz",
           "manifest-prefix.json",
           "SHA256SUMS-prefix"
         ],
         "asset_sha256": {
-          "wuwaterm-web-v0.9.1-linux-x64-root.tar.gz": "cefa3c757b1f9e3c840da7f837abc6b033163cea18878a9995940c40326b4f32",
-          "manifest-root.json": "06f3a421083416171f8f8a0ab03c63a04c6fbbded55adbf14c1b01591c72bf16",
-          "SHA256SUMS-root": "2d3acbfee74a8eac52105b5583f77c97bf181af9575db0cdaf60392d2ef93069",
-          "wuwaterm-web-v0.9.1-linux-x64-prefix-71708eb255bc.tar.gz": "2b06700a1a2d471b9ee4505313c126ffb4cb6c9572bff6d4c65083ba9d85b0d7",
-          "manifest-prefix.json": "0b781ca4197e148e22e62a3d51cc5f49071aa41970e199b579087834e4e77bcb",
-          "SHA256SUMS-prefix": "c42cece299217d24559e95c1e91073b9e15c02224db2712cda68cabae84a9e1e"
+          "wuwaterm-web-v0.9.2-linux-x64-root.tar.gz": "eafd81081ab2ee262265326ca80d688ccb3cfd675eb2f1bca857a67983d80bde",
+          "manifest-root.json": "c5bd4c170187543b31bcde903379746764b2d00d4c6a87c56b686f20f5a59cb9",
+          "SHA256SUMS-root": "4d4334f2571fa3161c62845d109d9ee234c3d1a9c55c3d3e1955d0afa9673c71",
+          "wuwaterm-web-v0.9.2-linux-x64-prefix-71708eb255bc.tar.gz": "ec093b9d76a4795c4bb4738e6ee03d37a995850d4319a1c8f24097d0abe9e898",
+          "manifest-prefix.json": "d4eb16cbbae99f3b952fae592222995169a1d12c4ff4a45044ec367c1b37cdb9",
+          "SHA256SUMS-prefix": "d0047fbbaf9fcaaf828f48fa6b871c8d847cba21b7ba5060dfb8f48f5fb0e413"
         },
-        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 47738580525 (artifact 16024633316) and 47738584674 (artifact 16025155712, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 47737803591 and carry tag_status proposed, so the release separately verifies that the v0.9.1 tag resolves to source_sha 0f220b3f. The root archive is 33,955,596 bytes and the prefix archive 33,955,499 bytes (manifest-root.json 758 bytes, SHA256SUMS-root 193 bytes, manifest-prefix.json 781 bytes, SHA256SUMS-prefix 210 bytes); each SHA256SUMS carries its own archive and manifest.",
-        "note": "v0.9.1 is a contract-alignment patch release on top of v0.9.0 (#97): adds abstained and decision_reason to KNOWLEDGE_WIRE_KEYS.KnowledgeQueryResponseBody, updates contracts/backend-ref.txt to Core main commit 5d1435a3 (with #388/#396) and contracts/windows-ref.txt to Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2), and bumps the package version to 0.9.1. The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 47738805778 and 47738883847 succeeded."
+        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 48106936368 (artifact 16190155275) and 48106960631 (artifact 16188124924, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 48105762507 and carry tag_status proposed, so the release separately verifies that the v0.9.2 tag resolves to source_sha 43293e58. The root archive is 33,956,659 bytes and the prefix archive 33,953,879 bytes (manifest-root.json 758 bytes, SHA256SUMS-root 193 bytes, manifest-prefix.json 781 bytes, SHA256SUMS-prefix 210 bytes); each SHA256SUMS carries its own archive and manifest.",
+        "note": "v0.9.2 collects the eight changes merged after v0.9.1 (#98-#105): contracts/backend-ref.txt moves to the Core v0.18.0 tag commit (83a7e1df8e8ce79c8986df366dbfaf8a8de8b378) while contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2); the BFF caches structure hashes, coalesces pool refreshes and keeps a terms TTL cache with stale lookup retention (#99), unifies its upstream JSON pipeline and single-pass workfile serialization (#100), memoizes long-review and translation-memory hot paths (#101), makes the durable-limit race test deterministic (#102), returns 429 shared_pool_busy when the denial classification read fails and runs browser specs in parallel (#103); the dictionary label contract test reads Core lookup reasons from both src/wuwaterm/lookup.py and src/wuwaterm/fuzzy_index.py and keeps low-score through the desktop vocabulary (#104); package.json moves to 0.9.2. The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 48107383346 and 48107496074 succeeded. Kept as history after v0.10.0; v0.9.2 and earlier remain published."
       }
     }
   ],
   "ci_pins": {
-    "core_tests_web": "43293e58898f60687ad5b416cc492423960c70a3",
-    "core_tests_windows": "0f731e756e62b234392788dfef225fac66b0436b",
-    "web_tests_core": "83a7e1df8e8ce79c8986df366dbfaf8a8de8b378",
-    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is the Web v0.9.2 tag commit, which carries manuscript v5 and the wuwaterm-workbench-state-cases-v1 cases; the Windows pin is the Windows v0.12.0 tag commit, which carries manuscript v5 and names Core commit 696efffd5fcf7e6a68bb92246e38311e02faf867 (v0.20.0) and Web commit 0f220b3fcc64eabfecd97b1b42272213abfae3e7 (v0.9.1) in contracts/sources.json; Web v0.9.2's contracts/backend-ref.txt names the Core v0.18.0 tag commit 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which Web v0.9.2 keeps on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), and the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), while main pins Web v0.9.2 (43293e58) and Windows v0.12.0 (0f731e75) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
+    "core_tests_web": "ba9337e998ec8a78f32ba3911f88b832665c710b",
+    "core_tests_windows": "d1e0f52825d24cd3f97c495b08d4a3e44ac27010",
+    "web_tests_core": "696efffd5fcf7e6a68bb92246e38311e02faf867",
+    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is the Web v0.10.0 tag commit, which carries manuscript v5 and the wuwaterm-workbench-state-cases-v1 cases; the Windows pin is the Windows v0.13.0 tag commit, which carries manuscript v5 and names Core commit 696efffd5fcf7e6a68bb92246e38311e02faf867 (v0.20.0) and Web commit 0f220b3fcc64eabfecd97b1b42272213abfae3e7 (v0.9.1) in contracts/sources.json; Web v0.10.0's contracts/backend-ref.txt names the Core v0.20.0 tag commit 696efffd5fcf7e6a68bb92246e38311e02faf867. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which Web v0.10.0 keeps on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), and the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), while main pins Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
   }
 }
