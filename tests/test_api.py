@@ -2175,23 +2175,31 @@ def test_a_cancelled_request_does_not_leak_a_verification_slot(
                 headers=bearer(token),
             )
         )
-        entered = await asyncio.to_thread(verify_entered.wait, 10.0)
-        assert entered, "the verification worker never started"
-        assert len(captured_scope) == 1
-        captured_scope[0].cancel()
-        timed_out = await task
-        assert timed_out.status_code == 504
+        try:
+            entered = await asyncio.to_thread(verify_entered.wait, 10.0)
+            assert entered, "the verification worker never started"
+            assert len(captured_scope) == 1
+            captured_scope[0].cancel()
+            timed_out = await task
+            assert timed_out.status_code == 504
 
-        # The slot is released on the loop immediately upon cancellation, before
-        # the still-blocked worker thread finishes. Without that release it
-        # would stay stranded and every later request would 429.
-        assert app.state.auth_slots.acquire(blocking=False)
-        app.state.auth_slots.release()
+            # The slot is released on the loop immediately upon cancellation, before
+            # the still-blocked worker thread finishes. Without that release it
+            # would stay stranded and every later request would 429.
+            assert app.state.auth_slots.acquire(blocking=False)
+            app.state.auth_slots.release()
+        finally:
+            release_worker.set()
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            if verify_entered.is_set():
+                await asyncio.to_thread(worker_finished.wait, 10.0)
 
-        release_worker.set()
-        assert await asyncio.to_thread(worker_finished.wait, 10.0), (
-            "the verification worker never finished"
-        )
+        assert worker_finished.is_set(), "the verification worker never finished"
         monkeypatch.setattr(DeviceStore, "authenticate", real)
         monkeypatch.setattr(appmod, "_in_credential_pool", real_in_pool)
 
