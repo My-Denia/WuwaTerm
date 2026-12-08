@@ -17,18 +17,73 @@ from difflib import SequenceMatcher
 
 from .constants import CATEGORY_ORDER
 from .models import LookupCandidate, TermEntry
-from .normalize import normalize_ascii, normalize_text
+from .normalize import has_cjk, normalize_ascii, normalize_text
 
 FUZZY_FLOOR = 45.0
 ZH_WEIGHT = 80.0
 EN_WEIGHT = 70.0
 PY_WEIGHT = 82.0
+MIN_PINYIN_PARTIAL_LEN = 5
 
 _ZH_BITSET_THRESHOLD = 128
 _OCC_BITSET_THRESHOLD = 64
 _BG_BITSET_THRESHOLD = 64
 _DIRECT_UNIV_THRESHOLD = 32
 _BOUND_EPS = 1e-9
+
+# Standard Hanyu Pinyin syllables (toneless ASCII, excluding standalone
+# consonantal interjections such as m/n/ng/hm) used to gate prefix and
+# substring pinyin matches so plain English words cannot hijack lookups.
+_PINYIN_SYLLABLES: frozenset[str] = frozenset(
+    {
+        "a", "ai", "an", "ang", "ao",
+        "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biang", "biao", "bie", "bin", "bing", "bo", "bong", "bu",
+        "ca", "cai", "can", "cang", "cao", "ce", "cei", "cen", "ceng", "cha", "chai", "chan", "chang", "chao", "che", "chen", "cheng", "chi", "chong", "chou", "chu", "chua", "chuai", "chuan", "chuang", "chui", "chun", "chuo", "ci", "cong", "cou", "cu", "cuan", "cui", "cun", "cuo",
+        "da", "dai", "dan", "dang", "dao", "de", "den", "deng", "di", "dian", "diao", "die", "din", "ding", "diu", "dong", "dou", "du", "duan", "dui", "dun", "duo",
+        "e", "ei", "en", "eng", "er",
+        "fa", "fan", "fang", "fei", "fen", "feng", "fiao", "fo", "fou", "fu",
+        "ga", "gai", "gan", "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua", "guai", "guan", "guang", "gui", "gun", "guo",
+        "ha", "hai", "han", "hang", "hao", "he", "hei", "hen", "heng", "hong", "hou", "hu", "hua", "huai", "huan", "huang", "hui", "hun", "huo",
+        "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu", "ju", "juan", "jue", "jun",
+        "ka", "kai", "kan", "kang", "kao", "ke", "ken", "keng", "kong", "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun", "kuo",
+        "la", "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao", "lie", "lin", "ling", "liu", "lo", "long", "lou", "lu", "luan", "lun", "luo", "lv", "lve",
+        "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao", "mie", "min", "ming", "miu", "mo", "mou", "mu",
+        "na", "nai", "nan", "nang", "nao", "ne", "nei", "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning", "niu", "nong", "nou", "nu", "nuan", "nun", "nuo", "nv", "nve",
+        "o", "ou",
+        "pa", "pai", "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping", "po", "pou", "pu",
+        "qi", "qia", "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun",
+        "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong", "rou", "ru", "rua", "ruan", "rui", "run", "ruo",
+        "sa", "sai", "san", "sang", "sao", "se", "sen", "seng", "sha", "shai", "shan", "shang", "shao", "she", "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun", "shuo", "si", "song", "sou", "su", "suan", "sui", "sun", "suo",
+        "ta", "tai", "tan", "tang", "tao", "te", "teng", "ti", "tian", "tiao", "tie", "ting", "tong", "tou", "tu", "tuan", "tui", "tun", "tuo",
+        "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wong", "wu",
+        "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun",
+        "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue", "yun",
+        "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui", "zun", "zuo",
+    }
+)
+_MAX_SYLLABLE_LEN = 6
+
+
+def is_valid_pinyin_sequence(q_ascii: str) -> bool:
+    """Return True when ``q_ascii`` segments cleanly into Hanyu Pinyin syllables."""
+    if not q_ascii or not q_ascii.isalpha():
+        return False
+    n = len(q_ascii)
+    dp = [False] * (n + 1)
+    dp[0] = True
+    for i in range(n):
+        if not dp[i]:
+            continue
+        limit = min(n, i + _MAX_SYLLABLE_LEN)
+        for j in range(i + 1, limit + 1):
+            if q_ascii[i:j] in _PINYIN_SYLLABLES:
+                dp[j] = True
+    return dp[n]
+
+
+def allow_pinyin_partial(q_ascii: str) -> bool:
+    """Whether ``q_ascii`` is eligible for pinyin-prefix / pinyin-substring matching."""
+    return len(q_ascii) >= MIN_PINYIN_PARTIAL_LEN and is_valid_pinyin_sequence(q_ascii)
 
 Posting = tuple[int, ...] | int
 SortKey = tuple[float, int, int, int, str, str, int]
@@ -223,7 +278,6 @@ class FuzzyIndex:
         "_zh_lengths",
         "_en_lengths",
         "_py_lengths",
-        "_pinyin_abbrev_map",
         "_pinyin_2gram",
         "_zh_char_index",
         "_zh_char_counts",
@@ -244,7 +298,6 @@ class FuzzyIndex:
         zh_lengths: tuple[int, ...],
         en_lengths: tuple[int, ...],
         py_lengths: tuple[int, ...],
-        pinyin_abbrev_map: dict[str, tuple[int, ...]],
         pinyin_2gram: dict[str, Posting],
         zh_char_index: dict[str, Posting],
         zh_char_counts: dict[str, int],
@@ -261,7 +314,6 @@ class FuzzyIndex:
         self._zh_lengths = zh_lengths
         self._en_lengths = en_lengths
         self._py_lengths = py_lengths
-        self._pinyin_abbrev_map = pinyin_abbrev_map
         self._pinyin_2gram = pinyin_2gram
         self._zh_char_index = zh_char_index
         self._zh_char_counts = zh_char_counts
@@ -285,7 +337,6 @@ class FuzzyIndex:
         en_lengths: list[int] = [0] * n
         py_lengths: list[int] = [0] * n
 
-        abbrev_lists: dict[str, list[int]] = defaultdict(list)
         bg_lists: dict[str, list[int]] = defaultdict(list)
         zh_lists: dict[str, list[int]] = defaultdict(list)
         zh_len_lists: dict[int, list[int]] = defaultdict(list)
@@ -297,7 +348,9 @@ class FuzzyIndex:
         for idx, entry in enumerate(entry_tuple):
             zh_norm = normalize_text(entry.zh)
             en_norm = normalize_text(entry.en)
-            py = entry.pinyin
+            # Pre-built DBs may still carry pinyin derived from pure-ASCII
+            # entries; ignore it so runtime lookup matches build_pinyin.
+            py = entry.pinyin if has_cjk(entry.zh) else ""
             zh_norms[idx] = zh_norm
             en_norms[idx] = en_norm
             pinyins[idx] = py
@@ -329,9 +382,6 @@ class FuzzyIndex:
                     for bg in {py[i : i + 2] for i in range(len(py) - 1)}:
                         bg_lists[bg].append(idx)
 
-            if entry.pinyin_abbrev:
-                abbrev_lists[entry.pinyin_abbrev].append(idx)
-
         zh_char_counts = {ch: len(indices) for ch, indices in zh_lists.items()}
         zh_char_index_raw = _pack_postings(
             zh_lists, threshold=_ZH_BITSET_THRESHOLD, nbytes=nbytes
@@ -354,7 +404,6 @@ class FuzzyIndex:
             zh_lengths=tuple(zh_lengths),
             en_lengths=tuple(en_lengths),
             py_lengths=tuple(py_lengths),
-            pinyin_abbrev_map={k: tuple(v) for k, v in abbrev_lists.items()},
             pinyin_2gram=bg_raw,  # type: ignore[arg-type]
             zh_char_index=zh_char_index_raw,  # type: ignore[arg-type]
             zh_char_counts=zh_char_counts,
@@ -366,8 +415,8 @@ class FuzzyIndex:
         )
 
     def _fast_pinyin_candidates(self, q_ascii: str) -> list[int]:
-        """Return all rows that might hit exact/prefix/abbrev/substring pinyin."""
-        cands: set[int] = set(self._pinyin_abbrev_map.get(q_ascii, ()))
+        """Return all rows that might hit exact/prefix/substring pinyin."""
+        cands: set[int] = set()
         if len(q_ascii) == 1:
             posting = self._py_occ.get((q_ascii, 1))
             if isinstance(posting, tuple):
@@ -439,22 +488,21 @@ class FuzzyIndex:
         fast_pinyin_rows: set[int] = set()
         if q_ascii:
             q_ascii_len = len(q_ascii)
+            allow_partial = allow_pinyin_partial(q_ascii)
+            pinyins = self._pinyins
             for idx in self._fast_pinyin_candidates(q_ascii):
-                entry = entries[idx]
-                py = entry.pinyin
+                py = pinyins[idx]
                 if py == q_ascii:
                     fast_pinyin_rows.add(idx)
                     record(idx, 100.0, "pinyin")
-                elif py.startswith(q_ascii):
-                    fast_pinyin_rows.add(idx)
-                    score = max(80.0, 96.0 - (len(py) - q_ascii_len) * 0.5)
-                    record(idx, score, "pinyin-prefix")
-                elif entry.pinyin_abbrev == q_ascii:
-                    fast_pinyin_rows.add(idx)
-                    record(idx, 92.0, "pinyin-abbrev")
-                elif q_ascii in py:
-                    fast_pinyin_rows.add(idx)
-                    record(idx, 86.0, "pinyin-substring")
+                elif allow_partial:
+                    if py.startswith(q_ascii):
+                        fast_pinyin_rows.add(idx)
+                        score = max(80.0, 96.0 - (len(py) - q_ascii_len) * 0.5)
+                        record(idx, score, "pinyin-prefix")
+                    elif q_ascii in py:
+                        fast_pinyin_rows.add(idx)
+                        record(idx, 86.0, "pinyin-substring")
 
         if q_norm and floor <= ZH_WEIGHT:
             floor = self._search_zh(
