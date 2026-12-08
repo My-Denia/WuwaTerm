@@ -4,8 +4,10 @@ Everything here is a pydantic request or response body, a literal that spells
 out a published vocabulary, or a pure function that maps a plain value onto the
 wire. No route is registered here, no middleware is declared, and no
 application, credential or budget is read: importing this module builds
-nothing. It depends on pydantic and on the application layer's published
-constants and value types, and on nothing else.
+nothing. It depends on pydantic, on the application layer's published
+constants and value types, and on the sibling ``errors`` module (itself
+application-only) for the vocabulary shared with the error handler. Nothing
+else: no route, no middleware, no credentials, no database.
 
 Field names ARE the wire names; the projection helpers preserve the published
 envelope byte for byte, including the bounded knowledge response.
@@ -19,6 +21,8 @@ import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .errors import RATE_LIMIT_RESPONSE_HEADERS
 
 from wuwaterm.application import (
     KNOWLEDGE_RETRIEVAL_MODES,
@@ -411,6 +415,27 @@ class DictionaryIdentityResponseBody(BaseModel):
 
 class HealthResponseBody(BaseModel):
     status: Literal["ok", "ready"]
+
+
+# What `/readyz` answers per dependency, and nothing more: no path, no SQL, no
+# credential detail, no free text. `dictionary` and `devices` are the two this
+# process cannot serve a request without, so both gate the status code;
+# `knowledge` is reported and does not gate, because the companion knowledge
+# base is optional by design and its absence is the documented
+# dictionary-only mode rather than a broken process.
+GatingComponentState = Literal["ok", "unavailable"]
+KnowledgeComponentState = Literal["ok", "degraded", "unconfigured"]
+
+
+class ReadinessComponentsBody(BaseModel):
+    dictionary: GatingComponentState
+    devices: GatingComponentState
+    knowledge: KnowledgeComponentState
+
+
+class ReadyResponseBody(BaseModel):
+    status: Literal["ready"]
+    components: ReadinessComponentsBody
 
 
 class OfficialPairResolutionBody(BaseModel):
@@ -1429,7 +1454,18 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorResponseBody, "description": "Scope not granted"},
     413: {"model": ErrorResponseBody, "description": "Body too large"},
     422: {"model": ErrorResponseBody, "description": "Input rejected"},
-    429: {"model": ErrorResponseBody, "description": "Rate limited"},
+    429: {
+        "model": ErrorResponseBody,
+        "description": (
+            "Rate limited. The refusal names the budget that ran out in"
+            " `X-WuwaTerm-Rate-Limit-Cause`: this device's own window"
+            " (`device-window`, with `Retry-After` in seconds) or the"
+            " process-wide bound on unauthenticated credential verification"
+            " (`auth-capacity`, no `Retry-After`, because that bound is a"
+            " count of in-flight verifications rather than a duration)."
+        ),
+        "headers": RATE_LIMIT_RESPONSE_HEADERS,
+    },
     500: {"model": ErrorResponseBody, "description": "Internal error"},
     503: {
         "model": ErrorResponseBody,

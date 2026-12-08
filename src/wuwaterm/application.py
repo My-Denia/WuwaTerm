@@ -2115,3 +2115,21 @@ class SlidingWindowRateLimiter:
             self.window_seconds,
             time.monotonic() if now is None else now,
         )
+
+    def retry_after(self, key: Hashable, now: float | None = None) -> float:
+        """Seconds until this principal's window admits again; 0.0 if it would.
+
+        Read-only: it neither spends nor forgets a slot, so answering the
+        refusal cannot change how often the refusal happens. The slot that has
+        to leave the window is the OLDEST one still counted, because the deque
+        never holds more than `limit` entries.
+        """
+        moment = time.monotonic() if now is None else now
+        events = self._events.get(key)
+        if not events:
+            return 0.0
+        cutoff = moment - self.window_seconds
+        live = [event for event in events if event > cutoff]
+        if len(live) < self.limit:
+            return 0.0
+        return max(0.0, live[len(live) - self.limit] + self.window_seconds - moment)

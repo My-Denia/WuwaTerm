@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from wuwaterm.application import ERROR_INPUT_TOO_LONG
+from wuwaterm.application import ERROR_INPUT_TOO_LONG, SlidingWindowRateLimiter
 from wuwaterm.db import connect, insert_records
 from wuwaterm.models import TermRecord
 from wuwaterm.review import MAX_SIDE_SCALARS
@@ -136,6 +136,45 @@ def test_readyz_reports_dictionary_readability(tmp_path, sample_db):
     assert ok.json()["status"] == "ready"
     assert bad.status_code == 503
     assert bad.json()["error"]["code"] == "internal"
+
+
+def test_readyz_requires_the_credential_store_to_be_readable(tmp_path, sample_db):
+    """Ready must mean every dependency a request needs, not just the dictionary.
+
+    `/readyz` answered 200 while each authenticated request already failed with
+    503 credential-store-unavailable, so the probe's one question was the one
+    it never asked. The body still carries one literal per dependency: SQLite's
+    own text names the file, and this endpoint answers anonymous callers.
+    """
+    app, _ = build_client_app(tmp_path, sample_db)
+
+    ok = get(app, "/readyz")
+
+    assert ok.status_code == 200
+    assert ok.json() == {
+        "status": "ready",
+        "components": {
+            "dictionary": "ok",
+            "devices": "ok",
+            "knowledge": "unconfigured",
+        },
+    }
+
+    broken_app, broken_store = build_client_app(tmp_path / "broken", sample_db)
+    broken_store.path.write_bytes(b"not a sqlite database")
+    for sidecar in ("-wal", "-shm"):
+        sidecar_path = broken_store.path.with_name(broken_store.path.name + sidecar)
+        if sidecar_path.exists():
+            sidecar_path.unlink()
+
+    not_ready = get(broken_app, "/readyz")
+
+    assert not_ready.status_code == 503
+    assert not_ready.json()["error"]["code"] == "internal"
+    # No path, no SQL and no SQLite text in a body any caller can read.
+    assert str(broken_store.path) not in not_ready.text
+    assert "select" not in not_ready.text.lower()
+    assert "database" not in not_ready.text.lower()
 
 
 # --------------------------------------------------------------------------
@@ -391,6 +430,66 @@ def test_rate_limit_is_per_device(tmp_path, sample_db):
 
     assert blocked.status_code == 429
     assert other.status_code == 200
+
+
+def test_device_window_refusal_carries_retry_after_and_names_its_cause(
+    tmp_path, sample_db
+):
+    """A 429 a client can act on: how long to wait, and which budget refused it.
+
+    Two different limits answered the identical body: this device's spent
+    window and the process-wide bound on unauthenticated credential work. The
+    only honest backoff number is the limiter's own window, so it comes from
+    the limiter and is read without spending a slot. The admit/deny decision is
+    unchanged: the window still admits exactly `limit` calls, and another
+    device is unaffected.
+    """
+    app, store, first = _client_app(
+        tmp_path, sample_db, name="device one", rate_limit_per_minute=1
+    )
+    _, second = issue_device(store, "device two")
+    post(app, "/v1/translations", {"text": "声骸"}, token=first)
+
+    blocked = post(app, "/v1/translations", {"text": "声骸"}, token=first)
+
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "rate_limited"
+    assert blocked.headers["x-wuwaterm-rate-limit-cause"] == "device-window"
+    # Delta-seconds inside the 60 s window, and never "0": a client that reads
+    # zero would retry against a window that has not reopened.
+    assert 1 <= int(blocked.headers["retry-after"]) <= 60
+    assert (
+        post(app, "/v1/translations", {"text": "声骸"}, token=second).status_code == 200
+    )
+
+    # The same number, exactly, from the limiter that refused the request.
+    limiter = SlidingWindowRateLimiter(limit=2, window_seconds=30.0)
+    assert limiter.allow("device", now=0.0)
+    assert limiter.allow("device", now=1.0)
+    assert not limiter.allow("device", now=2.0)
+    assert limiter.retry_after("device", now=2.0) == 28.0
+    assert limiter.retry_after("never-seen", now=2.0) == 0.0
+
+
+def test_saturated_credential_path_names_the_other_cause(tmp_path, sample_db):
+    """The second 429 says it is the admission bound, and invents no interval.
+
+    That bound counts in-flight credential verifications, not seconds, so there
+    is no honest Retry-After to send; the cause header is what tells the client
+    this is not its own window.
+    """
+    app, store, token = _client_app(
+        tmp_path, sample_db, name="device one", auth_max_concurrency=1
+    )
+    app.state.auth_slots.acquire()
+    try:
+        shed = post(app, "/v1/translations", {"text": "声骸"}, token=token)
+    finally:
+        app.state.auth_slots.release()
+
+    assert shed.status_code == 429
+    assert shed.headers["x-wuwaterm-rate-limit-cause"] == "auth-capacity"
+    assert "retry-after" not in shed.headers
 
 
 def assert_status_error(response, status, code):
@@ -1358,7 +1457,13 @@ def test_openapi_snapshot_documents_the_versioned_surface():
     status = document["paths"]["/v1/auth/status"]["get"]
     assert status["security"] and "content" not in status["responses"]["204"]
     for code in ("204", "401", "403", "429", "503"):
-        assert set(status["responses"][code]["headers"]) == {"Cache-Control", "X-Request-Id"}
+        documented = set(status["responses"][code]["headers"])
+        expected = {"Cache-Control", "X-Request-Id"}
+        if code == "429":
+            # The probe can be refused by either budget, so its 429 also
+            # documents the wait-and-cause headers a client acts on.
+            expected |= {"Retry-After", "X-WuwaTerm-Rate-Limit-Cause"}
+        assert documented == expected
 
 
 def test_openapi_documents_conservative_client_limits():

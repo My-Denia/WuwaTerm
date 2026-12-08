@@ -644,9 +644,13 @@ curl -sS http://127.0.0.1:8788/readyz
 ```
 
 `/healthz` answers `{"status":"ok"}` as soon as the process is up. `/readyz`
-answers `{"status":"ready"}` only when the terminology database is readable, and
-`503` with an `internal` error code when it is not. Neither endpoint needs a
-credential; every `/v1` route does.
+answers `{"status":"ready","components":{...}}` only while the terminology
+database and the credential store are both readable — each component is one
+literal (`ok` / `unavailable`, and `ok` / `degraded` / `unconfigured` for the
+optional companion knowledge base, which is reported but never gates). It
+answers `503` with an `internal` error code when a gating dependency is not
+readable, and logs which one. Neither endpoint needs a credential; every `/v1`
+route does.
 
 ## Issue The First Device Credential
 
@@ -1207,7 +1211,7 @@ is the mistake to avoid: the schema version travels with the source.
 | --- | --- | --- |
 | Standalone `WuwaTerm-Telegram` starts and answers nothing | `TELEGRAM_BOT_TOKEN` empty, wrong, or revoked in the Telegram product's `.env` | Check the standalone Telegram container log for the startup failure. Core's legacy `wuwaterm bot` command is retired and exits `64`. |
 | Standalone `WuwaTerm-Telegram` answers in a private chat to nobody | `OWNER_USER_ID` unset in the Telegram product's `.env` | Empty means private chat rejects everyone, on purpose. Set it in standalone `WuwaTerm-Telegram`, or use the bot in a group. |
-| `/readyz` returns `503` | The terminology database is missing or unreadable | Confirm `WUWATERM_DB_PATH` points at a file that exists and that the process can read; build it if it does not. |
+| `/readyz` returns `503` | The terminology database or the credential store is missing, unreadable, or (for the database) built for a different dictionary revision | The response body says only which component failed in prose-free form; the API log line `readiness probe failed dictionary=… devices=…` names it. Confirm `WUWATERM_DB_PATH` points at a file that exists and that the process can read, and that the device store directory (`state-api/`) is readable by the container user. |
 | `verify-db` fails on a fresh build | The upstream checkout is not the pinned commit, or its version-provenance file does not say the expected version | This is fail-closed by design. Re-run `refresh-data`; if it still fails, the profile in `src/wuwaterm/constants.py` and the upstream repository have diverged and the pin has to be updated deliberately, not worked around. |
 | `refresh-data` fails | Same fail-closed check, or the fetch from the upstream repository failed or was interrupted | Read the message: it names which check failed. A network failure part-way through **does** leave a partial `data/wutheringdata/` behind, and re-running the same command **resumes** that checkout instead of starting over — that is deliberate, and it is why a retry after a transient failure is usually fast. A partial directory is still never consumed as data: `build-db` re-runs the same provenance inspection and refuses a checkout that is not at the pinned commit with the expected version file. |
 | `401` with `unauthorized` from `/v1` | No token, a malformed token, or a revoked device | The header is `Authorization: Bearer wtd1.<device id>.<secret>`. Run `device list` to see whether that device is still active. |
