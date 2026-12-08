@@ -910,12 +910,13 @@ def test_idle_term_service_in_delete_mode_does_not_block_atomic_replace_exclusiv
     shutil.copy2(sample_db, db_a)
     svc_a = TermService(db_a)
     try:
-        assert svc_a._snapshot_cache is svc_a.snapshot() and svc_a._version_conn is not None
-        with sqlite3.connect(db_a, timeout=0.0, isolation_level=None) as excl:
+        snap_a = svc_a.snapshot()
+        assert svc_a._snapshot_cache is snap_a and svc_a._version_conn is not None
+        with contextlib.closing(sqlite3.connect(db_a, timeout=0.0, isolation_level=None)) as excl:
             excl.execute("PRAGMA locking_mode = EXCLUSIVE")
             excl.execute("BEGIN EXCLUSIVE")
             excl.execute("COMMIT")
-        with sqlite3.connect(db_a, timeout=0.0, isolation_level=None) as wal_conn:
+        with contextlib.closing(sqlite3.connect(db_a, timeout=0.0, isolation_level=None)) as wal_conn:
             mode = wal_conn.execute("PRAGMA journal_mode = WAL").fetchone()
             assert mode is not None and mode[0].lower() == "wal"
         assert svc_a.dictionary_identity().term_count > 0
@@ -927,7 +928,8 @@ def test_idle_term_service_in_delete_mode_does_not_block_atomic_replace_exclusiv
     shutil.copy2(sample_db, db_b)
     svc_b = TermService(db_b)
     try:
-        assert svc_b._snapshot_cache is svc_b.snapshot() and svc_b._version_conn is not None
+        snap_b = svc_b.snapshot()
+        assert svc_b._snapshot_cache is snap_b and svc_b._version_conn is not None
         assert build_database_atomic(tmp_path, db_b) == 1
         assert svc_b.lookup_exact("原子新词").exact is True
         assert svc_b.dictionary_identity().source_commit == "atomic-replacement-commit"
@@ -993,7 +995,8 @@ def test_missing_db_closes_and_releases_version_conn_on_pre_and_post_stat_failur
     db_pre = tmp_path / "vanish-pre.db"
     shutil.copy2(sample_db, db_pre)
     svc_pre = TermService(db_pre)
-    assert svc_pre._snapshot_cache is svc_pre.snapshot() and svc_pre._version_conn is not None
+    snap_pre = svc_pre.snapshot()
+    assert svc_pre._snapshot_cache is snap_pre and svc_pre._version_conn is not None
     db_pre.unlink()
     with pytest.raises(FileNotFoundError):
         svc_pre.snapshot()
