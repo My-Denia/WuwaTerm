@@ -96,13 +96,8 @@ STAGE_DONE: Final = "done"
 
 _STAGES: Final[frozenset[str]] = frozenset(
     {
-        STAGE_INIT,
-        STAGE_PREPARE_TERMS,
-        STAGE_LLM_SLOT_WAIT,
-        STAGE_LLM_SLOT_HELD,
-        STAGE_LLM_POST,
-        STAGE_POSTPROCESS,
-        STAGE_DONE,
+        STAGE_INIT, STAGE_PREPARE_TERMS, STAGE_LLM_SLOT_WAIT,
+        STAGE_LLM_SLOT_HELD, STAGE_LLM_POST, STAGE_POSTPROCESS, STAGE_DONE,
     }
 )
 
@@ -112,93 +107,49 @@ DIRECTION_EN_TO_ZH: Final = "en->zh"
 DIRECTION_ZH_TO_EN: Final = "zh->en"
 DIRECTION_UNKNOWN: Final = "-"
 
-_DIRECTIONS: Final[frozenset[str]] = frozenset(
-    {DIRECTION_EN_TO_ZH, DIRECTION_ZH_TO_EN}
-)
+_DIRECTIONS: Final[frozenset[str]] = frozenset({DIRECTION_EN_TO_ZH, DIRECTION_ZH_TO_EN})
 
-_CONFIGURED_THINKING_MODES: Final[frozenset[str]] = frozenset(
-    {
-        "disabled",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra",
-        "omit",
-        "auto",
-    }
-)
 _CONCRETE_THINKING_MODES: Final[frozenset[str]] = frozenset(
-    {
-        "disabled",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra",
-        "omit",
-    }
+    {"disabled", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "omit"}
 )
+_CONFIGURED_THINKING_MODES: Final[frozenset[str]] = _CONCRETE_THINKING_MODES | {"auto"}
 _LLM_OUTCOMES: Final[frozenset[str]] = frozenset(
-    {
-        "ok",
-        "http_error",
-        "timeout",
-        "connect",
-        "request",
-        "invalid_api_response",
-        "cancelled",
-    }
+    {"ok", "http_error", "timeout", "connect", "request", "invalid_api_response", "cancelled"}
 )
 _BUILTIN_PROVIDER_PROFILES: Final[frozenset[str]] = frozenset(
     {
-        "openai_compatible_deepseek",
-        "deepseek",
-        "openai_reasoning",
-        "openai",
-        "neon_gateway",
-        "neon",
-        "omit_all",
+        "openai_compatible_deepseek", "deepseek", "openai_reasoning", "openai",
+        "neon_gateway", "neon", "omit_all",
     }
 )
-_KNOWN_WIRE_EFFORTS: Final[frozenset[str]] = frozenset(
-    {
-        "disabled",
-        "none",
-        "off",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra",
-        "omit",
-    }
-)
+_KNOWN_WIRE_EFFORTS: Final[frozenset[str]] = _CONCRETE_THINKING_MODES | {"none", "off"}
 _CUSTOM_FINGERPRINT_RE: Final = re.compile(r"^custom:[0-9a-f]{8}$")
 
 UNKNOWN_VALUE: Final = "-"
 
+_STRATEGY_COUNTER_FIELDS: Final[tuple[str, ...]] = (
+    "timeout_fallback_attempts",
+    "timeout_fallback_succeeded",
+    "paragraph_regroup_applied",
+    "paragraph_repair_attempts",
+    "paragraph_repair_succeeded",
+    "html_fallback_attempts",
+    "budget_exhausted",
+    "transient_retry_attempts",
+    "transient_retry_succeeded",
+)
 
-def _safe_effort_token(value: object) -> str | None:
+
+def _safe_token(value: object, allowed: frozenset[str]) -> str | None:
     if type(value) is not str:
         return None
-    if value in _KNOWN_WIRE_EFFORTS or value == "custom" or _CUSTOM_FINGERPRINT_RE.fullmatch(value):
+    if value in allowed or value == "custom" or _CUSTOM_FINGERPRINT_RE.fullmatch(value):
         return value
     return "custom"
 
 
-def _safe_profile_token(value: object) -> str | None:
-    if type(value) is not str:
-        return None
-    if value in _BUILTIN_PROVIDER_PROFILES or value == "custom" or _CUSTOM_FINGERPRINT_RE.fullmatch(value):
-        return value
-    return "custom"
+def _add_ms_since(accumulated: float, started: float | None) -> float:
+    return accumulated if started is None else accumulated + (_monotonic() - started) * 1000.0
 
 
 def direction_from_target(target: str | None) -> str:
@@ -307,25 +258,13 @@ class RequestTrace:
 
     @property
     def slot_wait_ms(self) -> float:
-        """Accumulated slot wait, including a wait still in progress.
-
-        The in-flight part matters for the timeout record: a request refused at
-        the budget WHILE queued has no completed acquisition to have recorded.
-        """
-        waited = self._slot_wait_ms
-        started = self._slot_wait_started
-        if started is not None:
-            waited += (_monotonic() - started) * 1000.0
-        return waited
+        """Accumulated slot wait, including a wait still in progress."""
+        return _add_ms_since(self._slot_wait_ms, self._slot_wait_started)
 
     @property
     def llm_post_ms(self) -> float:
         """Accumulated POST time, including a POST still in progress."""
-        posted = self._llm_post_ms
-        started = self._llm_post_started
-        if started is not None:
-            posted += (_monotonic() - started) * 1000.0
-        return posted
+        return _add_ms_since(self._llm_post_ms, self._llm_post_started)
 
     @property
     def llm_calls(self) -> int:
@@ -417,11 +356,7 @@ class RequestTrace:
 
     @property
     def llm_involved(self) -> bool:
-        """Whether this request got as far as the model stage.
-
-        The completion record carries the timing split only for such a request,
-        so every other record keeps exactly the shape it had before.
-        """
+        """Whether this request got as far as the model stage."""
         return self._llm_calls > 0 or self._slot_wait_ms > 0.0
 
     @property
@@ -430,41 +365,12 @@ class RequestTrace:
         return (
             self._configured_thinking != UNKNOWN_VALUE
             or self._initial_thinking_mode != UNKNOWN_VALUE
-            or self._timeout_fallback_attempts > 0
-            or self._timeout_fallback_succeeded > 0
-            or self._paragraph_regroup_applied > 0
-            or self._paragraph_repair_attempts > 0
-            or self._paragraph_repair_succeeded > 0
-            or self._html_fallback_attempts > 0
-            or self._budget_exhausted > 0
-            or self._transient_retry_attempts > 0
-            or self._transient_retry_succeeded > 0
+            or any(getattr(self, f"_{name}") > 0 for name in _STRATEGY_COUNTER_FIELDS)
         )
 
-    # -- the deadline guard ------------------------------------------------
-
-    def _arm_deadline(self, seconds: float) -> None:
-        self._deadline_at = _monotonic() + seconds
-
-    def _deadline_expired(self) -> bool:
-        at = self._deadline_at
-        return at is not None and _monotonic() >= at
-
-    def _remaining_budget_seconds(self) -> float | None:
-        at = self._deadline_at
-        if at is None:
-            return None
-        return max(0.0, at - _monotonic())
-
-    # -- stage marks -------------------------------------------------------
-
-    def _set_stage(self, name: str) -> None:
-        self._stage = name if name in _STAGES else STAGE_INIT
-        # A stage set from outside the pipeline's own nesting (the route
-        # handler marking prepare_terms/postprocess) is where the request is
-        # now; anything left on the stack by a cancelled inner span would
-        # otherwise be restored over it later.
-        self._stage_stack.clear()
+    def _note_cancellation(self) -> None:
+        if self._stop_stage is None and isinstance(sys.exc_info()[1], asyncio.CancelledError):
+            self._stop_stage = self._stage
 
     def _push_stage(self, name: str) -> None:
         self._stage_stack.append(self._stage)
@@ -474,106 +380,15 @@ class RequestTrace:
         if self._stage_stack:
             self._stage = self._stage_stack.pop()
 
-    def _replace_top_stage(self, name: str) -> None:
-        self._stage = name if name in _STAGES else STAGE_INIT
-
-    def _note_cancellation(self) -> None:
-        """Remember the stage a cancellation interrupted, the first time it does.
-
-        Called from a span's ``finally``, which runs on the way out in either
-        direction and sees the exception still in flight there. Only a span that
-        was ACTIVE at the moment of cancellation has anything to record, and
-        only the innermost one is that span — an outer span sees the same
-        cancellation a moment later, when the inner one has already answered.
-        """
-        if self._stop_stage is not None:
-            return
-        if isinstance(sys.exc_info()[1], asyncio.CancelledError):
-            self._stop_stage = self._stage
-
     def _finish_slot_wait(self) -> None:
-        started = self._slot_wait_started
-        if started is None:
-            return
-        self._slot_wait_started = None
-        self._slot_wait_ms += (_monotonic() - started) * 1000.0
+        if self._slot_wait_started is not None:
+            self._slot_wait_ms = _add_ms_since(self._slot_wait_ms, self._slot_wait_started)
+            self._slot_wait_started = None
 
     def _finish_llm_post(self) -> None:
-        started = self._llm_post_started
-        if started is None:
-            return
-        self._llm_post_started = None
-        self._llm_post_ms += (_monotonic() - started) * 1000.0
-
-    def _note_thinking(self, configured: str, initial: str) -> None:
-        if type(configured) is str and configured in _CONFIGURED_THINKING_MODES:
-            self._configured_thinking = configured
-        if type(initial) is str and initial in _CONCRETE_THINKING_MODES:
-            self._initial_thinking_mode = initial
-            self._requested_effort = initial
-
-    def _note_effort_resolution(
-        self,
-        *,
-        requested_effort: str | None = None,
-        effective_effort: str | None = None,
-        provider_profile: str | None = None,
-    ) -> None:
-        if requested_effort is not None:
-            if type(requested_effort) is str and requested_effort in _CONCRETE_THINKING_MODES:
-                self._requested_effort = requested_effort
-        if effective_effort is not None:
-            token = _safe_effort_token(effective_effort)
-            if token is not None:
-                self._effective_effort = token
-        if provider_profile is not None:
-            token = _safe_profile_token(provider_profile)
-            if token is not None:
-                self._provider_profile = token
-
-    def _note_cancelled(self) -> None:
-        self._cancelled = True
-
-    def _note_timeout_fallback(self, *, succeeded: bool) -> None:
-        self._timeout_fallback_attempts += 1
-        if succeeded:
-            self._timeout_fallback_succeeded += 1
-
-    def _note_paragraph_regroup(self) -> None:
-        self._paragraph_regroup_applied += 1
-
-    def _note_paragraph_repair(self, *, succeeded: bool) -> None:
-        self._paragraph_repair_attempts += 1
-        if succeeded:
-            self._paragraph_repair_succeeded += 1
-
-    def _note_html_fallback(self) -> None:
-        self._html_fallback_attempts += 1
-
-    def _note_budget_exhausted(self) -> None:
-        self._budget_exhausted += 1
-
-    def _note_transient_retry(self, *, succeeded: bool) -> None:
-        self._transient_retry_attempts += 1
-        if succeeded:
-            self._transient_retry_succeeded += 1
-
-    def _note_llm_outcome(self, outcome: str) -> None:
-        token = (
-            outcome
-            if type(outcome) is str and outcome in _LLM_OUTCOMES
-            else UNKNOWN_VALUE
-        )
-        self._llm_outcomes[token] = self._llm_outcomes.get(token, 0) + 1
-
-    def _mark_timed_out(self) -> None:
-        self._timed_out = True
-
-    def _note_cache_hit(self, hit: bool) -> None:
-        if hit:
-            self._cache_hits += 1
-        else:
-            self._cache_misses += 1
+        if self._llm_post_started is not None:
+            self._llm_post_ms = _add_ms_since(self._llm_post_ms, self._llm_post_started)
+            self._llm_post_started = None
 
 
 _active: contextvars.ContextVar[RequestTrace | None] = contextvars.ContextVar(
@@ -602,29 +417,20 @@ def set_stage(name: str) -> None:
     """Record what the request is doing now. No-op outside a request."""
     trace = _active.get()
     if trace is not None:
-        trace._set_stage(name)
+        trace._stage = name if name in _STAGES else STAGE_INIT
+        trace._stage_stack.clear()
 
 
 def set_direction(direction: str) -> None:
     """Record the language pair. Anything but a known token becomes ``-``."""
     trace = _active.get()
-    if trace is None:
-        return
-    trace._direction = direction if direction in _DIRECTIONS else DIRECTION_UNKNOWN
+    if trace is not None:
+        trace._direction = direction if direction in _DIRECTIONS else DIRECTION_UNKNOWN
 
 
 @asynccontextmanager
 async def llm_slot(semaphore: asyncio.Semaphore) -> AsyncIterator[None]:
-    """Hold the model concurrency slot, recording the wait as its own stage.
-
-    Outside a request this is ``async with semaphore`` and nothing else: the
-    exact acquisition semantics callers had before this module existed are
-    preserved, including cancellation while queued.
-
-    The wait is recorded whether the slot is eventually acquired or the request
-    is cancelled at its time budget, because a request that never got a slot is
-    the case the timing exists for.
-    """
+    """Hold the model concurrency slot, recording the wait as its own stage."""
     trace = _active.get()
     if trace is None:
         async with semaphore:
@@ -635,74 +441,51 @@ async def llm_slot(semaphore: asyncio.Semaphore) -> AsyncIterator[None]:
     try:
         async with semaphore:
             trace._finish_slot_wait()
-            trace._replace_top_stage(STAGE_LLM_SLOT_HELD)
+            trace._stage = STAGE_LLM_SLOT_HELD
             yield
     finally:
-        # Runs before the stack unwinds in either direction: acquired and
-        # finished, cancelled while queued, or raised inside the slot.
         trace._note_cancellation()
         trace._finish_slot_wait()
         trace._pop_stage()
 
 
 def set_deadline(seconds: float) -> None:
-    """Arm the guard that keeps a request from starting work after its budget.
-
-    Called by the middleware that applies a budget, so the deadline is measured
-    from the moment that budget starts rather than from the start of the trace.
-    No-op outside a request.
-    """
+    """Arm the guard that keeps a request from starting work after its budget."""
     trace = _active.get()
     if trace is not None:
-        trace._arm_deadline(seconds)
+        trace._deadline_at = _monotonic() + seconds
 
 
 def deadline_expired() -> bool:
-    """Whether this request's own budget is already spent.
-
-    ``False`` outside a request and ``False`` for a request whose middleware
-    never armed a budget: both mean "nothing says this work may not start".
-    """
+    """Whether this request's own budget is already spent."""
     trace = _active.get()
-    return trace is not None and trace._deadline_expired()
+    return trace is not None and trace._deadline_at is not None and _monotonic() >= trace._deadline_at
 
 
 def remaining_budget_seconds() -> float | None:
-    """Seconds left of this request's budget, or ``None`` when there is none.
-
-    A layer that is about to spend a second model call needs the same answer
-    the guard gives, one step earlier: not "may anything start" (the guard's
-    question) but "is there still enough of the request's own budget for this
-    attempt to have a chance". ``None`` is the honest answer outside a request
-    and for a request whose middleware never armed a budget — both mean no
-    budget is known, which is not the same as a budget of zero. An armed
-    deadline that has already passed reports ``0.0`` rather than a negative
-    number, so callers compare against a positive bound.
-    """
+    """Seconds left of this request's budget, or ``None`` when there is none."""
     trace = _active.get()
-    if trace is None:
+    if trace is None or trace._deadline_at is None:
         return None
-    return trace._remaining_budget_seconds()
+    return max(0.0, trace._deadline_at - _monotonic())
 
 
 def begin_llm_post() -> None:
     """Mark the start of one model HTTP POST attempt. No-op outside a request."""
     trace = _active.get()
-    if trace is None:
-        return
-    trace._llm_calls += 1
-    trace._llm_post_started = _monotonic()
-    trace._push_stage(STAGE_LLM_POST)
+    if trace is not None:
+        trace._llm_calls += 1
+        trace._llm_post_started = _monotonic()
+        trace._push_stage(STAGE_LLM_POST)
 
 
 def end_llm_post() -> None:
     """Accumulate the attempt and leave the ``llm_post`` stage. Idempotent."""
     trace = _active.get()
-    if trace is None:
-        return
-    trace._note_cancellation()
-    trace._finish_llm_post()
-    trace._pop_stage()
+    if trace is not None:
+        trace._note_cancellation()
+        trace._finish_llm_post()
+        trace._pop_stage()
 
 
 def timing_fields(
@@ -711,59 +494,41 @@ def timing_fields(
     include_elapsed: bool = False,
     include_stage: bool = False,
 ) -> str:
-    """Render the timing fields as one leading-space-delimited fragment.
-
-    Values are formatted here, not passed as arguments, so a record cannot gain
-    a caller-influenced field through a mismatched format string. ``trace``
-    being ``None`` renders ``-`` for every value rather than a zero: nothing was
-    measured, and that is not the same as measuring nothing.
-    """
+    """Render the timing fields as one leading-space-delimited fragment."""
     parts: list[str] = []
     if include_elapsed:
         parts.append(
-            f"elapsed_ms={trace.elapsed_ms:.1f}" if trace is not None
-            else f"elapsed_ms={UNKNOWN_VALUE}"
+            f"elapsed_ms={trace.elapsed_ms:.1f}" if trace is not None else f"elapsed_ms={UNKNOWN_VALUE}"
         )
     if include_stage:
-        parts.append(f"stage={trace.stage}" if trace is not None
-                     else f"stage={UNKNOWN_VALUE}")
-    if trace is None:
-        parts.extend(
-            (
-                f"slot_wait_ms={UNKNOWN_VALUE}",
-                f"llm_post_ms={UNKNOWN_VALUE}",
-                f"llm_calls={UNKNOWN_VALUE}",
-                f"direction={UNKNOWN_VALUE}",
-            )
-        )
-    else:
-        parts.extend(
-            (
-                f"slot_wait_ms={trace.slot_wait_ms:.1f}",
-                f"llm_post_ms={trace.llm_post_ms:.1f}",
-                f"llm_calls={trace.llm_calls}",
-                f"direction={trace.direction}",
-            )
-        )
+        parts.append(f"stage={trace.stage}" if trace is not None else f"stage={UNKNOWN_VALUE}")
+    vals = (
+        (UNKNOWN_VALUE, UNKNOWN_VALUE, UNKNOWN_VALUE, UNKNOWN_VALUE)
+        if trace is None
+        else (f"{trace.slot_wait_ms:.1f}", f"{trace.llm_post_ms:.1f}", str(trace.llm_calls), trace.direction)
+    )
+    parts.extend(
+        f"{k}={v}"
+        for k, v in zip(("slot_wait_ms", "llm_post_ms", "llm_calls", "direction"), vals, strict=True)
+    )
     return " " + " ".join(parts)
 
 
 def completion_fields(trace: RequestTrace | None) -> str:
-    """The timing split for a completion record, or ``""`` when there is none.
-
-    A request that never reached the model keeps the record shape it has always
-    had; only a request with model work adds the fields.
-    """
-    if trace is None or not trace.llm_involved:
-        return ""
-    return timing_fields(trace)
+    """The timing split for a completion record, or ``""`` when there is none."""
+    return "" if trace is None or not trace.llm_involved else timing_fields(trace)
 
 
 def note_thinking(configured: str, initial: str) -> None:
     """Record configured and initial thinking modes for the active request."""
     trace = _active.get()
-    if trace is not None:
-        trace._note_thinking(configured, initial)
+    if trace is None:
+        return
+    if type(configured) is str and configured in _CONFIGURED_THINKING_MODES:
+        trace._configured_thinking = configured
+    if type(initial) is str and initial in _CONCRETE_THINKING_MODES:
+        trace._initial_thinking_mode = initial
+        trace._requested_effort = initial
 
 
 def note_effort_resolution(
@@ -774,106 +539,95 @@ def note_effort_resolution(
 ) -> None:
     """Record resolved reasoning effort and provider profile for the active request."""
     trace = _active.get()
-    if trace is not None:
-        trace._note_effort_resolution(
-            requested_effort=requested_effort,
-            effective_effort=effective_effort,
-            provider_profile=provider_profile,
-        )
+    if trace is None:
+        return
+    if type(requested_effort) is str and requested_effort in _CONCRETE_THINKING_MODES:
+        trace._requested_effort = requested_effort
+    if effective_effort is not None and (token := _safe_token(effective_effort, _KNOWN_WIRE_EFFORTS)) is not None:
+        trace._effective_effort = token
+    if provider_profile is not None and (token := _safe_token(provider_profile, _BUILTIN_PROVIDER_PROFILES)) is not None:
+        trace._provider_profile = token
 
 
 def note_cancelled() -> None:
     """Mark the active request trace as observing explicit or task cancellation."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_cancelled()
+    if (trace := _active.get()) is not None:
+        trace._cancelled = True
 
 
 def note_timeout_fallback(*, succeeded: bool) -> None:
     """Record one timeout fallback attempt and whether it rescued the call."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_timeout_fallback(succeeded=succeeded)
+    if (trace := _active.get()) is not None:
+        trace._timeout_fallback_attempts += 1
+        trace._timeout_fallback_succeeded += int(succeeded)
 
 
 def note_paragraph_regroup() -> None:
     """Record that conservative paragraph regrouping reshaped an answer."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_paragraph_regroup()
+    if (trace := _active.get()) is not None:
+        trace._paragraph_regroup_applied += 1
 
 
 def note_paragraph_repair(*, succeeded: bool) -> None:
     """Record one paragraph-repair attempt and whether it matched layout."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_paragraph_repair(succeeded=succeeded)
+    if (trace := _active.get()) is not None:
+        trace._paragraph_repair_attempts += 1
+        trace._paragraph_repair_succeeded += int(succeeded)
 
 
 def note_html_fallback() -> None:
     """Record one HTML-to-plain fallback inside a translation operation."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_html_fallback()
+    if (trace := _active.get()) is not None:
+        trace._html_fallback_attempts += 1
 
 
 def note_budget_exhausted() -> None:
     """Record that an operation execution budget stopped an extra call."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_budget_exhausted()
+    if (trace := _active.get()) is not None:
+        trace._budget_exhausted += 1
 
 
 def note_transient_retry(*, succeeded: bool) -> None:
     """Record one transient transport retry attempt and whether it succeeded."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_transient_retry(succeeded=succeeded)
+    if (trace := _active.get()) is not None:
+        trace._transient_retry_attempts += 1
+        trace._transient_retry_succeeded += int(succeeded)
 
 
 def note_llm_outcome(outcome: str) -> None:
     """Record the outcome vocabulary token for one attempted LLM POST."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_llm_outcome(outcome)
+    if (trace := _active.get()) is not None:
+        token = outcome if type(outcome) is str and outcome in _LLM_OUTCOMES else UNKNOWN_VALUE
+        trace._llm_outcomes[token] = trace._llm_outcomes.get(token, 0) + 1
 
 
 def mark_timed_out() -> None:
     """Mark the active request trace as ended by wall-clock timeout."""
-    trace = _active.get()
-    if trace is not None:
-        trace._mark_timed_out()
+    if (trace := _active.get()) is not None:
+        trace._timed_out = True
 
 
 def note_cache_hit(hit: bool) -> None:
     """Record a translation cache hit or miss on the active request trace."""
-    trace = _active.get()
-    if trace is not None:
-        trace._note_cache_hit(hit)
+    if (trace := _active.get()) is not None:
+        if hit:
+            trace._cache_hits += 1
+        else:
+            trace._cache_misses += 1
 
 
 def strategy_fields(trace: RequestTrace | None) -> str:
     """Render fixed-vocabulary strategy counters for structured logging."""
-    if trace is None:
-        return (
-            f"configured_thinking={UNKNOWN_VALUE} "
-            f"initial_thinking={UNKNOWN_VALUE} "
-            "timeout_fallback=0/0 "
-            "paragraph_regroup=0 "
-            "paragraph_repair=0/0 "
-            "html_fallback=0 "
-            "budget_exhausted=0 "
-            "transient_retry=0/0"
-        )
+    t = trace
     return (
-        f"configured_thinking={trace.configured_thinking} "
-        f"initial_thinking={trace.initial_thinking_mode} "
-        f"timeout_fallback={trace.timeout_fallback_succeeded}/{trace.timeout_fallback_attempts} "
-        f"paragraph_regroup={trace.paragraph_regroup_applied} "
-        f"paragraph_repair={trace.paragraph_repair_succeeded}/{trace.paragraph_repair_attempts} "
-        f"html_fallback={trace.html_fallback_attempts} "
-        f"budget_exhausted={trace.budget_exhausted} "
-        f"transient_retry={trace.transient_retry_succeeded}/{trace.transient_retry_attempts}"
+        f"configured_thinking={UNKNOWN_VALUE if t is None else t.configured_thinking} "
+        f"initial_thinking={UNKNOWN_VALUE if t is None else t.initial_thinking_mode} "
+        f"timeout_fallback={0 if t is None else t.timeout_fallback_succeeded}/{0 if t is None else t.timeout_fallback_attempts} "
+        f"paragraph_regroup={0 if t is None else t.paragraph_regroup_applied} "
+        f"paragraph_repair={0 if t is None else t.paragraph_repair_succeeded}/{0 if t is None else t.paragraph_repair_attempts} "
+        f"html_fallback={0 if t is None else t.html_fallback_attempts} "
+        f"budget_exhausted={0 if t is None else t.budget_exhausted} "
+        f"transient_retry={0 if t is None else t.transient_retry_succeeded}/{0 if t is None else t.transient_retry_attempts}"
     )
 
 
@@ -937,38 +691,26 @@ class RuntimeMetrics:
             raise ValueError("sample_window must be at least 1")
         self._lock = threading.Lock()
         self._sample_window = sample_window
-        self._requests_total = 0
-        self._requests_succeeded = 0
-        self._requests_client_error = 0
-        self._requests_server_error = 0
-        self._requests_timed_out = 0
-        self._requests_client_gone = 0
-
-        self._llm_requests_total = 0
-        self._llm_requests_succeeded = 0
-        self._llm_requests_timed_out = 0
-        self._llm_requests_failed = 0
-        self._llm_calls_total = 0
+        self._req: dict[str, int] = {
+            "total": 0, "succeeded": 0, "client_error": 0,
+            "server_error": 0, "timed_out": 0, "client_gone": 0,
+        }
+        self._llm: dict[str, int] = {
+            "requests": 0, "succeeded": 0, "timed_out": 0, "failed": 0, "calls_total": 0,
+        }
         self._llm_outcomes: dict[str, int] = {}
         self._by_direction: dict[str, dict[str, int]] = {}
-
-        self._request_elapsed_ms: deque[float] = deque(maxlen=sample_window)
-        self._slot_wait_ms: deque[float] = deque(maxlen=sample_window)
-        self._llm_post_ms: deque[float] = deque(maxlen=sample_window)
-
-        self._configured_thinking_counts: dict[str, int] = {}
-        self._initial_thinking_counts: dict[str, int] = {}
-        self._timeout_fallback_attempts = 0
-        self._timeout_fallback_succeeded = 0
-        self._paragraph_regroup_applied = 0
-        self._paragraph_repair_attempts = 0
-        self._paragraph_repair_succeeded = 0
-        self._html_fallback_attempts = 0
-        self._budget_exhausted_count = 0
-        self._transient_retry_attempts = 0
-        self._transient_retry_succeeded = 0
-        self._cache_hits = 0
-        self._cache_misses = 0
+        self._latencies: dict[str, deque[float]] = {
+            "request_elapsed": deque(maxlen=sample_window),
+            "slot_wait": deque(maxlen=sample_window),
+            "llm_post": deque(maxlen=sample_window),
+        }
+        self._thinking_counts: dict[str, dict[str, int]] = {
+            "configured_thinking": {}, "initial_thinking": {},
+        }
+        self._counters: dict[str, int] = {
+            name: 0 for name in (*_STRATEGY_COUNTER_FIELDS, "cache_hits", "cache_misses")
+        }
 
     def record_request(
         self,
@@ -979,60 +721,41 @@ class RuntimeMetrics:
         timed_out: bool = False,
     ) -> None:
         """Record metrics for one finished HTTP request without retaining caller text."""
-        is_timed_out = (
-            timed_out
-            or status_code == 504
-            or (trace is not None and trace.timed_out)
-        )
+        is_timed_out = timed_out or status_code == 504 or (trace is not None and trace.timed_out)
         is_succeeded = 200 <= status_code < 400 and not is_timed_out
-        is_client_gone = status_code == 499
         bounded_elapsed = max(0.0, float(elapsed_ms))
 
         with self._lock:
-            self._requests_total += 1
+            self._req["total"] += 1
             if is_timed_out:
-                self._requests_timed_out += 1
+                self._req["timed_out"] += 1
             if is_succeeded:
-                self._requests_succeeded += 1
-            elif is_client_gone:
-                self._requests_client_gone += 1
+                self._req["succeeded"] += 1
+            elif status_code == 499:
+                self._req["client_gone"] += 1
             elif 400 <= status_code < 500:
-                self._requests_client_error += 1
+                self._req["client_error"] += 1
             elif 500 <= status_code < 600:
-                self._requests_server_error += 1
+                self._req["server_error"] += 1
 
-            self._request_elapsed_ms.append(bounded_elapsed)
+            self._latencies["request_elapsed"].append(bounded_elapsed)
             if trace is None:
                 return
 
             if trace.llm_involved:
-                self._slot_wait_ms.append(max(0.0, float(trace.slot_wait_ms)))
-                self._llm_post_ms.append(max(0.0, float(trace.llm_post_ms)))
+                self._latencies["slot_wait"].append(max(0.0, float(trace.slot_wait_ms)))
+                self._latencies["llm_post"].append(max(0.0, float(trace.llm_post_ms)))
 
             outcomes = trace.llm_outcomes
-            is_llm_req = (
-                trace.llm_involved or trace.has_strategy_activity or bool(outcomes)
-            )
-            if is_llm_req:
-                self._llm_requests_total += 1
-                if is_succeeded:
-                    self._llm_requests_succeeded += 1
-                elif is_timed_out:
-                    self._llm_requests_timed_out += 1
-                else:
-                    self._llm_requests_failed += 1
-                self._llm_calls_total += trace.llm_calls
+            if trace.llm_involved or trace.has_strategy_activity or outcomes:
+                self._llm["requests"] += 1
+                outcome_bucket = "succeeded" if is_succeeded else ("timed_out" if is_timed_out else "failed")
+                self._llm[outcome_bucket] += 1
+                self._llm["calls_total"] += trace.llm_calls
 
-                direction = trace.direction
-                bucket = self._by_direction.get(direction)
-                if bucket is None:
-                    bucket = {
-                        "requests": 0,
-                        "succeeded": 0,
-                        "timed_out": 0,
-                        "calls": 0,
-                    }
-                    self._by_direction[direction] = bucket
+                bucket = self._by_direction.setdefault(
+                    trace.direction, {"requests": 0, "succeeded": 0, "timed_out": 0, "calls": 0}
+                )
                 bucket["requests"] += 1
                 if is_succeeded:
                     bucket["succeeded"] += 1
@@ -1041,113 +764,58 @@ class RuntimeMetrics:
                 bucket["calls"] += trace.llm_calls
 
                 for outcome_key, count in outcomes.items():
-                    self._llm_outcomes[outcome_key] = (
-                        self._llm_outcomes.get(outcome_key, 0) + count
-                    )
+                    self._llm_outcomes[outcome_key] = self._llm_outcomes.get(outcome_key, 0) + count
 
-            cfg = trace.configured_thinking
-            if cfg != UNKNOWN_VALUE:
-                self._configured_thinking_counts[cfg] = (
-                    self._configured_thinking_counts.get(cfg, 0) + 1
-                )
-            init_mode = trace.initial_thinking_mode
-            if init_mode != UNKNOWN_VALUE:
-                self._initial_thinking_counts[init_mode] = (
-                    self._initial_thinking_counts.get(init_mode, 0) + 1
-                )
-            self._timeout_fallback_attempts += trace.timeout_fallback_attempts
-            self._timeout_fallback_succeeded += trace.timeout_fallback_succeeded
-            self._paragraph_regroup_applied += trace.paragraph_regroup_applied
-            self._paragraph_repair_attempts += trace.paragraph_repair_attempts
-            self._paragraph_repair_succeeded += trace.paragraph_repair_succeeded
-            self._html_fallback_attempts += trace.html_fallback_attempts
-            self._budget_exhausted_count += trace.budget_exhausted
-            self._transient_retry_attempts += trace.transient_retry_attempts
-            self._transient_retry_succeeded += trace.transient_retry_succeeded
-            self._cache_hits += trace.cache_hits
-            self._cache_misses += trace.cache_misses
+            for key, value in (
+                ("configured_thinking", trace.configured_thinking),
+                ("initial_thinking", trace.initial_thinking_mode),
+            ):
+                if value != UNKNOWN_VALUE:
+                    counts = self._thinking_counts[key]
+                    counts[value] = counts.get(value, 0) + 1
+            for name in self._counters:
+                self._counters[name] += getattr(trace, name)
 
     def snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable snapshot of aggregated metrics."""
         with self._lock:
+            c = self._counters
             return {
                 "requests": {
-                    "total": self._requests_total,
-                    "succeeded": self._requests_succeeded,
-                    "client_error": self._requests_client_error,
-                    "server_error": self._requests_server_error,
-                    "timed_out": self._requests_timed_out,
-                    "client_gone": self._requests_client_gone,
-                    "success_rate": _rate(
-                        self._requests_succeeded, self._requests_total
-                    ),
-                    "timeout_rate": _rate(
-                        self._requests_timed_out, self._requests_total
-                    ),
+                    **self._req,
+                    "success_rate": _rate(self._req["succeeded"], self._req["total"]),
+                    "timeout_rate": _rate(self._req["timed_out"], self._req["total"]),
                 },
                 "llm": {
-                    "requests": self._llm_requests_total,
-                    "succeeded": self._llm_requests_succeeded,
-                    "timed_out": self._llm_requests_timed_out,
-                    "failed": self._llm_requests_failed,
-                    "success_rate": _rate(
-                        self._llm_requests_succeeded, self._llm_requests_total
-                    ),
-                    "timeout_rate": _rate(
-                        self._llm_requests_timed_out, self._llm_requests_total
-                    ),
-                    "calls_total": self._llm_calls_total,
-                    "avg_calls_per_request": _rate(
-                        self._llm_calls_total, self._llm_requests_total
-                    ),
+                    **self._llm,
+                    "success_rate": _rate(self._llm["succeeded"], self._llm["requests"]),
+                    "timeout_rate": _rate(self._llm["timed_out"], self._llm["requests"]),
+                    "avg_calls_per_request": _rate(self._llm["calls_total"], self._llm["requests"]),
                     "outcomes": dict(sorted(self._llm_outcomes.items())),
                     "by_direction": {
                         direction: {
-                            "requests": entry["requests"],
-                            "succeeded": entry["succeeded"],
-                            "timed_out": entry["timed_out"],
-                            "calls": entry["calls"],
-                            "avg_calls_per_request": _rate(
-                                entry["calls"], entry["requests"]
-                            ),
+                            **entry,
+                            "avg_calls_per_request": _rate(entry["calls"], entry["requests"]),
                         }
                         for direction, entry in sorted(self._by_direction.items())
                     },
                 },
                 "latency_ms": {
-                    "request_elapsed": _latency_summary(self._request_elapsed_ms),
-                    "slot_wait": _latency_summary(self._slot_wait_ms),
-                    "llm_post": _latency_summary(self._llm_post_ms),
+                    name: _latency_summary(samples) for name, samples in self._latencies.items()
                 },
                 "strategy": {
-                    "configured_thinking": dict(
-                        sorted(self._configured_thinking_counts.items())
-                    ),
-                    "initial_thinking": dict(
-                        sorted(self._initial_thinking_counts.items())
-                    ),
-                    "timeout_fallback": _ratio_block(
-                        self._timeout_fallback_attempts,
-                        self._timeout_fallback_succeeded,
-                    ),
-                    "paragraph_regroup_applied": self._paragraph_regroup_applied,
-                    "paragraph_repair": _ratio_block(
-                        self._paragraph_repair_attempts,
-                        self._paragraph_repair_succeeded,
-                    ),
-                    "html_fallback_attempts": self._html_fallback_attempts,
-                    "budget_exhausted_count": self._budget_exhausted_count,
-                    "transient_retry": _ratio_block(
-                        self._transient_retry_attempts,
-                        self._transient_retry_succeeded,
-                    ),
+                    "configured_thinking": dict(sorted(self._thinking_counts["configured_thinking"].items())),
+                    "initial_thinking": dict(sorted(self._thinking_counts["initial_thinking"].items())),
+                    "timeout_fallback": _ratio_block(c["timeout_fallback_attempts"], c["timeout_fallback_succeeded"]),
+                    "paragraph_regroup_applied": c["paragraph_regroup_applied"],
+                    "paragraph_repair": _ratio_block(c["paragraph_repair_attempts"], c["paragraph_repair_succeeded"]),
+                    "html_fallback_attempts": c["html_fallback_attempts"],
+                    "budget_exhausted_count": c["budget_exhausted"],
+                    "transient_retry": _ratio_block(c["transient_retry_attempts"], c["transient_retry_succeeded"]),
                 },
                 "cache": {
-                    "hits": self._cache_hits,
-                    "misses": self._cache_misses,
-                    "hit_rate": _rate(
-                        self._cache_hits,
-                        self._cache_hits + self._cache_misses,
-                    ),
+                    "hits": c["cache_hits"],
+                    "misses": c["cache_misses"],
+                    "hit_rate": _rate(c["cache_hits"], c["cache_hits"] + c["cache_misses"]),
                 },
             }

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from collections import defaultdict, deque
@@ -60,7 +61,7 @@ from .review import (
     REASON_AMBIGUOUS_MENTION,
     ReviewFinding,
     ReviewReport,
-    ReviewRequestError,
+    ReviewRequestError as ReviewRequestError,
     ReviewSpan,
     review_pair as _review_pair,
 )
@@ -185,14 +186,7 @@ KIND_DICTIONARY_FALLBACK: Literal["dictionary_fallback"] = "dictionary_fallback"
 KIND_ERROR: Literal["error"] = "error"
 
 TRANSLATION_KINDS = frozenset(
-    {
-        KIND_NOOP,
-        KIND_EXACT,
-        KIND_FUZZY,
-        KIND_LLM,
-        KIND_DICTIONARY_FALLBACK,
-        KIND_ERROR,
-    }
+    {KIND_NOOP, KIND_EXACT, KIND_FUZZY, KIND_LLM, KIND_DICTIONARY_FALLBACK, KIND_ERROR}
 )
 
 # Error codes are part of the published contract: adapters map them to their
@@ -211,16 +205,10 @@ ERROR_INTERNAL = "internal"
 
 TRANSLATION_ERROR_CODES = frozenset(
     {
-        ERROR_UNAUTHORIZED,
-        ERROR_FORBIDDEN,
-        ERROR_RATE_LIMITED,
-        ERROR_PAYLOAD_TOO_LARGE,
-        ERROR_INVALID_REQUEST,
-        ERROR_INPUT_TOO_LONG,
-        ERROR_LLM_UNAVAILABLE,
-        ERROR_LLM_BUDGET_EXHAUSTED,
-        ERROR_KNOWLEDGE_UNAVAILABLE,
-        ERROR_INTERNAL,
+        ERROR_UNAUTHORIZED, ERROR_FORBIDDEN, ERROR_RATE_LIMITED,
+        ERROR_PAYLOAD_TOO_LARGE, ERROR_INVALID_REQUEST, ERROR_INPUT_TOO_LONG,
+        ERROR_LLM_UNAVAILABLE, ERROR_LLM_BUDGET_EXHAUSTED,
+        ERROR_KNOWLEDGE_UNAVAILABLE, ERROR_INTERNAL,
     }
 )
 
@@ -269,10 +257,7 @@ def _safe_business_reason(value: object) -> str | None:
 
 KnowledgeRetrievalMode = Literal["auto", "off", "lexical", "hybrid"]
 KNOWLEDGE_RETRIEVAL_MODES: tuple[KnowledgeRetrievalMode, ...] = (
-    "auto",
-    "off",
-    "lexical",
-    "hybrid",
+    "auto", "off", "lexical", "hybrid"
 )
 
 
@@ -788,18 +773,19 @@ def _budget_refusal(
     return None
 
 
-def _protected_error_outcome(
-    failure: TranslationOutcome,
+def _plain_to_protected_outcome(
+    outcome: TranslationOutcome,
 ) -> ProtectedTranslationOutcome:
-    """Publish a plain-text failure outcome as a protected one, unchanged."""
+    """Publish a plain-text outcome (error or fallback) as a protected one."""
     return ProtectedTranslationOutcome(
-        kind=KIND_ERROR,
-        text=failure.text,
+        kind=outcome.kind,
+        text=outcome.text,
         translated_segments=(),
-        to_chinese=failure.to_chinese,
+        to_chinese=outcome.to_chinese,
+        dictionary_miss=outcome.dictionary_miss,
         protected_used=False,
-        error_code=failure.error_code,
-        llm_failure=failure.llm_failure,
+        error_code=outcome.error_code,
+        llm_failure=outcome.llm_failure,
     )
 
 
@@ -812,6 +798,76 @@ def _dictionary_fallback_outcome(outcome: TranslationOutcome) -> TranslationOutc
         dictionary_miss=outcome.dictionary_miss,
         markup_used=outcome.markup_used,
     )
+
+
+async def _lookup_translation_cache(
+    translation_cache: TranslationCache | None,
+    translator: SentenceTranslator,
+    *,
+    offload: Offload | None,
+    enabled: bool,
+    request_kind: str,
+    to_chinese: bool,
+    retrieval_mode: KnowledgeRetrievalMode,
+    **key_kwargs: Any,
+) -> tuple[str | None, PromptReferenceCollector | None, TranslationCacheEntry | None]:
+    if not (enabled and translation_cache is not None and translation_cache.enabled):
+        return None, None, None
+    collector = current_prompt_reference_collector()
+    cache_key: str = await _offloaded(
+        offload,
+        build_translation_cache_key,
+        translator,
+        request_kind=request_kind,
+        to_chinese=to_chinese,
+        retrieval_mode=retrieval_mode,
+        include_prompt_references=collector is not None,
+        **key_kwargs,
+    )
+    return cache_key, collector, _cache_replay(translation_cache, cache_key, collector)
+
+
+def _finalize_plain_outcome(
+    outcome: TranslationOutcome,
+    *,
+    allow_dictionary_fallback: bool,
+    translation_cache: TranslationCache | None,
+    cache_key: str | None,
+    collector: PromptReferenceCollector | None,
+) -> TranslationOutcome:
+    if allow_dictionary_fallback and outcome.kind == KIND_LLM and not llm_configured():
+        return _dictionary_fallback_outcome(outcome)
+    if outcome.kind == KIND_LLM:
+        _cache_store(
+            translation_cache,
+            cache_key,
+            collector,
+            outcome.text,
+            to_chinese=outcome.to_chinese,
+            dictionary_miss=outcome.dictionary_miss,
+        )
+    return outcome
+
+
+def _store_protected_outcome(
+    outcome: ProtectedTranslationOutcome,
+    *,
+    translation_cache: TranslationCache | None,
+    cache_key: str | None,
+    collector: PromptReferenceCollector | None,
+) -> ProtectedTranslationOutcome:
+    if outcome.kind == KIND_LLM:
+        _cache_store(
+            translation_cache,
+            cache_key,
+            collector,
+            outcome.text,
+            translated_segments=outcome.translated_segments,
+            to_chinese=outcome.to_chinese,
+            dictionary_miss=outcome.dictionary_miss,
+            protected_used=outcome.protected_used,
+        )
+    return outcome
 
 
 async def _translate_long_plain_text(
@@ -837,17 +893,12 @@ async def _translate_long_plain_text(
     non_empty_segments = sum(
         1 for segment in segments if segment.core_start < segment.core_end
     )
-    op_budget = (
-        execution_budget
-        if execution_budget is not None
-        else OperationExecutionBudget.for_segments(non_empty_segments)
+    op_budget = execution_budget or OperationExecutionBudget.for_segments(
+        non_empty_segments
     )
     pieces: list[str] = []
     before = context.before if context is not None else None
     precedents = context.precedents if context is not None else ()
-    # Request-scoped read-only background is forwarded unchanged: it describes
-    # the document, not one neighbouring segment, and rendering it per segment
-    # is what a caller who set it asked for. Nothing here is added by default.
     document_anchor = context.document_anchor if context is not None else None
     glossary = context.user_glossary_references if context is not None else ()
     domain_knowledge = (
@@ -910,29 +961,23 @@ async def _translate_plain_async(
     retrieval_mode: KnowledgeRetrievalMode = "auto",
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
-    mode_kwargs: dict[str, object] = (
-        {"retrieval_mode": effective_mode} if effective_mode != "auto" else {}
-    )
+    extra_kwargs: dict[str, Any] = {}
+    if effective_mode != "auto":
+        extra_kwargs["retrieval_mode"] = effective_mode
+    input_text = prepared
+    if context is not None:
+        extra_kwargs["context"] = context
+        if source_text is not None:
+            input_text = source_text
     try:
-        if context is None:
-            translated = await translator.translate_async(
-                prepared,
-                to_chinese=to_chinese,
-                propagate_errors=True,
-                before_llm_call=before_llm_call,
-                execution_budget=execution_budget,
-                **mode_kwargs,  # type: ignore[arg-type]
-            )
-        else:
-            translated = await translator.translate_async(
-                prepared if source_text is None else source_text,
-                to_chinese=to_chinese,
-                propagate_errors=True,
-                before_llm_call=before_llm_call,
-                context=context,
-                execution_budget=execution_budget,
-                **mode_kwargs,  # type: ignore[arg-type]
-            )
+        translated = await translator.translate_async(
+            input_text,
+            to_chinese=to_chinese,
+            propagate_errors=True,
+            before_llm_call=before_llm_call,
+            execution_budget=execution_budget,
+            **extra_kwargs,
+        )
     except LLMTranslationError as exc:
         return _llm_failure_outcome(exc, to_chinese)
     return TranslationOutcome(
@@ -978,43 +1023,30 @@ async def translate_request_async(
     prepared, to_chinese = stage.prepared, stage.to_chinese
 
     is_long_plain = len(prepared) > LLM_INPUT_CHAR_LIMIT
-    cache_key: str | None = None
-    collector: PromptReferenceCollector | None = None
-    if (
-        translation_cache is not None
-        and translation_cache.enabled
-        and markup_translator is None
-        and llm_configured()
-    ):
-        collector = current_prompt_reference_collector()
-        cache_key = await _offloaded(
-            offload,
-            build_translation_cache_key,
-            translator,
-            request_kind="long_plain" if is_long_plain else "plain",
-            to_chinese=to_chinese,
-            retrieval_mode=effective_mode,
-            include_prompt_references=collector is not None,
-            source_text=request.text,
-            prepared_text=prepared,
-            context=request.context,
+    cache_key, collector, cached = await _lookup_translation_cache(
+        translation_cache,
+        translator,
+        offload=offload,
+        enabled=markup_translator is None and llm_configured(),
+        request_kind="long_plain" if is_long_plain else "plain",
+        to_chinese=to_chinese,
+        retrieval_mode=effective_mode,
+        source_text=request.text,
+        prepared_text=prepared,
+        context=request.context,
+    )
+    if cached is not None:
+        return TranslationOutcome(
+            kind=KIND_LLM,
+            text=cached.text,
+            to_chinese=cached.to_chinese,
+            dictionary_miss=cached.dictionary_miss,
+            markup_used=False,
         )
-        cached = _cache_replay(translation_cache, cache_key, collector)
-        if cached is not None:
-            return TranslationOutcome(
-                kind=KIND_LLM,
-                text=cached.text,
-                to_chinese=cached.to_chinese,
-                dictionary_miss=cached.dictionary_miss,
-                markup_used=False,
-            )
 
     # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
     # Split internally so every LLM call keeps the public per-call bound.
     if is_long_plain:
-        # ``splitter`` is ignored: segmentation-v1 is the one long-text rule.
-        # It cuts the text as submitted, so every separator, blank lines
-        # included, is the source's own; each core is prepared on its own.
         outcome = await _translate_long_plain_text(
             translator,
             request.text,
@@ -1024,40 +1056,25 @@ async def translate_request_async(
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
         )
-        if allow_dictionary_fallback and outcome.kind == KIND_LLM and not llm_configured():
-            return _dictionary_fallback_outcome(outcome)
-        if outcome.kind == KIND_LLM:
-            _cache_store(
-                translation_cache,
-                cache_key,
-                collector,
-                outcome.text,
-                to_chinese=outcome.to_chinese,
-                dictionary_miss=outcome.dictionary_miss,
-            )
-        return outcome
+        return _finalize_plain_outcome(
+            outcome,
+            allow_dictionary_fallback=allow_dictionary_fallback,
+            translation_cache=translation_cache,
+            cache_key=cache_key,
+            collector=collector,
+        )
 
-    op_budget = (
-        execution_budget
-        if execution_budget is not None
-        else OperationExecutionBudget.for_segments(1)
-    )
+    op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
     with op_budget.activate():
         if request.markup and markup_translator is not None and request.context is None:
-            if before_llm_call is None:
-                # Existing two-argument adapter hooks remain supported for callers
-                # which did not request a pre-call guard.
-                markup = await markup_translator(
-                    request.markup, to_chinese=to_chinese
-                )
-            else:
-                # Incompatible hooks fail without a retry; otherwise a guard could
-                # silently disappear before an actual upstream request.
-                markup = await markup_translator(
-                    request.markup,
-                    to_chinese=to_chinese,
-                    before_llm_call=before_llm_call,
-                )
+            markup_kwargs: dict[str, Any] = (
+                {"before_llm_call": before_llm_call}
+                if before_llm_call is not None
+                else {}
+            )
+            markup = await markup_translator(
+                request.markup, to_chinese=to_chinese, **markup_kwargs
+            )
             if markup.text is not None:
                 return TranslationOutcome(
                     kind=KIND_LLM,
@@ -1069,9 +1086,6 @@ async def translate_request_async(
                     markup_used=True,
                 )
             if not markup.fallback_to_plain:
-                # The outcome vocabulary must stay stable no matter which adapter
-                # supplied the hook, so an unknown code from an injected translator
-                # is normalized rather than published.
                 code = markup.error_code
                 if code not in TRANSLATION_ERROR_CODES:
                     if code is not None:
@@ -1096,24 +1110,17 @@ async def translate_request_async(
             to_chinese=to_chinese,
             before_llm_call=before_llm_call,
             context=request.context,
-            # A context-mode request keeps its paragraph breaks (see
-            # SentenceTranslator.prepare_text_keeping_paragraphs).
             source_text=request.text if request.context is not None else None,
             execution_budget=op_budget,
             retrieval_mode=effective_mode,
         )
-        if allow_dictionary_fallback and outcome.kind == KIND_LLM and not llm_configured():
-            return _dictionary_fallback_outcome(outcome)
-        if outcome.kind == KIND_LLM:
-            _cache_store(
-                translation_cache,
-                cache_key,
-                collector,
-                outcome.text,
-                to_chinese=outcome.to_chinese,
-                dictionary_miss=outcome.dictionary_miss,
-            )
-        return outcome
+        return _finalize_plain_outcome(
+            outcome,
+            allow_dictionary_fallback=allow_dictionary_fallback,
+            translation_cache=translation_cache,
+            cache_key=cache_key,
+            collector=collector,
+        )
 
 
 def _interleave_visible_context(
@@ -1163,16 +1170,13 @@ async def translate_protected_request_async(
         return ProtectedTranslationOutcome(
             kind=KIND_ERROR,
             text=mode_error,
-            translated_segments=(),
             to_chinese=bool(request.forced_to_chinese),
-            protected_used=False,
             error_code=ERROR_INVALID_REQUEST,
         )
     if sum(len(segment) for segment in request.visible_segments) > LLM_INPUT_CHAR_LIMIT:
         return ProtectedTranslationOutcome(
             kind=KIND_ERROR,
             text=input_too_long_message(LLM_INPUT_CHAR_LIMIT),
-            to_chinese=False,
             error_code=ERROR_INPUT_TOO_LONG,
         )
     combined_visible = "".join(
@@ -1183,56 +1187,44 @@ async def translate_protected_request_async(
             kind=KIND_NOOP,
             text=combined_visible if request.structures else EMPTY_INPUT_MESSAGE,
             translated_segments=request.visible_segments,
-            to_chinese=False,
             protected_used=True,
         )
-    normalized_input = normalize_prose_text(combined_visible)
-    to_chinese = _resolve_to_chinese(normalized_input, request.forced_to_chinese)
+    to_chinese = _resolve_to_chinese(
+        normalize_prose_text(combined_visible), request.forced_to_chinese
+    )
     if not llm_configured():
         return ProtectedTranslationOutcome(
             kind=KIND_ERROR,
             text=TRANSLATION_UNAVAILABLE_NOTICE,
-            translated_segments=(),
             to_chinese=to_chinese,
-            protected_used=False,
             error_code=ERROR_LLM_UNAVAILABLE,
         )
-    cache_key: str | None = None
-    collector: PromptReferenceCollector | None = None
-    if translation_cache is not None and translation_cache.enabled:
-        collector = current_prompt_reference_collector()
-        visible_contexts = tuple(item.visible_context for item in request.structures)
-        cache_key = await _offloaded(
-            offload,
-            build_translation_cache_key,
-            translator,
-            request_kind="protected",
-            to_chinese=to_chinese,
-            retrieval_mode=effective_mode,
-            include_prompt_references=collector is not None,
-            visible_segments=request.visible_segments,
-            visible_contexts=visible_contexts,
-            fallback_to_plain=request.fallback_to_plain,
-            fallback_text=request.fallback_text,
-            context=request.context,
-        )
-        cached = _cache_replay(translation_cache, cache_key, collector)
-        if cached is not None:
-            return ProtectedTranslationOutcome(
-                kind=KIND_LLM,
-                text=cached.text,
-                translated_segments=cached.translated_segments,
-                to_chinese=cached.to_chinese,
-                dictionary_miss=cached.dictionary_miss,
-                protected_used=cached.protected_used,
-            )
-    protected = ProtectedText(request.visible_segments, request.structures)
-    op_budget = (
-        execution_budget
-        if execution_budget is not None
-        else OperationExecutionBudget.for_segments(1)
+    cache_key, collector, cached = await _lookup_translation_cache(
+        translation_cache,
+        translator,
+        offload=offload,
+        enabled=True,
+        request_kind="protected",
+        to_chinese=to_chinese,
+        retrieval_mode=effective_mode,
+        visible_segments=request.visible_segments,
+        visible_contexts=tuple(item.visible_context for item in request.structures),
+        fallback_to_plain=request.fallback_to_plain,
+        fallback_text=request.fallback_text,
+        context=request.context,
     )
-    mode_kwargs: dict[str, object] = (
+    if cached is not None:
+        return ProtectedTranslationOutcome(
+            kind=KIND_LLM,
+            text=cached.text,
+            translated_segments=cached.translated_segments,
+            to_chinese=cached.to_chinese,
+            dictionary_miss=cached.dictionary_miss,
+            protected_used=cached.protected_used,
+        )
+    protected = ProtectedText(request.visible_segments, request.structures)
+    op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
+    mode_kwargs: dict[str, Any] = (
         {"retrieval_mode": effective_mode} if effective_mode != "auto" else {}
     )
     with op_budget.activate():
@@ -1243,7 +1235,7 @@ async def translate_protected_request_async(
                 context=request.context,
                 before_llm_call=before_llm_call,
                 execution_budget=op_budget,
-                **mode_kwargs,  # type: ignore[arg-type]
+                **mode_kwargs,
             )
         except LLMTranslationError as exc:
             business_reason = _safe_business_reason(getattr(exc, "reason", None))
@@ -1254,7 +1246,7 @@ async def translate_protected_request_async(
             ):
                 refusal = _budget_refusal(op_budget)
                 if refusal is not None:
-                    return _protected_error_outcome(
+                    return _plain_to_protected_outcome(
                         _llm_failure_outcome(refusal, to_chinese)
                     )
                 plain = await translate_request_async(
@@ -1270,58 +1262,34 @@ async def translate_protected_request_async(
                     execution_budget=op_budget,
                     retrieval_mode=effective_mode,
                 )
-                fallback_outcome = ProtectedTranslationOutcome(
-                    kind=plain.kind,
-                    text=plain.text,
-                    translated_segments=(),
-                    to_chinese=plain.to_chinese,
-                    dictionary_miss=plain.dictionary_miss,
-                    protected_used=False,
-                    error_code=plain.error_code,
-                    llm_failure=plain.llm_failure,
+                return _store_protected_outcome(
+                    _plain_to_protected_outcome(plain),
+                    translation_cache=translation_cache,
+                    cache_key=cache_key,
+                    collector=collector,
                 )
-                if fallback_outcome.kind == KIND_LLM:
-                    _cache_store(
-                        translation_cache,
-                        cache_key,
-                        collector,
-                        fallback_outcome.text,
-                        translated_segments=fallback_outcome.translated_segments,
-                        to_chinese=fallback_outcome.to_chinese,
-                        dictionary_miss=fallback_outcome.dictionary_miss,
-                        protected_used=fallback_outcome.protected_used,
-                    )
-                return fallback_outcome
-            failure = _llm_failure_outcome(exc, to_chinese)
-            return _protected_error_outcome(failure)
+            return _plain_to_protected_outcome(_llm_failure_outcome(exc, to_chinese))
     rendered = "".join(
         _interleave_visible_context(
             translated_protected.visible_segments, request.structures
         )
     )
     prepared_plain = translator.prepare_text(combined_visible)
-    outcome = ProtectedTranslationOutcome(
-        kind=KIND_LLM,
-        text=rendered,
-        translated_segments=translated_protected.visible_segments,
-        to_chinese=to_chinese,
-        dictionary_miss=_should_append_dict_miss(
-            prepared_plain, translator, rendered, to_chinese=to_chinese
+    return _store_protected_outcome(
+        ProtectedTranslationOutcome(
+            kind=KIND_LLM,
+            text=rendered,
+            translated_segments=translated_protected.visible_segments,
+            to_chinese=to_chinese,
+            dictionary_miss=_should_append_dict_miss(
+                prepared_plain, translator, rendered, to_chinese=to_chinese
+            ),
+            protected_used=True,
         ),
-        protected_used=True,
+        translation_cache=translation_cache,
+        cache_key=cache_key,
+        collector=collector,
     )
-    if outcome.kind == KIND_LLM:
-        _cache_store(
-            translation_cache,
-            cache_key,
-            collector,
-            outcome.text,
-            translated_segments=outcome.translated_segments,
-            to_chinese=outcome.to_chinese,
-            dictionary_miss=outcome.dictionary_miss,
-            protected_used=outcome.protected_used,
-        )
-    return outcome
 
 
 def translate_request(
@@ -1579,21 +1547,18 @@ def review_pair(
     ambiguous_mentions: bool = False,
 ) -> ReviewReport:
     """Unique application entry for pair review. Adapters must not import review."""
-    try:
-        return _review_pair(
-            service,
-            source,
-            target,
-            direction,
-            resolutions,
-            review_version=review_version,
-            alignments=alignments,
-            resolution_context=resolution_context,
-            require_matcher_revision=require_matcher_revision,
-            ambiguous_mentions=ambiguous_mentions,
-        )
-    except ReviewRequestError:
-        raise
+    return _review_pair(
+        service,
+        source,
+        target,
+        direction,
+        resolutions,
+        review_version=review_version,
+        alignments=alignments,
+        resolution_context=resolution_context,
+        require_matcher_revision=require_matcher_revision,
+        ambiguous_mentions=ambiguous_mentions,
+    )
 
 
 def _review_span_to_wire(span: ReviewSpan | None) -> dict[str, object] | None:
@@ -1764,39 +1729,18 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 def semantic_review_enabled() -> bool:
-    """Semantic review is experimental and off unless the operator turns it on.
-
-    The evaluation's P-layer false-positive gate was not met (ADR 0018); the
-    owner accepted the feature as experimental and off by default. Production
-    and the public Sites leave it off; a self-hosted server may opt in.
-    """
-    import os
-
+    """Semantic review is experimental and off unless the operator turns it on."""
     return os.getenv(SEMANTIC_REVIEW_ENABLED_ENV, "").strip().casefold() in _TRUTHY
 
 
-CAPABILITY_DICTIONARY_IDENTITY: Literal["dictionary-identity-v1"] = (
-    "dictionary-identity-v1"
-)
-CAPABILITY_DICTIONARY_FALLBACK: Literal["dictionary-fallback-v1"] = (
-    "dictionary-fallback-v1"
-)
-CAPABILITY_LONG_TEXT_TRANSLATION: Literal["long-text-translation-v1"] = (
-    "long-text-translation-v1"
-)
-CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = (
-    "protected-translation-v1"
-)
-CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = (
-    "unified-snapshot-v1"
-)
-CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = (
-    "knowledge-retrieval-v1"
-)
+CAPABILITY_DICTIONARY_IDENTITY: Literal["dictionary-identity-v1"] = "dictionary-identity-v1"
+CAPABILITY_DICTIONARY_FALLBACK: Literal["dictionary-fallback-v1"] = "dictionary-fallback-v1"
+CAPABILITY_LONG_TEXT_TRANSLATION: Literal["long-text-translation-v1"] = "long-text-translation-v1"
+CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = "protected-translation-v1"
+CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-v1"
+CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = "knowledge-retrieval-v1"
 CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
-CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = (
-    "prompt-references-v1"
-)
+CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = "prompt-references-v1"
 
 
 def build_knowledge_runtime(
@@ -1824,15 +1768,9 @@ def query_domain_knowledge(
     ``entity_graph`` directly. Every returned hit enforces ``lock_eligible=False``.
     """
     if isinstance(source, KnowledgeRuntime):
-        return source.query_domain_knowledge(
-            service,
-            query,
-            top_k=top_k,
-            mode=mode,
-            categories=categories,
-            hybrid_rag_available=hybrid_rag_available,
-        )
-    runtime = KnowledgeRuntime(source)
+        runtime, owned = source, False
+    else:
+        runtime, owned = KnowledgeRuntime(source), True
     try:
         return runtime.query_domain_knowledge(
             service,
@@ -1843,7 +1781,8 @@ def query_domain_knowledge(
             hybrid_rag_available=hybrid_rag_available,
         )
     finally:
-        runtime.close()
+        if owned:
+            runtime.close()
 
 
 def service_capabilities(
@@ -1934,8 +1873,6 @@ class _SnapshotOnce:
 
 
 def _semantic_json_mode() -> bool:
-    import os
-
     return os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
 
 
@@ -1956,28 +1893,20 @@ async def semantic_review_async(
     ``llm_unavailable`` without a call.
     """
     if not semantic_review_enabled() or not llm_configured():
-        # Off (the default) answers exactly like a server without a model:
-        # no model call and nothing spent.
         return SemanticReviewOutcome(error_code=ERROR_LLM_UNAVAILABLE)
     if max(len(job.source), len(job.target)) > _semantic_contract.MAX_SIDE_SCALARS:
-        # The HTTP adapter refuses this before it gets here; an in-process
-        # caller gets the same answer instead of an exception.
         return SemanticReviewOutcome(error_code=ERROR_INPUT_TOO_LONG)
-    op_budget = (
-        execution_budget
-        if execution_budget is not None
-        else OperationExecutionBudget(
-            max_total_calls=1,
-            max_corrective_calls=0,
-            max_corrective_calls_per_segment=0,
-        )
+    op_budget = execution_budget or OperationExecutionBudget(
+        max_total_calls=1,
+        max_corrective_calls=0,
+        max_corrective_calls_per_segment=0,
     )
-    if op_budget.is_cancelled or op_budget.deadline_expired():
-        reason = "cancelled" if op_budget.is_cancelled else "timeout"
+    refusal_reason = _deadline_refusal(op_budget)
+    if refusal_reason is not None:
         return SemanticReviewOutcome(
             error_code=ERROR_LLM_UNAVAILABLE,
             model_calls=0,
-            llm_failure=LLMFailureDiagnostic(reason),
+            llm_failure=LLMFailureDiagnostic(refusal_reason),
         )
     snapshot = _SnapshotOnce(service)
 
@@ -1985,14 +1914,11 @@ async def semantic_review_async(
         return _review_pair(snapshot, source, target, direction, review_version="review-v2")  # type: ignore[arg-type]
 
     response_format = SEMANTIC_RESPONSE_FORMAT if _semantic_json_mode() else None
-    import os
-
     try:
         max_tokens, extra_body = _thinking_request_options(
             os.getenv(SEMANTIC_THINKING_ENV, "").strip() or SEMANTIC_THINKING_DEFAULT
         )
     except ValueError:
-        # A typo must not turn an advertised capability into a stream of 503s.
         LOGGER.warning("unknown %s; using %s", SEMANTIC_THINKING_ENV, SEMANTIC_THINKING_DEFAULT)
         max_tokens, extra_body = _thinking_request_options(SEMANTIC_THINKING_DEFAULT)
     timeout_seconds = _semantic_timeout_seconds(os.getenv(SEMANTIC_TIMEOUT_ENV))
@@ -2119,6 +2045,18 @@ def project_review_report(
 LLM_BUDGET_EXHAUSTED_REASON = "budget"
 
 
+def _consume_window_slot(
+    events: Deque[float], limit: int, window_seconds: float, now: float
+) -> bool:
+    cutoff = now - window_seconds
+    while events and events[0] <= cutoff:
+        events.popleft()
+    if len(events) >= limit:
+        return False
+    events.append(now)
+    return True
+
+
 class LlmCallBudget:
     """Rolling per-minute cap on LLM calls made by ONE process.
 
@@ -2144,16 +2082,13 @@ class LlmCallBudget:
         self._calls: Deque[float] = deque()
 
     def __call__(self) -> None:
-        now = self._clock()
-        cutoff = now - self.window_seconds
-        while self._calls and self._calls[0] <= cutoff:
-            self._calls.popleft()
-        if len(self._calls) >= self.calls_per_minute:
+        if not _consume_window_slot(
+            self._calls, self.calls_per_minute, self.window_seconds, self._clock()
+        ):
             raise LLMTranslationError(
                 "llm call budget exhausted for this process",
                 reason=LLM_BUDGET_EXHAUSTED_REASON,
             )
-        self._calls.append(now)
 
     def in_window(self) -> int:
         """Calls counted in the current window (diagnostics only)."""
@@ -2174,12 +2109,9 @@ class SlidingWindowRateLimiter:
         self._events: dict[Hashable, Deque[float]] = defaultdict(deque)
 
     def allow(self, key: Hashable, now: float | None = None) -> bool:
-        now = time.monotonic() if now is None else now
-        events = self._events[key]
-        cutoff = now - self.window_seconds
-        while events and events[0] <= cutoff:
-            events.popleft()
-        if len(events) >= self.limit:
-            return False
-        events.append(now)
-        return True
+        return _consume_window_slot(
+            self._events[key],
+            self.limit,
+            self.window_seconds,
+            time.monotonic() if now is None else now,
+        )

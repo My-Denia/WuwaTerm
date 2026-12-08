@@ -85,18 +85,7 @@ _DIRTY_SUBSTRINGS = (
     "prefabtextitem_empty",
 )
 _DIRTY_EXACT_FOLDED = frozenset(
-    {
-        "tba",
-        "tbd",
-        "todo",
-        "none",
-        "null",
-        "placeholder",
-        "test",
-        "测试",
-        "暂缺",
-        "待定",
-    }
+    {"tba", "tbd", "todo", "none", "null", "placeholder", "test", "测试", "暂缺", "待定"}
 )
 _MAX_GLOSS_SCALARS = 240
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
@@ -108,47 +97,12 @@ _DERIVED_WEAPON_FORBIDDEN_CHARS: frozenset[str] = frozenset("的之")
 # to carry the ``_ctx`` domain-context suffix at build time.
 _ORDINARY_ENGLISH_ALIAS_WORDS: frozenset[str] = HOMOGRAPH_ENGLISH_WORDS | frozenset(
     {
-        "abyss",
-        "aug",
-        "calc",
-        "calculator",
-        "cam",
-        "cart",
-        "carte",
-        "chafe",
-        "concerto",
-        "cosmic",
-        "defier",
-        "dirge",
-        "eclipse",
-        "elegy",
-        "erosion",
-        "fallacy",
-        "firmament",
-        "frazzle",
-        "frosty",
-        "harvest",
-        "heron",
-        "hymn",
-        "lioness",
-        "mech",
-        "moonlit",
-        "mort",
-        "razor",
-        "rider",
-        "rime",
-        "roc",
-        "sentry",
-        "sirens",
-        "static",
-        "stellar",
-        "string",
-        "valor",
-        "veil",
-        "verdant",
-        "verity",
-        "wildfire",
-        "woodland",
+        "abyss", "aug", "calc", "calculator", "cam", "cart", "carte", "chafe",
+        "concerto", "cosmic", "defier", "dirge", "eclipse", "elegy", "erosion",
+        "fallacy", "firmament", "frazzle", "frosty", "harvest", "heron", "hymn",
+        "lioness", "mech", "moonlit", "mort", "razor", "rider", "rime", "roc",
+        "sentry", "sirens", "static", "stellar", "string", "valor", "veil",
+        "verdant", "verity", "wildfire", "woodland",
     }
 )
 
@@ -290,26 +244,24 @@ def enforce_alias_domain_context_kind(
     stripped = surface.strip()
     norm = normalize_text(stripped)
     kind = alias_kind.strip() or "community_alias"
-    needs_ctx = bool(requires_domain_context)
-    if not needs_ctx and stripped:
-        if is_single_cjk_char(stripped):
-            needs_ctx = True
-        elif is_ordinary_cjk_word(stripped) or is_homograph_risk_surface(stripped):
-            needs_ctx = True
-        elif (
-            _ASCII_ALNUM_RE.fullmatch(stripped) is not None
-            and LATIN_RE.search(stripped) is not None
-            and len(norm) <= 3
-        ):
-            needs_ctx = True
-        elif (
-            is_single_latin_word(stripped)
-            and stripped.casefold() in _ORDINARY_ENGLISH_ALIAS_WORDS
-        ):
-            needs_ctx = True
-    if needs_ctx and not kind.endswith("_ctx"):
-        return f"{kind}_ctx"
-    return kind
+    needs_ctx = bool(requires_domain_context) or (
+        bool(stripped)
+        and (
+            is_single_cjk_char(stripped)
+            or is_ordinary_cjk_word(stripped)
+            or is_homograph_risk_surface(stripped)
+            or (
+                _ASCII_ALNUM_RE.fullmatch(stripped) is not None
+                and LATIN_RE.search(stripped) is not None
+                and len(norm) <= 3
+            )
+            or (
+                is_single_latin_word(stripped)
+                and stripped.casefold() in _ORDINARY_ENGLISH_ALIAS_WORDS
+            )
+        )
+    )
+    return f"{kind}_ctx" if needs_ctx and not kind.endswith("_ctx") else kind
 
 
 def load_curated_aliases(
@@ -448,6 +400,101 @@ def _clean_pair(
     return clean_kb_text(zh_raw), clean_kb_text(en_raw), zh_raw, en_raw
 
 
+@dataclass(frozen=True)
+class _FkSpec:
+    relation_type: str
+    dst_prefix: str
+    field: str
+    evidence_fmt: str
+    is_list: bool = False
+
+
+@dataclass(frozen=True)
+class _TableSpec:
+    rel_path: str
+    entity_type: str
+    id_field: str = "Id"
+    id_prefix: str = ""
+    name_field: str = "Name"
+    name_fallback_fmt: str = ""
+    contexts: tuple[tuple[str, str, str], ...] = ()
+    fks: tuple[_FkSpec, ...] = ()
+    fallback_zh_field: str = ""
+
+
+_SIMPLE_TABLE_SPECS: tuple[_TableSpec, ...] = (
+    _TableSpec(
+        "element_info/elementinfo.json", "element",
+        contexts=(("element_desc", "Describe", ""),),
+    ),
+    _TableSpec(
+        "influence/influence.json", "influence",
+        name_field="Title", name_fallback_fmt="Influence_{sid}_Title",
+        contexts=(("influence_intro", "Introduction", "Influence_{sid}_Introduction"),),
+    ),
+    _TableSpec(
+        "influence/country.json", "country",
+        name_field="Title", name_fallback_fmt="Country_{sid}_Title",
+        contexts=(("country_desc", "Desc", "Country_{sid}_Desc"),),
+        fks=(_FkSpec("contains_influence", "influence", "Influences", "country:{sid}:influence", True),),
+    ),
+    _TableSpec(
+        "area/area.json", "area", id_field="AreaId", name_field="Title",
+        fks=(
+            _FkSpec("in_country", "country", "CountryId", "area:{sid}:country"),
+            _FkSpec("child_of_area", "area", "Father", "area:{sid}:father"),
+        ),
+    ),
+    _TableSpec(
+        "role/roletag.json", "role_tag", name_field="TagName",
+        contexts=(("role_tag_desc", "TagDesc", ""),),
+    ),
+    _TableSpec(
+        "resonate_chain/resonantchain.json", "resonant_chain", name_field="NodeName",
+        contexts=(("chain_effect", "AttributesDescription", ""),),
+        fks=(_FkSpec("chain_of", "resonator", "GroupId", "chain:{sid}:role"),),
+    ),
+    _TableSpec(
+        "monster_Info/monsterinfo.json", "monster",
+        contexts=(("monster_desc", "DiscoveredDes", ""), ("monster_undiscovered", "UndiscoveredDes", "")),
+        fks=(
+            _FkSpec("has_element", "element", "ElementIdArray", "monster:{sid}:element", True),
+            _FkSpec("inhabits_area", "area", "PerchId", "monster:{sid}:area", True),
+        ),
+    ),
+)
+
+_TERM_SPEC = _TableSpec(
+    "Term/termconfig.json", "term",
+    name_field="", name_fallback_fmt="Term{sid}_Title",
+    contexts=(("term_desc", "", "Term{sid}_Desc"),),
+    fallback_zh_field="Term",
+)
+_ROLE_SPEC = _TableSpec(
+    "role/roleinfo.json", "resonator",
+    contexts=(("introduction", "Introduction", ""),),
+    fks=(
+        _FkSpec("has_element", "element", "ElementId", "role:{sid}:element"),
+        _FkSpec("has_role_tag", "role_tag", "Tag", "role:{sid}:tag", True),
+        _FkSpec("belongs_to_influence", "influence", "PartyId", "role:{sid}:party"),
+        _FkSpec("uses_weapon", "weapon", "InitWeaponItemId", "role:{sid}:weapon"),
+    ),
+)
+_SKILL_SPEC = _TableSpec(
+    "skill/skill.json", "skill", name_field="SkillName",
+    contexts=(("skill_describe", "SkillDescribe", ""), ("skill_resume", "SkillResume", "")),
+    fks=(_FkSpec("skill_of", "resonator", "SkillGroupId", "skill:{sid}:role"),),
+)
+_WEAPON_SPEC = _TableSpec(
+    "weapon/weaponconf.json", "weapon", id_field="ItemId", name_field="WeaponName",
+    contexts=(("weapon_desc", "Desc", ""), ("weapon_bg", "BgDescription", "")),
+)
+_SONATA_SPEC = _TableSpec(
+    "phantom/phantomfetter.json", "sonata_fetter",
+    contexts=(("fetter_effect", "EffectDescription", ""), ("fetter_simple", "SimplyEffectDesc", "")),
+)
+
+
 def extract_knowledge_records(
     data_dir: str | Path,
     *,
@@ -482,68 +529,16 @@ def extract_knowledge_records(
             entities[spec.entity_id] = spec
 
     def add_context_and_anchors(
-        *,
-        entity_id: str,
-        context_kind: str,
-        source_file: str,
-        text_key: Any,
+        *, entity_id: str, context_kind: str, source_file: str, text_key: Any
     ) -> str:
-        zh_clean, en_clean, zh_raw, en_raw = _clean_pair(
-            text_key, zh_raw_map, en_raw_map
-        )
+        zh_clean, en_clean, zh_raw, en_raw = _clean_pair(text_key, zh_raw_map, en_raw_map)
         if not isinstance(text_key, str) or (not zh_clean and not en_clean):
             return ""
         contexts.append(
-            ContextSpec(
-                entity_id=entity_id,
-                context_kind=context_kind,
-                source_file=source_file,
-                text_key=text_key,
-                zh_text=zh_clean,
-                en_text=en_clean,
-            )
+            ContextSpec(entity_id, context_kind, source_file, text_key, zh_clean, en_clean)
         )
         anchor_sources.append((entity_id, source_file, text_key, zh_raw, en_raw))
         return _format_gloss(zh_clean, en_clean)
-
-    def add_fk_relation(
-        src_entity_id: str,
-        relation_type: str,
-        dst_prefix: str,
-        raw_target: Any,
-        source_file: str,
-        evidence_prefix: str,
-    ) -> None:
-        tid = _valid_id_str(raw_target)
-        if tid is not None and f"{dst_prefix}:{tid}" != src_entity_id:
-            relations.append(
-                RelationSpec(
-                    src_entity_id=src_entity_id,
-                    relation_type=relation_type,
-                    dst_entity_id=f"{dst_prefix}:{tid}",
-                    source_file=source_file,
-                    evidence_key=f"{evidence_prefix}:{tid}",
-                )
-            )
-
-    def add_fk_list(
-        src_entity_id: str,
-        relation_type: str,
-        dst_prefix: str,
-        raw_targets: Any,
-        source_file: str,
-        evidence_prefix: str,
-    ) -> None:
-        if isinstance(raw_targets, list):
-            for item in raw_targets:
-                add_fk_relation(
-                    src_entity_id,
-                    relation_type,
-                    dst_prefix,
-                    item,
-                    source_file,
-                    evidence_prefix,
-                )
 
     def add_bilingual_entity(
         *,
@@ -572,305 +567,115 @@ def extract_knowledge_records(
             if not gloss and next_gloss:
                 gloss = next_gloss
         add_entity(
-            EntitySpec(
-                entity_id=entity_id,
-                entity_type=entity_type,
-                source_file=source_file,
-                source_id=source_id,
-                zh=zh,
-                en=en,
-                trust_tier=trust_tier,
-                context_gloss=gloss,
-            )
+            EntitySpec(entity_id, entity_type, source_file, source_id, zh, en, trust_tier, gloss)
         )
         return zh, en
 
-    # 1. termconfig.json
-    for sid, row in _iter_valid_rows(bin_root / "Term" / "termconfig.json", "Id"):
-        entity_id = f"term:{sid}"
-        pair = add_bilingual_entity(
-            entity_id=entity_id,
-            entity_type="term",
-            source_file="BinData/Term/termconfig.json",
-            source_id=sid,
-            name_key=f"Term{sid}_Title",
-            context_specs=(("term_desc", f"Term{sid}_Desc"),),
-            fallback_zh=row.get("Term"),
-        )
-        if pair is None:
-            continue
-        raw_term = row.get("Term")
-        if isinstance(raw_term, str):
-            cleaned_term = clean_kb_text(raw_term)
-            if cleaned_term and cleaned_term != pair[0]:
-                aliases.append(
-                    AliasSpec(
-                        entity_id=entity_id,
-                        alias_surface=cleaned_term,
-                        lang=_detect_lang(cleaned_term),
-                        alias_kind="term_config_name",
-                    )
+    def extract_table(
+        spec: _TableSpec,
+        *,
+        trust_tier_for: Any = None,
+    ) -> Iterator[tuple[str, str, dict[str, Any], tuple[str, str]]]:
+        source_file = f"BinData/{spec.rel_path}"
+        prefix = spec.id_prefix or spec.entity_type
+        for sid, row in _iter_valid_rows(bin_root / spec.rel_path, spec.id_field):
+            entity_id = f"{prefix}:{sid}"
+            name_key = (row.get(spec.name_field) if spec.name_field else None) or (
+                spec.name_fallback_fmt.format(sid=sid) if spec.name_fallback_fmt else None
+            )
+            ctx_specs = tuple(
+                (
+                    ctx_kind,
+                    (row.get(ctx_field) if ctx_field else None)
+                    or (ctx_fmt.format(sid=sid) if ctx_fmt else None),
                 )
-
-    # 2. elementinfo.json
-    for sid, row in _iter_valid_rows(
-        bin_root / "element_info" / "elementinfo.json", "Id"
-    ):
-        add_bilingual_entity(
-            entity_id=f"element:{sid}",
-            entity_type="element",
-            source_file="BinData/element_info/elementinfo.json",
-            source_id=sid,
-            name_key=row.get("Name"),
-            context_specs=(("element_desc", row.get("Describe")),),
-        )
-
-    # 3. influence.json
-    for sid, row in _iter_valid_rows(bin_root / "influence" / "influence.json", "Id"):
-        add_bilingual_entity(
-            entity_id=f"influence:{sid}",
-            entity_type="influence",
-            source_file="BinData/influence/influence.json",
-            source_id=sid,
-            name_key=row.get("Title") or f"Influence_{sid}_Title",
-            context_specs=(
-                ("influence_intro", row.get("Introduction") or f"Influence_{sid}_Introduction"),
-            ),
-        )
-
-    # 4. country.json
-    for sid, row in _iter_valid_rows(bin_root / "influence" / "country.json", "Id"):
-        entity_id = f"country:{sid}"
-        if (
-            add_bilingual_entity(
+                for ctx_kind, ctx_field, ctx_fmt in spec.contexts
+            )
+            tier: TrustTier = (
+                trust_tier_for(row) if trust_tier_for is not None else "official_authoritative"
+            )
+            pair = add_bilingual_entity(
                 entity_id=entity_id,
-                entity_type="country",
-                source_file="BinData/influence/country.json",
+                entity_type=spec.entity_type,
+                source_file=source_file,
                 source_id=sid,
-                name_key=row.get("Title") or f"Country_{sid}_Title",
-                context_specs=(("country_desc", row.get("Desc") or f"Country_{sid}_Desc"),),
+                name_key=name_key,
+                context_specs=ctx_specs,
+                fallback_zh=row.get(spec.fallback_zh_field) if spec.fallback_zh_field else None,
+                trust_tier=tier,
             )
-            is not None
-        ):
-            add_fk_list(
-                entity_id,
-                "contains_influence",
-                "influence",
-                row.get("Influences"),
-                "BinData/influence/country.json",
-                f"country:{sid}:influence",
-            )
+            if pair is None:
+                continue
+            for fk in spec.fks:
+                raw_val = row.get(fk.field)
+                targets = raw_val if fk.is_list and isinstance(raw_val, list) else ([] if fk.is_list else [raw_val])
+                ev_prefix = fk.evidence_fmt.format(sid=sid)
+                for target in targets:
+                    tid = _valid_id_str(target)
+                    if tid is not None and f"{fk.dst_prefix}:{tid}" != entity_id:
+                        relations.append(
+                            RelationSpec(
+                                entity_id,
+                                fk.relation_type,
+                                f"{fk.dst_prefix}:{tid}",
+                                source_file,
+                                f"{ev_prefix}:{tid}",
+                            )
+                        )
+            yield entity_id, sid, row, pair
 
-    # 5. area.json
-    for sid, row in _iter_valid_rows(bin_root / "area" / "area.json", "AreaId"):
-        entity_id = f"area:{sid}"
-        if (
-            add_bilingual_entity(
-                entity_id=entity_id,
-                entity_type="area",
-                source_file="BinData/area/area.json",
-                source_id=sid,
-                name_key=row.get("Title"),
-            )
-            is not None
-        ):
-            add_fk_relation(
-                entity_id,
-                "in_country",
-                "country",
-                row.get("CountryId"),
-                "BinData/area/area.json",
-                f"area:{sid}:country",
-            )
-            add_fk_relation(
-                entity_id,
-                "child_of_area",
-                "area",
-                row.get("Father"),
-                "BinData/area/area.json",
-                f"area:{sid}:father",
-            )
+    # 1. termconfig.json
+    for entity_id, _sid, row, pair in extract_table(_TERM_SPEC):
+        raw_term = row.get("Term")
+        if isinstance(raw_term, str) and (cleaned_term := clean_kb_text(raw_term)) and cleaned_term != pair[0]:
+            aliases.append(AliasSpec(entity_id, cleaned_term, _detect_lang(cleaned_term), "term_config_name"))
 
-    # 6. roletag.json
-    for sid, row in _iter_valid_rows(bin_root / "role" / "roletag.json", "Id"):
-        add_bilingual_entity(
-            entity_id=f"role_tag:{sid}",
-            entity_type="role_tag",
-            source_file="BinData/role/roletag.json",
-            source_id=sid,
-            name_key=row.get("TagName"),
-            context_specs=(("role_tag_desc", row.get("TagDesc")),),
-        )
+    # 2–6, 8, 12. Simple declarative tables
+    for table_spec in _SIMPLE_TABLE_SPECS:
+        for _ in extract_table(table_spec):
+            pass
 
     # 7. roleinfo.json
-    for sid, row in _iter_valid_rows(bin_root / "role" / "roleinfo.json", "Id"):
-        entity_id = f"resonator:{sid}"
+    def _role_tier(row: dict[str, Any]) -> TrustTier:
         raw_role_type = row.get("RoleType")
-        is_playable = raw_role_type is None or raw_role_type == 1
-        role_trust_tier: TrustTier = (
-            "official_authoritative" if is_playable else "official_derived"
-        )
-        pair = add_bilingual_entity(
-            entity_id=entity_id,
-            entity_type="resonator",
-            source_file="BinData/role/roleinfo.json",
-            source_id=sid,
-            name_key=row.get("Name"),
-            context_specs=(("introduction", row.get("Introduction")),),
-            trust_tier=role_trust_tier,
-        )
-        if pair is None:
-            continue
-        if is_playable:
+        return "official_authoritative" if raw_role_type is None or raw_role_type == 1 else "official_derived"
+
+    for entity_id, _sid, row, pair in extract_table(_ROLE_SPEC, trust_tier_for=_role_tier):
+        tier = _role_tier(row)
+        if tier == "official_authoritative":
             playable_resonator_ids.add(entity_id)
-        nick_zh, nick_en, _, _ = _clean_pair(
-            row.get("NickName"), zh_raw_map, en_raw_map
-        )
+        nick_zh, nick_en, _, _ = _clean_pair(row.get("NickName"), zh_raw_map, en_raw_map)
         for surface, canonical in ((nick_zh, pair[0]), (nick_en, pair[1])):
             if surface and surface != canonical:
-                aliases.append(
-                    AliasSpec(
-                        entity_id=entity_id,
-                        alias_surface=surface,
-                        lang=_detect_lang(surface),
-                        alias_kind="nickname",
-                        trust_tier=role_trust_tier,
-                    )
-                )
-        add_fk_relation(
-            entity_id,
-            "has_element",
-            "element",
-            row.get("ElementId"),
-            "BinData/role/roleinfo.json",
-            f"role:{sid}:element",
-        )
-        add_fk_list(
-            entity_id,
-            "has_role_tag",
-            "role_tag",
-            row.get("Tag"),
-            "BinData/role/roleinfo.json",
-            f"role:{sid}:tag",
-        )
-        add_fk_relation(
-            entity_id,
-            "belongs_to_influence",
-            "influence",
-            row.get("PartyId"),
-            "BinData/role/roleinfo.json",
-            f"role:{sid}:party",
-        )
-        add_fk_relation(
-            entity_id,
-            "uses_weapon",
-            "weapon",
-            row.get("InitWeaponItemId"),
-            "BinData/role/roleinfo.json",
-            f"role:{sid}:weapon",
-        )
-
-    # 8. resonantchain.json
-    for sid, row in _iter_valid_rows(
-        bin_root / "resonate_chain" / "resonantchain.json", "Id"
-    ):
-        entity_id = f"resonant_chain:{sid}"
-        if (
-            add_bilingual_entity(
-                entity_id=entity_id,
-                entity_type="resonant_chain",
-                source_file="BinData/resonate_chain/resonantchain.json",
-                source_id=sid,
-                name_key=row.get("NodeName"),
-                context_specs=(("chain_effect", row.get("AttributesDescription")),),
-            )
-            is not None
-        ):
-            add_fk_relation(
-                entity_id,
-                "chain_of",
-                "resonator",
-                row.get("GroupId"),
-                "BinData/resonate_chain/resonantchain.json",
-                f"chain:{sid}:role",
-            )
+                aliases.append(AliasSpec(entity_id, surface, _detect_lang(surface), "nickname", tier))
 
     # 9. skill.json & skilldescription.json
     skill_level_group_to_entity: dict[str, str] = {}
-    for sid, row in _iter_valid_rows(bin_root / "skill" / "skill.json", "Id"):
-        entity_id = f"skill:{sid}"
-        if (
-            add_bilingual_entity(
-                entity_id=entity_id,
-                entity_type="skill",
-                source_file="BinData/skill/skill.json",
-                source_id=sid,
-                name_key=row.get("SkillName"),
-                context_specs=(
-                    ("skill_describe", row.get("SkillDescribe")),
-                    ("skill_resume", row.get("SkillResume")),
-                ),
-            )
-            is None
-        ):
-            continue
-        slg = _valid_id_str(row.get("SkillLevelGroupId"))
-        if slg is not None:
+    for entity_id, _sid, row, _pair in extract_table(_SKILL_SPEC):
+        if (slg := _valid_id_str(row.get("SkillLevelGroupId"))) is not None:
             skill_level_group_to_entity.setdefault(slg, entity_id)
-        add_fk_relation(
-            entity_id,
-            "skill_of",
-            "resonator",
-            row.get("SkillGroupId"),
-            "BinData/skill/skill.json",
-            f"skill:{sid}:role",
-        )
 
-    for _sid, row in _iter_valid_rows(
-        bin_root / "skill" / "skilldescription.json", "Id"
-    ):
+    for _sid, row in _iter_valid_rows(bin_root / "skill" / "skilldescription.json", "Id"):
         slg = _valid_id_str(row.get("SkillLevelGroupId"))
-        owner_entity = skill_level_group_to_entity.get(slg) if slg else None
-        if owner_entity is None:
+        if (owner_entity := skill_level_group_to_entity.get(slg) if slg else None) is None:
             continue
-        add_context_and_anchors(
-            entity_id=owner_entity,
-            context_kind="skill_attribute",
-            source_file="BinData/skill/skilldescription.json",
-            text_key=row.get("AttributeName"),
-        )
-        add_context_and_anchors(
-            entity_id=owner_entity,
-            context_kind="skill_attribute_desc",
-            source_file="BinData/skill/skilldescription.json",
-            text_key=row.get("Description"),
-        )
+        for ctx_kind, field in (("skill_attribute", "AttributeName"), ("skill_attribute_desc", "Description")):
+            add_context_and_anchors(
+                entity_id=owner_entity,
+                context_kind=ctx_kind,
+                source_file="BinData/skill/skilldescription.json",
+                text_key=row.get(field),
+            )
 
     # 10. weaponconf.json & weaponreson.json
     reson_id_to_weapons: dict[str, list[str]] = defaultdict(list)
-    for sid, row in _iter_valid_rows(bin_root / "weapon" / "weaponconf.json", "ItemId"):
-        entity_id = f"weapon:{sid}"
-        weapon_pair = add_bilingual_entity(
-            entity_id=entity_id,
-            entity_type="weapon",
-            source_file="BinData/weapon/weaponconf.json",
-            source_id=sid,
-            name_key=row.get("WeaponName"),
-            context_specs=(
-                ("weapon_desc", row.get("Desc")),
-                ("weapon_bg", row.get("BgDescription")),
-            ),
-        )
-        if weapon_pair is None:
-            continue
+    for entity_id, _sid, row, weapon_pair in extract_table(_WEAPON_SPEC):
         extracted_weapons.append((entity_id, weapon_pair[0]))
-        reson_id = _valid_id_str(row.get("ResonId"))
-        if reson_id is not None and entity_id not in reson_id_to_weapons[reson_id]:
+        if (reson_id := _valid_id_str(row.get("ResonId"))) is not None and entity_id not in reson_id_to_weapons[reson_id]:
             reson_id_to_weapons[reson_id].append(entity_id)
 
     for _sid, row in _iter_valid_rows(bin_root / "weapon" / "weaponreson.json", "Id"):
-        reson_id = _valid_id_str(row.get("ResonId"))
-        if reson_id is None:
+        if (reson_id := _valid_id_str(row.get("ResonId"))) is None:
             continue
         entity_id = f"weapon_reson:{reson_id}"
         if (
@@ -886,74 +691,43 @@ def extract_knowledge_records(
             for weapon_entity in reson_id_to_weapons.get(reson_id, ()):
                 relations.append(
                     RelationSpec(
-                        src_entity_id=entity_id,
-                        relation_type="passive_of",
-                        dst_entity_id=weapon_entity,
-                        source_file="BinData/weapon/weaponreson.json",
-                        evidence_key=f"weapon_reson:{reson_id}:weapon:{weapon_entity}",
+                        entity_id,
+                        "passive_of",
+                        weapon_entity,
+                        "BinData/weapon/weaponreson.json",
+                        f"weapon_reson:{reson_id}:weapon:{weapon_entity}",
                     )
                 )
 
     # 11. phantomfetter.json, phantomfettergroup.json & phantomskill.json
-    for sid, row in _iter_valid_rows(
-        bin_root / "phantom" / "phantomfetter.json", "Id"
-    ):
-        entity_id = f"sonata_fetter:{sid}"
-        sonata_pair = add_bilingual_entity(
-            entity_id=entity_id,
-            entity_type="sonata_fetter",
-            source_file="BinData/phantom/phantomfetter.json",
-            source_id=sid,
-            name_key=row.get("Name"),
-            context_specs=(
-                ("fetter_effect", row.get("EffectDescription")),
-                ("fetter_simple", row.get("SimplyEffectDesc")),
-            ),
-        )
-        if sonata_pair is not None:
-            extracted_sonatas.append((entity_id, sonata_pair[0]))
+    for entity_id, _sid, _row, sonata_pair in extract_table(_SONATA_SPEC):
+        extracted_sonatas.append((entity_id, sonata_pair[0]))
 
-    for sid, row in _iter_valid_rows(
-        bin_root / "phantom" / "phantomfettergroup.json", "Id"
-    ):
-        raw_fetter_map = row.get("FetterMap")
-        if not isinstance(raw_fetter_map, list):
+    for sid, row in _iter_valid_rows(bin_root / "phantom" / "phantomfettergroup.json", "Id"):
+        if not isinstance((raw_fetter_map := row.get("FetterMap")), list):
             continue
-        id2: str | None = None
-        id5: str | None = None
-        for entry in raw_fetter_map:
-            if not isinstance(entry, dict):
-                continue
-            piece_count = entry.get("Key")
-            fetter_id = _valid_id_str(entry.get("Value"))
-            if fetter_id is None:
-                continue
-            if piece_count == 2:
-                id2 = fetter_id
-            elif piece_count == 5:
-                id5 = fetter_id
+        by_pieces = {
+            entry.get("Key"): fid
+            for entry in raw_fetter_map
+            if isinstance(entry, dict) and (fid := _valid_id_str(entry.get("Value"))) is not None
+        }
+        id2, id5 = by_pieces.get(2), by_pieces.get(5)
         if id2 is not None and id5 is not None and id2 != id5:
             relations.append(
                 RelationSpec(
-                    src_entity_id=f"sonata_fetter:{id2}",
-                    relation_type="same_sonata_group",
-                    dst_entity_id=f"sonata_fetter:{id5}",
-                    source_file="BinData/phantom/phantomfettergroup.json",
-                    evidence_key=f"fetter_group:{sid}:{id2}:{id5}",
+                    f"sonata_fetter:{id2}",
+                    "same_sonata_group",
+                    f"sonata_fetter:{id5}",
+                    "BinData/phantom/phantomfettergroup.json",
+                    f"fetter_group:{sid}:{id2}:{id5}",
                 )
             )
 
-    for sid, row in _iter_valid_rows(
-        bin_root / "phantom" / "phantomskill.json", "PhantomSkillId"
-    ):
+    for sid, row in _iter_valid_rows(bin_root / "phantom" / "phantomskill.json", "PhantomSkillId"):
         entity_id = f"echo_skill:{sid}"
-        desc_zh, desc_en, _, _ = _clean_pair(
-            row.get("SimplyDescription"), zh_raw_map, en_raw_map
-        )
+        desc_zh, desc_en, _, _ = _clean_pair(row.get("SimplyDescription"), zh_raw_map, en_raw_map)
         if not desc_zh or not desc_en:
-            desc_zh, desc_en, _, _ = _clean_pair(
-                row.get("DescriptionEx"), zh_raw_map, en_raw_map
-            )
+            desc_zh, desc_en, _, _ = _clean_pair(row.get("DescriptionEx"), zh_raw_map, en_raw_map)
         if not desc_zh or not desc_en:
             continue
         gloss = add_context_and_anchors(
@@ -969,99 +743,47 @@ def extract_knowledge_records(
         )
         add_entity(
             EntitySpec(
-                entity_id=entity_id,
-                entity_type="echo_skill",
-                source_file="BinData/phantom/phantomskill.json",
-                source_id=sid,
-                zh=desc_zh[:80],
-                en=desc_en[:120],
-                trust_tier="official_derived",
-                context_gloss=gloss,
+                entity_id, "echo_skill", "BinData/phantom/phantomskill.json",
+                sid, desc_zh[:80], desc_en[:120], "official_derived", gloss,
             )
         )
 
-    # 12. monsterinfo.json
-    for sid, row in _iter_valid_rows(
-        bin_root / "monster_Info" / "monsterinfo.json", "Id"
-    ):
-        entity_id = f"monster:{sid}"
-        if (
-            add_bilingual_entity(
-                entity_id=entity_id,
-                entity_type="monster",
-                source_file="BinData/monster_Info/monsterinfo.json",
-                source_id=sid,
-                name_key=row.get("Name"),
-                context_specs=(
-                    ("monster_desc", row.get("DiscoveredDes")),
-                    ("monster_undiscovered", row.get("UndiscoveredDes")),
-                ),
-            )
-            is not None
-        ):
-            add_fk_list(
-                entity_id,
-                "has_element",
-                "element",
-                row.get("ElementIdArray"),
-                "BinData/monster_Info/monsterinfo.json",
-                f"monster:{sid}:element",
-            )
-            add_fk_list(
-                entity_id,
-                "inhabits_area",
-                "area",
-                row.get("PerchId"),
-                "BinData/monster_Info/monsterinfo.json",
-                f"monster:{sid}:area",
-            )
-
     # 13. Process official <te href=TermId> anchors across contexts + standalone MultiText
+    def add_te_anchors(
+        lang_code: str,
+        raw_text: str,
+        *,
+        src_entity_id: str | None = None,
+        source_file: str = "",
+        text_key: str = "",
+    ) -> None:
+        if "<te" not in raw_text.casefold():
+            return
+        for term_id, surface in extract_te_anchors(raw_text):
+            target_id = f"term:{term_id}"
+            if target_id not in entities:
+                continue
+            aliases.append(AliasSpec(target_id, surface, lang_code, "te_anchor"))
+            if src_entity_id is not None and src_entity_id != target_id:
+                relations.append(
+                    RelationSpec(
+                        src_entity_id, "mentions_term", target_id, source_file, f"{text_key}:{term_id}"
+                    )
+                )
+
     seen_context_keys: set[str] = set()
     for src_entity_id, source_file, text_key, zh_raw, en_raw in anchor_sources:
         seen_context_keys.add(text_key)
         for lang_code, raw_text in (("zh", zh_raw), ("en", en_raw)):
-            for term_id, surface in extract_te_anchors(raw_text):
-                target_id = f"term:{term_id}"
-                if target_id not in entities:
-                    continue
-                aliases.append(
-                    AliasSpec(
-                        entity_id=target_id,
-                        alias_surface=surface,
-                        lang=lang_code,
-                        alias_kind="te_anchor",
-                    )
-                )
-                if src_entity_id is not None and src_entity_id != target_id:
-                    relations.append(
-                        RelationSpec(
-                            src_entity_id=src_entity_id,
-                            relation_type="mentions_term",
-                            dst_entity_id=target_id,
-                            source_file=source_file,
-                            evidence_key=f"{text_key}:{term_id}",
-                        )
-                    )
+            add_te_anchors(
+                lang_code, raw_text, src_entity_id=src_entity_id,
+                source_file=source_file, text_key=text_key,
+            )
 
     for lang_code, raw_map in (("zh", zh_raw_map), ("en", en_raw_map)):
         for text_key in sorted(raw_map):
-            if text_key in seen_context_keys:
-                continue
-            raw_text = raw_map[text_key]
-            if "<te" not in raw_text.casefold():
-                continue
-            for term_id, surface in extract_te_anchors(raw_text):
-                target_id = f"term:{term_id}"
-                if target_id in entities:
-                    aliases.append(
-                        AliasSpec(
-                            entity_id=target_id,
-                            alias_surface=surface,
-                            lang=lang_code,
-                            alias_kind="te_anchor",
-                        )
-                    )
+            if text_key not in seen_context_keys:
+                add_te_anchors(lang_code, raw_map[text_key])
 
     # 14. Deterministic structural abbreviations (official_derived, lock_eligible = 0)
     for sonata_eid, sonata_zh in extracted_sonatas:
@@ -1069,20 +791,12 @@ def extract_knowledge_records(
             short_surface = f"{sonata_zh[:2]}套"
             if short_surface != sonata_zh and not is_ordinary_cjk_word(short_surface):
                 aliases.append(
-                    AliasSpec(
-                        entity_id=sonata_eid,
-                        alias_surface=short_surface,
-                        lang="zh",
-                        alias_kind="derived_sonata_short",
-                        trust_tier="official_derived",
-                    )
+                    AliasSpec(sonata_eid, short_surface, "zh", "derived_sonata_short", "official_derived")
                 )
 
     all_canonical_zh = {spec.zh for spec in entities.values()}
     four_char_weapons = [
-        (eid, zh)
-        for eid, zh in extracted_weapons
-        if len(zh) == 4 and _CJK_ONLY_RE.fullmatch(zh)
+        (eid, zh) for eid, zh in extracted_weapons if len(zh) == 4 and _CJK_ONLY_RE.fullmatch(zh)
     ]
     weapon_prefix_counts = Counter(zh[:2] for _eid, zh in four_char_weapons)
     for weapon_eid, weapon_zh in four_char_weapons:
@@ -1094,58 +808,30 @@ def extract_knowledge_records(
             and not any(ch in _DERIVED_WEAPON_FORBIDDEN_CHARS for ch in prefix2)
         ):
             aliases.append(
-                AliasSpec(
-                    entity_id=weapon_eid,
-                    alias_surface=prefix2,
-                    lang="zh",
-                    alias_kind="derived_short_ctx",
-                    trust_tier="official_derived",
-                )
+                AliasSpec(weapon_eid, prefix2, "zh", "derived_short_ctx", "official_derived")
             )
 
     # 15. Curated community aliases (community_curated, lock_eligible = 0, auto _ctx guard)
-    curated_entries = (
-        tuple(curated_aliases)
-        if curated_aliases is not None
-        else load_curated_aliases()
-    )
+    curated_entries = tuple(curated_aliases) if curated_aliases is not None else load_curated_aliases()
     added_curated_count = 0
     skipped_curated_count = 0
     for curated in curated_entries:
         target_spec = entities.get(curated.entity_id)
-        if target_spec is None:
-            skipped_curated_count += 1
-            continue
+        cleaned_surface = clean_kb_text(curated.alias_surface) if target_spec is not None else ""
+        surf_norm = normalize_text(cleaned_surface) if cleaned_surface else ""
         if (
-            curated.entity_id.startswith("resonator:")
-            and curated.entity_id not in playable_resonator_ids
+            target_spec is None
+            or (curated.entity_id.startswith("resonator:") and curated.entity_id not in playable_resonator_ids)
+            or not surf_norm
+            or surf_norm in {normalize_text(target_spec.zh), normalize_text(target_spec.en)}
         ):
             skipped_curated_count += 1
             continue
-        cleaned_surface = clean_kb_text(curated.alias_surface)
-        if not cleaned_surface:
-            skipped_curated_count += 1
-            continue
-        surf_norm = normalize_text(cleaned_surface)
-        if not surf_norm or surf_norm in {
-            normalize_text(target_spec.zh),
-            normalize_text(target_spec.en),
-        }:
-            skipped_curated_count += 1
-            continue
         effective_kind = enforce_alias_domain_context_kind(
-            cleaned_surface,
-            curated.alias_kind,
-            requires_domain_context=curated.requires_domain_context,
+            cleaned_surface, curated.alias_kind, requires_domain_context=curated.requires_domain_context
         )
         aliases.append(
-            AliasSpec(
-                entity_id=curated.entity_id,
-                alias_surface=cleaned_surface,
-                lang=curated.lang,
-                alias_kind=effective_kind,
-                trust_tier="community_curated",
-            )
+            AliasSpec(curated.entity_id, cleaned_surface, curated.lang, effective_kind, "community_curated")
         )
         added_curated_count += 1
 
@@ -1256,113 +942,37 @@ def create_knowledge_database(
 
             alias_rows: list[tuple[str, str, str, str, str, str, int]] = []
             seen_aliases: set[tuple[str, str, str, str]] = set()
-            for alias in sorted(
-                aliases,
-                key=lambda a: (a.entity_id, a.alias_surface, a.lang, a.alias_kind),
-            ):
-                norm = normalize_text(alias.alias_surface)
-                dedup_key = (
-                    alias.entity_id,
-                    alias.alias_surface,
-                    alias.lang,
-                    alias.alias_kind,
-                )
-                if (
-                    alias.entity_id not in entity_by_id
-                    or not norm
-                    or dedup_key in seen_aliases
-                ):
-                    continue
-                seen_aliases.add(dedup_key)
-                alias_rows.append(
-                    (
-                        alias.entity_id,
-                        alias.alias_surface,
-                        norm,
-                        alias.lang,
-                        alias.alias_kind,
-                        alias.trust_tier,
-                        0,
-                    )
-                )
+            for a in sorted(aliases, key=lambda x: (x.entity_id, x.alias_surface, x.lang, x.alias_kind)):
+                dedup_key = (a.entity_id, a.alias_surface, a.lang, a.alias_kind)
+                if a.entity_id in entity_by_id and (norm := normalize_text(a.alias_surface)) and dedup_key not in seen_aliases:
+                    seen_aliases.add(dedup_key)
+                    alias_rows.append((a.entity_id, a.alias_surface, norm, a.lang, a.alias_kind, a.trust_tier, 0))
             conn.executemany(
-                """
-                INSERT INTO kb_aliases(
-                  entity_id, alias_surface, alias_norm, lang, alias_kind,
-                  trust_tier, lock_eligible
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
+                "INSERT INTO kb_aliases(entity_id, alias_surface, alias_norm, lang, alias_kind, trust_tier, lock_eligible) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 alias_rows,
             )
 
             context_rows: list[tuple[str, str, str, str, str, str]] = []
             seen_contexts: set[tuple[str, str, str]] = set()
-            for ctx in sorted(
-                contexts,
-                key=lambda c: (c.entity_id, c.context_kind, c.text_key),
-            ):
-                ctx_key = (ctx.entity_id, ctx.context_kind, ctx.text_key)
-                if ctx.entity_id not in entity_by_id or ctx_key in seen_contexts:
-                    continue
-                seen_contexts.add(ctx_key)
-                context_rows.append(
-                    (
-                        ctx.entity_id,
-                        ctx.context_kind,
-                        ctx.source_file,
-                        ctx.text_key,
-                        ctx.zh_text,
-                        ctx.en_text,
-                    )
-                )
+            for c in sorted(contexts, key=lambda x: (x.entity_id, x.context_kind, x.text_key)):
+                ctx_key = (c.entity_id, c.context_kind, c.text_key)
+                if c.entity_id in entity_by_id and ctx_key not in seen_contexts:
+                    seen_contexts.add(ctx_key)
+                    context_rows.append((c.entity_id, c.context_kind, c.source_file, c.text_key, c.zh_text, c.en_text))
             conn.executemany(
-                """
-                INSERT INTO kb_contexts(
-                  entity_id, context_kind, source_file, text_key, zh_text, en_text
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
+                "INSERT INTO kb_contexts(entity_id, context_kind, source_file, text_key, zh_text, en_text) VALUES (?, ?, ?, ?, ?, ?)",
                 context_rows,
             )
 
             relation_rows: list[tuple[str, str, str, str, str]] = []
             seen_relations: set[tuple[str, str, str, str]] = set()
-            for rel in sorted(
-                relations,
-                key=lambda r: (
-                    r.src_entity_id,
-                    r.relation_type,
-                    r.dst_entity_id,
-                    r.evidence_key,
-                ),
-            ):
-                rel_key = (
-                    rel.src_entity_id,
-                    rel.relation_type,
-                    rel.dst_entity_id,
-                    rel.evidence_key,
-                )
-                if (
-                    rel.src_entity_id not in entity_by_id
-                    or rel.dst_entity_id not in entity_by_id
-                    or rel_key in seen_relations
-                ):
-                    continue
-                seen_relations.add(rel_key)
-                relation_rows.append(
-                    (
-                        rel.src_entity_id,
-                        rel.relation_type,
-                        rel.dst_entity_id,
-                        rel.source_file,
-                        rel.evidence_key,
-                    )
-                )
+            for r in sorted(relations, key=lambda x: (x.src_entity_id, x.relation_type, x.dst_entity_id, x.evidence_key)):
+                rel_key = (r.src_entity_id, r.relation_type, r.dst_entity_id, r.evidence_key)
+                if r.src_entity_id in entity_by_id and r.dst_entity_id in entity_by_id and rel_key not in seen_relations:
+                    seen_relations.add(rel_key)
+                    relation_rows.append((r.src_entity_id, r.relation_type, r.dst_entity_id, r.source_file, r.evidence_key))
             conn.executemany(
-                """
-                INSERT INTO kb_relations(
-                  src_entity_id, relation_type, dst_entity_id, source_file, evidence_key
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
+                "INSERT INTO kb_relations(src_entity_id, relation_type, dst_entity_id, source_file, evidence_key) VALUES (?, ?, ?, ?, ?)",
                 relation_rows,
             )
 
