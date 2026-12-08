@@ -5,6 +5,29 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### Targeted Review And Repair Preview
+
+- Add two deterministic, stateless review endpoints for ADR 0024 stages 2, 4
+  and 5, both listing themselves in `GET /v1/capabilities` and both calling no
+  model: `POST /v1/reviews/targets` (`targeted-review-v1`) returns the 1-64
+  submitted segments that need a second look, ordered by `priority`, with the
+  reasons that fired (`structure`, `numeric_attribution`, `negation_polarity`,
+  `term_ambiguity`, `extreme_length_ratio`) and no entry for a clean segment;
+  `POST /v1/reviews/repair-preview` (`targeted-repair-v1`) applies one bounded
+  edit (`target_span` of at most 200 scalars plus a replacement of at most 240)
+  to one segment in memory and reports `term_effect`, the Layer 1 rules the edit
+  resolves and introduces, whether a number-attribution candidate is gone and
+  `safe_to_apply`, the last true only when the edit introduces no rule and
+  removes no verified official match. A span that does not describe the
+  submitted target is refused with `invalid_request` (422) instead of editing
+  the wrong characters. Both reuse the shipped readers
+  (`check_segment_structure`, review-v2 behind one `_SnapshotOnce` dictionary
+  snapshot, `evaluate_targeted_triggers`, `detect_attribution_candidates`,
+  `term_effect`) rather than re-deriving any of them, and neither changes
+  `/v1/reviews`, `/v1/structure-checks` or `/v1/semantic-reviews`: the published
+  OpenAPI document gains two paths, their schemas and the two capability names,
+  and no existing path or schema changes shape.
+
 ### Full-Data Update Recovery
 
 - `full_update.py recover` (`--recover-full`) no longer strands a host on a
