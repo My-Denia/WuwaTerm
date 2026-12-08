@@ -35,7 +35,7 @@ def redact_id(value: Any) -> str:
     return f"id:{digest}"
 
 
-# Adapter import surface for My-Denia/WuwaTerm-Telegram (bot.py, channel_queue.py).
+# Adapter import surface for My-Denia/WuwaTerm-Telegram; keep the signatures stable.
 def safe_text_len(text: str | None) -> int:
     return len(text or "")
 

@@ -48,6 +48,4 @@ def test_safe_logging_helpers_handle_none_and_omit_exception_message():
     assert safe_text_len(None) == 0
     assert safe_text_len("hello") == 5
     assert safe_error_type(None) == "NoneType"
-    error_type = safe_error_type(ValueError("sensitive payload"))
-    assert error_type == "ValueError"
-    assert "sensitive payload" not in error_type
+    assert safe_error_type(ValueError("sensitive payload")) == "ValueError"
