@@ -1047,8 +1047,8 @@ class TermService:
         # the snapshot's zh_norm/en_norm key space, which is built in the row
         # order the retired per-call SQLite statement returned. Steady state is
         # therefore one dict probe against the cached revision, with freshness
-        # still decided by the snapshot's stat/PRAGMA data_version validation,
-        # so no stat, connection, or long-held service lock stays on this path.
+        # still decided by snapshot()'s stat/PRAGMA data_version validation,
+        # removing the per-call SQLite query and its duplicate stat/connection path.
         rows = self.snapshot().exact_index.get(normalize_text(query), ())
         if not rows:
             return []

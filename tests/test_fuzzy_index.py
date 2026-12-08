@@ -180,14 +180,27 @@ def _oracle_score(row: _OracleRow, query: _OracleQuery) -> tuple[float, str]:
     return score, "fuzzy"
 
 
-def _full_scan(service: TermService, query: str, limit: int) -> list[LookupCandidate]:
+def _oracle_rows(service: TermService) -> tuple[_OracleRow, ...]:
+    """Normalize every snapshot entry once for repeated oracle calls."""
+    return tuple(_oracle_row(entry) for entry in service.snapshot().entries)
+
+
+def _full_scan(
+    service: TermService,
+    query: str,
+    limit: int,
+    rows: tuple[_OracleRow, ...] | None = None,
+) -> list[LookupCandidate]:
     """Reference all-rows fuzzy scan that :class:`FuzzyIndex` must match.
 
     This is the pre-index scorer, kept as the parity oracle. Production resolves
     fuzzy queries through :meth:`FuzzyIndex.search` only, so an all-rows scorer
-    is test machinery and lives here rather than on the runtime path.
+    is test machinery and lives here rather than on the runtime path. Pass
+    ``rows`` from :func:`_oracle_rows` to reuse one prepared row set across a
+    parity loop instead of rebuilding it per query.
     """
-    rows = tuple(_oracle_row(entry) for entry in service.snapshot().entries)
+    if rows is None:
+        rows = _oracle_rows(service)
     q_norm = normalize_text(query)
     q_ascii = normalize_ascii(query)
     oracle_query = _OracleQuery(
@@ -370,10 +383,11 @@ def test_differential_parity_against_full_scan_on_rich_synthetic_db(tmp_path: Pa
             "合" * 400,
         ]
 
+        oracle_rows = _oracle_rows(service)
         for limit in (0, 1, 3, 5, 25):
             for query in queries:
                 indexed = service._fuzzy(query, limit)
-                reference = _full_scan(service, query, limit)
+                reference = _full_scan(service, query, limit, oracle_rows)
                 assert _candidate_signature(indexed) == _candidate_signature(
                     reference
                 ), f"Parity mismatch for query={query!r}, limit={limit}"
@@ -415,11 +429,14 @@ def test_differential_parity_on_sample_db_and_warm_snapshot(sample_db: Path):
             if entry.pinyin:
                 queries.append(entry.pinyin[:-1] + "x")
 
+        oracle_rows = _oracle_rows(service)
         for limit in (1, 5, 20):
             for query in queries:
                 assert _candidate_signature(
                     service._fuzzy(query, limit)
-                ) == _candidate_signature(_full_scan(service, query, limit))
+                ) == _candidate_signature(
+                    _full_scan(service, query, limit, oracle_rows)
+                )
     finally:
         service.close()
 
