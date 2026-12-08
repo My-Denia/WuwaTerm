@@ -1490,9 +1490,7 @@ async def _check_retrieval_mode_capabilities(
         )
 
 
-async def _finish_llm_stage(
-    request: Request, outcome: object, *, is_error: bool
-) -> None:
+async def _finish_llm_stage(outcome: object, *, is_error: bool) -> None:
     if is_error:
         await _abort_if_request_deadline_expired(outcome)
     set_stage(STAGE_POSTPROCESS)
@@ -1694,7 +1692,7 @@ def _register_routes(app: FastAPI) -> None:
                         else None
                     )
 
-            await _finish_llm_stage(request, outcome, is_error=outcome.kind == KIND_ERROR)
+            await _finish_llm_stage(outcome, is_error=outcome.kind == KIND_ERROR)
             if is_protected:
                 LOGGER.info(
                     "translation device=%s kind=%s direction=%s context=%s protected=%s request_id=%s",
@@ -2073,9 +2071,7 @@ def _register_routes(app: FastAPI) -> None:
                 before_llm_call=_device_llm_guard(request, device),
                 offload=asyncio.to_thread,
             )
-            await _finish_llm_stage(
-                request, outcome, is_error=outcome.error_code is not None
-            )
+            await _finish_llm_stage(outcome, is_error=outcome.error_code is not None)
             LOGGER.info(
                 "semantic review device=%s source_len=%s target_len=%s status=%s"
                 " issues=%s dropped_unanchored=%s error=%s review_version=%s"

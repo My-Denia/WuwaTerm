@@ -414,7 +414,6 @@ class _TableSpec:
     rel_path: str
     entity_type: str
     id_field: str = "Id"
-    id_prefix: str = ""
     name_field: str = "Name"
     name_fallback_fmt: str = ""
     contexts: tuple[tuple[str, str, str], ...] = ()
@@ -577,9 +576,8 @@ def extract_knowledge_records(
         trust_tier_for: Any = None,
     ) -> Iterator[tuple[str, str, dict[str, Any], tuple[str, str]]]:
         source_file = f"BinData/{spec.rel_path}"
-        prefix = spec.id_prefix or spec.entity_type
         for sid, row in _iter_valid_rows(bin_root / spec.rel_path, spec.id_field):
-            entity_id = f"{prefix}:{sid}"
+            entity_id = f"{spec.entity_type}:{sid}"
             name_key = (row.get(spec.name_field) if spec.name_field else None) or (
                 spec.name_fallback_fmt.format(sid=sid) if spec.name_fallback_fmt else None
             )

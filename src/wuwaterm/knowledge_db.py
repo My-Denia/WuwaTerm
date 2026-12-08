@@ -1029,7 +1029,6 @@ class _KeyAccum:
     score: float = 0.0
     best_contrib: float = -1.0
     primary_channel: RetrievalChannel = "fts5_trigram"
-    channels: dict[RetrievalChannel, float] | None = None
     trust_tier: TrustTier | None = None
     spans: set[tuple[int, int]] | None = None
     best_bm25: float | None = None
