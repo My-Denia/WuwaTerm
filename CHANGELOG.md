@@ -87,8 +87,8 @@ does not distribute generated game data or generated SQLite databases.
   selections are new flags on the existing entry point
   (`python scripts/validate.py --parallel`, `--suite fast`) rather than a second
   command list, and the `--cov` floor rides on the same selection the matrix
-  runs. In the suite itself, the `sample_db`
-  fixture builds its database once per session and hands each test a copy
+  runs. In the suite itself, the `sample_db` fixture builds its database once
+  per process and hands each test a copy
   instead of rebuilding it 989 times, and the credential KDF runs with a cheap
   work factor for the session while `tests/test_api.py` keeps asserting the
   production `SCRYPT_N` of 2**14 that was read before the suite lowered it. The

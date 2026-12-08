@@ -25,6 +25,7 @@ file's location and every step is run there.
     python scripts/validate.py --only ruff
     python scripts/validate.py --parallel # run the suite across processes
     python scripts/validate.py --suite fast  # skip the deployment subprocess tests
+    python scripts/validate.py --parallel=worksteal  # hand tests out one at a time
 
 The ``--cov`` flag measures test coverage and enforces the regression floor
 during the pytest step by passing ``--cov=src --cov-report=term-missing``.
@@ -32,8 +33,13 @@ It cannot be combined with ``--quick``, which skips the test suite entirely.
 
 The ``--parallel`` flag hands the pytest step to ``pytest-xdist``
 (``-n auto --dist loadfile``): the file is the unit of distribution, so tests
-that share a module's fixtures or its module-level caches stay together. The
-``--suite fast`` selection leaves out the ``deploy_subprocess`` marker that
+that share a module's fixtures or its module-level caches stay together.
+``--parallel=worksteal`` asks for the stealing scheduler instead, which hands
+tests out one at a time; it is what the CI job running the deployment tests
+asks for, because a single module there can be minutes long and loadfile would
+leave it on one worker while the rest idle.
+
+The ``--suite fast`` selection leaves out the ``deploy_subprocess`` marker that
 ``tests/conftest.py`` applies to the modules driving the deployment tooling;
 those run in the CI job that has the deployment surface, not in the matrix.
 
@@ -136,7 +142,7 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
         steps = [step for step in steps if step.name not in {"pytest"}]
 
     suite = getattr(args, "suite", "all")
-    parallel = getattr(args, "parallel", False)
+    parallel = getattr(args, "parallel", None)
     cov = getattr(args, "cov", False)
     steps = [
         Step(
@@ -157,14 +163,14 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
 
 
 def pytest_argv(
-    argv: list[str], *, suite: str, parallel: bool, cov: bool
+    argv: list[str], *, suite: str, parallel: str | None, cov: bool
 ) -> list[str]:
     extended = list(argv)
     selection = SUITE_SELECTION[suite]
     if selection is not None:
         extended += ["-m", selection]
     if parallel:
-        extended += ["-n", "auto", "--dist", "loadfile"]
+        extended += ["-n", "auto", "--dist", parallel]
     if cov:
         extended += ["--cov=src", "--cov-report=term-missing"]
     return extended
@@ -232,8 +238,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--parallel",
-        action="store_true",
-        help="run the pytest step across processes (-n auto --dist loadfile)",
+        nargs="?",
+        const="loadfile",
+        default=None,
+        choices=["loadfile", "worksteal"],
+        metavar="SCHEDULER",
+        help=(
+            "run the pytest step across processes; SCHEDULER is loadfile "
+            "(the default) or worksteal"
+        ),
     )
     parser.add_argument(
         "--suite",

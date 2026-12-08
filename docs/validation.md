@@ -16,6 +16,7 @@ python scripts/validate.py --list     # what it would run; runs nothing
 python scripts/validate.py --quick    # every gate except the test suite
 python scripts/validate.py --cov      # run tests with coverage and floor gate
 python scripts/validate.py --parallel # run the test suite across processes
+python scripts/validate.py --parallel=worksteal # ... handing tests out one at a time
 python scripts/validate.py --only ruff
 ```
 
@@ -37,7 +38,10 @@ than the package, so excluding them from the percentage is not a coverage cut.
 The locked job (`uv locked runtime behavior (py3.11)`) is the one that runs the
 script whole — the static gates, once for the entire workflow rather than once
 per matrix leg, and then the full suite including the `deploy_subprocess`
-modules under the exact locked resolution.
+modules under the exact locked resolution, asking for
+`--parallel=worksteal`: one of those modules is minutes long by itself, so that
+run hands tests out one at a time instead of leaving a whole module on a single
+worker while the others finish.
 
 A green run here and a green matrix job are the same claim, on the same file.
 Before it existed, CI carried one list, the README a shorter one, and this page

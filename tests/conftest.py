@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import inspect
 import json
 import logging
 import os
 import shutil
+import tempfile
 from functools import wraps
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -148,7 +150,6 @@ def pytest_pyfunc_call(pyfuncitem: pytest.Function):
 def sample_data_dir(tmp_path: Path) -> Path:
     return _build_sample_data(tmp_path / "wutheringdata")
 
-
 def _build_sample_data(root: Path) -> Path:
     """Write the fixture WutheringData tree under `root` and return it."""
     (root / "ConfigDB").mkdir(parents=True)
@@ -233,8 +234,20 @@ def _build_sample_data(root: Path) -> Path:
 
 
 @pytest.fixture()
-def sample_db(_sample_db_template: Path, tmp_path: Path) -> Path:
-    return _copy_sample_db(_sample_db_template, tmp_path)
+def sample_db(tmp_path: Path, sample_data_dir: Path) -> Path:
+    """A private copy of the fixture dictionary, so a test may write to it.
+
+    Both parameters are positional on purpose. The pinned Web checkout's
+    contract helper calls this function directly - `sample_db.__wrapped__(
+    workdir, data_dir)` in `tests/helpers/core-review-server.py` of
+    WuwaTerm-Web - so the two-argument shape is a contract with a consumer this
+    repository does not build or pin per commit. A third fixture parameter here
+    would break that job, which is why the shared build below is a process-level
+    cache rather than a `scope="session"` fixture.
+    """
+    db_path = tmp_path / "terms.db"
+    shutil.copy2(_sample_db_template(sample_data_dir), db_path)
+    return db_path
 
 
 def _build_terms_database(db_path: Path, data_dir: Path) -> Path:
@@ -255,28 +268,22 @@ def _build_terms_database(db_path: Path, data_dir: Path) -> Path:
     return db_path
 
 
-@pytest.fixture(scope="session")
-def _sample_db_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Build the fixture dictionary once for the whole session.
-
-    The content is constant - the same records from the same fixture JSON - so
-    building it per test repeated the same database build in every module that
-    wanted a corpus. The session builds it; `sample_db` hands each test its own
-    copy, which costs a file copy instead of a build and keeps a test that
-    writes to its terms.db invisible to the next one. Under `-n auto` each
-    worker builds its own, four builds for the whole suite rather than one per
-    test.
-    """
-    root = tmp_path_factory.mktemp("sample_db")
-    return _build_terms_database(
-        root / "terms.db", _build_sample_data(root / "wutheringdata")
-    )
+# Built the first time a test or a consumer asks for the fixture dictionary, in
+# a directory of its own because a test's `tmp_path` is destroyed after it and
+# the next test has to copy from something that outlives it. The content is
+# constant - the same records from the same fixture JSON - so building it per
+# test repeated the same database build in every module that wanted a corpus,
+# and `-n auto` builds it once per worker instead.
+_SAMPLE_DB_TEMPLATE: Path | None = None
 
 
-def _copy_sample_db(template: Path, tmp_path: Path) -> Path:
-    db_path = tmp_path / "terms.db"
-    shutil.copy2(template, db_path)
-    return db_path
+def _sample_db_template(data_dir: Path) -> Path:
+    global _SAMPLE_DB_TEMPLATE
+    if _SAMPLE_DB_TEMPLATE is None:
+        root = Path(tempfile.mkdtemp(prefix="wuwaterm-sample-db-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        _SAMPLE_DB_TEMPLATE = _build_terms_database(root / "terms.db", data_dir)
+    return _SAMPLE_DB_TEMPLATE
 
 
 def _filter_supported_kwargs(callable_obj: Any, kwargs: dict[str, Any]) -> dict[str, Any]:

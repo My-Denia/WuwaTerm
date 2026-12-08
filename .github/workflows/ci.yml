@@ -177,7 +177,13 @@ jobs:
           else
             .venv/bin/python -c "import sys, importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ['fastapi','starlette','pydantic','httpx','python-telegram-bot']})"
           fi
-      - run: .venv/bin/python scripts/validate.py --parallel
+      # The whole gate on one runner: the static gates run once here for the
+      # entire workflow, and the suite that runs is the full one, deployment
+      # subprocess tests included, because this is the job that installs and
+      # exercises the deployment surface. Those modules are minutes long each,
+      # so the stealing scheduler hands tests out one at a time instead of
+      # leaving a whole module on one worker while the others finish.
+      - run: .venv/bin/python scripts/validate.py --parallel=worksteal
 
   web-contract:
     needs: source

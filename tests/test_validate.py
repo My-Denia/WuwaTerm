@@ -336,6 +336,37 @@ def test_parallel_flag_applies_the_xdist_scheduler_to_pytest_only(
             assert cmd[1:] == step.argv
 
 
+def test_parallel_accepts_the_stealing_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--parallel=worksteal` is the scheduler the deployment suite asks for."""
+    executed_commands: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed_commands.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+
+    ret = validate.main(["--only", "pytest", "--parallel=worksteal"])
+    assert ret == 0
+    assert executed_commands == [
+        [sys.executable, "-m", "pytest", "-n", "auto", "--dist", "worksteal"]
+    ]
+
+
+def test_parallel_rejects_an_unknown_scheduler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scheduler xdist does not have is refused by the parser, not by pytest."""
+    runner_mock = MagicMock()
+    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
+
+    with pytest.raises(SystemExit) as exc_info:
+        validate.main(["--parallel=loadscopeish"])
+
+    assert exc_info.value.code != 0
+    runner_mock.assert_not_called()
+
+
 def test_suite_fast_replaces_the_marker_expression_with_both_exclusions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
