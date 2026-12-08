@@ -146,6 +146,7 @@ ITEM_TIER_BASE_SOURCE_PREFIX = "tier-base:"
 # either side, and never displacing established dictionary pairs.
 REFERENCE_ONLY_BIN_SOURCE_FILES = frozenset(
     {
+        "BinData/role/roletag.json",
         "BinData/monster_Info/monsterinfo.json",
         "BinData/activity/activity.json",
         "BinData/achievement/achievementgroup.json",
