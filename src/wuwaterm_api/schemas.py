@@ -46,6 +46,11 @@ from wuwaterm.application import (
     STRUCTURE_CHECK_MAX_SIDE_SCALARS,
     STRUCTURE_CHECKS,
     STRUCTURE_RULES,
+    TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS,
+    TARGETED_REPAIR_MAX_SIDE_SCALARS,
+    TARGETED_REVIEW_MAX_SEGMENTS,
+    TARGETED_REVIEW_MAX_SIDE_SCALARS,
+    TARGETED_REVIEW_REASONS,
     DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS,
     DEFAULT_MAX_CONTEXTS_PER_HIT,
@@ -635,6 +640,8 @@ CapabilityName = Literal[
     "protected-translation-v1",
     "semantic-review-v1",
     "structure-check-v1",
+    "targeted-repair-v1",
+    "targeted-review-v1",
     "translation-context-v1",
     "unified-snapshot-v1",
 ]
@@ -1381,6 +1388,188 @@ class StructureCheckResponseBody(BaseModel):
     check_version: Literal["structure-check-v1"]
     checks: list[StructureCheckName]
     segments: list[StructureSegmentResultBody]
+
+
+# --------------------------------------------------------------------------
+# Targeted review targets and repair preview (ADR 0024 stages 2-5)
+# --------------------------------------------------------------------------
+
+TargetedReviewReason = Literal[TARGETED_REVIEW_REASONS]  # type: ignore[valid-type]
+TargetedReviewVersion = Literal["targeted-review-v1"]
+TargetedRepairVersion = Literal["targeted-repair-v1"]
+
+
+class TargetedReviewSegmentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    segment_id: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9._:-]{1,128}$",
+        description="Optional client label, echoed back. Unique within a request.",
+    )
+    source: str = Field(
+        description="Source text of one paired segment. At most 2,000 Unicode scalars.",
+        json_schema_extra={"maxLength": TARGETED_REVIEW_MAX_SIDE_SCALARS},
+    )
+    target: str = Field(
+        description="The translation of that segment. At most 2,000 Unicode scalars.",
+        json_schema_extra={"maxLength": TARGETED_REVIEW_MAX_SIDE_SCALARS},
+    )
+
+
+class TargetedReviewRequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    targets_version: TargetedReviewVersion
+    direction: Literal["en", "zh"] = Field(
+        description="Target language of every submitted translation."
+    )
+    segments: list[TargetedReviewSegmentBody] = Field(
+        min_length=1,
+        max_length=TARGETED_REVIEW_MAX_SEGMENTS,
+        description=(
+            "1 to 64 paired segments, at most 20,000 Unicode scalars across all"
+            " sources and targets together."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_segments(self) -> "TargetedReviewRequestBody":
+        labels = [item.segment_id for item in self.segments if item.segment_id is not None]
+        if len(set(labels)) != len(labels):
+            raise ValueError("segment_id is repeated")
+        if any(
+            _has_isolated_surrogate(item.source) or _has_isolated_surrogate(item.target)
+            for item in self.segments
+        ):
+            raise ValueError("text contains an isolated surrogate")
+        return self
+
+
+class TargetedReviewTargetBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(ge=0, description="Position of the segment in the request.")
+    segment_id: str | None
+    priority: int = Field(
+        ge=1,
+        description=(
+            "1 for the reason that blocks a release, 6 for the weakest one; equal"
+            " to 1 + the position of the first reason in `reasons` of the response."
+        ),
+    )
+    reasons: list[TargetedReviewReason] = Field(
+        min_length=1,
+        description="Why this segment needs a look, most urgent first.",
+    )
+
+
+class TargetedReviewResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str
+    targets_version: TargetedReviewVersion
+    reasons: list[TargetedReviewReason] = Field(
+        description="Every reason this server can report, most urgent first."
+    )
+    segments_checked: int = Field(ge=0, description="Segments examined; not the targets.")
+    targets: list[TargetedReviewTargetBody] = Field(
+        description="Only the segments that need a look, most urgent first."
+    )
+
+
+class TargetedRepairSpanBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start: int = Field(
+        description=(
+            "Half-open start in Unicode scalars of the target as submitted, before"
+            " any normalization."
+        )
+    )
+    end: int = Field(description="Half-open end in Unicode scalars; at most 200 past start.")
+    text: str = Field(
+        description=(
+            "The submitted target sliced at [start, end). A mismatch is refused"
+            " rather than applied."
+        )
+    )
+
+
+class TargetedRepairEditBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_span: TargetedRepairSpanBody
+    replacement: str = Field(
+        description=(
+            "Text that takes the place of the span. At most 240 Unicode scalars;"
+            " a longer one is `input_too_long` (422), not a schema error."
+        ),
+        json_schema_extra={"maxLength": TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS},
+    )
+
+
+class TargetedRepairPreviewRequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    repair_version: TargetedRepairVersion
+    segment_id: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9._:-]{1,128}$",
+        description="Optional client label, echoed back.",
+    )
+    source: str = Field(
+        description="Source text of the paired segment. At most 2,000 Unicode scalars.",
+        json_schema_extra={"maxLength": TARGETED_REPAIR_MAX_SIDE_SCALARS},
+    )
+    target: str = Field(
+        description="The translation to edit. At most 2,000 Unicode scalars.",
+        json_schema_extra={"maxLength": TARGETED_REPAIR_MAX_SIDE_SCALARS},
+    )
+    direction: Literal["en", "zh"] = Field(
+        description="Target language of the submitted translation."
+    )
+    edit: TargetedRepairEditBody
+
+    @model_validator(mode="after")
+    def reject_isolated_surrogates(self) -> "TargetedRepairPreviewRequestBody":
+        texts = [self.source, self.target, self.edit.target_span.text, self.edit.replacement]
+        if any(_has_isolated_surrogate(text) for text in texts):
+            raise ValueError("text contains an isolated surrogate")
+        return self
+
+
+class TargetedRepairStructureDeltaBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resolved_rules: list[StructureRuleId] = Field(
+        description="Layer 1 rules the submitted target broke and the repaired one does not."
+    )
+    introduced_rules: list[StructureRuleId] = Field(
+        description="Layer 1 rules the repair newly breaks; an empty list is required"
+        " for `safe_to_apply`."
+    )
+
+
+class TargetedRepairPreviewResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str
+    repair_version: TargetedRepairVersion
+    segment_id: str | None
+    repaired_target: str = Field(
+        description=(
+            "The target with the edit applied in memory. Nothing is stored or"
+            " applied server-side; the client decides."
+        )
+    )
+    target_revision_before: str = Field(pattern=_HEX64_PATTERN)
+    target_revision_after: str = Field(pattern=_HEX64_PATTERN)
+    term_effect: SemanticTermEffect
+    structure_delta: TargetedRepairStructureDeltaBody
+    attribution_cleared: bool = Field(
+        description=(
+            "True when the submitted target raised a number-attribution candidate"
+            " and the repaired one does not."
+        )
+    )
+    safe_to_apply: bool = Field(
+        description=(
+            "True only when the repair introduces no Layer 1 rule and does not"
+            " break a verified official term."
+        )
+    )
 
 
 def _structure_span(span: StructureSpan | None) -> StructureSpanBody | None:

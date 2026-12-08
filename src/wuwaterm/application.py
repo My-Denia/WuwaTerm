@@ -43,6 +43,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar
 
+from .attribution_candidates import (
+    detect_attribution_candidates as _detect_attribution_candidates,
+)
 from .fuzzy_index import is_valid_pinyin_sequence
 from .lookup import (
     DictionaryIdentity as DictionaryIdentity,
@@ -65,6 +68,7 @@ from .review import (
     ReviewRequestError as ReviewRequestError,
     ReviewSpan,
     review_pair as _review_pair,
+    text_revision,
 )
 from . import request_trace
 from . import semantic_review_contract as _semantic_contract
@@ -80,8 +84,11 @@ from .semantic_review import (
     ContextBefore,
     Precedent,
     SemanticReviewJob,
+    TermReviewer,
+    evaluate_targeted_triggers as _evaluate_targeted_triggers,
     review_segment as _review_segment,
     semantic_timeout_seconds as _semantic_timeout_seconds,
+    term_effect as _term_effect,
     thinking_request_options as _thinking_request_options,
 )
 from . import structural_checks as _structural_checks
@@ -175,6 +182,8 @@ ServiceCapability = Literal[
     "protected-translation-v1",
     "semantic-review-v1",
     "structure-check-v1",
+    "targeted-repair-v1",
+    "targeted-review-v1",
     "translation-context-v1",
     "unified-snapshot-v1",
 ]
@@ -1650,6 +1659,12 @@ STRUCTURE_CHECK_MAX_TOTAL_SCALARS = 20_000
 # and the cap keeps a 64-segment response within a few hundred KiB.
 STRUCTURE_CHECK_MAX_FINDINGS = 16
 
+# ADR 0024 stages 2-5 are deterministic in the same way Layer 1 is, so their
+# capability names sit beside it: neither endpoint needs a model, a knowledge
+# base or storage, and both are listed whenever the process serves requests.
+CAPABILITY_TARGETED_REVIEW: Literal["targeted-review-v1"] = "targeted-review-v1"
+CAPABILITY_TARGETED_REPAIR: Literal["targeted-repair-v1"] = "targeted-repair-v1"
+
 StructureFinding = _structural_checks.StructureFinding
 StructureLayout = _structural_checks.StructureLayout
 StructureSpan = _structural_checks.StructureSpan
@@ -1793,8 +1808,9 @@ def service_capabilities(
     A capability is listed only when it actually works, so a client can turn a
     feature on from this list alone. ``ambiguous-mention-v1``,
     ``dictionary-fallback-v1``, ``dictionary-identity-v1``,
-    ``prompt-references-v1`` and ``structure-check-v1`` need no model and do
-    not depend on KB availability, so they are always listed.
+    ``prompt-references-v1``, ``structure-check-v1``, ``targeted-repair-v1``
+    and ``targeted-review-v1`` need no model and do not depend on KB
+    availability, so they are always listed.
     ``long-text-translation-v1``, ``protected-translation-v1`` and
     ``translation-context-v1`` need a configured model; ``semantic-review-v1``
     also needs ``WUWATERM_SEMANTIC_REVIEW_ENABLED``. ``knowledge-retrieval-v1``
@@ -1807,6 +1823,8 @@ def service_capabilities(
         CAPABILITY_DICTIONARY_IDENTITY,
         CAPABILITY_PROMPT_REFERENCES,
         CAPABILITY_STRUCTURE_CHECK,
+        CAPABILITY_TARGETED_REPAIR,
+        CAPABILITY_TARGETED_REVIEW,
     ]
     if knowledge_retrieval_available:
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)
@@ -1870,6 +1888,226 @@ class _SnapshotOnce:
         return self._snapshot
 
 
+def _review_v2_from_snapshot(snapshot: _SnapshotOnce) -> TermReviewer:
+    """review-v2 bound to one dictionary snapshot for a whole request."""
+
+    def reviewer(source: str, target: str, direction: str) -> ReviewReport:
+        return _review_pair(snapshot, source, target, direction, review_version="review-v2")  # type: ignore[arg-type]
+
+    return reviewer
+
+
+# --------------------------------------------------------------------------
+# Targeted review targets and repair preview (ADR 0024 stages 2-5)
+# --------------------------------------------------------------------------
+#
+# Both endpoints are pure: no model, no storage, no network. They read one
+# dictionary snapshot per request (``_SnapshotOnce``) and re-use the shipped
+# readers instead of re-deriving any of them:
+#
+#   * ``structural_checks.check_segment_structure`` (Layer 1, ADR 0022)
+#   * ``semantic_review.evaluate_targeted_triggers`` (Layer 2 candidates plus
+#     negation-polarity and length risk; it calls
+#     ``attribution_candidates.detect_attribution_candidates`` itself)
+#   * review-v2 through ``_review_v2_from_snapshot`` (verified official terms
+#     and the ambiguous mentions review reports as ``needs_review``)
+#   * ``semantic_review.term_effect`` (does the edit move official terms?)
+
+TARGETED_REVIEW_VERSION: Literal["targeted-review-v1"] = CAPABILITY_TARGETED_REVIEW
+TARGETED_REPAIR_VERSION: Literal["targeted-repair-v1"] = CAPABILITY_TARGETED_REPAIR
+
+# Same per-request budgets as Layer 1: the work per segment is comparable, so a
+# request that cannot be batched for /v1/structure-checks cannot be batched here.
+TARGETED_REVIEW_MAX_SEGMENTS = STRUCTURE_CHECK_MAX_SEGMENTS
+TARGETED_REVIEW_MAX_SIDE_SCALARS = STRUCTURE_CHECK_MAX_SIDE_SCALARS
+TARGETED_REVIEW_MAX_TOTAL_SCALARS = STRUCTURE_CHECK_MAX_TOTAL_SCALARS
+TARGETED_REPAIR_MAX_SIDE_SCALARS = MAX_SIDE_SCALARS
+TARGETED_REPAIR_MAX_SPAN_SCALARS = _semantic_contract.MAX_SUGGESTION_SPAN_SCALARS
+TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS = _semantic_contract.MAX_REPLACEMENT_SCALARS
+
+# Why a segment needs a look, most urgent first. A target carries the reasons
+# that fired in this order and ``priority`` is 1 + the position of the first
+# one, so a client sorts on one integer without knowing the table. Layer 1 is
+# one reason and not eight: the caller acts on the segment, and the rule ids
+# belong to /v1/structure-checks, which this endpoint never replaces. The rest
+# are the deterministic Layer 2 triggers review already computes, verbatim;
+# ``term_ambiguity`` is review-v2's own ``needs_review``, which is the only
+# verdict it can reach without a caller resolution, so a separate conflict
+# reason would never fire here (ADR 0024).
+TARGETED_REVIEW_REASONS = (
+    "structure",
+    "numeric_attribution",
+    "negation_polarity",
+    "term_ambiguity",
+    "extreme_length_ratio",
+)
+REASON_STRUCTURE = "structure"
+
+# An edit is safe to apply when it breaks no Layer 1 rule and no verified
+# official match. ``introduces_official_form`` is the opposite of a regression:
+# the repaired target now matches an official term it did not match before.
+_SAFE_TERM_EFFECTS = frozenset({"none", "introduces_official_form"})
+
+
+@dataclass(frozen=True)
+class TargetedReviewSegment:
+    """One paired segment submitted for target selection."""
+
+    segment_id: str | None
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class ReviewTarget:
+    """One segment that needs a look, with why and how urgently."""
+
+    index: int
+    segment_id: str | None
+    priority: int
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RepairEdit:
+    """A proposed replacement of ``target[start:end]``, as submitted."""
+
+    start: int
+    end: int
+    text: str
+    replacement: str
+
+
+@dataclass(frozen=True)
+class RepairPreview:
+    """What applying one bounded edit would do to the same segment's review."""
+
+    repaired_target: str
+    target_revision_before: str
+    target_revision_after: str
+    term_effect: str
+    resolved_rules: tuple[str, ...]
+    introduced_rules: tuple[str, ...]
+    attribution_cleared: bool
+    safe_to_apply: bool
+
+
+def select_review_targets(
+    service: TermService,
+    segments: Sequence[TargetedReviewSegment],
+    direction: str,
+) -> tuple[ReviewTarget, ...]:
+    """Segments worth a second look, most urgent first (``targeted-review-v1``).
+
+    Deterministic and stateless: the same segments and the same dictionary
+    always give the same answer, and a segment with no risk at all is not
+    returned. One dictionary snapshot serves the whole request, so this reads
+    the terms once no matter how many segments it is given.
+    """
+    reviewer = _review_v2_from_snapshot(_SnapshotOnce(service))
+    targets: list[ReviewTarget] = []
+    for index, segment in enumerate(segments):
+        report = _structural_checks.check_segment_structure(segment.source, segment.target)
+        base = reviewer(segment.source, segment.target, direction)
+        plan = _evaluate_targeted_triggers(
+            SemanticReviewJob(
+                source=segment.source,
+                target=segment.target,
+                direction=direction,
+                explain_language="zh",
+            ),
+            base,
+        )
+        fired = set(plan.triggers)
+        if report.findings:
+            fired.add(REASON_STRUCTURE)
+        reasons = tuple(reason for reason in TARGETED_REVIEW_REASONS if reason in fired)
+        if not reasons:
+            continue
+        targets.append(
+            ReviewTarget(
+                index=index,
+                segment_id=segment.segment_id,
+                priority=1 + TARGETED_REVIEW_REASONS.index(reasons[0]),
+                reasons=reasons,
+            )
+        )
+    targets.sort(key=lambda target: (target.priority, target.index))
+    return tuple(targets)
+
+
+def preview_targeted_repair(
+    service: TermService,
+    source: str,
+    target: str,
+    direction: str,
+    edit: RepairEdit,
+) -> RepairPreview:
+    """Apply one bounded edit in memory and recheck only what it can move.
+
+    Nothing is stored and nothing is returned to a client as applied: the
+    caller decides. The edit must describe the submitted target exactly, so a
+    stale span from an earlier read is refused instead of silently rewriting
+    the wrong characters.
+    """
+    if edit.end - edit.start > TARGETED_REPAIR_MAX_SPAN_SCALARS:
+        raise ReviewRequestError(
+            ERROR_INPUT_TOO_LONG,
+            f"target_span exceeds {TARGETED_REPAIR_MAX_SPAN_SCALARS} Unicode scalars",
+        )
+    if len(edit.replacement) > TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS:
+        raise ReviewRequestError(
+            ERROR_INPUT_TOO_LONG,
+            f"replacement exceeds {TARGETED_REPAIR_MAX_REPLACEMENT_SCALARS}"
+            " Unicode scalars",
+        )
+    if not 0 <= edit.start <= edit.end <= len(target):
+        raise ReviewRequestError(ERROR_INVALID_REQUEST, "target_span is outside the target")
+    if target[edit.start : edit.end] != edit.text:
+        raise ReviewRequestError(
+            ERROR_INVALID_REQUEST, "target_span does not match the target"
+        )
+    repaired = target[: edit.start] + edit.replacement + target[edit.end :]
+    if len(repaired) > TARGETED_REPAIR_MAX_SIDE_SCALARS:
+        raise ReviewRequestError(
+            ERROR_INPUT_TOO_LONG,
+            "the repaired target exceeds"
+            f" {TARGETED_REPAIR_MAX_SIDE_SCALARS} Unicode scalars",
+        )
+
+    reviewer = _review_v2_from_snapshot(_SnapshotOnce(service))
+    base = reviewer(source, target, direction)
+    effect = _term_effect(
+        base,
+        reviewer,
+        source,
+        target,
+        direction,
+        _semantic_contract.Span(start=edit.start, end=edit.end),
+        edit.replacement,
+    )
+    before = _structural_checks.check_segment_structure(source, target)
+    after = _structural_checks.check_segment_structure(source, repaired)
+    before_rules = {finding.rule_id for finding in before.findings}
+    after_rules = {finding.rule_id for finding in after.findings}
+    resolved = tuple(rule for rule in STRUCTURE_RULES if rule in before_rules - after_rules)
+    introduced = tuple(rule for rule in STRUCTURE_RULES if rule in after_rules - before_rules)
+    attribution_cleared = (
+        _detect_attribution_candidates(source, target) is not None
+        and _detect_attribution_candidates(source, repaired) is None
+    )
+    return RepairPreview(
+        repaired_target=repaired,
+        target_revision_before=text_revision(target),
+        target_revision_after=text_revision(repaired),
+        term_effect=effect,
+        resolved_rules=resolved,
+        introduced_rules=introduced,
+        attribution_cleared=attribution_cleared,
+        safe_to_apply=not introduced and effect in _SAFE_TERM_EFFECTS,
+    )
+
+
 def _semantic_json_mode() -> bool:
     return os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
 
@@ -1907,9 +2145,7 @@ async def semantic_review_async(
             llm_failure=LLMFailureDiagnostic(refusal_reason),
         )
     snapshot = _SnapshotOnce(service)
-
-    def term_reviewer(source: str, target: str, direction: str) -> ReviewReport:
-        return _review_pair(snapshot, source, target, direction, review_version="review-v2")  # type: ignore[arg-type]
+    term_reviewer = _review_v2_from_snapshot(snapshot)
 
     response_format = SEMANTIC_RESPONSE_FORMAT if _semantic_json_mode() else None
     try:
