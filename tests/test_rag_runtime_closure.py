@@ -146,18 +146,16 @@ def _kb_app(
     kb_path: Path,
     *,
     name: str = "meta reader",
-    scopes: list[str] | None = None,
-    **overrides: Any,
 ):
-    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path, **overrides)
+    settings = build_settings(tmp_path, terms_db, knowledge_db_path=kb_path)
     store = DeviceStore(settings.device_db_path)
     store.initialize()
     app = create_app(settings, device_store=store)
-    _, token = issue_device(store, name, [SCOPE_META] if scopes is None else scopes)
-    return app, store, token
+    _, token = issue_device(store, name, [SCOPE_META])
+    return app, token
 
 
-def _assert_kb_capability(app: Any, token: str, *, expected: bool) -> list[str]:
+def _assert_kb_capability(app: Any, token: str, *, expected: bool) -> None:
     caps_resp = get(app, "/v1/capabilities", token=token)
     assert caps_resp.status_code == 200
     caps_list = caps_resp.json()["capabilities"]
@@ -165,7 +163,6 @@ def _assert_kb_capability(app: Any, token: str, *, expected: bool) -> list[str]:
     assert meta_resp.status_code == 200
     assert meta_resp.json()["capabilities"] == caps_list
     assert (CAPABILITY_KNOWLEDGE_RETRIEVAL in caps_list) is expected
-    return caps_list
 
 
 def _mock_llm_app(
@@ -920,7 +917,7 @@ def test_knowledge_query_filters_categories_before_top_k_truncation(
         source_provenance=_test_provenance(),
     )
 
-    app, _, token = _kb_app(tmp_path, terms_db, kb_path)
+    app, token = _kb_app(tmp_path, terms_db, kb_path)
 
     # Alias-channel hit past 39 higher-ranked distractors with top_k=1.
     resp = post(app, "/v1/knowledge/query", {"query": "星环共鸣", "top_k": 1, "categories": ["boss"]}, token=token)
@@ -958,7 +955,7 @@ def test_missing_required_table_and_query_error_withdraw_capability(
         conn.execute("DROP TABLE kb_aliases")
         conn.commit()
 
-    broken_app, _, broken_token = _kb_app(broken_dir, terms_db, broken_kb)
+    broken_app, broken_token = _kb_app(broken_dir, terms_db, broken_kb)
     assert broken_app.state.knowledge_runtime.status(broken_app.state.term_service).available is False
     _assert_kb_capability(broken_app, broken_token, expected=False)
     broken_query = post(broken_app, "/v1/knowledge/query", {"query": "夜归"}, token=broken_token)
@@ -971,7 +968,7 @@ def test_missing_required_table_and_query_error_withdraw_capability(
     live_kb = live_dir / "knowledge.db"
     _create_knowledge_db(live_kb, terms_db_revision=rev)
 
-    live_app, _, live_token = _kb_app(live_dir, terms_db, live_kb)
+    live_app, live_token = _kb_app(live_dir, terms_db, live_kb)
     _assert_kb_capability(live_app, live_token, expected=True)
 
     cached_reader = live_app.state.knowledge_runtime._reader
@@ -1167,7 +1164,7 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
         terms_db_revision=rev, source_provenance=_test_provenance(commit="commit-k1", game_version="3.1"),
     )
 
-    app, _, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-meta")
+    app, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-meta")
 
     # 1. Mixed CJK + English + emoji + leading whitespace + multi-channel + graph boost isolation.
     raw_query = "  \t🌟 黑海岸 Camellya 夜归 Glacio  "
@@ -1512,7 +1509,7 @@ def test_knowledge_query_48kib_progressive_trimming_and_atomic_kb_swap(
         terms_db_revision=rev1, source_provenance=_test_provenance(commit="commit-swap-v1", game_version="3.3"),
     )
 
-    app, _, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-worst")
+    app, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-worst")
     query_all_10 = " ".join(f"MaxToken{i:02d}" for i in range(10))
     resp = post(app, "/v1/knowledge/query", {"query": query_all_10, "top_k": 10}, token=token)
     assert resp.status_code == 200 and len(resp.content) <= 48 * 1024
@@ -1701,7 +1698,7 @@ def test_knowledge_query_preserves_long_legacy_fields_under_48kib_and_caps_over_
         source_provenance=_test_provenance(commit="commit-long-alias", game_version="3.5"),
     )
 
-    app, _, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-long-alias")
+    app, token = _kb_app(tmp_path, terms_db, kb_path, name="k1-long-alias")
     raw_query = f"  {long_alias}  "
     resp = post(app, "/v1/knowledge/query", {"query": raw_query, "top_k": 5}, token=token)
     assert resp.status_code == 200 and len(resp.content) < 48 * 1024

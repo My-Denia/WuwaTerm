@@ -116,7 +116,7 @@ def _large_snapshot(
     n_calls: int,
     n_items: int,
     *,
-    rev: str | None = "b" * 64,
+    rev: str = "b" * 64,
     gloss: str = "G" * 800,
     suffix: str = "",
     call_indexes: tuple[int, ...] = (0, 1),
@@ -141,7 +141,7 @@ def _large_snapshot(
         for i in range(n_items)
     )
     return PromptReferencesSnapshot(
-        calls=calls, items=items, knowledge_revisions=(rev,) if rev else (),
+        calls=calls, items=items, knowledge_revisions=(rev,),
     )
 
 

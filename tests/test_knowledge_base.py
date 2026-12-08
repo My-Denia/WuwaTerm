@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -439,11 +440,11 @@ def _ent(
 def _create_kb(
     tmp_path: Path,
     name: str,
-    entities: list[EntitySpec],
+    entities: Sequence[EntitySpec],
     *,
     rev: str = "a" * 64,
-    aliases: list[AliasSpec] = (),
-    relations: list[RelationSpec] = (),
+    aliases: Sequence[AliasSpec] = (),
+    relations: Sequence[RelationSpec] = (),
 ) -> tuple[Path, str]:
     kb_path = tmp_path / name
     create_knowledge_database(

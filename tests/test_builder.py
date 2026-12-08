@@ -146,22 +146,6 @@ def test_build_database_atomic_failure_keeps_existing_db(
 
 
 # Free-text lock exclusions. Synthetic names and corpus lines only.
-def _fixture_provenance(profile) -> SourceProvenance:
-    """The provenance a fixture build records when no upstream checkout exists.
-
-    Every database in this module is built from synthetic trees, so the three
-    version fields say so instead of claiming a release the fixture never saw.
-    """
-    return SourceProvenance(
-        profile=profile.name,
-        repo_url=profile.repo_url,
-        commit=profile.pinned_commit,
-        game_version="fixture-unavailable",
-        resource_version="fixture-unavailable",
-        changelist="fixture-unavailable",
-    )
-
-
 def _make_terms_db(
     tmp_path: Path, name: str, records: list[TermRecord], *, profile_name: str = "dimbreath_legacy"
 ) -> Path:
@@ -171,7 +155,14 @@ def _make_terms_db(
         db_path,
         records,
         source_profile=profile,
-        source_provenance=_fixture_provenance(profile),
+        source_provenance=SourceProvenance(
+            profile=profile.name,
+            repo_url=profile.repo_url,
+            commit=profile.pinned_commit,
+            game_version="fixture-unavailable",
+            resource_version="fixture-unavailable",
+            changelist="fixture-unavailable",
+        ),
     )
     return db_path
 
