@@ -8,7 +8,6 @@ SQLite companion database bound to ``terms_db_revision``.
 
 from __future__ import annotations
 
-import importlib.resources
 import json
 import os
 import re
@@ -33,9 +32,12 @@ from .domain_knowledge import (
     is_single_latin_word,
 )
 from .knowledge_db import (
+    KB_BUILDER_VERSION,
     KB_SCHEMA_VERSION,
+    compute_kb_feature_fingerprint,
     compute_terms_db_revision,
     initialize_knowledge_db,
+    read_packaged_curated_aliases_bytes,
 )
 from .normalize import CJK_RE, LATIN_RE, TAG_RE, normalize_text
 
@@ -282,11 +284,10 @@ def load_curated_aliases(
     if path is not None:
         raw_text = Path(path).read_text(encoding="utf-8")
     else:
-        package = __package__ or "wuwaterm"
-        resource = importlib.resources.files(package).joinpath("curated_aliases.json")
-        if not resource.is_file():
+        raw_bytes = read_packaged_curated_aliases_bytes()
+        if raw_bytes is None:
             return ()
-        raw_text = resource.read_text(encoding="utf-8")
+        raw_text = raw_bytes.decode("utf-8")
 
     try:
         payload = json.loads(raw_text)
@@ -945,6 +946,8 @@ def create_knowledge_database(
 
             metadata = {
                 "kb_schema_version": KB_SCHEMA_VERSION,
+                "kb_builder_version": KB_BUILDER_VERSION,
+                "kb_feature_fingerprint": compute_kb_feature_fingerprint(),
                 "terms_db_revision": terms_db_revision.strip(),
                 "source_profile": source_provenance.profile,
                 "source_repo_url": source_provenance.repo_url,

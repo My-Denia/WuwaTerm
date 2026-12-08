@@ -33,8 +33,10 @@ from .domain_knowledge import (
     ORDINARY_ENGLISH_OVERLAP_WORDS,
     TrustTier,
     build_normalized_index,
+    extract_weapon_subtype_cues,
     find_normalized_spans,
     has_query_domain_context,
+    infer_weapon_subtype,
     is_homograph_risk_surface,
     is_rejected_lowercase_single_latin_candidate,
     is_single_cjk_char,
@@ -790,6 +792,7 @@ class EntityGraph:
         has_domain_context: bool | None = None,
         locked_surfaces: Collection[str] = (),
         reference_surfaces: Collection[str] = (),
+        weapon_subtypes: Collection[str] | None = None,
         max_per_anchor: int = DEFAULT_NEIGHBOR_MAX_PER_ANCHOR,
         max_total: int = DEFAULT_NEIGHBOR_MAX_TOTAL,
         score_factor: float = DEFAULT_NEIGHBOR_SCORE_FACTOR,
@@ -830,7 +833,19 @@ class EntityGraph:
             )
         )
 
-        existing_entity_ids = {cand.entity_id for cand in candidate_list}
+        active_weapon_subtypes = (
+            frozenset(weapon_subtypes)
+            if weapon_subtypes is not None
+            else extract_weapon_subtype_cues(text)
+        )
+        # Only exact/graph_neighbor candidates suppress 1-hop generation; weak
+        # partial_surface/gloss hits must not block functional 1-hop recovery
+        # (e.g. prose_translation drops lowercase partial_surface hits).
+        existing_direct_entity_ids = {
+            cand.entity_id
+            for cand in candidate_list
+            if cand.evidence_tier in ("exact_surface", "exact_alias", "graph_neighbor")
+        }
         ordered_candidates = sorted(
             candidate_list,
             key=lambda item: (
@@ -916,8 +931,21 @@ class EntityGraph:
                 if prio is None:
                     continue
                 nb_id = self._entity_ids[nb_idx]
-                if nb_id == anchor.entity_id or nb_id in existing_entity_ids:
+                if nb_id == anchor.entity_id or nb_id in existing_direct_entity_ids:
                     continue
+                if (
+                    active_weapon_subtypes
+                    and a_type == "weapon_passive"
+                    and nb_type == "weapon"
+                ):
+                    nb_subtype = infer_weapon_subtype(
+                        nb_id, self._node_zh[nb_idx], self._node_en[nb_idx]
+                    )
+                    if (
+                        nb_subtype is not None
+                        and nb_subtype not in active_weapon_subtypes
+                    ):
+                        continue
                 prev_prio = best_prio_by_nb.get(nb_idx)
                 if prev_prio is None or prio < prev_prio:
                     best_prio_by_nb[nb_idx] = prio
@@ -941,7 +969,7 @@ class EntityGraph:
                     if self._node_type_vocab[self._node_type_idx[c_idx]] != "country":
                         continue
                     c_id = self._entity_ids[c_idx]
-                    if c_id == anchor.entity_id or c_id in existing_entity_ids:
+                    if c_id == anchor.entity_id or c_id in existing_direct_entity_ids:
                         continue
                     prev_prio = best_prio_by_nb.get(c_idx)
                     if prev_prio is None or 1 < prev_prio:
