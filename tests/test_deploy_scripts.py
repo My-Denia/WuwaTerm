@@ -780,30 +780,12 @@ def test_vps_update_refuses_to_deploy_over_a_store_at_the_old_path(deploy_harnes
     assert terms_hash(root) == old_hash and not (root / "docker.log").exists()
 
 
-def test_vps_update_restores_an_api_only_host(deploy_harness):
+def test_vps_update_restores_api_on_rollback(deploy_harness):
     root, env, _oh, _nh = deploy_harness
-    env.update({"FAKE_NO_BOT_CONTAINER": "1", "WUWATERM_FAIL_STEP": "smoke"})
+    env["WUWATERM_FAIL_STEP"] = "smoke"
     assert _run_vps_update(root, env).returncode == 97
     ups = _rollback_ups(root)
     assert ups and all(line.endswith("wuwaterm-api") and "rollback-api-" in line for line in ups)
-
-
-@pytest.mark.parametrize("style", ["upper", "lower"])
-def test_vps_update_reads_an_absent_legacy_bot_in_any_case(deploy_harness, style):
-    root, env, _oh, _nh = deploy_harness
-    env.update({"FAKE_NO_BOT_CONTAINER": "1", "FAKE_ABSENT_OBJECT_STYLE": style})
-    result = _run_vps_update(root, env)
-    assert result.returncode == 0 and "running state could not be confirmed" not in result.stderr
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-
-
-def test_vps_update_refuses_when_the_legacy_bot_inspect_stays_unreadable(deploy_harness):
-    root, env, old_hash, _nh = deploy_harness
-    env["FAKE_BOT_INSPECT_ERROR"] = "permission"
-    result = _run_vps_update(root, env)
-    assert result.returncode == 1 and "wuwaterm-bot running state could not be confirmed" in result.stderr
-    assert terms_hash(root) == old_hash and (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert not [c for c in _docker_commands(root) if " build " in c or " stop " in c or " up -d " in c or " create " in c or c.startswith("rm ")]
 
 
 def test_vps_update_reads_a_lowercase_absence_when_certifying(deploy_harness):
@@ -811,17 +793,6 @@ def test_vps_update_reads_a_lowercase_absence_when_certifying(deploy_harness):
     env["FAKE_API_VANISHED_AFTER_START"] = "1"
     result = _run_vps_update(root, env)
     assert result.returncode == 1 and "refusing to certify: wuwaterm-api is absent" in result.stderr and "state could not be read" not in result.stderr
-
-
-def test_vps_update_does_not_touch_stopped_legacy_bot_on_rollback(deploy_harness):
-    root, env, _oh, _nh = deploy_harness
-    (root / "bot-running").write_text("false\n", encoding="ascii")
-    env["WUWATERM_FAIL_STEP"] = "smoke"
-    result = _run_vps_update(root, env)
-    assert result.returncode == 97 and "docker rm wuwaterm-bot" in result.stderr
-    ups = _rollback_ups(root)
-    assert ups and all(line.endswith("wuwaterm-api") for line in ups)
-    assert not any(cmd.endswith(" wuwaterm") for cmd in _docker_commands(root))
 
 
 def test_vps_update_reports_a_failed_stop_before_the_database_moves(deploy_harness):
@@ -842,19 +813,16 @@ def test_vps_update_leaves_the_binding_alone_when_it_cannot_stop_the_surfaces(de
     assert not [line for line in _docker_lines(root) if "up -d" in line and "rollback-" in line]
 
 
-def test_vps_update_upgrades_api_and_leaves_stopped_legacy_bot_untouched(deploy_harness):
+def test_vps_update_upgrades_api(deploy_harness):
     root, env, _oh, _nh = deploy_harness
     result = _run_vps_update(root, env)
-    assert result.returncode == 0 and "docker rm wuwaterm-bot" in result.stderr
+    assert result.returncode == 0
     commands = _docker_commands(root)
     assert any("build wuwaterm-api" in c for c in commands) and not any(c.endswith(" wuwaterm") for c in commands)
     assert [line for line in commands if "stop wuwaterm-api" in line]
     assert [c.rsplit(" ", 1)[-1] for c in commands if "up -d" in c] == ["wuwaterm-api"]
     assert any("exec -T wuwaterm-api" in c for c in commands)
     assert "deployment api surface: running" in result.stdout
-    assert "deployment legacy bot: stopped" in result.stdout
-    assert (root / "bot-image").read_text(encoding="ascii").strip() == OLD_IMAGE
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
 
 
 def test_api_state_directory_is_not_inside_the_bot_state_tree():
@@ -931,40 +899,10 @@ def test_vps_update_refuses_clearly_without_python311(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.parametrize("with_standalone", [False, True])
-def test_vps_update_refuses_running_legacy_bot_in_preflight(deploy_harness, with_standalone):
-    """Any running legacy wuwaterm-bot fails closed with migration guidance."""
-    root, env, old_hash, _new_hash = deploy_harness
-    (root / "bot-running").write_text("true\n", encoding="ascii")
-    if with_standalone:
-        (root / "telegram-running").write_text("true\n", encoding="ascii")
-        (root / "telegram-present").write_text("1\n", encoding="ascii")
-
-    result = _run_vps_update(root, env)
-
-    assert result.returncode == 1
-    assert "legacy wuwaterm-bot container is running" in result.stderr
-    assert "WuwaTerm-Telegram" in result.stderr
-    assert terms_hash(root) == old_hash
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    commands = _docker_commands(root)
-    assert not [
-        command
-        for command in commands
-        if " build " in command
-        or " stop " in command
-        or " up -d " in command
-        or " create " in command
-        or command.startswith("rm ")
-    ], commands
-    assert not (root / ".deployments" / ".full-transaction.json").exists()
-
-
 def test_vps_update_first_install_starts_only_api(deploy_harness):
     """With no recorded pointer, first deployment starts wuwaterm-api only."""
     root, env, _old_hash, _new_hash = deploy_harness
     (root / ".deploy_commit").unlink()
-    env["FAKE_NO_BOT_CONTAINER"] = "1"
 
     result = _run_vps_update(root, env)
 
@@ -981,7 +919,6 @@ def test_vps_update_first_install_starts_only_api(deploy_harness):
 def test_vps_update_refuses_a_recorded_host_with_no_serving_surface(deploy_harness):
     """A pointer proves a deployment served here. If wuwaterm-api is stopped, refuse."""
     root, env, old_hash, _new_hash = deploy_harness
-    (root / "bot-running").write_text("false\n", encoding="ascii")
     (root / "api-running").write_text("false\n", encoding="ascii")
 
     result = _run_vps_update(root, env)

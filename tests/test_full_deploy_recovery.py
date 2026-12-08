@@ -30,7 +30,6 @@ import pytest
 from _deploy_harness import (
     ALT_IMAGE as API_ALT_IMAGE,
     API_ROLLBACK_REF,
-    BOT_ROLLBACK_REF,
     FULL_JOURNAL as JOURNAL_RELPATH,
     NEW_COMMIT,
     NEW_IMAGE,
@@ -42,7 +41,6 @@ from _deploy_harness import (
     UNKNOWN_COMMIT,
     UNKNOWN_IMAGE,
     actions as _actions,
-    docker_commands as _commands,
     docker_lines as _docker_log,
     make_checkout as _make_deploy_harness,
     run_script,
@@ -57,7 +55,6 @@ from _deploy_harness import (
 __all__ = [
     "API_ALT_IMAGE",
     "API_ROLLBACK_REF",
-    "BOT_ROLLBACK_REF",
     "JOURNAL_RELPATH",
     "NEW_COMMIT",
     "NEW_IMAGE",
@@ -93,11 +90,8 @@ def _journal(
     source_commit: str = NEW_COMMIT,
     new_db_sha: str,
     candidate_rel: str,
-    bot_id: str | None = None,
     api_id: str | None = OLD_IMAGE,
-    bot_ref: str | None = None,
     api_ref: str | None = OLD_REF,
-    bot_running: bool = False,
     api_running: bool = True,
     tool_hash: str | None = None,
 ) -> dict:
@@ -114,13 +108,9 @@ def _journal(
         "new_db_sha256": new_db_sha,
         "candidate_path": candidate_rel,
         "new_manifest_path": f".deployments/{source_commit}.json",
-        "old_bot_image_id": bot_id,
-        "old_bot_ref": bot_ref,
-        "old_bot_running": bot_running,
         "old_api_image_id": api_id,
         "old_api_ref": api_ref,
         "old_api_running": api_running,
-        "rollback_image_ref": BOT_ROLLBACK_REF,
         "rollback_api_image_ref": API_ROLLBACK_REF,
         "target_image_ref": f"wuwaterm-runtime:{source_commit}",
         "target_image_id": NEW_IMAGE,
@@ -162,8 +152,7 @@ def _plant_tx(
     ))
 
 
-def _set_surfaces(root: Path, *, image: str, ref: str, bot_running: bool, api_running: bool) -> None:
-    _surface(root, "bot", image=image, ref=ref, running=bot_running)
+def _set_surfaces(root: Path, *, image: str, ref: str, api_running: bool) -> None:
     _surface(root, "api", image=image, ref=ref, running=api_running)
 
 
@@ -209,10 +198,8 @@ def full_harness(tmp_path):
     backup = root / backup_rel
     backup.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(root / "data" / "terms.db", backup)
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
     # The interrupted deployment already tagged the old API surface for rollback.
-    (root / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
     (root / f"tag-{API_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
     return root, env, old_hash, new_hash, old_bytes, new_bytes, backup_rel
 
@@ -284,8 +271,7 @@ def test_sigkill_after_durable_promotion_before_phase_marker(full_harness):
         result = _run_recover(root, env)
         assert result.returncode == 0, result.stderr
         _old_binding_restored(root, old_hash)
-        # Old API surface is back on its recorded image id and rollback ref;
-        # the stopped legacy bot was left untouched.
+        # Old API surface is back on its recorded image id and rollback ref.
         assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_IMAGE
         assert (root / "api-ref").read_text(encoding="ascii").strip() == journal_after[
             "rollback_api_image_ref"
@@ -305,7 +291,6 @@ def test_killed_after_stop_recovers_without_touching_database(full_harness):
     _surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=False)
     assert _run_recover(root, env).returncode == 0
     _old_binding_restored(root, old_hash)
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
     assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
     assert (root / "api-ref").read_text(encoding="ascii").strip() == API_ROLLBACK_REF
 
@@ -325,7 +310,7 @@ def test_missing_database_restores_verified_backup_before_restart(full_harness):
     root, env, old_hash, _nh, _ob, _nb, backup_rel = full_harness
     _plant_tx(root, phase="promoted", old_hash=old_hash, backup_rel=backup_rel)
     _set_db(root, None)
-    _set_surfaces(root, image=OLD_IMAGE, ref=OLD_REF, bot_running=False, api_running=False)
+    _set_surfaces(root, image=OLD_IMAGE, ref=OLD_REF, api_running=False)
     assert _run_recover(root, env).returncode == 0
     _old_binding_restored(root, old_hash)
 
@@ -334,7 +319,7 @@ def test_unknown_live_database_refuses_and_keeps_journal(full_harness):
     root, env, old_hash, _nh, _ob, _nb, backup_rel = full_harness
     _plant_tx(root, phase="promoted", old_hash=old_hash, backup_rel=backup_rel)
     _set_db(root, b"somebody else's database")
-    _set_surfaces(root, image=OLD_IMAGE, ref=OLD_REF, bot_running=False, api_running=False)
+    _set_surfaces(root, image=OLD_IMAGE, ref=OLD_REF, api_running=False)
     result = _run_recover(root, env)
     assert result.returncode == 1 and "full_recovery_unresolved" in result.stderr
     assert (root / JOURNAL_RELPATH).exists() and (root / "data" / "terms.db").read_bytes() == b"somebody else's database"
@@ -344,7 +329,7 @@ def test_killed_after_start_quiesces_then_restores(full_harness):
     root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
     _plant_tx(root, phase="started", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
     _set_db(root, new_bytes)
-    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", bot_running=True, api_running=True)
+    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", api_running=True)
     assert _run_recover(root, env).returncode == 0
     _old_binding_restored(root, old_hash)
     assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_IMAGE
@@ -359,7 +344,7 @@ def test_published_transaction_rolls_back_to_old_binding(full_harness):
     root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
     _plant_tx(root, phase="published", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
     _set_db(root, new_bytes)
-    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", bot_running=True, api_running=True)
+    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", api_running=True)
     _write_new_manifest(root, backup_path=backup_rel)
     assert _run_recover(root, env).returncode == 0
     _old_binding_restored(root, old_hash)
@@ -371,7 +356,7 @@ def test_committed_binding_is_confirmed_from_observed_state(full_harness):
     root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
     _plant_tx(root, phase="committed", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
     _set_db(root, new_bytes)
-    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", bot_running=True, api_running=True)
+    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", api_running=True)
     publish_commit_pointer(root / ".deploy_commit", NEW_COMMIT)
     _write_new_manifest(root, backup_path=backup_rel)
     assert _run_recover(root, env).returncode == 0
@@ -384,7 +369,7 @@ def test_recovery_is_reentrant_after_interrupted_rollback(full_harness):
     root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
     _plant_tx(root, phase="started", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
     _set_db(root, new_bytes)
-    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", bot_running=True, api_running=True)
+    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", api_running=True)
     env["FULL_RECOVERY_FAIL_UP_ONCE"] = "1"
     assert _run_recover(root, env).returncode == 1
     assert (root / JOURNAL_RELPATH).exists()
@@ -401,22 +386,19 @@ def test_first_deploy_restores_recorded_absence(full_harness):
     (root / ".deployments" / f"{OLD_COMMIT}.json").unlink()
     _plant_tx(
         root, phase="started", old_hash=None, backup_rel="none", new_bytes=new_bytes,
-        old_pointer_present=False, bot_id=None, api_id=None, bot_ref=None, api_ref=None,
-        bot_running=False, api_running=False,
+        old_pointer_present=False, api_id=None, api_ref=None, api_running=False,
     )
     _set_db(root, new_bytes)
-    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", bot_running=True, api_running=True)
+    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", api_running=True)
     assert _run_recover(root, env).returncode == 0
     assert not (root / "data" / "terms.db").exists() and not (root / ".deploy_commit").exists()
     assert not (root / JOURNAL_RELPATH).exists() and not any(" up -d " in line for line in _docker_log(root))
 
 
-def test_per_surface_images_restore_exactly(full_harness):
+def test_api_rollback_image_restores_exactly(full_harness):
     root, env, old_hash, _nh, _ob, _nb, backup_rel = full_harness
-    _plant_tx(root, phase="armed", old_hash=old_hash, backup_rel=backup_rel, bot_id=OLD_IMAGE, bot_ref=OLD_REF, api_id=API_ALT_IMAGE)
-    (root / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
+    _plant_tx(root, phase="armed", old_hash=old_hash, backup_rel=backup_rel, api_id=API_ALT_IMAGE)
     (root / f"tag-{API_ROLLBACK_REF}").write_text(f"{API_ALT_IMAGE}\n", encoding="ascii")
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(root, "api", image=API_ALT_IMAGE, ref=OLD_REF, running=False)
     assert _run_recover(root, env).returncode == 0
     _old_binding_restored(root, old_hash)
@@ -470,7 +452,6 @@ def test_new_pointer_without_new_services_is_unresolved(full_harness, services_s
     _write_new_manifest(root)
     running = services_state == "old"
     present = services_state == "old"
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=running, present=present)
     _surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=running, present=present)
 
     result = _run_recover(root, env)
@@ -480,7 +461,7 @@ def test_new_pointer_without_new_services_is_unresolved(full_harness, services_s
     assert (root / JOURNAL_RELPATH).exists()
     assert (root / "data" / "terms.db").read_bytes() == new_bytes
     if services_state == "old":
-        assert (root / "bot-image").read_text(encoding="ascii").strip() == OLD_IMAGE
+        assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_IMAGE
 
 
 @pytest.mark.parametrize(
@@ -512,7 +493,7 @@ def test_journal_shape_and_type_negatives_refuse_before_mutation(
     elif mutate == "missing_key":
         del payload["tool_hash"]
     elif mutate == "running_is_string":
-        payload["old_bot_running"] = "yes"
+        payload["old_api_running"] = "yes"
     elif mutate == "running_is_int":
         payload["old_api_running"] = 1
     elif mutate == "absolute_candidate":
@@ -548,7 +529,7 @@ def test_backup_integrity_and_confinement_refuse_before_mutation(full_harness, t
     root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
     _plant_tx(root, phase="promoted", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
     _set_db(root, new_bytes)
-    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", bot_running=True, api_running=True)
+    _set_surfaces(root, image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", api_running=True)
     if case == "tampered":
         (root / backup_rel).write_bytes(b"tampered backup")
         expected = "full_recovery_backup_missing"
@@ -568,7 +549,6 @@ def test_backup_integrity_and_confinement_refuse_before_mutation(full_harness, t
     assert result.returncode == 1 and expected in result.stderr
     assert (root / JOURNAL_RELPATH).exists() and (root / "data" / "terms.db").read_bytes() == new_bytes
     assert not any(" stop " in line or " up -d " in line for line in _docker_log(root))
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "true"
     assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
     if case == "unconfined":
         assert (tmp_path / "outside-backups" / "terms.db").read_bytes() != b""
@@ -608,14 +588,13 @@ def test_ordinary_rollback_clears_journal_through_binding_verifier(full_harness)
     assert not (root / JOURNAL_RELPATH).exists()
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert (root / "bot-image").read_text(encoding="ascii").strip() == OLD_IMAGE
+    assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_IMAGE
 
 
 def _started_reality(full_harness):
     root, env, old_hash, new_hash, _ob, new_bytes, backup_rel = full_harness
     _plant_tx(root, phase="started", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
     _set_db(root, new_bytes)
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
     return root, env, old_hash, new_hash, new_bytes
 
@@ -650,8 +629,7 @@ def test_unobservable_surface_blocks_recovery_before_stop(full_harness, mode):
         (root / ".deployments" / f"{OLD_COMMIT}.json").unlink()
         _plant_tx(
             root, phase="started", old_hash=None, backup_rel="none", new_bytes=new_bytes,
-            old_pointer_present=False, bot_id=None, api_id=None, bot_ref=None, api_ref=None,
-            bot_running=False, api_running=False,
+            old_pointer_present=False, api_id=None, api_ref=None, api_running=False,
         )
         _set_db(root, new_bytes)
         _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
@@ -757,7 +735,6 @@ def test_rollback_with_corrupt_backup_leaves_live_database(full_harness):
     assert old_hash != hashlib.sha256(new_bytes).hexdigest()
     # Services were quiesced by the trap and no rollback start happened
     # (the deploy's own new-image `up` earlier in the log is expected).
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
     assert (root / "api-running").read_text(encoding="ascii").strip() == "false"
     assert not any(
         " up -d " in line and "rollback" in line for line in _docker_log(root)
@@ -828,7 +805,7 @@ def test_transient_running_inspect_failure_restores_the_real_old_state(
     ), rollback_ups
 
 
-@pytest.mark.parametrize("service", ["bot", "api"])
+@pytest.mark.parametrize("service", ["api"])
 def test_unconfirmed_running_state_refuses_before_mutation(full_harness, service):
     """If running state cannot be confirmed, do not record stopped, stop a
     service, write a journal, or clear a recovery basis."""
@@ -848,45 +825,12 @@ def test_unconfirmed_running_state_refuses_before_mutation(full_harness, service
     assert not any(" stop " in line for line in _docker_log(root))
 
 
-# --- a retired surface: stopped before, stopped after -----------------------
-#
-# The owner host no longer serves Telegram from the in-Core bot; the standalone
-# product does. The new-binding verifier used to require BOTH containers
-# running, so the shape that publishes correctly was the shape that could not
-# be certified, and every release ended with an armed journal and a manual
-# `--recover-full`.
-
-
 def _published_new_binding(root: Path, *, new_bytes: bytes) -> None:
     from scripts.deployment_manifest import publish_commit_pointer
 
     _set_db(root, new_bytes)
     publish_commit_pointer(root / ".deploy_commit", NEW_COMMIT)
     _write_new_manifest(root, backup_path="legacy")
-
-
-def test_a_stopped_surface_is_confirmed_on_the_new_binding(full_harness):
-    root, env, old_hash, _new_hash, _ob, new_bytes, backup_rel = full_harness
-    _plant(root, _journal(
-        root, phase="committed", old_db_sha=old_hash, db_backup=backup_rel,
-        new_db_sha=hashlib.sha256(new_bytes).hexdigest(),
-        candidate_rel=f"data/candidates/terms.{TXN}.db",
-        bot_running=False,
-    ))
-    _published_new_binding(root, new_bytes=new_bytes)
-    _surface(root, "bot", image=NEW_IMAGE,
-             ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=False)
-    _surface(root, "api", image=NEW_IMAGE,
-             ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
-
-    result = _run_recover(root, env)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    # Recovery reports on stderr now: stdout carries the outcome line the
-    # settlement reads, not a log the shell parses.
-    assert "confirmed on the new binding" in result.stderr
-    assert not (root / JOURNAL_RELPATH).exists()
-    assert not any(" stop " in line for line in _docker_log(root))
 
 
 def test_a_surface_the_journal_recorded_stopped_is_not_certified_running(full_harness):
@@ -914,63 +858,6 @@ def test_a_surface_the_journal_recorded_stopped_is_not_certified_running(full_ha
     assert (root / JOURNAL_RELPATH).exists()
 
 
-def test_a_full_deployment_publishes_without_touching_stopped_legacy_bot(full_harness):
-    """End to end: stopped legacy wuwaterm-bot stays untouched while API upgrades."""
-    root, env, old_hash, _new_hash, _ob, new_bytes, _backup_rel = full_harness
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
-    _surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
-
-    result = _run_mode(root, env, [])
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "docker rm wuwaterm-bot" in result.stderr
-    commands = _commands(root)
-    assert any(" build wuwaterm-api" in c for c in commands), commands
-    assert not [c for c in commands if c.endswith(" wuwaterm")], commands
-    assert not [c for c in commands if "exec -T wuwaterm " in c]
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
-    assert (root / "bot-image").read_text(encoding="ascii").strip() == OLD_IMAGE
-    assert (root / "bot-ref").read_text(encoding="ascii").strip() == OLD_REF
-    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
-    assert (root / "api-image").read_text(encoding="ascii").strip() == NEW_IMAGE
-    assert not (root / JOURNAL_RELPATH).exists()
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-    assert "deployment api surface: running" in result.stdout
-    assert "deployment legacy bot: stopped" in result.stdout
-
-    again = _run_recover(root, env)
-
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert "no full transaction to recover" in again.stderr
-
-
-def test_a_first_deployment_does_not_start_the_inline_bot_beside_the_product(full_harness):
-    """No recorded pointer: a first deployment starts wuwaterm-api only."""
-    root, env, _old_hash, _new_hash, _ob, _nb, _backup_rel = full_harness
-    (root / ".deploy_commit").unlink()
-    _surface(root, "telegram", image=OLD_IMAGE, ref="wuwaterm-telegram:0.2.8", running=True)
-    _surface(root, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False, present=False)
-    _surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=False, present=False)
-    (root / "api-present").write_text("1\n", encoding="ascii")
-    env["FAKE_DEPLOY_ROOT"] = str(root)
-
-    result = _run_mode(root, env, [])
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    commands = _commands(root)
-    assert not [c for c in commands if c.endswith(" wuwaterm")], commands
-    assert not (root / "bot-present").exists()
-    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
-    assert "deployment api surface: running" in result.stdout
-
-
-# --- a first deployment must confirm a serving API ---------------------------
-#
-# With no recorded pointer there is no previous running state to inherit, and
-# the API is the surface the deployment exists to bring up. The retired-bot
-# exception stays: the inline bot may be absent on a host that serves Telegram
-# from the standalone product. The API may not.
-
 _FIRST_DEPLOY_REF = f"wuwaterm-runtime:{NEW_COMMIT}"
 
 
@@ -980,8 +867,7 @@ def _first_deployment_awaiting_confirmation(root: Path, new_bytes: bytes) -> Non
         old_pointer_present=False,
         new_db_sha=hashlib.sha256(new_bytes).hexdigest(),
         candidate_rel=f"data/candidates/terms.{TXN}.db",
-        bot_id=None, api_id=None, bot_ref=None, api_ref=None,
-        bot_running=False, api_running=False,
+        api_id=None, api_ref=None, api_running=False,
     ))
     _published_new_binding(root, new_bytes=new_bytes)
 
@@ -992,8 +878,6 @@ def _first_deployment_awaiting_confirmation(root: Path, new_bytes: bytes) -> Non
 def test_a_first_deployment_confirms_only_a_running_api(full_harness, api_state):
     root, env, _old_hash, _new_hash, _ob, new_bytes, _backup_rel = full_harness
     _first_deployment_awaiting_confirmation(root, new_bytes)
-    _surface(root, "bot", image=NEW_IMAGE, ref=_FIRST_DEPLOY_REF,
-             running=False, present=False)
     if api_state == "stopped":
         _surface(root, "api", image=NEW_IMAGE, ref=_FIRST_DEPLOY_REF,
                  running=False)
@@ -1012,14 +896,9 @@ def test_a_first_deployment_confirms_only_a_running_api(full_harness, api_state)
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
 
 
-def test_a_first_deployment_with_an_absent_bot_and_serving_api_confirms(
-    full_harness,
-):
-    """Positive control: the retired-bot exception is not narrowed."""
+def test_a_first_deployment_with_a_serving_api_confirms(full_harness):
     root, env, _old_hash, _new_hash, _ob, new_bytes, _backup_rel = full_harness
     _first_deployment_awaiting_confirmation(root, new_bytes)
-    _surface(root, "bot", image=NEW_IMAGE, ref=_FIRST_DEPLOY_REF,
-             running=False, present=False)
     _surface(root, "api", image=NEW_IMAGE, ref=_FIRST_DEPLOY_REF, running=True)
 
     result = _run_recover(root, env)

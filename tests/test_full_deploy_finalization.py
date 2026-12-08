@@ -95,7 +95,7 @@ def test_equal_hash_restore_failure_does_not_restart_services(full_harness):
 def test_exit_clears_coherent_api_owned_distinct_image_binding(full_harness):
     from scripts.deployment_manifest import build_manifest, write_manifest
     from test_full_deploy_recovery import (
-        API_ALT_IMAGE, OLD_COMMIT, OLD_DEPLOYED, OLD_IMAGE, _actions, _surface,
+        API_ALT_IMAGE, OLD_COMMIT, OLD_DEPLOYED, _actions, _surface,
     )
 
     root, env, _old_hash, _new_hash, old_bytes, _nb, _backup = full_harness
@@ -118,7 +118,6 @@ def test_exit_clears_coherent_api_owned_distinct_image_binding(full_harness):
     assert not (root / JOURNAL_RELPATH).exists(), result.stderr
     assert "rollback completed with errors" not in result.stderr
     assert (root / "data" / "terms.db").read_bytes() == old_bytes
-    assert (root / "bot-image").read_text().strip() == OLD_IMAGE
     assert (root / "api-image").read_text().strip() == API_ALT_IMAGE
     assert any("full_update.py rollback-clear" in line for line in _actions(root))
 

@@ -332,7 +332,6 @@ def test_runtime_only_success_has_no_data_commands_or_db_writes(runtime_harness)
         (root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8")
     )
     assert manifest["backup_path"] == "none"
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
     assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
 
 
@@ -368,8 +367,7 @@ def test_review_pre_activation_failure_preserves_old_services_and_retries(runtim
     env["RUNTIME_FAKE_TARGET_IMAGE_MISSING"] = "1"
     env[f"RUNTIME_FAKE_{failure}_FAIL"] = "1"
     before = _snapshot_database(root)
-    serving = {p: _snapshot_file(root / p) for p in (
-        "bot-image", "bot-ref", "bot-running", "api-image", "api-ref", "api-running")}
+    serving = {p: _snapshot_file(root / p) for p in ("api-image", "api-ref", "api-running")}
     failed = _run_runtime(root, env)
     assert failed.returncode != 0
     actions = (root / "actions.log").read_text()
@@ -393,7 +391,6 @@ def test_review_pre_activation_database_drift_still_quiesces(runtime_harness):
     result = _run_runtime(root, env)
     assert result.returncode != 0
     assert (root / "data/terms.db").read_bytes() == before + b"external-build-change"
-    assert (root / "bot-running").read_text().strip() == "false"
     assert (root / "api-running").read_text().strip() == "false"
     journal = json.loads((root / ".deployments/.runtime-transaction.json").read_text())
     assert journal["status"] == "unresolved"
@@ -424,7 +421,6 @@ def test_review_closed_rollback_cannot_stop_later_full_deployment(runtime_harnes
     assert (root / "docker.log").read_bytes() == log_before
     assert journal_path.read_bytes() == journal_before
     assert _snapshot_database(root) == db_before
-    assert (root / "bot-running").read_text().strip() == "false"
     assert (root / "api-running").read_text().strip() == "true"
 
 
@@ -484,13 +480,10 @@ def test_runtime_only_preflight_refuses_before_docker(runtime_harness, case):
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
 
 
-def _assert_old_runtime(root: Path, before: dict, *, bot_running: str | None = None, api_running: str | None = None) -> None:
+def _assert_old_runtime(root: Path, before: dict, *, api_running: str | None = None) -> None:
     assert _snapshot_database(root) == before
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert (root / "bot-image").read_text(encoding="ascii").strip() == OLD_RUNTIME_IMAGE_ID
     assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_RUNTIME_IMAGE_ID
-    if bot_running is not None:
-        assert (root / "bot-running").read_text(encoding="ascii").strip() == bot_running
     if api_running is not None:
         assert (root / "api-running").read_text(encoding="ascii").strip() == api_running
 
@@ -510,7 +503,6 @@ def test_runtime_only_same_commit_retry_is_idempotent(runtime_harness):
 
 
 @pytest.mark.parametrize(("extra_env", "check"), [
-    ({"RUNTIME_FAKE_STOP": "bot"}, "no_replace"),
     ({"RUNTIME_FAKE_STOP": "api"}, "no_replace"),
     ({"RUNTIME_FAKE_START": "api"}, "partial_start"),
     ({"RUNTIME_FAKE_READINESS_FAIL": "1"}, "plain"),
@@ -523,7 +515,6 @@ def test_runtime_only_failure_rolls_back_without_db_change(runtime_harness, extr
     assert _run_runtime(root, env).returncode != 0
     _assert_old_runtime(
         root, before,
-        bot_running="false" if check == "partial_start" else None,
         api_running="true" if check == "partial_start" else None,
     )
     if check == "no_replace":
@@ -545,7 +536,6 @@ def test_runtime_only_rollback_failure_quiesces_and_stays_unresolved(runtime_har
     assert _snapshot_database(root) == before
     assert json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="ascii"))["status"] == "unresolved"
     if check_quiesced:
-        assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
         assert (root / "api-running").read_text(encoding="ascii").strip() == "false"
     if min_stops:
         assert sum(" stop wuwaterm-api" in line for line in (root / "actions.log").read_text(encoding="utf-8").splitlines()) >= min_stops
@@ -746,69 +736,7 @@ def test_runtime_only_recovery_quiesces_after_external_db_change(runtime_harness
         (root / ".deployments" / ".runtime-transaction.json").read_text(encoding="ascii")
     )
     assert journal["status"] == "unresolved"
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
     assert (root / "api-running").read_text(encoding="ascii").strip() == "false"
-
-
-# --- a host that serves the API and no in-Core bot --------------------------
-#
-# The maintained shape of a deployment: the standalone Telegram product serves
-# Telegram, so the in-Core bot is stopped or absent, and the API is the surface
-# that has to move. A runtime-only update used to require BOTH containers
-# running, which made that shape undeployable.
-
-
-def test_runtime_only_updates_api_and_leaves_stopped_legacy_bot_untouched(runtime_harness):
-    root, env, old_hash, _nh = runtime_harness
-    (root / "bot-running").write_text("false\n", encoding="ascii")
-    (root / "bot-image").write_text(f"{ALT_RUNTIME_IMAGE_ID}\n", encoding="ascii")
-    (root / "bot-ref").write_text("wuwaterm-runtime:r15-legacy\n", encoding="ascii")
-    fake_docker = root.parent / "bin" / "docker"
-    guard = (
-        'if [ "${1:-}" = compose ]; then\n'
-        '  case "$*" in *" wuwaterm"|*" wuwaterm "*) echo "no such service: wuwaterm" >&2; exit 1 ;; esac\n'
-    )
-    fake_docker.write_text(fake_docker.read_text(encoding="utf-8").replace('if [ "${1:-}" = compose ]; then\n', guard, 1), encoding="utf-8")
-
-    result = _run_runtime(root, env)
-    assert result.returncode == 0 and "docker rm wuwaterm-bot" in result.stdout
-    assert (root / "api-image").read_text(encoding="ascii").strip() == NEW_RUNTIME_IMAGE_ID
-    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
-    assert (root / "bot-running").read_text(encoding="ascii").strip() == "false"
-    assert (root / "bot-image").read_text(encoding="ascii").strip() == ALT_RUNTIME_IMAGE_ID
-    commands = [line.split("|", 1)[1] for line in (root / "docker.log").read_text(encoding="utf-8").splitlines() if "|" in line]
-    assert any(" build wuwaterm-api" in c for c in commands) and not [c for c in commands if c.endswith(" wuwaterm")]
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-    parsed = json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="utf-8"))
-    assert parsed["status"] == "committed" and parsed["old_bot_present"] is True and parsed["old_bot_running"] is False
-
-
-def test_runtime_only_leaves_an_absent_bot_absent(runtime_harness):
-    root, env, _oh, _nh = runtime_harness
-    (root / "bot-present").unlink()
-    assert _run_runtime(root, env).returncode == 0 and not (root / "bot-present").exists()
-    commands = [line.split("|", 1)[1] for line in (root / "docker.log").read_text(encoding="utf-8").splitlines() if "|" in line]
-    assert not [c for c in commands if c.endswith(" wuwaterm")]
-    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
-    journal = json.loads((root / ".deployments" / ".runtime-transaction.json").read_text(encoding="utf-8"))
-    assert journal["old_bot_present"] is False and journal["old_bot_running"] is False
-
-
-@pytest.mark.parametrize("with_standalone", [False, True])
-def test_runtime_only_refuses_running_legacy_bot_in_preflight(runtime_harness, with_standalone):
-    root, env, old_hash, _nh = runtime_harness
-    (root / "bot-running").write_text("true\n", encoding="ascii")
-    if with_standalone:
-        (root / "telegram-running").write_text("true\n", encoding="ascii")
-        (root / "telegram-present").write_text("1\n", encoding="ascii")
-    result = _run_runtime(root, env)
-    assert result.returncode == 1 and "legacy_bot_running" in result.stderr and "WuwaTerm-Telegram" in result.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    commands = [line.split("|", 1)[1] for line in (root / "docker.log").read_text(encoding="utf-8").splitlines() if "|" in line]
-    assert not [c for c in commands if " build " in c or " stop " in c or " up -d " in c or c.startswith("rm ")]
-    assert not (root / ".deployments" / ".runtime-transaction.json").exists()
 
 
 def test_runtime_only_refuses_when_the_api_is_not_running(runtime_harness):
@@ -817,43 +745,6 @@ def test_runtime_only_refuses_when_the_api_is_not_running(runtime_harness):
     result = _run_runtime(root, env)
     assert result.returncode == 1 and "service_not_running" in result.stderr
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
-
-
-def _write_legacy_runtime_journal(root: Path, *, commit: str, target_image_id: str, status: str) -> None:
-    db = root / "data" / "terms.db"
-    info = db.stat()
-    txn = f"{commit[:12]}-77"
-    (root / ".deployments" / ".runtime-transaction.json").write_text(json.dumps({
-        "schema_version": 1, "mode": "runtime-only", "status": status, "phase": status,
-        "transaction_id": txn, "source_commit": commit,
-        "target_image_ref": f"wuwaterm-runtime:{commit}", "target_image_id": target_image_id,
-        "target_image_digest": target_image_id, "target_image_revision": commit,
-        "old_pointer": OLD_COMMIT, "old_manifest_path": f".deployments/{OLD_COMMIT}.json",
-        "old_image_ref": "wuwaterm-runtime:old", "old_image_id": OLD_RUNTIME_IMAGE_ID,
-        "old_bot_running": True, "old_api_running": True,
-        "rollback_image_ref": f"wuwaterm-runtime:rollback-runtime-{txn}",
-        "db_sha256": hashlib.sha256(db.read_bytes()).hexdigest(),
-        "db_stat": {"ino": info.st_ino, "size": info.st_size, "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns},
-        "tool_hash": "0" * 64,
-    }) + "\n", encoding="ascii")
-
-
-@pytest.mark.parametrize(("commit", "target_image_id", "status"), [
-    (OLD_COMMIT, OLD_RUNTIME_IMAGE_ID, "committed"),
-    (NEW_COMMIT, NEW_RUNTIME_IMAGE_ID, "unresolved"),
-])
-def test_legacy_journal_compatibility_for_closed_vs_open(runtime_harness, commit, target_image_id, status):
-    root, env, _oh, _nh = runtime_harness
-    _write_legacy_runtime_journal(root, commit=commit, target_image_id=target_image_id, status=status)
-    if status == "committed":
-        assert _run_runtime(root, env).returncode == 0
-        assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-    else:
-        deploy_attempt = _run_runtime(root, env)
-        assert deploy_attempt.returncode == 1 and "recovery_required" in deploy_attempt.stderr
-        recovery_attempt = _run_runtime(root, env, recover=True)
-        assert recovery_attempt.returncode == 1 and "recovery_tool_mismatch" in recovery_attempt.stderr
-        assert not (root / "docker.log").exists()
 
 
 # --- companion knowledge.db binding & protection (C1 / MY-534) --------------

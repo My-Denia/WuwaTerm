@@ -103,58 +103,11 @@ case "$*" in
         exit 1
       fi
     fi ;;
-  *"scripts/verify_knowledge_db.py"*)
-    if [ "${STUB_LEGACY_API_KB_VERIFY_FAIL:-0}" = 1 ]; then
-      printf 'Error: simulated legacy api verify_knowledge_db failure\\n' >&2
-      exit 1
-    fi ;;
-  *"--entrypoint python "*" -c "*)
-    if [ "${STUB_EXEC_INLINE_PY:-0}" = 1 ]; then
-      py_code=
-      py_arg1=
-      py_arg2=
-      state=0
-      for arg in "$@"; do
-        if [ "$state" = 0 ]; then
-          if [ "$arg" = "-c" ]; then state=1; fi
-        elif [ "$state" = 1 ]; then
-          py_code=$arg
-          state=2
-        elif [ "$state" = 2 ]; then
-          case "$arg" in /app/data/*) arg="$STUB_ROOT/data/${arg#/app/data/}" ;; esac
-          py_arg1=$arg
-          state=3
-        elif [ "$state" = 3 ]; then
-          case "$arg" in /app/data/*) arg="$STUB_ROOT/data/${arg#/app/data/}" ;; esac
-          py_arg2=$arg
-          state=4
-        fi
-      done
-      if [ -n "$py_arg2" ]; then
-        PYTHONPATH="$STUB_REPO_SRC" "$STUB_PYTHON" -c "$py_code" "$py_arg1" "$py_arg2"
-      else
-        PYTHONPATH="$STUB_REPO_SRC" "$STUB_PYTHON" -c "$py_code" "$py_arg1"
-      fi
-      exit $?
-    fi ;;
-  "load -i "*)
-    if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
-      printf 'Error: simulated load failure\\n' >&2
-      exit 1
-    fi
-    printf '%s\\n' "${STUB_TELEGRAM_LOAD_OUTPUT:-Loaded image: wuwaterm-telegram:v0.7.0}" ;;
-  "image inspect "*)
-    if [ "${STUB_TELEGRAM_IMAGE_PRESENT:-1}" = 1 ]; then
-      printf 'sha256:0000000000000000000000000000000000000000000000000000000000000000\\n'
-      exit 0
-    fi
-    exit 1 ;;
   "exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health")
     if [ "${STUB_TELEGRAM_HEALTH_FAIL:-0}" = 1 ]; then
       exit 1
     fi
     exit 0 ;;
-  "inspect -f {{.State.Status}} wuwaterm-bot") printf '%s\\n' "${STUB_BOT_STATE:-}" ;;
   "inspect -f {{.State.Status}} wuwaterm-telegram") printf '%s\\n' "${STUB_PRODUCT_STATE:-}" ;;
   *'org.wuwaterm.managed-by'*'wuwaterm-telegram')
     printf '%s\\n' "${STUB_PRODUCT_MANAGED_BY:-}" ;;
@@ -166,26 +119,6 @@ case "$*" in
       exit 1
     fi
     printf '%s\\n' "${STUB_PRODUCT_LABEL_IDS:-}" ;;
-  "inspect -f {{.State.Status}} wuwaterm-web")
-    if [ "${STUB_WEB_ABSENT:-0}" = 1 ]; then
-      if [ "${STUB_WEB_ABSENT_STYLE:-upper}" = lower ]; then
-        printf 'Error: no such object: wuwaterm-web\\n' >&2
-      else
-        printf 'Error: No such object: wuwaterm-web\\n' >&2
-      fi
-      exit 1
-    fi
-    if [ "${STUB_WEB_INSPECT_FAILURE:-0}" = 1 ]; then
-      printf 'Error response from daemon: permission denied while trying to connect to the Docker daemon socket\\n' >&2
-      exit 1
-    fi
-    printf '%s\\n' "${STUB_WEB_STATE:-running}" ;;
-  "rm -f wuwaterm-web")
-    if [ "${STUB_WEB_RM_FAIL:-0}" = 1 ]; then
-      printf 'Error: simulated stop failure\\n' >&2
-      exit 1
-    fi
-    exit 0 ;;
   "inspect -f {{.State.Status}} wuwaterm-api") printf '%s\\n' "running" ;;
   *"com.docker.compose.project"*) printf '%s\\n' "${STUB_COMPOSE_PROJECT-wuwaterm}" ;;
 esac
@@ -610,16 +543,6 @@ def test_with_telegram_refuses_bad_checksum_before_data_build(install_root):
     assert not (install_root / "data" / "terms.db").exists() and "wuwaterm-builder" not in docker_log(install_root)
 
 
-def test_with_telegram_refuses_when_legacy_bot_is_running(install_root):
-    write_env(install_root, telegram_token="123456:stub-tg-secret")
-    tg_pkg = write_telegram_package(install_root / "tg-pkg")
-    result = run_setup(
-        install_root, "--with-telegram", "--telegram-package", str(tg_pkg), env={"STUB_BOT_STATE": "running"}
-    )
-    assert result.returncode == 1 and "deprecated inline bot (wuwaterm-bot) is running" in result.stderr
-    assert "run -d --name wuwaterm-telegram" not in docker_log(install_root)
-
-
 def test_with_windows_issues_dedicated_token_and_prints_release_guidance(install_root):
     (install_root / "contracts").mkdir()
     shutil.copy2(ROOT / "contracts" / "products.json", install_root / "contracts" / "products.json")
@@ -843,290 +766,6 @@ def test_web_env_with_a_relative_database_path_is_refused(install_root):
     assert "run -d --name wuwaterm-web" not in docker_log(install_root)
 
 
-_SHARED_POOL_DDL = (
-    "CREATE TABLE shared_pool (id INTEGER PRIMARY KEY NOT NULL CHECK(id=1),"
-    " second_key INTEGER NOT NULL CHECK(second_key>=0), minute_key INTEGER NOT NULL CHECK(minute_key>=0),"
-    " day_key INTEGER NOT NULL CHECK(day_key>=0), upstream_used INTEGER NOT NULL CHECK(upstream_used>=0),"
-    " translation_minute_used INTEGER NOT NULL CHECK(translation_minute_used>=0),"
-    " terms_used INTEGER NOT NULL CHECK(terms_used>=0), translation_used INTEGER NOT NULL CHECK(translation_used>=0),"
-    " character_used INTEGER NOT NULL CHECK(character_used>=0), meta_used INTEGER NOT NULL CHECK(meta_used>=0),"
-    " review_used INTEGER NOT NULL CHECK(review_used>=0))"
-)
-
-
-def _create_legacy_pool_db(path: pathlib.Path, *, second_key: int = 123) -> None:
-    import sqlite3
-
-    with sqlite3.connect(path) as conn:
-        conn.execute(_SHARED_POOL_DDL)
-        conn.execute("PRAGMA application_id=0x5755544d")
-        conn.execute("PRAGMA user_version=1")
-        conn.execute("INSERT INTO shared_pool VALUES (1, ?, 2, 3, 4, 5, 6, 7, 8, 9, 10)", (second_key,))
-        conn.commit()
-
-
-def _create_uncheckpointed_wal_pool_db(
-    staging_dir: pathlib.Path, target_path: pathlib.Path, *, base_key: int, wal_key: int
-) -> None:
-    import sqlite3
-
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    staged_db = staging_dir / "tm.sqlite3"
-    conn = sqlite3.connect(staged_db)
-    try:
-        conn.execute(_SHARED_POOL_DDL)
-        conn.execute("PRAGMA application_id=0x5755544d")
-        conn.execute("PRAGMA user_version=1")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA wal_autocheckpoint=0")
-        conn.execute("INSERT INTO shared_pool VALUES (1, ?, 2, 3, 4, 5, 6, 7, 8, 9, 10)", (base_key,))
-        conn.commit()
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("UPDATE shared_pool SET second_key = ? WHERE id = 1", (wal_key,))
-        conn.commit()
-        for suffix in ("", "-wal", "-shm"):
-            src = pathlib.Path(f"{staged_db}{suffix}")
-            if src.exists():
-                dst = pathlib.Path(f"{target_path}{suffix}")
-                shutil.copy2(src, dst)
-                dst.chmod(0o600)
-    finally:
-        conn.close()
-    assert (pathlib.Path(f"{target_path}-wal")).is_file() and (pathlib.Path(f"{target_path}-wal")).stat().st_size > 0
-    with sqlite3.connect(f"file:{target_path}?immutable=1", uri=True) as ro_main:
-        assert ro_main.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (base_key,)
-
-
-def _seed_web_migration(
-    root: pathlib.Path, *, db_target: str = "tm.sqlite3", extra_env: str = ""
-) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path, str]:
-    write_env(root)
-    package = write_web_package(root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
-    state = root / "state-web"
-    data = state / "data"
-    data.mkdir(parents=True)
-    env_text = (
-        "WUWATERM_RUNTIME_MODE=selfhost\n"
-        "WUWATERM_WEB_ORIGIN=https://wuwaterm.example\n"
-        f"WUWATERM_WEB_EDGE_SECRET={'b' * 64}\n"
-        "WUWATERM_WEB_BASE_PATH=\n"
-        f"{extra_env}"
-        f"WUWATERM_LOCAL_DB_PATH=/var/lib/wuwaterm-web/{db_target}\n"
-    )
-    (state / "web.env").write_text(env_text, encoding="utf-8")
-    return package, state, data, env_text
-
-
-def _run_web(root: pathlib.Path, package: pathlib.Path, *, env: dict[str, str] | None = None):
-    return run_setup(
-        root, "--with-web", "--web-package", str(package), "--web-origin", "https://wuwaterm.example", env=env
-    )
-
-
-def _seed_real_tm_db(path: pathlib.Path) -> None:
-    import sqlite3
-
-    with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE tm_schema (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-        conn.execute("INSERT INTO tm_schema VALUES ('format', 'wuwaterm-tm-v1')")
-        conn.execute("PRAGMA application_id=0x5755544e")
-        conn.execute("PRAGMA user_version=1")
-        conn.commit()
-
-
-def test_web_env_with_tm_sqlite3_pool_path_is_relocated_with_wal_backup(install_root, tmp_path):
-    import sqlite3
-
-    package, state, data, _ = _seed_web_migration(
-        install_root,
-        extra_env=(
-            "WUWATERM_API_BASE_URL=http://127.0.0.1:8788\n"
-            "WUWATERM_SITE_DEVICE_TOKEN=wtd1.dev123.secret\n"
-            "WUWATERM_TRANSLATION_ENABLED=true\n"
-        ),
-    )
-    _create_uncheckpointed_wal_pool_db(tmp_path / "wal_stage", data / "tm.sqlite3", base_key=111, wal_key=987)
-    with (state / "web.env").open("a", encoding="utf-8") as handle:
-        handle.write("  WUWATERM_LOCAL_DB_PATH = /var/lib/wuwaterm-web/tm.sqlite3\n")
-
-    result = _run_web(install_root, package)
-
-    assert result.returncode == 0, result.stderr
-    assert web_env_values(install_root)["WUWATERM_LOCAL_DB_PATH"] == "/var/lib/wuwaterm-web/pool.sqlite3"
-    assert [
-        line for line in (state / "web.env").read_text(encoding="utf-8").splitlines() if "WUWATERM_LOCAL_DB_PATH" in line
-    ] == ["WUWATERM_LOCAL_DB_PATH=/var/lib/wuwaterm-web/pool.sqlite3"]
-    assert mode_of(state / "web.env") == 0o600
-    assert (data / "pool.sqlite3").is_file() and mode_of(data / "pool.sqlite3") == 0o600
-    for suffix in ("", "-wal", "-shm"):
-        assert not (data / f"tm.sqlite3{suffix}").exists()
-    with sqlite3.connect(data / "pool.sqlite3") as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (987,)
-    assert "rm -f wuwaterm-web" in docker_log(install_root)
-    assert "relocated WUWATERM_LOCAL_DB_PATH" in result.stdout
-
-
-@pytest.mark.parametrize(("env_flag", "expected_err"), [
-    ("STUB_WEB_RM_FAIL", "could not stop existing wuwaterm-web"),
-    ("STUB_WEB_INSPECT_FAILURE", "could not inspect wuwaterm-web state"),
-])
-def test_web_migration_aborts_on_container_stop_or_inspect_failure(install_root, env_flag, expected_err):
-    package, state, data, original_env = _seed_web_migration(install_root)
-    _create_legacy_pool_db(data / "tm.sqlite3", second_key=555)
-    result = _run_web(install_root, package, env={env_flag: "1"})
-    assert result.returncode == 1
-    assert expected_err in result.stderr
-    assert (data / "tm.sqlite3").exists()
-    assert not (data / "pool.sqlite3").exists()
-    assert (state / "web.env").read_text(encoding="utf-8") == original_env
-
-
-@pytest.mark.parametrize("style", ["upper", "lower"])
-def test_web_migration_treats_an_absent_container_as_stopped_in_any_case(install_root, style):
-    package, _, data, _ = _seed_web_migration(install_root)
-    _create_legacy_pool_db(data / "tm.sqlite3", second_key=777)
-    result = _run_web(install_root, package, env={"STUB_WEB_ABSENT": "1", "STUB_WEB_ABSENT_STYLE": style})
-    assert result.returncode == 0, result.stderr
-    assert web_env_values(install_root)["WUWATERM_LOCAL_DB_PATH"] == "/var/lib/wuwaterm-web/pool.sqlite3"
-    assert (data / "pool.sqlite3").is_file() and not (data / "tm.sqlite3").exists()
-    assert "could not inspect wuwaterm-web state" not in result.stderr
-
-
-@pytest.mark.parametrize("crash_state", ["both_pool_files_env_tm", "only_new_pool_env_tm", "both_pool_files_env_pool"])
-def test_web_migration_recovers_idempotently_across_crash_points(install_root, crash_state):
-    import sqlite3
-
-    package, _, data, _ = _seed_web_migration(
-        install_root,
-        db_target="pool.sqlite3" if crash_state == "both_pool_files_env_pool" else "tm.sqlite3",
-        extra_env=(
-            "WUWATERM_API_BASE_URL=http://127.0.0.1:8788\n"
-            "WUWATERM_SITE_DEVICE_TOKEN=wtd1.dev123.secret\n"
-            "WUWATERM_TRANSLATION_ENABLED=true\n"
-        ),
-    )
-    _create_legacy_pool_db(data / "pool.sqlite3", second_key=777)
-    if crash_state in {"both_pool_files_env_tm", "both_pool_files_env_pool"}:
-        _create_legacy_pool_db(data / "tm.sqlite3", second_key=777)
-
-    result = _run_web(install_root, package)
-    assert result.returncode == 0, result.stderr
-    assert web_env_values(install_root)["WUWATERM_LOCAL_DB_PATH"] == "/var/lib/wuwaterm-web/pool.sqlite3"
-    assert not (data / "tm.sqlite3").exists()
-    with sqlite3.connect(data / "pool.sqlite3") as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (777,)
-
-
-@pytest.mark.parametrize("env_target", ["tm.sqlite3", "pool.sqlite3"])
-def test_web_migration_fails_closed_when_both_pool_dbs_have_different_contents(install_root, env_target):
-    import sqlite3
-
-    package, state, data, original_env = _seed_web_migration(install_root, db_target=env_target)
-    _create_legacy_pool_db(data / "tm.sqlite3", second_key=987)
-    _create_legacy_pool_db(data / "pool.sqlite3", second_key=111)
-    result = _run_web(install_root, package)
-    assert result.returncode == 1
-    assert "different contents" in result.stderr
-    assert (state / "web.env").read_text(encoding="utf-8") == original_env
-    with sqlite3.connect(data / "tm.sqlite3") as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (987,)
-    with sqlite3.connect(data / "pool.sqlite3") as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (111,)
-    log = docker_log(install_root)
-    assert "rm -f wuwaterm-web" not in log and "run -d --name wuwaterm-web" not in log
-
-
-def test_web_migration_rechecks_after_stop_to_block_toctou_write(install_root):
-    import sqlite3
-
-    package, state, data, original_env = _seed_web_migration(install_root)
-    tm_db, pool_db = data / "tm.sqlite3", data / "pool.sqlite3"
-    _create_legacy_pool_db(tm_db, second_key=111)
-    _create_legacy_pool_db(pool_db, second_key=111)
-    (install_root / "bin" / "docker").write_text(
-        DOCKER_STUB.replace(
-            '  "rm -f wuwaterm-web")\n',
-            '  "rm -f wuwaterm-web")\n'
-            '    python3 -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); '
-            "c.execute('UPDATE shared_pool SET second_key = 987 WHERE id = 1'); "
-            'c.commit(); c.close()" "$STUB_ROOT/state-web/data/tm.sqlite3"\n',
-        ),
-        encoding="utf-8",
-    )
-    result = _run_web(install_root, package)
-    assert result.returncode == 1
-    assert "differs from" in result.stderr and tm_db.exists()
-    with sqlite3.connect(tm_db) as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (987,)
-    with sqlite3.connect(pool_db) as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (111,)
-    assert (state / "web.env").read_text(encoding="utf-8") == original_env
-    assert "run -d --name wuwaterm-web" not in docker_log(install_root)
-
-
-def test_web_migration_fails_closed_on_custom_pool_path_with_legacy_tm_sqlite3(install_root):
-    import sqlite3
-
-    package, state, data, original_env = _seed_web_migration(install_root, db_target="quota.sqlite3")
-    _create_legacy_pool_db(data / "quota.sqlite3", second_key=111)
-    _create_legacy_pool_db(data / "tm.sqlite3", second_key=987)
-    result = _run_web(install_root, package)
-    assert result.returncode == 1
-    assert "refusing to delete legacy admission pool" in result.stderr
-    assert (state / "web.env").read_text(encoding="utf-8") == original_env
-    with sqlite3.connect(data / "tm.sqlite3") as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (987,)
-    with sqlite3.connect(data / "quota.sqlite3") as conn:
-        assert conn.execute("SELECT second_key FROM shared_pool WHERE id = 1").fetchone() == (111,)
-    log = docker_log(install_root)
-    assert "rm -f wuwaterm-web" not in log and "run -d --name wuwaterm-web" not in log
-
-
-@pytest.mark.parametrize("pool_name", ["quota.sqlite3", "pool.sqlite3"])
-def test_web_rerun_keeps_real_tm_sqlite3_untouched(install_root, pool_name):
-    import sqlite3
-
-    package, _, data, _ = _seed_web_migration(
-        install_root,
-        db_target=pool_name,
-        extra_env=(
-            "WUWATERM_API_BASE_URL=http://127.0.0.1:8788\n"
-            "WUWATERM_SITE_DEVICE_TOKEN=wtd1.dev123.secret\n"
-            "WUWATERM_TRANSLATION_ENABLED=true\n"
-        ),
-    )
-    _create_legacy_pool_db(data / pool_name, second_key=222)
-    _seed_real_tm_db(data / "tm.sqlite3")
-    result = _run_web(install_root, package)
-    assert result.returncode == 0, result.stderr
-    assert (data / "tm.sqlite3").is_file()
-    with sqlite3.connect(data / "tm.sqlite3") as tm_conn:
-        assert tm_conn.execute("SELECT value FROM tm_schema WHERE key='format'").fetchone() == ("wuwaterm-tm-v1",)
-
-
-@pytest.mark.parametrize("kind", ["tm_db", "unknown_sqlite", "non_sqlite"])
-def test_web_env_with_tm_sqlite3_pool_path_fails_closed_on_unrecognized_file(install_root, kind):
-    import sqlite3
-
-    package, state, data, original_env = _seed_web_migration(install_root)
-    target = data / "tm.sqlite3"
-    if kind == "tm_db":
-        _seed_real_tm_db(target)
-    elif kind == "unknown_sqlite":
-        with sqlite3.connect(target) as conn:
-            conn.execute("CREATE TABLE other_app (id INTEGER PRIMARY KEY)")
-    else:
-        target.write_text("not a sqlite file\n", encoding="utf-8")
-
-    result = _run_web(install_root, package)
-    assert result.returncode == 1
-    assert "refusing to migrate" in result.stderr
-    assert (state / "web.env").read_text(encoding="utf-8") == original_env
-    assert target.exists() and not (data / "pool.sqlite3").exists()
-    log = docker_log(install_root)
-    assert "rm -f wuwaterm-web" not in log and "run -d --name wuwaterm-web" not in log
-
-
 def test_web_package_archive_with_the_published_layout(install_root):
     write_env(install_root)
     package = write_web_package(install_root / "web-archive-src", "manifest-root.json", WEB_ROOT_MANIFEST)
@@ -1147,7 +786,9 @@ def test_web_package_archive_with_the_published_layout(install_root):
 def test_web_package_built_for_another_prefix_is_refused(install_root):
     write_env(install_root)
     package = write_web_package(install_root / "web-prefix-package", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
-    result = _run_web(install_root, package)
+    result = run_setup(
+        install_root, "--with-web", "--web-package", str(package), "--web-origin", "https://wuwaterm.example"
+    )
     assert result.returncode == 1 and "built for base path /private" in result.stderr
     assert "run -d --name wuwaterm-web" not in docker_log(install_root)
 
@@ -1156,18 +797,11 @@ def test_status_reports_without_creating_anything(install_root):
     write_env(install_root)
     result = run_setup(install_root, "--status")
     assert result.returncode == 0
-    for token in ("WuwaTerm status", "api:", "telegram:     not installed (standalone product)", "legacy bot:   not installed", "web:"):
+    for token in ("WuwaTerm status", "api:", "telegram:     not installed (standalone product)", "web:"):
         assert token in result.stdout
+    assert "legacy bot:" not in result.stdout
     assert not (install_root / "data").exists() and not (install_root / "state").exists()
     assert all(m not in docker_log(install_root) for m in ("up -d", " build", "run --rm", "rm -f", " pull"))
-
-
-def test_status_tells_the_two_telegram_installations_apart(install_root):
-    write_env(install_root)
-    result = run_setup(install_root, "--status", env={"STUB_PRODUCT_STATE": "running", "STUB_BOT_STATE": "exited"})
-    assert result.returncode == 0
-    assert "telegram:     running (standalone product)" in result.stdout
-    assert "legacy bot:   exited (deprecated inline bot)" in result.stdout
 
 
 def test_status_finds_a_product_container_named_after_its_compose_project(install_root):
@@ -1177,7 +811,8 @@ def test_status_finds_a_product_container_named_after_its_compose_project(instal
         env={"STUB_PRODUCT_LABEL_IDS": "deploy-wuwaterm-telegram-1", "STUB_AUTO_PRODUCT_STATE": "running"},
     )
     assert result.returncode == 0
-    assert "telegram:     running (standalone product)" in result.stdout and "legacy bot:   not installed" in result.stdout
+    assert "telegram:     running (standalone product)" in result.stdout
+    assert "legacy bot:" not in result.stdout
     log = docker_log(install_root)
     assert "ps -aq --filter label=com.docker.compose.service=wuwaterm-telegram" in log
     assert all(m not in log for m in ("up -d", " build", "run --rm", "rm -f", " pull"))
@@ -1420,121 +1055,6 @@ def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwr
             assert kb_path.read_bytes() == b"previous-kb-bytes" and kb_path.stat().st_ino == orig_ino
         else:
             assert not kb_path.exists()
-
-
-def _write_sqlite_meta_db(path: pathlib.Path, table: str, source_commit: object) -> None:
-    import sqlite3
-
-    if path.exists():
-        path.unlink()
-    with sqlite3.connect(path) as conn:
-        conn.execute(f"CREATE TABLE {table} (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        conn.execute(f"INSERT INTO {table}(key, value) VALUES (?, ?)", ("source_commit", source_commit))
-        conn.commit()
-
-
-def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source(install_root):
-    import sys
-    from wuwaterm.constants import get_source_profile
-
-    pinned = get_source_profile("arikatsu").pinned_commit
-    old_c, other_c = "aaaa111122223333444455556666777788889999", "bbbb111122223333444455556666777788889999"
-    assert pinned not in {old_c, other_c}
-    data = _seed_kb(install_root, terms_text=None)
-    terms_path, kb_path = data / "terms.db", data / "knowledge.db"
-    base_env = {
-        "STUB_API_KB_VERIFY_EXIT": "2", "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
-        "STUB_EXEC_INLINE_PY": "1", "STUB_PYTHON": sys.executable, "STUB_REPO_SRC": str(ROOT / "src"),
-    }
-
-    _write_sqlite_meta_db(terms_path, "metadata", pinned)
-    _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
-    orig_bytes, orig_ino = kb_path.read_bytes(), kb_path.stat().st_ino
-    assert run_setup(install_root, env=base_env).returncode == 0
-    assert "--require-source-commit" in docker_log(install_root) and "wuwaterm-builder" not in docker_log(install_root)
-    assert kb_path.read_bytes() == orig_bytes and kb_path.stat().st_ino == orig_ino
-
-    (install_root / "docker.log").unlink()
-    _write_sqlite_meta_db(terms_path, "metadata", old_c)
-    _write_sqlite_meta_db(kb_path, "kb_metadata", other_c)
-    cross_bytes, cross_ino = kb_path.read_bytes(), kb_path.stat().st_ino
-    res_block = run_setup(install_root, env={**base_env, "STUB_LEGACY_API_KB_VERIFY_FAIL": "0"})
-    assert res_block.returncode == 1
-    assert all(x in res_block.stderr for x in (old_c[:12], other_c[:12], pinned[:12]))
-    assert "together" in res_block.stderr.lower() and "refresh-data" not in res_block.stderr.lower()
-    assert all(tok not in docker_log(install_root) for tok in ("wuwaterm-builder verify-kb", "refresh-data", "build-kb", "up -d"))
-    assert kb_path.read_bytes() == cross_bytes and kb_path.stat().st_ino == cross_ino
-
-    (install_root / "docker.log").unlink()
-    _write_sqlite_meta_db(terms_path, "metadata", pinned)
-    _write_sqlite_meta_db(kb_path, "kb_metadata", old_c)
-    (data / "wutheringdata").mkdir()
-    assert run_setup(install_root, env={**base_env, "STUB_LEGACY_API_KB_VERIFY_FAIL": "0", "STUB_KB_BUILD_CONTENT": "legacy-rebuilt-kb"}).returncode == 0
-    assert "wuwaterm-builder build-kb --atomic" in docker_log(install_root)
-    assert kb_path.read_text(encoding="utf-8").strip() == "legacy-rebuilt-kb"
-
-    kb_path.unlink()
-    (data / "wutheringdata").rmdir()
-    for term_commit, expected_err in ((old_c, old_c[:12]), ("unknown", "exit 1")):
-        (install_root / "docker.log").unlink()
-        _write_sqlite_meta_db(terms_path, "metadata", term_commit)
-        r = run_setup(install_root, env=base_env)
-        assert r.returncode == 1 and expected_err in r.stderr
-        assert "refresh-data" not in docker_log(install_root) and "build-kb" not in docker_log(install_root)
-    (install_root / "docker.log").unlink()
-    _write_sqlite_meta_db(terms_path, "metadata", pinned)
-    assert run_setup(install_root, env={**base_env, "STUB_KB_BUILD_CONTENT": "legacy-initial-kb"}).returncode == 0
-    assert "wuwaterm-builder refresh-data" in docker_log(install_root) and kb_path.read_text(encoding="utf-8").strip() == "legacy-initial-kb"
-
-    (install_root / "docker.log").unlink()
-    _write_sqlite_meta_db(terms_path, "metadata", old_c)
-    _write_sqlite_meta_db(kb_path, "kb_metadata", other_c)
-    fb_bytes, fb_ino = kb_path.read_bytes(), kb_path.stat().st_ino
-    r5 = run_setup(install_root, env={**base_env, "STUB_API_KB_VERIFY_EXIT": "1", "STUB_BUILDER_KB_VERIFY_EXIT": "2", "STUB_KB_EXISTING_VERIFY_FAIL": "0"})
-    assert r5.returncode == 1 and all(x in r5.stderr for x in (old_c[:12], other_c[:12], pinned[:12]))
-    assert "wuwaterm-builder verify-kb" in docker_log(install_root)
-    assert all(tok not in docker_log(install_root) for tok in ("refresh-data", "build-kb", "up -d"))
-    assert kb_path.read_bytes() == fb_bytes and kb_path.stat().st_ino == fb_ino
-
-
-def test_legacy_inline_checks_read_uncheckpointed_wal_from_terms_db(install_root):
-    import sqlite3
-    import sys
-    from wuwaterm.constants import get_source_profile
-
-    pinned = get_source_profile("arikatsu").pinned_commit
-    old_c = "aaaa111122223333444455556666777788889999"
-    data = _seed_kb(install_root, terms_text=None)
-    terms_path, kb_path = data / "terms.db", data / "knowledge.db"
-    with sqlite3.connect(terms_path) as init_conn:
-        init_conn.execute("PRAGMA journal_mode=WAL;")
-        init_conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        init_conn.execute("INSERT INTO metadata(key, value) VALUES ('source_commit', ?)", (old_c,))
-        init_conn.commit()
-        init_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-
-    wal_writer = sqlite3.connect(terms_path)
-    try:
-        wal_writer.execute("PRAGMA wal_autocheckpoint = 0;")
-        wal_writer.execute("UPDATE metadata SET value = ? WHERE key = 'source_commit'", (pinned,))
-        wal_writer.commit()
-        assert (data / "terms.db-wal").is_file() and (data / "terms.db-wal").stat().st_size > 0
-        with sqlite3.connect(f"{terms_path.resolve().as_uri()}?mode=ro&immutable=1", uri=True) as imm:
-            assert imm.execute("SELECT value FROM metadata WHERE key = 'source_commit'").fetchone()[0] == old_c
-        inline_env = {
-            "STUB_API_KB_VERIFY_EXIT": "2", "STUB_CHECK_TERMS_SOURCE_EXIT": "2",
-            "STUB_EXEC_INLINE_PY": "1", "STUB_PYTHON": sys.executable, "STUB_REPO_SRC": str(ROOT / "src"),
-        }
-        _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
-        assert run_setup(install_root, env=inline_env).returncode == 0
-        assert "wuwaterm-builder" not in docker_log(install_root)
-        kb_path.unlink()
-        (install_root / "docker.log").unlink()
-        assert run_setup(install_root, env={**inline_env, "STUB_KB_BUILD_CONTENT": "wal-rebuilt-kb"}).returncode == 0
-        assert "wuwaterm-builder build-kb --atomic" in docker_log(install_root)
-        assert kb_path.read_text(encoding="utf-8").strip() == "wal-rebuilt-kb"
-    finally:
-        wal_writer.close()
 
 
 def test_builder_fallback_aborts_immediately_when_local_builder_build_fails(install_root):

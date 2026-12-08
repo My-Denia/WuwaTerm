@@ -30,7 +30,6 @@ import pytest
 from _deploy_harness import (
     ALT_IMAGE as API_ALT_IMAGE,
     API_ROLLBACK_REF,
-    BOT_ROLLBACK_REF,
     FULL_JOURNAL as JOURNAL_RELPATH,
     NEW_IMAGE,
     OLD_COMMIT,
@@ -168,11 +167,10 @@ def adopt_release_commit(host: Host) -> str:
 
 @pytest.fixture()
 def full_host(tmp_path):
-    """The migrated release layout, with the per-surface fake daemon."""
+    """The release layout with an adopted release commit and per-surface fake daemon."""
     host = Host(tmp_path)
-    assert host.migrate().returncode == 0
+    host.setup_release_layout()
     adopt_release_commit(host)
-    _surface(host.base, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
     _surface(host.base, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
     return host
 
@@ -187,7 +185,6 @@ def _plant_rollback_state(
     api_id: str = OLD_IMAGE,
     running_image: str = NEW_IMAGE,
     running_ref: str | None = None,
-    bot_running: bool = False,
     promote_db: bool = True,
 ) -> bytes:
     old_bytes = (base / "data" / "terms.db").read_bytes()
@@ -199,10 +196,7 @@ def _plant_rollback_state(
     if promote_db:
         (base / "data" / "terms.db").write_bytes(new_bytes)
     ref = running_ref or f"wuwaterm-runtime:{commit}"
-    _surface(base, "bot", image=running_image if bot_running else OLD_IMAGE,
-             ref=ref if bot_running else OLD_REF, running=bot_running)
     _surface(base, "api", image=running_image, ref=ref, running=True)
-    (base / f"tag-{BOT_ROLLBACK_REF}").write_text(f"{OLD_IMAGE}\n", encoding="ascii")
     (base / f"tag-{API_ROLLBACK_REF}").write_text(f"{api_id}\n", encoding="ascii")
     _plant(
         base,
@@ -215,10 +209,7 @@ def _plant_rollback_state(
             source_commit=commit,
             new_db_sha=hashlib.sha256(new_bytes).hexdigest() if promote_db else "0" * 64,
             candidate_rel=f"data/candidates/terms.{TXN}.db",
-            bot_id=OLD_IMAGE if api_id != OLD_IMAGE else None,
-            bot_ref=OLD_REF if api_id != OLD_IMAGE else None,
             api_id=api_id,
-            bot_running=False,
             api_running=True,
         ),
     )
@@ -335,17 +326,15 @@ def test_a_rollback_keeps_current_on_the_serving_release(full_host):
     assert (base / "data" / "terms.db").read_bytes() == old_bytes
     assert (base / ".deploy_commit").read_text(encoding="ascii") == f"{old_pointer}\n"
     assert not (base / JOURNAL_RELPATH).exists()
-    assert (base / "bot-image").read_text(encoding="ascii").strip() == OLD_IMAGE
     assert (base / "api-image").read_text(encoding="ascii").strip() == OLD_IMAGE
     assert "r1 is current" in result.stdout
 
 
 @pytest.fixture()
-def migrated_host(tmp_path):
-    """The release layout as `migrate-layout.sh` left it."""
+def unadopted_host(tmp_path):
+    """Release layout whose pointer still names an earlier pre-release commit."""
     host = Host(tmp_path)
-    assert host.migrate().returncode == 0
-    _surface(host.base, "bot", image=OLD_IMAGE, ref=OLD_REF, running=False)
+    host.setup_release_layout()
     _surface(host.base, "api", image=OLD_IMAGE, ref=OLD_REF, running=True)
     return host
 
@@ -361,28 +350,21 @@ def _assert_the_marker_leads_the_pointer(host: Host) -> None:
     )
 
 
-@pytest.mark.parametrize("layout", ["full_host", "migrated_host"])
+@pytest.mark.parametrize("layout", ["full_host", "unadopted_host"])
 def test_a_per_surface_old_binding_is_settled_without_moving_current(
     request, layout
 ):
-    """One image per manifest cannot re-express a host that ran two old ones.
+    """Recovery restores the recorded API binding and settles `current` honestly.
 
-    The bot was stopped on the image its commit's manifest records and the API
-    was serving a different, older one - a state a hand-recovered host really
-    has. Recovery restores each recorded image and verifies that binding step by
-    step, so the single-image `published` prover never has to re-express it.
-
-    The two layouts differ in what `current` can be asked: on an aligned host
-    the release r1 carries the commit the pointer names and the link needs no
-    change at all; after a migration r1's marker is the in-place HEAD, so no
-    release's source corresponds to the restored commit and the settlement says
-    that instead of inventing one. Both are a completed recovery with the link
-    where it was, and both stay that way when the command is repeated.
+    On an aligned host, release r1 carries the commit the pointer names and the
+    link needs no change; when r1's marker leads the pointer, no release's
+    source corresponds to the restored commit and the settlement says so instead
+    of guessing.
     """
 
     host = request.getfixturevalue(layout)
     base = host.base
-    if layout == "migrated_host":
+    if layout == "unadopted_host":
         _assert_the_marker_leads_the_pointer(host)
         old_pointer = OLD_COMMIT
     else:
@@ -410,9 +392,7 @@ def test_a_per_surface_old_binding_is_settled_without_moving_current(
     assert not (base / JOURNAL_RELPATH).exists()
     assert (base / ".deploy_commit").read_text(encoding="ascii") == f"{old_pointer}\n"
     assert (base / "data" / "terms.db").read_bytes() == old_bytes
-    assert (base / "bot-image").read_text(encoding="ascii").strip() == OLD_IMAGE
     assert (base / "api-image").read_text(encoding="ascii").strip() == API_ALT_IMAGE
-    assert (base / "bot-running").read_text(encoding="ascii").strip() == "false"
     assert (base / "api-running").read_text(encoding="ascii").strip() == "true"
     if layout == "full_host":
         # The link already names the commit the rollback restored.
@@ -518,23 +498,19 @@ def test_an_old_side_restore_does_not_authorize_the_candidate(full_host):
     old_db = (base / "data" / "terms.db").read_bytes()
     # What the host was serving when the retry began: the binding it records as
     # its previous one, and therefore the one a restore has to put back.
-    served_bot = (base / "bot-image").read_text(encoding="ascii").strip()
     served_api = (base / "api-image").read_text(encoding="ascii").strip()
     retry_the_same_commit_and_kill_after_promotion(host, commit)
-    # The retry stopped both surfaces and promoted the database before it died.
-    assert (base / "bot-running").read_text(encoding="ascii").strip() == "false"
+    # The retry stopped the API surface and promoted the database before it died.
     assert (base / "api-running").read_text(encoding="ascii").strip() == "false"
     starts = surface_starts(base / "docker.log")
 
     result = recover(host, release, "--recover-full")
 
     assert result.returncode != 0, result.stdout + result.stderr
-    # The old binding really came back: the surfaces the retry stopped run
-    # again, on the images the retry recorded, with the database it backed up.
+    # The old binding really came back: the API surface the retry stopped runs
+    # again, on the image the retry recorded, with the database it backed up.
     assert (base / "data" / "terms.db").read_bytes() == old_db
-    assert (base / "bot-image").read_text(encoding="ascii").strip() == served_bot
     assert (base / "api-image").read_text(encoding="ascii").strip() == served_api
-    assert (base / "bot-running").read_text(encoding="ascii").strip() == "false"
     assert (base / "api-running").read_text(encoding="ascii").strip() == "true"
     assert surface_starts(base / "docker.log") > starts
     assert (base / ".deploy_commit").read_text(encoding="ascii") == f"{commit}\n"
@@ -561,25 +537,19 @@ def test_an_old_side_restore_does_not_authorize_the_candidate(full_host):
     assert "rolled back" not in settled.stderr
 
 
-def test_a_migrated_full_rollback_reports_success_without_switching_current(
-    migrated_host,
+def test_an_unadopted_full_rollback_reports_success_without_switching_current(
+    unadopted_host,
 ):
-    """The pointer names a commit no release's source carries.
+    """The pointer names an earlier commit no release's source carries."""
 
-    The migration never rewrites the pointer, so a full rollback restores the
-    commit that was deployed in place. There is no checkout to switch to, and
-    the recovery did restore the host; naming the absent correspondence and
-    leaving `current` alone is the honest outcome.
-    """
-
-    host = migrated_host
+    host = unadopted_host
     base = host.base
     _assert_the_marker_leads_the_pointer(host)
     commit = push_tool_change(host)
     assert create_release(host, commit) == "r2"
     release = base / "releases" / "r2"
     old_bytes = _plant_rollback_state(
-        base, release, old_pointer=OLD_COMMIT, commit=commit, phase="started", bot_running=True
+        base, release, old_pointer=OLD_COMMIT, commit=commit, phase="started"
     )
 
     result = recover(host, release, "--recover-full")
@@ -595,9 +565,9 @@ def test_a_migrated_full_rollback_reports_success_without_switching_current(
 
 
 @pytest.fixture()
-def migrated_runtime_host(tmp_path):
+def unadopted_runtime_host(tmp_path):
     host = Host(tmp_path, runtime=True)
-    assert host.migrate().returncode == 0
+    host.setup_release_layout()
     return host
 
 
@@ -614,8 +584,8 @@ def _run_runtime_failure(host: Host) -> None:
     assert current_target(host.base) == "releases/r1"
 
 
-def test_a_migrated_runtime_rollback_reports_success_without_switching_current(migrated_runtime_host):
-    host = migrated_runtime_host
+def test_an_unadopted_runtime_rollback_reports_success_without_switching_current(unadopted_runtime_host):
+    host = unadopted_runtime_host
     base = host.base
     _assert_the_marker_leads_the_pointer(host)
     _run_runtime_failure(host)
@@ -673,7 +643,7 @@ def test_an_open_runtime_transaction_is_not_settled_by_the_full_entry(runtime_ho
 @pytest.fixture()
 def runtime_host(tmp_path):
     host = Host(tmp_path, runtime=True)
-    assert host.migrate().returncode == 0
+    host.setup_release_layout()
     return host
 
 

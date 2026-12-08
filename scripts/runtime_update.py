@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# WUWATERM-LEGACY-ADMISSION-FINGERPRINT: v2
 """Transactional runtime-only updater for the serving container.
 
 This path deliberately keeps ``data/terms.db`` out of the transaction. It
@@ -70,7 +69,6 @@ JOURNAL_SCHEMA_VERSION = 1
 RUNTIME_BACKUP_SENTINEL = "none"
 SERVICES = ("wuwaterm-api",)
 CONTAINERS = {"wuwaterm-api": "wuwaterm-api"}
-LEGACY_BOT_CONTAINER = "wuwaterm-bot"
 _SURFACE_RUNNING_KEYS = {"wuwaterm-api": "old_api_running"}
 JOURNAL_KEYS = {
     "schema_version",
@@ -87,15 +85,12 @@ JOURNAL_KEYS = {
     "old_manifest_path",
     "old_image_ref",
     "old_image_id",
-    "old_bot_present",
-    "old_bot_running",
     "old_api_running",
     "rollback_image_ref",
     "db_sha256",
     "db_stat",
     "tool_hash",
 }
-LEGACY_JOURNAL_KEYS = JOURNAL_KEYS - {"old_bot_present"}
 DUAL_DB_JOURNAL_KEYS = JOURNAL_KEYS | {"knowledge_db"}
 KB_JOURNAL_KEYS = frozenset({"path", "sha256", "stat", "terms_db_revision", "active"})
 _CONTAINER_KB_PROBE_SCRIPT = """
@@ -295,7 +290,7 @@ def _is_sha256(value: object) -> bool:
 def _load_journal(path: Path | None = None) -> dict[str, Any]:
     path = _journal_path() if path is None else path
     payload = load_json_dict(path, RuntimeUpdateError, "invalid_journal", encoding="ascii")
-    if set(payload) not in (JOURNAL_KEYS, LEGACY_JOURNAL_KEYS, DUAL_DB_JOURNAL_KEYS):
+    if set(payload) not in (JOURNAL_KEYS, DUAL_DB_JOURNAL_KEYS):
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["schema_version"]) is not int or payload["schema_version"] != JOURNAL_SCHEMA_VERSION:
         raise RuntimeUpdateError("invalid_journal")
@@ -329,13 +324,8 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
         raise RuntimeUpdateError("invalid_journal")
     _image_id(payload["old_image_id"])
     _image_id(payload["target_image_id"])
-    if type(payload["old_bot_running"]) is not bool or type(payload["old_api_running"]) is not bool:
+    if type(payload["old_api_running"]) is not bool:
         raise RuntimeUpdateError("invalid_journal")
-    if "old_bot_present" in payload:
-        if type(payload["old_bot_present"]) is not bool:
-            raise RuntimeUpdateError("invalid_journal")
-        if payload["old_bot_running"] and not payload["old_bot_present"]:
-            raise RuntimeUpdateError("invalid_journal")
     if type(payload["target_image_digest"]) is not str or not payload["target_image_digest"]:
         raise RuntimeUpdateError("invalid_journal")
     if not _is_sha256(payload["db_sha256"]) or not is_valid_stat_dict(payload["db_stat"]):
@@ -526,29 +516,7 @@ def _present_surfaces() -> dict[str, bool]:
     return {service: _surface_state(CONTAINERS[service]) is not None for service in SERVICES}
 
 
-def _preflight_legacy_bot() -> bool:
-    bot_state = _surface_state(LEGACY_BOT_CONTAINER)
-    if bot_state is None:
-        return False
-    if bot_state[0]:
-        print(
-            "refusing runtime-only deployment: legacy wuwaterm-bot container is "
-            "running; stop it and migrate to standalone WuwaTerm-Telegram "
-            "(https://github.com/My-Denia/WuwaTerm-Telegram) before upgrading.",
-            file=sys.stderr,
-        )
-        raise RuntimeUpdateError("legacy_bot_running")
-    _human(
-        "note: stopped legacy wuwaterm-bot container detected; leaving it "
-        "untouched while upgrading wuwaterm-api "
-        "(you can remove it manually with: docker rm wuwaterm-bot)"
-    )
-    return True
-
-
-def _recorded_presence(journal: dict[str, Any]) -> dict[str, bool]:
-    if "old_bot_present" not in journal or journal["old_bot_running"]:
-        raise RuntimeUpdateError("recovery_tool_mismatch")
+def _recorded_presence(_journal: dict[str, Any]) -> dict[str, bool]:
     return {"wuwaterm-api": True}
 
 
@@ -755,8 +723,6 @@ def _journal_from_preflight(
     old_manifest: dict[str, Any],
     db_snapshot: DataIdentity,
     kb_active: bool,
-    old_bot_present: bool,
-    old_bot_running: bool,
     old_api_running: bool,
     target_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -796,8 +762,6 @@ def _journal_from_preflight(
         "old_manifest_path": f".deployments/{old_pointer}.json",
         "old_image_ref": old_ref,
         "old_image_id": old_image_id,
-        "old_bot_present": old_bot_present,
-        "old_bot_running": old_bot_running,
         "old_api_running": old_api_running,
         "rollback_image_ref": f"wuwaterm-runtime:rollback-runtime-{transaction_id}",
         "db_sha256": db_snapshot.terms_sha256,
@@ -1179,7 +1143,6 @@ def _new_deployment() -> int:
         existing = _load_journal()
         if existing["status"] in {"active", "unresolved"}:
             raise RuntimeUpdateError("recovery_required")
-    legacy_bot_present = _preflight_legacy_bot()
     if _idempotent_target(source_commit, terms_snapshot, pointer):
         return 0
 
@@ -1242,8 +1205,6 @@ def _new_deployment() -> int:
         old_manifest=old_manifest,
         db_snapshot=db_snapshot,
         kb_active=kb_active,
-        old_bot_present=legacy_bot_present,
-        old_bot_running=False,
         old_api_running=running["wuwaterm-api"],
         target_manifest=target_manifest,
     )
@@ -1332,8 +1293,6 @@ def _recovery() -> str:
     journal = _load_journal()
     if journal["status"] == "rolled_back":
         raise RuntimeUpdateError("no_recovery_needed")
-    if "old_bot_present" not in journal or journal["old_bot_running"]:
-        raise RuntimeUpdateError("recovery_tool_mismatch")
     if _run_output(["git", "status", "--porcelain", "--untracked-files=all"], allow_empty=True):
         raise RuntimeUpdateError("dirty_checkout")
     if _commit(_run_output(["git", "rev-parse", "HEAD"])) != journal["source_commit"]:

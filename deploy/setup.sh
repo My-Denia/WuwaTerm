@@ -567,101 +567,13 @@ reject_kb_destination_sidecars() {
     fi
 }
 
-# Pure-stdlib source_commit parity check inside an existing container image
-# (used when an older published image such as v0.17.0 lacks --require-source-commit).
-# Opens terms.db with mode=ro (no immutable=1) so uncheckpointed WAL commits are visible,
-# and opens knowledge.db with mode=ro&immutable=1 (sidecars are already rejected).
-verify_kb_source_parity_via_service() {
-    kb_parity_service=$1
-    compose run --rm -T --no-deps --entrypoint python "$kb_parity_service" -c '
-import pathlib, re, sqlite3, sys
-pat = re.compile(r"^[0-9a-f]{40}$")
-def read_commit(p, table, label, immutable):
-    path = pathlib.Path(p)
-    if not path.is_file():
-        raise RuntimeError(f"{label} does not exist: {p}")
-    uri = f"{path.resolve().as_uri()}?mode=ro"
-    if immutable:
-        uri += "&immutable=1"
-    conn = sqlite3.connect(uri, uri=True)
-    try:
-        conn.execute("PRAGMA query_only = ON;")
-        row = conn.execute(f"SELECT value FROM {table} WHERE key = ?", ("source_commit",)).fetchone()
-    finally:
-        conn.close()
-    val = row[0] if row is not None else None
-    if not isinstance(val, str) or not pat.fullmatch(val):
-        raise RuntimeError(f"{label} source_commit is invalid: {val!r}")
-    return val
-try:
-    tc = read_commit(sys.argv[1], "metadata", "terms.db", False)
-    kc = read_commit(sys.argv[2], "kb_metadata", "knowledge.db", True)
-except Exception as exc:
-    print(f"knowledge source_commit check failed: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-if tc != kc:
-    print(f"knowledge source_commit mismatch: terms.db={tc[:12]}, knowledge.db={kc[:12]}", file=sys.stderr)
-    raise SystemExit(1)
-' /app/data/terms.db "/app/$kb_relpath"
-}
-
-# Pre-build terms.db source_commit vs builder pinned commit check inside an
-# older builder image (such as v0.17.0) that lacks --check-terms-source.
-# Opens terms.db with mode=ro (no immutable=1) so uncheckpointed WAL commits are visible.
-# Exits 0 on match, 3 on source mismatch, 1 on missing/invalid metadata or error.
-check_terms_source_via_builder_inline() {
-    compose run --rm -T --no-deps --entrypoint python wuwaterm-builder -c '
-import pathlib, re, sqlite3, sys
-from wuwaterm.constants import get_source_profile
-pat = re.compile(r"^[0-9a-f]{40}$")
-try:
-    profile = get_source_profile()
-    pinned = profile.pinned_commit
-    if not isinstance(pinned, str) or not pat.fullmatch(pinned):
-        raise RuntimeError(f"source profile {profile.name} pinned_commit is invalid: {pinned!r}")
-    path = pathlib.Path(sys.argv[1])
-    if not path.is_file():
-        raise RuntimeError(f"terms database does not exist: {path}")
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        conn.execute("PRAGMA query_only = ON;")
-        row = conn.execute("SELECT value FROM metadata WHERE key = ?", ("source_commit",)).fetchone()
-    finally:
-        conn.close()
-    val = row[0] if row is not None else None
-    if not isinstance(val, str) or not pat.fullmatch(val):
-        raise RuntimeError(f"terms database source_commit is invalid: {val!r}")
-except Exception as exc:
-    print(f"terms source check failed: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-if val != pinned:
-    print(f"terms source check failed: terms.db={val[:12]}, pinned={pinned[:12]} (profile={profile.name})", file=sys.stderr)
-    raise SystemExit(3)
-' /app/data/terms.db
-}
-
-# Fallback existing-KB verification via wuwaterm-builder, enforcing source_commit
-# parity on both current and legacy (v0.17.0) builder images.
+# Verify an existing companion knowledge.db via wuwaterm-builder.
 # Callers must run ensure_builder_image beforehand (outside any `if` condition
 # so POSIX `set -e` cannot be masked).
 verify_existing_kb_via_builder() {
-    builder_verify_rc=0
     compose run --rm -T --no-deps --entrypoint python wuwaterm-builder \
         scripts/verify_knowledge_db.py "/app/$kb_relpath" \
-        --terms-db /app/data/terms.db --require-source-commit \
-        || builder_verify_rc=$?
-    if [ "$builder_verify_rc" -eq 0 ]; then
-        return 0
-    fi
-    if [ "$builder_verify_rc" -eq 2 ]; then
-        compose run --rm \
-            -e WUWATERM_DB_PATH=/app/data/terms.db \
-            -e "WUWATERM_KNOWLEDGE_DB_PATH=/app/$kb_relpath" \
-            wuwaterm-builder verify-kb \
-            && verify_kb_source_parity_via_service wuwaterm-builder
-        return $?
-    fi
-    return 1
+        --terms-db /app/data/terms.db --require-source-commit
 }
 
 build_data() {
@@ -703,24 +615,13 @@ build_data() {
             printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
             return 0
         fi
-            if [ "$api_verify_rc" -eq 2 ] && compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
-                scripts/verify_knowledge_db.py "/app/$kb_relpath" \
-                --terms-db /app/data/terms.db; then
-                if verify_kb_source_parity_via_service wuwaterm-api; then
-                    printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
-                    return 0
-                fi
-                printf 'setup: %s failed source_commit verification against data/terms.db; rebuilding it.\n' "$kb_relpath"
-                ensure_builder_image
-            else
-                printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
-                ensure_builder_image
-                if verify_existing_kb_via_builder; then
-                    printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
-                    return 0
-                fi
-                printf 'setup: %s failed verification against data/terms.db; rebuilding it.\n' "$kb_relpath"
-            fi
+        printf 'setup: %s was not verified by the API image; falling back to builder verification.\n' "$kb_relpath"
+        ensure_builder_image
+        if verify_existing_kb_via_builder; then
+            printf 'setup: %s already present and verified against data/terms.db; keeping it.\n' "$kb_relpath"
+            return 0
+        fi
+        printf 'setup: %s failed verification against data/terms.db; rebuilding it.\n' "$kb_relpath"
     else
         printf 'setup: %s is missing; building companion knowledge database against data/terms.db.\n' "$kb_relpath"
         ensure_builder_image
@@ -729,10 +630,6 @@ build_data() {
     compose run --rm -T --no-deps --entrypoint python wuwaterm-builder \
         scripts/verify_knowledge_db.py --check-terms-source /app/data/terms.db \
         || terms_source_rc=$?
-    if [ "$terms_source_rc" -eq 2 ]; then
-        terms_source_rc=0
-        check_terms_source_via_builder_inline || terms_source_rc=$?
-    fi
     if [ "$terms_source_rc" -eq 3 ]; then
         fail "data/terms.db was built from a different upstream data commit than this builder's pinned source; refusing to download upstream data or rebuild $kb_relpath. Update both data/terms.db and $kb_relpath together (for example with deploy/vps-update.sh or the coordinated Upgrade steps in docs/self-hosting.md)"
     elif [ "$terms_source_rc" -ne 0 ]; then
@@ -1156,17 +1053,14 @@ write_telegram_http_env() {
     write_env_atomic "$1" write_telegram_http_env_body
 }
 
-# Detect legacy inline bot or unmanaged standalone Telegram containers before
-# any destructive action. Only a container explicitly labeled
-# org.wuwaterm.managed-by=setup.sh may be replaced by this script; existing
-# Compose-managed or manually started Telegram containers fail closed so an
-# operator deployment is never deleted and two pollers never race on one token.
+# Detect unmanaged standalone Telegram containers before any destructive action.
+# Only a container explicitly labeled org.wuwaterm.managed-by=setup.sh may be
+# replaced by this script; existing Compose-managed or manually started
+# Telegram containers fail closed so an operator deployment is never deleted and
+# two pollers never race on one token.
 preflight_telegram_containers() {
     [ "$with_telegram" = 1 ] || return 0
     [ -z "$telegram_dir" ] || return 0
-    if [ "$(container_state wuwaterm-bot)" = running ]; then
-        fail "deprecated inline bot (wuwaterm-bot) is running; stop it first (docker stop wuwaterm-bot) before starting wuwaterm-telegram"
-    fi
     if ! tg_compose_ids=$(docker ps -aq --filter label=com.docker.compose.service=wuwaterm-telegram 2>&1); then
         fail "could not inspect existing Compose-managed wuwaterm-telegram containers via docker ps: $tg_compose_ids"
     fi
@@ -1307,10 +1201,6 @@ install_telegram() {
         printf '\nsetup: the Telegram bot is the standalone product %s,\n' "$telegram_product_repo"
         printf 'setup: release %s. This checkout starts no bot in --telegram-dir mode.\n' "$telegram_product_release"
         print_telegram_steps "$wheel" "$where" "$prepared"
-        if [ "$(container_state wuwaterm-bot)" = running ]; then
-            printf 'setup: the deprecated inline bot is running here; stop it before the product\n'
-            printf 'setup: polls the same token: docker stop wuwaterm-bot\n'
-        fi
         return 0
     fi
     preflight_telegram_containers
@@ -1629,251 +1519,6 @@ web_db_dir() {
     printf '%s' "$db_dir"
 }
 
-# Docker 29 answers a missing container with `Error: no such object: ...`
-# where earlier releases printed `No such object`, so the phrase is compared
-# without respect to case. Only a proven absence passes; a permission, daemon
-# or connection failure contains neither phrase and still stops the migration.
-docker_reports_missing_object() {
-    dmo_text=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-    case "$dmo_text" in
-        *"no such object"*|*"no such container"*) return 0 ;;
-    esac
-    return 1
-}
-
-stop_web_container() {
-    web_inspect=$(docker inspect -f '{{.State.Status}}' wuwaterm-web 2>&1) && {
-        docker rm -f wuwaterm-web >/dev/null 2>&1 \
-            || fail "could not stop existing wuwaterm-web container before migrating the Web admission database"
-        return 0
-    }
-    if docker_reports_missing_object "$web_inspect"; then
-        return 0
-    fi
-    fail "could not inspect wuwaterm-web state before migrating the Web admission database: $web_inspect"
-}
-
-classify_web_db_file() {
-    python3 - "$1" <<'PY'
-import sqlite3
-import sys
-
-path = sys.argv[1]
-expected_columns = [
-    "id",
-    "second_key",
-    "minute_key",
-    "day_key",
-    "upstream_used",
-    "translation_minute_used",
-    "terms_used",
-    "translation_used",
-    "character_used",
-    "meta_used",
-    "review_used",
-]
-
-try:
-    with open(path, "rb") as handle:
-        if handle.read(16) != b"SQLite format 3\x00":
-            print("unknown")
-            raise SystemExit(0)
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        app_id = conn.execute("PRAGMA application_id").fetchone()[0]
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        quick = conn.execute("PRAGMA quick_check(1)").fetchone()
-        if not quick or quick[0] != "ok":
-            print("unknown")
-            raise SystemExit(0)
-        if app_id == 0x5755544E and version == 1:
-            row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tm_schema'"
-            ).fetchone()
-            print("tm" if row else "unknown")
-            raise SystemExit(0)
-        if app_id == 0x5755544D and version == 1:
-            cols = [row[1] for row in conn.execute("PRAGMA table_info(shared_pool)").fetchall()]
-            print("pool" if cols == expected_columns else "unknown")
-            raise SystemExit(0)
-        print("unknown")
-    finally:
-        conn.close()
-except (OSError, sqlite3.DatabaseError):
-    print("unknown")
-PY
-}
-
-pool_dbs_identical() {
-    python3 - "$1" "$2" <<'PY'
-from pathlib import Path
-import sqlite3
-import sys
-
-left_path, right_path = sys.argv[1], sys.argv[2]
-query = (
-    "SELECT id, second_key, minute_key, day_key, upstream_used, "
-    "translation_minute_used, terms_used, translation_used, "
-    "character_used, meta_used, review_used FROM shared_pool ORDER BY id ASC"
-)
-
-def read_rows(path: str) -> list[tuple[int, ...]]:
-    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        return conn.execute(query).fetchall()
-    finally:
-        conn.close()
-
-try:
-    if read_rows(left_path) == read_rows(right_path):
-        raise SystemExit(0)
-except sqlite3.DatabaseError:
-    pass
-raise SystemExit(1)
-PY
-}
-
-backup_legacy_pool_db() {
-    src_db=$1
-    dst_db=$2
-    tmp_db="$dst_db.tmp.$$"
-    rm -f "$tmp_db"
-    if ! python3 - "$src_db" "$tmp_db" <<'PY'
-import os
-import sqlite3
-import sys
-
-src_path, dst_path = sys.argv[1], sys.argv[2]
-fd = os.open(dst_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-os.close(fd)
-src = sqlite3.connect(src_path)
-dst = sqlite3.connect(dst_path)
-try:
-    src.backup(dst)
-    dst.commit()
-finally:
-    dst.close()
-    src.close()
-os.chmod(dst_path, 0o600)
-PY
-    then
-        rm -f "$tmp_db"
-        fail "could not create SQLite backup from $src_db to $dst_db"
-    fi
-    [ "$(classify_web_db_file "$tmp_db")" = "pool" ] || {
-        rm -f "$tmp_db"
-        fail "verified SQLite backup $tmp_db did not pass admission pool schema check"
-    }
-    mv -f "$tmp_db" "$dst_db" || {
-        rm -f "$tmp_db"
-        fail "could not finalize $dst_db"
-    }
-    chmod 600 "$dst_db"
-}
-
-rewrite_web_env_pool_path() {
-    web_env_file=$1
-    new_pool_path=$2
-    tmp_env="$web_env_file.tmp.$$"
-    set_env_key_atomic "$web_env_file" WUWATERM_LOCAL_DB_PATH "$new_pool_path" "$tmp_env"
-
-    effective_tmp=$(file_value "$tmp_env" WUWATERM_LOCAL_DB_PATH || true)
-    if [ "$effective_tmp" != "$new_pool_path" ] || [ "$(basename "$effective_tmp")" = "tm.sqlite3" ]; then
-        rm -f "$tmp_env"
-        fail "rewritten $web_env_file still resolves WUWATERM_LOCAL_DB_PATH to $effective_tmp"
-    fi
-
-    mv -f "$tmp_env" "$web_env_file" \
-        || { rm -f "$tmp_env"; fail "could not update WUWATERM_LOCAL_DB_PATH in $web_env_file"; }
-
-    effective_live=$(file_value "$web_env_file" WUWATERM_LOCAL_DB_PATH || true)
-    if [ "$effective_live" != "$new_pool_path" ] || [ "$(basename "$effective_live")" = "tm.sqlite3" ]; then
-        fail "effective WUWATERM_LOCAL_DB_PATH in $web_env_file resolved to $effective_live after rewrite"
-    fi
-}
-
-require_python3() {
-    command -v python3 >/dev/null 2>&1 || fail "$1"
-}
-
-cleanup_tm_files() {
-    rm -f "$1" "$1-wal" "$1-shm"
-}
-
-retire_identical_tm_pool() {
-    tm_f=$1
-    pool_f=$2
-    action_label=$3
-    [ "$(classify_web_db_file "$pool_f")" = "pool" ] \
-        || fail "refusing to $action_label: $pool_f is not a valid admission pool database"
-    pool_dbs_identical "$tm_f" "$pool_f" \
-        || fail "refusing to $action_label: $tm_f and $pool_f are both admission pool databases with different contents"
-    stop_web_container
-    pool_dbs_identical "$tm_f" "$pool_f" \
-        || fail "refusing to $action_label: $tm_f changed before container stopped and differs from $pool_f"
-    cleanup_tm_files "$tm_f"
-}
-
-# WuwaTerm-Web v0.7.0+ derives tm.sqlite3 as dirname(WUWATERM_LOCAL_DB_PATH)/tm.sqlite3.
-# Migrate legacy web.env/tm.sqlite3 admission pool databases to pool.sqlite3 safely.
-reconcile_web_pool_db_path() {
-    web_env_file=$1
-    data_dir=$2
-    local_db_path=$(file_value "$web_env_file" WUWATERM_LOCAL_DB_PATH || true)
-    [ -n "$local_db_path" ] || return 0
-    db_dir=$(web_db_dir "$web_env_file")
-    local_base=$(basename "$local_db_path")
-    new_pool_path="$db_dir/pool.sqlite3"
-    host_tm_file="$data_dir/tm.sqlite3"
-    host_pool_file="$data_dir/pool.sqlite3"
-
-    if [ "$local_base" != "tm.sqlite3" ]; then
-        [ -e "$host_tm_file" ] || return 0
-        require_python3 "python3 is required to inspect $host_tm_file"
-        tm_role=$(classify_web_db_file "$host_tm_file")
-        case "$tm_role" in
-            tm) return 0 ;;
-            pool)
-                [ "$local_base" = "pool.sqlite3" ] \
-                    || fail "refusing to delete legacy admission pool $host_tm_file while WUWATERM_LOCAL_DB_PATH points to custom $local_db_path; resolve the two databases manually before rerunning"
-                if [ -e "$host_pool_file" ]; then
-                    retire_identical_tm_pool "$host_tm_file" "$host_pool_file" "remove $host_tm_file"
-                else
-                    stop_web_container
-                    backup_legacy_pool_db "$host_tm_file" "$host_pool_file"
-                    cleanup_tm_files "$host_tm_file"
-                fi
-                printf 'setup: finished migrating leftover legacy %s to %s.\n' "$host_tm_file" "$host_pool_file"
-                return 0 ;;
-            *)
-                fail "refusing to touch unrecognized file $host_tm_file while WUWATERM_LOCAL_DB_PATH=$local_db_path" ;;
-        esac
-    fi
-
-    if [ -e "$host_tm_file" ] && [ -e "$host_pool_file" ]; then
-        require_python3 "python3 is required to inspect $host_tm_file and $host_pool_file"
-        [ "$(classify_web_db_file "$host_tm_file")" = "pool" ] \
-            || fail "refusing to remove $host_tm_file alongside $host_pool_file: not a legacy admission pool database"
-        retire_identical_tm_pool "$host_tm_file" "$host_pool_file" "migrate"
-    elif [ -e "$host_tm_file" ]; then
-        require_python3 "python3 is required to verify and migrate $host_tm_file before relocating WUWATERM_LOCAL_DB_PATH"
-        tm_role=$(classify_web_db_file "$host_tm_file")
-        [ "$tm_role" = "pool" ] \
-            || fail "refusing to migrate $host_tm_file to $host_pool_file (detected role: $tm_role); ensure it is a valid Web admission pool database or update WUWATERM_LOCAL_DB_PATH=$new_pool_path in $web_env_file manually"
-        stop_web_container
-        backup_legacy_pool_db "$host_tm_file" "$host_pool_file"
-        cleanup_tm_files "$host_tm_file"
-    elif [ -e "$host_pool_file" ]; then
-        require_python3 "python3 is required to verify $host_pool_file before updating WUWATERM_LOCAL_DB_PATH"
-        [ "$(classify_web_db_file "$host_pool_file")" = "pool" ] \
-            || fail "refusing to switch $web_env_file to $new_pool_path: $host_pool_file is not a valid admission pool database"
-    fi
-    rewrite_web_env_pool_path "$web_env_file" "$new_pool_path"
-
-    printf 'setup: relocated WUWATERM_LOCAL_DB_PATH in %s from %s to %s to avoid colliding with tm.sqlite3.\n' \
-        "$web_env_file" "$local_db_path" "$new_pool_path"
-}
-
 enable_web() {
     [ "$with_web" = 1 ] || return 0
     web_env="$code_root/state-web/web.env"
@@ -1911,7 +1556,6 @@ enable_web() {
     esac
     [ "${#edge_secret}" -ge 32 ] && [ "${#edge_secret}" -le 128 ] \
         || fail "WUWATERM_WEB_EDGE_SECRET in $web_env must be 32-128 characters; change it there and in the reverse proxy."
-    reconcile_web_pool_db_path "$web_env" "$data_dir"
     web_data_dir=$(web_db_dir "$web_env")
     case "$web_data_dir" in
         /app|/app/*)
@@ -2047,12 +1691,6 @@ print(
         printf 'telegram:     %s (standalone product)\n' "$product_state"
     else
         printf 'telegram:     not installed (standalone product)\n'
-    fi
-    bot_state=$(container_state wuwaterm-bot)
-    if [ -n "$bot_state" ]; then
-        printf 'legacy bot:   %s (deprecated inline bot)\n' "$bot_state"
-    else
-        printf 'legacy bot:   not installed\n'
     fi
     if [ -f "$code_root/state-web/web.env" ]; then
         web_state=$(container_state wuwaterm-web)
