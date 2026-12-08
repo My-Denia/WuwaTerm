@@ -477,7 +477,7 @@ class _TargetSurfaceLookup:
 
 
 class _ReviewIndex:
-    """Immutable cached review-v2 surface index and Aho-Corasick mention matcher."""
+    """Immutable cached review surface index and Aho-Corasick mention matcher."""
 
     __slots__ = (
         "surfaces",
@@ -849,72 +849,6 @@ def _ambiguous_mention_spans(
     ]
     admitted.sort(key=lambda item: (item.start, -item.end, item.source))
     return admitted
-
-
-def _collect_mentions(
-    source: str,
-    surfaces: dict[str, list[TermEntry]],
-    *,
-    eligible: Callable[[int, int, str, Sequence[TermEntry]], bool] | None = None,
-    allow_plural_inflection: bool = False,
-    excluded_sources: frozenset[str] = frozenset(),
-) -> list[_TermSpan]:
-    spans: list[_TermSpan] = []
-    for order, surface in enumerate(surfaces):
-        start = source.find(surface)
-        while start != -1:
-            end = start + len(surface)
-            # eligible is set only by review-v2. The default leaves the
-            # frozen v1 span set unchanged.
-            allowed = _ascii_word_boundaries_ok(source, start, end, surface)
-            if allowed and eligible is not None:
-                allowed = eligible(start, end, surface, surfaces[surface])
-            if allowed:
-                spans.append(
-                    _TermSpan(start=start, end=end, source=surface, order=order)
-                )
-            start = source.find(surface, start + 1)
-    if allow_plural_inflection:
-        # A legitimately plural English source still mentions its dictionary
-        # term: "Type-S Restoratives" is one mention of "Type-S Restorative".
-        # The span covers the inflected word while the mention keeps the
-        # dictionary surface, so candidates and mention identity are the
-        # singular ones. An exact surface already admitted at the same bounds
-        # wins, so an independent dictionary plural entry is never shadowed
-        # by another entry's synthesized plural.
-        exact_bounds = {(span.start, span.end) for span in spans}
-        for order, surface in enumerate(surfaces):
-            if surface in excluded_sources:
-                # Sentence locking removes an excluded ordinary word before
-                # selecting spans, so "It" is never inflected to "Its"; the
-                # review must not invent that plural mention either, or the
-                # possessive spends a finding the locked text never had.
-                continue
-            entries = surfaces[surface]
-            if not any(entry.en == surface for entry in entries):
-                continue
-            # Sentence locking admits the same bounded plural through
-            # plural_forms and nothing else, so review reads exactly the
-            # spellings the translator was told about. Reversing a plural here
-            # would invent mentions the lock set never had ("Mar" for the
-            # speaker "Mars", "Message" for "Messages") and spend findings on
-            # text the translator never referenced.
-            for inflected in plural_forms(surface):
-                start = source.find(inflected)
-                while start != -1:
-                    end = start + len(inflected)
-                    if (
-                        (start, end) not in exact_bounds
-                        and _ascii_word_boundaries_ok(source, start, end, inflected)
-                        and (eligible is None or eligible(start, end, surface, entries))
-                    ):
-                        spans.append(
-                            _TermSpan(
-                                start=start, end=end, source=surface, order=order
-                            )
-                        )
-                    start = source.find(inflected, start + 1)
-    return _select_non_overlapping_spans(spans)
 
 
 def _candidates_for(
@@ -2026,9 +1960,21 @@ def _review_pair_v1(
     target = _validate_side("target", target)
     direction = _validate_direction(direction)
     parsed_resolutions = tuple(_coerce_resolution(item) for item in resolutions)
-    dictionary = _dictionary_snapshot(service)
-    surfaces = _surface_index(service.entries())
-    mentions = _collect_mentions(source, surfaces)
+    if hasattr(service, "review_snapshot"):
+        snapshot = service.review_snapshot()
+        dictionary = ReviewDictionary(
+            schema_version=snapshot.metadata.get("schema_version"),
+            source_commit=snapshot.metadata.get("source_commit"),
+            term_count=snapshot.term_count,
+        )
+        review_index = _review_index_for(snapshot)
+    else:
+        dictionary = _dictionary_snapshot(service)
+        review_index = _ReviewIndex.build(
+            service.entries(), reference_only_sources=frozenset()
+        )
+    surfaces = review_index.surfaces
+    mentions = review_index.collect_mentions(source)
     source_sentences = _sentence_ranges(source)
     target_sentences = _sentence_ranges(target)
     used_target: set[tuple[int, int]] = set()

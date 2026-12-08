@@ -514,11 +514,6 @@ auto-translation are no longer implemented in WuwaTerm Core (removed after
 [My-Denia/WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) on
 top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
 [docs/telegram-behavior.md](telegram-behavior.md).
-7. Deliver reply or edit existing chunks with `send_with_flood_retry`.
-8. Telemetry outcomes via channel runtime counters.
-
-Channel path is always auto-detected direction; it does not accept command
-`--to` flags (`docs/telegram-behavior.md`).
 
 ### Paths that never call the LLM
 

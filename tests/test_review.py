@@ -20,10 +20,19 @@ from wuwaterm.review import (
     CHOICE_OFFICIAL_PAIR,
     RULE_SENTENCE_MEANING,
     RULE_TERM_PAIR,
+    RULE_VERSION,
     VERDICT_CONFLICT,
     VERDICT_NEEDS_REVIEW,
     VERDICT_NOT_EVALUATED,
     VERDICT_VERIFIED,
+    ReviewDictionary,
+    _TermSpan,
+    _ascii_word_boundaries_ok,
+    _candidates_for,
+    _coerce_resolution,
+    _finalize_review_report,
+    _index_resolutions_by_id,
+    _judge_mention,
     _next_unused,
     _sentence_ranges,
     mention_id,
@@ -592,3 +601,130 @@ def test_review_v1_still_reports_multi_character_cross_word_spans(sample_db):
         report = review_pair(service, source, "placeholder", "en")
         assert report.rule_version == "review-v1"
         assert term in {item.source_span.text for item in report.findings}
+
+
+def test_review_v1_cached_index_matches_bruteforce_parity(tmp_path):
+    records = (
+        TermRecord("item", "fixture", "echo", "echo", "声骸", "Echo"),
+        TermRecord("item", "fixture", "echo-set", "echo-set", "声骸套装", "Echo Set"),
+        TermRecord("core_term", "fixture", "reverb", "reverb", "回声", "Reverb"),
+        TermRecord("core_term", "fixture", "sound", "sound", "声", "Sound"),
+        TermRecord("resonator", "fixture", "jinhsi", "jinhsi", "今汐", "Jinhsi"),
+        TermRecord("resonator", "fixture", "xin-res", "xin-res", "心", "Hsin"),
+        TermRecord("speaker", "fixture", "xin-spk", "xin-spk", "心", "Sin"),
+        TermRecord("item", "fixture", "restorative", "restorative", "S型还原素", "Type-S Restorative"),
+        TermRecord("resonator", "fixture", "jia", "jia", "甲", "A"),
+        TermRecord("item", "fixture", "lower-echo", "lower-echo", "小写词", "echo"),
+        TermRecord("item", "fixture", "dup-echo", "dup-echo", "重复词", "Echo"),
+        TermRecord("item", "fixture", "multiline", "multiline", "换行\n词", "Multi\nLine"),
+    )
+    db_path = tmp_path / "parity-v1.db"
+    with connect(db_path) as conn:
+        initialize(conn)
+        conn.executemany(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            (("schema_version", "parity-schema"), ("source_commit", "parity-commit")),
+        )
+        insert_records(conn, records)
+        conn.commit()
+    service = TermService(db_path)
+
+    class StubWithoutSnapshot:
+        def metadata(self):
+            return service.metadata()
+
+        def term_count(self):
+            return service.term_count()
+
+        def entries(self):
+            return service.entries()
+
+    stub = StubWithoutSnapshot()
+
+    def bruteforce_v1(source: str, target: str, direction: str, resolutions=()):
+        metadata = service.metadata()
+        entries = service.entries()
+        surfaces: dict[str, list] = {}
+        for entry in entries:
+            if "\n" in entry.zh or "\n" in entry.en:
+                continue
+            if entry.zh:
+                surfaces.setdefault(entry.zh, []).append(entry)
+            if entry.en and entry.en != entry.zh:
+                surfaces.setdefault(entry.en, []).append(entry)
+        raw_spans: list[_TermSpan] = []
+        for order, surface in enumerate(surfaces):
+            start = source.find(surface)
+            while start != -1:
+                end = start + len(surface)
+                if _ascii_word_boundaries_ok(source, start, end, surface):
+                    raw_spans.append(_TermSpan(start=start, end=end, source=surface, order=order))
+                start = source.find(surface, start + 1)
+        mentions: list[_TermSpan] = []
+        occupied: list[tuple[int, int]] = []
+        for span in sorted(raw_spans, key=lambda s: (-(s.end - s.start), s.order, s.start, s.source)):
+            if any(span.start < hi and lo < span.end for lo, hi in occupied):
+                continue
+            mentions.append(span)
+            occupied.append((span.start, span.end))
+        mentions.sort(key=lambda s: (s.start, -s.end, s.source))
+
+        by_id = _index_resolutions_by_id(tuple(_coerce_resolution(item) for item in resolutions))
+        source_sentences = _sentence_ranges(source)
+        target_sentences = _sentence_ranges(target)
+        used_target: set[tuple[int, int]] = set()
+        findings = []
+        seen_resolution_ids: set[str] = set()
+        for mention in mentions:
+            fid = mention_id(mention.start, mention.end, mention.source)
+            res = by_id.get(fid)
+            if res is not None:
+                seen_resolution_ids.add(fid)
+            findings.append(
+                _judge_mention(
+                    source=source,
+                    target=target,
+                    direction=direction,
+                    mention=mention,
+                    candidates=_candidates_for(surfaces[mention.source]),
+                    source_sentences=source_sentences,
+                    target_sentences=target_sentences,
+                    used_target=used_target,
+                    resolution=res,
+                )
+            )
+        return _finalize_review_report(
+            source_revision=text_revision(source),
+            target_revision=text_revision(target),
+            rule_version=RULE_VERSION,
+            dictionary=ReviewDictionary(
+                schema_version=metadata.get("schema_version"),
+                source_commit=metadata.get("source_commit"),
+                term_count=service.term_count(),
+            ),
+            findings=findings,
+            by_id=by_id,
+            seen_resolution_ids=seen_resolution_ids,
+        )
+
+    xin_id = mention_id(3, 4, "心")
+    echo_en_id = mention_id(16, 20, "Echo")
+    cases = (
+        ("今汐拿到了声骸套装，不是回声骸骨，心里想着S型还原素。", "Jinhsi got an Echo Set, not Reverb or Type-S Restorative.", "en", ()),
+        ("今汐与心和声骸在声骸套装里。", "Jinhsi, Hsin, and Echo are in Echo Set.", "en", ({"mention_id": xin_id, "choice": "official_pair", "zh": "心", "en": "Hsin"},)),
+        ("今汐与心和声骸。", "Jinhsi, heart, and Echo.", "en", ({"mention_id": xin_id, "choice": "not_a_term"},)),
+        ("A-1 Echo Set, Apple Echoing, and echo with Type-S Restorative.", "甲一号声骸套装与小写词还有S型还原素。", "zh", ()),
+        ("An Echo Set and Echo vs echo in mixed script 今汐.", "声骸套装与声骸和小写词。", "zh", ({"mention_id": echo_en_id, "choice": "official_pair", "zh": "声骸", "en": "Echo"},)),
+        ("Plain prose without any glossary terms.", "没有任何术语的普通句子。", "zh", ()),
+    )
+
+    for source, target, direction, resolutions in cases:
+        expected = bruteforce_v1(source, target, direction, resolutions)
+        # First call warms snapshot _ReviewIndex cache; second reuses cached index.
+        actual_first = review_pair(service, source, target, direction, resolutions=resolutions, review_version="review-v1")
+        actual_cached = review_pair(service, source, target, direction, resolutions=resolutions, review_version="review-v1")
+        actual_stub = review_pair(stub, source, target, direction, resolutions=resolutions, review_version="review-v1")
+        assert actual_first == expected
+        assert actual_cached == expected
+        assert actual_stub == expected
+
