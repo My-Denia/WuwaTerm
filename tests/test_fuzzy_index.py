@@ -372,3 +372,60 @@ def test_six_tuple_tie_preserves_snapshot_row_order_for_same_pair(tmp_path: Path
         assert indexed[0].reason == "fuzzy"
     finally:
         service.close()
+
+
+def test_pinyin_index_blocks_english_hijacks_and_preserves_valid_pinyin(tmp_path: Path):
+    from wuwaterm.build_pinyin import pinyin_abbrev_for, pinyin_for
+
+    assert pinyin_for("SQL") == "" and pinyin_abbrev_for("SQL") == ""
+    assert pinyin_for("「All Eyes On You」") == "" and pinyin_abbrev_for("「All Eyes On You」") == ""
+    assert pinyin_for("那颗星梦见的春日(Game Ver.)") == "nakexingmengjiandechunri"
+
+    db_path = tmp_path / "pinyin_guard.db"
+    records = [
+        TermRecord("resonator", "RoleInfo.json", "1304", "RoleInfo_1304_Name", "今汐", "Jinhsi"),
+        TermRecord("resonator", "RoleInfo.json", "1205", "RoleInfo_1205_Name", "长离", "Changli"),
+        TermRecord("core_term", "Core.json", "t1", "T1", "声骸", "Echo"),
+        TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
+        TermRecord("item", "Item.json", "i1", "I1", "夜色织成的梦", "A Dream Spun from Night"),
+        TermRecord("item", "Item.json", "i2", "I2", "寒地星苔", "Frostwort"),
+        TermRecord("item", "Item.json", "i3", "I3", "大堂中机器人", "Lobby Robot"),
+        TermRecord("speaker", "Talk.json", "s2", "S2", "阴狠的男人", "Ruthless Man"),
+        TermRecord("echo", "Echo.json", "e1", "E1", "车刃镰", "Carapace"),
+        TermRecord("item", "Item.json", "i4", "I4", "N.A.N.A.", "N.A.N.A."),
+        TermRecord("item", "Item.json", "i5", "I5", "那颗星梦见的春日(Game Ver.)", "Vernal Days (Game Ver.)"),
+    ]
+    with connect(db_path) as conn:
+        initialize(conn)
+        insert_records(conn, records)
+        # Pre-built DB compatibility: stale pinyin on a pure-ASCII zh row must be ignored.
+        conn.execute(
+            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, zh_norm, en_norm, pinyin, pinyin_abbrev, priority) "
+            "VALUES ('speaker', 'Legacy.json', 'leg1', 'Leg1', 'S.I.G.M.A.', 'S.I.G.M.A.', 's.i.g.m.a.', 's.i.g.m.a.', 'sigma', 'sigma', 8)"
+        )
+        conn.commit()
+        nana_row = conn.execute("SELECT pinyin, pinyin_abbrev FROM terms WHERE zh = 'N.A.N.A.'").fetchone()
+        assert (nana_row["pinyin"], nana_row["pinyin_abbrev"]) == ("", "")
+
+    service = TermService(db_path)
+    try:
+        blocked = ("yes", "hand", "want", "data", "here", "game", "nana", "sigma")
+        for query in blocked:
+            res = service.lookup(query, limit=5)
+            assert res.exact is False
+            for cand in res.candidates:
+                assert cand.reason not in ("pinyin", "pinyin-abbrev", "pinyin-prefix", "pinyin-substring"), (
+                    f"{query!r} matched {cand}"
+                )
+            assert _candidate_signature(service._fuzzy(query, 5)) == _candidate_signature(
+                service._fuzzy_full_scan(query, 5)
+            )
+
+        assert (service.lookup("jinxi").best.entry.zh, service.lookup("jinxi").best.reason) == ("今汐", "pinyin")
+        assert (service.lookup("shenghai").best.entry.zh, service.lookup("shenghai").best.reason) == ("声骸", "pinyin")
+        assert (service.lookup("shengha").best.entry.zh, service.lookup("shengha").best.reason) == ("声骸", "pinyin-prefix")
+        for term, expected_zh in (("jinhsi", "今汐"), ("changli", "长离"), ("echo", "声骸")):
+            res = service.lookup(term)
+            assert res.exact is True and res.best is not None and res.best.entry.zh == expected_zh
+    finally:
+        service.close()

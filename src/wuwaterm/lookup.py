@@ -26,9 +26,14 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
 )
-from .fuzzy_index import FuzzyIndex, source_priority as _source_priority
+from .fuzzy_index import (
+    FuzzyIndex,
+    allow_pinyin_abbrev,
+    allow_pinyin_partial,
+    source_priority as _source_priority,
+)
 from .models import LookupCandidate, LookupResult, TermEntry
-from .normalize import normalize_ascii, normalize_text
+from .normalize import has_cjk, normalize_ascii, normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
     derived_context_gated_sources,
@@ -183,6 +188,8 @@ class _ScoringRow:
     entry: TermEntry
     zh_norm: str
     en_norm: str
+    pinyin: str
+    pinyin_abbrev: str
     zh_chars: frozenset[str]
     en_chars: frozenset[str]
     pinyin_chars: frozenset[str]
@@ -197,6 +204,8 @@ class _FuzzyQuery:
 
     q_norm: str
     q_ascii: str
+    allow_partial: bool
+    allow_abbrev: bool
     q_norm_chars: frozenset[str]
     q_ascii_chars: frozenset[str]
     q_norm_counter: Counter[str]
@@ -353,17 +362,21 @@ def _build_scoring_rows(entries: tuple[TermEntry, ...]) -> tuple[_ScoringRow, ..
     for entry in entries:
         zh_norm = normalize_text(entry.zh)
         en_norm = normalize_text(entry.en)
+        py = entry.pinyin if has_cjk(entry.zh) else ""
+        ab = entry.pinyin_abbrev if py else ""
         rows.append(
             _ScoringRow(
                 entry=entry,
                 zh_norm=zh_norm,
                 en_norm=en_norm,
+                pinyin=py,
+                pinyin_abbrev=ab,
                 zh_chars=frozenset(zh_norm),
                 en_chars=frozenset(en_norm),
-                pinyin_chars=frozenset(entry.pinyin),
+                pinyin_chars=frozenset(py),
                 zh_counter=Counter(zh_norm),
                 en_counter=Counter(en_norm),
-                pinyin_counter=Counter(entry.pinyin),
+                pinyin_counter=Counter(py),
             )
         )
     return tuple(rows)
@@ -1191,6 +1204,8 @@ class TermService:
         fuzzy_query = _FuzzyQuery(
             q_norm=q_norm,
             q_ascii=q_ascii,
+            allow_partial=allow_pinyin_partial(q_ascii),
+            allow_abbrev=allow_pinyin_abbrev(q_ascii),
             q_norm_chars=frozenset(q_norm),
             q_ascii_chars=frozenset(q_ascii),
             q_norm_counter=Counter(q_norm),
@@ -1249,20 +1264,20 @@ class TermService:
 
     @classmethod
     def _score(cls, row: _ScoringRow, query: _FuzzyQuery) -> tuple[float, str]:
-        entry = row.entry
+        py = row.pinyin
         q_norm = query.q_norm
         q_ascii = query.q_ascii
-        if q_ascii:
+        if q_ascii and py:
             # normalize_ascii strips to [0-9A-Za-z] and casefolds, the same
             # shape pinyin columns are stored in, so raw comparison and
             # character sets are sound on this side.
-            if entry.pinyin == q_ascii:
+            if py == q_ascii:
                 return 100.0, "pinyin"
-            if entry.pinyin.startswith(q_ascii):
-                return max(80.0, 96.0 - (len(entry.pinyin) - len(q_ascii)) * 0.5), "pinyin-prefix"
-            if entry.pinyin_abbrev == q_ascii:
+            if query.allow_partial and py.startswith(q_ascii):
+                return max(80.0, 96.0 - (len(py) - len(q_ascii)) * 0.5), "pinyin-prefix"
+            if query.allow_abbrev and row.pinyin_abbrev == q_ascii:
                 return 92.0, "pinyin-abbrev"
-            if q_ascii in entry.pinyin:
+            if query.allow_partial and q_ascii in py:
                 return 86.0, "pinyin-substring"
         # A ratio is 0 when the sides share no characters, and cannot reach
         # the publish floor when the multiset upper bound says so; both gates
@@ -1300,14 +1315,14 @@ class TermService:
                 query.q_ascii_counter,
                 row.pinyin_counter,
                 len(q_ascii),
-                len(entry.pinyin),
+                len(py),
             )
             * 82.0
             < query.floor
         ):
             py_ratio = 0.0
         else:
-            py_ratio = SequenceMatcher(None, q_ascii, entry.pinyin).ratio() * 82.0
+            py_ratio = SequenceMatcher(None, q_ascii, py).ratio() * 82.0
         score = max(zh_ratio, en_ratio, py_ratio)
         if score < query.floor:
             return 0.0, "low-score"
