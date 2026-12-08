@@ -448,6 +448,11 @@ def test_pinyin_consonant_abbreviations_resolve_without_english_hijacks(tmp_path
         # Consonant pairs an English query would actually type: "hp", "cd".
         TermRecord("speaker", "Talk.json", "hp1", "HP1", "豪翩", "Haopian"),
         TermRecord("speaker", "Talk.json", "cd1", "CD1", "策电", "Strategist"),
+        # Known cost of the 3+ letter half of the rule, pinned on purpose: a
+        # vowel-free three-letter tech abbreviation whose letters match a
+        # three-character term still gets an initials answer. Refusing it would
+        # also refuse `gmz`, so it ships as `exact: false` instead.
+        TermRecord("core_term", "Core.json", "Term110806_Title", "Term110806_Title", "常世身", "Present Self"),
         TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
         TermRecord("item", "Item.json", "i1", "I1", "寒地星苔", "Frostwort"),
         TermRecord("speaker", "Talk.json", "s2", "S2", "阴狠的男人", "Ruthless Man"),
@@ -473,5 +478,13 @@ def test_pinyin_consonant_abbreviations_resolve_without_english_hijacks(tmp_path
             assert _candidate_signature(service._fuzzy(query, 5)) == _candidate_signature(
                 service._fuzzy_full_scan(query, 5)
             )
+
+        # 已知代价: CSS lands on an initials row. Asserted rather than tolerated
+        # silently, so a later "clean this up" change has to face it explicitly;
+        # it is `exact: false` and the translation short-circuit refuses the
+        # `pinyin-abbrev` reason outright (see the application test).
+        known_collision = service.lookup("css", limit=5).best
+        assert known_collision is not None
+        assert (known_collision.entry.zh, known_collision.reason) == ("常世身", "pinyin-abbrev")
     finally:
         service.close()
