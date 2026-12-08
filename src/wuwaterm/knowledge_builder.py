@@ -907,7 +907,6 @@ def create_knowledge_database(
     source_provenance: SourceProvenance,
     skipped_curated_aliases: int = 0,
     terms_db_path: str | Path | None = None,
-    terms_surfaces: Iterable[str] = (),
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
 
@@ -924,11 +923,11 @@ def create_knowledge_database(
     if not entity_by_id:
         raise KnowledgeBuildError("no knowledge entities were extracted")
 
-    resolved_terms_surfaces: set[str] = {
-        norm for surface in terms_surfaces if (norm := normalize_text(surface))
-    }
-    if terms_db_path is not None:
-        resolved_terms_surfaces.update(read_terms_db_surfaces(terms_db_path))
+    resolved_terms_surfaces = (
+        read_terms_db_surfaces(terms_db_path)
+        if terms_db_path is not None
+        else frozenset()
+    )
 
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1071,10 +1070,6 @@ def create_knowledge_database(
             for _eid, _surf, alias_norm, _lang, _akind, _tier, _lock in alias_rows:
                 if alias_norm:
                     existing_surfaces.add(alias_norm)
-            for ngram, _ngram_len, _eid, surface, _lang in short_rows:
-                existing_surfaces.add(ngram)
-                if norm := normalize_text(surface):
-                    existing_surfaces.add(norm)
 
             for ngram, ngram_len, entity_id, surface, lang in derive_cjk_leading_stem_ngrams(
                 ((spec.entity_id, spec.entity_type, spec.zh) for spec in entity_by_id.values()),
@@ -1177,17 +1172,20 @@ def _open_terms_db_read_only(terms_db_path: str | Path) -> sqlite3.Connection:
     path = Path(terms_db_path)
     if not path.is_file():
         raise KnowledgeBuildError(f"terms database does not exist: {path}")
+    conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(
             f"{path.resolve().as_uri()}?mode=ro",
             uri=True,
             check_same_thread=False,
         )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON;")
+        return conn
     except sqlite3.Error as exc:
+        if conn is not None:
+            conn.close()
         raise KnowledgeBuildError(f"cannot open terms database: {exc}") from exc
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only = ON;")
-    return conn
 
 
 def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:

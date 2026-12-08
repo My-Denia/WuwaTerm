@@ -2396,5 +2396,51 @@ def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
         assert reader.query("他从此不见踪影。", prose_translation=True) == ()
 
 
+def test_verify_knowledge_db_accepts_pre_pr_and_rejects_partial_stem_builds(
+    tmp_path: Path,
+):
+    terms_db = tmp_path / "terms.db"
+    with closing(connect(terms_db)) as conn:
+        initialize(conn)
+        insert_records(
+            conn,
+            [TermRecord("resonator", "fixture.json", "1603", "r1603", "椿", "Camellya")],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata(key, value) VALUES ('source_commit', ?)",
+            (_provenance().commit,),
+        )
+        conn.commit()
+    rev = compute_terms_db_revision(terms_db)
+    entities = (
+        _ent("resonator:1603", "resonator", "椿", "Camellya", sid="1603"),
+        _ent("term:852014", "term", "朝月会", "Waking Moon Festival", sid="852014"),
+        _ent("area:46", "area", "梦枢天罗", "Simulacrum Nexus of Mengzhou", sid="46"),
+    )
+    kb_path = tmp_path / "knowledge.db"
+    create_knowledge_database(
+        kb_path,
+        entities=entities,
+        aliases=(),
+        contexts=(),
+        relations=(),
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+        terms_db_path=terms_db,
+    )
 
+    pre_pr_kb = tmp_path / "pre_pr.db"
+    pre_pr_kb.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(pre_pr_kb)) as conn:
+        conn.execute("DELETE FROM kb_short_ngrams WHERE ngram IN ('朝月', '梦枢')")
+        conn.commit()
+    verify_knowledge_database(pre_pr_kb, terms_db_path=terms_db)
+
+    partial_kb = tmp_path / "partial.db"
+    partial_kb.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(partial_kb)) as conn:
+        conn.execute("DELETE FROM kb_short_ngrams WHERE ngram = '朝月'")
+        conn.commit()
+    with pytest.raises(VerificationError, match="kb_short_ngrams missing"):
+        verify_knowledge_database(partial_kb, terms_db_path=terms_db)
 

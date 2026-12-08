@@ -163,7 +163,7 @@ def _expected_index_entries(
     set[tuple[str, str, str]],
     set[tuple[str, str]],
 ]:
-    """Derive required/allowed ``kb_short_ngrams`` and expected ``kb_fts_trigram`` keys."""
+    """Derive base/stem ``kb_short_ngrams`` and expected ``kb_fts_trigram`` keys."""
     base_short: set[tuple[str, str, str]] = set()
     expected_fts: set[tuple[str, str]] = set()
     kb_existing: set[str] = set()
@@ -175,7 +175,6 @@ def _expected_index_entries(
             return
         if 1 <= len(norm) <= 2:
             base_short.add((norm, entity_id, surface))
-            kb_existing.add(norm)
         if len(norm) >= 3 or len(surface.strip()) >= 3:
             expected_fts.add((entity_id, surface))
 
@@ -200,25 +199,14 @@ def _expected_index_entries(
         ).endswith("_ctx"):
             register(str(row["entity_id"]), surf)
 
-    if terms_surfaces is not None:
-        stem_short = {
-            (ng, eid, surf)
-            for ng, _len, eid, surf, _lang in derive_cjk_leading_stem_ngrams(
-                entity_triples,
-                existing_surfaces=kb_existing | terms_surfaces,
-            )
-        }
-        required_short = base_short | stem_short
-        return required_short, required_short, expected_fts
-
-    stem_short_no_terms = {
+    stem_short = {
         (ng, eid, surf)
         for ng, _len, eid, surf, _lang in derive_cjk_leading_stem_ngrams(
             entity_triples,
-            existing_surfaces=kb_existing,
+            existing_surfaces=kb_existing | (terms_surfaces or frozenset()),
         )
     }
-    return base_short, base_short | stem_short_no_terms, expected_fts
+    return base_short, stem_short, expected_fts
 
 
 def _index_queryability_errors(
@@ -252,9 +240,15 @@ def _index_queryability_errors(
             f"expected {len(sample_ngram)})"
         )
 
-    required_short, allowed_short, expected_fts = _expected_index_entries(
+    base_short, stem_short, expected_fts = _expected_index_entries(
         conn, terms_surfaces=terms_surfaces
     )
+    stem_only = stem_short - base_short
+    if terms_surfaces is not None and bool(actual_short & stem_only):
+        required_short = base_short | stem_short
+    else:
+        required_short = base_short
+    allowed_short = base_short | stem_short
     actual_fts: set[tuple[str, str]] = set()
     fts_probe_candidates: list[tuple[str, str]] = []
     for row in conn.execute(
