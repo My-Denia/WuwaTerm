@@ -58,9 +58,6 @@ desktop client guide and a few design and audit records are in Chinese.
   specific host, with the transactional updater, state migration and smoke
   checks. Self-hosters should start from [Self-Hosting](self-hosting.md)
   instead.
-- [Component Runtime Transactions](component-runtime.md): adopted component
-  inspection, Protocol-2 runtime and dual-DB full updates (`--candidate-kb`),
-  schema-4 manifests, schema-6 journals, and saved-source recovery.
 - [Web Presentation Layer](web-presentation-layer.md): historical (`v0.16.0`
   and earlier) reference for the retired in-process Python Web UI. Retired from
   Core after `v0.16.0`; use standalone

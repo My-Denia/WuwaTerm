@@ -365,7 +365,7 @@ def test_unknown_option_is_a_usage_error(install_root):
 def test_default_install_builds_data_and_never_starts_the_bot(install_root):
     write_env(install_root)
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 0, result.stderr
     assert (install_root / "data" / "terms.db").exists()
@@ -387,10 +387,10 @@ def test_default_install_builds_data_and_never_starts_the_bot(install_root):
 
 def test_reinstall_keeps_data_and_the_issued_device(install_root):
     write_env(install_root)
-    assert run_setup(install_root, "--no-adopt").returncode == 0
+    assert run_setup(install_root).returncode == 0
     (install_root / "docker.log").unlink()
 
-    second = run_setup(install_root, "--no-adopt")
+    second = run_setup(install_root)
 
     assert second.returncode == 0, second.stderr
     log = docker_log(install_root)
@@ -406,7 +406,7 @@ def test_missing_model_configuration_is_refused_before_docker_work(install_root)
         encoding="utf-8",
     )
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 1
     assert "WUWATERM_OPENAI_API_KEY is empty" in result.stderr
@@ -463,7 +463,6 @@ def test_with_telegram_orchestrates_core_and_http_mode_container(install_root):
         "--with-telegram",
         "--telegram-package",
         str(tg_pkg),
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -518,7 +517,6 @@ def test_with_telegram_orchestrates_core_and_http_mode_container(install_root):
     again = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={"STUB_PRODUCT_STATE": "running", "STUB_PRODUCT_MANAGED_BY": "setup.sh"},
     )
     assert again.returncode == 0, again.stderr
@@ -535,7 +533,6 @@ def test_with_telegram_orchestrates_core_and_http_mode_container(install_root):
     reissued = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={"STUB_PRODUCT_STATE": "running", "STUB_PRODUCT_MANAGED_BY": "setup.sh"},
     )
     assert reissued.returncode == 0, reissued.stderr
@@ -556,7 +553,6 @@ def test_with_telegram_and_with_all_fail_closed_on_older_v061(install_root):
     tg_only = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={"WUWATERM_TELEGRAM_VERSION": "v0.6.1"},
     )
     assert tg_only.returncode == 1
@@ -575,7 +571,6 @@ def test_with_telegram_and_with_all_fail_closed_on_older_v061(install_root):
         "https://wuwaterm.example",
         "--web-package",
         str(web_pkg),
-        "--no-adopt",
         env={"WUWATERM_TELEGRAM_VERSION": "v0.6.1"},
     )
     assert with_all.returncode == 1
@@ -618,7 +613,6 @@ def test_with_telegram_v070_release_orchestrates_and_invalidates_cache_on_versio
     result = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={
             "WUWATERM_TELEGRAM_VERSION": "v0.7.0",
             "STUB_TELEGRAM_LOAD_OUTPUT": "Loaded image: wuwaterm-telegram:v0.7.0",
@@ -651,7 +645,6 @@ def test_with_telegram_v070_release_orchestrates_and_invalidates_cache_on_versio
     same = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={
             "WUWATERM_TELEGRAM_VERSION": "v0.7.0",
             "STUB_PRODUCT_STATE": "running",
@@ -668,7 +661,6 @@ def test_with_telegram_v070_release_orchestrates_and_invalidates_cache_on_versio
     upgraded = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={
             "WUWATERM_TELEGRAM_VERSION": "v0.8.0",
             "STUB_PRODUCT_STATE": "running",
@@ -720,7 +712,6 @@ def test_with_telegram_fails_closed_on_unmanaged_or_compose_container_without_rm
         "--with-telegram",
         "--telegram-package",
         str(tg_pkg),
-        "--no-adopt",
         env=stub_env,
     )
 
@@ -741,7 +732,6 @@ def test_with_telegram_refuses_bad_checksum_before_data_build(install_root):
         "--with-telegram",
         "--telegram-package",
         str(bad_pkg),
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -759,7 +749,6 @@ def test_with_telegram_refuses_when_legacy_bot_is_running(install_root):
         "--with-telegram",
         "--telegram-package",
         str(tg_pkg),
-        "--no-adopt",
         env={"STUB_BOT_STATE": "running"},
     )
 
@@ -773,7 +762,7 @@ def test_with_windows_issues_dedicated_token_and_prints_release_guidance(install
     shutil.copy2(ROOT / "contracts" / "products.json", install_root / "contracts" / "products.json")
     write_env(install_root)
 
-    result = run_setup(install_root, "--with-windows", "--no-adopt")
+    result = run_setup(install_root, "--with-windows")
 
     assert result.returncode == 0, result.stderr
     win_token_file = install_root / "state-api" / "windows-device.token"
@@ -796,7 +785,7 @@ def test_with_windows_issues_dedicated_token_and_prints_release_guidance(install
 
     # Idempotent re-run keeps the existing Windows token without reissuing.
     (install_root / "docker.log").unlink()
-    again = run_setup(install_root, "--with-windows", "--no-adopt")
+    again = run_setup(install_root, "--with-windows")
     assert again.returncode == 0, again.stderr
     assert win_token_file.read_text(encoding="utf-8").strip() == win_token
     assert "device issue" not in docker_log(install_root)
@@ -820,7 +809,6 @@ def test_with_all_combines_all_clients_with_isolated_tokens_and_state(install_ro
         str(web_pkg),
         "--telegram-package",
         str(tg_pkg),
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -867,7 +855,6 @@ def test_with_all_combines_all_clients_with_isolated_tokens_and_state(install_ro
         "https://wuwaterm.example",
         "--web-package",
         str(web_pkg),
-        "--no-adopt",
     )
     assert again.returncode == 0, again.stderr
     again_log = docker_log(install_root)
@@ -882,7 +869,7 @@ def test_telegram_steps_pin_the_compose_project_name(install_root):
     write_env(install_root, telegram_token="123456:stub-token")
     product = product_checkout(install_root)
 
-    result = run_setup(install_root, "--telegram-dir", str(product), "--no-adopt")
+    result = run_setup(install_root, "--telegram-dir", str(product))
 
     assert result.returncode == 0, result.stderr
     assert "`<project>-<service>-1`" in result.stdout, result.stdout
@@ -899,7 +886,7 @@ def test_telegram_steps_pin_the_compose_project_name(install_root):
 
 def test_with_legacy_bot_is_rejected_as_retired(install_root):
     write_env(install_root, telegram_token="123456:stub-token")
-    refused = run_setup(install_root, "--with-legacy-bot", "--no-adopt")
+    refused = run_setup(install_root, "--with-legacy-bot")
 
     assert refused.returncode == 2
     assert "--with-legacy-bot has been removed" in refused.stderr
@@ -927,7 +914,7 @@ def test_telegram_dir_gets_the_database_and_only_the_bots_settings(install_root)
         )
     product = product_checkout(install_root)
 
-    result = run_setup(install_root, "--telegram-dir", str(product), "--no-adopt")
+    result = run_setup(install_root, "--telegram-dir", str(product))
 
     assert result.returncode == 0, result.stderr
     product_env = product / ".env"
@@ -952,7 +939,7 @@ def test_telegram_dir_gets_the_database_and_only_the_bots_settings(install_root)
 
     # A second run keeps both, and does not copy the database over again.
     (product / "data" / "terms.db").write_text("older fixture", encoding="utf-8")
-    again = run_setup(install_root, "--telegram-dir", str(product), "--no-adopt")
+    again = run_setup(install_root, "--telegram-dir", str(product))
 
     assert again.returncode == 0, again.stderr
     assert "already present; keeping it" in again.stdout
@@ -964,12 +951,12 @@ def test_telegram_dir_must_be_a_product_checkout(install_root):
     empty = install_root / "not-a-product"
     empty.mkdir()
 
-    refused = run_setup(install_root, "--telegram-dir", str(empty), "--no-adopt")
+    refused = run_setup(install_root, "--telegram-dir", str(empty))
 
     assert refused.returncode == 1
     assert "not a WuwaTerm-Telegram checkout" in refused.stderr
 
-    itself = run_setup(install_root, "--telegram-dir", str(install_root), "--no-adopt")
+    itself = run_setup(install_root, "--telegram-dir", str(install_root))
 
     assert itself.returncode == 1
     assert "never share a directory" in itself.stderr
@@ -984,7 +971,6 @@ def test_with_web_without_a_package_stops_before_building_data(install_root):
         "--with-web",
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
         # The release host refuses the manifest, whichever release tag the
         # install resolved; the point is that nothing is built without it.
         env={"STUB_CURL_FAIL_MATCH": "manifest-root.json"},
@@ -1003,7 +989,7 @@ def test_with_web_needs_the_external_origin(install_root):
     package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
 
     result = run_setup(
-        install_root, "--with-web", "--web-package", str(package), "--no-adopt"
+        install_root, "--with-web", "--web-package", str(package)
     )
 
     assert result.returncode == 1
@@ -1023,7 +1009,6 @@ def test_with_web_local_package_writes_private_credentials(install_root):
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1097,7 +1082,6 @@ def test_web_env_with_the_old_app_data_path_gets_its_mountpoint(install_root):
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1133,7 +1117,6 @@ def test_web_env_with_a_relative_database_path_is_refused(install_root):
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -1261,7 +1244,6 @@ def test_web_env_with_tm_sqlite3_pool_path_is_relocated_with_wal_backup(install_
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1307,7 +1289,6 @@ def test_web_migration_aborts_without_backup_when_stopping_container_fails(insta
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
         env={"STUB_WEB_RM_FAIL": "1"},
     )
 
@@ -1352,7 +1333,6 @@ def test_web_migration_treats_an_absent_container_as_stopped_in_any_case(
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
         env={"STUB_WEB_ABSENT": "1", "STUB_WEB_ABSENT_STYLE": style},
     )
 
@@ -1390,7 +1370,6 @@ def test_web_migration_aborts_when_the_container_state_cannot_be_read(install_ro
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
         env={"STUB_WEB_INSPECT_FAILURE": "1"},
     )
 
@@ -1438,7 +1417,6 @@ def test_web_migration_recovers_idempotently_across_crash_points(install_root, c
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1475,7 +1453,6 @@ def test_web_migration_fails_closed_when_both_pool_dbs_have_different_contents(i
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -1532,7 +1509,6 @@ def test_web_migration_rechecks_after_stop_to_block_toctou_write(install_root):
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -1572,7 +1548,6 @@ def test_web_migration_fails_closed_on_custom_pool_path_with_legacy_tm_sqlite3(i
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -1620,7 +1595,6 @@ def test_web_rerun_keeps_real_tm_sqlite3_untouched_with_custom_pool_path(install
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1663,7 +1637,6 @@ def test_web_rerun_keeps_real_tm_sqlite3_untouched(install_root):
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1708,7 +1681,6 @@ def test_web_env_with_tm_sqlite3_pool_path_fails_closed_on_unrecognized_file(ins
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -1734,7 +1706,6 @@ def test_web_package_archive_with_the_published_layout(install_root):
         str(archive),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1745,7 +1716,7 @@ def test_web_package_archive_with_the_published_layout(install_root):
     # A re-run keeps the installed bundle and the stored origin; it needs
     # neither --web-package nor --web-origin and never reaches the network.
     (install_root / "curl.log").unlink()
-    again = run_setup(install_root, "--with-web", "--no-adopt")
+    again = run_setup(install_root, "--with-web")
 
     assert again.returncode == 0, again.stderr
     assert "reusing the installed Web package" in again.stdout
@@ -1767,7 +1738,6 @@ def test_web_package_built_for_another_prefix_is_refused(install_root):
         str(package),
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -1894,7 +1864,6 @@ def test_existing_active_device_is_not_reissued(install_root):
 
     result = run_setup(
         install_root,
-        "--no-adopt",
         env={"STUB_DEVICES": "dev9  active  scopes=translate,meta  created=now  last_used=-  name=old"},
     )
 
@@ -1945,7 +1914,6 @@ def test_web_prefix_selects_the_prefix_package_and_base_path(install_root):
         "/private",
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 0, result.stderr
@@ -1968,107 +1936,11 @@ def test_web_origin_must_be_an_origin(install_root):
             str(package),
             "--web-origin",
             origin,
-            "--no-adopt",
         )
         assert result.returncode == 1, origin
         assert "--web-origin" in result.stderr
 
     assert not (install_root / "state-web" / "web.env").exists()
-
-
-# deploy/product-update.sh creates .deployments/ and its lock file BEFORE the
-# adopt transaction runs, so an existing directory proves nothing about
-# adoption. These stubs reproduce both outcomes: one records the deployment
-# pointers together with the manifest they name, the other refuses with nothing
-# but an empty directory left behind.
-ADOPT_RECORDED = """#!/bin/sh
-set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-deployment_id=20260101T000000Z-0123456789abcdef0123456789abcdef
-( umask 077
-  mkdir -p "$root/.deployments/products"
-  printf '{"deployment_id": "%s"}\\n' "$deployment_id" \
-    > "$root/.deployments/products/$deployment_id.json"
-  printf '%s\\n' "0123456789abcdef0123456789abcdef01234567" > "$root/.deploy_commit"
-  printf '%s\\n' "$deployment_id" > "$root/.deploy_current"
-)
-printf '%s\\n' "$deployment_id"
-"""
-
-ADOPT_REFUSED = """#!/bin/sh
-set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-( umask 077; mkdir -p "$root/.deployments"; : >> "$root/.deployments/.deployment.lock" )
-printf '%s\\n' "adopt: no legacy .deploy_commit to record" >&2
-exit 1
-"""
-
-COMPOSE_STUB = """#!/bin/sh
-exit 0
-"""
-
-
-def install_adopt_stub(root: pathlib.Path, script: str) -> None:
-    """Give the checkout a product-update.sh and the verified Compose binary it wants."""
-    target = root / "deploy" / "product-update.sh"
-    target.write_text(script, encoding="utf-8")
-    target.chmod(0o755)
-    compose = root / "bin" / "docker-compose"
-    compose.write_text(COMPOSE_STUB, encoding="utf-8")
-    compose.chmod(0o755)
-    (root / "bin" / "docker-compose.sha256").write_text(
-        f"{'0' * 64}  docker-compose\n", encoding="utf-8"
-    )
-
-
-def test_status_reads_the_deployment_pointer_not_the_directory(install_root):
-    write_env(install_root)
-    (install_root / ".deployments").mkdir()
-
-    result = run_setup(install_root, "--status")
-
-    assert result.returncode == 0
-    assert "updates:      not adopted" in result.stdout
-
-
-def test_failed_adoption_is_reported_and_retried_instead_of_called_adopted(install_root):
-    write_env(install_root)
-    install_adopt_stub(install_root, ADOPT_REFUSED)
-
-    first = run_setup(install_root)
-
-    assert first.returncode == 0, first.stderr
-    assert "setup: adoption failed" in first.stderr
-    assert "updates:      not adopted" in first.stdout
-    assert "updates:      adopted (" not in first.stdout
-    # The failed product-update.sh adopt left its directory and lock behind.
-    assert (install_root / ".deployments").is_dir()
-    assert not (install_root / ".deploy_current").exists()
-
-    second = run_setup(install_root)
-
-    assert second.returncode == 0, second.stderr
-    assert "already adopted" not in second.stdout
-    assert "setup: adoption failed" in second.stderr
-    assert "updates:      not adopted" in second.stdout
-
-
-def test_recorded_adoption_is_reported_and_not_repeated(install_root):
-    write_env(install_root)
-    install_adopt_stub(install_root, ADOPT_RECORDED)
-
-    first = run_setup(install_root)
-
-    assert first.returncode == 0, first.stderr
-    assert "setup: adopted the installed topology" in first.stdout
-    assert "updates:      adopted (deploy/product-update.sh)" in first.stdout
-
-    second = run_setup(install_root)
-
-    assert second.returncode == 0, second.stderr
-    assert "deployment metadata already adopted" in second.stdout
-    assert "adoption failed" not in second.stderr
-    assert "updates:      adopted (deploy/product-update.sh)" in second.stdout
 
 
 # ---------------------------------------------------------------- release defaults
@@ -2117,7 +1989,7 @@ def test_the_recorded_snapshot_supplies_the_telegram_release(install_root):
     write_env(install_root, telegram_token="1:stub-token")
     product = product_checkout(install_root)
 
-    result = run_setup(install_root, "--telegram-dir", str(product), "--no-adopt")
+    result = run_setup(install_root, "--telegram-dir", str(product))
 
     assert result.returncode == 0, result.stderr
     assert "release v0.8.0" in result.stdout
@@ -2130,14 +2002,13 @@ def test_the_recorded_snapshot_supplies_the_telegram_release(install_root):
     older_result = run_setup(
         install_root,
         "--with-telegram",
-        "--no-adopt",
         env={"WUWATERM_TELEGRAM_VERSION": "v0.6.1"},
     )
     assert older_result.returncode == 1
     assert "v0.6.1 does not include the HTTP Core backend" in older_result.stderr
     assert not (install_root / "curl.log").exists()
 
-    default_http = run_setup(install_root, "--with-telegram", "--no-adopt")
+    default_http = run_setup(install_root, "--with-telegram")
     assert default_http.returncode == 1
     assert "/releases/download/v0.8.0/SHA256SUMS" in (install_root / "curl.log").read_text(
         encoding="utf-8"
@@ -2148,7 +2019,7 @@ def test_without_the_snapshot_the_constant_names_the_same_tag(install_root):
     write_env(install_root, telegram_token="1:stub-token")
     product = product_checkout(install_root)
 
-    result = run_setup(install_root, "--telegram-dir", str(product), "--no-adopt")
+    result = run_setup(install_root, "--telegram-dir", str(product))
 
     assert result.returncode == 0, result.stderr
     assert "release v0.8.0" in result.stdout
@@ -2171,7 +2042,6 @@ def test_the_web_release_is_an_addressable_version_or_latest(install_root, versi
         "--with-web",
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
         env={"WUWATERM_WEB_VERSION": version},
     )
 
@@ -2189,7 +2059,6 @@ def test_the_default_web_release_is_the_recorded_tag(install_root):
         "--with-web",
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
     )
 
     assert result.returncode == 1
@@ -2206,7 +2075,6 @@ def test_an_unusable_web_version_is_refused(install_root, version):
         "--with-web",
         "--web-origin",
         "https://wuwaterm.example",
-        "--no-adopt",
         env={"WUWATERM_WEB_VERSION": version},
     )
 
@@ -2240,7 +2108,6 @@ def test_unconfigured_or_empty_knowledge_path_skips_kb_even_with_leftover_file(
 
     result = run_setup(
         install_root,
-        "--no-adopt",
         env={"STUB_KB_EXISTING_VERIFY_FAIL": "1"},
     )
 
@@ -2264,7 +2131,7 @@ def test_configured_knowledge_path_builds_and_verifies_on_first_install(install_
             "WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/kb/custom.db # companion kb\n"
         )
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 0, result.stderr
     assert (install_root / "data" / "terms.db").is_file()
@@ -2303,7 +2170,7 @@ def test_configured_knowledge_path_reuses_verified_existing_file(
     kb_path.write_text("verified-kb", encoding="utf-8")
     orig_ino = kb_path.stat().st_ino
 
-    args = ["--no-adopt"]
+    args: list[str] = []
     if build_local:
         args.append("--build-local")
     result = run_setup(install_root, *args)
@@ -2344,7 +2211,7 @@ def test_configured_knowledge_falls_back_to_builder_verify_and_keeps_kb(
     kb_path.write_text("verified-by-builder-kb", encoding="utf-8")
     orig_ino = kb_path.stat().st_ino
 
-    args = ["--no-adopt"]
+    args: list[str] = []
     if build_local:
         args.append("--build-local")
     result = run_setup(
@@ -2401,7 +2268,6 @@ def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwr
 
     result = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_KB_EXISTING_VERIFY_FAIL": "1",
             "STUB_CHECK_TERMS_SOURCE_EXIT": "3",
@@ -2431,7 +2297,6 @@ def test_configured_knowledge_source_mismatch_refuses_without_download_or_overwr
     (install_root / "docker.log").unlink()
     err_result = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_KB_EXISTING_VERIFY_FAIL": "1",
             "STUB_CHECK_TERMS_SOURCE_EXIT": "1",
@@ -2497,7 +2362,7 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
     orig_bytes = kb_path.read_bytes()
     orig_ino = kb_path.stat().st_ino
-    res_same = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    res_same = run_setup(install_root, env=legacy_base_env)
     assert res_same.returncode == 0, res_same.stderr
     same_log = docker_log(install_root)
     assert "--require-source-commit" in same_log
@@ -2515,7 +2380,6 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     cross_ino = kb_path.stat().st_ino
     res_cross_block = run_setup(
         install_root,
-        "--no-adopt",
         env={**legacy_base_env, "STUB_LEGACY_API_KB_VERIFY_FAIL": "0"},
     )
     assert res_cross_block.returncode == 1
@@ -2540,7 +2404,6 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     (data_dir / "wutheringdata").mkdir()
     res_rebuild = run_setup(
         install_root,
-        "--no-adopt",
         env={
             **legacy_base_env,
             "STUB_LEGACY_API_KB_VERIFY_FAIL": "0",
@@ -2558,7 +2421,7 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     (data_dir / "wutheringdata").rmdir()
     (install_root / "docker.log").unlink()
     _write_sqlite_meta_db(terms_path, "metadata", old_commit)
-    res_missing_mismatch = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    res_missing_mismatch = run_setup(install_root, env=legacy_base_env)
     assert res_missing_mismatch.returncode == 1
     assert old_commit[:12] in res_missing_mismatch.stderr
     assert pinned[:12] in res_missing_mismatch.stderr
@@ -2571,7 +2434,7 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     #    (b) invalid 'unknown' source_commit -> inline builder check exits 1 -> aborts before download/build.
     (install_root / "docker.log").unlink()
     _write_sqlite_meta_db(terms_path, "metadata", "unknown")
-    res_missing_invalid = run_setup(install_root, "--no-adopt", env=legacy_base_env)
+    res_missing_invalid = run_setup(install_root, env=legacy_base_env)
     assert res_missing_invalid.returncode == 1
     assert "exit 1" in res_missing_invalid.stderr
     assert "refresh-data" not in docker_log(install_root)
@@ -2582,7 +2445,6 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     _write_sqlite_meta_db(terms_path, "metadata", pinned)
     res_missing_ok = run_setup(
         install_root,
-        "--no-adopt",
         env={**legacy_base_env, "STUB_KB_BUILD_CONTENT": "legacy-initial-kb"},
     )
     assert res_missing_ok.returncode == 0, res_missing_ok.stderr
@@ -2601,7 +2463,6 @@ def test_legacy_v0170_images_enforce_source_parity_without_allowing_cross_source
     fallback_ino = kb_path.stat().st_ino
     res_api1_legacy_builder = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_API_KB_VERIFY_EXIT": "1",
             "STUB_BUILDER_KB_VERIFY_EXIT": "2",
@@ -2689,7 +2550,7 @@ def test_legacy_inline_checks_read_uncheckpointed_wal_from_terms_db(install_root
 
         # 1) verify_kb_source_parity_via_service reads pinned from WAL -> matches KB (pinned) and passes!
         _write_sqlite_meta_db(kb_path, "kb_metadata", pinned)
-        res_parity = run_setup(install_root, "--no-adopt", env=inline_env)
+        res_parity = run_setup(install_root, env=inline_env)
         assert res_parity.returncode == 0, res_parity.stderr
         assert "wuwaterm-builder" not in docker_log(install_root)
 
@@ -2698,7 +2559,6 @@ def test_legacy_inline_checks_read_uncheckpointed_wal_from_terms_db(install_root
         (install_root / "docker.log").unlink()
         res_builder = run_setup(
             install_root,
-            "--no-adopt",
             env={**inline_env, "STUB_KB_BUILD_CONTENT": "wal-rebuilt-kb"},
         )
         assert res_builder.returncode == 0, res_builder.stderr
@@ -2722,7 +2582,6 @@ def test_builder_fallback_aborts_immediately_when_local_builder_build_fails(
     result = run_setup(
         install_root,
         "--build-local",
-        "--no-adopt",
         env={
             "STUB_API_KB_VERIFY_FAIL": "1",
             "STUB_BUILDER_BUILD_EXIT": "42",
@@ -2754,7 +2613,6 @@ def test_configured_knowledge_path_rebuilds_when_existing_fails_verify(
 
     result = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_KB_EXISTING_VERIFY_FAIL": "1",
             "STUB_KB_BUILD_CONTENT": "rebuilt-kb",
@@ -2796,7 +2654,6 @@ def test_configured_knowledge_candidate_failure_cleans_up_and_keeps_existing(ins
 
     result = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_KB_EXISTING_VERIFY_FAIL": "1",
             "STUB_KB_CANDIDATE_VERIFY_FAIL": "1",
@@ -2811,7 +2668,6 @@ def test_configured_knowledge_candidate_failure_cleans_up_and_keeps_existing(ins
     # A builder that drops a symlink at knowledge.candidate.db is also refused and cleaned up.
     sym_result = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_KB_EXISTING_VERIFY_FAIL": "1",
             "STUB_KB_BUILD_SYMLINK": "1",
@@ -2849,7 +2705,7 @@ def test_invalid_knowledge_path_fails_closed_before_docker_work(install_root, ba
     with (install_root / ".env").open("a", encoding="utf-8") as handle:
         handle.write(f"WUWATERM_API_KNOWLEDGE_DB_PATH={bad_value}\n")
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 1
     assert "WUWATERM_API_KNOWLEDGE_DB_PATH" in result.stderr
@@ -2866,7 +2722,7 @@ def test_symlink_knowledge_path_fails_closed_before_docker_work(install_root):
     real_file.write_text("outside", encoding="utf-8")
     (install_root / "data" / "knowledge.db").symlink_to(real_file)
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 1
     assert "symlink" in result.stderr
@@ -2889,7 +2745,7 @@ def test_symlinked_env_preserves_single_db_baseline_and_rejects_configured_kb(in
 
     # Single-DB mode (no WUWATERM_API_KNOWLEDGE_DB_PATH): symlinked .env succeeds
     # without invoking wuwaterm-builder, matching pre-PR baseline behaviour.
-    ok = run_setup(install_root, "--no-adopt")
+    ok = run_setup(install_root)
     assert ok.returncode == 0, ok.stderr
     assert "wuwaterm-builder" not in docker_log(install_root)
 
@@ -2897,7 +2753,7 @@ def test_symlinked_env_preserves_single_db_baseline_and_rejects_configured_kb(in
     (install_root / "docker.log").unlink()
     with real_env.open("a", encoding="utf-8") as handle:
         handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n")
-    refused = run_setup(install_root, "--no-adopt")
+    refused = run_setup(install_root)
     assert refused.returncode == 1
     assert ".env must not be a symlink" in refused.stderr
     assert "wuwaterm-builder" not in docker_log(install_root)
@@ -2930,7 +2786,7 @@ def test_configured_knowledge_destination_sidecars_fail_closed_before_reuse_or_b
     else:
         sidecar_path.write_text("leftover-sidecar", encoding="utf-8")
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 1
     assert "sidecar" in result.stderr.lower()
@@ -2953,7 +2809,7 @@ def test_configured_knowledge_orphan_destination_sidecar_blocks_initial_build(in
     wal_path = data_dir / "knowledge.db-wal"
     wal_path.write_text("orphan-wal", encoding="utf-8")
 
-    result = run_setup(install_root, "--no-adopt")
+    result = run_setup(install_root)
 
     assert result.returncode == 1
     assert "data/knowledge.db-wal" in result.stderr
@@ -2990,7 +2846,6 @@ def test_configured_knowledge_sidecar_before_promote_rejects_and_cleans_candidat
 
     result = run_setup(
         install_root,
-        "--no-adopt",
         env={
             "STUB_KB_EXISTING_VERIFY_FAIL": "1",
             "STUB_KB_BUILD_CONTENT": "rebuilt-kb",

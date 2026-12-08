@@ -478,20 +478,6 @@ def test_shipped_scripts_cycles_are_exactly_the_recorded_components():
     components = cab._scripts_cycle_components(edges)
     assert set(components) == set(cab.KNOWN_SCRIPTS_CYCLES), components
     assert all(len(component) > 1 for component in components), components
-    for name in ("component_handoff", "component_handoff_finish"):
-        assert not any(name in component for component in components), name
-
-
-def test_handoff_primitives_do_not_import_the_admission_layer():
-    """Verified predecessors are read below admission, never back into it."""
-    from scripts import check_architecture_boundaries as cab
-
-    modules = cab._scripts_modules()
-    handoff = cab._scripts_local_imports(modules["component_handoff"], modules)
-    assert "deployment_admission" not in handoff, handoff
-    # The entry point that needs both sits above them, not inside either.
-    finish = cab._scripts_local_imports(modules["component_handoff_finish"], modules)
-    assert {"deployment_admission", "component_handoff"} <= set(finish), finish
 
 
 def test_scripts_local_imports_sees_function_body_imports(tmp_path: Path, monkeypatch):
@@ -532,6 +518,9 @@ def test_forbidden_one_way_edge_is_refused_even_when_lazy(tmp_path: Path, monkey
     )
     monkeypatch.setattr(cab, "SCRIPTS", scripts)
     monkeypatch.setattr(cab, "KNOWN_SCRIPTS_CYCLES", frozenset())
+    monkeypatch.setattr(
+        cab, "SCRIPTS_ONE_WAY", {"component_handoff": frozenset({"deployment_admission"})}
+    )
 
     failures = cab.check_scripts_import_cycles()
     joined = "\n".join(failures)
@@ -786,26 +775,14 @@ def _write_minimal_admission_scripts(
     *,
     declared: tuple[str, ...] = ("component_runtime", "component_build"),
     admission_body: str | None = None,
-    tool_paths: tuple[str, ...] = (
-        "scripts/deployment_admission.py",
-        "scripts/component_runtime.py",
-        "scripts/component_build.py",
-        "scripts/component_handoff_finish.py",
-    ),
     extra_files: dict[str, str] | None = None,
 ) -> Path:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     declared_repr = ", ".join(repr(item) for item in declared)
-    tool_paths_repr = ", ".join(repr(item) for item in tool_paths)
-    (scripts / "component_journal_runtime.py").write_text(
-        f"TOOL_PATHS = ({tool_paths_repr},)\n", encoding="utf-8"
-    )
     (scripts / "component_runtime.py").write_text("x = 1\n", encoding="utf-8")
     (scripts / "component_build.py").write_text("x = 1\n", encoding="utf-8")
-    (scripts / "component_handoff_finish.py").write_text(
-        "import deployment_admission\n", encoding="utf-8"
-    )
+    (scripts / "check_architecture_boundaries.py").write_text("x = 1\n", encoding="utf-8")
     if admission_body is None:
         admission_body = textwrap.dedent(
             """\
@@ -904,7 +881,7 @@ def test_admission_manifest_rejects_forbidden_higher_layer_dynamic_dep(
 
     scripts = _write_minimal_admission_scripts(
         tmp_path,
-        declared=("component_runtime", "component_handoff_finish"),
+        declared=("component_runtime", "check_architecture_boundaries"),
         admission_body=textwrap.dedent(
             """\
             def _tool_modules(*names, message):
@@ -913,14 +890,14 @@ def test_admission_manifest_rejects_forbidden_higher_layer_dynamic_dep(
             def _tool_module(name, *, message):
                 return _tool_modules(name, message=message)[0]
             def use_tools():
-                return _tool_modules("component_runtime", "component_handoff_finish", message="m")
+                return _tool_modules("component_runtime", "check_architecture_boundaries", message="m")
             """
         ),
     )
     monkeypatch.setattr(cab, "SCRIPTS", scripts)
     failures = cab.check_deployment_admission_manifest()
     assert any(
-        "forbidden higher-layer dynamic tool dependency 'component_handoff_finish'" in f
+        "forbidden higher-layer dynamic tool dependency 'check_architecture_boundaries'" in f
         for f in failures
     ), failures
 
@@ -931,37 +908,12 @@ def test_admission_manifest_rejects_stale_entry(tmp_path: Path, monkeypatch):
     scripts = _write_minimal_admission_scripts(
         tmp_path,
         declared=("component_runtime", "component_build", "stale_tool"),
-        tool_paths=(
-            "scripts/deployment_admission.py",
-            "scripts/component_runtime.py",
-            "scripts/component_build.py",
-            "scripts/stale_tool.py",
-        ),
         extra_files={"stale_tool.py": "x = 1\n"},
     )
     monkeypatch.setattr(cab, "SCRIPTS", scripts)
     failures = cab.check_deployment_admission_manifest()
     assert any(
         "stale entry 'stale_tool' in DECLARED_DYNAMIC_TOOL_DEPS" in f
-        for f in failures
-    ), failures
-
-
-def test_admission_manifest_rejects_missing_tool_paths_entry(
-    tmp_path: Path, monkeypatch
-):
-    from scripts import check_architecture_boundaries as cab
-
-    scripts = _write_minimal_admission_scripts(
-        tmp_path,
-        declared=("component_runtime", "component_build"),
-        tool_paths=("scripts/deployment_admission.py", "scripts/component_runtime.py"),
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    failures = cab.check_deployment_admission_manifest()
-    assert any(
-        "declared dynamic tool 'component_build' is missing from component_journal_runtime.TOOL_PATHS"
-        in f
         for f in failures
     ), failures
 

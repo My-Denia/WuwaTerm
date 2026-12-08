@@ -41,7 +41,6 @@ build_local=0
 image_tag=${WUWATERM_IMAGE_TAG:-}
 mode=install
 check_strict=0
-do_adopt=1
 api_image_ready=0
 
 usage() {
@@ -108,9 +107,6 @@ add any combination of client surfaces.
   --build-local         Build the runtime images from this checkout instead of
                         pulling the official images.
   --image-tag TAG       Official image tag to pull. Default: v<declared version>.
-  --no-adopt            Do not adopt the topology into deploy/product-update.sh
-                        metadata, even when a standalone Compose binary and its
-                        checksum receipt are available.
   --status              Report the installed components, data version and
                         health without changing anything.
   --check               Like --status, but exit non-zero when the API is not
@@ -184,7 +180,6 @@ while [ "$#" -gt 0 ]; do
         --image-tag)
             need_value "$@"; image_tag=$2; shift ;;
         --image-tag=*) image_tag=${1#--image-tag=} ;;
-        --no-adopt) do_adopt=0 ;;
         --status) mode=status ;;
         --check) mode=status; check_strict=1 ;;
         -h|--help|help) usage; exit 0 ;;
@@ -2033,58 +2028,6 @@ enable_web() {
     printf 'setup: Web workbench is running at http://127.0.0.1:%s%s/ behind your authenticated proxy.\n' "$web_port" "$web_prefix"
 }
 
-is_adopted() {
-    # Adopted means a transaction can actually be named: the pointer holds a
-    # deployment id and the manifest that id refers to is on disk. The
-    # .deployments DIRECTORY says nothing — deploy/product-update.sh creates it
-    # together with its lock file BEFORE adopt runs, so a first install with no
-    # legacy .deploy_commit is left with an empty directory when adoption fails.
-    # Reading the directory as "adopted" reported updates as adopted on a
-    # clean install and skipped the retry that would have adopted it.
-    [ -s "$code_root/.deploy_current" ] || return 1
-    [ -s "$code_root/.deploy_commit" ] || return 1
-    deployment_id=$(cat "$code_root/.deploy_current" 2>/dev/null) || return 1
-    case "$deployment_id" in
-        ''|*[!0-9A-Za-z-]*) return 1 ;;
-    esac
-    # A product deployment writes .deployments/products/<id>.json; a
-    # runtime-only deployment updates the component journal in place.
-    [ -s "$code_root/.deployments/products/$deployment_id.json" ] \
-        || [ -s "$code_root/.deployments/.component-runtime-transaction.json" ]
-}
-
-maybe_adopt() {
-    [ "$do_adopt" = 1 ] || return 0
-    [ -f "$code_root/deploy/product-update.sh" ] || return 0
-    if is_adopted; then
-        printf 'setup: deployment metadata already adopted.\n'
-        return 0
-    fi
-    compose_bin=$(command -v docker-compose 2>/dev/null || true)
-    if [ -z "$compose_bin" ]; then
-        printf 'setup: adoption skipped: a standalone docker-compose binary was not found.\n' >&2
-        printf 'setup: install one with a <binary>.sha256 receipt to use deploy/product-update.sh later.\n' >&2
-        return 0
-    fi
-    compose_bin=$(readlink -f "$compose_bin" 2>/dev/null || printf '%s' "$compose_bin")
-    if [ ! -f "$compose_bin.sha256" ]; then
-        printf 'setup: adoption skipped: %s.sha256 is missing.\n' "$compose_bin" >&2
-        return 0
-    fi
-    project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' \
-        wuwaterm-api 2>/dev/null || true)
-    [ -n "$project" ] || {
-        printf 'setup: adoption skipped: the running service has no Compose project label.\n' >&2
-        return 0
-    }
-    if "$code_root/deploy/product-update.sh" --root "$code_root" adopt \
-        --project "$project" --compose-executable "$compose_bin"; then
-        printf 'setup: adopted the installed topology for deploy/product-update.sh.\n'
-    else
-        printf 'setup: adoption failed; the service is running, but transactional updates are not set up.\n' >&2
-    fi
-}
-
 container_state() {
     docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null || true
 }
@@ -2231,11 +2174,6 @@ print(
     else
         printf 'windows:      not configured\n'
     fi
-    if is_adopted; then
-        printf 'updates:      adopted (deploy/product-update.sh)\n'
-    else
-        printf 'updates:      not adopted\n'
-    fi
     if [ "$check_strict" = 1 ] && [ "${ready:-0}" != 1 ]; then
         return 1
     fi
@@ -2277,7 +2215,6 @@ ensure_api_device
 install_telegram
 enable_web
 enable_windows
-maybe_adopt
 
 printf '\nsetup: done.\n'
 report_status
