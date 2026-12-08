@@ -18,6 +18,7 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
 )
+from .domain_knowledge import has_query_domain_context
 from .protected_text import ProtectedText
 from .single_char_context import (
     ContextEntity,
@@ -28,6 +29,8 @@ from .single_char_context import (
 from .skill_references import SkillReference, skill_occurrences
 from .term_matching import (
     ReferenceCandidates,
+    SoftCasingMatch,
+    SoftCasingReferenceIndex,
     TermSpan,
     TermSpanMatcher,
     has_latin_word_boundaries,
@@ -45,6 +48,9 @@ Lockable = tuple[tuple[str, tuple[str, str]], ...]
 Lock = tuple[str, str, str]
 
 _SCOPED_ORIGINS = frozenset({"scoped_skill_stem", "derived_soft_casing"})
+_PARAGRAPH_GATED_ORIGINS = frozenset(
+    {"derived_soft_casing", "dictionary_soft_casing"}
+)
 _SCOPED_REASONS = frozenset(
     {
         "single_char_name_mention",
@@ -180,9 +186,15 @@ def is_occurrence_scoped_reference(ref: TermReference) -> bool:
     )
 
 
-def _is_paragraph_gated_derived_reference(ref: TermReference) -> bool:
-    """Return whether ``ref`` came from paragraph-gated derived admission."""
-    return ref.origin == "derived_soft_casing" or ref.reason in {
+def _is_paragraph_gated_reference(ref: TermReference) -> bool:
+    """Return whether ``ref`` came from paragraph-gated admission.
+
+    Both the derived soft-casing channel and the case-relaxed channel for
+    established official English names are gated by the natural paragraph, so
+    both are promoted to the scoped block when ``locked_text`` also contains an
+    occurrence the gate withheld.
+    """
+    return ref.origin in _PARAGRAPH_GATED_ORIGINS or ref.reason in {
         "soft_casing",
         "reference_only",
     }
@@ -260,7 +272,7 @@ def partition_references_for_prompt(
             if idx in scoped_indices:
                 continue
             if not (
-                _is_paragraph_gated_derived_reference(ref)
+                _is_paragraph_gated_reference(ref)
                 and _has_valid_model_occurrences(ref)
             ):
                 continue
@@ -607,6 +619,100 @@ def _paragraph_index(spans: Sequence[tuple[int, int]], offset: int) -> int:
         if start <= offset <= end:
             return idx
     return max(0, len(spans) - 1)
+
+
+def _soft_casing_evidence_paragraphs(
+    context_text: str,
+    para_spans: Sequence[tuple[int, int]],
+    official_paragraphs: frozenset[int],
+    matches: Sequence[SoftCasingMatch],
+    context_offset: int,
+) -> frozenset[int]:
+    """Return paragraphs where a case-relaxed English spelling may be a reference.
+
+    The same paragraph granularity as the derived soft-casing gate applies, and
+    a paragraph qualifies through one of two signals:
+
+    - it already holds a non-derived official dictionary span
+      (``official_paragraphs``), the gate derived references already use;
+    - it carries an explicit Wuthering Waves domain marker
+      (``domain_knowledge.has_query_domain_context``): ``resonator``, ``tacet``,
+      ``sonata``, ``Wuthering Waves`` and the other curated markers name the
+      game themselves.
+
+    Nothing else qualifies, in particular not the relaxed spelling itself. A
+    lowercase English word, and equally a lowercase two-word phrase, is often
+    ordinary English (``echo``, ``old man``), so a paragraph that says nothing
+    else about the game stays untouched. Only the paragraphs that contain a
+    match are examined, so an unaffected request pays nothing.
+    """
+    paragraphs = {
+        _paragraph_index(para_spans, context_offset + match.start)
+        for match in matches
+    }
+    evidence: set[int] = set(paragraphs & official_paragraphs)
+    for paragraph in paragraphs - evidence:
+        start, end = para_spans[paragraph]
+        if has_query_domain_context(context_text[start:end]):
+            evidence.add(paragraph)
+    return frozenset(evidence)
+
+
+def _collect_soft_casing_references(
+    text: str,
+    matches: Sequence[SoftCasingMatch],
+    *,
+    evidence: frozenset[int],
+    para_spans: Sequence[tuple[int, int]],
+    context_offset: int,
+    selected: Sequence[TermSpan],
+    replacements: Sequence[tuple[int, int]],
+    references: list[TermReference],
+    index_by_key: dict[tuple[str, str, str, str], int],
+    categories: Mapping[str, str],
+    segment_index: int = 0,
+) -> None:
+    """Attach admitted case-relaxed spellings as references, never as locks.
+
+    A relaxation of casing and number is a hint about which official pair a
+    lowercase English word probably means, so it always stays a reference: no
+    placeholder is produced and ``locked_text`` is unchanged. Spans the
+    selector already owns are skipped, as is an occurrence overlapping one
+    already taken here, so one stretch of text yields one reference line.
+    """
+    occupied = [(span.start, span.end) for span in selected]
+    accepted: list[tuple[int, int]] = []
+    for match in sorted(matches, key=lambda item: (item.start - item.end, item.start)):
+        if _paragraph_index(para_spans, context_offset + match.start) not in evidence:
+            continue
+        if any(match.start < end and start < match.end for start, end in occupied):
+            continue
+        if any(match.start < end and start < match.end for start, end in accepted):
+            continue
+        accepted.append((match.start, match.end))
+        model_start = match.start + sum(
+            delta for edge, delta in replacements if edge <= match.start
+        )
+        occurrence = TermOccurrence(
+            start=match.start,
+            end=match.end,
+            matched_text=match.spelling,
+            segment_index=segment_index,
+            model_start=model_start,
+            model_end=model_start + (match.end - match.start),
+        )
+        for zh, en in match.pairs:
+            _append_reference_occurrence(
+                references,
+                index_by_key,
+                source=match.spelling,
+                zh=zh,
+                en=en,
+                category=categories.get(en) or categories.get(zh) or "",
+                occurrence=occurrence,
+                origin="dictionary_soft_casing",
+                reason="soft_casing",
+            )
 
 
 def _paragraphs_with_official_terms(
@@ -1316,6 +1422,7 @@ def prepare_term_segment(
     matcher: TermSpanMatcher | None = None,
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
+    soft_casing_index: SoftCasingReferenceIndex | None = None,
 ) -> PreparedTerms:
     """Prepare one visible segment; offsets refer to its full visible context.
 
@@ -1350,18 +1457,29 @@ def prepare_term_segment(
         ]
     primary_selected = selected
 
+    # Case-relaxed spellings of official English surfaces (``echoes``,
+    # ``waveplates``, a lowercase ``tacet field``) are located against this
+    # segment's own words, and every one of them is a reference: none can
+    # become a placeholder.
+    soft_matches: tuple[SoftCasingMatch, ...] = (
+        soft_casing_index.matches(text)
+        if to_chinese is True and soft_casing_index
+        else ()
+    )
+
     # Paragraph-level non-derived official term context gates both derived
     # common-noun references (context_gated_reference_only) and derived
     # soft-casing hints (soft_sources). Isolated ordinary paragraphs such as
     # "我们学校的教学楼很旧。" or "The energy core of a star." stay free of
     # game hints even inside a multi-paragraph request containing game terms
-    # in other paragraphs.
+    # in other paragraphs. Case-relaxed spellings obey the same gate.
     needs_para_gate = to_chinese is not None and (
         (bool(soft_sources) and any(source in text for source in soft_sources))
         or (
             bool(context_gated_reference_only)
             and any(span.source in context_gated_reference_only for span in selected)
         )
+        or bool(soft_matches)
     )
     para_spans: tuple[tuple[int, int], ...] = ()
     official_paragraphs: frozenset[int] = frozenset()
@@ -1523,6 +1641,26 @@ def prepare_term_segment(
             index_by_key,
             segment_index=segment_index,
         )
+    if soft_matches and para_spans:
+        _collect_soft_casing_references(
+            text,
+            soft_matches,
+            evidence=_soft_casing_evidence_paragraphs(
+                context_text,
+                para_spans,
+                official_paragraphs,
+                soft_matches,
+                context_offset,
+            ),
+            para_spans=para_spans,
+            context_offset=context_offset,
+            selected=selected,
+            replacements=replacements,
+            references=references,
+            index_by_key=index_by_key,
+            categories=categories,
+            segment_index=segment_index,
+        )
     if to_chinese is False and skill_refs:
         _collect_scoped_skill_references(
             text,
@@ -1622,6 +1760,7 @@ def prepare_protected_terms(
     matcher: TermSpanMatcher | None = None,
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
+    soft_casing_index: SoftCasingReferenceIndex | None = None,
 ) -> PreparedTerms:
     """Merge segment results in source order with one placeholder namespace."""
     segments = protected.visible_segments
@@ -1642,7 +1781,9 @@ def prepare_protected_terms(
     resolved_soft_sources: frozenset[str] = frozenset()
     para_spans: tuple[tuple[int, int], ...] | None = None
     official_paragraphs: frozenset[int] | None = None
-    if to_chinese is not None and (candidates or context_gated_reference_only):
+    if to_chinese is not None and (
+        candidates or context_gated_reference_only or soft_casing_index
+    ):
         if soft_sources is not None:
             resolved_soft_sources = soft_sources
         elif candidates:
@@ -1715,6 +1856,7 @@ def prepare_protected_terms(
             matcher=matcher,
             extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
+            soft_casing_index=soft_casing_index,
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)

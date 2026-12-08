@@ -6,10 +6,11 @@ plain translation may opt into its existing unambiguous NFKC spellings.
 
 from __future__ import annotations
 
+import re
 import threading
 import unicodedata
 from collections import OrderedDict, deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -20,7 +21,10 @@ from .cjk_span import (
     single_character_name_context_ok,
 )
 from .constants import CATEGORY_ORDER
-from .english_plural import plural_suffix_candidates as _plural_suffix_candidates
+from .english_plural import (
+    plural_forms,
+    plural_suffix_candidates as _plural_suffix_candidates,
+)
 from .models import TermEntry
 from .term_classification import is_derived_name_entry
 
@@ -901,6 +905,129 @@ def model_reference_candidates(
         surface: tuple((zh, en, category) for (zh, en), category in bucket.items())
         for surface, bucket in groups.items()
     }
+
+
+# A case-relaxed spelling is looked up per word sequence, never per character,
+# so the scan cost follows the words in the text instead of the dictionary. A
+# word keeps its internal apostrophe, so the ``re`` of ``they're`` is never a
+# word of its own.
+SOFT_CASING_MAX_WORDS = 6
+_SOFT_CASING_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+
+
+@dataclass(frozen=True)
+class SoftCasingMatch:
+    """One case-relaxed occurrence of an official English spelling in text."""
+
+    start: int
+    end: int
+    spelling: str
+    pairs: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class SoftCasingReferenceIndex:
+    """Case-folded official English spellings, consulted per request segment.
+
+    The runtime already carries an Aho-Corasick ``TermSpanMatcher`` for every
+    exact and plural surface. Synthesizing every case-relaxed spelling of the
+    dictionary into that automaton would double it, so this index answers the
+    same question the other way around: the text's own word sequences are
+    looked up, and only the spellings the text actually contains cost anything.
+
+    A spelling never locks. It reaches the model as a reference, gated by the
+    paragraph rules in ``term_preparation``.
+    """
+
+    spellings: Mapping[str, tuple[tuple[str, str], ...]]
+    max_words: int
+
+    def __bool__(self) -> bool:
+        return bool(self.spellings)
+
+    def matches(self, text: str) -> tuple[SoftCasingMatch, ...]:
+        """Return every case-relaxed official spelling occurring in ``text``.
+
+        Consecutive words only join into a phrase across a single space, so a
+        match always lands on whole words and never inside ``retuner``. Both a
+        phrase and its own prefix are returned when the dictionary holds both;
+        the caller takes the longest because that is the existing span rule.
+        """
+        if not text or not self.spellings:
+            return ()
+        words = [
+            (match.start(), match.end(), match.group(0).casefold())
+            for match in _SOFT_CASING_WORD_RE.finditer(text)
+        ]
+        found: list[SoftCasingMatch] = []
+        for index, (start, _end, _word) in enumerate(words):
+            parts: list[str] = []
+            previous_end = 0
+            for offset in range(self.max_words):
+                position = index + offset
+                if position >= len(words):
+                    break
+                word_start, word_end, folded = words[position]
+                if offset and text[previous_end:word_start] != " ":
+                    break
+                previous_end = word_end
+                parts.append(folded)
+                pairs = self.spellings.get(" ".join(parts))
+                if pairs is not None:
+                    found.append(
+                        SoftCasingMatch(
+                            start=start,
+                            end=word_end,
+                            spelling=text[start:word_end],
+                            pairs=pairs,
+                        )
+                    )
+        return tuple(found)
+
+
+def soft_casing_reference_index(
+    entries: Iterable[TermEntry],
+    excluded: frozenset[str] = frozenset(),
+) -> SoftCasingReferenceIndex:
+    """Index established official English surfaces by case-folded spelling.
+
+    Only an established row's own English surface participates: a derived name
+    already reaches the model through ``model_reference_candidates``, and a
+    surface in ``excluded`` is one the official-corpus census measured as an
+    ordinary word in free text, so it stays out of every channel as before.
+    Each surface contributes itself and its bounded plural (``english_plural``
+    is the single rule for that), so ``Waveplate`` covers ``waveplates``.
+
+    Competing pairs under one folded spelling stay separate alternatives; the
+    caller renders one reference line per meaning instead of choosing by
+    iteration order.
+    """
+    collected: dict[str, dict[tuple[str, str], None]] = {}
+    for entry in entries:
+        english = entry.en
+        if not english or "\n" in english or english in excluded:
+            continue
+        if is_derived_name_entry(entry):
+            continue
+        if not _has_latin_letter(english) or any(map(is_cjk_character, english)):
+            continue
+        if not is_eligible_lockable(english, (entry.zh, entry.en, entry.category)):
+            continue
+        for form in (english, *plural_forms(english)):
+            words = _SOFT_CASING_WORD_RE.findall(form)
+            if not words or len(words) > SOFT_CASING_MAX_WORDS:
+                continue
+            key = " ".join(word.casefold() for word in words)
+            if key:
+                collected.setdefault(key, {})[(entry.zh, entry.en)] = None
+    spellings: dict[str, tuple[tuple[str, str], ...]] = {}
+    max_words = 1
+    for key, pairs in collected.items():
+        spellings[key] = tuple(pairs)
+        word_count = key.count(" ") + 1
+        if word_count > max_words:
+            max_words = word_count
+    return SoftCasingReferenceIndex(spellings=spellings, max_words=max_words)
 
 
 def exact_lockable_sources(

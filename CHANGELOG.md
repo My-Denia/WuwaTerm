@@ -5,6 +5,30 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### Case-Relaxed English Term Recall
+
+- `en->zh` sentence translation now hands the model the official pair for an
+  official English term the sentence spells in lowercase or in the plural,
+  instead of leaving it in `in_db_not_matched`. A new
+  `term_matching.soft_casing_reference_index` indexes each established row's own
+  English surface by case-folded spelling plus the bounded plural from
+  `english_plural` (`Echo` covers `echoes`, `Waveplate` covers `waveplates`,
+  `Tacet Field` covers `tacet fields`); a request looks up the word sequences
+  its own text contains, so the runtime Aho-Corasick matcher is neither doubled
+  nor rebuilt and the added work follows the words in the text. Every hit is a
+  reference (`origin="dictionary_soft_casing"`, `reason="soft_casing"`) and
+  never a placeholder, and it must pass the natural-paragraph gate the derived
+  soft casing already uses: a non-derived official dictionary span, or a curated
+  Wuthering Waves domain marker (`resonator`, `tacet`, `sonata`,
+  `Wuthering Waves`, …) in the same paragraph. A relaxed spelling never
+  qualifies its own paragraph, so `Her voice was just an echo.`, `The sound
+  echoed across the valley.`, `A single star appeared above the horizon.` and
+  `A quiet old man sat by the fire.` keep the prompt they carried before, while
+  `Jinhsi needs more echoes.` and `Equip this echo to your resonator and spend
+  waveplates.` gain the reference. Exact spellings keep their existing decision
+  (an exact `Echo` may still lock), `zh->en` never consults the index, and both
+  free-text exclusion keys still apply.
+
 ### Targeted Review And Repair Preview
 
 - Add two deterministic, stateless review endpoints for ADR 0024 stages 2, 4

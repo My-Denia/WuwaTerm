@@ -349,11 +349,14 @@ same inflected spellings instead of two drifting copies.
 `term_matching` owns dictionary-surface admission and non-overlapping span
 selection. The builder uses it directly with exact matching for both corpus
 measurements. Prepared plain translation can opt into the existing admissible
-NFKC spellings; protected text retains exact matching. `term_preparation` uses
-those spans and the supplied dictionary snapshot to choose locks, contextual
-references or unchanged text, then merges visible segments in order with one
-placeholder namespace. `sentence` retains the database snapshots, model calls
-and restoration.
+NFKC spellings; protected text retains exact matching. The same module indexes
+the established rows' case-folded English spellings (plus the bounded plural
+from `english_plural`) for the `en->zh` reference channel, so a request looks up
+its own word sequences instead of the runtime doubling its Aho-Corasick
+matcher. `term_preparation` uses those spans and the supplied dictionary
+snapshot to choose locks, contextual references or unchanged text, then merges
+visible segments in order with one placeholder namespace. `sentence` retains
+the database snapshots, model calls and restoration.
 
 **The API import allowlist.** `src/wuwaterm_api` may import exactly five
 modules from `wuwaterm`: `application`, `models`, `translation_policy`,

@@ -65,6 +65,46 @@ release titles. The existing exact/plural owner wins, pre-exclusion casefold
 collisions block synthesis even if one member is later excluded, and both
 free-text exclusion lists still apply.
 
+## Casing and number of established official English names (`en->zh` only)
+
+An English sentence a player writes says `echoes`, `waveplates` and
+`resonator`, while the dictionary stores `Echo`, `Waveplate` and `Resonator`.
+`term_matching.soft_casing_reference_index` indexes every established row's own
+English surface by its case-folded spelling, plus the bounded plural from
+`english_plural` (`Waveplate` covers `waveplates`, `Tacet Field` covers
+`tacet fields`). The index holds spellings, not patterns: a request looks up
+the word sequences its own text contains, so nothing is scanned per dictionary
+surface and the runtime's Aho-Corasick matcher is neither doubled nor rebuilt.
+
+A hit is **always** a reference — origin `dictionary_soft_casing`, reason
+`soft_casing`, no placeholder, `locked_text` unchanged — and it must pass the
+same natural-paragraph gate the derived soft casing uses, through either of two
+signals:
+
+- the paragraph already holds a non-derived official dictionary span;
+- the paragraph carries a curated Wuthering Waves domain marker
+  (`domain_knowledge.has_query_domain_context`): `resonator`, `tacet`,
+  `sonata`, `Wuthering Waves` and the rest of that list.
+
+A relaxed spelling never qualifies its own paragraph. `Echo`, `Star`, `Old Man`
+and `Crowd` are dictionary surfaces whose lowercase spelling is ordinary English,
+so `Her voice was just an echo.`, `A single star appeared above the horizon.` and
+`A quiet old man sat by the fire.` stay untouched, and a lone lowercase game word
+with nothing else in its paragraph (`How many waveplates do I need?`) stays
+untouched too. `Jinhsi needs more echoes.` and `Equip this echo to your
+resonator and spend waveplates.` gain the reference, and the ordinary
+paragraph of a multi-paragraph request gains nothing. The consequence is
+deliberate: the cheaper rule — a lowercase multi-word phrase, or any
+non-homograph single word, vouching for itself — would admit thousands of
+ordinary English phrases (`old man`, `solemn voices`, `silver bullets`), which is
+the selective admission this channel exists to avoid.
+
+Exact behavior is untouched. An exact `Echo`/`Echoes` keeps its existing
+decision and may still lock, `zh->en` never consults the index, and both
+free-text exclusion lists still apply: a surface the official-corpus census
+measured as an ordinary word gains no spelling. A derived row's English surface
+stays on the existing derived soft-casing path.
+
 ## A one-character name does not name every compound containing it
 
 ADR 0017 widened single-character references so `欢迎椿` could identify
@@ -149,7 +189,8 @@ explanation:
 - an admitted one-character CJK name mention (`single_char_name_mention`);
 - a bounded `scoped_skill_stem` reference (`local_skill_action`);
 - a selected surface with more than one distinct official pair;
-- a soft-cased spelling of a derived name.
+- a soft-cased spelling of a derived name or of an established official
+  English name.
 
 Any request that needs none of these arrives at the model with the exact bytes
 it carried before this mechanism existed. `validated_reference_ranges` verifies
