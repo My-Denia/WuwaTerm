@@ -33,7 +33,9 @@ from .domain_knowledge import (
     is_single_latin_word,
 )
 from .knowledge_db import (
+    KB_BUILDER_VERSION,
     KB_SCHEMA_VERSION,
+    compute_kb_feature_fingerprint,
     compute_terms_db_revision,
     initialize_knowledge_db,
 )
@@ -945,6 +947,8 @@ def create_knowledge_database(
 
             metadata = {
                 "kb_schema_version": KB_SCHEMA_VERSION,
+                "kb_builder_version": KB_BUILDER_VERSION,
+                "kb_feature_fingerprint": compute_kb_feature_fingerprint(),
                 "terms_db_revision": terms_db_revision.strip(),
                 "source_profile": source_provenance.profile,
                 "source_repo_url": source_provenance.repo_url,

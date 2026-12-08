@@ -43,11 +43,10 @@ RetrievalChannel = Literal[
     "lexical_alias",
     "short_ngram",
     "fts5_trigram",
-    "dense_semantic",
     "graph_neighbor",
 ]
 RETRIEVAL_CHANNELS: frozenset[str] = frozenset(
-    {"lexical_alias", "short_ngram", "fts5_trigram", "dense_semantic", "graph_neighbor"}
+    {"lexical_alias", "short_ngram", "fts5_trigram", "graph_neighbor"}
 )
 
 EvidenceTier = Literal[
@@ -56,10 +55,9 @@ EvidenceTier = Literal[
     "partial_surface",
     "gloss",
     "graph_neighbor",
-    "dense_semantic",
 ]
 EVIDENCE_TIERS: frozenset[str] = frozenset(
-    {"exact_surface", "exact_alias", "partial_surface", "gloss", "graph_neighbor", "dense_semantic"}
+    {"exact_surface", "exact_alias", "partial_surface", "gloss", "graph_neighbor"}
 )
 
 KnowledgeDecisionReason = Literal[
@@ -159,6 +157,66 @@ _WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
 _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY: frozenset[str] = frozenset(
     {"fusion", "resonance", "forte", "liberation"}
 )
+
+_WEAPON_SUBTYPE_TOKEN_MAP: dict[str, str] = {
+    "长刃": "broadblade",
+    "broadblade": "broadblade",
+    "broadblades": "broadblade",
+    "迅刀": "sword",
+    "sword": "sword",
+    "swords": "sword",
+    "佩枪": "pistols",
+    "pistol": "pistols",
+    "pistols": "pistols",
+    "臂铠": "gauntlets",
+    "拳套": "gauntlets",
+    "gauntlet": "gauntlets",
+    "gauntlets": "gauntlets",
+    "音感仪": "rectifier",
+    "法器": "rectifier",
+    "rectifier": "rectifier",
+    "rectifiers": "rectifier",
+}
+_WEAPON_SUBTYPE_CUE_RE = re.compile(
+    r"长刃|迅刀|佩枪|臂铠|拳套|音感仪|法器|"
+    r"(?<![A-Za-z0-9])(?:broadblades?|swords?|pistols?|gauntlets?|rectifiers?)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_WEAPON_ID_PREFIX_TO_SUBTYPE: dict[str, str] = {
+    "2101": "broadblade",
+    "2102": "sword",
+    "2103": "pistols",
+    "2104": "gauntlets",
+    "2105": "rectifier",
+}
+
+
+def extract_weapon_subtype_cues(text: str) -> frozenset[str]:
+    """Scan ``text`` in a single O(L) pass for the five Wuthering Waves weapon subtypes."""
+    if not text:
+        return frozenset()
+    found: set[str] = set()
+    for match in _WEAPON_SUBTYPE_CUE_RE.finditer(text):
+        subtype = _WEAPON_SUBTYPE_TOKEN_MAP.get(match.group(0).casefold())
+        if subtype is not None:
+            found.add(subtype)
+            if len(found) == 5:
+                break
+    return frozenset(found)
+
+
+def infer_weapon_subtype(entity_id: str, zh: str = "", en: str = "") -> str | None:
+    """Infer canonical weapon subtype from ``weapon:210X...`` ID prefix or surface text."""
+    if entity_id.startswith("weapon:"):
+        prefix = entity_id[7:11]
+        if prefix in _WEAPON_ID_PREFIX_TO_SUBTYPE:
+            return _WEAPON_ID_PREFIX_TO_SUBTYPE[prefix]
+    if zh or en:
+        matched = extract_weapon_subtype_cues(f"{zh} {en}")
+        if len(matched) == 1:
+            return next(iter(matched))
+    return None
+
 
 # Out-of-KB system/currency terms that may exist in terms.db locks/references
 # but should not count as in-KB game lore context for admitting unrelated hits.
@@ -621,8 +679,6 @@ def has_query_domain_context(
         if _is_domain_supporting_official_surface(surface):
             return True
     for cand in candidates:
-        if cand.retrieval_channel == "dense_semantic":
-            continue
         if cand.evidence_tier not in ("exact_surface", "exact_alias"):
             continue
         if cand.requires_domain_context:
@@ -937,6 +993,30 @@ def _fit_candidate_to_budget(
     return candidate, full_cost
 
 
+def is_weak_prose_latin_partial(
+    text: str, candidate: DomainKnowledgeCandidate
+) -> bool:
+    """Return True when a Latin ``partial_surface`` hit lacks 2 capitalized content words in prose."""
+    if candidate.evidence_tier != "partial_surface":
+        return False
+    surf = candidate.source_surface.strip()
+    if has_cjk(surf):
+        return False
+    text_len = len(text)
+    if any(
+        has_cjk(text[s:e])
+        for s, e in candidate.matched_source_spans
+        if 0 <= s < e <= text_len
+    ):
+        return False
+    if _is_bare_short_query(text):
+        return False
+    return (
+        len(_distinct_capitalized_content_words(text, candidate.matched_source_spans))
+        < 2
+    )
+
+
 def _evaluate_tier_admission(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -949,11 +1029,7 @@ def _evaluate_tier_admission(
     prose_translation: bool = False,
 ) -> Literal["admit", "homograph", "evidence"]:
     """Evaluate per-tier cross-query admission thresholds for one candidate."""
-    tier: EvidenceTier = (
-        "dense_semantic"
-        if candidate.retrieval_channel == "dense_semantic"
-        else candidate.evidence_tier
-    )
+    tier: EvidenceTier = candidate.evidence_tier
     has_anchor = candidate.graph_anchor_count >= 1
     in_bounds_fragments = [
         text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
@@ -1068,8 +1144,7 @@ def _evaluate_tier_admission(
                 return "homograph"
         return "admit"
 
-    # Tier D ("graph_neighbor") and "dense_semantic" pass directly after
-    # upstream lock/single-char/lowercase checks.
+    # Tier D ("graph_neighbor") passes directly after upstream lock/single-char/lowercase checks.
     return "admit"
 
 
@@ -1197,6 +1272,7 @@ def evaluate_knowledge_admission(
     selected: list[DomainKnowledgeCandidate] = []
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
+    dominated_exact_spans: list[tuple[int, int]] = []
     used_scalars = 0
     rejected_homograph = False
     rejected_non_homograph_exact = False
@@ -1245,6 +1321,18 @@ def evaluate_knowledge_admission(
                 rejected_homograph = True
             continue
 
+        if (
+            candidate.evidence_tier == "partial_surface"
+            and candidate.graph_anchor_count == 0
+            and uncovered_spans
+            and dominated_exact_spans
+            and all(
+                _is_span_covered(span, dominated_exact_spans)
+                for span in uncovered_spans
+            )
+        ):
+            continue
+
         pair_key = (zh_norm, en_norm)
         if pair_key in seen_pairs:
             continue
@@ -1258,6 +1346,8 @@ def evaluate_knowledge_admission(
         selected.append(candidate)
         seen_entities.add(candidate.entity_id)
         seen_pairs.add(pair_key)
+        if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
+            dominated_exact_spans.extend(uncovered_spans)
         used_scalars += full_cost
 
     if selected:
@@ -1270,32 +1360,6 @@ def evaluate_knowledge_admission(
         else "below_evidence_threshold"
     )
     return KnowledgeAdmissionResult(candidates=(), abstained=True, decision_reason=reason)
-
-
-def select_domain_knowledge_candidates(
-    text: str,
-    candidates: Iterable[DomainKnowledgeCandidate],
-    *,
-    locked_surfaces: Collection[str] = (),
-    reference_surfaces: Collection[str] = (),
-    categories: Collection[str] | None = None,
-    max_candidates: int = DEFAULT_MAX_CANDIDATES,
-    max_scalars: int = DEFAULT_MAX_SCALARS,
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Filter and budget-truncate domain knowledge candidates deterministically.
-
-    Delegates directly to :func:`evaluate_knowledge_admission` so standalone
-    knowledge queries and prompt preparation share one admission gate.
-    """
-    return evaluate_knowledge_admission(
-        text,
-        candidates,
-        locked_surfaces=locked_surfaces,
-        reference_surfaces=reference_surfaces,
-        categories=categories,
-        max_candidates=max_candidates,
-        max_scalars=max_scalars,
-    ).candidates
 
 
 def prepare_prompt_domain_knowledge_candidates(

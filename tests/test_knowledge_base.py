@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -21,8 +22,8 @@ from wuwaterm.domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
+    evaluate_knowledge_admission,
     is_single_cjk_char,
-    select_domain_knowledge_candidates,
 )
 from wuwaterm.knowledge_builder import (
     AliasSpec,
@@ -38,10 +39,12 @@ from wuwaterm.knowledge_builder import (
     is_dirty_text,
 )
 from wuwaterm.knowledge_db import (
+    KB_BUILDER_VERSION,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     KnowledgeBaseReader,
     KnowledgeBaseRevisionMismatchError,
+    compute_kb_feature_fingerprint,
     compute_terms_db_revision,
 )
 from wuwaterm.lookup import TermService
@@ -779,13 +782,13 @@ def test_pure_selection_gate_conflicts_and_budgets():
     ]
 
     # Locked/reference conflict drops 冷凝 and 夜归
-    filtered = select_domain_knowledge_candidates(
+    filtered = evaluate_knowledge_admission(
         "欢迎椿使用冷凝技能加入夜归", candidates, locked_surfaces=("冷凝",), reference_surfaces=("Midnight Rangers",),
-    )
+    ).candidates
     assert [c.entity_id for c in filtered] == ["resonator:1603"]
 
     # Span-covered conflict drops 冷凝 when only covered by locked superstring 冷凝伤害
-    span_filtered = select_domain_knowledge_candidates("提升冷凝伤害效果", candidates, locked_surfaces=("冷凝伤害",))
+    span_filtered = evaluate_knowledge_admission("提升冷凝伤害效果", candidates, locked_surfaces=("冷凝伤害",)).candidates
     assert not any(c.entity_id == "element:1" for c in span_filtered)
 
     # Budget truncation: default max_candidates=8 and max_scalars=400
@@ -796,13 +799,13 @@ def test_pure_selection_gate_conflicts_and_budgets():
         )
         for i in range(15)
     ]
-    bounded = select_domain_knowledge_candidates("术语00 术语01 术语02", many)
+    bounded = evaluate_knowledge_admission("术语00 术语01 术语02", many).candidates
     assert len(bounded) <= DEFAULT_MAX_CANDIDATES
     assert sum(scalar_length(c) for c in bounded) <= DEFAULT_MAX_SCALARS
     assert all(c.lock_eligible is False for c in bounded)
 
     # Tight scalar budget trims gloss without exceeding budget
-    tight = select_domain_knowledge_candidates("冷凝测试", [candidates[1]], max_scalars=20)
+    tight = evaluate_knowledge_admission("冷凝测试", [candidates[1]], max_scalars=20).candidates
     assert len(tight) == 1
     assert scalar_length(tight[0]) <= 20
 
@@ -856,10 +859,10 @@ def test_edge_validation_and_error_paths(tmp_path: Path):
     # Empty text / zero budget / duplicate pair / oversized core
     c1 = _cand("term:1", "冷凝", zh="冷凝", en="Glacio", entity_type="element", trust_tier="official_derived", score=0.9)
     c_dup_pair = _cand("term:2", "冷凝", zh="冷凝", en="Glacio", entity_type="element", trust_tier="community_curated", retrieval_channel="lexical_alias", score=0.8)
-    assert select_domain_knowledge_candidates("", [c1]) == ()
-    assert select_domain_knowledge_candidates("冷凝", [c1], max_candidates=0) == ()
-    assert select_domain_knowledge_candidates("冷凝", [c1], max_scalars=3) == ()
-    deduped = select_domain_knowledge_candidates("冷凝", [c1, c_dup_pair])
+    assert evaluate_knowledge_admission("", [c1]).candidates == ()
+    assert evaluate_knowledge_admission("冷凝", [c1], max_candidates=0).candidates == ()
+    assert evaluate_knowledge_admission("冷凝", [c1], max_scalars=3).candidates == ()
+    deduped = evaluate_knowledge_admission("冷凝", [c1, c_dup_pair]).candidates
     assert [c.entity_id for c in deduped] == ["term:1"]
 
     # Missing files & bad schema version fail closed
@@ -940,13 +943,13 @@ def test_edge_validation_and_error_paths(tmp_path: Path):
 def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     # Finding 1a: "心大人今天心情很好" with locked "心大人" must not emit "心"
     hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
-    assert select_domain_knowledge_candidates("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)) == ()
+    assert evaluate_knowledge_admission("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)).candidates == ()
 
     # Finding 1b: case/whitespace-normalized span coverage blocks "Iron Forge"
     forge_candidate = _cand("area:900", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
-    assert select_domain_knowledge_candidates("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)) == ()
+    assert evaluate_knowledge_admission("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates == ()
     # Uncovered second occurrence is still admitted.
-    kept = select_domain_knowledge_candidates("Ancient IRON FORGE near Iron Forge", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",))
+    kept = evaluate_knowledge_admission("Ancient IRON FORGE near Iron Forge", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates
     assert [c.entity_id for c in kept] == ["area:900"]
 
     # End-to-end reader verification on "心大人今天心情很好"
@@ -1169,13 +1172,13 @@ def test_verify_knowledge_db_rejects_emptied_fts_and_short_ngram_indexes(tmp_pat
 def test_unicode_nfd_nfc_lock_coverage_and_fts_substring_lock_regression(tmp_path: Path):
     # Repro 1a: NFC lock "Café Forge" must cover NFD source "Cafe\u0301 Forge" so "Forge" is dropped.
     forge_candidate = _cand("area:901", "Forge", zh="熔炉", en="Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
-    assert select_domain_knowledge_candidates("Cafe\u0301 Forge", [forge_candidate], locked_surfaces=("Café Forge",)) == ()
+    assert evaluate_knowledge_admission("Cafe\u0301 Forge", [forge_candidate], locked_surfaces=("Café Forge",)).candidates == ()
 
     # Repro 1b: Querying "Ice" with locked "Ice" must not emit FTS hit "Ice Blade".
     ice_blade = _cand("weapon:902", "Ice Blade", zh="冰刃", en="Ice Blade", entity_type="weapon", retrieval_channel="fts5_trigram", score=0.85)
-    assert select_domain_knowledge_candidates("Ice", [ice_blade], locked_surfaces=("Ice",)) == ()
-    assert select_domain_knowledge_candidates("Cast Ice today", [ice_blade], locked_surfaces=("Ice",)) == ()
-    kept = select_domain_knowledge_candidates("Cast Ice and Blade", [ice_blade], locked_surfaces=("Ice",))
+    assert evaluate_knowledge_admission("Ice", [ice_blade], locked_surfaces=("Ice",)).candidates == ()
+    assert evaluate_knowledge_admission("Cast Ice today", [ice_blade], locked_surfaces=("Ice",)).candidates == ()
+    kept = evaluate_knowledge_admission("Cast Ice and Blade", [ice_blade], locked_surfaces=("Ice",)).candidates
     assert [c.entity_id for c in kept] == ["weapon:902"]
 
     kb_path, rev = _create_kb(tmp_path, "ice_kb.db", [_ent("weapon:902", "weapon", "冰刃", "Ice Blade", sid="902")])
@@ -1255,8 +1258,8 @@ def test_exact_probe_spans_entity_priority_and_out_of_bounds_span_regressions(tm
 
     # Repro 3: Out-of-bounds matched_source_spans ((40, 50),) must be rejected.
     oob_candidate = _cand("area:923", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="fts5_trigram", score=0.9, matched_source_spans=((40, 50),))
-    assert select_domain_knowledge_candidates("Ancient Iron Forge", [oob_candidate], locked_surfaces=("Ancient Iron Forge",)) == ()
-    assert select_domain_knowledge_candidates("Ancient Iron Forge", [oob_candidate]) == ()
+    assert evaluate_knowledge_admission("Ancient Iron Forge", [oob_candidate], locked_surfaces=("Ancient Iron Forge",)).candidates == ()
+    assert evaluate_knowledge_admission("Ancient Iron Forge", [oob_candidate]).candidates == ()
 
 
 def test_unified_probe_sqlite_alignment_and_tier_truncation_invariants(tmp_path: Path):
@@ -2399,9 +2402,10 @@ def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
         assert reader.query("他从此不见踪影。", prose_translation=True) == ()
 
 
-def test_verify_knowledge_db_accepts_pre_pr_and_rejects_partial_stem_builds(
+def test_kb_metadata_fingerprint_anti_forgery_and_legacy_flag(
     tmp_path: Path,
 ):
+    """Builder v2 fingerprint rejects stem-stripped or forged DBs and gates legacy DBs behind --allow-legacy-builder."""
     terms_db = tmp_path / "terms.db"
     with closing(connect(terms_db)) as conn:
         initialize(conn)
@@ -2431,19 +2435,108 @@ def test_verify_knowledge_db_accepts_pre_pr_and_rejects_partial_stem_builds(
         source_provenance=_provenance(),
         terms_db_path=terms_db,
     )
+    _counts, meta = verify_knowledge_database(kb_path, terms_db_path=terms_db)
+    assert meta["kb_schema_version"] == KB_SCHEMA_VERSION
+    assert meta["kb_builder_version"] == KB_BUILDER_VERSION
+    assert meta["kb_feature_fingerprint"] == compute_kb_feature_fingerprint()
 
-    pre_pr_kb = tmp_path / "pre_pr.db"
-    pre_pr_kb.write_bytes(kb_path.read_bytes())
-    with closing(sqlite3.connect(pre_pr_kb)) as conn:
+    # Anti-forgery 1: Stripping ALL leading stems while keeping v2 metadata MUST fail
+    # (even with allow_legacy_builder=True), eliminating the old self-referential heuristic.
+    stripped_v2 = tmp_path / "stripped_v2.db"
+    stripped_v2.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(stripped_v2)) as conn:
         conn.execute("DELETE FROM kb_short_ngrams WHERE ngram IN ('朝月', '梦枢')")
         conn.commit()
-    verify_knowledge_database(pre_pr_kb, terms_db_path=terms_db)
-
-    partial_kb = tmp_path / "partial.db"
-    partial_kb.write_bytes(kb_path.read_bytes())
-    with closing(sqlite3.connect(partial_kb)) as conn:
-        conn.execute("DELETE FROM kb_short_ngrams WHERE ngram = '朝月'")
-        conn.commit()
     with pytest.raises(VerificationError, match="kb_short_ngrams missing"):
-        verify_knowledge_database(partial_kb, terms_db_path=terms_db)
+        verify_knowledge_database(stripped_v2, terms_db_path=terms_db)
+    with pytest.raises(VerificationError, match="kb_short_ngrams missing"):
+        verify_knowledge_database(
+            stripped_v2, terms_db_path=terms_db, allow_legacy_builder=True
+        )
+
+    # Anti-forgery 2: Tampered kb_feature_fingerprint MUST fail both default and legacy mode.
+    forged_fp = tmp_path / "forged_fp.db"
+    forged_fp.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(forged_fp)) as conn:
+        conn.execute(
+            "UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'",
+            ("0" * 64,),
+        )
+        conn.commit()
+    with pytest.raises(VerificationError, match="kb_feature_fingerprint mismatch"):
+        verify_knowledge_database(forged_fp, terms_db_path=terms_db)
+    with pytest.raises(VerificationError, match="kb_feature_fingerprint mismatch"):
+        verify_knowledge_database(
+            forged_fp, terms_db_path=terms_db, allow_legacy_builder=True
+        )
+
+    # Genuine pre-v2 legacy DB (lacks builder version & fingerprint and stems) fails default
+    # verification, and passes only when --allow-legacy-builder is explicitly set.
+    legacy_kb = tmp_path / "legacy.db"
+    legacy_kb.write_bytes(stripped_v2.read_bytes())
+    with closing(sqlite3.connect(legacy_kb)) as conn:
+        conn.execute(
+            "DELETE FROM kb_metadata WHERE key IN ('kb_builder_version', 'kb_feature_fingerprint')"
+        )
+        conn.commit()
+    with pytest.raises(VerificationError, match="kb_builder_version is missing"):
+        verify_knowledge_database(legacy_kb, terms_db_path=terms_db)
+    verify_knowledge_database(
+        legacy_kb, terms_db_path=terms_db, allow_legacy_builder=True
+    )
+    assert (
+        verify_kb_main(
+            [str(legacy_kb), "--terms-db", str(terms_db), "--allow-legacy-builder"]
+        )
+        == 0
+    )
+
+
+def test_knowledge_runtime_flags_stale_builder_fingerprint_without_blocking(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    """KnowledgeRuntime marks builder_stale and emits one sanitized warning without blocking legacy DBs."""
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+    from wuwaterm.lookup import TermService
+
+    _data_dir, terms_db, kb_path, _rev = _synthetic_kb(tmp_path)
+    drifted_kb = tmp_path / "secret_dir_name" / "drifted.db"
+    drifted_kb.parent.mkdir(parents=True)
+    drifted_kb.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(drifted_kb)) as conn:
+        conn.execute(
+            "UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'",
+            ("f" * 64,),
+        )
+        conn.commit()
+
+    service = TermService(terms_db)
+    fresh_runtime = KnowledgeRuntime(kb_path)
+    drifted_runtime = KnowledgeRuntime(drifted_kb)
+    try:
+        fresh_status = fresh_runtime.status(service)
+        assert fresh_status.available is True
+        assert fresh_status.builder_stale is False
+        assert fresh_runtime.builder_stale is False
+
+        with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
+            s1 = drifted_runtime.status(service)
+            s2 = drifted_runtime.status(service)
+            hits = drifted_runtime.query_candidates(service, "欢迎椿")
+        assert s1.available is True and s1.builder_stale is True
+        assert s2.available is True and s2.builder_stale is True
+        assert drifted_runtime.builder_stale is True
+        assert hits  # Startup and queries remain unblocked on stale artifacts.
+        stale_warnings = [
+            rec.getMessage()
+            for rec in caplog.records
+            if "builder metadata is stale or drifted" in rec.getMessage()
+        ]
+        assert len(stale_warnings) == 1
+        assert "secret_dir_name" not in stale_warnings[0]
+        assert str(drifted_kb) not in stale_warnings[0]
+    finally:
+        fresh_runtime.close()
+        drifted_runtime.close()
+        service.close()
 
