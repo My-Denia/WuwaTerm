@@ -1,5 +1,7 @@
 # Number attribution: an offline candidate signal for Layer 2
 
+> **Retired offline tool:** `scripts/eval_structure_checks.py` and `tests/test_eval_structure_checks.py` referenced below have been retired from Core; see [docs/eval/README.md](README.md) and git history at tag `v0.19.0` (and earlier). Historical measurements and criteria remain unchanged; the reproduce commands below no longer run on `main`.
+
 - Status: measured candidate signal. The reader is in the package
   (`wuwaterm.attribution_candidates`) and the Layer 2 prompt hint exists behind a
   default-off flag (`WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS`, ADR 0024). No

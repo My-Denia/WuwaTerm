@@ -415,25 +415,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return False
 
 
-def _matcher_revision(words: frozenset[str]) -> str:
-    import hashlib
-    import json
-
-    payload = json.dumps(
-        [
-            "wuwaterm-cjk-matcher-v11",
-            JIEBA_COMMIT,
-            LEXICON_FILTER,
-            sorted(words),
-            sorted(_SINGLE_NAME_COMPOUNDS),
-            sorted(_EVERYDAY_STANDALONE_CHARS),
-            sorted(_SINGLE_NAME_HONORIFICS),
-            sorted(_SINGLE_NAME_PARTICLES),
-        ],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(payload).hexdigest()
-
-
 MATCHER_REVISION = "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664"

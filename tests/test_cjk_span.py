@@ -29,7 +29,6 @@ from wuwaterm.cjk_span import (
     _SINGLE_NAME_HONORIFICS,
     _SINGLE_NAME_PARTICLES,
     _WORDS,
-    _matcher_revision,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
     single_character_compound_at,
@@ -81,20 +80,13 @@ CASES = (
 )
 
 
-def test_lexicon_is_the_pinned_jieba_slice():
-    assert MAX_WORD_LEN == 8
-    assert len(_WORDS) == LEXICON_COUNT == 66315
-    assert JIEBA_COMMIT == "67fa2e36e72f69d9134b8a1037b83fbb070b9775"
-    assert LEXICON_FILTER == "U+3400-U+9FFF; length 2-8; frequency >= 24"
-    assert "安可" not in _WORDS
-    for word in REQUIRED_WORDS:
-        assert word in _WORDS
+def _compute_matcher_revision(words: frozenset[str]) -> str:
     payload = json.dumps(
         [
             "wuwaterm-cjk-matcher-v11",
             JIEBA_COMMIT,
             LEXICON_FILTER,
-            sorted(_WORDS),
+            sorted(words),
             sorted(_SINGLE_NAME_COMPOUNDS),
             sorted(_EVERYDAY_STANDALONE_CHARS),
             sorted(_SINGLE_NAME_HONORIFICS),
@@ -103,7 +95,18 @@ def test_lexicon_is_the_pinned_jieba_slice():
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode()
-    assert MATCHER_REVISION == hashlib.sha256(payload).hexdigest()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def test_lexicon_is_the_pinned_jieba_slice():
+    assert MAX_WORD_LEN == 8
+    assert len(_WORDS) == LEXICON_COUNT == 66315
+    assert JIEBA_COMMIT == "67fa2e36e72f69d9134b8a1037b83fbb070b9775"
+    assert LEXICON_FILTER == "U+3400-U+9FFF; length 2-8; frequency >= 24"
+    assert "安可" not in _WORDS
+    for word in REQUIRED_WORDS:
+        assert word in _WORDS
+    assert MATCHER_REVISION == _compute_matcher_revision(_WORDS)
 
 
 @pytest.mark.parametrize(("text", "term", "veto"), CASES)
@@ -320,7 +323,7 @@ def test_external_lexicon_file_and_matcher_revision_consistency():
     assert all(line and line == line.strip() for line in lines)
     assert lines == sorted(lines)
     assert frozenset(lines) == _WORDS
-    assert MATCHER_REVISION == _matcher_revision(_WORDS)
+    assert MATCHER_REVISION == _compute_matcher_revision(_WORDS)
 
 
 def test_lexicon_is_loaded_lazily_on_first_use():
