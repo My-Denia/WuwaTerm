@@ -65,20 +65,10 @@ ROLE_FILE = "BinData/role/roleinfo.json"
 SKILL_FILE = "BinData/skill/skill.json"
 INFLUENCE_FILE = "BinData/influence/influence.json"
 TERM_FILE = "BinData/Term/termconfig.json"
-ITEM_FILE = "BinData/item/iteminfo.json"
-
-
-def _spec(entity_id: str, entity_type: str, source_file: str, source_id: str, zh: str, en: str,
-          *, gloss: str = "") -> EntitySpec:
-    return EntitySpec(entity_id, entity_type, source_file, source_id, zh, en, context_gloss=gloss)
 
 
 def _node(entity_id: str, entity_type: str, zh: str, en: str) -> EntityNode:
     return EntityNode(entity_id, entity_type, zh, en, "official_authoritative")
-
-
-def _relation(src: str, relation_type: str, dst: str, source_file: str, evidence: str) -> RelationSpec:
-    return RelationSpec(src, relation_type, dst, source_file, evidence)
 
 
 def _cand(entity_id: str, surface: str, en: str, entity_type: str, *, zh: str | None = None,
@@ -129,20 +119,21 @@ def _make_terms_and_kb(
     create_knowledge_database(
         kb_path,
         entities=[
-            _spec("resonator:1603", "resonator", ROLE_FILE, "1603", "椿", "Camellya", gloss="黑海岸执花"),
-            _spec("influence:10", "influence", INFLUENCE_FILE, "10", "黑海岸", "Black Shores"),
-            _spec("skill:160301", "skill", SKILL_FILE, "160301", "执花", "Bloom Bearer"),
-            _spec("element:1", "element", "BinData/element_info/elementinfo.json", "1", "冷凝", "Glacio",
-                  gloss="冷凝属性"),
-            _spec("term:850086", "term", TERM_FILE, "850086", "夜归", "Midnight Rangers",
-                  gloss="守卫今州边疆的部队"),
-            _spec("resonator:1", "resonator", ROLE_FILE, "1", "今汐", "Jinhsi"),
+            EntitySpec("resonator:1603", "resonator", ROLE_FILE, "1603", "椿", "Camellya",
+                       context_gloss="黑海岸执花"),
+            EntitySpec("influence:10", "influence", INFLUENCE_FILE, "10", "黑海岸", "Black Shores"),
+            EntitySpec("skill:160301", "skill", SKILL_FILE, "160301", "执花", "Bloom Bearer"),
+            EntitySpec("element:1", "element", "BinData/element_info/elementinfo.json", "1", "冷凝", "Glacio",
+                       context_gloss="冷凝属性"),
+            EntitySpec("term:850086", "term", TERM_FILE, "850086", "夜归", "Midnight Rangers",
+                       context_gloss="守卫今州边疆的部队"),
+            EntitySpec("resonator:1", "resonator", ROLE_FILE, "1", "今汐", "Jinhsi"),
         ],
         aliases=[AliasSpec("term:850086", "夜归军团", "zh", "te_anchor", "official_derived")],
         contexts=[],
         relations=[
-            _relation("resonator:1603", "belongs_to_influence", "influence:10", ROLE_FILE, "PartyId:10"),
-            _relation("resonator:1603", "has_skill", "skill:160301", SKILL_FILE, "SkillId:160301"),
+            RelationSpec("resonator:1603", "belongs_to_influence", "influence:10", ROLE_FILE, "PartyId:10"),
+            RelationSpec("resonator:1603", "has_skill", "skill:160301", SKILL_FILE, "SkillId:160301"),
         ],
         terms_db_revision=kb_rev,
         source_provenance=_provenance(),
@@ -460,14 +451,14 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
     create_knowledge_database(
         kb_path,
         entities=[
-            _spec("resonator:1203", "resonator", ROLE_FILE, "1203", "安可", "Encore",
-                  gloss="黑海岸成员安可 | Encore of the Black Shores"),
-            _spec("term:850082", "term", TERM_FILE, "850082", "声骸", "Echo",
-                  gloss="残象声骸 | Echo frequency"),
-            _spec("item:500001", "item", ITEM_FILE, "500001", "调谐器", "Tuner",
-                  gloss="调谐声骸副词条 | Tunes Echo sub-stats"),
-            _spec("influence:10", "influence", INFLUENCE_FILE, "10", "黑海岸", "Black Shores"),
-            _spec("skill:120301", "skill", SKILL_FILE, "120301", "咩咩大暴走", "Cosmos Rave"),
+            EntitySpec("resonator:1203", "resonator", ROLE_FILE, "1203", "安可", "Encore",
+                       context_gloss="黑海岸成员安可 | Encore of the Black Shores"),
+            EntitySpec("term:850082", "term", TERM_FILE, "850082", "声骸", "Echo",
+                       context_gloss="残象声骸 | Echo frequency"),
+            EntitySpec("item:500001", "item", "BinData/item/iteminfo.json", "500001", "调谐器", "Tuner",
+                       context_gloss="调谐声骸副词条 | Tunes Echo sub-stats"),
+            EntitySpec("influence:10", "influence", INFLUENCE_FILE, "10", "黑海岸", "Black Shores"),
+            EntitySpec("skill:120301", "skill", SKILL_FILE, "120301", "咩咩大暴走", "Cosmos Rave"),
         ],
         aliases=[
             AliasSpec("resonator:1203", "Encore", "en", "nickname", "official_derived"),
@@ -476,9 +467,9 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         ],
         contexts=[],
         relations=[
-            _relation("resonator:1203", "belongs_to_influence", "influence:10", ROLE_FILE, "PartyId:10"),
-            _relation("resonator:1203", "has_skill", "skill:120301", SKILL_FILE, "SkillId:120301"),
-            _relation("term:850082", "references_term", "item:500001", TERM_FILE, "Term:850082"),
+            RelationSpec("resonator:1203", "belongs_to_influence", "influence:10", ROLE_FILE, "PartyId:10"),
+            RelationSpec("resonator:1203", "has_skill", "skill:120301", SKILL_FILE, "SkillId:120301"),
+            RelationSpec("term:850082", "references_term", "item:500001", TERM_FILE, "Term:850082"),
         ],
         terms_db_revision=rev,
         source_provenance=_provenance(),

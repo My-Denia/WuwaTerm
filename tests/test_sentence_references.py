@@ -111,8 +111,6 @@ RABELLE_COLLEGE = _location("拉贝尔学部", "Rabelle College", "Area_41037_Ti
 ENERGY_CORE = _item("能源核心", "Energy Core", 43020001)
 SEALED_TUBE = _item("密音筒", "Sealed Tube", 36000001)
 TUNER_ITEM = _item("调谐器", "Tuner", 36000011)
-INTRO_SKILL = TermRecord("core_term", "BinData/skill/skilltype.json", "5", "SkillType_5_TypeName",
-                         "变奏技能", "Intro Skill")
 
 
 def _reference(source: str, zh: str, en: str, category: str, spans, *, origin: str = "dictionary",
@@ -279,7 +277,8 @@ def test_mixed_single_char_locking_realigns_remaining_scoped_skill_coordinates(t
         tmp_path,
         (
             _record("心", "Hsin", category="resonator", table="res"),
-            INTRO_SKILL,
+            TermRecord("core_term", "BinData/skill/skilltype.json", "5", "SkillType_5_TypeName",
+                       "变奏技能", "Intro Skill"),
         ),
     )
     source = "心很重要。\n\n心加入队伍，切换角色触发变奏入场。舞曲的变奏。"

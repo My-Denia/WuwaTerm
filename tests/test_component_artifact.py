@@ -257,8 +257,6 @@ ENTRY_POINTS = b"[console_scripts]\nwuwaterm = wuwaterm.cli:main\n"
 API_INFO = "wuwaterm-0.7.0.dev1.dist-info/"
 LAUNCHER = uv_launcher("/app/.venv/bin/python", "wuwaterm.cli", "main")
 INSTALLED_LAUNCHER = "app/.venv/bin/wuwaterm"
-PYPROJECT_TG_SCRIPTS = (b'[project]\nname = "wuwaterm-telegram"\nversion = "0.1.0"\n'
-                        b'[project.scripts]\nwuwaterm-telegram = "wuwaterm_telegram.cli:main"\n')
 ENTRY_POINTS_TG = b"[console_scripts]\nwuwaterm-telegram = wuwaterm_telegram.cli:main\n"
 
 
@@ -268,10 +266,10 @@ def site_files(site: dict[str, bytes]) -> dict[str, bytes]:
 
 
 def bundled(files: dict[str, bytes], *, modes: dict[str, int] | None = None, packages=(), extras=(),
-            product: str = "core", program: bytes = PROBE_BYTES, omit_venv_files: set[str] | None = None,
+            product: str = "core", omit_venv_files: set[str] | None = None,
             extra_tar: tuple = (), python_version: str = "3.11.16", report_edit=None) -> list[list[tuple]]:
     """The two layers an image needs: the payload, then the report describing it."""
-    base = {"app/scripts/install_probe.py": program, **files}
+    base = {"app/scripts/install_probe.py": PROBE_BYTES, **files}
     modes = dict(modes or {})
     report = report_for(base, modes, list(packages), list(extras), product, python_version=python_version)
     if report_edit is not None:
@@ -358,16 +356,13 @@ class Fixture:
         (attempt / "bundle" / art.ARCHIVE_FILE).write_bytes(raw)
         return attempt
 
-    def attempt_image(self, attempt: Path):
-        return art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE)
-
     def seal_attempt(self, attempt: Path, *, wheels=None, tree: str | None = None,
-                     authority: str = "local-source", **overrides) -> art.VerifiedBundle:
+                     authority: str = "local-source") -> art.VerifiedBundle:
         """Seal an attempt that this fixture already built."""
         arguments = {
             "product": self.product,
             "tree": self.source.tree if tree is None else tree,
-            "iid": self.attempt_image(attempt).manifest_digest,
+            "iid": art.read_oci_archive(attempt / "bundle" / art.ARCHIVE_FILE).manifest_digest,
             "build_script_sha256": "c" * 64,
             "authority": authority,
         }
@@ -382,7 +377,6 @@ class Fixture:
                 compatibility=dict(COMPAT, telegram_state_protocol=1),
                 core_binding={"core_version": "0.7.0", "core_wheel_sha256": core["sha256"],
                               "core_source_commit": COMMIT, "compatibility": "exact"})
-        arguments.update(overrides)
         return art.seal_bundle(self.delivery, self.attempt_id, **arguments)
 
     def seal(self, layers=None, *, authority: str = "local-source", **options) -> art.VerifiedBundle:
@@ -1220,7 +1214,6 @@ def test_direct_url_tamper_is_rejected_at_seal(fx: Fixture) -> None:
         fx_tg.seal_tg_from_layers(layers_tg)
 
 
-
 def test_valid_console_script_launcher_passes_verification(tmp_path: Path) -> None:
     # 1. uv launcher in wuwaterm-api (source package)
     fx_api = Fixture(tmp_path / "uv_valid")
@@ -1240,7 +1233,10 @@ def test_valid_console_script_launcher_passes_verification(tmp_path: Path) -> No
     # 2. pip launcher in wuwaterm-telegram (wheel + source package)
     fx_tg = Fixture(tmp_path / "pip_valid", "wuwaterm-telegram")
     src_tg = fx_tg.source_files()
-    src_tg["pyproject.toml"] = PYPROJECT_TG_SCRIPTS
+    src_tg["pyproject.toml"] = (
+        b'[project]\nname = "wuwaterm-telegram"\nversion = "0.1.0"\n'
+        b'[project.scripts]\nwuwaterm-telegram = "wuwaterm_telegram.cli:main"\n'
+    )
     info_tg = "wuwaterm_telegram-0.1.0.dist-info/"
     launcher_tg = pip_launcher("/app/.venv/bin/python", "wuwaterm_telegram.cli", "main")
     tg = dist(

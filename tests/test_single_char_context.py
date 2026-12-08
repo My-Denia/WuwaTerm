@@ -606,7 +606,9 @@ def test_ambiguous_mentions_are_never_locked_or_references():
         prepared = _prepare(DIRECT_TEXT, to_chinese=to_chinese)
         assert {m.occurrence.start for m in prepared.ambiguous} == {0, 16, 25, 30}
         for mention in prepared.ambiguous:
-            _assert_kind(DIRECT_TEXT, mention.occurrence.start)
+            assert classify_single_character_mention(
+                DIRECT_TEXT, mention.occurrence.start, mention.occurrence.end
+            ) == SINGLE_CHAR_AMBIGUOUS_MENTION
         reference_spans = {
             (occ.start, occ.end)
             for ref in prepared.references
