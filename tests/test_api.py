@@ -2125,52 +2125,85 @@ def test_a_corrupt_store_is_a_service_unavailable_not_a_rejection(tmp_path, samp
     assert response.json()["error"]["code"] == "internal"
 
 
-def test_a_cancelled_request_does_not_leak_a_verification_slot(tmp_path, sample_db):
+def test_a_cancelled_request_does_not_leak_a_verification_slot(
+    tmp_path, sample_db, monkeypatch
+):
     """A request cancelled mid-verification leaves the service usable.
 
-    The admission slot is released on the loop, so it comes back immediately;
-    the worker that was already started keeps running on the bounded credential
-    pool and finishes on its own. Both have to recover, or one cancelled
-    request would wedge every later one.
+    The admission slot is released on the loop, so it comes back immediately
+    even while the already-started worker is still running on the bounded
+    credential pool; once that worker finishes, the pool is free too. Both
+    have to recover, or one cancelled request would wedge every later one.
     """
-    app, store = build_client_app(
-        tmp_path, sample_db, auth_max_concurrency=1, request_timeout_seconds=1.0
-    )
+    import anyio
+
+    import wuwaterm_api.app as appmod
+
+    app, store = build_client_app(tmp_path, sample_db, auth_max_concurrency=1)
     _, token = issue_device(store, "owner desktop")
     real = DeviceStore.authenticate
+    real_in_pool = appmod._in_credential_pool
+    verify_entered = threading.Event()
+    release_worker = threading.Event()
     worker_finished = threading.Event()
+    captured_scope: list[anyio.CancelScope] = []
 
     def slow(self, presented):
+        verify_entered.set()
         try:
-            time.sleep(3.0)
+            assert release_worker.wait(10.0)
             return real(self, presented)
         finally:
             worker_finished.set()
 
-    DeviceStore.authenticate = slow
-    try:
-        timed_out = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-    finally:
-        DeviceStore.authenticate = real
+    async def spy_in_pool(target_app, func, *args):
+        scope = appmod._ACTIVE_REQUEST_TIMEOUT_SCOPE.get()
+        if scope is not None and not captured_scope:
+            captured_scope.append(scope)
+        return await real_in_pool(target_app, func, *args)
 
-    assert timed_out.status_code == 504
-    # The slot is released on the loop, so it is already free here. Without
-    # that release it would stay stranded and every later request would 429.
-    deadline = time.monotonic() + 10.0
-    while time.monotonic() < deadline:
-        if app.state.auth_slots.acquire(blocking=False):
-            app.state.auth_slots.release()
-            break
-        time.sleep(0.05)
-    else:  # pragma: no cover - only on a real leak
-        raise AssertionError("verification slot was never released")
+    monkeypatch.setattr(DeviceStore, "authenticate", slow)
+    monkeypatch.setattr(appmod, "_in_credential_pool", spy_in_pool)
 
-    # The started worker is not joined by the loop it was submitted from (it
-    # lives on this app's own credential pool, not the default executor), so
-    # wait for it before measuring recovery rather than racing its 3s sleep.
-    assert worker_finished.wait(15.0), "the verification worker never finished"
+    async def scenario():
+        task = asyncio.create_task(
+            call(
+                app,
+                "POST",
+                "/v1/translations",
+                json={"text": "声骸"},
+                headers=bearer(token),
+            )
+        )
+        entered = await asyncio.to_thread(verify_entered.wait, 10.0)
+        assert entered, "the verification worker never started"
+        assert len(captured_scope) == 1
+        captured_scope[0].cancel()
+        timed_out = await task
+        assert timed_out.status_code == 504
 
-    recovered = post(app, "/v1/translations", {"text": "声骸"}, token=token)
+        # The slot is released on the loop immediately upon cancellation, before
+        # the still-blocked worker thread finishes. Without that release it
+        # would stay stranded and every later request would 429.
+        assert app.state.auth_slots.acquire(blocking=False)
+        app.state.auth_slots.release()
+
+        release_worker.set()
+        assert await asyncio.to_thread(worker_finished.wait, 10.0), (
+            "the verification worker never finished"
+        )
+        monkeypatch.setattr(DeviceStore, "authenticate", real)
+        monkeypatch.setattr(appmod, "_in_credential_pool", real_in_pool)
+
+        return await call(
+            app,
+            "POST",
+            "/v1/translations",
+            json={"text": "声骸"},
+            headers=bearer(token),
+        )
+
+    recovered = run(scenario())
     assert recovered.status_code == 200
 
 
