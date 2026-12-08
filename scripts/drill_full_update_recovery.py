@@ -923,8 +923,13 @@ def cmd_scenario(args: argparse.Namespace) -> None:
     )
     leftovers = _unexpected_state(state)
     _require(not leftovers, f"recovery left state behind: {leftovers}")
-    names = _docker("ps", "--all", "--filter", "name=^wuwaterm-", "--format", "{{.Names}}").split()
-    _require(names == [API_SERVICE], f"containers left behind: {names}")
+    # No name filter here: the daemon renders container names its own way, and
+    # this assertion is about what recovery left behind, not about filter
+    # semantics. Every container that belongs to this drill is named after the
+    # service it runs.
+    names = _docker("ps", "--all", "--format", "{{.Names}}").split()
+    ours = [name for name in names if name.startswith("wuwaterm-")]
+    _require(ours == [API_SERVICE], f"containers left behind: {ours}")
     _require((state / backup_rel).is_file(), "the recorded preimage was consumed")
     _row("assert the recovered binding", time.monotonic() - started, "ok")
     _say(f"recovered: {previous} serving from {rollback_ref} after the {args.kill_at} window")

@@ -35,8 +35,7 @@ on:
         required: false
         # A dispatch of this workflow is a deliberate act and the drill is the
         # part of it that only a real daemon can answer, so it runs unless the
-        # operator turns it off. A ref that predates the drill skips it instead
-        # of failing; the job says so below.
+        # operator turns it off.
         default: true
         type: boolean
   pull_request:
@@ -638,11 +637,10 @@ jobs:
     #
     # It drills the ref the workflow was dispatched FROM (`gh workflow run
     # selfhost-smoke.yml --ref <branch>`), not the `ref` input: that input
-    # exists for the job above, whose subject is the commands
-    # docs/self-hosting.md gives at an arbitrary historical release tag, and a
-    # tag old enough to need it predates this drill anyway. Taking it here would
-    # execute whatever ref a dispatch named, in the default-branch scope, for no
-    # coverage this job does not already have.
+    # belongs to the job above, whose subject is the commands
+    # docs/self-hosting.md gives at an arbitrary historical release tag. Taking
+    # it here would execute whatever ref a dispatch named, in the default-branch
+    # scope, for no coverage this job does not already have.
     if: github.event_name == 'workflow_dispatch' && inputs.recovery_drill
     timeout-minutes: 30
     steps:
@@ -653,38 +651,17 @@ jobs:
           # checkout into a release, and a release carries the repository.
           fetch-depth: 0
 
-      - name: This ref has to carry the drill
-        run: |
-          set -euo pipefail
-          # A dispatch from an older release tag predates both the drill and the
-          # recovery it exercises. Skipping is the honest answer; failing would
-          # make a valid historical dispatch look broken.
-          if [ -f scripts/drill_full_update_recovery.py ]; then
-            echo "DRILL=run" >> "$GITHUB_ENV"
-          else
-            echo "DRILL=skip" >> "$GITHUB_ENV"
-            echo "::notice::this ref predates scripts/drill_full_update_recovery.py; the drill is skipped"
-            {
-              echo "## full_update.py SIGKILL recovery drill"
-              echo
-              echo "Skipped: the checked-out ref predates \`scripts/drill_full_update_recovery.py\`."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Set up the release layout, the images and the first binding
-        if: env.DRILL == 'run'
         run: python3 scripts/drill_full_update_recovery.py setup --root "${RUNNER_TEMP}/recovery-drill"
 
       - name: Cutover killed after publication, then --recover-full
-        if: env.DRILL == 'run'
         run: python3 scripts/drill_full_update_recovery.py scenario --root "${RUNNER_TEMP}/recovery-drill" --kill-at published
 
       - name: Cutover killed in the promotion window, then --recover-full
-        if: env.DRILL == 'run'
         run: python3 scripts/drill_full_update_recovery.py scenario --root "${RUNNER_TEMP}/recovery-drill" --kill-at promoted
 
       - name: What the daemon holds after a failure
-        if: failure() && env.DRILL == 'run'
+        if: failure()
         run: |
           set -uo pipefail
           docker ps --all --format '{{.Names}} {{.Image}} {{.Status}}' || true
@@ -699,7 +676,5 @@ jobs:
         if: always()
         run: |
           set -uo pipefail
-          if [ -f scripts/drill_full_update_recovery.py ]; then
-            python3 scripts/drill_full_update_recovery.py cleanup --root "${RUNNER_TEMP}/recovery-drill" || true
-          fi
+          python3 scripts/drill_full_update_recovery.py cleanup --root "${RUNNER_TEMP}/recovery-drill" || true
           docker rm --force wuwaterm-api > /dev/null 2>&1 || true
