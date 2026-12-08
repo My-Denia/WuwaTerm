@@ -354,7 +354,7 @@ def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_in
 
     inflight_snapshot: DictionarySnapshot = service.snapshot()
     inflight_lockable = inflight_snapshot.lockable_snapshot()
-    inflight_scoring_count = len(inflight_snapshot.scoring_rows)
+    inflight_exact_surfaces = frozenset(inflight_snapshot.exact_index)
     inflight_identity = inflight_snapshot.dictionary_identity
     main_stat_before = _stat_tuple(wal_db)
 
@@ -381,7 +381,9 @@ def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_in
 
         assert service.snapshot() is not inflight_snapshot
         assert inflight_snapshot.dictionary_identity == inflight_identity
-        assert inflight_snapshot.term_count == inflight_scoring_count
+        assert inflight_snapshot.term_count == len(inflight_snapshot.entries)
+        assert "星尘魔核" not in inflight_exact_surfaces
+        assert "星尘魔核" in service.snapshot().exact_index
         assert all(entry.zh != "星尘魔核" for entry in inflight_snapshot.entries)
         assert inflight_snapshot.lockable_snapshot() is inflight_lockable
         assert all(src != "星尘魔核" for src, _ in inflight_lockable.eligible_lockable)
@@ -657,8 +659,16 @@ def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache
 
 
 @pytest.mark.parametrize("run_analyze", [False, True])
-def test_exact_lookup_cross_index_zh_norm_vs_en_norm_tie_matches_sqlite(tmp_path: Path, run_analyze: bool):
-    """Exact lookup matches origin/main SQLite ordering both without and with ANALYZE stats."""
+def test_exact_lookup_cross_index_tie_is_plan_independent(tmp_path: Path, run_analyze: bool):
+    """Exact lookup pins row id order for rows the retired statement left tied.
+
+    ``Foo`` matches row 2 through ``zh_norm``/``en_norm`` and row 1 through
+    ``en_norm``, and both rows tie on every ``ORDER BY`` key, so the old
+    statement answered from whichever plan SQLite picked: the two-index OR
+    union returned the ``zh_norm`` hit first, while an ANALYZE-assisted scan
+    returned table order. The snapshot index holds one deterministic order,
+    row id, in both modes.
+    """
     tie_db = tmp_path / f"cross-index-tie-{run_analyze}.db"
     with connect(tie_db) as conn:
         initialize(conn)
@@ -674,18 +684,14 @@ def test_exact_lookup_cross_index_zh_norm_vs_en_norm_tie_matches_sqlite(tmp_path
         if run_analyze:
             conn.execute("ANALYZE")
             conn.commit()
-        sql_order = [
-            (row["id"], row["zh"])
-            for row in conn.execute(
-                "SELECT id, zh FROM terms WHERE zh_norm = ? OR en_norm = ? ORDER BY priority, length(zh), category, source_file, source_id",
-                ("foo", "foo"),
-            ).fetchall()
-        ]
 
     service = TermService(tie_db)
     result = service.lookup_exact("Foo", limit=10)
     assert result.exact is True
-    assert [(c.entry.id, c.entry.zh) for c in result.candidates] == sql_order
+    assert [(c.entry.id, c.entry.zh) for c in result.candidates] == [
+        (1, "甲乙"),
+        (2, "fo"),
+    ]
     service.close()
 
 

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from wuwaterm.db import connect, insert_records
+from wuwaterm.constants import CATEGORY_ORDER
+from wuwaterm.db import connect, initialize, insert_records, row_to_entry
+from wuwaterm.fuzzy_index import source_priority
 from wuwaterm.lookup import TermService
-from wuwaterm.models import TermRecord
+from wuwaterm.models import TermEntry, TermRecord
+from wuwaterm.normalize import normalize_text
 
 
 GOLDEN_SEEDS = {
@@ -156,3 +159,153 @@ def test_pinyin_fuzzy_returns_top_candidate(sample_db):
         assert result.best is not None
         assert result.best.entry.en == expected
         assert result.best.reason == "pinyin"
+
+
+_EXPECTED_EXACT_SQL = """
+SELECT id, category, source_file, source_id, text_key, zh, en, pinyin, pinyin_abbrev
+FROM terms
+WHERE zh_norm = ? OR en_norm = ?
+ORDER BY priority, length(zh), category, source_file, source_id
+"""
+
+
+def _expected_exact_order(db_path, surface: str) -> list[tuple[str, str, str, str]]:
+    """Replay the retired exact-lookup statement plus its documented post-steps."""
+    with connect(db_path) as conn:
+        rows = conn.execute(_EXPECTED_EXACT_SQL, (surface, surface)).fetchall()
+    candidates: list[TermEntry] = []
+    seen: set[tuple[str, str, str]] = set()
+    for row in rows:
+        entry = row_to_entry(row)
+        key = (entry.zh, entry.en, entry.category)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(entry)
+    if len(candidates) > 1:
+        candidates.sort(
+            key=lambda entry: (
+                CATEGORY_ORDER.get(entry.category, 999),
+                source_priority(entry),
+                len(entry.zh),
+                entry.en,
+                entry.source_id,
+            )
+        )
+    return [(e.zh, e.en, e.category, e.source_id) for e in candidates]
+
+
+def _build_exact_index_fixture(db_path) -> None:
+    records = [
+        # One English surface across categories and Chinese lengths.
+        TermRecord("resonator", "RoleInfo.json", "1304", "RoleInfo_1304_Name", "今汐", "Shared Hero"),
+        TermRecord("resonator", "RoleInfo.json", "1205", "RoleInfo_1205_Name", "长离", "Shared Hero"),
+        TermRecord("item", "Item.json", "long1", "Long1", "回响声骸测试词", "Shared Hero"),
+        # NFKC, width, case and whitespace differences collapse to one surface.
+        TermRecord("item", "Item.json", "nfkc1", "N1", "ＡＢＣ核心", "ABC Core"),
+        TermRecord("item", "Item.json", "nfkc2", "N2", "abc 核心", "abc core"),
+        # One (zh, en, category) pair on two source rows: the second is deduped.
+        TermRecord("item", "Item.json", "dup1", "Dup1", "重复候选", "Duplicate Surface"),
+        TermRecord("item", "Item.json", "dup2", "Dup2", "重复候选", "Duplicate Surface"),
+        # A surface that is one row's zh_norm and another row's en_norm.
+        TermRecord("core_term", "Core.json", "c1", "C1", "Echo", "回声"),
+        TermRecord("item", "Item.json", "e1", "E1", "回声", "Echo"),
+        TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
+    ]
+    with connect(db_path) as conn:
+        initialize(conn)
+        insert_records(conn, records)
+        conn.commit()
+
+
+def test_exact_index_matches_retired_sql_semantics_on_every_surface(tmp_path):
+    """The snapshot hash index must return exactly what the exact SQL returned."""
+    db_path = tmp_path / "exact-index.db"
+    _build_exact_index_fixture(db_path)
+
+    # The index derives priority from the category instead of carrying the
+    # column, so the fixture must prove the two agree.
+    with connect(db_path) as conn:
+        stored = conn.execute("SELECT category, priority FROM terms").fetchall()
+    assert stored
+    assert all(
+        row["priority"] == CATEGORY_ORDER.get(row["category"], 999) for row in stored
+    )
+
+    service = TermService(db_path)
+    try:
+        surfaces = {"ECHO", " abc核心 ", "今汐", "不存在的查询词"}
+        for entry in service.entries():
+            surfaces.add(normalize_text(entry.zh))
+            surfaces.add(normalize_text(entry.en))
+
+        multi = 0
+        for surface in sorted(surfaces):
+            expected = _expected_exact_order(db_path, normalize_text(surface))
+            result = service.lookup_exact(surface, limit=10**9)
+            assert result.exact is bool(expected), surface
+            assert all(candidate.reason == "exact" for candidate in result.candidates), surface
+            assert [
+                (
+                    candidate.entry.zh,
+                    candidate.entry.en,
+                    candidate.entry.category,
+                    candidate.entry.source_id,
+                )
+                for candidate in result.candidates
+            ] == expected, surface
+            multi += len(expected) > 1
+        assert multi, "fixture must exercise at least one multi-candidate surface"
+    finally:
+        service.close()
+
+
+def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_path):
+    """A committed external write must reload the index; a held snapshot must not."""
+    db_path = tmp_path / "exact-index-reload.db"
+    with connect(db_path) as conn:
+        initialize(conn)
+        insert_records(
+            conn,
+            [
+                TermRecord(
+                    "item", "Item.json", "ext1", "Ext1", "外部更新词", "External Term"
+                )
+            ],
+        )
+        conn.commit()
+
+    service = TermService(db_path)
+    try:
+        assert service.lookup_exact("外部更新词").best.entry.en == "External Term"
+        inflight = service.snapshot()
+
+        with connect(db_path) as writer:
+            writer.execute(
+                "UPDATE terms SET en = 'External Term Rev2', en_norm = ? "
+                "WHERE zh = '外部更新词'",
+                (normalize_text("External Term Rev2"),),
+            )
+            insert_records(
+                writer,
+                [
+                    TermRecord(
+                        "item", "Item.json", "ext2", "Ext2", "外部新增词", "External Added"
+                    )
+                ],
+            )
+            writer.commit()
+
+        updated = service.lookup_exact("外部更新词")
+        assert updated.exact is True and updated.best is not None
+        assert updated.best.entry.en == "External Term Rev2"
+        added = service.lookup_exact("外部新增词")
+        assert added.exact is True and added.best is not None
+        assert added.best.entry.en == "External Added"
+
+        # The pre-write snapshot keeps its own revision, index included.
+        assert service.snapshot() is not inflight
+        assert inflight.exact_index["外部更新词"][0].en == "External Term"
+        assert "外部新增词" not in inflight.exact_index
+    finally:
+        service.close()
