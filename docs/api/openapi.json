@@ -1149,6 +1149,60 @@
         "title": "ProtectedTextRequestBody",
         "type": "object"
       },
+      "ReadinessComponentsBody": {
+        "properties": {
+          "devices": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Devices",
+            "type": "string"
+          },
+          "dictionary": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Dictionary",
+            "type": "string"
+          },
+          "knowledge": {
+            "enum": [
+              "ok",
+              "degraded",
+              "unconfigured"
+            ],
+            "title": "Knowledge",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dictionary",
+          "devices",
+          "knowledge"
+        ],
+        "title": "ReadinessComponentsBody",
+        "type": "object"
+      },
+      "ReadyResponseBody": {
+        "properties": {
+          "components": {
+            "$ref": "#/components/schemas/ReadinessComponentsBody"
+          },
+          "status": {
+            "const": "ready",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "components"
+        ],
+        "title": "ReadyResponseBody",
+        "type": "object"
+      },
       "ReviewAlignmentBody": {
         "additionalProperties": false,
         "properties": {
@@ -2821,14 +2875,14 @@
     },
     "/readyz": {
       "get": {
-        "description": "Readiness: the terminology database is readable right now. No auth.",
+        "description": "Readiness: what this process needs to answer a request is readable now.\n\nThree components, one literal each, and nothing else in the body: no\npath, no SQL, no credential detail. `dictionary` and `devices` gate the\nanswer because a request that reaches either and fails is already a 5xx;\n`knowledge` is reported without gating because the companion knowledge\nbase is optional by design.",
         "operationId": "readyz_readyz_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthResponseBody"
+                  "$ref": "#/components/schemas/ReadyResponseBody"
                 }
               }
             },
@@ -2842,7 +2896,7 @@
                 }
               }
             },
-            "description": "The terminology database is not readable. Classified as `internal`; the 503 status is what distinguishes it."
+            "description": "The terminology database or the credential store is not readable. Classified as `internal`; the 503 status is what distinguishes it."
           }
         },
         "summary": "Readyz",

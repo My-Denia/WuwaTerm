@@ -601,3 +601,23 @@ def _row_to_device(row: sqlite3.Row) -> Device:
         revoked_at=row["revoked_at"],
         last_used_at=row["last_used_at"],
     )
+
+
+def probe_device_store(store: DeviceStore) -> bool:
+    """Readiness probe: can the credential store be read right now?
+
+    One read-only open and one row of the one table a request reads. It never
+    initializes and never creates: a missing store is already answered as 503
+    on every authenticated request, and a probe that recreated the file would
+    silently undo an operator's emergency revocation.
+
+    Returns ``False`` instead of raising, so the health route can answer
+    without repeating SQLite's own text — which names the file — into a body
+    any anonymous caller can read.
+    """
+    try:
+        with closing(store._connect_readonly()) as conn:
+            conn.execute("SELECT 1 FROM devices LIMIT 1").fetchone()
+    except Exception:  # noqa: BLE001 - a probe must not raise into a health route
+        return False
+    return True

@@ -5,6 +5,30 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### Readiness And Retry Signals
+
+- The companion knowledge base no longer withdraws itself for the life of the
+  process after one failed query. A failed artifact is held back for a cooldown
+  (5 s, doubling per consecutive failure, capped at 60 s) and then retried, and
+  the degraded/recovered transitions are each logged once instead of the
+  previous one-way latch that only a restart could clear. A genuinely broken
+  file is still not re-validated on every request.
+- `GET /readyz` now reports one literal per dependency (`dictionary`,
+  `devices`, `knowledge`) and answers `503` when the terminology database **or**
+  the credential store is unreadable; previously it could answer `ready` while
+  every authenticated request was already failing with the store unavailable.
+  The optional knowledge base is reported (`ok` / `degraded` /
+  `unconfigured`) without gating, and the body still carries no path, SQL or
+  credential detail. `GET /metrics` keeps the dictionary probe it already
+  exported.
+- A `429` now says which budget refused it in `X-WuwaTerm-Rate-Limit-Cause`
+  (`device-window` for the per-device sliding window, `auth-capacity` for the
+  admission bound on credential verification) and carries `Retry-After` in
+  seconds read from that window when one exists. No limit, message, status or
+  admit/deny decision changed. The headers are additive and stay out of the
+  hash-frozen `/v1/reviews` snapshot subset; `docs/architecture.md` describes
+  them.
+
 ### Offline Evaluation Harness Retirement
 
 - Remove the historical offline evaluation harnesses and the tests that only

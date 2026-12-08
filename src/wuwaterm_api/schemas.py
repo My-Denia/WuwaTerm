@@ -4,8 +4,10 @@ Everything here is a pydantic request or response body, a literal that spells
 out a published vocabulary, or a pure function that maps a plain value onto the
 wire. No route is registered here, no middleware is declared, and no
 application, credential or budget is read: importing this module builds
-nothing. It depends on pydantic and on the application layer's published
-constants and value types, and on nothing else.
+nothing. It depends on pydantic, on the application layer's published
+constants and value types, and on the sibling ``errors`` module (itself
+application-only) for the refusal vocabulary it reuses. Nothing else: no route,
+no middleware, no credentials, no database.
 
 Field names ARE the wire names; the projection helpers preserve the published
 envelope byte for byte, including the bounded knowledge response.
@@ -411,6 +413,27 @@ class DictionaryIdentityResponseBody(BaseModel):
 
 class HealthResponseBody(BaseModel):
     status: Literal["ok", "ready"]
+
+
+# What `/readyz` answers per dependency, and nothing more: no path, no SQL, no
+# credential detail, no free text. `dictionary` and `devices` are the two this
+# process cannot serve a request without, so both gate the status code;
+# `knowledge` is reported and does not gate, because the companion knowledge
+# base is optional by design and its absence is the documented
+# dictionary-only mode rather than a broken process.
+GatingComponentState = Literal["ok", "unavailable"]
+KnowledgeComponentState = Literal["ok", "degraded", "unconfigured"]
+
+
+class ReadinessComponentsBody(BaseModel):
+    dictionary: GatingComponentState
+    devices: GatingComponentState
+    knowledge: KnowledgeComponentState
+
+
+class ReadyResponseBody(BaseModel):
+    status: Literal["ready"]
+    components: ReadinessComponentsBody
 
 
 class OfficialPairResolutionBody(BaseModel):

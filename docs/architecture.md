@@ -240,7 +240,10 @@ The API's other limits are its own too, and none of them are model budgets:
 a per-request time budget, a request body cap enforced by streaming rather
 than by the declared length, and a bounded credential-verification pool with
 non-queuing admission (a saturated verifier sheds `429` rather than queueing
-work an unauthenticated caller can schedule).
+work an unauthenticated caller can schedule). A `429` says which of the two
+budgets refused it in `X-WuwaTerm-Rate-Limit-Cause` (`device-window` or
+`auth-capacity`) and, when a window is behind it, how long until it reopens in
+`Retry-After`; the decision itself is the one this service already made.
 
 ## Telegram as presentation layer (Retired from Core)
 
@@ -592,7 +595,7 @@ protocol.
 |------------|--------------|-------------------------|
 | LLM HTTP | Timeout, 4xx/5xx, empty content | API: enumerated code (`llm_unavailable`, `llm_budget_exhausted`) in the standard envelope. Core library callers receive `LLMTranslationError` |
 | SQLite terms DB | Missing/corrupt file | Startup/use fails when `TermService` cannot read; `/readyz` answers `503`; deploy keeps previous DB on failed promotion |
-| Credential store | Missing, deleted, locked, corrupt | `503` (store unusable), never `401` — a valid device is never told to re-pair because of a database hiccup |
+| Credential store | Missing, deleted, locked, corrupt | `503` (store unusable), never `401` — a valid device is never told to re-pair because of a database hiccup; `/readyz` answers `503` and names the component, so the deploy gate sees the same state a request sees |
 | Ingress route | Proxy down, route removed | Clients render an offline or timeout state; `wuwaterm-api` keeps running on loopback |
 | Docker / Compose | Image/build failure, wrong revision | `vps-update.sh` aborts before stop, or rolls back image + DB + pointer for `wuwaterm-api` after failed post-promote steps |
 
