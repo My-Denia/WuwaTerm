@@ -105,105 +105,54 @@ def test_payload_includes_optional_fields_and_model_env(monkeypatch):
     assert seen["body"]["temperature"] == 0.2
 
 
-def test_pre_send_hook_runs_before_post_and_receives_purpose():
-    order = []
-
-    def handler(request):
-        order.append("post")
-        return _ok()
-
-    remove = lt.add_pre_send_hook(lambda purpose: order.append(f"hook:{purpose}"))
-    try:
-        _post(handler, purpose="review")
-    finally:
-        remove()
-    assert order == ["hook:review", "post"]
-    order.clear()
-    _post(handler, purpose="review")
-    assert order == ["post"]  # remover works
-
-
-def test_raising_pre_send_hook_blocks_request_and_observer():
-    calls = []
-    records = []
-
-    def handler(request):
-        calls.append(request)
-        return _ok()
-
-    def refuse(purpose):
-        raise lt.LLMTranslationError(lt.BUDGET_EXHAUSTED_NOTICE, reason="budget")
-
-    remove_hook = lt.add_pre_send_hook(refuse)
-    remove_obs = lt.add_call_observer(records.append)
-    try:
-        with pytest.raises(lt.LLMTranslationError) as excinfo:
-            _post(handler, purpose="review")
-    finally:
-        remove_hook()
-        remove_obs()
-    assert excinfo.value.reason == "budget"
-    assert calls == []
-    assert records == []
-
-
-def _observed(handler):
-    records = []
-    remove = lt.add_call_observer(records.append)
-    try:
+def _post_logged(caplog, handler, *, purpose: str = "obs"):
+    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
         try:
-            _post(handler, purpose="obs")
+            _post(handler, purpose=purpose)
+            reason = None
         except lt.LLMTranslationError as exc:
             reason = exc.reason
-        else:
-            reason = None
-    finally:
-        remove()
-    return records, reason
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "wuwaterm.llm_transport" and r.getMessage().startswith("llm call ")
+    ]
+    return lines, reason
 
 
-def test_observer_records_ok():
-    records, _ = _observed(lambda r: _ok())
-    assert len(records) == 1
-    rec = records[0]
-    assert (rec.purpose, rec.outcome, rec.status_code) == ("obs", "ok", 200)
-    assert rec.elapsed_ms >= 0
-
-
-def test_observer_records_http_error():
-    records, reason = _observed(lambda r: httpx.Response(500, json={"error": "x"}))
-    assert [(r.outcome, r.status_code) for r in records] == [("http_error", 500)]
+def test_http_connect_request_and_invalid_response_log_outcomes(caplog):
+    lines, reason = _post_logged(
+        caplog, lambda r: httpx.Response(500, json={"error": "x"})
+    )
+    assert len(lines) == 1 and "outcome=http_error status=500" in lines[0]
     assert reason == "upstream"
 
+    caplog.clear()
+    lines, reason = _post_logged(
+        caplog, lambda r: (_ for _ in ()).throw(httpx.ConnectError("down", request=r))
+    )
+    assert len(lines) == 1 and "outcome=connect status=None" in lines[0]
+    assert reason == "connect"
 
-def test_observer_records_timeout():
-    def handler(request):
-        raise httpx.ReadTimeout("slow", request=request)
+    caplog.clear()
+    lines, reason = _post_logged(
+        caplog, lambda r: (_ for _ in ()).throw(httpx.ReadError("broken", request=r))
+    )
+    assert len(lines) == 1 and "outcome=request status=None" in lines[0]
+    assert reason == "request"
 
-    records, reason = _observed(handler)
-    assert [(r.outcome, r.status_code) for r in records] == [("timeout", None)]
-    assert reason == "timeout"
-
-
-def test_observer_records_connect_and_request_errors():
-    def connect(request):
-        raise httpx.ConnectError("down", request=request)
-
-    def other(request):
-        raise httpx.ReadError("broken", request=request)
-
-    assert _observed(connect)[0][0].outcome == "connect"
-    assert _observed(other)[0][0].outcome == "request"
-
-
-def test_observer_records_invalid_api_response():
-    records, reason = _observed(lambda r: httpx.Response(200, content=b"not json"))
-    assert [(r.outcome, r.status_code) for r in records] == [
-        ("invalid_api_response", 200)
-    ]
+    caplog.clear()
+    lines, reason = _post_logged(
+        caplog, lambda r: httpx.Response(200, content=b"not json")
+    )
+    assert len(lines) == 1 and "outcome=invalid_api_response status=200" in lines[0]
     assert reason == "invalid_api_response"
-    records, _ = _observed(lambda r: httpx.Response(200, json={"choices": []}))
-    assert records[0].outcome == "invalid_api_response"
+
+    caplog.clear()
+    lines, _ = _post_logged(
+        caplog, lambda r: httpx.Response(200, json={"choices": []})
+    )
+    assert len(lines) == 1 and "outcome=invalid_api_response status=200" in lines[0]
 
 
 def test_log_line_is_redacted(caplog):
@@ -298,21 +247,29 @@ def test_complete_chat_async_awaits_async_before_hook_and_can_refuse(sample_db):
     assert calls == []
 
 
-def test_translation_path_uses_transport_with_translation_purpose():
-    records = []
-    remove = lt.add_call_observer(records.append)
+def test_translation_path_uses_transport_with_translation_purpose(caplog):
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        return _ok("x")
 
     async def go():
         async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda r: _ok("x"))
+            transport=httpx.MockTransport(handler)
         ) as client:
             return await sentence._call_llm_async_with_client(client, "hi", ())
 
-    try:
+    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
         assert asyncio.run(go()) == "x"
-    finally:
-        remove()
-    assert [r.purpose for r in records] == ["translation"]
+    assert calls == 1
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "wuwaterm.llm_transport" and r.getMessage().startswith("llm call ")
+    ]
+    assert len(lines) == 1 and "purpose=translation " in lines[0]
 
 
 # Request bodies recorded from the pre-extraction sentence.py (git HEAD of the

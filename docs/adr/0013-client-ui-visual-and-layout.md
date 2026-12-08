@@ -8,7 +8,7 @@
 - Date: 2026-08-13(提出);2026-08-14(签收)
 - 关联:[ADR 0011](0011-pc-client-stack.md)(客户端技术栈与传输策略)、
   [ADR 0006](0006-dictionary-first-before-llm.md)(词典优先于模型)、
-  设计方案全文见 [docs/client-ui-redesign.md](../client-ui-redesign.md)
+  设计方案原载于已退场的 `docs/client-ui-redesign.md`（桌面端已迁至 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)）
 
 ## Context
 
