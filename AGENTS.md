@@ -96,8 +96,7 @@ Full validation runs on CI.
   belong to standalone `My-Denia/WuwaTerm-Telegram`).
 - Do not assume a large Telegram channel fails translation because of rate
   limits; inspect silent skip, capacity, and budget-exhaustion paths (channel
-  LLM admission can skip posts on `llm_budget` / `queue_full`). Fuzzy lookup
-  scoring the full terms table is an unproven CPU backlog; idle bot+api use
+  LLM admission can skip posts on `llm_budget` / `queue_full`). Idle bot+api use
   about 61 MiB (measured 2026-08-21, closed no-change).
 - Owner-private web UI (maintained in `My-Denia/WuwaTerm-Web`) is
   intentionally simple; do not over-invest in visual redesign.

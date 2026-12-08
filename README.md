@@ -119,8 +119,8 @@ The variable always names a published tag, never `latest`.
 
 The Web option also defaults to the release the checkout records: a clone of
 the Core v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and
-the v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` and the `v0.19.0` and `v0.18.0` tags record Web
-v0.9.1, the `v0.17.0` tag records Web v0.8.0, the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0,
+the v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.9.2, the `v0.19.0` and
+`v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0, the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0,
 the v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
 v0.10.3, v0.11.0 and v0.12.0 tags record Web v0.4.3, and the v0.10.1 and
 v0.10.2 tags record Web v0.4.1, so a checkout of any earlier tag
@@ -136,7 +136,7 @@ source), about 2 GB of disk for the upstream data, and your own Telegram bot
 token and OpenAI-compatible endpoint if you want those features. The Web
 option installs the published
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/releases) package this
-checkout records (v0.9.1 on `main` and in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
+checkout records (v0.9.2 on `main`, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
 v0.14.1 tag, v0.4.5 in the v0.14.0 tag, v0.4.4 in the v0.13.0 tag, v0.4.3 in the
 v0.10.3, v0.11.0 and v0.12.0 tags, v0.4.1 on the v0.10.1 and v0.10.2 tags, v0.3.1 in the v0.10.0, v0.9.1 and
 v0.9.2 tags, v0.2.0 on the v0.9.0 tag), verifies it against the release checksums,
