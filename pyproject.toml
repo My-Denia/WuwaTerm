@@ -35,6 +35,11 @@ dev = [
   # The test suite runner and coverage measurement.
   "pytest>=8.0,<10",
   "pytest-cov>=6.0,<8",
+  # Runs the suite across processes, which is what keeps the wall clock of a
+  # three-thousand-test gate inside a review's patience. Bounded to one major:
+  # the scheduler names passed on the command line (`--dist loadfile`) are a
+  # stable interface, the worker protocol is not.
+  "pytest-xdist>=3.6,<4",
   "PyYAML>=6.0,<7",
   "fastapi>=0.115,<1",
   "uvicorn>=0.30,<1",
@@ -85,6 +90,12 @@ addopts = "-q --strict-config --strict-markers -m 'not cross_component'"
 markers = [
   "cross_component: requires a pinned external product checkout",
   "closed_fd9: the test call runs with file descriptor 9 closed, as build-delivery.sh runs the artifact tools",
+  # Applied by tests/conftest.py from the module's file name, never decorated
+  # one test at a time: the shared subject is "this module drives the
+  # deployment or release shell tooling as a subprocess". They run in the
+  # locked job, which is the only one with the deployment surface installed,
+  # and the CI matrix leaves them out of its coverage run.
+  "deploy_subprocess: spawns the deployment or release shell tooling as a subprocess",
 ]
 
 [tool.ruff]
