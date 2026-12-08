@@ -112,77 +112,6 @@ def test_deployment_markers_are_ignored_runtime_state():
     assert ".deploy_commit" in entries
 
 
-def test_state_file_validator_accepts_current_state_formats(tmp_path):
-    settings_path = tmp_path / "chat_settings.json"
-    reply_index_path = tmp_path / "channel_replies.json"
-    settings_path.write_text(
-        '{"public":{"-2001":true},"allowed":[-2001]}',
-        encoding="utf-8",
-    )
-    reply_index_path.write_text(
-        '{"version":1,"entries":[{"chat_id":-2001,"message_id":4001,'
-        '"expires_at":9999999999,"reply_message_ids":[5001]}]}',
-        encoding="utf-8",
-    )
-
-    settings_result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "validate_state_file.py"),
-            str(settings_path),
-            "chat_settings.json",
-        ],
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-    reply_result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "validate_state_file.py"),
-            str(reply_index_path),
-            "channel_replies.json",
-        ],
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert settings_result.returncode == 0, settings_result.stderr
-    assert reply_result.returncode == 0, reply_result.stderr
-
-
-@pytest.mark.parametrize(
-    ("filename", "payload"),
-    [
-        ("chat_settings.json", '{"public":{"01":true},"allowed":[]}'),
-        ("channel_replies.json", "{}"),
-    ],
-)
-def test_state_file_validator_rejects_json_valid_schema_drift(
-    tmp_path, filename, payload
-):
-    path = tmp_path / filename
-    path.write_text(payload, encoding="utf-8")
-
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "validate_state_file.py"),
-            str(path),
-            filename,
-        ],
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 1
-
-
 def test_runtime_entrypoint_forwards_api_arguments():
     env = os.environ.copy()
     env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
@@ -532,7 +461,6 @@ def _assert_old_binding(root: Path, old_hash: str) -> None:
         "verify",
         "image",
         "backup",
-        "state",
         "start",
         "smoke",
         "manifest",

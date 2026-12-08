@@ -1004,6 +1004,11 @@ Older deployments stored `chat_settings.json` and `channel_replies.json` in
 `data/` beside `terms.db`. The current runtime keeps `terms.db` read-only under
 `data/` and writes runtime state under `state/`.
 
+A deployment no longer moves those two files: Core ships no bot service, so a
+host that still has them beside `terms.db` copies them into its standalone
+Telegram product's own `state/` while that product is stopped, or keeps to the
+historical `v0.16.0` procedure below.
+
 A host's state is therefore spread over `.env`, `state/`, `state-api/` and —
 only where `deploy/setup.sh --with-web` installed a workbench — `state-web/`.
 `state-web/data/pool.sqlite3` is a SQLite database written by the Web process,
@@ -1176,8 +1181,24 @@ sh /opt/wuwaterm/releases/rN/deploy/vps-update.sh --recover-full
   record is cleared. No container is stopped and nothing is restored. A host
   that retired the in-Core bot therefore confirms the release it published
   instead of keeping a journal that only a manual recovery could clear.
+- Observed NEW pointer without a complete new binding — the pointer names the
+  target commit but a surface is not serving the target image, or the database
+  or manifest under that pointer is not the one this transaction promoted —
+  returns to the recorded previous binding through the same admissibility
+  preflight the old-binding case uses, and reports the phase the record stood
+  at. A target that dies after publication would otherwise leave the host with
+  its services down and a record nothing can clear. Falling back needs a
+  previous binding the record actually owns: a first deploy has none, a
+  previous manifest that does not carry the recorded database preimage cannot
+  corroborate one, and a surface the record says it left stopped but which is
+  running anyway is not this transaction's to stop. Each of those is reported
+  unresolved instead.
 - Observed OLD binding: the recorded previous binding is restored — known
-  surfaces are quiesced and verified stopped first, the recorded backup is
+  surfaces are quiesced and verified stopped first, a writer killed mid-write
+  leaves `-wal`/`-shm`/`-journal` sidecars beside the database and those are
+  discarded only after every managed surface is proven stopped (never while a
+  container may still hold the file, and never by following a symlinked
+  sidecar), the recorded backup is
   re-hashed before any copy and re-verified after promotion (restoring both
   `terms.db` and companion `knowledge.db` together when `knowledge_db` is
   present, or removing a newly promoted `knowledge.db` when its recorded
@@ -1190,9 +1211,16 @@ sh /opt/wuwaterm/releases/rN/deploy/vps-update.sh --recover-full
   a known incomplete binding can return to the recorded old state only through
   the same full admissibility preflight. Pointer equality alone never decides
   that recovery succeeded. Unobservable/unsafe states still refuse.
+- A target pointer before `published` — which is written only after the new
+  manifest was verified, and `committed` only after the pointer was published
+  and read back — was published by something other than this transaction, so it
+  is reported unresolved and changes nothing. The old pointer under any phase,
+  `committed` included, is a rollback in progress rather than a contradiction:
+  the EXIT rollback drops the pointer and an interrupted restart leaves it, and
+  both must stay reentrant.
 - Anything else — unknown pointer, unknown live database or companion
-  `knowledge.db`, a distinct new pointer with
-  old or missing services, missing or modified backup (for either database),
+  `knowledge.db`, a distinct new pointer whose previous binding cannot be
+  re-verified, missing or modified backup (for either database),
   unconfined recorded
   paths, schema/type drift, tool fingerprint mismatch — is reported
   unresolved, changes nothing further, and KEEPS the record, so recovery is

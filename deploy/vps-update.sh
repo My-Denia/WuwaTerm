@@ -1050,35 +1050,6 @@ if [ "$kb_enabled" -eq 1 ]; then
 fi
 python3 scripts/full_update.py phase promoted
 
-# Freeze and validate the legacy state only while the old runtime is stopped.
-for state_file in chat_settings.json channel_replies.json; do
-  if [ -f "data/$state_file" ] && [ -e "state/$state_file" ]; then
-    python3 scripts/validate_state_file.py "state/$state_file" "$state_file" >/dev/null || {
-      echo "refusing invalid state/$state_file while data/$state_file exists" >&2
-      exit 1
-    }
-  fi
-  if [ -f "data/$state_file" ] && [ ! -e "state/$state_file" ]; then
-    tmp="state/.$state_file.migrate.$$"
-    cp -p "data/$state_file" "$tmp"
-    chmod 600 "$tmp"
-    python3 scripts/validate_state_file.py "$tmp" "$state_file" >/dev/null || {
-      echo "refusing to migrate invalid data/$state_file" >&2
-      rm -f "$tmp"
-      exit 1
-    }
-    if ! ln "$tmp" "state/$state_file" 2>/dev/null; then
-      python3 scripts/validate_state_file.py "state/$state_file" "$state_file" >/dev/null || {
-        echo "refusing invalid state/$state_file" >&2
-        rm -f "$tmp"
-        exit 1
-      }
-    fi
-    rm -f "$tmp"
-  fi
-done
-fail_if state
-
 # Start wuwaterm-api on the validated image.
 if [ "$target_api_running" = "true" ]; then
   WUWATERM_RUNTIME_IMAGE="$new_image_ref" compose up -d --no-build \

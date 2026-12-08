@@ -721,3 +721,48 @@ def test_runtime_only_rebind_or_disable_exit_enables_subsequent_full_update_and_
     if exit_path == "rebind_current_kb":
         assert hashlib.sha256(live_kb.read_bytes()).hexdigest() == rebuilt_kb_sha
 
+
+def test_prepare_discards_candidates_an_unrecorded_earlier_run_left_behind(tmp_path: Path):
+    """A run killed between building its candidate and arming the record leaves
+    a whole database copy under `data/candidates/` that no journal references and
+    no later transaction reuses. The next `prepare` owns those files, keeps the
+    candidate it was given, and repeating the same prepare changes nothing.
+    """
+    root, env, old_db_hash, new_db_hash = make_checkout(tmp_path)
+    backup_rel = f"data/deployment-backups/terms.{TXN}.{old_db_hash}.db"
+    candidate_rel = f"data/candidates/terms.{TXN}.db"
+    orphans = [
+        root / "data" / "candidates" / "terms.20261016T000000Z-77.db",
+        root / "data" / "candidates" / "knowledge.20261016T000000Z-77.db",
+    ]
+    for relpath in (backup_rel, candidate_rel):
+        (root / relpath).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(root / "data" / "terms.db", root / backup_rel)
+    for path in [root / candidate_rel, *orphans]:
+        shutil.copy2(root / "data" / "candidate-seed.db", path)
+
+    prepare_args = [
+        "prepare", "--transaction-id", TXN, "--source-commit", NEW_COMMIT,
+        "--old-pointer-present", "1", "--old-pointer", OLD_COMMIT,
+        "--db-backup", backup_rel, "--old-db-sha", old_db_hash, "--candidate-path", candidate_rel,
+        "--old-api-image-id", OLD_IMAGE, "--old-api-ref", f"wuwaterm-runtime:{OLD_COMMIT}",
+        "--old-api-running", "true", "--rollback-api-image-ref", API_ROLLBACK_REF,
+        "--target-image-ref", f"wuwaterm-runtime:{NEW_COMMIT}", "--target-image-id", NEW_IMAGE,
+        "--target-image-digest", NEW_IMAGE, "--target-image-revision", NEW_COMMIT,
+    ]
+
+    first = _run_full_update_locked(root, env, *prepare_args)
+    assert first.returncode == 0, first.stderr
+    assert not any(orphan.exists() for orphan in orphans)
+    assert hashlib.sha256((root / candidate_rel).read_bytes()).hexdigest() == new_db_hash
+    assert (root / JOURNAL_RELPATH).exists()
+
+    # The same shape the killed run left behind, one more time: the sweep is
+    # idempotent and the candidate it validates is never a sweep target.
+    (root / JOURNAL_RELPATH).unlink()
+    for orphan in orphans:
+        shutil.copy2(root / "data" / "candidate-seed.db", orphan)
+    second = _run_full_update_locked(root, env, *prepare_args)
+    assert second.returncode == 0, second.stderr
+    assert not any(orphan.exists() for orphan in orphans)
+    assert (root / candidate_rel).is_file()
