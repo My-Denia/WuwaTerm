@@ -15,6 +15,7 @@ python scripts/validate.py            # every gate, in order
 python scripts/validate.py --list     # what it would run; runs nothing
 python scripts/validate.py --quick    # every gate except the test suite
 python scripts/validate.py --cov      # run tests with coverage and floor gate
+python scripts/validate.py --parallel # run the test suite across processes
 python scripts/validate.py --only ruff
 ```
 
@@ -23,11 +24,24 @@ The steps, in order: `hygiene`, `architecture`, `api-contract`,
 its failure means. The run stops at the first failing step and names it, and
 the exit status is that step's.
 
-This is the entry point the **server test matrix** uses: the `pytest (py3.x)`
-jobs install the source-appropriate development dependencies and then run `python scripts/validate.py`. The Python 3.11 baseline job runs `python scripts/validate.py --cov` to enforce the coverage regression floor, while other matrix versions run `python scripts/validate.py` without coverage to avoid unnecessary runtime overhead. A green run
-here and a green matrix job are the same claim, on the same file. Before it
-existed, CI carried one list, the README a shorter one, and this page a third,
-and a gate added to one of them was invisible in the others.
+This is the entry point CI uses, and the two ways it is called are the whole
+story of what a green pull request means. The `pytest (py3.x)` jobs install the
+source-appropriate development dependencies and run
+`python scripts/validate.py --only pytest --suite fast --parallel`: the suite
+spread across worker processes, with the deployment subprocess tests left out,
+because running every test serially in every matrix leg is what made this
+workflow take ten minutes for a three-thousand-test suite. The Python 3.11
+baseline leg adds `--cov` to enforce the coverage regression floor over that
+same selection; the deployment tests drive `deploy/`'s shell tooling rather
+than the package, so excluding them from the percentage is not a coverage cut.
+The locked job (`uv locked runtime behavior (py3.11)`) is the one that runs the
+script whole — the static gates, once for the entire workflow rather than once
+per matrix leg, and then the full suite including the `deploy_subprocess`
+modules under the exact locked resolution.
+
+A green run here and a green matrix job are the same claim, on the same file.
+Before it existed, CI carried one list, the README a shorter one, and this page
+a third, and a gate added to one of them was invisible in the others.
 
 It is **not** the whole pull request. CI separately checks the lock, the
 package, the Docker boundary, the contracts against pinned Web and Windows

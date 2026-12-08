@@ -117,11 +117,12 @@ supported where.
 python scripts/validate.py
 ```
 
-That is the whole server gate, and it is exactly what the server test matrix
-runs in CI — the same file, not a second list that drifts from this one. **CI is
-where it runs.** Push the branch and open a pull request (a draft is enough):
-`CI` starts on `pull_request` and on pushes to `main`, and a push to any other
-branch alone starts nothing. To reproduce one failing test, run it by node id:
+That is the whole server gate, and it is the same file CI runs — the one the
+matrix legs call with `--only pytest --parallel --suite fast`, and the one the
+locked job calls whole. **CI is where it runs.** Push the branch and open a
+pull request (a draft is enough): `CI` starts on `pull_request` and on pushes to
+`main`, and a push to any other branch alone starts nothing. To reproduce one
+failing test, run it by node id:
 
 ```bash
 python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step
@@ -134,6 +135,7 @@ job.
 python scripts/validate.py --list        # what it would run; runs nothing
 python scripts/validate.py --quick       # everything except the test suite
 python scripts/validate.py --cov         # run tests with coverage and floor gate
+python scripts/validate.py --parallel    # run the test suite across processes
 python scripts/validate.py --only ruff   # a single step by name
 ```
 
@@ -153,7 +155,18 @@ status. The steps, in order:
 `--cov` appends `--cov=src --cov-report=term-missing` to `pytest` and enforces
 the regression floor configured in `pyproject.toml` (`fail_under = 88`, measured
 baseline 91.37% combined on 2026-11-11, #211). Because coverage requires
-running the suite, `--cov` cannot be combined with `--quick`.
+running the suite, `--cov` cannot be combined with `--quick`. The floor is a
+claim about the selection the command runs; CI measures it on the matrix
+selection, and the deployment subprocess tests — which exercise `deploy/`'s
+shell tooling rather than the package — run for their own result in the locked
+job.
+
+`--parallel` hands the suite to `pytest-xdist` (`-n auto --dist loadfile`: the
+file is the unit of distribution, so a module's fixtures and module-level caches
+stay on one worker). `--suite fast` leaves out the tests carrying the
+`deploy_subprocess` marker, which `tests/conftest.py` applies to the modules
+that drive `deploy/`'s shell tooling as a subprocess; those need the deployment
+surface installed and run in the locked job instead of in every matrix leg.
 
 [docs/validation.md](docs/validation.md) has the longer account, including the
 candidate-database checks that belong to a data refresh rather than to every
@@ -166,8 +179,9 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 
 | Check | Where CI runs it | When |
 |---|---|---|
-| `python scripts/validate.py`, all seven steps | `CI` jobs `pytest (py3.11)` (with `--cov`) and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches | every pull request, every `main` push |
-| `validate.py` again on the locked dependency set, and `uv lock --check` | `CI` job `uv locked runtime behavior (py3.11)` | every pull request, every `main` push |
+| `python scripts/validate.py`, all seven steps | `CI` job `uv locked runtime behavior (py3.11)`, on the locked resolution | every pull request, every `main` push |
+| `python scripts/validate.py --only pytest --suite fast --parallel`, with `--cov` on 3.11 | `CI` jobs `pytest (py3.11)` and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches | every pull request, every `main` push |
+| `uv lock --check` | `CI` job `uv locked runtime behavior (py3.11)` | every pull request, every `main` push |
 | Wheel and sdist build, package audit, clean install | `CI` job `wheel/sdist build, audit, install` (`python-package.yml`) | every pull request, every `main` push |
 | Docker runtime and builder boundary | `CI` job `docker runtime/builder boundary` | every pull request, every `main` push |
 | Web contract: `tests/test_meta_site_contract.py` and the pinned Web `npm run test:contract` | `CI` job `API to Web contract` | every pull request, every `main` push |

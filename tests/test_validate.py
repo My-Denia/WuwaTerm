@@ -1,7 +1,10 @@
 """Tests for the repository validation entry point (scripts/validate.py).
 
 Pins the gate sequence, CLI flags, failure propagation, and coverage arguments
-cheaply with subprocess execution stubbed out.
+cheaply with subprocess execution stubbed out. It also pins the two selections
+CI runs and a contributor does not - the parallel scheduler and the fast suite -
+including which modules the `deploy_subprocess` marker covers, because a typo
+in that last one would quietly stop marking a file instead of failing.
 """
 
 from __future__ import annotations
@@ -302,6 +305,147 @@ def test_selected_steps_cov_updates_pytest_meaning_only() -> None:
     for s in non_pytest_steps:
         original = [orig for orig in validate.SERVER_STEPS if orig.name == s.name][0]
         assert s.meaning == original.meaning
+
+
+def test_parallel_flag_applies_the_xdist_scheduler_to_pytest_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--parallel passes `-n auto --dist loadfile` to pytest and to nothing else."""
+    executed_commands: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed_commands.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+
+    ret = validate.main(["--parallel"])
+    assert ret == 0
+
+    for step, cmd in zip(validate.SERVER_STEPS, executed_commands):
+        if step.name == "pytest":
+            assert cmd[1:] == [
+                "-m",
+                "pytest",
+                "-n",
+                "auto",
+                "--dist",
+                "loadfile",
+            ]
+        else:
+            assert cmd[1:] == step.argv
+
+
+def test_suite_fast_replaces_the_marker_expression_with_both_exclusions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--suite fast` keeps the default cross-component exclusion and adds its own.
+
+    A command-line `-m` replaces the `addopts` one rather than adding to it, so
+    the whole expression has to be written out or the cross-component tests
+    come back and fail for want of a checkout they do not have.
+    """
+    executed_commands: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed_commands.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+
+    ret = validate.main(["--only", "pytest", "--suite", "fast"])
+    assert ret == 0
+    assert executed_commands == [
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-m",
+            "not cross_component and not deploy_subprocess",
+        ]
+    ]
+
+
+def test_suite_fast_composes_with_coverage_and_parallel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CI baseline leg passes all three and each one reaches pytest."""
+    executed_commands: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed_commands.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+
+    ret = validate.main(
+        ["--only", "pytest", "--cov", "--suite", "fast", "--parallel"]
+    )
+    assert ret == 0
+    assert executed_commands == [
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-m",
+            "not cross_component and not deploy_subprocess",
+            "-n",
+            "auto",
+            "--dist",
+            "loadfile",
+            "--cov=src",
+            "--cov-report=term-missing",
+        ]
+    ]
+
+
+def test_selected_steps_leave_the_suite_selection_alone_by_default() -> None:
+    """Without the flags, the pytest command is exactly the declared one."""
+    args = argparse.Namespace(only=None, quick=False, cov=False, parallel=False, suite="all")
+    steps = validate.selected_steps(args)
+    assert [step.argv for step in steps] == [step.argv for step in validate.SERVER_STEPS]
+
+
+class _CollectedItem:
+    """The two attributes `pytest_collection_modifyitems` touches."""
+
+    def __init__(self, stem: str) -> None:
+        self.path = ROOT / "tests" / f"{stem}.py"
+        self.markers: list[Any] = []
+
+    def add_marker(self, marker: Any) -> None:
+        self.markers.append(marker)
+
+
+def test_deploy_subprocess_marker_is_applied_by_module_and_names_real_files() -> None:
+    """The marker covers exactly the listed deployment script modules."""
+    from tests import conftest
+
+    marked = _CollectedItem("test_deploy_scripts")
+    untouched = _CollectedItem("test_sentence")
+
+    conftest.pytest_collection_modifyitems([marked, untouched])
+
+    assert [marker.name for marker in marked.markers] == ["deploy_subprocess"]
+    assert untouched.markers == []
+    missing = sorted(
+        stem
+        for stem in conftest.DEPLOY_SUBPROCESS_MODULES
+        if not (ROOT / "tests" / f"{stem}.py").is_file()
+    )
+    assert missing == [], missing
+
+
+def test_deploy_subprocess_marker_is_registered_for_strict_markers() -> None:
+    """`--strict-markers` makes an unregistered auto-marker a collection error."""
+    import tomllib
+
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    markers = config["tool"]["pytest"]["ini_options"]["markers"]
+    assert any(marker.startswith("deploy_subprocess:") for marker in markers)
+    assert validate.SUITE_SELECTION["fast"] == (
+        "not cross_component and not deploy_subprocess"
+    )
 
 
 def test_all_steps_pass_reports_summary_and_passes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

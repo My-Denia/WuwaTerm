@@ -76,6 +76,25 @@ does not distribute generated game data or generated SQLite databases.
   The dated reports under `docs/benchmarks/` and `docs/eval/` keep their
   measurements and now say which files they described.
 
+### CI And Test Infrastructure
+
+- Core CI no longer runs the same gate five times or every test on one core. The
+  static gates (hygiene, architecture, API contract, release manifest, ruff,
+  mypy) run once per workflow, in the locked job, instead of once per matrix
+  leg; the matrix legs run the suite with `pytest-xdist`
+  (`-n auto --dist loadfile`) and leave the deployment subprocess tests to the
+  locked job, which is the one that exercises `deploy/`'s shell tooling. Both
+  selections are new flags on the existing entry point
+  (`python scripts/validate.py --parallel`, `--suite fast`) rather than a second
+  command list, and the `--cov` floor rides on the same selection the matrix
+  runs. In the suite itself, the `sample_db`
+  fixture builds its database once per session and hands each test a copy
+  instead of rebuilding it 989 times, and the credential KDF runs with a cheap
+  work factor for the session while `tests/test_api.py` keeps asserting the
+  production `SCRYPT_N` of 2**14 that was read before the suite lowered it. The
+  `deploy_subprocess` marker is applied by module in `tests/conftest.py`, so the
+  deployment tests cannot drift out of the selection they belong to.
+
 ## 0.19.0 - 2026-12-07
 
 ### Upgrade Guidance

@@ -124,18 +124,24 @@ jobs:
           else
             python -m pip install -e ".[dev]"
           fi
-      # One entry point, and it is the same one a contributor is told to run:
-      # hygiene, architecture, API contract, ruff, then the suite.
-      # Listing the gates here as separate steps is what let CI and the
-      # documentation drift apart; the list lives in scripts/validate.py now.
+      # The same entry point a contributor is told to run, with the two
+      # arguments CI needs and a contributor's own run does not: `--parallel`
+      # spreads the suite across processes, and `--suite fast` leaves the
+      # deployment subprocess tests to the locked job, which is the one that
+      # exercises the deployment surface. Running every test on one core, and
+      # running the same tests again in each matrix leg, is what made this
+      # workflow take ten minutes for a three-thousand-test suite.
+      # The static gates are not repeated per leg either: they run once, in the
+      # locked job, where the linter and type checker versions are the ones the
+      # lock pins.
       # Coverage measurement and regression floor are enforced on the baseline
       # Python 3.11 job only, avoiding the wall-clock cost on every matrix leg.
       - name: Validate with coverage floor (Python 3.11)
         if: matrix.python-version == '3.11'
-        run: python scripts/validate.py --cov
+        run: python scripts/validate.py --only pytest --cov --suite fast --parallel
       - name: Validate
         if: matrix.python-version != '3.11'
-        run: python scripts/validate.py
+        run: python scripts/validate.py --only pytest --suite fast --parallel
 
   lock:
     needs: source
@@ -171,7 +177,7 @@ jobs:
           else
             .venv/bin/python -c "import sys, importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ['fastapi','starlette','pydantic','httpx','python-telegram-bot']})"
           fi
-      - run: .venv/bin/python scripts/validate.py
+      - run: .venv/bin/python scripts/validate.py --parallel
 
   web-contract:
     needs: source

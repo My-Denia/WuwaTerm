@@ -23,10 +23,19 @@ file's location and every step is run there.
     python scripts/validate.py --quick    # everything except the test suite
     python scripts/validate.py --cov      # run tests with coverage and floor gate
     python scripts/validate.py --only ruff
+    python scripts/validate.py --parallel # run the suite across processes
+    python scripts/validate.py --suite fast  # skip the deployment subprocess tests
 
 The ``--cov`` flag measures test coverage and enforces the regression floor
 during the pytest step by passing ``--cov=src --cov-report=term-missing``.
 It cannot be combined with ``--quick``, which skips the test suite entirely.
+
+The ``--parallel`` flag hands the pytest step to ``pytest-xdist``
+(``-n auto --dist loadfile``): the file is the unit of distribution, so tests
+that share a module's fixtures or its module-level caches stay together. The
+``--suite fast`` selection leaves out the ``deploy_subprocess`` marker that
+``tests/conftest.py`` applies to the modules driving the deployment tooling;
+those run in the CI job that has the deployment surface, not in the matrix.
 
 Exit status is 0 only when every selected step passed. The first failing step
 stops the run and its name is printed, so the output says which gate failed
@@ -36,6 +45,7 @@ rather than leaving the reader to match a traceback to a command.
 from __future__ import annotations
 
 import argparse
+import shlex
 import subprocess
 import sys
 import time
@@ -53,6 +63,17 @@ class Step(NamedTuple):
     # Arguments after the interpreter.
     argv: list[str]
     cwd: Path
+
+
+# Marker expressions for `--suite`. `all` passes none: the default
+# ``addopts`` in pyproject.toml already excludes the cross-component tests that
+# need a pinned external checkout. The fast selection writes the expression out
+# in full instead of relying on that default, because a command-line `-m`
+# replaces it rather than adding to it.
+SUITE_SELECTION = {
+    "all": None,
+    "fast": "not cross_component and not deploy_subprocess",
+}
 
 
 SERVER_STEPS: list[Step] = [
@@ -114,25 +135,39 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
     elif args.quick:
         steps = [step for step in steps if step.name not in {"pytest"}]
 
-    if getattr(args, "cov", False):
-        steps = [
-            Step(
-                step.name,
-                (
-                    "the repository test suite is red or coverage falls below the floor"
-                    if step.name == "pytest"
-                    else step.meaning
-                ),
-                (
-                    [*step.argv, "--cov=src", "--cov-report=term-missing"]
-                    if step.name == "pytest"
-                    else step.argv
-                ),
-                step.cwd,
-            )
-            for step in steps
-        ]
+    suite = getattr(args, "suite", "all")
+    parallel = getattr(args, "parallel", False)
+    cov = getattr(args, "cov", False)
+    steps = [
+        Step(
+            step.name,
+            (
+                "the repository test suite is red or coverage falls below the floor"
+                if step.name == "pytest" and cov
+                else step.meaning
+            ),
+            pytest_argv(step.argv, suite=suite, parallel=parallel, cov=cov)
+            if step.name == "pytest"
+            else step.argv,
+            step.cwd,
+        )
+        for step in steps
+    ]
     return steps
+
+
+def pytest_argv(
+    argv: list[str], *, suite: str, parallel: bool, cov: bool
+) -> list[str]:
+    extended = list(argv)
+    selection = SUITE_SELECTION[suite]
+    if selection is not None:
+        extended += ["-m", selection]
+    if parallel:
+        extended += ["-n", "auto", "--dist", "loadfile"]
+    if cov:
+        extended += ["--cov=src", "--cov-report=term-missing"]
+    return extended
 
 
 def describe(steps: list[Step]) -> None:
@@ -144,7 +179,9 @@ def describe(steps: list[Step]) -> None:
             else f"  (in {step.cwd.relative_to(ROOT).as_posix()}/)"
         )
         python = "python"
-        print(f"{step.name.ljust(width)}  {python} {' '.join(step.argv)}{where}")
+        # Quoted because a marker expression is one argument with spaces in it,
+        # and the point of this output is that it can be pasted back.
+        print(f"{step.name.ljust(width)}  {python} {shlex.join(step.argv)}{where}")
         print(f"{' ' * width}  fails when: {step.meaning}")
 
 
@@ -192,6 +229,17 @@ def main(argv: list[str] | None = None) -> int:
         "--cov",
         action="store_true",
         help="measure test coverage and enforce regression floor in the pytest step",
+    )
+    parser.add_argument(
+        "--parallel",
+        action="store_true",
+        help="run the pytest step across processes (-n auto --dist loadfile)",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=sorted(SUITE_SELECTION),
+        default="all",
+        help="'fast' leaves out the deployment subprocess tests; default is every test",
     )
     parser.add_argument(
         "--only",
