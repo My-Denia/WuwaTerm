@@ -30,13 +30,12 @@ from wuwaterm.review import (
     VERDICT_VERIFIED,
     ReviewRequestError,
     _allocate_occurrences,
-    _collect_mentions,
     _matching_size,
     _paragraph_ranges,
+    _ReviewIndex,
     _review_sentence_ranges_v2,
     _sentence_ranges,
     _sentence_ranges_v2,
-    _surface_index,
 )
 from wuwaterm.sentence import exact_lockable_sources, select_term_spans
 
@@ -769,7 +768,9 @@ def test_review_v2_plural_forward_reverse_and_v1_contracts(tmp_path):
     src_lock = "Mars briefed the Resonators, then read every Message on the Mar 15 board."
     entries = service.entries()
     locked = select_term_spans(src_lock, exact_lockable_sources(entries), src_lock, 0, allow_plural_inflection=True)
-    mentioned = _collect_mentions(src_lock, _surface_index(entries), allow_plural_inflection=True)
+    mentioned = _ReviewIndex.build(entries).collect_mentions(
+        src_lock, allow_plural_inflection=True
+    )
     assert [(s.start, s.end) for s in mentioned] == [(s.start, s.end) for s in locked]
     assert [s.source for s in mentioned] == ["Mars", "Resonator"] and [s.source for s in locked] == ["Mars", "Resonators"]
     assert mentioned[-1].end - mentioned[-1].start == len("Resonators")
