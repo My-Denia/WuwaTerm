@@ -180,12 +180,10 @@ workflow after every candidate gate passes.
 ## Live Telegram Smoke (Standalone Product / Historical Core)
 
 The legacy inline Telegram bot has been retired from WuwaTerm Core after
-`v0.16.0`; handler tests and live Telegram smoke for active bot deployments
+`v0.16.0`, and Core's `scripts/deploy_smoke.py` reachability helper has also
+been retired; handler tests and live Telegram smoke for active bot deployments
 live in standalone [My-Denia/WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram).
-Live Telegram smoke is owner-gated. `scripts/deploy_smoke.py` (retained as a
-standalone reachability helper) verifies `getMe`, and when
-`TELEGRAM_TEST_CHAT_ID` is set sends one diagnostic message without printing
-the token or chat id; it is not a polling handler E2E test.
+Live Telegram smoke is owner-gated and is not a polling handler E2E test.
 
 `check_repo_hygiene.py` is narrower than its name suggests and **is not a secret scanner**.
 

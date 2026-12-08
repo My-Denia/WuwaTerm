@@ -1,5 +1,7 @@
 # q8 Translation Quality Candidate Plan & Frozen Offline Scope
 
+> **Retired offline tool:** `scripts/build_q7_eval_manifest.py` referenced below has been retired from Core; see [docs/eval/README.md](README.md) and git history at tag `v0.19.0` (and earlier). Historical measurements and plan records remain unchanged.
+
 - Status: **Adopted and verified on full `R` (`v0.11.0`, `602/606` ledger).**
   Stage 1 Run #1 (`515 -> 521`), Phase 1 (`540 -> 545`), Phase 3 (`568/569`,
   23 POSTs, recorded historically in Section 7), and the subsequent authorized

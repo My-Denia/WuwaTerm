@@ -395,6 +395,8 @@ directions. Genre breakdowns are descriptive.
 ## Evidence
 
 - `scripts/eval_usability.py` (`score`, `scan`), `tests/test_eval_usability.py`
+  *(retired offline harness; see [docs/eval/README.md](../eval/README.md) and
+  git tag `v0.19.0`)*
 - [usability-judging](../eval/usability-judging.md): judge and adjudicator
   instructions
 - The evaluation ledger and ledger log (private) record the SHA-256 of this

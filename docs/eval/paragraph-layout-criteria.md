@@ -1,5 +1,7 @@
 # Paragraph layout of context-mode translations: frozen criteria
 
+> **Retired offline tool:** `scripts/verify_paragraph_regroup.py` referenced below has been retired from Core; see [docs/eval/README.md](README.md) and git history at tag `v0.19.0` (and earlier). Historical measurements and frozen criteria remain unchanged.
+
 - Status: frozen before any code change (MY-231). Not edited afterwards; a
   change needs a new entry that says what changed and why.
 - Date: 2026-11-16

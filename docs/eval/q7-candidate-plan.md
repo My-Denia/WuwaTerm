@@ -1,5 +1,7 @@
 # q7 Translation Quality Candidate Plan & Frozen Stage-1 Proposal
 
+> **Retired offline tool:** `scripts/build_q7_eval_manifest.py` referenced below has been retired from Core; see [docs/eval/README.md](README.md) and git history at tag `v0.19.0` (and earlier). Historical measurements and plan records remain unchanged.
+
 - Status: **Step B1b Offline Upgrade Complete (0 live LLM calls executed in this PR update; 4-POST Fail-Fast probe used `469 -> 473`, 42 calls remaining of owner-authorized Mode A ceiling `515`).**
 - Branch: `feat/q7-occurrence-term-admission`
 - Development base: `main` (`b22b50d`, Core `v0.10.3` release snapshot including `#289`–`#298`)

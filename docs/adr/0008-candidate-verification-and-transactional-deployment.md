@@ -20,7 +20,7 @@ Deploy through `deploy/vps-update.sh` (owner-gated) with a candidate pipeline:
    label.
 4. Snapshot old DB and pointer; tag old image for rollback.
 5. Stop runtime → promote DB → start exact image → smoke
-   (`scripts/deploy_smoke.py`, diagnostic send disabled in updater path).
+   (`scripts/deploy_smoke.py` at the time, diagnostic send disabled in updater path; retired, Core now verifies `/readyz`).
 6. Write immutable `.deployments/<source-commit>.json` and atomic
    `.deploy_commit`.
 7. On any post-promote failure, restore previous DB, image, and pointer.
@@ -99,7 +99,7 @@ journals or itself authorize a deployment.
 ## Evidence
 
 - `deploy/vps-update.sh` candidate paths, `rollback_on_failure`, manifests
-- `scripts/deployment_manifest.py`, `scripts/deploy_smoke.py`
+- `scripts/deployment_manifest.py`; `scripts/deploy_smoke.py` *(retired from Core; see git tag `v0.19.0`; Core deploys now verify `/readyz`)*
 - `scripts/full_update.py` (full-data transaction record and recovery)
 - `docs/deployment.md`, `docs/validation.md`, `docs/release-checklist.md`
 - `tests/test_deploy_scripts.py` (script contracts where covered)

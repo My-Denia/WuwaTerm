@@ -385,5 +385,7 @@ Decided by the owner on 2026-11-10 after two evaluation rounds.
   `application.semantic_review_async`, `tests/test_semantic_review.py`
 - `src/wuwaterm_api/app.py` (`/v1/capabilities`, `/v1/semantic-reviews`),
   `tests/test_api_semantic_review.py`
-- `scripts/eval_semantic.py`: runs and scores the evaluation above against the
-  frozen run directory; counts every gateway attempt before it is sent
+- `scripts/eval_semantic.py` *(retired offline harness; see
+  [docs/eval/README.md](../eval/README.md) and git tag `v0.19.0`)*: runs and
+  scores the evaluation above against the frozen run directory; counts every
+  gateway attempt before it is sent
