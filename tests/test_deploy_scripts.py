@@ -532,7 +532,6 @@ def _assert_old_binding(root: Path, old_hash: str) -> None:
         "verify",
         "image",
         "backup",
-        "state",
         "start",
         "smoke",
         "manifest",

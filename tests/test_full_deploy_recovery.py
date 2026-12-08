@@ -43,6 +43,7 @@ from _deploy_harness import (
     actions as _actions,
     docker_lines as _docker_log,
     make_checkout as _make_deploy_harness,
+    run_locked_script,
     run_script,
     surface as _surface,
     terms_hash,
@@ -306,6 +307,48 @@ def test_killed_after_db_promote_restores_verified_backup(full_harness):
     assert any(" up -d " in line and API_ROLLBACK_REF in line for line in _docker_log(root))
 
 
+@pytest.mark.parametrize("state", ["stopped", "target-running", "stop-fails"])
+def test_orphan_sqlite_sidecars_go_only_after_the_writer_is_proven_stopped(
+    full_harness, state
+):
+    """A killed promotion window leaves WAL/SHM behind beside the live database.
+
+    The base file still carries a recorded preimage, so the preimage question is
+    answerable and the restore is the ordinary verified one; the sidecars must go
+    first, because SQLite would replay them over the restored bytes. They belong
+    to a writer that is gone, so this is only sound once every managed surface is
+    proven stopped: a stop that cannot be confirmed keeps them, and the database,
+    exactly as they are.
+    """
+    root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
+    _plant_tx(root, phase="promoted", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
+    _set_db(root, new_bytes)
+    sidecars = [root / "data" / f"terms.db{suffix}" for suffix in ("-wal", "-shm")]
+    for sidecar in sidecars:
+        sidecar.write_bytes(b"stale write-ahead state")
+    if state == "stopped":
+        _surface(root, "api", image=OLD_IMAGE, ref=OLD_REF, running=False)
+    else:
+        _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=True)
+        if state == "stop-fails":
+            env["FAKE_ALL_STOPS_FAIL"] = "1"
+
+    result = _run_recover(root, env)
+
+    if state == "stop-fails":
+        assert result.returncode == 1 and "full_recovery_stop_failed" in result.stderr
+        assert all(sidecar.exists() for sidecar in sidecars)
+        assert (root / "data" / "terms.db").read_bytes() == new_bytes
+        assert (root / JOURNAL_RELPATH).exists()
+        return
+    assert result.returncode == 0, result.stderr
+    _old_binding_restored(root, old_hash)
+    assert not any(sidecar.exists() for sidecar in sidecars)
+    # A surface that was serving the target has to be quiesced before its
+    # write-ahead state is discarded; one already stopped has nothing to stop.
+    assert any(" stop " in line for line in _docker_log(root)) is (state == "target-running")
+
+
 def test_missing_database_restores_verified_backup_before_restart(full_harness):
     root, env, old_hash, _nh, _ob, _nb, backup_rel = full_harness
     _plant_tx(root, phase="promoted", old_hash=old_hash, backup_rel=backup_rel)
@@ -363,6 +406,38 @@ def test_committed_binding_is_confirmed_from_observed_state(full_harness):
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
     assert (root / "data" / "terms.db").read_bytes() == new_bytes and not (root / JOURNAL_RELPATH).exists()
     assert not any(" stop " in line for line in _docker_log(root))
+
+
+def test_new_pointer_over_a_target_that_never_came_up_returns_to_the_old_binding(full_harness):
+    """The published pointer names a target surface that is not serving it.
+
+    The record says the transaction reached `committed`, so the pointer was
+    published and read back after the smoke passed; the container then died.
+    Leaving the host on this record is the deadlock: every deployment mode
+    refuses while it exists, and the new binding can never be confirmed. The
+    previous binding is intact, so recovery returns to it and says why.
+    """
+
+    root, env, old_hash, _nh, _ob, new_bytes, backup_rel = full_harness
+    _plant_tx(root, phase="committed", old_hash=old_hash, backup_rel=backup_rel, new_bytes=new_bytes)
+    _set_db(root, new_bytes)
+    _set_pointer(root, NEW_COMMIT)
+    _write_new_manifest(root, backup_path=backup_rel)
+    _surface(root, "api", image=NEW_IMAGE, ref=f"wuwaterm-runtime:{NEW_COMMIT}", running=False)
+
+    result = run_locked_script(
+        root, root, env, root / "scripts" / "full_update.py", "recover", "--settle-result"
+    )
+
+    assert result.returncode == 0, result.stderr
+    # The outcome line the release settlement acts on: an old-side restore, and
+    # the pointer it reports is the one it just published.
+    assert result.stdout == f"settle-result v1 kind=old-verified pointer=present:{OLD_COMMIT}\n"
+    assert "new binding does not verify at phase committed" in result.stderr
+    assert "restoring the recorded previous binding" in result.stderr
+    _old_binding_restored(root, old_hash)
+    assert (root / "api-image").read_text(encoding="ascii").strip() == OLD_IMAGE
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
 
 
 def test_recovery_is_reentrant_after_interrupted_rollback(full_harness):

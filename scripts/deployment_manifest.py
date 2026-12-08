@@ -251,8 +251,16 @@ def read_pointer_state(root: Path) -> tuple[bool, str | None]:
 
 
 def live_file_state(path: Path, old_sha: str | None, new_sha: str) -> str:
-    """Classify a live DB path against recorded old/new hashes."""
-    if path.is_symlink() or has_sqlite_sidecars(path):
+    """Classify a live DB path against recorded old/new hashes.
+
+    Residual SQLite sidecars do not hide the base file's own bytes: a writer
+    killed mid-write leaves ``-wal``/``-shm`` behind, and which preimage the file
+    itself carries is still answerable. Only a symlinked path is unclassifiable.
+    A caller that writes through this path must discard those sidecars first
+    (:func:`discard_sqlite_sidecars`); the immutable reads refuse a path with
+    live sidecars on their own.
+    """
+    if path.is_symlink():
         return "unknown"
     if not path.exists():
         return "absent"
@@ -715,6 +723,29 @@ def sqlite_sidecars(path: Path) -> tuple[Path, ...]:
 
 def has_sqlite_sidecars(path: Path) -> bool:
     return any(sidecar.exists() or sidecar.is_symlink() for sidecar in sqlite_sidecars(path))
+
+
+def discard_sqlite_sidecars(
+    path: Path, error_factory: Callable[[str], Exception], code: str
+) -> None:
+    """Remove a stopped writer's residual ``-wal``/``-shm``/``-journal`` files.
+
+    Call this only after proving that every process which opens ``path`` has
+    stopped: a running writer's sidecar is pending data, while a killed writer's
+    sidecar would be replayed by SQLite over the next bytes written to the base
+    file. A sidecar that is a symlink is refused, never followed and never
+    removed.
+    """
+    sidecars = sqlite_sidecars(path)
+    for sidecar in sidecars:
+        if sidecar.is_symlink():
+            raise error_factory(code)
+    for sidecar in sidecars:
+        if not sidecar.exists():
+            continue
+        durable_remove(sidecar)
+        if sidecar.exists() or sidecar.is_symlink():
+            raise error_factory(code)
 
 
 def validate_kb_relpath(value: object) -> str:
