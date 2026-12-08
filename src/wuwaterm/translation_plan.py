@@ -22,7 +22,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
@@ -194,6 +194,15 @@ ZH_EN_FIDELITY_INSTRUCTION = (
     "at least, about), and keep trailing ellipses and interrupted clauses "
     "intact without dropping or completing them.\n"
 )
+EN_ZH_NATURALNESS_INSTRUCTION = (
+    "Write natural, idiomatic Simplified Chinese that fits the source's register "
+    "and tone (whether announcement, guide, narrative, or casual discussion) instead "
+    "of stiff word-for-word phrasing. Keep standard technical, platform, hardware, "
+    "and gaming abbreviations or alphanumeric shorthand (such as Android, iOS, PC, "
+    "RAM, FPS, DPS, CD, S0R1, 3+1) as-is when naturally used in Chinese, while "
+    "translating all surrounding English prose and not leaving isolated English "
+    "clauses untranslated. Return only the Chinese translation.\n"
+)
 DOCUMENT_ANCHOR_INSTRUCTION = (
     "Document background (read-only; do not translate, repeat, or force pronoun "
     "binding):\n"
@@ -271,6 +280,7 @@ class PromptTemplates:
     speaker_label_disambiguation: str = SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION
     context_rules: str = CONTEXT_RULES_INSTRUCTION
     zh_en_fidelity: str = ZH_EN_FIDELITY_INSTRUCTION
+    en_zh_naturalness: str = EN_ZH_NATURALNESS_INSTRUCTION
     precedent_wording: str = PRECEDENT_WORDING
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
     # ADR 0021 opt-in context blocks. Both render only when a request carries
@@ -553,65 +563,61 @@ def _remap_ambiguous_for_edits(
     return mention if remapped == mention.occurrence else replace(mention, occurrence=remapped)
 
 
-def demote_ambiguous_locks_with_mentions(
+def normalize_soft_reference_categories(
+    categories: Sequence[str],
+) -> tuple[str, ...]:
+    """Validate and deduplicate category names for soft-reference experiments."""
+    if isinstance(categories, str):
+        raise TypeError(
+            "en_zh_soft_reference_categories must be a sequence of category strings, not str"
+        )
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in categories:
+        if not isinstance(item, str):
+            raise TypeError(
+                f"en_zh_soft_reference_categories items must be str, got {type(item).__name__}"
+            )
+        value = item.strip()
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        normalized.append(value)
+    return tuple(normalized)
+
+
+def _demote_locks_matching(
     locked_text: str,
     locks: Sequence[tuple[str, str, str]],
     references: Sequence[TermReference],
     *,
-    to_chinese: bool,
     ambiguous: Sequence[AmbiguousMention] = (),
+    select_demotion: Callable[[str, str, str], TermReference | None],
 ) -> tuple[
     str,
     tuple[tuple[str, str, str], ...],
     tuple[TermReference, ...],
     tuple[AmbiguousMention, ...],
 ]:
-    """Convert any ambiguous/ordinary-word lock back into a contextual candidate.
-
-    Replaces demoted placeholders in ``locked_text`` and remaps ``model_start`` /
-    ``model_end`` coordinates on every existing ``TermReference`` and
-    ``AmbiguousMention`` so scoped range validation stays exact.
-    """
     coerced_refs = [coerce_term_reference(ref) for ref in references]
     existing_keys = {ref.dedupe_key() for ref in coerced_refs}
-    candidate_surfaces_cf = {
-        ref.source.casefold() for ref in coerced_refs
-    } | {mention.source.casefold() for mention in ambiguous}
-
-    source_index = 2 if to_chinese else 1
     kept_locks: list[tuple[str, str, str]] = []
     replacements: list[tuple[int, int, str]] = []
     demoted_refs: list[TermReference] = []
 
     for lock in locks:
         placeholder, zh, en = lock
-        surface = lock[source_index]
-        is_ambiguous_lock = (
-            surface.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
-            or zh.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
-            or en.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
-            or surface.casefold() in candidate_surfaces_cf
-        )
-        if is_ambiguous_lock:
-            pos = locked_text.find(placeholder)
-            while pos != -1:
-                replacements.append((pos, pos + len(placeholder), surface))
-                pos = locked_text.find(placeholder, pos + len(placeholder))
-            demoted = TermReference(
-                source=surface,
-                zh=zh,
-                en=en,
-                category="resonator"
-                if surface.casefold() in {"encore", "安可"}
-                else "core_term",
-                origin="ambiguous_candidate",
-                reason="ordinary_word_overlap",
-            )
-            if demoted.dedupe_key() not in existing_keys:
-                existing_keys.add(demoted.dedupe_key())
-                demoted_refs.append(demoted)
-        else:
+        demoted = select_demotion(placeholder, zh, en)
+        if demoted is None:
             kept_locks.append(lock)
+            continue
+        pos = locked_text.find(placeholder)
+        while pos != -1:
+            replacements.append((pos, pos + len(placeholder), demoted.source))
+            pos = locked_text.find(placeholder, pos + len(placeholder))
+        if demoted.dedupe_key() not in existing_keys:
+            existing_keys.add(demoted.dedupe_key())
+            demoted_refs.append(demoted)
 
     if not replacements:
         return (
@@ -645,30 +651,97 @@ def demote_ambiguous_locks_with_mentions(
     return new_text, tuple(kept_locks), tuple(remapped_refs), remapped_ambiguous
 
 
-def demote_ambiguous_locks(
+def demote_ambiguous_locks_with_mentions(
     locked_text: str,
     locks: Sequence[tuple[str, str, str]],
     references: Sequence[TermReference],
     *,
     to_chinese: bool,
     ambiguous: Sequence[AmbiguousMention] = (),
-) -> tuple[str, tuple[tuple[str, str, str], ...], tuple[TermReference, ...]]:
+) -> tuple[
+    str,
+    tuple[tuple[str, str, str], ...],
+    tuple[TermReference, ...],
+    tuple[AmbiguousMention, ...],
+]:
     """Convert any ambiguous/ordinary-word lock back into a contextual candidate.
 
-    Ensures the planning layer never leaves an ordinary-word-overlapping or
-    candidate-colliding term trapped inside an immutable placeholder lock,
-    remapping occurrence coordinates on all surviving references.
+    Replaces demoted placeholders in ``locked_text`` and remaps ``model_start`` /
+    ``model_end`` coordinates on every existing ``TermReference`` and
+    ``AmbiguousMention`` so scoped range validation stays exact.
     """
-    new_text, kept_locks, remapped_refs, _remapped_ambiguous = (
-        demote_ambiguous_locks_with_mentions(
-            locked_text,
-            locks,
-            references,
-            to_chinese=to_chinese,
-            ambiguous=ambiguous,
+    coerced_refs = [coerce_term_reference(ref) for ref in references]
+    candidate_surfaces_cf = {
+        ref.source.casefold() for ref in coerced_refs
+    } | {mention.source.casefold() for mention in ambiguous}
+
+    def select_demotion(_placeholder: str, zh: str, en: str) -> TermReference | None:
+        surface = en if to_chinese else zh
+        is_ambiguous_lock = (
+            surface.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
+            or zh.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
+            or en.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
+            or surface.casefold() in candidate_surfaces_cf
         )
+        if not is_ambiguous_lock:
+            return None
+        return TermReference(
+            source=surface,
+            zh=zh,
+            en=en,
+            category="resonator"
+            if surface.casefold() in {"encore", "安可"}
+            else "core_term",
+            origin="ambiguous_candidate",
+            reason="ordinary_word_overlap",
+        )
+
+    return _demote_locks_matching(
+        locked_text,
+        locks,
+        coerced_refs,
+        ambiguous=ambiguous,
+        select_demotion=select_demotion,
     )
-    return new_text, kept_locks, remapped_refs
+
+
+def demote_soft_reference_locks(
+    locked_text: str,
+    locks: Sequence[tuple[str, str, str]],
+    references: Sequence[TermReference],
+    *,
+    source_categories: Mapping[str, str],
+    soft_reference_categories: Sequence[str],
+    ambiguous: Sequence[AmbiguousMention] = (),
+) -> tuple[
+    str,
+    tuple[tuple[str, str, str], ...],
+    tuple[TermReference, ...],
+    tuple[AmbiguousMention, ...],
+]:
+    """Demote ``en->zh`` placeholder locks whose category is in ``soft_reference_categories``."""
+    target = frozenset(soft_reference_categories)
+
+    def select_demotion(_placeholder: str, zh: str, en: str) -> TermReference | None:
+        category = source_categories.get(en) or source_categories.get(zh) or ""
+        if not en or category not in target:
+            return None
+        return TermReference(
+            source=en,
+            zh=zh,
+            en=en,
+            category=category,
+            origin="dictionary",
+            reason="soft_reference",
+        )
+
+    return _demote_locks_matching(
+        locked_text,
+        locks,
+        references,
+        ambiguous=ambiguous,
+        select_demotion=select_demotion,
+    )
 
 
 @dataclass(frozen=True)
@@ -1075,8 +1148,16 @@ class RequestPolicy:
         TRANSLATION_THINKING_AUTO_CEILING_DEFAULT
     )
     auto_high_min_timeout_seconds: float = AUTO_HIGH_MIN_TIMEOUT_SECONDS
+    # Controlled A/B experiment switch (default empty/off). When non-empty on
+    # en->zh, locks in these categories are demoted to contextual references.
+    en_zh_soft_reference_categories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "en_zh_soft_reference_categories",
+            normalize_soft_reference_categories(self.en_zh_soft_reference_categories),
+        )
         if self.ambiguous_mention_exposure not in AMBIGUOUS_MENTION_EXPOSURES:
             raise ValueError(
                 "ambiguous_mention_exposure must be one of "
@@ -1284,6 +1365,11 @@ class RequestPolicy:
         if self.ambiguous_mention_exposure != "off":
             # Absent while "off" so every existing policy hash is unchanged.
             payload["ambiguous_mention_exposure"] = self.ambiguous_mention_exposure
+        if (to_chinese is None or to_chinese is True) and self.en_zh_soft_reference_categories:
+            # Absent while empty so existing policy hashes stay unchanged.
+            payload["en_zh_soft_reference_categories"] = list(
+                self.en_zh_soft_reference_categories
+            )
         auto_active = (
             (to_chinese is None and (self.zh_en_auto_thinking or self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO))
             or (to_chinese is True and self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO)
@@ -1354,6 +1440,7 @@ def resolve_request_policy_from_env(
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     en_zh_protocol: bool = False,
     to_chinese: bool | None = None,
+    en_zh_soft_reference_categories: Sequence[str] = (),
     logger: logging.Logger | None = None,
 ) -> RequestPolicy:
     """Resolve a ``RequestPolicy`` using the active environment variables."""
@@ -1378,6 +1465,7 @@ def resolve_request_policy_from_env(
         timeout_seconds=max(0.1, float(timeout_seconds)),
         en_zh_protocol=en_zh_protocol,
         auto_reasoning_ceiling=ceiling,
+        en_zh_soft_reference_categories=tuple(en_zh_soft_reference_categories),
     )
 
 
@@ -2039,7 +2127,8 @@ def build_translation_prompt(
             "Translate English Wuthering Waves text into Simplified Chinese. "
             + templates.untrusted_source
             + placeholder_instruction
-            + "Do not paraphrase locked official terms. Return Chinese only.\n"
+            + "Do not paraphrase locked official terms. "
+            + templates.en_zh_naturalness
         )
         if plan.html_mode:
             system_content += templates.html_mode_zh
@@ -2164,7 +2253,11 @@ def build_translation_prompt(
     ]
 
     effective_kb_revision: str | None = None
-    if plan.knowledge_revision is not None and selected_kb and plan.domain_knowledge_candidates:
+    if (
+        plan.knowledge_revision is not None
+        and selected_kb
+        and plan.domain_knowledge_candidates
+    ):
         retrieved_keys = {
             _kb_candidate_identity(candidate)
             for candidate in plan.domain_knowledge_candidates
@@ -2186,26 +2279,6 @@ def build_translation_prompt(
             knowledge_revision=effective_kb_revision,
         ),
     )
-
-
-def build_translation_messages(
-    plan: TranslationPlan,
-    *,
-    en_zh_protocol: bool = False,
-    prompt_suffix: str = "",
-    ambiguous_mention_exposure: AmbiguousMentionExposure = "off",
-) -> tuple[dict[str, str], ...]:
-    """Assemble the exact system/user message pair for ``plan``.
-
-    With ``ambiguous_mention_exposure="off"`` (the default) ``plan.ambiguous``
-    is not read and the messages are byte-identical to a plan without it.
-    """
-    return build_translation_prompt(
-        plan,
-        en_zh_protocol=en_zh_protocol,
-        prompt_suffix=prompt_suffix,
-        ambiguous_mention_exposure=ambiguous_mention_exposure,
-    ).messages
 
 
 @dataclass(frozen=True)

@@ -76,6 +76,7 @@ from .term_matching import (
 )
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
+    PreparedTerms,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
     new_placeholder_prefix,
@@ -92,6 +93,7 @@ from .translation_plan import (
     DOMAIN_KNOWLEDGE_INSTRUCTION,
     EN_ZH_AUTO_LOCK_LIMIT as EN_ZH_AUTO_LOCK_LIMIT,
     EN_ZH_AUTO_PARAGRAPH_LIMIT as EN_ZH_AUTO_PARAGRAPH_LIMIT,
+    EN_ZH_NATURALNESS_INSTRUCTION,
     HTML_MODE_INSTRUCTION,
     HTML_MODE_INSTRUCTION_ZH,
     PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
@@ -135,10 +137,11 @@ from .translation_plan import (
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
     coerce_term_reference as _coerce_term_reference,
+    demote_soft_reference_locks,
+    normalize_soft_reference_categories,
     official_source_surfaces,
     redact_effective_effort,
     redact_provider_profile_name,
-    render_context_instruction,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
@@ -269,6 +272,7 @@ class SentenceTranslator:
         llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
+        en_zh_soft_reference_categories: Sequence[str] = (),
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -279,6 +283,9 @@ class SentenceTranslator:
         self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
         self._en_zh_protocol = en_zh_protocol
+        self._en_zh_soft_reference_categories = normalize_soft_reference_categories(
+            en_zh_soft_reference_categories
+        )
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -446,6 +453,7 @@ class SentenceTranslator:
             timeout_seconds=self.llm_timeout_seconds,
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
+            en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
             logger=LOGGER,
         )
 
@@ -698,7 +706,9 @@ class SentenceTranslator:
                 bundle.extended_matcher if uses_bundle_lockable else None
             ),
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return self._finalize_locked_sentence(
+            prepared, bundle.source_categories, to_chinese=to_chinese
+        )
 
     def _lock_protected_terms(
         self,
@@ -753,6 +763,31 @@ class SentenceTranslator:
             extended_lockable=bundle.extended_lockable,
             extended_matcher_factory=bundle.extended_matcher,
         )
+        return self._finalize_locked_sentence(
+            prepared, bundle.source_categories, to_chinese=to_chinese
+        )
+
+    def _finalize_locked_sentence(
+        self,
+        prepared: PreparedTerms,
+        source_categories: Mapping[str, str],
+        *,
+        to_chinese: bool | None,
+    ) -> LockedSentence:
+        if (
+            to_chinese is True
+            and self._en_zh_soft_reference_categories
+            and prepared.locks
+        ):
+            locked_text, locks, references, _ambiguous = demote_soft_reference_locks(
+                prepared.locked_text,
+                prepared.locks,
+                prepared.references,
+                source_categories=source_categories,
+                soft_reference_categories=self._en_zh_soft_reference_categories,
+                ambiguous=prepared.ambiguous,
+            )
+            return LockedSentence(locked_text, locks, references)
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     @staticmethod
@@ -1773,6 +1808,7 @@ _CONTEXT_RULES_INSTRUCTION = CONTEXT_RULES_INSTRUCTION
 # was — the Chinese side of that pair (3+1, S0R1, a bare bound) is already the
 # numerics rule above, and nothing measured there asks for more.
 _ZH_EN_FIDELITY_INSTRUCTION = ZH_EN_FIDELITY_INSTRUCTION
+_EN_ZH_NATURALNESS_INSTRUCTION = EN_ZH_NATURALNESS_INSTRUCTION
 _PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
 
 # ADR 0021 opt-in context blocks: a bounded document anchor and bounded
@@ -1798,6 +1834,7 @@ def current_prompt_templates() -> PromptTemplates:
         speaker_label_disambiguation=_SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION,
         context_rules=_CONTEXT_RULES_INSTRUCTION,
         zh_en_fidelity=_ZH_EN_FIDELITY_INSTRUCTION,
+        en_zh_naturalness=_EN_ZH_NATURALNESS_INSTRUCTION,
         precedent_wording=PRECEDENT_WORDING,
         paragraph_repair_template=_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
         document_background=_DOCUMENT_ANCHOR_INSTRUCTION,
@@ -1805,15 +1842,6 @@ def current_prompt_templates() -> PromptTemplates:
         user_glossary_header=_USER_GLOSSARY_HEADER,
         domain_knowledge=_DOMAIN_KNOWLEDGE_INSTRUCTION,
         domain_knowledge_header=_DOMAIN_KNOWLEDGE_HEADER,
-    )
-
-
-def _context_instruction(
-    context: TranslationContextProtocol, *, to_chinese: bool
-) -> str:
-    """Render a TranslationContext-like object; texts go in as JSON strings."""
-    return render_context_instruction(
-        context, to_chinese=to_chinese, templates=current_prompt_templates()
     )
 
 

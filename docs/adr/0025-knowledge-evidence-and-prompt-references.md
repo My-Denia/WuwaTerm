@@ -201,7 +201,7 @@ When `include_prompt_references` is `true`, the response includes:
   locks, global dictionary references, rendered scoped references, and
   secondary-gated `prepare_prompt_domain_knowledge_candidates` survivors (with
   final gloss truncation and merged context+plan candidates) into one
-  structured result shared by `build_translation_messages()` and the collector.
+  structured result shared by `build_translation_prompt().messages` and the collector.
   The collector never re-infers prompt contents.
 - Calls are registered in `src/wuwaterm/sentence.py` (`_call_llm_async_with_client`)
   only after request construction succeeds and immediately before calling

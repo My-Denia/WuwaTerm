@@ -2063,15 +2063,17 @@ def test_default_and_explicit_disabled_into_chinese_modes(monkeypatch, sample_db
 
 
 def test_the_english_fidelity_clause_exists_only_into_english(monkeypatch, sample_db):
-    from wuwaterm.sentence import _CONTEXT_RULES_INSTRUCTION, _context_instruction
+    from wuwaterm.sentence import _CONTEXT_RULES_INSTRUCTION, current_prompt_templates
+    from wuwaterm.translation_plan import render_context_instruction
 
     clause = (
         "Preserve numeric qualifiers and bounds faithfully (e.g., more than, "
         "over, at least, about), and keep trailing ellipses and interrupted "
         "clauses intact without dropping or completing them."
     )
-    into_english = _context_instruction(_empty_context(), to_chinese=False)
-    into_chinese = _context_instruction(_empty_context(), to_chinese=True)
+    templates = current_prompt_templates()
+    into_english = render_context_instruction(_empty_context(), to_chinese=False, templates=templates)
+    into_chinese = render_context_instruction(_empty_context(), to_chinese=True, templates=templates)
     assert into_english == _CONTEXT_RULES_INSTRUCTION + clause + "\n" and into_chinese == _CONTEXT_RULES_INSTRUCTION
     assert clause not in into_chinese and into_english.endswith(clause + "\n")
     for rule in (
