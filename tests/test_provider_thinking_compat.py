@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from tests.test_api import bearer, build_client_app, issue_device
-from wuwaterm.application import TranslationJob, translate_request, translate_request_async
+from wuwaterm.application import TranslationJob, translate_request_async
 from wuwaterm.db import connect, initialize
 from wuwaterm import llm_transport as lt
 from wuwaterm.sentence import SentenceTranslator
@@ -88,10 +88,6 @@ def translate(db_path, entrypoint="raise"):
     translator = SentenceTranslator(db_path, llm_timeout_seconds=2)
     assert not translator.service.lookup_exact(SOURCE).exact
     job = TranslationJob(text=SOURCE, forced_to_chinese=False)
-    if entrypoint == "sync":
-        return translator.translate(SOURCE)
-    if entrypoint == "application_sync":
-        return translate_request(translator.service, translator, job)
 
     async def go():
         try:
@@ -135,7 +131,7 @@ def test_structured_rejection_has_safe_actionable_diagnostic(
         assert value not in caplog.text + str(error) + repr(error.diagnostic)
 
 
-@pytest.mark.parametrize("entrypoint", ["sync", "async", "application_sync", "application_async"])
+@pytest.mark.parametrize("entrypoint", ["async", "application_async"])
 def test_same_strict_endpoint_accepts_explicit_omit_and_supported_default(
     provider, empty_db, monkeypatch, entrypoint
 ):

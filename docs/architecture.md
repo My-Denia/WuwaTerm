@@ -432,8 +432,7 @@ plain text by construction. Callers receive a `TranslationOutcome` and
 own their wording.
 
 Adapters can construct `ProtectedText` and `ProtectedStructure` through
-`application` and call the translator's `translate_protected` or
-`translate_protected_async`. Each opaque structure carries its own visible
+`application` and call the translator's `translate_protected_async`. Each opaque structure carries its own visible
 context; Core uses that context for term boundaries, keeps dictionary terms as
 contextual references within each visible segment, validates structural
 placeholders and returns translated segments with their original structures. The adapter owns parsing and output validation.

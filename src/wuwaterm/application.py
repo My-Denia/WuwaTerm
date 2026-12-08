@@ -133,7 +133,6 @@ from .prompt_references import (
     project_prompt_references as project_prompt_references,
 )
 from .sentence import (
-    BUDGET_EXHAUSTED_NOTICE,
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
@@ -1296,49 +1295,6 @@ async def translate_protected_request_async(
         translation_cache=translation_cache,
         cache_key=cache_key,
         collector=collector,
-    )
-
-
-def translate_request(
-    service: TermService,
-    translator: SentenceTranslator,
-    request: TranslationJob,
-    *,
-    input_limit: int = LLM_INPUT_CHAR_LIMIT,
-) -> TranslationOutcome:
-    """Synchronous variant of :func:`translate_request_async`.
-
-    Plain text only, no markup and no long-text splitting: the sync LLM API
-    cannot run inside a running event loop, so this exists for command-line
-    and diagnostic callers.
-    """
-    stage = _dictionary_stage(service, translator, request, input_limit)
-    if stage.outcome is not None:
-        return stage.outcome
-    prepared, to_chinese = stage.prepared, stage.to_chinese
-    translated = translator.translate(prepared, to_chinese=to_chinese)
-    if translated in LLM_FAILURE_NOTICES:
-        # The sync API swallows the exception and returns a notice, so the
-        # notice itself is the only signal left. Classify it the same way the
-        # async path classifies the reason, or the published taxonomy would
-        # disagree with itself depending on which entry point was used.
-        return TranslationOutcome(
-            kind=KIND_ERROR,
-            text=translated,
-            to_chinese=to_chinese,
-            error_code=(
-                ERROR_LLM_BUDGET_EXHAUSTED
-                if translated == BUDGET_EXHAUSTED_NOTICE
-                else ERROR_LLM_UNAVAILABLE
-            ),
-        )
-    return TranslationOutcome(
-        kind=KIND_LLM,
-        text=translated,
-        to_chinese=to_chinese,
-        dictionary_miss=_should_append_dict_miss(
-            prepared, translator, translated, to_chinese=to_chinese
-        ),
     )
 
 
