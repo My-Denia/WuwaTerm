@@ -970,12 +970,9 @@ async def translate_request_async(
             to_chinese=bool(request.forced_to_chinese),
             error_code=ERROR_INVALID_REQUEST,
         )
-    if offload is None:
-        stage = _dictionary_stage(service, translator, request, input_limit)
-    else:
-        stage = await offload(
-            _dictionary_stage, service, translator, request, input_limit
-        )
+    stage: _DictionaryStage = await _offloaded(
+        offload, _dictionary_stage, service, translator, request, input_limit
+    )
     if stage.outcome is not None:
         return stage.outcome
     prepared, to_chinese = stage.prepared, stage.to_chinese
@@ -1161,21 +1158,16 @@ async def translate_protected_request_async(
             f"visible_context must be at most {PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS} scalars"
         )
     effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
-    if effective_mode in ("lexical", "hybrid") or effective_mode not in KNOWLEDGE_RETRIEVAL_MODES:
-        mode_error = (
-            _retrieval_mode_error(effective_mode, translator)
-            if offload is None
-            else await offload(_retrieval_mode_error, effective_mode, translator)
+    mode_error = await _retrieval_mode_failure(translator, effective_mode, offload)
+    if mode_error is not None:
+        return ProtectedTranslationOutcome(
+            kind=KIND_ERROR,
+            text=mode_error,
+            translated_segments=(),
+            to_chinese=bool(request.forced_to_chinese),
+            protected_used=False,
+            error_code=ERROR_INVALID_REQUEST,
         )
-        if mode_error is not None:
-            return ProtectedTranslationOutcome(
-                kind=KIND_ERROR,
-                text=mode_error,
-                translated_segments=(),
-                to_chinese=bool(request.forced_to_chinese),
-                protected_used=False,
-                error_code=ERROR_INVALID_REQUEST,
-            )
     if sum(len(segment) for segment in request.visible_segments) > LLM_INPUT_CHAR_LIMIT:
         return ProtectedTranslationOutcome(
             kind=KIND_ERROR,

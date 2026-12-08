@@ -958,17 +958,6 @@ def _cap(value: str, max_scalars: int, max_json_bytes: int) -> str:
     )[0]
 
 
-def _cap_opt_json_text(
-    value: str | None,
-    *,
-    max_scalars: int,
-    max_json_bytes: int,
-) -> str | None:
-    if value is None:
-        return None
-    return _cap(value, max_scalars, max_json_bytes)
-
-
 def _knowledge_response_wire_bytes(body: KnowledgeQueryResponseBody) -> int:
     return len(
         json.dumps(
@@ -1134,13 +1123,9 @@ def _build_bounded_knowledge_query_response(
         "source_resource_version",
         "source_changelist",
     ):
-        setattr(
-            provenance,
-            field,
-            _cap_opt_json_text(
-                getattr(provenance, field), max_scalars=96, max_json_bytes=192
-            ),
-        )
+        current = getattr(provenance, field)
+        if current is not None:
+            setattr(provenance, field, _cap(current, 96, 192))
     for hit in response.hits:
         hit.source_file = _cap(hit.source_file, 160, 256)
         hit.source_id = _cap(hit.source_id, 96, 128)
