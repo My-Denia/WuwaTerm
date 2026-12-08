@@ -350,7 +350,7 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                        "origin='dictionary', reason='single_char_name_mention')))",
  'h1_zh_en': {'system_sha256': '95a174ebee89fd09a32e1eb6d4088e8bee467dd7b831946bf4167ce6eab124f2',
               'user': '__WUWA_HTML_0123456789abcdef_0000__欢迎__WUWA_TERM_0123456789abcdef_0000____WUWA_HTML_0123456789abcdef_0001__来到今州，红椿蕊开了。椿姐和声骸'},
- 'h2_en_zh': {'system_sha256': '2d9ee41b377bf7b212bff1f1c038f5ccd284e085480ea59fe7b6482ecf52ff3a',
+ 'h2_en_zh': {'system_sha256': '337d0bb150413f14fea435e07fdaefb9f03696a528bac90eae04362fd4e174d3',
               'user': 'Camellya '
                       '__WUWA_HTML_0123456789abcdef_0000__Jinhsi__WUWA_HTML_0123456789abcdef_0001__ '
                       '红椿蕊'},
@@ -410,9 +410,9 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                               "model_end=16),), origin='dictionary', "
                               "reason='contextual')))",
                      'user': '0+1 椿姐 配今汐,椿姐和声骸。'},
- 'p7_en_zh': {'operation_sha256': '6bb05d953c1a7da35b41244221e2930f9bf156949619e8fa26fe20d376eaa466',
-              'request_sha256': '92454d6a4f7eb629c1ff8d710eba8993c3e5e735bceba5df08ad37da6f225615',
-              'system_sha256': '1f78003910ba108aff9fbb19c9383c5c2943c96687b2be1f2b1da4cef374e515',
+ 'p7_en_zh': {'operation_sha256': '3489fb49d598e110309beb05cae383dddc1364f50136ccaa33972e1a567ae9c0',
+              'request_sha256': '1a40b6c51db67e2ac7f7e98e0224f3d52105bb7f3d9f468bec293343f6d0f2d1',
+              'system_sha256': 'd53c9b456cb589ccaff4e2f852fe5fe241e909b55ca3b038bd0d41026abbb68a',
               'terms': "('Camellya and Jinhsi saw 红椿蕊 and an "
                        "__WUWA_TERM_0123456789abcdef_0000__.', "
                        "(('__WUWA_TERM_0123456789abcdef_0000__', '声骸', 'Echo'),), "

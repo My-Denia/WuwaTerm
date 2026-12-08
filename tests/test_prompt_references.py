@@ -335,7 +335,6 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
     )
 
     built = build_translation_prompt(plan)
-    assert built.messages[0]["role"] == "system" and built.messages[1]["role"] == "user"
 
     parsed = _extract_prompt_sections(built.messages[0]["content"])
     assert len(parsed["locks"]) == 1

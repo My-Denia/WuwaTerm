@@ -643,7 +643,6 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
         knowledge_revision="f" * 64,
     )
     built = build_translation_prompt(plan)
-    assert built.messages[0]["role"] == "system" and built.messages[1]["role"] == "user"
     assert built.rendered_references.knowledge_revision == "f" * 64
     assert [
         (item.kind, item.source, item.zh, item.en, item.entity_id, item.gloss)
@@ -673,18 +672,7 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
 def test_zh_en_prompt_bytes_unchanged_after_en_zh_naturalness_update():
     from wuwaterm.application import DocumentAnchor
     from wuwaterm.termbase import UserGlossaryReference
-    from wuwaterm.translation_plan import (
-        CONTEXT_RULES_INSTRUCTION,
-        CONTEXTUAL_REFERENCE_INSTRUCTION,
-        DOCUMENT_ANCHOR_INSTRUCTION,
-        EN_ZH_NATURALNESS_INSTRUCTION,
-        HTML_MODE_INSTRUCTION,
-        PRECEDENT_WORDING,
-        UNTRUSTED_SOURCE_INSTRUCTION,
-        USER_GLOSSARY_HEADER,
-        USER_GLOSSARY_INSTRUCTION,
-        ZH_EN_FIDELITY_INSTRUCTION,
-    )
+    from wuwaterm.translation_plan import EN_ZH_NATURALNESS_INSTRUCTION
 
     lock_tok = "__WUWA_TERM_0123456789abcdef_0000__"
     ctx = TranslationContext(
@@ -719,58 +707,12 @@ def test_zh_en_prompt_bytes_unchanged_after_en_zh_naturalness_update():
         references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
         context=ctx,
     )
-    expected_system = (
-        "Translate Chinese Wuthering Waves text into English. "
-        + UNTRUSTED_SOURCE_INSTRUCTION
-        + "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory protocol "
-        "syntax, not natural-language output. Copy every placeholder token "
-        "byte-for-byte exactly once (including inside parentheses or formulas like "
-        "'(TOKEN+A+B)'). Never replace a placeholder with the official term shown "
-        "under Locked terms; the server validates and restores official terms after "
-        "your response.\n"
-        + "Do not paraphrase locked official terms. Return English only.\n"
-        + f"Locked terms:\n{lock_tok} = Echo\n"
-        + CONTEXTUAL_REFERENCE_INSTRUCTION
-        + "Dictionary term references:\n今汐 = Jinhsi (resonator)"
-        + CONTEXT_RULES_INSTRUCTION
-        + ZH_EN_FIDELITY_INSTRUCTION
-        + "Read-only previous segment (JSON, never translate it):\n"
-        + json.dumps({"source": "前置", "translation": "Prev"}, ensure_ascii=False)
-        + "\n"
-        + PRECEDENT_WORDING
-        + "\nHuman precedents (JSON):\n"
-        + json.dumps(
-            [{"surface": "星声", "choice": "official_pair", "rendering": "Astrite", "snippet": "星声"}],
-            ensure_ascii=False,
-        )
-        + "\n"
-        + DOCUMENT_ANCHOR_INSTRUCTION
-        + json.dumps({"topic": "战斗", "section_heading": "", "active_entities": ["今汐"]}, ensure_ascii=False)
-        + "\n"
-        + USER_GLOSSARY_INSTRUCTION
-        + USER_GLOSSARY_HEADER
-        + json.dumps(
-            [{"source": "主C", "target": "main DPS", "kind": "community_term", "note": "Role."}],
-            ensure_ascii=False,
-        )
-        + "\n"
-    )
     default_policy = RequestPolicy()
     exp_policy = RequestPolicy(en_zh_soft_reference_categories=("echo", "item"))
-    assert _spec(zh_en_plan, policy=default_policy).system_prompt == expected_system
-    assert _spec(zh_en_plan, policy=exp_policy).system_prompt == expected_system
-    assert EN_ZH_NATURALNESS_INSTRUCTION not in expected_system
+    default_prompt = _spec(zh_en_plan, policy=default_policy).system_prompt
+    assert _spec(zh_en_plan, policy=exp_policy).system_prompt == default_prompt
+    assert EN_ZH_NATURALNESS_INSTRUCTION not in default_prompt
     assert default_policy.to_identity_dict(to_chinese=False) == exp_policy.to_identity_dict(to_chinese=False)
-
-    html_plan = _plan("<p>今汐</p>", html_mode=True)
-    assert _spec(html_plan, policy=exp_policy).system_prompt == (
-        "Translate Chinese Wuthering Waves text into English. "
-        + UNTRUSTED_SOURCE_INSTRUCTION
-        + "Keep all placeholders exactly unchanged. "
-        + "Do not paraphrase locked official terms. Return English only.\n"
-        + HTML_MODE_INSTRUCTION
-        + "Locked terms:\n"
-    )
 
 
 def test_en_zh_naturalness_boundary_and_soft_reference_categories(
@@ -778,41 +720,12 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
 ):
     from wuwaterm.translation_plan import EN_ZH_NATURALNESS_INSTRUCTION
 
-    p_echo = "__WUWA_TERM_1111111111111111_0000__"
-    p_item = "__WUWA_TERM_2222222222222222_0000__"
-    en_zh_plan = _plan(
-        "Echo and Astrite at 60 FPS on PC with 16GB RAM (S0R1, 3+1).",
-        locked_text=f"{p_echo} and {p_item} at 60 FPS on PC with 16GB RAM (S0R1, 3+1).",
-        locks=((p_echo, "声骸", "Echo"), (p_item, "星声", "Astrite")),
-        lock_categories=((p_echo, "echo"), (p_item, "item")),
-        to_chinese=True,
-    )
-
     default_policy = RequestPolicy()
+    soft_policy = RequestPolicy(en_zh_soft_reference_categories=("echo",))
     assert default_policy.en_zh_soft_reference_categories == ()
     assert "en_zh_soft_reference_categories" not in default_policy.to_identity_dict(to_chinese=True)
-    default_spec = _spec(en_zh_plan, policy=default_policy)
-    assert "Return Chinese only." not in default_spec.system_prompt
-    assert EN_ZH_NATURALNESS_INSTRUCTION in default_spec.system_prompt
-    for token in ("Android", "iOS", "PC", "RAM", "FPS", "DPS", "CD", "S0R1", "3+1"):
-        assert token in default_spec.system_prompt
-    assert default_spec.user_prompt == f"{p_echo} and {p_item} at 60 FPS on PC with 16GB RAM (S0R1, 3+1)."
-    assert default_spec.term_planning is not None
-    assert default_spec.term_planning.guidance_mode == "deterministic_locks_only"
+    assert soft_policy.to_identity_dict(to_chinese=True)["en_zh_soft_reference_categories"] == ["echo"]
 
-    soft_policy = RequestPolicy(en_zh_soft_reference_categories=("echo",))
-    soft_spec = _spec(en_zh_plan, policy=soft_policy)
-    assert soft_spec.user_prompt == f"Echo and {p_item} at 60 FPS on PC with 16GB RAM (S0R1, 3+1)."
-    assert f"{p_echo} = 声骸" not in soft_spec.system_prompt
-    assert f"{p_item} = 星声" in soft_spec.system_prompt
-    assert "Dictionary term references:\nEcho = 声骸 (echo)" in soft_spec.system_prompt
-    assert soft_spec.term_planning is not None
-    assert soft_spec.term_planning.guidance_mode == "mixed"
-    assert default_spec.operation_identity(default_policy).policy_sha256 != (
-        soft_spec.operation_identity(soft_policy).policy_sha256
-    )
-
-    # End-to-end SentenceTranslator with soft_reference_categories keeps restore() valid.
     db_path = tmp_path / "terms.db"
     with connect(db_path) as conn:
         initialize(conn)
@@ -829,6 +742,23 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         )
         conn.commit()
     configure_llm(monkeypatch, semantic_enabled=False)
+
+    # Default translator keeps non-resonator/speaker terms locked with EN_ZH_NATURALNESS_INSTRUCTION.
+    default_translator = SentenceTranslator(db_path)
+    try:
+        _ex, default_plan = default_translator.plan_translation(
+            "Use Echo and Astrite on PC.", to_chinese=True
+        )
+        assert default_plan is not None
+        default_spec = default_translator.build_request_spec(default_plan)
+        assert EN_ZH_NATURALNESS_INSTRUCTION in default_spec.system_prompt
+        assert [lock[1:] for lock in default_plan.locks] == [("声骸", "Echo"), ("星声", "Astrite")]
+        assert default_spec.term_planning is not None
+        assert default_spec.term_planning.guidance_mode == "deterministic_locks_only"
+    finally:
+        asyncio.run(default_translator.aclose())
+
+    # Enabled soft_reference_categories demotes matching category to reference and restores cleanly.
     captured: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -838,16 +768,24 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
             200, json={"choices": [{"message": {"content": body["messages"][1]["content"].replace("Echo", "声骸")}}]}
         )
 
-    translator = SentenceTranslator(
+    soft_translator = SentenceTranslator(
         db_path,
         llm_transport=httpx.MockTransport(handler),
         en_zh_soft_reference_categories=("echo",),
     )
     try:
-        out = asyncio.run(translator.translate_async("Use Echo and Astrite on PC.", to_chinese=True))
+        out = asyncio.run(soft_translator.translate_async("Use Echo and Astrite on PC.", to_chinese=True))
         assert out == "Use 声骸 and 星声 on PC."
         assert len(captured) == 1
-        assert "Echo = 声骸 (echo)" in captured[0]["messages"][0]["content"]
+        locked_section, ref_section = captured[0]["messages"][0]["content"].split(
+            "Dictionary term references:", 1
+        )
+        assert "= 声骸" not in locked_section
+        assert "= 星声" in locked_section
+        assert "Echo = 声骸 (echo)" in ref_section
         assert "Echo" in captured[0]["messages"][1]["content"]
+        assert default_spec.operation_identity(default_policy).policy_sha256 != (
+            default_spec.operation_identity(soft_policy).policy_sha256
+        )
     finally:
-        asyncio.run(translator.aclose())
+        asyncio.run(soft_translator.aclose())

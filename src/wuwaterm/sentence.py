@@ -507,11 +507,6 @@ class SentenceTranslator:
             context=context,
             retrieval_mode=retrieval_mode,
         )
-        lock_categories = (
-            self._lock_category_pairs(locked.locks, to_chinese=to_chinese)
-            if locked.locks
-            else ()
-        )
         plan = TranslationPlan(
             source_text=text,
             prepared_text=prepared,
@@ -530,7 +525,6 @@ class SentenceTranslator:
             prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=kb_result.candidates,
             knowledge_revision=kb_result.knowledge_revision,
-            lock_categories=lock_categories,
         )
         return None, plan
 
@@ -796,27 +790,6 @@ class SentenceTranslator:
             )
             return LockedSentence(locked_text, locks, references)
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
-
-    def _lock_category_pairs(
-        self,
-        locks: Sequence[tuple[str, str, str]],
-        *,
-        to_chinese: bool,
-    ) -> tuple[tuple[str, str], ...]:
-        if not locks:
-            return ()
-        source_categories = self._source_categories()
-        pairs: list[tuple[str, str]] = []
-        for placeholder, zh, en in locks:
-            primary, secondary = (en, zh) if to_chinese else (zh, en)
-            category = (
-                source_categories.get(primary)
-                or source_categories.get(secondary)
-                or ""
-            )
-            if category:
-                pairs.append((placeholder, category))
-        return tuple(pairs)
 
     @staticmethod
     def _restore_protected(

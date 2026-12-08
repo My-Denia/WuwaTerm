@@ -201,7 +201,7 @@ EN_ZH_NATURALNESS_INSTRUCTION = (
     "and gaming abbreviations or alphanumeric shorthand (such as Android, iOS, PC, "
     "RAM, FPS, DPS, CD, S0R1, 3+1) as-is when naturally used in Chinese, while "
     "translating all surrounding English prose and not leaving isolated English "
-    "clauses untranslated.\n"
+    "clauses untranslated. Return only the Chinese translation.\n"
 )
 DOCUMENT_ANCHOR_INSTRUCTION = (
     "Document background (read-only; do not translate, repeat, or force pronoun "
@@ -1773,9 +1773,6 @@ class TranslationPlan:
     # ``domain_knowledge_candidates`` (None when no KB candidates were retrieved).
     # Metadata only: never enters prompt bytes or identity hashes.
     knowledge_revision: str | None = None
-    # Optional (placeholder, category) pairs recorded when terms are locked so
-    # controlled en->zh soft-reference experiments can demote matching locks.
-    lock_categories: tuple[tuple[str, str], ...] = ()
 
     @property
     def direction(self) -> Direction:
@@ -1825,43 +1822,6 @@ class TranslationPlan:
             locks=new_locks,
             references=new_refs,
             ambiguous=new_ambiguous,
-        )
-
-    def without_soft_reference_locks(
-        self, categories: Sequence[str]
-    ) -> TranslationPlan:
-        """Return a plan with ``en->zh`` locks in ``categories`` demoted to references."""
-        target = normalize_soft_reference_categories(categories)
-        if not self.to_chinese or not target or not self.locks or not self.lock_categories:
-            return self
-        new_text, new_locks, new_refs, new_ambiguous = demote_soft_reference_locks(
-            self.locked_text,
-            self.locks,
-            self.references,
-            to_chinese=self.to_chinese,
-            lock_categories=self.lock_categories,
-            soft_reference_categories=target,
-            ambiguous=self.ambiguous,
-        )
-        if (
-            new_locks == self.locks
-            and new_refs == self.references
-            and new_ambiguous == self.ambiguous
-        ):
-            return self
-        kept_placeholders = {lock[0] for lock in new_locks}
-        kept_categories = tuple(
-            (placeholder, cat)
-            for placeholder, cat in self.lock_categories
-            if placeholder in kept_placeholders
-        )
-        return replace(
-            self,
-            locked_text=new_text,
-            locks=new_locks,
-            references=new_refs,
-            ambiguous=new_ambiguous,
-            lock_categories=kept_categories,
         )
 
 
@@ -2133,7 +2093,6 @@ def build_translation_prompt(
     en_zh_protocol: bool = False,
     prompt_suffix: str = "",
     ambiguous_mention_exposure: AmbiguousMentionExposure = "off",
-    en_zh_soft_reference_categories: Sequence[str] = (),
 ) -> BuiltTranslationPrompt:
     """Assemble the exact messages and structured rendered references for ``plan``.
 
@@ -2144,26 +2103,21 @@ def build_translation_prompt(
         raise ValueError(
             f"unknown ambiguous_mention_exposure {ambiguous_mention_exposure!r}"
         )
-    active_plan = (
-        plan.without_soft_reference_locks(en_zh_soft_reference_categories)
-        if en_zh_soft_reference_categories
-        else plan
-    )
-    coerced_refs = tuple(coerce_term_reference(item) for item in active_plan.references)
+    coerced_refs = tuple(coerce_term_reference(item) for item in plan.references)
     global_refs, scoped_refs = partition_references_for_prompt(
-        active_plan.locked_text, coerced_refs
+        plan.locked_text, coerced_refs
     )
     scoped_ranges = validated_reference_ranges(
-        active_plan.locked_text,
+        plan.locked_text,
         coerced_refs,
-        to_chinese=active_plan.to_chinese,
+        to_chinese=plan.to_chinese,
         extra_scoped=scoped_refs,
     )
     scoped_lines = format_scoped_reference_lines(
-        active_plan.locked_text, coerced_refs, to_chinese=active_plan.to_chinese
+        plan.locked_text, coerced_refs, to_chinese=plan.to_chinese
     )
     rendered_scoped_pairs = _pair_rendered_scoped_references(
-        scoped_refs, scoped_lines, to_chinese=active_plan.to_chinese
+        scoped_refs, scoped_lines, to_chinese=plan.to_chinese
     )
     rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
     needs_scope = (
@@ -2171,19 +2125,19 @@ def build_translation_prompt(
         or bool(scoped_ranges)
         or bool(scoped_lines)
     )
-    official_index = 1 if active_plan.to_chinese else 2
+    official_index = 1 if plan.to_chinese else 2
     lock_lines = "\n".join(
-        f"{lock[0]} = {lock[official_index]}" for lock in active_plan.locks
+        f"{lock[0]} = {lock[official_index]}" for lock in plan.locks
     )
     reference_lines = "\n".join(
         f"{ref.source} = {(ref.zh, ref.en)[official_index - 1]} ({ref.category})"
         for ref in global_refs
     )
     rendered_global_refs = global_refs if reference_lines else ()
-    templates = active_plan.prompt_templates
-    if active_plan.to_chinese:
+    templates = plan.prompt_templates
+    if plan.to_chinese:
         placeholder_instruction = "Keep all placeholders exactly unchanged. "
-        if en_zh_protocol and not active_plan.html_mode:
+        if en_zh_protocol and not plan.html_mode:
             placeholder_instruction = (
                 "Placeholder tokens are mandatory protocol syntax, not natural-language output. "
                 "Copy every placeholder byte-for-byte exactly once even though all other output "
@@ -2198,11 +2152,11 @@ def build_translation_prompt(
             + "Do not paraphrase locked official terms. "
             + templates.en_zh_naturalness
         )
-        if active_plan.html_mode:
+        if plan.html_mode:
             system_content += templates.html_mode_zh
     else:
         placeholder_instruction = "Keep all placeholders exactly unchanged. "
-        if active_plan.locks and not active_plan.html_mode:
+        if plan.locks and not plan.html_mode:
             placeholder_instruction = (
                 "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory protocol "
                 "syntax, not natural-language output. Copy every placeholder token "
@@ -2217,7 +2171,7 @@ def build_translation_prompt(
             + placeholder_instruction
             + "Do not paraphrase locked official terms. Return English only.\n"
         )
-        if active_plan.html_mode:
+        if plan.html_mode:
             system_content += templates.html_mode_en
     system_content += f"Locked terms:\n{lock_lines}"
     if reference_lines or scoped_lines:
@@ -2233,9 +2187,9 @@ def build_translation_prompt(
             system_content += (
                 prefix + templates.scoped_reference_header + "\n".join(scoped_lines)
             )
-    if ambiguous_mention_exposure == "scoped_alternative" and active_plan.ambiguous:
+    if ambiguous_mention_exposure == "scoped_alternative" and plan.ambiguous:
         ambiguous_lines = format_ambiguous_mention_lines(
-            active_plan.locked_text, active_plan.ambiguous, to_chinese=active_plan.to_chinese
+            plan.locked_text, plan.ambiguous, to_chinese=plan.to_chinese
         )
         if ambiguous_lines:
             system_content += (
@@ -2244,28 +2198,28 @@ def build_translation_prompt(
                 + AMBIGUOUS_MENTION_HEADER
                 + "\n".join(ambiguous_lines)
             )
-    lock_source_index = 2 if active_plan.to_chinese else 1
+    lock_source_index = 2 if plan.to_chinese else 1
     locked_source_surfaces = tuple(
         lock[lock_source_index]
-        for lock in active_plan.locks
+        for lock in plan.locks
         if len(lock) > lock_source_index and lock[lock_source_index]
     )
     official_surfaces = official_source_surfaces(
-        active_plan.locks, coerced_refs, to_chinese=active_plan.to_chinese
+        plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
-    if active_plan.context is not None:
+    if plan.context is not None:
         context_kb = tuple(
-            getattr(active_plan.context, "domain_knowledge_candidates", ()) or ()
+            getattr(plan.context, "domain_knowledge_candidates", ()) or ()
         )
         merged_kb: tuple[object, ...] = (
             *context_kb,
-            *active_plan.domain_knowledge_candidates,
+            *plan.domain_knowledge_candidates,
         )
     else:
-        merged_kb = active_plan.domain_knowledge_candidates
+        merged_kb = plan.domain_knowledge_candidates
     selected_kb: tuple[DomainKnowledgeCandidate, ...] = (
         prepare_prompt_domain_knowledge_candidates(
-            active_plan.prepared_text,
+            plan.prepared_text,
             merged_kb,
             locked_surfaces=locked_source_surfaces,
             reference_surfaces=official_surfaces,
@@ -2273,20 +2227,20 @@ def build_translation_prompt(
         if merged_kb
         else ()
     )
-    if active_plan.context is not None:
+    if plan.context is not None:
         system_content += render_context_instruction(
-            active_plan.context,
-            to_chinese=active_plan.to_chinese,
+            plan.context,
+            to_chinese=plan.to_chinese,
             templates=templates,
             official_surfaces=official_surfaces,
-            source_text=active_plan.prepared_text,
+            source_text=plan.prepared_text,
             locked_surfaces=locked_source_surfaces,
             preselected_domain_knowledge_candidates=selected_kb,
         )
     elif selected_kb:
         kb_block = _format_selected_domain_knowledge_block(
             selected_kb,
-            to_chinese=active_plan.to_chinese,
+            to_chinese=plan.to_chinese,
             templates=templates,
         )
         if kb_block:
@@ -2299,7 +2253,7 @@ def build_translation_prompt(
             PromptReferenceRecord(
                 kind="locked_term", source=lock[lock_source_index], zh=lock[1], en=lock[2]
             )
-            for lock in active_plan.locks
+            for lock in plan.locks
         ),
         *(
             PromptReferenceRecord(
@@ -2322,23 +2276,23 @@ def build_translation_prompt(
 
     effective_kb_revision: str | None = None
     if (
-        active_plan.knowledge_revision is not None
+        plan.knowledge_revision is not None
         and selected_kb
-        and active_plan.domain_knowledge_candidates
+        and plan.domain_knowledge_candidates
     ):
         retrieved_keys = {
             _kb_candidate_identity(candidate)
-            for candidate in active_plan.domain_knowledge_candidates
+            for candidate in plan.domain_knowledge_candidates
         }
         if any(
             _kb_candidate_identity(candidate) in retrieved_keys
             for candidate in selected_kb
         ):
-            effective_kb_revision = active_plan.knowledge_revision
+            effective_kb_revision = plan.knowledge_revision
 
     messages = (
         {"role": "system", "content": system_content},
-        {"role": "user", "content": active_plan.locked_text},
+        {"role": "user", "content": plan.locked_text},
     )
     return BuiltTranslationPrompt(
         messages=messages,
@@ -2650,30 +2604,25 @@ def build_translation_request_spec(
     resolved_model = (
         llm_transport.resolve_llm_config()[2] if model is None else model
     )
-    active_plan = (
-        plan.without_soft_reference_locks(policy.en_zh_soft_reference_categories)
-        if policy.en_zh_soft_reference_categories
-        else plan
-    )
     built_prompt = build_translation_prompt(
-        active_plan,
+        plan,
         en_zh_protocol=policy.en_zh_protocol,
         prompt_suffix=prompt_suffix,
         ambiguous_mention_exposure=policy.ambiguous_mention_exposure,
     )
     messages = built_prompt.messages
-    term_planning = active_plan.term_planning_metadata()
+    term_planning = plan.term_planning_metadata()
     if thinking_mode_override is not None:
         signals = extract_reasoning_complexity_signals(
-            active_plan.locked_text,
-            to_chinese=active_plan.to_chinese,
-            lock_count=len(active_plan.locks),
-            references=active_plan.references,
-            ambiguous=active_plan.ambiguous,
-            context=active_plan.context,
+            plan.locked_text,
+            to_chinese=plan.to_chinese,
+            lock_count=len(plan.locks),
+            references=plan.references,
+            ambiguous=plan.ambiguous,
+            context=plan.context,
         )
         reasoning_decision = ReasoningDecision(
-            configured_mode=policy.configured_mode(to_chinese=active_plan.to_chinese),
+            configured_mode=policy.configured_mode(to_chinese=plan.to_chinese),
             requested_effort=thinking_mode_override,
             ceiling_effort=policy.auto_reasoning_ceiling,
             signals=signals,
@@ -2682,12 +2631,12 @@ def build_translation_request_spec(
         thinking_mode: ConcreteThinkingMode = thinking_mode_override
     else:
         reasoning_decision = policy.plan_reasoning(
-            to_chinese=active_plan.to_chinese,
-            locked_text=active_plan.locked_text,
-            lock_count=len(active_plan.locks),
-            references=active_plan.references,
-            ambiguous=active_plan.ambiguous,
-            context=active_plan.context,
+            to_chinese=plan.to_chinese,
+            locked_text=plan.locked_text,
+            lock_count=len(plan.locks),
+            references=plan.references,
+            ambiguous=plan.ambiguous,
+            context=plan.context,
             remaining_budget_seconds=timeout_override,
         )
         thinking_mode = reasoning_decision.requested_effort
@@ -2698,16 +2647,16 @@ def build_translation_request_spec(
         temperature=0,
         extra_body=effort_resolution.extra_body,
         timeout_seconds=timeout_override,
-        direction=active_plan.direction,
+        direction=plan.direction,
         thinking_mode=thinking_mode,
-        configured_thinking_mode=policy.configured_mode(to_chinese=active_plan.to_chinese),
+        configured_thinking_mode=policy.configured_mode(to_chinese=plan.to_chinese),
         attempt_kind=attempt_kind,
         purpose="translation",
-        has_random_locks=active_plan.has_random_locks,
-        dictionary_identity=active_plan.dictionary_identity,
-        matcher_revision=active_plan.matcher_revision,
+        has_random_locks=plan.has_random_locks,
+        dictionary_identity=plan.dictionary_identity,
+        matcher_revision=plan.matcher_revision,
         corrective_prompt_sha256=sha256_text(
-            active_plan.prompt_templates.paragraph_repair_template
+            plan.prompt_templates.paragraph_repair_template
         ),
         provider_profile_name=effort_resolution.provider_profile,
         requested_effort=effort_resolution.requested_effort,
