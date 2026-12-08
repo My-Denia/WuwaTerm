@@ -59,7 +59,9 @@ import zipfile
 
 # `build-delivery.sh` runs this file with `python -I -B`, which keeps the
 # script's own directory off sys.path even though the artifact helpers live
-# beside it.
+# beside it. The helpers are then imported as top-level modules, so
+# `from scripts import component_artifact` and a direct run share one copy of
+# each (and therefore one `ArtifactError`).
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)

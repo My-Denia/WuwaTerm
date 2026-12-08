@@ -16,9 +16,17 @@ import os
 from pathlib import Path
 import socket
 import stat
+import sys
 from typing import Any
 
-from _oci_archive import ArtifactError, _CHUNK, _digest, _fail
+# `from scripts import _docker_socket` and a directly run sibling script must
+# resolve one `_oci_archive`, so the shared primitives are always imported as
+# the top-level module beside this file and never copied under a second name.
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _oci_archive import ArtifactError, _CHUNK, _digest, _fail  # noqa: E402
 
 SOCKET = "/run/docker.sock"
 _MAX_RESPONSE = 8 * 1024 * 1024
