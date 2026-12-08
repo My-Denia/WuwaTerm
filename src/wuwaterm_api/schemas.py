@@ -8,9 +8,10 @@ nothing. It depends on pydantic and on the application layer's published
 constants and value types, and on nothing else.
 
 Field names ARE the wire names; the projection helpers preserve the published
-envelope byte for byte, including the bounded knowledge response.
-``wuwaterm_api.app`` imports these names and keeps the historical re-exports
-that callers reach through it. This module never imports ``wuwaterm_api.app``.
+envelope byte for byte, including the bounded knowledge response. Route modules
+import these names directly, and a caller reaches them here rather than through
+``wuwaterm_api.app``, which re-exports none of them. This module never imports
+``wuwaterm_api.app``.
 """
 
 from __future__ import annotations
