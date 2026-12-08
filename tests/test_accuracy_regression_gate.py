@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,9 +41,6 @@ from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
-_PROSE_TRANSLATION_GATE_AVAILABLE = (
-    "prose_translation" in inspect.signature(evaluate_knowledge_admission).parameters
-)
 
 # Standard TermRecord categories accepted by initialize/insert_records.
 _STANDARD_TERM_CATEGORIES = frozenset(
@@ -89,9 +85,24 @@ _RAG_QUERY_EXCLUSIONS: dict[tuple[str, str], str] = {
     # One homograph case whose surface ('战队') is an un-gated official term without homograph rule:
     ("v2", "hw-06"): "'战队' (term:850155) is not in is_homograph_risk_surface; esports context is model-dependent",
     # One hard_negative_unanswerable case whose query hits role_tag:3 via gloss-only FTS5
-    # ('energy regeneration' inside Concerto Efficiency gloss); PR #429 rejects gloss-only
-    # hits in the prose translation path, while standalone reader.query() keeps gloss recall.
-    ("v2", "hn-21"): "gloss-only hit on role_tag:3 ('Energy Regen') in standalone query; prose path pending PR #429",
+    # ('energy regeneration' inside Concerto Efficiency gloss) in standalone reader.query();
+    # #429 drops gloss-only hits in the prose path (domain_knowledge.py:1043-1045).
+    ("v2", "hn-21"): "gloss-only hit on role_tag:3 ('Energy Regen') in standalone reader.query(); prose path drops it (#429)",
+}
+
+# Cases where standalone reader.query() retrieves the expected entity via a tier that
+# #429 intentionally rejects in the prose translation path (prepare_prompt_domain_knowledge_candidates).
+_PROSE_PATH_TIGHTENED_EXPECTATIONS: dict[tuple[str, str], tuple[str, ...]] = {
+    # v2:ns-17 admitted partial_surface ('Celestial' single cap word) only; 'Celestial' is not in curated_aliases.json:2238-2263, so #429 drops sonata_fetter:10 in prose (domain_knowledge.py:1007-1013).
+    ("v2", "ns-17"): ("element:5",),
+    # v2:ns-18 admitted partial_surface ('Lingering' single cap word) + gloss hits only; 'Lingering' is not in curated_aliases.json:2841-2890, so #429 drops all in prose (domain_knowledge.py:1007-1013, 1043-1045).
+    ("v2", "ns-18"): (),
+    # v2:amb-16 admitted partial_surface ('Voyager sword': 1 cap word 'Voyager' + lowercase 'sword') only; #429 drops weapon:21020043 in prose (domain_knowledge.py:1007-1013).
+    ("v2", "amb-16"): (),
+    # v2:amb-20 admitted partial_surface ('Moonlit' single cap word; _ctx exact_alias lacks cue) only; #429 drops sonata_fetter:16 in prose (domain_knowledge.py:1007-1013).
+    ("v2", "amb-20"): (),
+    # v2:amb-21 admitted weapon:21010043 via lowercase partial_surface ('broadblade': 0 cap words) only; #429 drops it in prose leaving exact_surface + graph_neighbor (domain_knowledge.py:1007-1013).
+    ("v2", "amb-21"): ("weapon_reson:21010043", "weapon:21030043"),
 }
 
 # Five entity_relation negative-choice queries ('Is X in A or B?') literally quote the wrong
@@ -323,10 +334,17 @@ def test_rag_player_queries_offline_accuracy_gate(
                     f"[term-mapping/knowledge-admission] {dataset_tag}:{case_id} ({category}) "
                     f"missed all expected entities {expected_ids}; got {ranked_ids} for {query!r}"
                 )
-                assert set(expected_ids) & prompt_set, (
-                    f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) dropped all "
-                    f"expected entities {expected_ids} at prompt admission; got {prompt_ids}"
-                )
+                if key in _PROSE_PATH_TIGHTENED_EXPECTATIONS:
+                    expected_prose_ids = list(_PROSE_PATH_TIGHTENED_EXPECTATIONS[key])
+                    assert prompt_ids == expected_prose_ids, (
+                        f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) expected tightened "
+                        f"prose admission {expected_prose_ids}; got {prompt_ids}"
+                    )
+                else:
+                    assert set(expected_ids) & prompt_set, (
+                        f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) dropped all "
+                        f"expected entities {expected_ids} at prompt admission; got {prompt_ids}"
+                    )
                 # Under expanded scalar budget, every deterministic relevance-3 entity
                 # (e.g. a curated nickname alongside an official weapon) must resolve.
                 rel3_required = {
@@ -518,17 +536,13 @@ def test_pinyin_anti_hijack_regression_gate(
         service.close()
 
 
-@pytest.mark.skipif(
-    not _PROSE_TRANSLATION_GATE_AVAILABLE,
-    reason=(
-        "Follow-up gate awaiting PR #429 (fix/knowledge-admission-noise) merge to main "
-        "(prose_translation parameter on evaluate_knowledge_admission)"
-    ),
-)
 def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
-    """Pin prose knowledge admission: reject gloss-only & single-capitalized partial hits while keeping real prose/short queries."""
+    """Pin prose knowledge admission (#429): reject gloss-only & single-capitalized partial hits while keeping real prose/short queries."""
     entities = (
         EntitySpec("sonata_fetter:14", "sonata_fetter", "fixture.json", "14", "隐世回光", "Rejuvenating Glow", "official_authoritative"),
+        # Matches real 3.8 DB behavior (tests/test_knowledge_base.py:2175): bare 'Rejuv' matches
+        # Rejuvinate via partial_surface while curated alias Rejuv->sonata_fetter:14 is _ctx-gated.
+        EntitySpec("weapon_reson:21040023", "weapon_passive", "fixture.json", "21040023", "愈合", "Rejuvinate", "official_authoritative"),
         EntitySpec("term:850003", "term", "fixture.json", "850003", "无音区", "Tacet Field", "official_authoritative"),
         EntitySpec("area:1301", "area", "fixture.json", "1301", "逆境深塔", "Tower of Adversity", "official_authoritative"),
         EntitySpec("term:waking_moon", "term", "fixture.json", "wm1", "朝月会", "Waking Moon Festival", "official_authoritative"),
@@ -605,6 +619,15 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
         matched_char_len=8,
         matched_probe_count=1,
     )
+    adm = evaluate_knowledge_admission(
+        prose_text,
+        [gloss_only, single_cap_partial],
+        prose_translation=True,
+    )
+    assert adm.candidates == () and adm.abstained is True, (
+        f"[knowledge-admission] evaluate_knowledge_admission(prose_translation=True) must reject "
+        f"gloss-only and single-capitalized partial_surface candidates, got {adm}"
+    )
     rejected = prepare_prompt_domain_knowledge_candidates(
         prose_text,
         [gloss_only, single_cap_partial],
@@ -614,11 +637,20 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
         f"partial_surface candidates, got {rejected}"
     )
 
-    prose_kwargs: dict[str, Any] = {"prose_translation": True}
     with KnowledgeBaseReader(kb_db, expected_terms_db_revision=rev) as reader:
+        # End-to-end prose reader check: single-capitalized-word partial_surface ('Mengzhou')
+        # must not admit in prose_translation=True.
+        single_cap_prose = reader.query(
+            "A Mengzhou challenge awaits Resonators today.",
+            prose_translation=True,
+        )
+        assert single_cap_prose == (), (
+            f"[knowledge-admission] prose reader admitted single-capitalized partial_surface: {single_cap_prose}"
+        )
+
         prose_hits = {
             (c.entity_id, c.zh)
-            for c in reader.query(prose_text, **prose_kwargs)
+            for c in reader.query(prose_text, prose_translation=True)
         }
         for eid, expected_zh in (
             ("term:waking_moon", "朝月会"),
@@ -630,13 +662,31 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
                 f"[knowledge-admission] real prose hit ({eid}, {expected_zh!r}) was dropped; got {prose_hits}"
             )
 
-        for short_query, expected_eid in (
-            ("Rejuv", "sonata_fetter:14"),
-            ("Rejuvenating", "sonata_fetter:14"),
-            ("Tacet", "term:850003"),
-            ("深塔", "area:1301"),
+        # Short queries keep identical results under both prose_translation=False and True.
+        # Note: Rejuv->sonata_fetter:14 is curated_aliases.json:2598-2605 community_abbrev_ctx
+        # (requires_domain_context=True), so bare 'Rejuv' hits weapon_reson:21040023 only.
+        for short_query, expected_ids in (
+            ("Rejuv", {"weapon_reson:21040023"}),
+            ("Rejuvenating", {"sonata_fetter:14"}),
+            ("Tacet", {"term:850003"}),
+            ("深塔", {"area:1301"}),
         ):
-            short_ids = {c.entity_id for c in reader.query(short_query, **prose_kwargs)}
-            assert expected_eid in short_ids, (
-                f"[knowledge-admission] short query {short_query!r} lost {expected_eid}; got {short_ids}"
+            base_ids = {c.entity_id for c in reader.query(short_query, prose_translation=False)}
+            prose_ids = {c.entity_id for c in reader.query(short_query, prose_translation=True)}
+            assert base_ids == expected_ids, (
+                f"[knowledge-admission] short query {short_query!r} baseline changed: "
+                f"expected {expected_ids}, got {base_ids}"
             )
+            assert prose_ids == base_ids, (
+                f"[knowledge-admission] short query {short_query!r} diverged under prose_translation=True: "
+                f"expected {base_ids}, got {prose_ids}"
+            )
+
+        # Confirm curated_aliases.json:2598-2605: 'Rejuv' admits sonata_fetter:14 when non-homograph domain context is supplied.
+        ctx_ids = {
+            c.entity_id
+            for c in reader.query("Rejuv", locked_surfaces=("Shorekeeper",), prose_translation=True)
+        }
+        assert "sonata_fetter:14" in ctx_ids, (
+            f"[knowledge-admission] domain-context query ('Rejuv' + locked 'Shorekeeper') lost sonata_fetter:14; got {ctx_ids}"
+        )
