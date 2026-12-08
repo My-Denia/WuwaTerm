@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from tests.test_api import bearer, build_settings, call, issue_device, run
+from tests.test_api import build_settings, issue_device
 from wuwaterm.application import (
     KIND_DICTIONARY_FALLBACK,
     KIND_ERROR,
@@ -26,9 +25,7 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import connect, initialize, insert_records
-from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
-from wuwaterm.knowledge_db import compute_terms_db_revision
+from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
@@ -39,6 +36,7 @@ from wuwaterm.translation_cache import (
 )
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import DeviceStore
+from tests.conftest import make_knowledge_db, make_terms_db, post, provenance
 from wuwaterm_api.settings import (
     ApiConfigError,
     ApiSettings,
@@ -46,45 +44,34 @@ from wuwaterm_api.settings import (
 )
 
 
-def _provenance(commit: str = "commit-cache-v1", game_version: str = "2.4") -> SourceProvenance:
-    return SourceProvenance(
-        profile="arikatsu",
-        repo_url="https://example.invalid/wutheringdata",
-        commit=commit,
-        game_version=game_version,
-        resource_version=f"{game_version}.0",
-        changelist="300001",
-    )
+TERMS_RECORDS = (
+    TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
+    TermRecord("item", "fixture", "103", "Item_103", "星声", "Astrite"),
+    TermRecord("echo", "fixture", "104", "Echo_104", "声骸", "Echo"),
+)
+
+SOURCE_CHANGELIST = "300001"
+SOURCE_COMMIT = "commit-cache-v1"
+
+
+def _provenance(
+    commit: str = SOURCE_COMMIT, game_version: str = "2.4"
+) -> SourceProvenance:
+    return provenance(commit, game_version, changelist=SOURCE_CHANGELIST)
 
 
 def _create_terms_db(
     db_path: Path,
     *,
     extra_records: tuple[TermRecord, ...] = (),
-    commit: str = "commit-cache-v1",
+    commit: str = SOURCE_COMMIT,
 ) -> str:
-    records = [
-        TermRecord("resonator", "fixture", "101", "Role_101", "今汐", "Jinhsi"),
-        TermRecord("item", "fixture", "103", "Item_103", "星声", "Astrite"),
-        TermRecord("echo", "fixture", "104", "Echo_104", "声骸", "Echo"),
-        *extra_records,
-    ]
-    with closing(connect(db_path)) as conn:
-        initialize(conn)
-        conn.executemany(
-            "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (
-                ("schema_version", "2"),
-                ("source_profile", "arikatsu"),
-                ("source_commit", commit),
-                ("source_game_version", "2.4"),
-                ("source_resource_version", "2.4.0"),
-                ("source_changelist", "300001"),
-            ),
-        )
-        insert_records(conn, records)
-        conn.commit()
-    return compute_terms_db_revision(db_path)
+    return make_terms_db(
+        db_path,
+        records=(*TERMS_RECORDS, *extra_records),
+        commit=commit,
+        changelist=SOURCE_CHANGELIST,
+    )
 
 
 def _create_kb_db(
@@ -93,26 +80,23 @@ def _create_kb_db(
     terms_db_revision: str,
     gloss_suffix: str = "",
 ) -> None:
-    entities = [
-        EntitySpec(
-            "element:glacio",
-            "element",
-            "BinData/element.json",
-            "1",
-            "冷凝",
-            "Glacio",
-            "official_authoritative",
-            f"Ice-aligned Resonator damage attribute.{gloss_suffix}",
-        ),
-    ]
-    create_knowledge_database(
+    make_knowledge_db(
         kb_path,
-        entities=entities,
-        aliases=[],
-        contexts=[],
-        relations=[],
-        source_provenance=_provenance(),
         terms_db_revision=terms_db_revision,
+        entities=(
+            EntitySpec(
+                "element:glacio",
+                "element",
+                "BinData/element.json",
+                "1",
+                "冷凝",
+                "Glacio",
+                "official_authoritative",
+                f"Ice-aligned Resonator damage attribute.{gloss_suffix}",
+            ),
+        ),
+        commit=SOURCE_COMMIT,
+        changelist=SOURCE_CHANGELIST,
     )
 
 
@@ -635,24 +619,8 @@ def test_protected_translation_and_api_end_to_end_cache_and_settings(
     app = create_app(settings, device_store=store, translator=translator)
 
     # First plain API call uses the single llm_calls_per_minute slot; second identical call hits cache.
-    r1 = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "今汐在测试接口缓存。"},
-            headers=bearer(token),
-        )
-    )
-    r2 = run(
-        call(
-            app,
-            "POST",
-            "/v1/translations",
-            json={"text": "今汐在测试接口缓存。"},
-            headers=bearer(token),
-        )
-    )
+    r1 = post(app, "/v1/translations", {"text": "今汐在测试接口缓存。"}, token=token)
+    r2 = post(app, "/v1/translations", {"text": "今汐在测试接口缓存。"}, token=token)
     assert r1.status_code == 200
     assert r2.status_code == 200
     assert r1.json()["text"] == r2.json()["text"] == "Plain cached response."
