@@ -163,7 +163,7 @@ fd = int(target) if mode.startswith("fd:") else os.open(target, os.O_RDWR | os.O
 if fd != 9:
     os.dup2(fd, 9)
     os.close(fd)
-if mode.endswith("flock"):
+if mode.endswith(":flock"):
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 res = subprocess.run(command, pass_fds=(9,), capture_output=True, text=True, check=False)
 sys.stdout.write(res.stdout)
