@@ -44,7 +44,7 @@ from wuwaterm.translation_plan import (
     DOMAIN_KNOWLEDGE_INSTRUCTION,
     RequestPolicy,
     TranslationPlan,
-    build_translation_messages,
+    build_translation_prompt,
     build_translation_request_spec,
     render_context_instruction,
 )
@@ -297,7 +297,7 @@ def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isol
         ),
     )
 
-    messages = build_translation_messages(plan)
+    messages = build_translation_prompt(plan).messages
     sys_prompt = messages[0]["content"]
     user_prompt = messages[1]["content"]
 
@@ -505,7 +505,7 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         )
         assert neg_plan is not None
         assert neg_plan.domain_knowledge_candidates == ()
-        neg_msgs = build_translation_messages(neg_plan)
+        neg_msgs = build_translation_prompt(neg_plan).messages
         assert DOMAIN_KNOWLEDGE_HEADER not in neg_msgs[0]["content"]
     finally:
         translator.close_knowledge_reader()
@@ -528,7 +528,7 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
             domain_knowledge_candidates=(forged_lower, forged_title)
         ),
     )
-    sys_prompt = build_translation_messages(plan_forged)[0]["content"]
+    sys_prompt = build_translation_prompt(plan_forged).messages[0]["content"]
     assert DOMAIN_KNOWLEDGE_HEADER not in sys_prompt
     assert "黑海岸成员安可" not in sys_prompt
     assert prepare_prompt_domain_knowledge_candidates("", [forged_lower]) == ()

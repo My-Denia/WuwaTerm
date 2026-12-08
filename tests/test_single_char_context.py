@@ -53,7 +53,7 @@ from wuwaterm.translation_plan import (
     AMBIGUOUS_MENTION_INSTRUCTION,
     RequestPolicy,
     TranslationPlan,
-    build_translation_messages,
+    build_translation_prompt,
     build_translation_request_spec,
 )
 
@@ -537,9 +537,9 @@ def test_off_exposure_ignores_recorded_ambiguous_mentions():
         spec_with.operation_identity(policy).operation_sha256
         == spec_without.operation_identity(policy).operation_sha256
     )
-    assert build_translation_messages(with_state) == build_translation_messages(without_state)
+    assert build_translation_prompt(with_state).messages == build_translation_prompt(without_state).messages
     with pytest.raises(ValueError):
-        build_translation_messages(with_state, ambiguous_mention_exposure="on")  # type: ignore[arg-type]
+        build_translation_prompt(with_state, ambiguous_mention_exposure="on")  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +559,7 @@ def test_scoped_alternative_renders_only_admitted_mentions_without_locks():
     plan = _plan(text, prepared)
     off_policy = RequestPolicy()
     on_policy = RequestPolicy(ambiguous_mention_exposure="scoped_alternative")
-    off_system = build_translation_messages(plan)[0]["content"]
+    off_system = build_translation_prompt(plan).messages[0]["content"]
     on_spec = build_translation_request_spec(plan, policy=on_policy, model="fixture")
     off_spec = build_translation_request_spec(plan, policy=off_policy, model="fixture")
     on_system = on_spec.system_prompt
@@ -588,7 +588,7 @@ def test_scoped_alternative_fails_closed_on_tampered_coordinates():
         format_ambiguous_mention_lines(prepared.locked_text, (shifted,), to_chinese=False)
     plan = replace(_plan(text, prepared), ambiguous=(shifted,))
     with pytest.raises(ValueError):
-        build_translation_messages(plan, ambiguous_mention_exposure="scoped_alternative")
+        build_translation_prompt(plan, ambiguous_mention_exposure="scoped_alternative")
     # A tampered entry that never met the threshold is not rendered, so it
     # cannot fail the request either.
     rejected = replace(shifted, evaluation=ContextEvaluation())
@@ -694,9 +694,9 @@ def test_previous_context_never_supplies_evidence():
     assert not evaluation.admitted_as_low_constraint
 
     plan = _plan(current, prepared, context=context)
-    system = build_translation_messages(
+    system = build_translation_prompt(
         plan, ambiguous_mention_exposure="scoped_alternative"
-    )[0]["content"]
+    ).messages[0]["content"]
     assert AMBIGUOUS_MENTION_HEADER not in system
     assert "椿大人来了。" in system.split("Read-only previous segment", 1)[1]
 

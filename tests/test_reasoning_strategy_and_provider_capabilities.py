@@ -55,7 +55,7 @@ from wuwaterm.translation_plan import (
     analyze_term_planning,
     build_translation_request_spec,
     canonical_json,
-    demote_ambiguous_locks,
+    demote_ambiguous_locks_with_mentions,
     resolve_request_policy_from_env,
     sha256_bytes,
 )
@@ -392,12 +392,13 @@ def test_demote_ambiguous_locks_rescues_erroneous_ambiguous_placeholder() -> Non
     assert meta.has_ambiguous_candidates is True and meta.lock_candidate_collisions == ()
 
     p_astrite = "__WUWA_TERM_2222222222222222_0000__"
-    text, locks, refs = demote_ambiguous_locks(
+    text, locks, refs, mentions = demote_ambiguous_locks_with_mentions(
         f"{placeholder} collected {p_astrite}.",
         ((placeholder, "安可", "Encore"), (p_astrite, "星声", "Astrite")),
         (),
         to_chinese=True,
     )
+    assert mentions == ()
     assert locks == ((p_astrite, "星声", "Astrite"),) and text == f"Encore collected {p_astrite}."
     assert [r.source for r in refs] == ["Encore"]
     mixed_meta = analyze_term_planning(locks, refs, to_chinese=True)
