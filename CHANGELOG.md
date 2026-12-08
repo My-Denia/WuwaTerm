@@ -112,6 +112,30 @@ does not distribute generated game data or generated SQLite databases.
   The dated reports under `docs/benchmarks/` and `docs/eval/` keep their
   measurements and now say which files they described.
 
+### CI And Test Infrastructure
+
+- Core CI no longer runs the same gate five times or every test on one core. The
+  static gates (hygiene, architecture, API contract, release manifest, ruff,
+  mypy) and the deployment subprocess tests now share one job per workflow
+  instead of one gate run per matrix leg, and the matrix legs run the rest of
+  the suite with `pytest-xdist` (`-n auto --dist loadfile`). Both selections are
+  new flags on the existing entry point
+  (`python scripts/validate.py --parallel`, `--suite fast|deploy`) rather than a
+  second command list, and the Python 3.11 leg now installs the locked
+  resolution, so the `--cov` floor rides on the same dependencies the runtime
+  image ships. In the suite itself, the `sample_db` fixture builds its database
+  once per process and hands each test a copy
+  instead of rebuilding it 989 times, and the credential KDF runs with a cheap
+  work factor for the session while `tests/test_api.py` keeps asserting the
+  production `SCRYPT_N` of 2**14 that was read before the suite lowered it. The
+  `deploy_subprocess` marker is applied by module in `tests/conftest.py`, so the
+  deployment tests cannot drift out of the selection they belong to. Two
+  wall-clock assertions that measured the runner rather than the code now
+  measure what they claim: the adversarial-pair linearity test compares the
+  cost at full length against the same pair at half length (a quadratic rescan
+  costs four times as much, a linear pass about two), and the guarded-paragraph
+  budget measures CPU time instead of elapsed time on a loaded machine.
+
 ## 0.19.0 - 2026-12-07
 
 ### Upgrade Guidance

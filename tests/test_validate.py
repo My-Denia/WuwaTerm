@@ -1,7 +1,10 @@
 """Tests for the repository validation entry point (scripts/validate.py).
 
 Pins the gate sequence, CLI flags, failure propagation, and coverage arguments
-cheaply with subprocess execution stubbed out.
+cheaply with subprocess execution stubbed out. It also pins the two selections
+CI runs and a contributor does not - the parallel scheduler and the fast suite -
+including which modules the `deploy_subprocess` marker covers, because a typo
+in that last one would quietly stop marking a file instead of failing.
 """
 
 from __future__ import annotations
@@ -302,6 +305,143 @@ def test_selected_steps_cov_updates_pytest_meaning_only() -> None:
     for s in non_pytest_steps:
         original = [orig for orig in validate.SERVER_STEPS if orig.name == s.name][0]
         assert s.meaning == original.meaning
+
+
+def _capture_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record the commands validate would run, and run none of them."""
+    executed: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
+        executed.append(command)
+        return subprocess.CompletedProcess(args=command, returncode=0)
+
+    monkeypatch.setattr(validate.subprocess, "run", fake_run)
+    return executed
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_pytest_argv"),
+    [
+        # The scheduler on its own, over the whole gate: pytest gets it and every
+        # other step keeps the exact command the entry point declares.
+        (
+            ["--parallel"],
+            ["-m", "pytest", "-n", "auto", "--dist", "loadfile"],
+        ),
+        # The baseline matrix leg: the coverage floor over the half of the suite
+        # that is not the deployment tooling.
+        (
+            [
+                "--only",
+                "pytest",
+                "--cov",
+                "--suite",
+                "fast",
+                "--parallel",
+                "--workers",
+                "3",
+            ],
+            [
+                "-m",
+                "pytest",
+                "-m",
+                "not cross_component and not deploy_subprocess",
+                "-n",
+                "3",
+                "--dist",
+                "loadfile",
+                "--cov=src",
+                "--cov-report=term-missing",
+            ],
+        ),
+        # The locked job: the deployment modules only, on the stealing scheduler
+        # with eight processes.
+        (
+            [
+                "--only",
+                "pytest",
+                "--suite",
+                "deploy",
+                "--parallel=worksteal",
+                "--workers",
+                "8",
+            ],
+            [
+                "-m",
+                "pytest",
+                "-m",
+                "not cross_component and deploy_subprocess",
+                "-n",
+                "8",
+                "--dist",
+                "worksteal",
+            ],
+        ),
+    ],
+)
+def test_selection_flags_shape_the_pytest_step_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected_pytest_argv: list[str]
+) -> None:
+    """`--suite`, `--parallel` and `--workers` reach pytest and leave the gates."""
+    executed = _capture_commands(monkeypatch)
+
+    assert validate.main(argv) == 0
+
+    expected_steps = (
+        [step for step in validate.SERVER_STEPS if step.name == "pytest"]
+        if "--only" in argv
+        else validate.SERVER_STEPS
+    )
+    assert len(executed) == len(expected_steps)
+    for step, command in zip(expected_steps, executed):
+        expected = expected_pytest_argv if step.name == "pytest" else step.argv
+        assert command[0] == sys.executable
+        assert command[1:] == expected, step.name
+
+
+def test_workers_without_parallel_fails_and_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A process count for a serial run is a mistake, not a silent no-op."""
+    runner_mock = MagicMock()
+    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
+
+    with pytest.raises(SystemExit) as exc_info:
+        validate.main(["--workers", "8"])
+
+    assert exc_info.value.code != 0
+    runner_mock.assert_not_called()
+    assert "--workers needs --parallel" in capsys.readouterr().err
+
+
+class _CollectedItem:
+    """The two attributes `pytest_collection_modifyitems` touches."""
+
+    def __init__(self, stem: str) -> None:
+        self.path = ROOT / "tests" / f"{stem}.py"
+        self.markers: list[Any] = []
+
+    def add_marker(self, marker: Any) -> None:
+        self.markers.append(marker)
+
+
+def test_deploy_subprocess_marker_is_applied_by_module_and_names_real_files() -> None:
+    """The marker covers exactly the listed deployment script modules."""
+    from tests import conftest
+
+    marked = _CollectedItem("test_deploy_scripts")
+    untouched = _CollectedItem("test_sentence")
+
+    conftest.pytest_collection_modifyitems([marked, untouched])
+
+    assert [marker.name for marker in marked.markers] == ["deploy_subprocess"]
+    assert untouched.markers == []
+    missing = sorted(
+        stem
+        for stem in conftest.DEPLOY_SUBPROCESS_MODULES
+        if not (ROOT / "tests" / f"{stem}.py").is_file()
+    )
+    assert missing == [], missing
 
 
 def test_all_steps_pass_reports_summary_and_passes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

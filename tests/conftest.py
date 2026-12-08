@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import inspect
 import json
 import logging
 import os
+import shutil
+import tempfile
 from functools import wraps
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 import httpx
 import pytest
@@ -24,7 +27,70 @@ from wuwaterm.knowledge_builder import (
     create_knowledge_database,
 )
 from wuwaterm.knowledge_db import compute_terms_db_revision
+from wuwaterm_api import auth as auth_module
 from wuwaterm_api.settings import ApiSettings
+
+
+# What production ships for the credential KDF, read before this session lowers
+# it. Every test that issues or presents a device would otherwise pay the
+# production work factor, which is deliberately tens of milliseconds per
+# derivation (~22 ms measured, and the floor of every authenticated `/v1`
+# route); the suite needs the salted-hash SHAPE, not the grinding cost. The
+# strength itself stays asserted in tests/test_api.py against this constant, so
+# lowering it here cannot silently lower what production does.
+PRODUCTION_SCRYPT_N = auth_module.SCRYPT_N
+TEST_SCRYPT_N = 1 << 10
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _cheap_credential_derivation() -> Iterator[None]:
+    """Derive verifiers with a cheap work factor for the whole session.
+
+    Session scope and not `monkeypatch`: the parameter is constant for the run,
+    and re-patching a module global in front of three thousand tests would add
+    fixture work to buy nothing. The module reads `SCRYPT_N` at call time, so
+    replacing the attribute is enough.
+    """
+    previous = auth_module.SCRYPT_N
+    auth_module.SCRYPT_N = TEST_SCRYPT_N
+    try:
+        yield
+    finally:
+        auth_module.SCRYPT_N = previous
+
+
+# The modules that drive the deployment and release shell tooling as a
+# subprocess: `deploy/vps-update.sh`, `deploy/release-layout.sh`,
+# `deploy/backup-retention.sh`, `deploy/setup.sh`, `scripts/full_update.py` and
+# the scripts they call, behind the fake daemon in `tests/_deploy_harness.py`.
+# Each test in them pays a real interpreter and shell start plus a script run,
+# which made them the slow tail of a serial suite. They are marked by MODULE
+# here rather than by a decorator in each file: the subject is the module's, and
+# a new test in one of them is the same claim without anyone remembering to
+# repeat it.
+DEPLOY_SUBPROCESS_MODULES = frozenset(
+    {
+        "test_backup_retention",
+        "test_deploy_scripts",
+        "test_deployment_admission",
+        "test_full_deploy_finalization",
+        "test_full_deploy_object_state",
+        "test_full_deploy_recovery",
+        "test_full_deploy_shared_pointer",
+        "test_full_update",
+        "test_release_layout",
+        "test_release_recovery",
+        "test_release_workflow",
+        "test_runtime_only_deploy",
+        "test_setup_script",
+    }
+)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        if item.path.stem in DEPLOY_SUBPROCESS_MODULES:
+            item.add_marker(pytest.mark.deploy_subprocess)
 
 
 def _fd9_is_open() -> bool:
@@ -82,7 +148,10 @@ def pytest_pyfunc_call(pyfuncitem: pytest.Function):
 
 @pytest.fixture()
 def sample_data_dir(tmp_path: Path) -> Path:
-    root = tmp_path / "wutheringdata"
+    return _build_sample_data(tmp_path / "wutheringdata")
+
+def _build_sample_data(root: Path) -> Path:
+    """Write the fixture WutheringData tree under `root` and return it."""
     (root / "ConfigDB").mkdir(parents=True)
     (root / "TextMap" / "zh-Hans").mkdir(parents=True)
     (root / "TextMap" / "en").mkdir(parents=True)
@@ -166,11 +235,26 @@ def sample_data_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def sample_db(tmp_path: Path, sample_data_dir: Path) -> Path:
+    """A private copy of the fixture dictionary, so a test may write to it.
+
+    Both parameters are positional on purpose. The pinned Web checkout's
+    contract helper calls this function directly - `sample_db.__wrapped__(
+    workdir, data_dir)` in `tests/helpers/core-review-server.py` of
+    WuwaTerm-Web - so the two-argument shape is a contract with a consumer this
+    repository does not build or pin per commit. A third fixture parameter here
+    would break that job, which is why the shared build below is a process-level
+    cache rather than a `scope="session"` fixture.
+    """
     db_path = tmp_path / "terms.db"
+    shutil.copy2(_sample_db_template(sample_data_dir), db_path)
+    return db_path
+
+
+def _build_terms_database(db_path: Path, data_dir: Path) -> Path:
     profile = get_source_profile("dimbreath_legacy")
     create_database(
         db_path,
-        iter_records(sample_data_dir, profile.name),
+        iter_records(data_dir, profile.name),
         source_profile=profile,
         source_provenance=SourceProvenance(
             profile=profile.name,
@@ -182,6 +266,24 @@ def sample_db(tmp_path: Path, sample_data_dir: Path) -> Path:
         ),
     )
     return db_path
+
+
+# Built the first time a test or a consumer asks for the fixture dictionary, in
+# a directory of its own because a test's `tmp_path` is destroyed after it and
+# the next test has to copy from something that outlives it. The content is
+# constant - the same records from the same fixture JSON - so building it per
+# test repeated the same database build in every module that wanted a corpus,
+# and `-n auto` builds it once per worker instead.
+_SAMPLE_DB_TEMPLATE: Path | None = None
+
+
+def _sample_db_template(data_dir: Path) -> Path:
+    global _SAMPLE_DB_TEMPLATE
+    if _SAMPLE_DB_TEMPLATE is None:
+        root = Path(tempfile.mkdtemp(prefix="wuwaterm-sample-db-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        _SAMPLE_DB_TEMPLATE = _build_terms_database(root / "terms.db", data_dir)
+    return _SAMPLE_DB_TEMPLATE
 
 
 def _filter_supported_kwargs(callable_obj: Any, kwargs: dict[str, Any]) -> dict[str, Any]:

@@ -420,11 +420,24 @@ def test_letter_glued_digits_and_roman_boundaries():
     ],
 )
 def test_numeric_facts_stay_linear_on_adversarial_sides(pair):
-    # Measured best of 5 is under 11 ms locally (scripts/eval_structure_checks.py);
-    # the bound here only has to catch a superlinear path on a slow runner.
+    """Cost may grow with the input, but not faster than it does.
+
+    Measured as the ratio between the full-length pair and the same pair cut in
+    half, rather than as an absolute millisecond bound. The absolute version
+    measured the coverage instrumentation and the scheduler of a shared runner:
+    measured best of five was 8.7 ms here and 0.12-0.15 s under CI's instrumented
+    parallel run, and the defect this is for - a rescan per match - is quadratic,
+    so it costs about four times as much at twice the length while a linear pass
+    costs about two. Measured ratios are 1.8x-2.2x for every pair below, plain
+    and under coverage.
+    """
     source, target = pair
-    best = min(_timed(source, target) for _ in range(5))
-    assert best < 0.1
+    half = min(
+        _timed(source[: len(source) // 2], target[: len(target) // 2])
+        for _ in range(5)
+    )
+    full = min(_timed(source, target) for _ in range(5))
+    assert full < 3 * half + 0.005
 
 
 def _timed(source: str, target: str) -> float:
