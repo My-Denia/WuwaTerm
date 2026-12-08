@@ -2541,3 +2541,260 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
         drifted_runtime.close()
         service.close()
 
+
+_FTS_PROBE_POOL = (
+    "凝霜夜归寒潭铸锋鸣潮残月落星海蚀古木荒原苍狼碧空"
+    "玄岩幽林暗影炽焰冰渊雷泽风镰赤霄白露青岚丹霞紫陌"
+    "素练银沙墨羽金乌玉衡瑶光参商斗转天枢星陨流萤碎玉"
+)
+
+
+def test_fts_probe_budget_keeps_latin_names_recallable_in_long_mixed_script(tmp_path: Path):
+    """Long CJK prose must not spend the whole FTS5 probe budget before Latin names."""
+    import random
+
+    from wuwaterm.knowledge_probes import MAX_FTS_PHRASES, extract_fts_probes
+
+    # (a) Short text keeps the pre-refactor probe list, set and order included.
+    assert extract_fts_probes("夜归冷凝") == [
+        ("夜归冷凝", ((0, 4),)),
+        ("夜归冷", ((0, 3),)),
+        ("归冷凝", ((1, 4),)),
+    ]
+    assert extract_fts_probes("霜铸长锋 Frostbound") == [
+        ("霜铸长锋 Frostbound", ((0, 15),)),
+        ("霜铸长锋", ((0, 4),)),
+        ("霜铸长", ((0, 3),)),
+        ("铸长锋", ((1, 4),)),
+        ("Frostbound", ((5, 15),)),
+    ]
+    assert extract_fts_probes("Glacio DMG boost") == [
+        ("Glacio DMG boost", ((0, 16),)),
+        ("Glacio DMG", ((0, 10),)),
+        ("DMG boost", ((7, 16),)),
+        ("Glacio", ((0, 6),)),
+        ("DMG", ((7, 10),)),
+        ("boost", ((11, 16),)),
+    ]
+
+    # (b) 1,800 CJK characters followed by one Latin name: the CJK 3-grams alone
+    # overflow the budget, and the Latin name has to survive it.
+    rng = random.Random(20260701)
+    body = "".join(rng.choice(_FTS_PROBE_POOL) for _ in range(1800))
+    text = body[:900] + "的Frostbound Edge效果触发" + body[900:]
+    probes = extract_fts_probes(text)
+    latin = [probe for probe, _spans in probes if not any(ord(ch) > 0x2FFF for ch in probe)]
+    assert len(probes) == MAX_FTS_PHRASES
+    assert len(latin) == 3
+    assert set(latin) == {"Frostbound Edge", "Frostbound", "Edge"}
+    assert len(probes) - len(latin) >= MAX_FTS_PHRASES // 2
+
+    # (c) ... and the entity named only in Latin inside that wall is recalled.
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "latin_budget_kb.db",
+        [
+            _ent("weapon:9001", "weapon", "霜铸长锋", "Frostbound Edge", sid="9001"),
+            _ent("weapon:9002", "weapon", "夜归寒锋", "Nightwarden Edge", sid="9002"),
+        ],
+        rev="7" * 64,
+    )
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        hits = reader.query(text, max_candidates=10)
+    hit_ids = [c.entity_id for c in hits]
+    assert "weapon:9001" in hit_ids, hit_ids
+    assert "weapon:9002" not in hit_ids, hit_ids
+
+
+def test_fts_branch_limit_applies_categories_before_truncation(tmp_path: Path):
+    """Each FTS5 branch is bounded, and an entity-type filter runs before that bound."""
+    entities = [
+        _ent(
+            f"item:{idx:04d}",
+            "item",
+            f"星陨碎片{idx:02d}",
+            f"Astral Shard {idx:02d}",
+            src="BinData/item/item.json",
+            sid=str(idx),
+        )
+        for idx in range(48)
+    ]
+    target_id = "zzz_rare_boss:999"
+    entities.append(
+        _ent(
+            target_id,
+            "boss",
+            "星环共鸣体",
+            "Astral Ring Resonant Blade Of The Deep Abyss",
+            src="BinData/boss/boss.json",
+            sid="999",
+        )
+    )
+    kb_path, rev = _create_kb(tmp_path, "bounded_fts_kb.db", entities, rev="8" * 64)
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        # The branch itself stops at the per-probe budget instead of returning the
+        # full 49-row match set for the Python side to sort.
+        bounded = reader._execute_fts_tier_batch(
+            [(0, '{surface zh en} : "Astral"')], per_probe_limit=5
+        )
+        assert len(bounded[0]) == 5
+
+        # 48 shorter, higher-ranked items fill the unfiltered per-probe budget, so
+        # the boss cannot appear without a filter that runs before the truncation.
+        _admitted, unfiltered = reader.query_with_diagnostics("Astral", max_candidates=1)
+        unfiltered_ids = [c.entity_id for c in unfiltered.candidates]
+        assert len(unfiltered_ids) == 32
+        assert target_id not in unfiltered_ids
+
+        # The entity-type filter is part of the same statement, so the truncation
+        # sees only the categories the caller asked for.
+        _admitted, filtered = reader.query_with_diagnostics(
+            "Astral", categories=("boss",), max_candidates=1
+        )
+        assert [c.entity_id for c in filtered.candidates] == [target_id]
+        assert filtered.candidates[0].entity_type == "boss"
+        assert filtered.candidates[0].lock_eligible is False
+
+
+def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_path: Path):
+    """Concurrent queries keep their own read handles across a reload, with no leak."""
+    import os
+    import threading
+
+    from wuwaterm.knowledge_runtime import (
+        KnowledgeRuntime,
+        KnowledgeUnavailableError,
+    )
+
+    terms_db = tmp_path / "terms.db"
+    rev = _build_synthetic_terms_db(terms_db)
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "concurrent_kb.db",
+        [
+            _ent("weapon:9100", "weapon", "霜铸长锋", "Frostbound Edge", sid="9100"),
+            _ent(
+                "item:9101",
+                "item",
+                "凝霜碎玉",
+                "Frostshard",
+                src="BinData/item/item.json",
+                sid="9101",
+            ),
+        ],
+        rev=rev,
+    )
+
+    def open_kb_handles() -> int:
+        """Count this process's descriptors on the artifact, or -1 when not visible."""
+        try:
+            names = os.listdir("/proc/self/fd")
+        except OSError:
+            return -1
+        target = str(kb_path.resolve())
+        count = 0
+        for name in names:
+            try:
+                if os.readlink(f"/proc/self/fd/{name}") == target:
+                    count += 1
+            except OSError:
+                continue
+        return count
+
+    # (a) A close() cannot tear a handle out from under a session in another
+    # thread; the teardown lands when the last session ends.
+    deferred = KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev)
+    try:
+        with deferred.session():
+            conn = deferred._conn
+            deferred.close()
+            assert conn.execute("SELECT COUNT(*) FROM kb_entities").fetchone()[0] == 2
+        assert deferred._handles == {}
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+        with pytest.raises(KnowledgeBaseError):
+            deferred._conn.execute("SELECT 1")
+    finally:
+        deferred.close()
+
+    # (b) Two threads that query at the same time each own a distinct read handle.
+    concurrent = KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev)
+    handles: list[tuple[int, int]] = []
+    barrier = threading.Barrier(2, timeout=30)
+
+    def hold_handle() -> None:
+        with concurrent.session():
+            conn = concurrent._conn
+            barrier.wait()
+            handles.append((id(conn), int(conn.execute("SELECT 1").fetchone()[0])))
+
+    try:
+        threads = [threading.Thread(target=hold_handle) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert len(handles) == 2
+        assert len({handle for handle, _probe in handles}) == 2
+        assert {probe for _handle, probe in handles} == {1}
+        # The constructor thread plus the two query threads, one handle each.
+        assert len(concurrent._handles) == 3
+    finally:
+        concurrent.close()
+
+    # (c) Concurrent runtime queries keep their hits while the artifact is
+    # re-validated mid-flight, and close() leaves no handle behind.
+    service = TermService(terms_db)
+    runtime = KnowledgeRuntime(kb_path)
+    failures: list[str] = []
+    try:
+        baseline_handles = open_kb_handles()
+        assert runtime.query_domain_knowledge(service, "Frostbound Edge", top_k=3)
+        first_reader = runtime._reader
+        assert first_reader is not None
+
+        def query_loop() -> None:
+            for _ in range(8):
+                try:
+                    result = runtime.query_domain_knowledge(
+                        service, "Frostbound Edge", top_k=3
+                    )
+                except KnowledgeUnavailableError:
+                    # Fail-closed while the artifact is mid-swap is the documented
+                    # contract; a lost hit or another exception is not.
+                    continue
+                except Exception as exc:  # noqa: BLE001 - reported, never swallowed
+                    failures.append(f"{type(exc).__name__}: {exc}")
+                    return
+                if not any(hit.entity_id == "weapon:9100" for hit in result.hits):
+                    failures.append(
+                        f"lost hit: {[hit.entity_id for hit in result.hits]}"
+                    )
+                    return
+
+        def reload_loop() -> None:
+            for _ in range(6):
+                os.utime(kb_path, None)
+
+        workers = [threading.Thread(target=query_loop) for _ in range(4)]
+        for worker in workers:
+            worker.start()
+        reloader = threading.Thread(target=reload_loop)
+        reloader.start()
+        reloader.join(timeout=30)
+        for worker in workers:
+            worker.join(timeout=30)
+        assert failures == []
+        # The storm really did re-validate the artifact under the running
+        # queries, and the superseded reader released every handle it opened.
+        assert runtime._reader is not first_reader
+        assert first_reader._handles == {}
+        settled = runtime.query_domain_knowledge(service, "Frostbound Edge", top_k=3)
+        assert any(hit.entity_id == "weapon:9100" for hit in settled.hits)
+        assert runtime.status(service).available is True
+    finally:
+        runtime.close()
+        service.close()
+    if baseline_handles >= 0:
+        assert open_kb_handles() == baseline_handles
