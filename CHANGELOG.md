@@ -14,7 +14,7 @@ does not distribute generated game data or generated SQLite databases.
   [docs/data-refresh.md](docs/data-refresh.md) describes) and run
   `deploy/vps-update.sh` without `--runtime-only`, which keeps the old databases
   against the new code. This release changes both: the term builder imports nine
-  more official BinData tables and 1,465 more rows (#438), and `knowledge.db`
+  more official BinData tables and 1,461 more rows (#438), and `knowledge.db`
   records `kb_builder_version` `2` with a `kb_feature_fingerprint` (#437) and
   indexes leading two-character CJK stems (#435). An older `knowledge.db` still
   opens — the runtime logs one sanitized warning naming the stale builder
@@ -31,8 +31,8 @@ does not distribute generated game data or generated SQLite databases.
   `influence/influence.json`, `role/roletag.json`,
   `monster_Info/monsterinfo.json`, `activity/activity.json`,
   `achievement/achievementgroup.json`, `quest_chapter/questchapter.json` and
-  `QuestTree/questtreechapter.json` — 1,465 rows in total (7, 5, 4, 39, 309,
-  784, 37, 265 and 15). A table whose row titles are ordinary English words
+  `QuestTree/questtreechapter.json` — 1,461 rows in total (7, 5, 4, 39, 309,
+  784, 37, 264 and 12). A table whose row titles are ordinary English words
   cannot be imported whole without hard-locking them, so the six non-core tables
   are graded reference-only through `REFERENCE_ONLY_BIN_SOURCE_FILES`: context
   for the model, never a lock, and never displacing an established pair.
@@ -59,7 +59,7 @@ does not distribute generated game data or generated SQLite databases.
   `_ScoringRow` structure `DictionarySnapshot` carried for every row (12,026
   rows × three frozensets and three `Counter`s, 8-15 MiB resident). Freshness
   still comes from the snapshot's `PRAGMA data_version` and stat validation,
-  `FuzzyIndex` answers the fuzzy path, and `src/wuwaterm/lookup.py` loses 253
+  `FuzzyIndex` answers the fuzzy path, and `src/wuwaterm/lookup.py` loses 251
   lines.
 - Reuse the cached Aho-Corasick index in review-v1 (#426), and cut the work per
   call in review-v2, the snapshot cache, `FuzzyIndex` and the knowledge FTS
@@ -98,7 +98,7 @@ does not distribute generated game data or generated SQLite databases.
   `3+1`) survives untranslated. The `zh->en` system prompt bytes, the context
   rules and the fidelity instruction are unchanged, and the new
   `en_zh_soft_reference_categories` policy field is empty (off) by default, so
-  every plan hash and default lock stays put.
+  the default policy payload, `zh->en` hashes and default locks stay put.
 
 ### Knowledge Base And Prose Recall
 
@@ -153,17 +153,16 @@ does not distribute generated game data or generated SQLite databases.
 
 ### Semantic Review Determinism
 
-- Post-filter a review-v2 verdict before it is placed (#443): a
-  `quantity_change` is suppressed when Layer 1 reports no numeric warning and
-  no attribution candidate exists, and a `term_sense` is suppressed when
-  review-v2 already verified the matched span as an unambiguous official
-  rendering outside the homograph surfaces.
 - Add opt-in `targeted_triggers_v1` behind
-  `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` (off by default, #443): a pair
-  with no trigger returns `complete` with no model call, and a triggered pair is
-  prompted, post-filtered and answered only within the categories its triggers
-  allow (`quantity_change`, `negation_change`, `term_sense`, `omission` and
-  `unsupported_addition`). The four triggers are linear-time and ReDoS-safe, and
+  `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` (off by default, #443): with it
+  on, four linear-time, ReDoS-safe triggers gate the pair before any model call
+  — a pair with no trigger returns `complete` and costs none — and then, after
+  `_place()`, the Layer 2 output is filtered against the `allowed_categories`
+  those triggers selected. `quantity_change` survives only where
+  `detect_attribution_candidates` admits it, and a `term_sense` on a span
+  review-v2 already verified as an unambiguous official rendering outside the
+  homograph surfaces is suppressed. Default full mode is unchanged: it applies
+  no post-filtering and never reads the Layer 1 numeric warnings.
   `/v1/semantic-reviews` keeps its wire schema.
 
 ### API Route Modules
