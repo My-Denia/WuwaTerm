@@ -1004,7 +1004,7 @@ def test_stale_nonempty_wal_atomic_replace_never_corrupts_new_db_bytes(
 def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache(
     monkeypatch, tmp_path: Path, sample_db: Path
 ):
-    """Whole-second coarse timestamps bypass cache so same-second same-size DELETE updates are seen."""
+    """Coarse whole-second timestamps stay cached in DELETE mode and still invalidate on same-second in-place UPDATE."""
     db_path = tmp_path / "coarse-delete.db"
     shutil.copy2(sample_db, db_path)
 
@@ -1032,10 +1032,12 @@ def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache
     monkeypatch.setattr(lookup_mod, "_stat_tuple", coarse_stat_tuple)
 
     service = TermService(db_path)
+    snap_before = service.snapshot()
     before_id = service.dictionary_identity()
     before_exact = service.lookup_exact("声骸")
     assert before_exact.best is not None and before_exact.best.entry.en == "Echo"
-    assert service._snapshot_cache is None
+    assert service._snapshot_cache is snap_before
+    assert service.snapshot() is snap_before
 
     # In-place same-length UPDATE in DELETE journal mode within the same whole second.
     w = connect(db_path)
@@ -1051,6 +1053,7 @@ def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache
     after_id = service.dictionary_identity()
     after_exact = service.lookup_exact("声骸")
     assert after_id.revision != before_id.revision
+    assert service._snapshot_cache is not snap_before
     assert after_exact.best is not None and after_exact.best.entry.en == "Ech0"
     service.close()
 
