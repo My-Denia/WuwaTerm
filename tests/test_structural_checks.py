@@ -12,20 +12,18 @@ from wuwaterm.structural_checks import (
     StructureLayout,
     check_paragraph_structure,
     check_segment_structure,
-    check_placeholder_integrity,
     cumulative_cuts,
-    extract_numbers,
     extract_placeholders,
     has_text,
     line_scalar_counts,
     line_share_ratios,
     lines_merged_and_split,
     merged_line_indices,
-    missing_numbers,
     paragraph_line_counts,
     regroup_lines_into_source_paragraphs,
     split_line_indices,
 )
+from wuwaterm.text_spans import CLAUSE_END_RE
 
 
 def test_paragraph_structure_report_and_regrouping():
@@ -68,33 +66,32 @@ def test_crossing_cuts_and_merge_split_block_regrouping():
     )
 
 
-def test_number_extraction_and_missing_numbers():
-    assert extract_numbers("Version 3.7.8 gives 1,000 Astrite and 50% Crit") == (
-        "3.7.8",
-        "1,000",
-        "50",
-    )
-    assert extract_numbers("1000,2000") == ("1000", "2000")
-    assert extract_numbers("50,1000") == ("50", "1000")
-    assert extract_numbers("100,200,3000") == ("100,200", "3000")
-    assert missing_numbers("Cost 1,000 and 50% Crit", "消耗 1000 与 50% 暴击") == ()
-    assert missing_numbers("HP: 50,1000", "HP：50、1000") == ()
-    assert missing_numbers("Gain 250 and 250 or 3.7", "Gain 250") == ("250", "3.7")
+def test_number_findings_and_thousand_grouping():
+    assert findings("Version 3.7.8 gives 1,000 Astrite and 50% Crit", "none") == [
+        ("number_missing", "3.7.8"),
+        ("number_missing", "1,000"),
+        ("number_missing", "50%"),
+    ]
+    assert findings("Cost 1,000 and 50% Crit", "消耗 1000 与 50% 暴击") == []
+    assert findings("HP: 50,1000", "HP：50、1000") == []
+    assert findings("100,200,3000", "100、200") == [("number_missing", "3000")]
+    assert findings("Gain 250 and 250 or 3.7", "Gain 250") == [
+        ("number_missing", "250"),
+        ("number_missing", "3.7"),
+    ]
 
 
-def test_placeholder_extraction_and_integrity():
+def test_placeholder_extraction_and_structure_checks():
     nonce = secrets.token_hex(8)
     html_a = f"__WUWA_HTML_{nonce}_0000__"
     html_b = f"__WUWA_HTML_{nonce}_0001__"
     term_a = f"__WUWA_TERM_{nonce}_0002__"
     source = f"{html_a}{{player}} hits {term_a} for %1$s and 50%dmg{html_b}"
     reordered_template = f"{html_a}{term_a}被%1$s和{{player}}命中50%dmg{html_b}"
-    reordered_html = f"{html_b}{{player}} hits {term_a} for %1$s{html_a}"
 
     assert extract_placeholders(source) == (html_a, "{player}", term_a, "%1$s", html_b)
-    assert check_placeholder_integrity(source, reordered_template) is True
-    assert check_placeholder_integrity(source, reordered_html) is False
-    assert check_placeholder_integrity("Cost %s", "Cost") is False
+    assert check_segment_structure(source, reordered_template).findings == ()
+    assert findings("Cost %s", "Cost") == [("placeholder_missing", "%s")]
 
 
 def findings(source: str, target: str) -> list[tuple[str, str | None]]:
@@ -211,6 +208,7 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
         ("暴击率 +20%", "CRIT Rate -20%", [("number_missing", "+20%"), ("number_unexpected", "-20%")]),
         ("暴击率 +20%", "CRIT Rate –20%", [("number_missing", "+20%"), ("number_unexpected", "–20%")]),
         ("攻击力+100", "ATK-100", [("number_missing", "+100"), ("number_unexpected", "-100")]),
+        ("攻击力+20%", "ATK-20%", [("number_missing", "+20%"), ("number_unexpected", "-20%")]),
         (
             "需要大于 150%",
             "Requires less than 150%",
@@ -313,8 +311,10 @@ def test_structure_checks_report_changed_numeric_facts(source, target, expected)
         # without entering placeholder comparison.
         ("最多叠加{0}层", "Stacks up to {0} {Cus:Sap,S=stack P=stacks SapTag=0}"),
         ("按任意键继续", "Press {Cus:Ipt,PC=Space Mobile=Tap} to continue"),
-        # Digits glued after an ASCII letter excuse only, never report alone.
+        # Digits glued after an ASCII letter or hyphenated code excuse only.
         ("索拉等级", "SOL3 Phase"),
+        ("索拉", "SOL-3"),
+        ("Sol-3", "SOL-3"),
         ("锁天工", "T-G0NG"),
         ("普通文本", "Ax2"),
         # Standalone uppercase ASCII Roman numerals (1-39) excuse only.
@@ -347,33 +347,37 @@ def test_numbers_of_one_value_pair_as_many_as_their_facets_allow():
     ]
 
 
-def test_extract_numbers_keeps_reading_digits_only():
-    assert extract_numbers("+20% 与 S0R1 和 3+1") == ("20", "0", "1", "3", "1")
-    assert extract_numbers("{Cus:Sap,S=stack P=stacks SapTag=0}") == ("0",)
-    assert missing_numbers("每2秒可触发1次", "triggered {Cus:Sap,S=time P=times SapTag=1} every 2s") == ()
-
-
-def test_cus_template_masking_does_not_excuse_real_numbers():
-    # `SapTag=1` inside `{Cus:Sap,...}` must neither raise a finding on its own
-    # nor excuse the missing `1` on the Chinese side. `<SapTag=1>` / `</SapTag>`
-    # remain ordinary markup tags on the placeholder track.
+def test_cus_and_sap_tag_masking_ignores_wrapper_and_keeps_real_numbers():
+    # `SapTag=1` inside `{Cus:Sap,...}` and `<SapTag=1>`/`</SapTag>` must neither
+    # raise placeholder/number findings on their own nor excuse missing numbers.
     result = findings(
         "每2秒可触发1次",
         "triggered <SapTag=1>{1}</SapTag> {Cus:Sap,S=time P=times SapTag=1} every {0}s",
     )
-    number_findings = [(rule, text) for rule, text in result if rule.startswith("number_")]
-    placeholder_findings = [
-        (rule, text) for rule, text in result if rule.startswith("placeholder_")
+    assert result == [
+        ("placeholder_unexpected", "{1}"),
+        ("placeholder_unexpected", "{0}"),
+        ("number_missing", "2秒"),
+        ("number_missing", "1"),
     ]
-    assert number_findings == [("number_missing", "2秒"), ("number_missing", "1")]
-    assert ("placeholder_unexpected", "<SapTag=1>") in placeholder_findings
-    assert ("placeholder_unexpected", "</SapTag>") in placeholder_findings
-    assert all("{Cus:" not in (text or "") for _, text in placeholder_findings)
+    assert findings(
+        "每2秒可触发1次",
+        "triggered <SapTag=1>1</SapTag> {Cus:Sap,S=time P=times SapTag=1} every 2s",
+    ) == []
+    assert findings(
+        "每2秒可触发2次",
+        "triggered <SapTag=1>1</SapTag> {Cus:Sap,S=time P=times SapTag=1} every 2s",
+    ) == [("number_missing", "2"), ("number_unexpected", "1")]
+
+
+def test_clause_end_re_keeps_decimals_and_thousands():
+    assert [m.start() for m in CLAUSE_END_RE.finditer("1.5s, 1,000. Next")] == [4, 11]
 
 
 def test_letter_glued_digits_and_roman_boundaries():
-    # Glued `3` in `SOL3` excuses Chinese `3`, while the real 3 != 4 mismatch stays flagged.
+    # Glued `3` in `SOL3` / `SOL-3` excuses Chinese `3`, while 3 != 4 stays flagged.
     assert findings("索拉等级3阶", "SOL3 Phase 4") == [("number_unexpected", "4")]
+    assert findings("索拉等级3阶", "SOL-3 Phase 4") == [("number_unexpected", "4")]
     # Exception (b): glued digits carrying an attached percent or unit are still reported.
     assert findings("生命值40%", "HP50%") == [
         ("number_missing", "40%"),

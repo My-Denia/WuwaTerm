@@ -32,7 +32,8 @@ import re
 from decimal import Decimal
 from typing import TypedDict
 
-from .structural_checks import extract_placeholders
+from .structural_checks import BUILD_RE, CUS_TEMPLATE_RE, SAP_TAG_RE, extract_placeholders
+from .text_spans import CLAUSE_END_RE
 
 CANDIDATE_VERSION = "attribution-candidates-v1"
 # One number per stat name is the shape being read; a single named slot has no
@@ -104,28 +105,9 @@ _SLOT_READERS = (
     _slot_reader(tuple((slot, zh) for slot, zh, _ in SLOTS), words=False),
     _slot_reader(tuple((slot, en) for slot, _, en in SLOTS), words=True),
 )
-# `{Cus:Sap,S=stack P=stacks SapTag=0}` carries digits that are arguments, not
-# quantities. The shape mirrors ``structural_checks._CUS_TEMPLATE_RE``; the
-# pattern stays a local copy so that a change to the server's number rule
-# cannot silently move what this reader pairs.
-_TEMPLATE_RE = re.compile(r"\{Cus:[A-Za-z]{1,16},[^{}<>{}\n]{0,160}\}")
-# Resonance Chain / refinement markers (ADR 0022): one fact each, never a
-# quantity a stat slot owns. The shapes follow ``structural_checks._BUILD_RE``.
-_BUILD_RE = re.compile(
-    r"(?<![A-Za-z0-9])[SsCc][0-9](?:[ \t]?[Rr][0-9])?(?![A-Za-z0-9])"
-    r"|(?<![A-Za-z0-9])[Rr][0-9](?![A-Za-z0-9])"
-    r"|(?<![0-9.+\-×*/=<>])[0-6]\+[1-5](?![0-9.+\-×*/=<>%倍xX])"
-    r"|(?<![0-9.])[0-6]链(?:[0-9]精)?(?![接条])"
-)
-# Digits as the number rule reads them, minus the letter-glued ones (`SOL3`,
-# `T-G0NG`, `HP50%`): this reader only pairs a number with a slot, so it can
-# afford to skip the ambiguous spellings.
 _NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:[0-9]{1,3}(?:,[0-9]{3})+(?![0-9])|[0-9]+)(?:\.[0-9]+)*"
 )
-# Clause ends. An ASCII `.` or `,` between digits is a decimal point or a
-# thousands separator, not a clause end.
-_CLAUSE_END_RE = re.compile(r"(?<![0-9])[.,](?![0-9])|[，;；。！!？?、\n\r]")
 
 
 def _hidden_ranges(text: str) -> list[tuple[int, int]]:
@@ -138,8 +120,9 @@ def _hidden_ranges(text: str) -> list[tuple[int, int]]:
             continue
         cursor = start + len(token)
         spans.append((start, cursor))
-    spans += [match.span() for match in _TEMPLATE_RE.finditer(text)]
-    spans += [match.span() for match in _BUILD_RE.finditer(text)]
+    spans += [match.span() for match in CUS_TEMPLATE_RE.finditer(text)]
+    spans += [match.span() for match in SAP_TAG_RE.finditer(text)]
+    spans += [match.span() for match in BUILD_RE.finditer(text)]
     return spans
 
 
@@ -164,7 +147,7 @@ def _clauses(masked: str, slots: tuple[tuple[str, int, int], ...]) -> list[tuple
     """Clause bounds, never cutting through a slot name (`Crit. Rate`)."""
     bounds: list[tuple[int, int]] = []
     start = 0
-    for match in _CLAUSE_END_RE.finditer(masked):
+    for match in CLAUSE_END_RE.finditer(masked):
         position = match.start()
         if any(slot_start <= position < slot_end for _, slot_start, slot_end in slots):
             continue
