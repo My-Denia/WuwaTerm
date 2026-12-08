@@ -20,9 +20,10 @@ than :data:`MAX_SIDE_SCALARS` yields no candidate) and so is the output (at most
 :data:`MAX_SLOTS` differing slots with :data:`MAX_VALUES_PER_SLOT` values each),
 because the hint is meant to be small enough to put in a prompt.
 
-The slot table and the pairing rule are fixed by the offline measurement in
-``docs/eval/structure-attribution-candidates.md``; ``mode='attribution'`` of
-``scripts/eval_structure_checks.py`` reproduces it.
+The slot table and the pairing rule were fixed by the offline measurement in
+``docs/eval/structure-attribution-candidates.md`` (produced by the retired
+``scripts/eval_structure_checks.py`` ``mode='attribution'``, preserved at tag
+``v0.19.0``).
 """
 
 from __future__ import annotations
