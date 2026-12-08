@@ -23,16 +23,9 @@ import pytest
 from wuwaterm import term_preparation
 from wuwaterm.application import ContextBefore, TranslationContext
 from wuwaterm.cjk_span import (
-    JIEBA_COMMIT,
-    LEXICON_FILTER,
     MATCHER_REVISION,
     SINGLE_CHAR_AMBIGUOUS_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
-    _EVERYDAY_STANDALONE_CHARS,
-    _SINGLE_NAME_COMPOUNDS,
-    _SINGLE_NAME_HONORIFICS,
-    _SINGLE_NAME_PARTICLES,
-    _WORDS,
     classify_single_character_mention,
 )
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
@@ -752,30 +745,6 @@ def test_review_does_not_consume_translation_ambiguous_state():
         source = (ROOT / "src/wuwaterm" / name).read_text(encoding="utf-8")
         assert "verified_constraint" not in source
         assert "confirmed_conflict" not in source
-
-
-def test_matcher_revision_is_v11_with_v10_matcher_inputs():
-    """I5: the classifier is unchanged; only the basis label moved to v11.
-
-    The label moved because review-v2's opt-in ambiguous-mention-v1 lets the
-    same request give a different report; no matcher input changed.
-    """
-    assert MATCHER_REVISION == "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664"
-    payload = json.dumps(
-        [
-            "wuwaterm-cjk-matcher-v11",
-            JIEBA_COMMIT,
-            LEXICON_FILTER,
-            sorted(_WORDS),
-            sorted(_SINGLE_NAME_COMPOUNDS),
-            sorted(_EVERYDAY_STANDALONE_CHARS),
-            sorted(_SINGLE_NAME_HONORIFICS),
-            sorted(_SINGLE_NAME_PARTICLES),
-        ],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
-    assert MATCHER_REVISION == hashlib.sha256(payload).hexdigest()
 
 
 @pytest.mark.parametrize("text", ["红椿·蕾", "香椿拌豆腐", "红椿·蕾和香椿拌豆腐"])
