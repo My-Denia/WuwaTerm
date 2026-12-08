@@ -18,7 +18,7 @@ from collections.abc import Collection, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, overload
+from typing import Literal, TypeVar, cast, overload
 
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -45,25 +45,39 @@ _FTS_UNION_CHUNK = 64
 
 EXPECTED_KB_LOGICAL_TABLES = frozenset(
     {
-        "kb_metadata",
-        "kb_entities",
-        "kb_aliases",
-        "kb_contexts",
-        "kb_relations",
-        "kb_fts_trigram",
-        "kb_short_ngrams",
+        "kb_metadata", "kb_entities", "kb_aliases", "kb_contexts",
+        "kb_relations", "kb_fts_trigram", "kb_short_ngrams",
     }
 )
 EXPECTED_KB_FTS_SHADOW_TABLES = frozenset(
     {
-        "kb_fts_trigram_data",
-        "kb_fts_trigram_idx",
-        "kb_fts_trigram_content",
-        "kb_fts_trigram_docsize",
-        "kb_fts_trigram_config",
+        "kb_fts_trigram_data", "kb_fts_trigram_idx", "kb_fts_trigram_content",
+        "kb_fts_trigram_docsize", "kb_fts_trigram_config",
     }
 )
 EXPECTED_KB_ALL_TABLES = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
+_TRUST_TIER_ORDER_SQL = (
+    "CASE trust_tier "
+    "WHEN 'official_authoritative' THEN 0 "
+    "WHEN 'official_derived' THEN 1 "
+    "ELSE 2 END"
+)
+_T = TypeVar("_T")
+
+
+def _iter_chunks(items: Sequence[_T], size: int) -> Sequence[Sequence[_T]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def _empty_graph_outcome(
+    candidates: tuple[DomainKnowledgeCandidate, ...] = (),
+) -> GraphBoostOutcome:
+    return GraphBoostOutcome(
+        candidates=candidates,
+        anchor_entity_ids=frozenset(),
+        boosted_entity_ids=frozenset(),
+        triggered_count=0,
+    )
 
 KB_SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -343,182 +357,26 @@ _FTS_HIGHLIGHT_CLOSE = "\x03"
 # "on the" -> "Dreamin' on the Edge") while keeping content terms intact.
 _EN_FTS_STOPWORDS: frozenset[str] = frozenset(
     {
-        "a",
-        "about",
-        "above",
-        "actually",
-        "after",
-        "again",
-        "all",
-        "almost",
-        "already",
-        "also",
-        "although",
-        "always",
-        "am",
-        "an",
-        "and",
-        "any",
-        "are",
-        "around",
-        "as",
-        "ask",
-        "at",
-        "be",
-        "because",
-        "been",
-        "before",
-        "being",
-        "below",
-        "between",
-        "both",
-        "but",
-        "by",
-        "can",
-        "cannot",
-        "come",
-        "could",
-        "did",
-        "do",
-        "does",
-        "doing",
-        "done",
-        "during",
-        "each",
-        "either",
-        "enough",
-        "even",
-        "ever",
-        "every",
-        "few",
-        "for",
-        "from",
-        "get",
-        "give",
-        "go",
-        "got",
-        "had",
-        "has",
-        "have",
-        "having",
-        "he",
-        "her",
-        "here",
-        "him",
-        "his",
-        "how",
-        "however",
-        "i",
-        "if",
-        "in",
-        "instead",
-        "into",
-        "is",
-        "it",
-        "its",
-        "just",
-        "keep",
-        "know",
-        "let",
-        "like",
-        "made",
-        "make",
-        "making",
-        "many",
-        "may",
-        "me",
-        "might",
-        "more",
-        "most",
-        "much",
-        "must",
-        "my",
-        "need",
-        "neither",
-        "never",
-        "no",
-        "not",
-        "now",
-        "of",
-        "off",
-        "often",
-        "on",
-        "one",
-        "only",
-        "or",
-        "other",
-        "others",
-        "our",
-        "out",
-        "over",
-        "own",
-        "put",
-        "rather",
-        "really",
-        "same",
-        "say",
-        "see",
-        "she",
-        "should",
-        "since",
-        "so",
-        "some",
-        "still",
-        "such",
-        "take",
-        "than",
-        "that",
-        "the",
-        "their",
-        "them",
-        "then",
-        "there",
-        "these",
-        "they",
-        "think",
-        "this",
-        "those",
-        "though",
-        "through",
-        "to",
-        "too",
-        "try",
-        "under",
-        "unless",
-        "until",
-        "up",
-        "upon",
-        "us",
-        "use",
-        "used",
-        "using",
-        "usually",
-        "very",
-        "want",
-        "was",
-        "way",
-        "ways",
-        "we",
-        "were",
-        "what",
-        "when",
-        "where",
-        "whether",
-        "which",
-        "while",
-        "who",
-        "whose",
-        "why",
-        "will",
-        "with",
-        "within",
-        "without",
-        "working",
-        "works",
-        "would",
-        "yet",
-        "you",
-        "your",
+        "a", "about", "above", "actually", "after", "again", "all", "almost",
+        "already", "also", "although", "always", "am", "an", "and", "any", "are",
+        "around", "as", "ask", "at", "be", "because", "been", "before", "being",
+        "below", "between", "both", "but", "by", "can", "cannot", "come", "could",
+        "did", "do", "does", "doing", "done", "during", "each", "either", "enough",
+        "even", "ever", "every", "few", "for", "from", "get", "give", "go", "got",
+        "had", "has", "have", "having", "he", "her", "here", "him", "his", "how",
+        "however", "i", "if", "in", "instead", "into", "is", "it", "its", "just",
+        "keep", "know", "let", "like", "made", "make", "making", "many", "may",
+        "me", "might", "more", "most", "much", "must", "my", "need", "neither",
+        "never", "no", "not", "now", "of", "off", "often", "on", "one", "only",
+        "or", "other", "others", "our", "out", "over", "own", "put", "rather",
+        "really", "same", "say", "see", "she", "should", "since", "so", "some",
+        "still", "such", "take", "than", "that", "the", "their", "them", "then",
+        "there", "these", "they", "think", "this", "those", "though", "through",
+        "to", "too", "try", "under", "unless", "until", "up", "upon", "us", "use",
+        "used", "using", "usually", "very", "want", "was", "way", "ways", "we",
+        "were", "what", "when", "where", "whether", "which", "while", "who",
+        "whose", "why", "will", "with", "within", "without", "working", "works",
+        "would", "yet", "you", "your",
     }
 )
 
@@ -532,24 +390,9 @@ _ZH_FUNCTION_CHARS: frozenset[str] = frozenset(
 )
 _ZH_STOP_TRIGRAMS: frozenset[str] = frozenset(
     {
-        "的时候",
-        "是不是",
-        "会不会",
-        "有没有",
-        "能不能",
-        "怎么样",
-        "为什么",
-        "怎么办",
-        "的话就",
-        "还可以",
-        "比较好",
-        "差不多",
-        "基本上",
-        "一般来说",
-        "其实就是",
-        "也就是说",
-        "多少钱",
-        "多少抽",
+        "的时候", "是不是", "会不会", "有没有", "能不能", "怎么样", "为什么",
+        "怎么办", "的话就", "还可以", "比较好", "差不多", "基本上", "一般来说",
+        "其实就是", "也就是说", "多少钱", "多少抽",
     }
 )
 
@@ -612,91 +455,36 @@ _MATCH_TRUST_BONUS: dict[str, float] = {
     "community_curated": 0.0,
 }
 
-_WEAPON_CUE_CJK: tuple[str, ...] = (
-    "武器",
-    "专武",
-    "长刃",
-    "迅刀",
-    "佩枪",
-    "音感仪",
-    "臂铠",
-    "法器",
-    "拳套",
-)
+_WEAPON_CUE_CJK = ("武器", "专武", "长刃", "迅刀", "佩枪", "音感仪", "臂铠", "法器", "拳套")
 _WEAPON_CUE_LATIN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:weapon|weapons|signature|rectifier|rectifiers|"
     r"broadblade|broadblades|sword|swords|pistol|pistols|gauntlet|gauntlets)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-
-_RESONATOR_CUE_CJK: tuple[str, ...] = (
-    "角色",
-    "主C",
-    "副C",
-    "主c",
-    "副c",
-    "奶妈",
-    "共鸣者",
-    "配队",
-    "合轴",
-    "零加一",
-    "满链",
-    "共鸣链",
+_RESONATOR_CUE_CJK = (
+    "角色", "主C", "副C", "主c", "副c", "奶妈", "共鸣者", "配队", "合轴", "零加一", "满链", "共鸣链",
 )
 _RESONATOR_CUE_LATIN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:resonator|resonators|dps|sub-dps|healer|support|carry)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-
-_ECHO_BOSS_CUE_CJK: tuple[str, ...] = (
-    "声骸",
-    "首位",
-    "四费",
-    "4费",
-    "4C",
-    "4c",
-    "三费",
-    "3费",
-    "梦魇",
-)
+_ECHO_BOSS_CUE_CJK = ("声骸", "首位", "四费", "4费", "4C", "4c", "三费", "3费", "梦魇")
 _ECHO_BOSS_CUE_LATIN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:boss|bosses|echo|echoes|4-cost|overlord|calamity)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-
-_AREA_COUNTRY_CUE_CJK: tuple[str, ...] = (
-    "地图",
-    "区域",
-    "城",
-    "山",
-    "岛",
-    "港",
-    "地区",
-    "探索",
-    "遗址",
-    "金库",
-)
+_AREA_COUNTRY_CUE_CJK = ("地图", "区域", "城", "山", "岛", "港", "地区", "探索", "遗址", "金库")
 _AREA_COUNTRY_CUE_LATIN_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:area|region|city|country|nation|map|mountain|island|"
     r"port|vault|ruins|archipelago)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-
-_SONATA_GENERAL_CUE_CJK: tuple[str, ...] = ("套装", "声骸套")
-_SONATA_GENERAL_CUE_LATIN_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:sonata|set)(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-_SONATA_2PC_CUE_CJK: tuple[str, ...] = ("二件套", "两件套", "2件套")
-_SONATA_2PC_CUE_LATIN_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:2pc|2-pc|2-piece|2\s+piece)(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-_SONATA_5PC_CUE_CJK: tuple[str, ...] = ("五件套", "5件套")
-_SONATA_5PC_CUE_LATIN_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:5pc|5-pc|5-piece|5\s+piece)(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
+_SONATA_GENERAL_CUE_CJK = ("套装", "声骸套")
+_SONATA_GENERAL_CUE_LATIN_RE = re.compile(r"(?<![A-Za-z0-9])(?:sonata|set)(?![A-Za-z0-9])", re.IGNORECASE)
+_SONATA_2PC_CUE_CJK = ("二件套", "两件套", "2件套")
+_SONATA_2PC_CUE_LATIN_RE = re.compile(r"(?<![A-Za-z0-9])(?:2pc|2-pc|2-piece|2\s+piece)(?![A-Za-z0-9])", re.IGNORECASE)
+_SONATA_5PC_CUE_CJK = ("五件套", "5件套")
+_SONATA_5PC_CUE_LATIN_RE = re.compile(r"(?<![A-Za-z0-9])(?:5pc|5-pc|5-piece|5\s+piece)(?![A-Za-z0-9])", re.IGNORECASE)
 
 _ELEMENT_CUES: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
     ("element:1", "冷凝", "glacio", re.compile(r"(?<![A-Za-z0-9])glacio(?![A-Za-z0-9])", re.IGNORECASE)),
@@ -721,47 +509,28 @@ class _QueryDisambiguationCues:
     element_labels: tuple[tuple[str, str], ...]
 
 
+def _has_cue(text: str, cjk_terms: tuple[str, ...], latin_re: re.Pattern[str]) -> bool:
+    return any(tok in text for tok in cjk_terms) or latin_re.search(text) is not None
+
+
 def _extract_disambiguation_cues(text: str) -> _QueryDisambiguationCues:
-    has_weapon = any(tok in text for tok in _WEAPON_CUE_CJK) or (
-        _WEAPON_CUE_LATIN_RE.search(text) is not None
-    )
-    has_resonator = any(tok in text for tok in _RESONATOR_CUE_CJK) or (
-        _RESONATOR_CUE_LATIN_RE.search(text) is not None
-    )
-    has_echo_boss = any(tok in text for tok in _ECHO_BOSS_CUE_CJK) or (
-        _ECHO_BOSS_CUE_LATIN_RE.search(text) is not None
-    )
-    has_area_country = any(tok in text for tok in _AREA_COUNTRY_CUE_CJK) or (
-        _AREA_COUNTRY_CUE_LATIN_RE.search(text) is not None
-    )
-    has_2pc = any(tok in text for tok in _SONATA_2PC_CUE_CJK) or (
-        _SONATA_2PC_CUE_LATIN_RE.search(text) is not None
-    )
-    has_5pc = any(tok in text for tok in _SONATA_5PC_CUE_CJK) or (
-        _SONATA_5PC_CUE_LATIN_RE.search(text) is not None
-    )
-    has_sonata = (
-        has_2pc
-        or has_5pc
-        or any(tok in text for tok in _SONATA_GENERAL_CUE_CJK)
-        or (_SONATA_GENERAL_CUE_LATIN_RE.search(text) is not None)
-    )
-    matched_elements: set[str] = set()
-    matched_labels: list[tuple[str, str]] = []
-    for elem_id, zh_cue, en_cue, en_re in _ELEMENT_CUES:
-        if zh_cue in text or en_re.search(text) is not None:
-            matched_elements.add(elem_id)
-            matched_labels.append((zh_cue, en_cue))
+    has_2pc = _has_cue(text, _SONATA_2PC_CUE_CJK, _SONATA_2PC_CUE_LATIN_RE)
+    has_5pc = _has_cue(text, _SONATA_5PC_CUE_CJK, _SONATA_5PC_CUE_LATIN_RE)
+    matched = [
+        (elem_id, (zh_cue, en_cue))
+        for elem_id, zh_cue, en_cue, en_re in _ELEMENT_CUES
+        if zh_cue in text or en_re.search(text) is not None
+    ]
     return _QueryDisambiguationCues(
-        weapon=has_weapon,
-        resonator=has_resonator,
-        echo_boss=has_echo_boss,
-        area_country=has_area_country,
-        sonata_general=has_sonata,
+        weapon=_has_cue(text, _WEAPON_CUE_CJK, _WEAPON_CUE_LATIN_RE),
+        resonator=_has_cue(text, _RESONATOR_CUE_CJK, _RESONATOR_CUE_LATIN_RE),
+        echo_boss=_has_cue(text, _ECHO_BOSS_CUE_CJK, _ECHO_BOSS_CUE_LATIN_RE),
+        area_country=_has_cue(text, _AREA_COUNTRY_CUE_CJK, _AREA_COUNTRY_CUE_LATIN_RE),
+        sonata_general=has_2pc or has_5pc or _has_cue(text, _SONATA_GENERAL_CUE_CJK, _SONATA_GENERAL_CUE_LATIN_RE),
         sonata_2pc=has_2pc,
         sonata_5pc=has_5pc,
-        elements=frozenset(matched_elements),
-        element_labels=tuple(matched_labels),
+        elements=frozenset(eid for eid, _ in matched),
+        element_labels=tuple(lbl for _, lbl in matched),
     )
 
 
@@ -857,59 +626,43 @@ def _trimmed_span(text: str) -> tuple[str, tuple[int, int]] | None:
     return stripped, (start, start + len(stripped))
 
 
+def _add_bounded_span(
+    bucket: dict[str, set[tuple[int, int]]],
+    limit: int,
+    value: str,
+    span: tuple[int, int],
+) -> None:
+    if value in bucket:
+        bucket[value].add(span)
+    elif len(bucket) < limit:
+        bucket[value] = {span}
+
+
 def _extract_short_ngram_probes(
     text: str,
 ) -> tuple[dict[str, set[tuple[int, int]]], dict[str, set[tuple[int, int]]]]:
-    """Extract deduplicated ``{ngram: exact_source_spans}`` for bigrams and unigrams.
-
-    Keeping 2-char and 1-char probes in separate high-ceiling buckets prevents
-    long inputs from exhausting unigram or tail-position recall, and retaining
-    extraction spans avoids false interior-substring matches on unrelated words.
-    """
+    """Extract deduplicated ``{ngram: exact_source_spans}`` for bigrams and unigrams."""
     bigrams: dict[str, set[tuple[int, int]]] = {}
     unigrams: dict[str, set[tuple[int, int]]] = {}
 
-    def add_bi(value: str, span: tuple[int, int]) -> None:
-        if len(value) != 2:
-            return
-        if value in bigrams:
-            bigrams[value].add(span)
-        elif len(bigrams) < _MAX_SHORT_BIGRAM_PROBES:
-            bigrams[value] = {span}
+    def record(value: str, span: tuple[int, int]) -> None:
+        if len(value) == 2:
+            _add_bounded_span(bigrams, _MAX_SHORT_BIGRAM_PROBES, value, span)
+        elif len(value) == 1:
+            _add_bounded_span(unigrams, _MAX_SHORT_UNIGRAM_PROBES, value, span)
 
-    def add_uni(value: str, span: tuple[int, int]) -> None:
-        if len(value) != 1:
-            return
-        if value in unigrams:
-            unigrams[value].add(span)
-        elif len(unigrams) < _MAX_SHORT_UNIGRAM_PROBES:
-            unigrams[value] = {span}
-
-    trimmed = _trimmed_span(text)
-    if trimmed is not None:
-        stripped, full_span = trimmed
-        norm_full = normalize_text(stripped)
-        if len(norm_full) == 2:
-            add_bi(norm_full, full_span)
-        elif len(norm_full) == 1:
-            add_uni(norm_full, full_span)
+    if (trimmed := _trimmed_span(text)) is not None:
+        record(normalize_text(trimmed[0]), trimmed[1])
 
     for match in _CJK_RUN_RE.finditer(text):
-        run = match.group(0)
-        base = match.start()
+        run, base = match.group(0), match.start()
         for idx in range(len(run) - 1):
-            piece = normalize_text(run[idx : idx + 2])
-            add_bi(piece, (base + idx, base + idx + 2))
+            record(normalize_text(run[idx : idx + 2]), (base + idx, base + idx + 2))
         for idx, ch in enumerate(run):
-            add_uni(normalize_text(ch), (base + idx, base + idx + 1))
+            record(normalize_text(ch), (base + idx, base + idx + 1))
 
     for match in _LATIN_TOKEN_RE.finditer(text):
-        tok_norm = normalize_text(match.group(0))
-        span = (match.start(), match.end())
-        if len(tok_norm) == 2:
-            add_bi(tok_norm, span)
-        elif len(tok_norm) == 1:
-            add_uni(tok_norm, span)
+        record(normalize_text(match.group(0)), (match.start(), match.end()))
 
     return bigrams, unigrams
 
@@ -1264,13 +1017,27 @@ def _extract_fts_probes(
 
 
 def _as_trust_tier(value: str) -> TrustTier:
-    if value == "official_authoritative":
-        return "official_authoritative"
-    if value == "official_derived":
-        return "official_derived"
-    if value == "community_curated":
-        return "community_curated"
+    if value in TRUST_TIERS:
+        return cast(TrustTier, value)
     raise KnowledgeBaseError(f"invalid trust_tier in knowledge.db: {value!r}")
+
+
+@dataclass(slots=True)
+class _KeyAccum:
+    """Mutable per-(entity_id, surface) fusion accumulator inside ``_retrieve_candidates``."""
+
+    score: float = 0.0
+    best_contrib: float = -1.0
+    primary_channel: RetrievalChannel = "fts5_trigram"
+    trust_tier: TrustTier | None = None
+    spans: set[tuple[int, int]] | None = None
+    best_bm25: float | None = None
+    probes: set[str] | None = None
+    fts_probes: set[str] | None = None
+    alias_kinds: set[str] | None = None
+    has_exact_entity: bool = False
+    has_exact_alias: bool = False
+    has_short_ngram: bool = False
 
 
 class KnowledgeBaseReader:
@@ -1514,82 +1281,47 @@ class KnowledgeBaseReader:
         probes = list(probe_spans)
         if not probes:
             return []
-        hits: list[
-            tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]
-        ] = []
+        hits: list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]] = []
         seen: set[tuple[str, str]] = set()
-        for start in range(0, len(probes), _SQL_IN_CHUNK):
-            chunk = probes[start : start + _SQL_IN_CHUNK]
+        for chunk in _iter_chunks(probes, _SQL_IN_CHUNK):
             placeholders = ",".join("?" for _ in chunk)
             alias_rows = self._conn.execute(
-                f"""
-                SELECT entity_id, alias_surface, alias_norm, alias_kind, trust_tier
-                FROM kb_aliases
-                WHERE alias_norm IN ({placeholders})
-                  AND lock_eligible = 0
-                ORDER BY
-                  CASE trust_tier
-                    WHEN 'official_authoritative' THEN 0
-                    WHEN 'official_derived' THEN 1
-                    ELSE 2
-                  END,
-                  LENGTH(alias_surface) DESC,
-                  entity_id,
-                  alias_surface
-                """,
+                f"SELECT entity_id, alias_surface, alias_norm, alias_kind, trust_tier "
+                f"FROM kb_aliases WHERE alias_norm IN ({placeholders}) AND lock_eligible = 0 "
+                f"ORDER BY {_TRUST_TIER_ORDER_SQL}, LENGTH(alias_surface) DESC, entity_id, alias_surface",
                 chunk,
             ).fetchall()
             for row in alias_rows:
-                surface = str(row["alias_surface"])
-                key = (str(row["entity_id"]), surface)
+                key = (str(row["entity_id"]), str(row["alias_surface"]))
                 if key not in seen:
                     seen.add(key)
-                    hits.append(
-                        (
-                            key[0],
-                            surface,
-                            _as_trust_tier(str(row["trust_tier"])),
-                            tuple(sorted(probe_spans.get(str(row["alias_norm"]), ()))),
-                            str(row["alias_kind"]),
-                        )
-                    )
+                    hits.append((
+                        key[0], key[1], _as_trust_tier(str(row["trust_tier"])),
+                        tuple(sorted(probe_spans.get(str(row["alias_norm"]), ()))),
+                        str(row["alias_kind"]),
+                    ))
 
             entity_rows = self._conn.execute(
-                f"""
-                SELECT entity_id, zh, en, zh_norm, en_norm, trust_tier
-                FROM kb_entities
-                WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders})
-                ORDER BY
-                  CASE trust_tier
-                    WHEN 'official_authoritative' THEN 0
-                    WHEN 'official_derived' THEN 1
-                    ELSE 2
-                  END,
-                  entity_id
-                """,
+                f"SELECT entity_id, zh, en, zh_norm, en_norm, trust_tier "
+                f"FROM kb_entities WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
+                f"ORDER BY {_TRUST_TIER_ORDER_SQL}, entity_id",
                 [*chunk, *chunk],
             ).fetchall()
             chunk_set = set(chunk)
             for row in entity_rows:
                 zh_norm = str(row["zh_norm"])
-                if zh_norm in chunk_set:
-                    surface = str(row["zh"])
-                    matched_norm = zh_norm
-                else:
-                    surface = str(row["en"])
-                    matched_norm = str(row["en_norm"])
+                surface, matched_norm = (
+                    (str(row["zh"]), zh_norm)
+                    if zh_norm in chunk_set
+                    else (str(row["en"]), str(row["en_norm"]))
+                )
                 key = (str(row["entity_id"]), surface)
                 if key not in seen:
                     seen.add(key)
-                    hits.append(
-                        (
-                            key[0],
-                            surface,
-                            _as_trust_tier(str(row["trust_tier"])),
-                            tuple(sorted(probe_spans.get(matched_norm, ()))),
-                            None,
-                        )
-                    )
+                    hits.append((
+                        key[0], surface, _as_trust_tier(str(row["trust_tier"])),
+                        tuple(sorted(probe_spans.get(matched_norm, ()))), None,
+                    ))
         return hits
 
     def _query_short_ngrams(
@@ -1599,31 +1331,18 @@ class KnowledgeBaseReader:
         hits: list[tuple[str, str, tuple[tuple[int, int], ...]]] = []
         seen: set[tuple[str, str]] = set()
         for ngram_len, bucket in ((2, bigrams), (1, unigrams)):
-            keys = list(bucket)
-            for start in range(0, len(keys), _SQL_IN_CHUNK):
-                chunk = keys[start : start + _SQL_IN_CHUNK]
+            for chunk in _iter_chunks(list(bucket), _SQL_IN_CHUNK):
                 placeholders = ",".join("?" for _ in chunk)
                 rows = self._conn.execute(
-                    f"""
-                    SELECT ngram, entity_id, surface
-                    FROM kb_short_ngrams
-                    WHERE ngram_len = ? AND ngram IN ({placeholders})
-                    ORDER BY entity_id, surface
-                    """,
+                    f"SELECT ngram, entity_id, surface FROM kb_short_ngrams "
+                    f"WHERE ngram_len = ? AND ngram IN ({placeholders}) ORDER BY entity_id, surface",
                     [ngram_len, *chunk],
                 ).fetchall()
                 for row in rows:
-                    surface = str(row["surface"])
-                    key = (str(row["entity_id"]), surface)
+                    key = (str(row["entity_id"]), str(row["surface"]))
                     if key not in seen:
                         seen.add(key)
-                        hits.append(
-                            (
-                                key[0],
-                                surface,
-                                tuple(sorted(bucket.get(str(row["ngram"]), ()))),
-                            )
-                        )
+                        hits.append((key[0], key[1], tuple(sorted(bucket.get(str(row["ngram"]), ())))))
         return hits
 
     def _execute_fts_tier_batch(
@@ -1633,95 +1352,84 @@ class KnowledgeBaseReader:
     ) -> dict[int, list[tuple[float, str, int]]]:
         """Run batched single-pass FTS5 ``(rowid, bm25)`` queries without reading content blobs."""
         by_probe: dict[int, list[tuple[float, str, int]]] = {}
-        if not probe_queries:
-            return by_probe
-        for start in range(0, len(probe_queries), _FTS_UNION_CHUNK):
-            chunk = probe_queries[start : start + _FTS_UNION_CHUNK]
+        for chunk in _iter_chunks(probe_queries, _FTS_UNION_CHUNK):
             branches = [
                 f"SELECT {probe_idx} AS probe_idx, rowid, bm25(kb_fts_trigram) AS rank_score "
                 "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?"
-                for probe_idx, _fts_query in chunk
+                for probe_idx, _ in chunk
             ]
-            params = [fts_query for _probe_idx, fts_query in chunk]
+            params = [fts_query for _, fts_query in chunk]
             try:
-                rows = self._conn.execute(
-                    " UNION ALL ".join(branches), params
-                ).fetchall()
+                rows = self._conn.execute(" UNION ALL ".join(branches), params).fetchall()
             except sqlite3.OperationalError:
                 rows = []
                 for probe_idx, fts_query in chunk:
                     try:
-                        sub_rows = self._conn.execute(
-                            "SELECT ? AS probe_idx, rowid, bm25(kb_fts_trigram) AS rank_score "
-                            "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?",
-                            (probe_idx, fts_query),
-                        ).fetchall()
+                        rows.extend(
+                            self._conn.execute(
+                                "SELECT ? AS probe_idx, rowid, bm25(kb_fts_trigram) AS rank_score "
+                                "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?",
+                                (probe_idx, fts_query),
+                            ).fetchall()
+                        )
                     except sqlite3.OperationalError:
                         continue
-                    rows.extend(sub_rows)
             for row in rows:
-                probe_idx = int(row[0])
                 rowid = int(row[1])
-                entity_id = rowid_to_eid.get(rowid)
-                if entity_id is None:
-                    continue
-                by_probe.setdefault(probe_idx, []).append(
-                    (float(row[2]), entity_id, rowid)
-                )
+                if (entity_id := rowid_to_eid.get(rowid)) is not None:
+                    by_probe.setdefault(int(row[0]), []).append((float(row[2]), entity_id, rowid))
         return by_probe
 
     def _load_fts_content_rows(
-        self,
-        rowids: Collection[int],
-        *,
-        include_gloss: bool,
+        self, rowids: Collection[int], *, include_gloss: bool
     ) -> dict[int, tuple[str, str, str, str]]:
         if not rowids:
             return {}
-        ordered = sorted(set(rowids))
-        columns = (
-            "rowid, surface, zh, en, context_gloss"
-            if include_gloss
-            else "rowid, surface, zh, en"
-        )
+        columns = "rowid, surface, zh, en, context_gloss" if include_gloss else "rowid, surface, zh, en"
         loaded: dict[int, tuple[str, str, str, str]] = {}
-        for start in range(0, len(ordered), _SQL_IN_CHUNK):
-            chunk = ordered[start : start + _SQL_IN_CHUNK]
+        for chunk in _iter_chunks(sorted(set(rowids)), _SQL_IN_CHUNK):
             placeholders = ",".join("?" for _ in chunk)
             rows = self._conn.execute(
-                f"SELECT {columns} FROM kb_fts_trigram WHERE rowid IN ({placeholders})",
-                chunk,
+                f"SELECT {columns} FROM kb_fts_trigram WHERE rowid IN ({placeholders})", chunk
             ).fetchall()
-            if include_gloss:
-                for row in rows:
-                    loaded[int(row[0])] = (
-                        str(row[1]),
-                        str(row[2]),
-                        str(row[3]),
-                        str(row[4]),
-                    )
-            else:
-                for row in rows:
-                    loaded[int(row[0])] = (
-                        str(row[1]),
-                        str(row[2]),
-                        str(row[3]),
-                        "",
-                    )
+            for row in rows:
+                loaded[int(row[0])] = (
+                    str(row[1]), str(row[2]), str(row[3]),
+                    str(row[4]) if include_gloss else "",
+                )
         return loaded
 
-    def _highlight_column_fallback(
-        self,
-        rowid: int,
-        col_idx: int,
-        fts_query: str,
-    ) -> str:
+    def _highlight_column_fallback(self, rowid: int, col_idx: int, fts_query: str) -> str:
         row = self._conn.execute(
             f"SELECT highlight(kb_fts_trigram, {col_idx}, ?, ?) "
             "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ? AND rowid = ?",
             (_FTS_HIGHLIGHT_OPEN, _FTS_HIGHLIGHT_CLOSE, fts_query, rowid),
         ).fetchone()
         return str(row[0]) if row is not None else ""
+
+    def _classify_fts_latin_column(
+        self, rowid: int, col_idx: int, col_text: str, fts_query: str, probe_raw: str
+    ) -> Literal["full", "prefix", "none"]:
+        spans = _find_case_insensitive_spans(col_text, probe_raw)
+        if spans is None:
+            return _classify_latin_probe_column_match(
+                col_text, self._highlight_column_fallback(rowid, col_idx, fts_query), probe_raw
+            )
+        return _classify_latin_probe_spans(col_text, spans, probe_raw)
+
+    @staticmethod
+    def _filter_fts_tier_matches(
+        tier_matches: dict[int, list[tuple[float, str, int]]],
+        allowed_eids: set[str],
+    ) -> tuple[list[tuple[int, list[tuple[float, str, int]]]], set[int]]:
+        filtered: list[tuple[int, list[tuple[float, str, int]]]] = []
+        rowids: set[int] = set()
+        for probe_idx, rows in tier_matches.items():
+            matched = [item for item in rows if item[1] in allowed_eids]
+            if matched:
+                filtered.append((probe_idx, matched))
+                rowids.update(rid for _sc, _eid, rid in matched)
+        return filtered, rowids
 
     def _query_fts_batched(
         self,
@@ -1735,25 +1443,13 @@ class KnowledgeBaseReader:
         set[str],
         list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]],
     ]:
-        """Single-pass batched FTS5 discovery + complete per-entity evidence.
-
-        Executes batched ``UNION ALL`` FTS5 queries selecting only ``(rowid, bm25)``
-        so each trigram posting list is scanned once (instead of Phase 1 + Phase 2
-        re-scanning), then fetches text columns only for matched candidate rowids
-        in chunked ``WHERE rowid IN (...)`` queries. Preserves bit-exact BM25
-        scores, top-K discovery, Latin boundary classification, and tie-breaking.
-        """
+        """Single-pass batched FTS5 discovery + complete per-entity evidence."""
         if not extracted:
             return set(), []
 
         rowid_to_eid = self._get_fts_rowid_to_entity_id()
-        tier0_queries: list[tuple[int, str]] = []
-        tier1_queries: list[tuple[int, str]] = []
-        for idx, (probe_raw, _probe_spans) in enumerate(extracted):
-            phrase = _quote_fts5_phrase(probe_raw)
-            tier0_queries.append((idx, f"{{surface zh en}} : {phrase}"))
-            tier1_queries.append((idx, f"context_gloss : {phrase}"))
-
+        tier0_queries = [(idx, f"{{surface zh en}} : {_quote_fts5_phrase(p)}") for idx, (p, _) in enumerate(extracted)]
+        tier1_queries = [(idx, f"context_gloss : {_quote_fts5_phrase(p)}") for idx, (p, _) in enumerate(extracted)]
         tier0_matches = self._execute_fts_tier_batch(tier0_queries, rowid_to_eid)
         tier1_matches = self._execute_fts_tier_batch(tier1_queries, rowid_to_eid)
 
@@ -1762,22 +1458,17 @@ class KnowledgeBaseReader:
         eid_to_type = self._get_entity_type_map() if categories else None
         for tier_matches in (tier0_matches, tier1_matches):
             for rows in tier_matches.values():
-                if eid_to_type is not None and categories is not None:
-                    eligible = [
-                        item for item in rows if eid_to_type.get(item[1]) in categories
-                    ]
-                else:
-                    eligible = rows
-                if len(eligible) <= per_probe_limit:
-                    for _sc, eid, _rid in eligible:
-                        discovered.add(eid)
-                else:
-                    for _sc, eid, _rid in heapq.nsmallest(
-                        per_probe_limit,
-                        eligible,
-                        key=lambda item: (item[0], item[1]),
-                    ):
-                        discovered.add(eid)
+                eligible = (
+                    [item for item in rows if eid_to_type.get(item[1]) in categories]
+                    if eid_to_type is not None and categories is not None
+                    else rows
+                )
+                top = (
+                    eligible
+                    if len(eligible) <= per_probe_limit
+                    else heapq.nsmallest(per_probe_limit, eligible, key=lambda item: (item[0], item[1]))
+                )
+                discovered.update(eid for _sc, eid, _rid in top)
 
         candidate_entity_ids = existing_tier0_entities | discovered
         if not candidate_entity_ids:
@@ -1790,16 +1481,20 @@ class KnowledgeBaseReader:
         pending_prefix: dict[tuple[str, str, int], _PendingPrefixHit] = {}
         prefix_only_ok = is_short_typed_query(text)
 
-        # Phase 2 Tier 0: filter already-scanned matches to candidate_entity_ids.
-        tier0_filtered: list[tuple[int, list[tuple[float, str, int]]]] = []
-        tier0_rowids: set[int] = set()
-        for probe_idx, rows in tier0_matches.items():
-            matched = [item for item in rows if item[1] in candidate_entity_ids]
-            if matched:
-                tier0_filtered.append((probe_idx, matched))
-                for _sc, _eid, rid in matched:
-                    tier0_rowids.add(rid)
+        def record_hit(
+            key: tuple[str, str, int],
+            rank_score: float,
+            spans: Collection[tuple[int, int]],
+            probes: Collection[str],
+        ) -> None:
+            prev = scored.get(key)
+            if prev is None or rank_score < prev:
+                scored[key] = rank_score
+            hit_spans.setdefault(key, set()).update(spans)
+            hit_probes.setdefault(key, set()).update(probes)
 
+        # Phase 2 Tier 0: filter already-scanned matches to candidate_entity_ids.
+        tier0_filtered, tier0_rowids = self._filter_fts_tier_matches(tier0_matches, candidate_entity_ids)
         tier0_content = self._load_fts_content_rows(tier0_rowids, include_gloss=False)
 
         for probe_idx, matched in tier0_filtered:
@@ -1807,44 +1502,29 @@ class KnowledgeBaseReader:
             is_latin_probe = not has_cjk(probe_raw)
             fts_direct_query = tier0_queries[probe_idx][1]
             for rank_score, entity_id, rowid in matched:
-                content = tier0_content.get(rowid)
-                if content is None:
+                if (content := tier0_content.get(rowid)) is None:
                     continue
                 surface, zh, en, _gloss = content
-
                 matched_surface: str | None = None
                 match_kind: Literal["full", "prefix"] = "full"
                 if is_latin_probe:
                     for col_idx, col_text in ((1, surface), (2, zh), (3, en)):
-                        spans = _find_case_insensitive_spans(col_text, probe_raw)
-                        if spans is None:
-                            h_col = self._highlight_column_fallback(
-                                rowid, col_idx, fts_direct_query
-                            )
-                            col_kind = _classify_latin_probe_column_match(
-                                col_text, h_col, probe_raw
-                            )
-                        else:
-                            col_kind = _classify_latin_probe_spans(
-                                col_text, spans, probe_raw
-                            )
-                        if col_kind == "none":
-                            continue
-                        matched_surface = col_text
-                        match_kind = col_kind
-                        break
+                        col_kind = self._classify_fts_latin_column(
+                            rowid, col_idx, col_text, fts_direct_query, probe_raw
+                        )
+                        if col_kind != "none":
+                            matched_surface, match_kind = col_text, col_kind
+                            break
                     if matched_surface is None:
                         continue
                 else:
                     for col_idx, col_text in ((1, surface), (2, zh), (3, en)):
                         spans = _find_case_insensitive_spans(col_text, probe_raw)
-                        if spans is None:
-                            h_col = self._highlight_column_fallback(
-                                rowid, col_idx, fts_direct_query
-                            )
-                            hit_col = len(h_col) > len(col_text)
-                        else:
-                            hit_col = bool(spans)
+                        hit_col = (
+                            len(self._highlight_column_fallback(rowid, col_idx, fts_direct_query)) > len(col_text)
+                            if spans is None
+                            else bool(spans)
+                        )
                         if hit_col:
                             matched_surface = col_text
                             break
@@ -1853,118 +1533,65 @@ class KnowledgeBaseReader:
 
                 key = (entity_id, matched_surface, 0)
                 if match_kind == "prefix" and not prefix_only_ok:
-                    pending = pending_prefix.setdefault(
-                        key, _PendingPrefixHit(rank_score, set(), set())
-                    )
+                    pending = pending_prefix.setdefault(key, _PendingPrefixHit(rank_score, set(), set()))
                     if rank_score < pending.rank_score:
                         pending.rank_score = rank_score
                     pending.spans.update(probe_spans)
                     pending.probes.add(probe_raw)
-                    continue
-                prev = scored.get(key)
-                if prev is None or rank_score < prev:
-                    scored[key] = rank_score
-                hit_spans.setdefault(key, set()).update(probe_spans)
-                hit_probes.setdefault(key, set()).add(probe_raw)
+                else:
+                    record_hit(key, rank_score, probe_spans, (probe_raw,))
 
-        # Resolve deferred prefix-only hits: keep them only when at least one
-        # other probe of this query hits the same candidate surface.
+        # Resolve deferred prefix-only hits when confirmed by another probe.
         for pending_key, pending in pending_prefix.items():
-            confirming_probes = pending.probes | hit_probes.get(pending_key, set())
-            if len(confirming_probes) <= 1:
-                continue
-            prev_rank = scored.get(pending_key)
-            if prev_rank is None or pending.rank_score < prev_rank:
-                scored[pending_key] = pending.rank_score
-            hit_spans.setdefault(pending_key, set()).update(pending.spans)
-            hit_probes.setdefault(pending_key, set()).update(pending.probes)
+            if len(pending.probes | hit_probes.get(pending_key, set())) > 1:
+                record_hit(pending_key, pending.rank_score, pending.spans, pending.probes)
 
-        tier0_entities = existing_tier0_entities | {
-            entity_id for entity_id, _surface, _tier in scored
-        }
+        tier0_entities = existing_tier0_entities | {eid for eid, _, _ in scored}
         gloss_only_candidates = candidate_entity_ids - tier0_entities
 
-        # Phase 2 Tier 1: complete context_gloss matches ONLY for entities with zero Tier 0 evidence.
+        # Phase 2 Tier 1: context_gloss matches ONLY for entities with zero Tier 0 evidence.
         if gloss_only_candidates and tier1_matches:
-            tier1_filtered: list[tuple[int, list[tuple[float, str, int]]]] = []
-            tier1_rowids: set[int] = set()
-            for probe_idx, rows in tier1_matches.items():
-                matched = [item for item in rows if item[1] in gloss_only_candidates]
-                if matched:
-                    tier1_filtered.append((probe_idx, matched))
-                    for _sc, _eid, rid in matched:
-                        tier1_rowids.add(rid)
-
-            tier1_content = self._load_fts_content_rows(
-                tier1_rowids, include_gloss=True
-            )
+            tier1_filtered, tier1_rowids = self._filter_fts_tier_matches(tier1_matches, gloss_only_candidates)
+            tier1_content = self._load_fts_content_rows(tier1_rowids, include_gloss=True)
             for probe_idx, matched in tier1_filtered:
                 probe_raw, probe_spans = extracted[probe_idx]
                 is_latin_probe = not has_cjk(probe_raw)
                 fts_gloss_query = tier1_queries[probe_idx][1]
                 for rank_score, entity_id, rowid in matched:
-                    content = tier1_content.get(rowid)
-                    if content is None:
+                    if (content := tier1_content.get(rowid)) is None:
                         continue
                     surface, zh, en, context_gloss = content
-                    if is_latin_probe:
-                        spans = _find_case_insensitive_spans(context_gloss, probe_raw)
-                        if spans is None:
-                            h_gloss = self._highlight_column_fallback(
-                                rowid, 4, fts_gloss_query
-                            )
-                            col_kind = _classify_latin_probe_column_match(
-                                context_gloss, h_gloss, probe_raw
-                            )
-                        else:
-                            col_kind = _classify_latin_probe_spans(
-                                context_gloss, spans, probe_raw
-                            )
-                        if col_kind == "none":
-                            continue
-                    if is_single_cjk_char(zh):
-                        matched_surface = zh
-                    else:
-                        matched_surface = zh if (cjk_query and zh) else (en or surface)
+                    if is_latin_probe and (
+                        self._classify_fts_latin_column(rowid, 4, context_gloss, fts_gloss_query, probe_raw)
+                        == "none"
+                    ):
+                        continue
+                    matched_surface = (
+                        zh if is_single_cjk_char(zh) else (zh if (cjk_query and zh) else (en or surface))
+                    )
+                    record_hit((entity_id, matched_surface, 1), rank_score, probe_spans, (probe_raw,))
 
-                    key = (entity_id, matched_surface, 1)
-                    prev = scored.get(key)
-                    if prev is None or rank_score < prev:
-                        scored[key] = rank_score
-                    hit_spans.setdefault(key, set()).update(probe_spans)
-                    hit_probes.setdefault(key, set()).add(probe_raw)
-
-        ordered = sorted(
-            scored.items(),
-            key=lambda item: (item[0][2], item[1], item[0][0], item[0][1]),
-        )
+        ordered = sorted(scored.items(), key=lambda item: (item[0][2], item[1], item[0][0], item[0][1]))
         hits = [
             (
-                entity_id,
-                surface,
-                tier_rank,
-                tuple(sorted(hit_spans.get((entity_id, surface, tier_rank), ()))),
+                eid, surface, tier_rank,
+                tuple(sorted(hit_spans.get((eid, surface, tier_rank), ()))),
                 best_bm25,
-                tuple(sorted(hit_probes.get((entity_id, surface, tier_rank), ()))),
+                tuple(sorted(hit_probes.get((eid, surface, tier_rank), ()))),
             )
-            for (entity_id, surface, tier_rank), best_bm25 in ordered
+            for (eid, surface, tier_rank), best_bm25 in ordered
         ]
         return discovered, hits
 
     def _load_entities(self, entity_ids: Collection[str]) -> dict[str, sqlite3.Row]:
         if not entity_ids:
             return {}
-        ordered = sorted(set(entity_ids))
         entities: dict[str, sqlite3.Row] = {}
-        for start in range(0, len(ordered), _SQL_IN_CHUNK):
-            chunk = ordered[start : start + _SQL_IN_CHUNK]
+        for chunk in _iter_chunks(sorted(set(entity_ids)), _SQL_IN_CHUNK):
             placeholders = ",".join("?" for _ in chunk)
             rows = self._conn.execute(
-                f"""
-                SELECT entity_id, entity_type, source_file, source_id, zh, en, trust_tier, context_gloss
-                FROM kb_entities
-                WHERE entity_id IN ({placeholders})
-                """,
+                "SELECT entity_id, entity_type, source_file, source_id, zh, en, trust_tier, context_gloss "
+                f"FROM kb_entities WHERE entity_id IN ({placeholders})",
                 chunk,
             ).fetchall()
             for row in rows:
@@ -2128,26 +1755,12 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
     ) -> _RetrievalDetails:
-        empty_graph_outcome = GraphBoostOutcome(
-            candidates=(),
-            anchor_entity_ids=frozenset(),
-            boosted_entity_ids=frozenset(),
-            triggered_count=0,
-        )
         empty_details = _RetrievalDetails(
-            selected=(),
-            graph_outcome=empty_graph_outcome,
-            entities={},
-            best_tier_by_entity={},
-            channel_contributions={},
-            pre_boost_scores={},
+            selected=(), graph_outcome=_empty_graph_outcome(),
+            entities={}, best_tier_by_entity={}, channel_contributions={}, pre_boost_scores={},
         )
-        if not text or not text.strip():
-            return empty_details
-        category_filter: frozenset[str] | None = (
-            frozenset(categories) if categories is not None else None
-        )
-        if category_filter is not None and not category_filter:
+        category_filter = frozenset(categories) if categories is not None else None
+        if not text or not text.strip() or (category_filter is not None and not category_filter):
             return empty_details
 
         # Phase 1 + 2: Bounded discovery + complete unbounded SQLite FTS5 evidence in one pass.
@@ -2156,70 +1769,28 @@ class KnowledgeBaseReader:
         fts_probes = _extract_fts_probes(text)
         fts_probe_spans_map = dict(fts_probes)
         per_probe_limit = max(max(max_candidates, 8) * 4, 32)
-        existing_tier0_entities = {entity_id for entity_id, *_ in alias_hits} | {
-            entity_id for entity_id, *_ in short_hits
-        }
+        existing_tier0_entities = {eid for eid, *_ in alias_hits} | {eid for eid, *_ in short_hits}
         fts_discovered_ids, fts_hits = self._query_fts_batched(
-            text,
-            fts_probes,
-            per_probe_limit=per_probe_limit,
-            existing_tier0_entities=existing_tier0_entities,
-            categories=category_filter,
+            text, fts_probes, per_probe_limit=per_probe_limit,
+            existing_tier0_entities=existing_tier0_entities, categories=category_filter,
         )
-        candidate_entity_ids = existing_tier0_entities | fts_discovered_ids
-        if not candidate_entity_ids:
+        if not (existing_tier0_entities | fts_discovered_ids):
             return empty_details
 
-        raw_hits: list[_RawChannelHit] = []
-        for rank, (entity_id, surface, trust_tier, spans, alias_kind) in enumerate(
-            alias_hits, start=1
-        ):
-            raw_hits.append(
-                _RawChannelHit(
-                    entity_id=entity_id,
-                    surface=surface,
-                    channel="lexical_alias",
-                    rank=rank,
-                    evidence_tier=0,
-                    spans=spans,
-                    trust_tier=trust_tier,
-                    matched_probes=(surface,),
-                    alias_kind=alias_kind,
-                )
-            )
-        for rank, (entity_id, surface, spans) in enumerate(short_hits, start=1):
-            raw_hits.append(
-                _RawChannelHit(
-                    entity_id=entity_id,
-                    surface=surface,
-                    channel="short_ngram",
-                    rank=rank,
-                    evidence_tier=0,
-                    spans=spans,
-                    matched_probes=(surface,),
-                )
-            )
-        for rank, (
-            entity_id,
-            surface,
-            evidence_tier,
-            spans,
-            raw_bm25,
-            matched_probes,
-        ) in enumerate(fts_hits, start=1):
-            raw_hits.append(
-                _RawChannelHit(
-                    entity_id=entity_id,
-                    surface=surface,
-                    channel="fts5_trigram",
-                    rank=rank,
-                    evidence_tier=evidence_tier,
-                    spans=spans,
-                    raw_bm25=raw_bm25,
-                    matched_probes=matched_probes,
-                )
-            )
-
+        raw_hits: list[_RawChannelHit] = [
+            *(
+                _RawChannelHit(eid, surf, "lexical_alias", rank, 0, spans, tier, None, (surf,), akind)
+                for rank, (eid, surf, tier, spans, akind) in enumerate(alias_hits, start=1)
+            ),
+            *(
+                _RawChannelHit(eid, surf, "short_ngram", rank, 0, spans, None, None, (surf,))
+                for rank, (eid, surf, spans) in enumerate(short_hits, start=1)
+            ),
+            *(
+                _RawChannelHit(eid, surf, "fts5_trigram", rank, tier, spans, None, bm25, probes)
+                for rank, (eid, surf, tier, spans, bm25, probes) in enumerate(fts_hits, start=1)
+            ),
+        ]
         if not raw_hits:
             return empty_details
 
@@ -2230,267 +1801,186 @@ class KnowledgeBaseReader:
             if prev_tier is None or hit.evidence_tier < prev_tier:
                 best_tier_by_entity[hit.entity_id] = hit.evidence_tier
 
-        retained_hits = [
-            hit
-            for hit in raw_hits
-            if hit.evidence_tier == best_tier_by_entity[hit.entity_id]
-        ]
-
         # Stage 3: Merge RRF scores, spans, and structured evidence within same-tier hits.
-        fused_scores: dict[tuple[str, str], float] = {}
-        best_channel: dict[tuple[str, str], tuple[float, RetrievalChannel]] = {}
+        accums: dict[tuple[str, str], _KeyAccum] = {}
         channel_contributions: dict[tuple[str, str], dict[RetrievalChannel, float]] = {}
-        tier_overrides: dict[tuple[str, str], TrustTier] = {}
-        matched_spans_by_key: dict[tuple[str, str], set[tuple[int, int]]] = {}
-        best_bm25_by_key: dict[tuple[str, str], float] = {}
-        matched_probes_by_key: dict[tuple[str, str], set[str]] = {}
-        fts_probes_by_key: dict[tuple[str, str], set[str]] = {}
-        alias_kinds_by_key: dict[tuple[str, str], set[str]] = {}
-        has_exact_entity_by_key: dict[tuple[str, str], bool] = {}
-        has_exact_alias_by_key: dict[tuple[str, str], bool] = {}
-        has_short_ngram_by_key: dict[tuple[str, str], bool] = {}
-
-        for hit in retained_hits:
+        for hit in raw_hits:
+            if hit.evidence_tier != best_tier_by_entity[hit.entity_id]:
+                continue
             key = (hit.entity_id, hit.surface)
+            acc = accums.get(key)
+            if acc is None:
+                acc = _KeyAccum()
+                accums[key] = acc
             contribution = _CHANNEL_WEIGHTS[hit.channel] / (RRF_K + hit.rank)
-            fused_scores[key] = fused_scores.get(key, 0.0) + contribution
-            prev_ch = best_channel.get(key)
-            if prev_ch is None or contribution > prev_ch[0]:
-                best_channel[key] = (contribution, hit.channel)
-            per_key_channels = channel_contributions.setdefault(key, {})
-            per_key_channels[hit.channel] = (
-                per_key_channels.get(hit.channel, 0.0) + contribution
-            )
-            if hit.trust_tier is not None and key not in tier_overrides:
-                tier_overrides[key] = hit.trust_tier
+            acc.score += contribution
+            if contribution > acc.best_contrib:
+                acc.best_contrib = contribution
+                acc.primary_channel = hit.channel
+            ch_map = channel_contributions.setdefault(key, {})
+            ch_map[hit.channel] = ch_map.get(hit.channel, 0.0) + contribution
+            if hit.trust_tier is not None and acc.trust_tier is None:
+                acc.trust_tier = hit.trust_tier
             if hit.spans:
-                matched_spans_by_key.setdefault(key, set()).update(hit.spans)
-            if hit.raw_bm25 is not None:
-                prev_bm25 = best_bm25_by_key.get(key)
-                if prev_bm25 is None or hit.raw_bm25 < prev_bm25:
-                    best_bm25_by_key[key] = hit.raw_bm25
+                if acc.spans is None:
+                    acc.spans = set(hit.spans)
+                else:
+                    acc.spans.update(hit.spans)
+            if hit.raw_bm25 is not None and (acc.best_bm25 is None or hit.raw_bm25 < acc.best_bm25):
+                acc.best_bm25 = hit.raw_bm25
             if hit.matched_probes:
-                matched_probes_by_key.setdefault(key, set()).update(hit.matched_probes)
+                if acc.probes is None:
+                    acc.probes = set(hit.matched_probes)
+                else:
+                    acc.probes.update(hit.matched_probes)
                 if hit.channel == "fts5_trigram":
-                    fts_probes_by_key.setdefault(key, set()).update(hit.matched_probes)
+                    if acc.fts_probes is None:
+                        acc.fts_probes = set(hit.matched_probes)
+                    else:
+                        acc.fts_probes.update(hit.matched_probes)
             if hit.channel == "lexical_alias":
                 if hit.alias_kind is None or hit.alias_kind == "canonical":
-                    has_exact_entity_by_key[key] = True
+                    acc.has_exact_entity = True
                 else:
-                    has_exact_alias_by_key[key] = True
+                    acc.has_exact_alias = True
                 if hit.alias_kind is not None:
-                    alias_kinds_by_key.setdefault(key, set()).add(hit.alias_kind)
+                    if acc.alias_kinds is None:
+                        acc.alias_kinds = {hit.alias_kind}
+                    else:
+                        acc.alias_kinds.add(hit.alias_kind)
             elif hit.channel == "short_ngram":
-                has_short_ngram_by_key[key] = True
+                acc.has_short_ngram = True
 
-        # Stage 4: Build structured candidates with deterministic context disambiguation,
-        # apply degree-damped 1-hop graph boost and controlled 1-hop neighbor recall,
-        # then pass through the unified admission gate.
-        entities = self._load_entities({entity_id for entity_id, _ in fused_scores})
+        # Stage 4: Build structured candidates with context disambiguation, 1-hop graph boost, and admission gate.
+        entities = self._load_entities({eid for eid, _ in accums})
         cues = _extract_disambiguation_cues(text)
         candidates: list[DomainKnowledgeCandidate] = []
         pre_boost_scores: dict[tuple[str, str], float] = {}
-        for (entity_id, surface), score in fused_scores.items():
-            row = entities.get(entity_id)
-            if row is None:
+        for key, acc in accums.items():
+            entity_id, surface = key
+            if (row := entities.get(entity_id)) is None:
                 continue
             entity_tier_raw = str(row["trust_tier"])
-            tier_raw = tier_overrides.get((entity_id, surface), entity_tier_raw)
+            tier_raw = acc.trust_tier if acc.trust_tier is not None else entity_tier_raw
             if tier_raw not in TRUST_TIERS:
                 continue
-            key = (entity_id, surface)
-            zh_text = str(row["zh"])
-            en_text = str(row["en"])
-            entity_type = str(row["entity_type"])
-            context_gloss = str(row["context_gloss"])
-            primary_channel = best_channel[key][1]
-            entity_tier_rank = best_tier_by_entity.get(entity_id, 0)
-            key_probes = matched_probes_by_key.get(key, set())
-            key_fts_probes = fts_probes_by_key.get(key, set())
-            key_alias_kinds = alias_kinds_by_key.get(key, set())
+            zh_text, en_text = str(row["zh"]), str(row["en"])
+            entity_type, context_gloss = str(row["entity_type"]), str(row["context_gloss"])
+            key_probes = acc.probes or set()
+            fts_or_all = acc.fts_probes or key_probes
 
-            if entity_tier_rank >= 1:
+            if best_tier_by_entity.get(entity_id, 0) >= 1:
                 ev_tier: EvidenceTier = "gloss"
                 matched_char_len, matched_probe_count = _compute_gloss_evidence_stats(
-                    text, fts_probe_spans_map, key_fts_probes or key_probes
+                    text, fts_probe_spans_map, fts_or_all
                 )
                 surface_coverage = 0.0
-            elif has_exact_entity_by_key.get(key):
-                ev_tier = "exact_surface"
-                matched_char_len = len(normalize_text(surface))
-                surface_coverage = 1.0
-                matched_probe_count = max(
-                    1, len({p.strip().casefold() for p in key_probes if p.strip()})
-                )
-            elif has_exact_alias_by_key.get(key):
-                ev_tier = "exact_alias"
-                matched_char_len = len(normalize_text(surface))
-                surface_coverage = 1.0
-                matched_probe_count = max(
-                    1, len({p.strip().casefold() for p in key_probes if p.strip()})
-                )
-            elif has_short_ngram_by_key.get(key):
+            elif acc.has_exact_entity or acc.has_exact_alias or acc.has_short_ngram:
                 surf_norm = normalize_text(surface)
-                is_canonical = surf_norm in {
-                    normalize_text(zh_text),
-                    normalize_text(en_text),
-                }
-                ev_tier = "exact_surface" if is_canonical else "exact_alias"
+                if acc.has_exact_entity:
+                    ev_tier = "exact_surface"
+                elif acc.has_exact_alias:
+                    ev_tier = "exact_alias"
+                else:
+                    ev_tier = (
+                        "exact_surface"
+                        if surf_norm in {normalize_text(zh_text), normalize_text(en_text)}
+                        else "exact_alias"
+                    )
                 matched_char_len = len(surf_norm)
                 surface_coverage = 1.0
-                matched_probe_count = max(
-                    1, len({p.strip().casefold() for p in key_probes if p.strip()})
-                )
+                matched_probe_count = max(1, len({p.strip().casefold() for p in key_probes if p.strip()}))
             else:
                 ev_tier = "partial_surface"
-                matched_char_len, surface_coverage = _compute_partial_surface_coverage(
-                    surface, key_fts_probes or key_probes
-                )
-                matched_probe_count = len(
-                    {p.strip().casefold() for p in (key_fts_probes or key_probes) if p.strip()}
-                )
+                matched_char_len, surface_coverage = _compute_partial_surface_coverage(surface, fts_or_all)
+                matched_probe_count = len({p.strip().casefold() for p in fts_or_all if p.strip()})
 
             requires_ctx = is_homograph_risk_surface(surface) or any(
-                ak.endswith("_ctx") for ak in key_alias_kinds
+                ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
             )
-
-            disambiguated_score = score + self._disambiguation_bonus(
-                entity_id=entity_id,
-                entity_type=entity_type,
-                entity_trust_tier=entity_tier_raw,
-                match_trust_tier=tier_raw,
-                context_gloss=context_gloss,
-                cues=cues,
+            disambiguated_score = acc.score + self._disambiguation_bonus(
+                entity_id=entity_id, entity_type=entity_type,
+                entity_trust_tier=entity_tier_raw, match_trust_tier=tier_raw,
+                context_gloss=context_gloss, cues=cues,
             )
             pre_boost_scores[key] = disambiguated_score
             candidates.append(
                 DomainKnowledgeCandidate(
-                    entity_id=entity_id,
-                    source_surface=surface,
-                    zh=zh_text,
-                    en=en_text,
-                    entity_type=entity_type,
-                    trust_tier=_as_trust_tier(tier_raw),
-                    retrieval_channel=primary_channel,
-                    score=disambiguated_score,
-                    context_gloss=context_gloss,
-                    lock_eligible=False,
-                    matched_source_spans=tuple(
-                        sorted(matched_spans_by_key.get(key, ()))
-                    ),
-                    evidence_tier=ev_tier,
-                    raw_bm25=best_bm25_by_key.get(key),
-                    surface_coverage=surface_coverage,
-                    matched_char_len=matched_char_len,
-                    matched_probe_count=matched_probe_count,
-                    graph_anchor_count=0,
+                    entity_id=entity_id, source_surface=surface, zh=zh_text, en=en_text,
+                    entity_type=entity_type, trust_tier=_as_trust_tier(tier_raw),
+                    retrieval_channel=acc.primary_channel, score=disambiguated_score,
+                    context_gloss=context_gloss, lock_eligible=False,
+                    matched_source_spans=tuple(sorted(acc.spans)) if acc.spans else (),
+                    evidence_tier=ev_tier, raw_bm25=acc.best_bm25,
+                    surface_coverage=surface_coverage, matched_char_len=matched_char_len,
+                    matched_probe_count=matched_probe_count, graph_anchor_count=0,
                     requires_domain_context=requires_ctx,
                 )
             )
 
+        ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = tuple(candidates)
+        graph_outcome = _empty_graph_outcome(ranked_candidates)
         if use_graph and candidates:
             query_has_ctx = has_query_domain_context(
-                text,
-                candidates,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=reference_surfaces,
+                text, candidates, locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces
             )
             valid_external_anchors = tuple(
                 s for s in anchor_surfaces if s and not is_homograph_risk_surface(s)
             )
             if query_has_ctx or valid_external_anchors:
                 combined_anchor_surfaces = (
-                    *(
-                        s
-                        for s in (*locked_surfaces, *reference_surfaces)
-                        if s and not is_homograph_risk_surface(s)
-                    ),
+                    *(s for s in (*locked_surfaces, *reference_surfaces) if s and not is_homograph_risk_surface(s)),
                     *valid_external_anchors,
                 )
                 graph_outcome = self.entity_graph.boost_candidates(
-                    text,
-                    candidates,
-                    anchor_surfaces=combined_anchor_surfaces,
+                    text, candidates, anchor_surfaces=combined_anchor_surfaces
                 )
-                enriched: list[DomainKnowledgeCandidate] = []
-                for cand in graph_outcome.candidates:
-                    if cand.entity_id in graph_outcome.boosted_entity_ids:
-                        links = self.entity_graph.connecting_anchors(
-                            cand.entity_id,
-                            graph_outcome.anchor_entity_ids,
-                        )
-                        anchor_cnt = len({node.entity_id for node, _edge in links})
-                        enriched.append(replace(cand, graph_anchor_count=anchor_cnt))
-                    else:
-                        enriched.append(cand)
+                enriched = [
+                    replace(
+                        cand,
+                        graph_anchor_count=len({
+                            node.entity_id
+                            for node, _ in self.entity_graph.connecting_anchors(
+                                cand.entity_id, graph_outcome.anchor_entity_ids
+                            )
+                        }),
+                    )
+                    if cand.entity_id in graph_outcome.boosted_entity_ids
+                    else cand
+                    for cand in graph_outcome.candidates
+                ]
                 neighbor_cands = self.entity_graph.generate_neighbor_candidates(
-                    text,
-                    enriched,
-                    has_domain_context=query_has_ctx,
-                    locked_surfaces=locked_surfaces,
-                    reference_surfaces=reference_surfaces,
+                    text, enriched, has_domain_context=query_has_ctx,
+                    locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
                 )
                 if neighbor_cands:
-                    missing_nb_ids = [
-                        nc.entity_id
-                        for nc in neighbor_cands
-                        if nc.entity_id not in entities
-                    ]
-                    if missing_nb_ids:
+                    if (missing_nb_ids := [nc.entity_id for nc in neighbor_cands if nc.entity_id not in entities]):
                         entities.update(self._load_entities(missing_nb_ids))
                     for nc in neighbor_cands:
                         nb_key = (nc.entity_id, nc.source_surface)
-                        channel_contributions.setdefault(nb_key, {})["graph_neighbor"] = (
-                            nc.score
-                        )
+                        channel_contributions.setdefault(nb_key, {})["graph_neighbor"] = nc.score
                         pre_boost_scores.setdefault(nb_key, 0.0)
                     ranked_candidates = (*enriched, *neighbor_cands)
                     graph_outcome = GraphBoostOutcome(
                         candidates=ranked_candidates,
                         anchor_entity_ids=graph_outcome.anchor_entity_ids,
-                        boosted_entity_ids=graph_outcome.boosted_entity_ids
-                        | {nc.entity_id for nc in neighbor_cands},
-                        triggered_count=graph_outcome.triggered_count
-                        + len(neighbor_cands),
+                        boosted_entity_ids=graph_outcome.boosted_entity_ids | {nc.entity_id for nc in neighbor_cands},
+                        triggered_count=graph_outcome.triggered_count + len(neighbor_cands),
                     )
                 else:
                     ranked_candidates = tuple(enriched)
-            else:
-                ranked_candidates = tuple(candidates)
-                graph_outcome = GraphBoostOutcome(
-                    candidates=ranked_candidates,
-                    anchor_entity_ids=frozenset(),
-                    boosted_entity_ids=frozenset(),
-                    triggered_count=0,
-                )
-        else:
-            ranked_candidates = tuple(candidates)
-            graph_outcome = GraphBoostOutcome(
-                candidates=ranked_candidates,
-                anchor_entity_ids=frozenset(),
-                boosted_entity_ids=frozenset(),
-                triggered_count=0,
-            )
 
         admission = evaluate_knowledge_admission(
-            text,
-            ranked_candidates,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            categories=category_filter,
-            max_candidates=max_candidates,
-            max_scalars=max_scalars,
-            corpus_size=self._entity_count,
+            text, ranked_candidates,
+            locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
+            categories=category_filter, max_candidates=max_candidates,
+            max_scalars=max_scalars, corpus_size=self._entity_count,
         )
         return _RetrievalDetails(
-            selected=admission.candidates,
-            graph_outcome=graph_outcome,
-            entities=entities,
-            best_tier_by_entity=best_tier_by_entity,
-            channel_contributions=channel_contributions,
-            pre_boost_scores=pre_boost_scores,
-            abstained=admission.abstained,
-            decision_reason=admission.decision_reason,
+            selected=admission.candidates, graph_outcome=graph_outcome,
+            entities=entities, best_tier_by_entity=best_tier_by_entity,
+            channel_contributions=channel_contributions, pre_boost_scores=pre_boost_scores,
+            abstained=admission.abstained, decision_reason=admission.decision_reason,
         )
 
     def query_with_diagnostics(

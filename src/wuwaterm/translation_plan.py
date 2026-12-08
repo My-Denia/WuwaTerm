@@ -24,7 +24,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
 
 from . import llm_transport
@@ -79,10 +79,7 @@ LOGGER = logging.getLogger(__name__)
 Direction = Literal["zh->en", "en->zh"]
 AttemptKind = Literal["initial", "timeout_fallback", "paragraph_repair"]
 AmbiguousMentionExposure = Literal["off", "scoped_alternative"]
-AMBIGUOUS_MENTION_EXPOSURES: tuple[AmbiguousMentionExposure, ...] = (
-    "off",
-    "scoped_alternative",
-)
+AMBIGUOUS_MENTION_EXPOSURES: tuple[AmbiguousMentionExposure, ...] = ("off", "scoped_alternative")
 
 DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
 AUTO_HIGH_MIN_TIMEOUT_SECONDS = 30.0
@@ -318,17 +315,8 @@ def normalize_term_placeholders(text: str) -> str:
 # and therefore requires contextual disambiguation instead of blind locking.
 ORDINARY_WORD_OVERLAP_SURFACES: frozenset[str] = frozenset(
     {
-        "encore",
-        "安可",
-        "echo",
-        "echoes",
-        "tuner",
-        "tuners",
-        "forte",
-        "intro",
-        "outro",
-        "liberation",
-        "resonance",
+        "encore", "安可", "echo", "echoes", "tuner", "tuners",
+        "forte", "intro", "outro", "liberation", "resonance",
     }
 )
 _AMBIGUOUS_REFERENCE_ORIGINS: frozenset[str] = frozenset(
@@ -336,14 +324,17 @@ _AMBIGUOUS_REFERENCE_ORIGINS: frozenset[str] = frozenset(
 )
 _AMBIGUOUS_REFERENCE_REASONS: frozenset[str] = frozenset(
     {
-        "single_char_name_mention",
-        "ambiguous_alternative",
-        "soft_casing",
-        "local_skill_action",
-        "reference_only",
-        "ordinary_word_overlap",
+        "single_char_name_mention", "ambiguous_alternative", "soft_casing",
+        "local_skill_action", "reference_only", "ordinary_word_overlap",
     }
 )
+_HIGH_EFFORT_MODES: frozenset[str] = frozenset({"medium", "high", "xhigh", "max", "ultra"})
+_CONTEXT_SIGNAL_WEIGHTS: dict[str, int] = {
+    "context_precedents": 2,
+    "context_before": 1,
+    "context_document_anchor": 1,
+    "context_user_glossary": 1,
+}
 _CLAUSE_MARKER_RE = re.compile(r"[，,；;：:（）()「」『』“”\"？?！!—]|--")
 _SENTENCE_END_RE = re.compile(r"[。！？.!?]+")
 
@@ -514,15 +505,10 @@ def analyze_term_planning(
 
     candidate_surfaces_map: dict[str, None] = {}
     collisions_map: dict[str, None] = {}
-    for item in ambiguous_items:
+    for item in (*ambiguous_items, *(c for c in contextual if c.category in CONTEXTUAL_REFERENCE_CATEGORIES)):
         candidate_surfaces_map.setdefault(item.source, None)
         if item.source.casefold() in locked_cf:
             collisions_map.setdefault(item.source, None)
-    for item in contextual:
-        if item.category in CONTEXTUAL_REFERENCE_CATEGORIES:
-            candidate_surfaces_map.setdefault(item.source, None)
-            if item.source.casefold() in locked_cf:
-                collisions_map.setdefault(item.source, None)
 
     return TermPlanningMetadata(
         deterministic_locks=tuple(locks),
@@ -544,14 +530,7 @@ def _remap_occurrence_for_edits(
     end_shift = sum(delta for _s, edit_end, delta in edits if edit_end <= occ.model_end)
     if start_shift == 0 and end_shift == 0:
         return occ
-    return TermOccurrence(
-        start=occ.start,
-        end=occ.end,
-        matched_text=occ.matched_text,
-        segment_index=occ.segment_index,
-        model_start=occ.model_start + start_shift,
-        model_end=occ.model_end + end_shift,
-    )
+    return replace(occ, model_start=occ.model_start + start_shift, model_end=occ.model_end + end_shift)
 
 
 def _remap_reference_for_edits(
@@ -561,17 +540,7 @@ def _remap_reference_for_edits(
     if not edits or not ref.occurrences:
         return ref
     remapped = tuple(_remap_occurrence_for_edits(occ, edits) for occ in ref.occurrences)
-    if remapped == ref.occurrences:
-        return ref
-    return TermReference(
-        source=ref.source,
-        zh=ref.zh,
-        en=ref.en,
-        category=ref.category,
-        occurrences=remapped,
-        origin=ref.origin,
-        reason=ref.reason,
-    )
+    return ref if remapped == ref.occurrences else replace(ref, occurrences=remapped)
 
 
 def _remap_ambiguous_for_edits(
@@ -581,16 +550,7 @@ def _remap_ambiguous_for_edits(
     if not edits:
         return mention
     remapped = _remap_occurrence_for_edits(mention.occurrence, edits)
-    if remapped == mention.occurrence:
-        return mention
-    return AmbiguousMention(
-        source=mention.source,
-        zh=mention.zh,
-        en=mention.en,
-        category=mention.category,
-        occurrence=remapped,
-        evaluation=mention.evaluation,
-    )
+    return mention if remapped == mention.occurrence else replace(mention, occurrence=remapped)
 
 
 def demote_ambiguous_locks_with_mentions(
@@ -730,21 +690,9 @@ class ReasoningComplexitySignals:
     reasons: tuple[str, ...]
 
     def to_metadata_dict(self) -> dict[str, Any]:
-        return {
-            "direction": self.direction,
-            "char_count": self.char_count,
-            "paragraph_count": self.paragraph_count,
-            "lock_count": self.lock_count,
-            "reference_count": self.reference_count,
-            "ambiguous_candidate_count": self.ambiguous_candidate_count,
-            "competing_sense_count": self.competing_sense_count,
-            "has_multi_segment_context": self.has_multi_segment_context,
-            "context_signal_count": self.context_signal_count,
-            "clause_marker_count": self.clause_marker_count,
-            "max_paragraph_chars": self.max_paragraph_chars,
-            "complexity_score": self.complexity_score,
-            "reasons": list(self.reasons),
-        }
+        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        out["reasons"] = list(self.reasons)
+        return out
 
 
 @dataclass(frozen=True)
@@ -846,14 +794,7 @@ def extract_reasoning_complexity_signals(
 
     if context_reasons:
         reasons.extend(context_reasons)
-        if "context_precedents" in context_reasons:
-            score += 2
-        if "context_before" in context_reasons:
-            score += 1
-        if "context_document_anchor" in context_reasons:
-            score += 1
-        if "context_user_glossary" in context_reasons:
-            score += 1
+        score += sum(_CONTEXT_SIGNAL_WEIGHTS.get(r, 0) for r in context_reasons)
 
     # Complex syntax / dense prose: multi-clause sentences or long dense
     # paragraphs with rich punctuation/dialogue structure (not short repeating
@@ -890,6 +831,16 @@ def extract_reasoning_complexity_signals(
     )
 
 
+def _effective_window_seconds(
+    timeout_seconds: float, remaining_budget_seconds: float | None
+) -> float:
+    return (
+        float(timeout_seconds)
+        if remaining_budget_seconds is None
+        else min(float(timeout_seconds), float(remaining_budget_seconds))
+    )
+
+
 def select_auto_thinking_decision(
     prepared_text: str,
     *,
@@ -918,58 +869,38 @@ def select_auto_thinking_decision(
     decision_reasons: list[str] = list(signals.reasons)
 
     # Hard latency / shape guards (measured timeout-prone shapes stay disabled).
-    if lock_count >= lock_limit:
-        decision_reasons.append("lock_density_guard")
-        return ReasoningDecision(
-            configured_mode=TRANSLATION_THINKING_AUTO,
-            requested_effort="disabled",
-            ceiling_effort=ceiling,
-            signals=signals,
-            reasons=tuple(decision_reasons),
-            capped_by_timeout_or_budget=True,
+    guard_reason = (
+        "lock_density_guard"
+        if lock_count >= lock_limit
+        else (
+            "paragraph_limit_guard"
+            if signals.paragraph_count >= paragraph_limit
+            else (
+                "scalar_limit_guard"
+                if not to_chinese and signals.char_count > zh_en_scalar_limit
+                else None
+            )
         )
-    if signals.paragraph_count >= paragraph_limit:
-        decision_reasons.append("paragraph_limit_guard")
-        return ReasoningDecision(
-            configured_mode=TRANSLATION_THINKING_AUTO,
-            requested_effort="disabled",
-            ceiling_effort=ceiling,
-            signals=signals,
-            reasons=tuple(decision_reasons),
-            capped_by_timeout_or_budget=True,
-        )
-    if not to_chinese and signals.char_count > zh_en_scalar_limit:
-        decision_reasons.append("scalar_limit_guard")
-        return ReasoningDecision(
-            configured_mode=TRANSLATION_THINKING_AUTO,
-            requested_effort="disabled",
-            ceiling_effort=ceiling,
-            signals=signals,
-            reasons=tuple(decision_reasons),
-            capped_by_timeout_or_budget=True,
-        )
-
-    # Semantic complexity tiering: move beyond disabled/low when disambiguation,
-    # multi-segment context, or complex prose warrants deeper reasoning.
-    if signals.complexity_score >= 5:
-        target: ConcreteThinkingMode = "max"
-    elif signals.complexity_score >= 2:
-        target = "high"
-    else:
-        target = "low"
-
-    capped_by_timeout = False
-    effective_window = (
-        float(timeout_seconds)
-        if remaining_budget_seconds is None
-        else min(float(timeout_seconds), float(remaining_budget_seconds))
     )
-    if effective_window < float(high_min_timeout_seconds) and target in (
-        "medium",
-        "high",
-        "xhigh",
-        "max",
-        "ultra",
+    if guard_reason is not None:
+        decision_reasons.append(guard_reason)
+        return ReasoningDecision(
+            configured_mode=TRANSLATION_THINKING_AUTO,
+            requested_effort="disabled",
+            ceiling_effort=ceiling,
+            signals=signals,
+            reasons=tuple(decision_reasons),
+            capped_by_timeout_or_budget=True,
+        )
+
+    target: ConcreteThinkingMode = (
+        "max" if signals.complexity_score >= 5 else ("high" if signals.complexity_score >= 2 else "low")
+    )
+    capped_by_timeout = False
+    if (
+        _effective_window_seconds(timeout_seconds, remaining_budget_seconds)
+        < float(high_min_timeout_seconds)
+        and target in _HIGH_EFFORT_MODES
     ):
         target = "low"
         capped_by_timeout = True
@@ -1302,14 +1233,11 @@ class RequestPolicy:
         bounded_mode, _ = clamp_effort_to_ceiling(
             initial_thinking_mode, self.auto_reasoning_ceiling
         )
-        effective_window = (
-            float(self.timeout_seconds)
-            if remaining_budget_seconds is None
-            else min(float(self.timeout_seconds), float(remaining_budget_seconds))
-        )
-        if effective_window < float(
-            self.auto_high_min_timeout_seconds
-        ) and bounded_mode in ("medium", "high", "xhigh", "max", "ultra"):
+        if (
+            _effective_window_seconds(self.timeout_seconds, remaining_budget_seconds)
+            < float(self.auto_high_min_timeout_seconds)
+            and bounded_mode in _HIGH_EFFORT_MODES
+        ):
             bounded_mode, _ = clamp_effort_to_ceiling("low", self.auto_reasoning_ceiling)
         return bounded_mode
 
@@ -1369,6 +1297,18 @@ class RequestPolicy:
             )
         return payload
 
+    def _auto_bound_identity_fields(self) -> dict[str, Any]:
+        return {
+            "auto_lock_limit": self.auto_lock_limit,
+            "auto_paragraph_limit": self.auto_paragraph_limit,
+            "timeout_fallback_min_remaining_seconds": float(
+                self.timeout_fallback_min_remaining_seconds
+            ),
+            "timeout_fallback_timeout_seconds": float(
+                self.timeout_fallback_timeout_seconds
+            ),
+        }
+
     def _base_identity_dict(self, *, to_chinese: bool | None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "timeout_seconds": float(self.timeout_seconds),
@@ -1382,69 +1322,31 @@ class RequestPolicy:
         }
         if to_chinese is None:
             payload.update(
-                {
-                    "configured_thinking_zh_en": self.configured_mode(
-                        to_chinese=False
-                    ),
-                    "configured_thinking_en_zh": self.configured_thinking_en_zh,
-                    "en_zh_protocol": self.en_zh_protocol,
-                    "auto_lock_limit": self.auto_lock_limit,
-                    "auto_paragraph_limit": self.auto_paragraph_limit,
-                    "timeout_fallback_min_remaining_seconds": float(
-                        self.timeout_fallback_min_remaining_seconds
-                    ),
-                    "timeout_fallback_timeout_seconds": float(
-                        self.timeout_fallback_timeout_seconds
-                    ),
-                }
+                configured_thinking_zh_en=self.configured_mode(to_chinese=False),
+                configured_thinking_en_zh=self.configured_thinking_en_zh,
+                en_zh_protocol=self.en_zh_protocol,
+                **self._auto_bound_identity_fields(),
             )
-            self._add_zh_en_auto_identity(payload)
-            return payload
-        if to_chinese:
+            if self.zh_en_auto_thinking:
+                payload["zh_en_auto_scalar_limit"] = self.zh_en_auto_scalar_limit
+        elif to_chinese:
             payload.update(
-                {
-                    "direction": "en->zh",
-                    "configured_thinking": self.configured_thinking_en_zh,
-                    "en_zh_protocol": self.en_zh_protocol,
-                    "auto_lock_limit": self.auto_lock_limit,
-                    "auto_paragraph_limit": self.auto_paragraph_limit,
-                    "timeout_fallback_min_remaining_seconds": float(
-                        self.timeout_fallback_min_remaining_seconds
-                    ),
-                    "timeout_fallback_timeout_seconds": float(
-                        self.timeout_fallback_timeout_seconds
-                    ),
-                }
+                direction="en->zh",
+                configured_thinking=self.configured_thinking_en_zh,
+                en_zh_protocol=self.en_zh_protocol,
+                **self._auto_bound_identity_fields(),
             )
-            return payload
-        payload.update(
-            {
-                "direction": "zh->en",
-                "configured_thinking": self.configured_mode(to_chinese=False),
-            }
-        )
-        self._add_zh_en_auto_identity(payload)
+        else:
+            payload.update(
+                direction="zh->en",
+                configured_thinking=self.configured_mode(to_chinese=False),
+            )
+            if self.zh_en_auto_thinking:
+                payload.update(
+                    zh_en_auto_scalar_limit=self.zh_en_auto_scalar_limit,
+                    **self._auto_bound_identity_fields(),
+                )
         return payload
-
-    def _add_zh_en_auto_identity(self, payload: dict[str, Any]) -> None:
-        """Add the `zh->en` `auto` bounds, but only while `auto` is configured.
-
-        Absent for every other mode, so a `disabled` or `omit` Chinese-to-English
-        operation identity keeps exactly the payload it had before `auto`
-        existed. When `auto` is configured the bounds are part of the decision,
-        so they belong in the identity: changing one changes the operation.
-        """
-        if not self.zh_en_auto_thinking:
-            return
-        payload["auto_lock_limit"] = self.auto_lock_limit
-        payload["auto_paragraph_limit"] = self.auto_paragraph_limit
-        payload["zh_en_auto_scalar_limit"] = self.zh_en_auto_scalar_limit
-        payload["timeout_fallback_min_remaining_seconds"] = float(
-            self.timeout_fallback_min_remaining_seconds
-        )
-        payload["timeout_fallback_timeout_seconds"] = float(
-            self.timeout_fallback_timeout_seconds
-        )
 
 
 def resolve_request_policy_from_env(
@@ -1508,15 +1410,15 @@ class OperationExecutionBudget:
     )
 
     def __post_init__(self) -> None:
-        if self.max_total_calls is not None and self.max_total_calls < 0:
-            raise ValueError("max_total_calls must be non-negative")
-        if self.max_corrective_calls < 0:
-            raise ValueError("max_corrective_calls must be non-negative")
-        if self.max_corrective_calls_per_segment < 0:
-            raise ValueError("max_corrective_calls_per_segment must be non-negative")
+        for name, value in (
+            ("max_total_calls", self.max_total_calls),
+            ("max_corrective_calls", self.max_corrective_calls),
+            ("max_corrective_calls_per_segment", self.max_corrective_calls_per_segment),
+            ("timeout_seconds", self.timeout_seconds),
+        ):
+            if value is not None and float(value) < 0:
+                raise ValueError(f"{name} must be non-negative")
         if self.timeout_seconds is not None:
-            if float(self.timeout_seconds) < 0:
-                raise ValueError("timeout_seconds must be non-negative")
             self._deadline_at = self.clock() + float(self.timeout_seconds)
 
     @classmethod
@@ -1629,15 +1531,18 @@ class OperationExecutionBudget:
                 reason="timeout",
             )
 
-    def check_can_continue(self) -> None:
-        """Raise ``LLMTranslationError`` if cancelled, timed out, or out of calls."""
-        self._check_unbudgeted_stops()
+    def _require_call_slot(self) -> None:
         if not self.can_start_call:
             request_trace.note_budget_exhausted()
             raise llm_transport.LLMTranslationError(
                 llm_transport.TRANSLATION_UNAVAILABLE_NOTICE,
                 reason="operation_budget",
             )
+
+    def check_can_continue(self) -> None:
+        """Raise ``LLMTranslationError`` if cancelled, timed out, or out of calls."""
+        self._check_unbudgeted_stops()
+        self._require_call_slot()
 
     def consume_corrective_call(self) -> None:
         if not self.can_use_corrective_call:
@@ -1685,12 +1590,7 @@ class OperationExecutionBudget:
         self._check_unbudgeted_stops()
         if self._in_attempt_depth > 0:
             return
-        if not self.can_start_call:
-            request_trace.note_budget_exhausted()
-            raise llm_transport.LLMTranslationError(
-                llm_transport.TRANSLATION_UNAVAILABLE_NOTICE,
-                reason="operation_budget",
-            )
+        self._require_call_slot()
         self.calls_used += 1
 
     @contextmanager
@@ -1806,21 +1706,12 @@ class TranslationPlan:
             and new_ambiguous == self.ambiguous
         ):
             return self
-        return TranslationPlan(
-            source_text=self.source_text,
-            prepared_text=self.prepared_text,
+        return replace(
+            self,
             locked_text=new_text,
             locks=new_locks,
             references=new_refs,
-            to_chinese=self.to_chinese,
-            html_mode=self.html_mode,
-            context=self.context,
-            dictionary_identity=self.dictionary_identity,
-            matcher_revision=self.matcher_revision,
-            prompt_templates=self.prompt_templates,
             ambiguous=new_ambiguous,
-            domain_knowledge_candidates=self.domain_knowledge_candidates,
-            knowledge_revision=self.knowledge_revision,
         )
 
 
@@ -2246,41 +2137,31 @@ def build_translation_prompt(
     if prompt_suffix:
         system_content += prompt_suffix
 
-    rendered_items: list[PromptReferenceRecord] = []
-    for lock in plan.locks:
-        source = lock[lock_source_index]
-        rendered_items.append(
+    rendered_items: list[PromptReferenceRecord] = [
+        *(
             PromptReferenceRecord(
-                kind="locked_term",
-                source=source,
-                zh=lock[1],
-                en=lock[2],
+                kind="locked_term", source=lock[lock_source_index], zh=lock[1], en=lock[2]
             )
-        )
-    for ref in (*rendered_global_refs, *rendered_scoped_refs):
-        rendered_items.append(
+            for lock in plan.locks
+        ),
+        *(
             PromptReferenceRecord(
                 kind="dictionary_reference",
-                source=ref.source,
-                zh=ref.zh,
-                en=ref.en,
-                category=ref.category,
+                source=ref.source, zh=ref.zh, en=ref.en, category=ref.category,
             )
-        )
-    for candidate in selected_kb:
-        rendered_items.append(
+            for ref in (*rendered_global_refs, *rendered_scoped_refs)
+        ),
+        *(
             PromptReferenceRecord(
                 kind="domain_knowledge",
-                source=candidate.source_surface,
-                zh=candidate.zh,
-                en=candidate.en,
-                entity_id=candidate.entity_id,
-                entity_type=candidate.entity_type,
-                trust_tier=candidate.trust_tier,
-                retrieval_channel=candidate.retrieval_channel,
-                gloss=candidate.context_gloss or None,
+                source=cand.source_surface, zh=cand.zh, en=cand.en,
+                entity_id=cand.entity_id, entity_type=cand.entity_type,
+                trust_tier=cand.trust_tier, retrieval_channel=cand.retrieval_channel,
+                gloss=cand.context_gloss or None,
             )
-        )
+            for cand in selected_kb
+        ),
+    ]
 
     effective_kb_revision: str | None = None
     if plan.knowledge_revision is not None and selected_kb and plan.domain_knowledge_candidates:
@@ -2352,24 +2233,9 @@ class RequestIdentity:
         return not self.has_random_locks
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "model": self.model,
-            "direction": self.direction,
-            "thinking_mode": self.thinking_mode,
-            "thinking_wire": self.thinking_wire,
-            "extra_body": self.extra_body,
-            "timeout_seconds": self.timeout_seconds,
-            "system_prompt_sha256": self.system_prompt_sha256,
-            "user_prompt_sha256": self.user_prompt_sha256,
-            "payload_sha256": self.payload_sha256,
-            "normalized_system_prompt_sha256": self.normalized_system_prompt_sha256,
-            "normalized_user_prompt_sha256": self.normalized_user_prompt_sha256,
-            "normalized_payload_sha256": self.normalized_payload_sha256,
-            "has_random_locks": self.has_random_locks,
-            "exact_reuse_allowed": self.exact_reuse_allowed,
-            "request_sha256": self.request_sha256,
-            "normalized_request_sha256": self.normalized_request_sha256,
-        }
+        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        out["exact_reuse_allowed"] = self.exact_reuse_allowed
+        return out
 
 
 @dataclass(frozen=True)
@@ -2396,16 +2262,9 @@ class OperationIdentity:
     operation_sha256: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "request": self.request.to_dict(),
-            "policy_sha256": self.policy_sha256,
-            "provider_profile_sha256": self.provider_profile_sha256,
-            "dictionary_identity": self.dictionary_identity,
-            "matcher_revision": self.matcher_revision,
-            "postprocess_version": self.postprocess_version,
-            "corrective_prompt_sha256": self.corrective_prompt_sha256,
-            "operation_sha256": self.operation_sha256,
-        }
+        out = {f.name: getattr(self, f.name) for f in fields(self)}
+        out["request"] = self.request.to_dict()
+        return out
 
 
 @dataclass(frozen=True)
@@ -2443,20 +2302,25 @@ class TranslationRequestSpec:
             else self.requested_effort
         )
 
-    def call_metadata(
-        self, *, effective_timeout_seconds: float | None = None
-    ) -> llm_transport.LlmCallMetadata:
-        """Build non-sensitive transport metadata for ``llm_transport`` observers."""
-        timeout_val = (
+    def _effective_timeout(
+        self, effective_timeout_seconds: float | None
+    ) -> float | None:
+        val = (
             self.timeout_seconds
             if self.timeout_seconds is not None
             else effective_timeout_seconds
         )
+        return float(val) if val is not None else None
+
+    def call_metadata(
+        self, *, effective_timeout_seconds: float | None = None
+    ) -> llm_transport.LlmCallMetadata:
+        """Build non-sensitive transport metadata for ``llm_transport`` observers."""
         return llm_transport.LlmCallMetadata(
             requested_effort=self.resolved_requested_effort,
             effective_effort=self.effective_effort,
             provider_profile=self.provider_profile_name,
-            timeout_seconds=float(timeout_val) if timeout_val is not None else None,
+            timeout_seconds=self._effective_timeout(effective_timeout_seconds),
             effort_omitted=self.effort_omitted,
             effort_passthrough=self.effort_passthrough,
             attempt_kind=self.attempt_kind,
@@ -2471,11 +2335,6 @@ class TranslationRequestSpec:
         cancel_reason: str | None = None,
     ) -> dict[str, Any]:
         """Non-sensitive request planning/execution metadata for offline analysis."""
-        timeout_val = (
-            self.timeout_seconds
-            if self.timeout_seconds is not None
-            else effective_timeout_seconds
-        )
         safe_cancel_reason = (
             None
             if cancel_reason is None
@@ -2494,7 +2353,7 @@ class TranslationRequestSpec:
             "effort_omitted": self.effort_omitted,
             "effort_passthrough": self.effort_passthrough,
             "provider_profile": redact_provider_profile_name(self.provider_profile_name),
-            "timeout_seconds": float(timeout_val) if timeout_val is not None else None,
+            "timeout_seconds": self._effective_timeout(effective_timeout_seconds),
             "cancelled": cancelled,
             "cancel_reason": safe_cancel_reason,
             "reasoning_decision": (
@@ -2557,48 +2416,17 @@ class TranslationRequestSpec:
         """Compute the wire request identity (distinguishing normalized vs exact)."""
         wire = self.wire_payload()
         norm_wire = self.normalized_wire_payload()
-        sys_text = self.system_prompt
-        usr_text = self.user_prompt
-        norm_sys_text = normalize_term_placeholders(sys_text)
-        norm_usr_text = normalize_term_placeholders(usr_text)
-        effective_timeout = (
-            self.timeout_seconds
-            if self.timeout_seconds is not None
-            else effective_timeout_seconds
-        )
-        timeout_value = (
-            float(effective_timeout) if effective_timeout is not None else None
-        )
-        sys_sha = sha256_text(sys_text)
-        usr_sha = sha256_text(usr_text)
+        sys_text, usr_text = self.system_prompt, self.user_prompt
+        timeout_value = self._effective_timeout(effective_timeout_seconds)
         payload_sha = sha256_bytes(canonical_json(wire))
-        norm_sys_sha = sha256_text(norm_sys_text)
-        norm_usr_sha = sha256_text(norm_usr_text)
         norm_payload_sha = sha256_bytes(canonical_json(norm_wire))
-        request_sha = sha256_bytes(
-            canonical_json(
-                {
-                    "purpose": self.purpose,
-                    "attempt_kind": self.attempt_kind,
-                    "direction": self.direction,
-                    "thinking_mode": self.thinking_mode,
-                    "timeout_seconds": timeout_value,
-                    "payload_sha256": payload_sha,
-                }
-            )
-        )
-        norm_request_sha = sha256_bytes(
-            canonical_json(
-                {
-                    "purpose": self.purpose,
-                    "attempt_kind": self.attempt_kind,
-                    "direction": self.direction,
-                    "thinking_mode": self.thinking_mode,
-                    "timeout_seconds": timeout_value,
-                    "payload_sha256": norm_payload_sha,
-                }
-            )
-        )
+        base_envelope: dict[str, Any] = {
+            "purpose": self.purpose,
+            "attempt_kind": self.attempt_kind,
+            "direction": self.direction,
+            "thinking_mode": self.thinking_mode,
+            "timeout_seconds": timeout_value,
+        }
         return RequestIdentity(
             model=self.model,
             direction=self.direction,
@@ -2606,15 +2434,17 @@ class TranslationRequestSpec:
             thinking_wire=wire.get("thinking", "omitted"),
             extra_body=dict(self.extra_body),
             timeout_seconds=timeout_value,
-            system_prompt_sha256=sys_sha,
-            user_prompt_sha256=usr_sha,
+            system_prompt_sha256=sha256_text(sys_text),
+            user_prompt_sha256=sha256_text(usr_text),
             payload_sha256=payload_sha,
-            normalized_system_prompt_sha256=norm_sys_sha,
-            normalized_user_prompt_sha256=norm_usr_sha,
+            normalized_system_prompt_sha256=sha256_text(normalize_term_placeholders(sys_text)),
+            normalized_user_prompt_sha256=sha256_text(normalize_term_placeholders(usr_text)),
             normalized_payload_sha256=norm_payload_sha,
             has_random_locks=self.has_random_locks,
-            request_sha256=request_sha,
-            normalized_request_sha256=norm_request_sha,
+            request_sha256=sha256_bytes(canonical_json({**base_envelope, "payload_sha256": payload_sha})),
+            normalized_request_sha256=sha256_bytes(
+                canonical_json({**base_envelope, "payload_sha256": norm_payload_sha})
+            ),
         )
 
     def operation_identity(

@@ -31,11 +31,7 @@ TrustTier = Literal[
     "community_curated",
 ]
 TRUST_TIERS: frozenset[str] = frozenset(
-    {
-        "official_authoritative",
-        "official_derived",
-        "community_curated",
-    }
+    {"official_authoritative", "official_derived", "community_curated"}
 )
 _TRUST_TIER_PRIORITY: dict[str, int] = {
     "official_authoritative": 0,
@@ -51,13 +47,7 @@ RetrievalChannel = Literal[
     "graph_neighbor",
 ]
 RETRIEVAL_CHANNELS: frozenset[str] = frozenset(
-    {
-        "lexical_alias",
-        "short_ngram",
-        "fts5_trigram",
-        "dense_semantic",
-        "graph_neighbor",
-    }
+    {"lexical_alias", "short_ngram", "fts5_trigram", "dense_semantic", "graph_neighbor"}
 )
 
 EvidenceTier = Literal[
@@ -69,14 +59,7 @@ EvidenceTier = Literal[
     "dense_semantic",
 ]
 EVIDENCE_TIERS: frozenset[str] = frozenset(
-    {
-        "exact_surface",
-        "exact_alias",
-        "partial_surface",
-        "gloss",
-        "graph_neighbor",
-        "dense_semantic",
-    }
+    {"exact_surface", "exact_alias", "partial_surface", "gloss", "graph_neighbor", "dense_semantic"}
 )
 
 KnowledgeDecisionReason = Literal[
@@ -104,18 +87,8 @@ _SINGLE_LATIN_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z'-]*$")
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
 ORDINARY_ENGLISH_OVERLAP_WORDS: frozenset[str] = frozenset(
     {
-        "encore",
-        "echo",
-        "echoes",
-        "tuner",
-        "tuners",
-        "forte",
-        "intro",
-        "outro",
-        "liberation",
-        "resonance",
-        "rover",
-        "core",
+        "encore", "echo", "echoes", "tuner", "tuners", "forte",
+        "intro", "outro", "liberation", "resonance", "rover", "core",
     }
 )
 
@@ -129,67 +102,16 @@ ORDINARY_ENGLISH_OVERLAP_WORDS: frozenset[str] = frozenset(
 # the ambiguity is a property of the English word, not of the entity it hits.
 HOMOGRAPH_ENGLISH_WORDS: frozenset[str] = ORDINARY_ENGLISH_OVERLAP_WORDS | frozenset(
     {
-        "adjacent",
-        "augment",
-        "avalanche",
-        "bank",
-        "beyond",
-        "blaze",
-        "blossom",
-        "blueprint",
-        "bravo",
-        "cadence",
-        "cadenza",
-        "canyons",
-        "carnevale",
-        "celestial",
-        "channel",
-        "chimera",
-        "compassion",
-        "concentration",
-        "consensus",
-        "convergent",
-        "conviction",
-        "counter",
-        "cruise",
-        "crusade",
-        "currie",
-        "cube",
-        "discipline",
-        "discord",
-        "exchange",
-        "focus",
-        "foyer",
-        "glacier",
-        "imagination",
-        "luck",
-        "mist",
-        "montage",
-        "order",
-        "overture",
-        "photo",
-        "play",
-        "presence",
-        "remove",
-        "resolution",
-        "speed",
-        "sql",
-        "star",
-        "stars",
-        "tcp",
-        "team",
-        "tempest",
-        "thunderbolt",
-        "trace",
-        "tragicomedy",
-        "triumph",
-        "type",
-        "unity",
-        "upgrade",
-        "variation",
-        "veteran",
-        "zeal",
-        "zoom",
+        "adjacent", "augment", "avalanche", "bank", "beyond", "blaze", "blossom",
+        "blueprint", "bravo", "cadence", "cadenza", "canyons", "carnevale",
+        "celestial", "channel", "chimera", "compassion", "concentration",
+        "consensus", "convergent", "conviction", "counter", "cruise", "crusade",
+        "currie", "cube", "discipline", "discord", "exchange", "focus", "foyer",
+        "glacier", "imagination", "luck", "mist", "montage", "order", "overture",
+        "photo", "play", "presence", "remove", "resolution", "speed", "sql",
+        "star", "stars", "tcp", "team", "tempest", "thunderbolt", "trace",
+        "tragicomedy", "triumph", "type", "unity", "upgrade", "variation",
+        "veteran", "zeal", "zoom",
     }
 )
 
@@ -209,58 +131,13 @@ _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
 # gacha/client/cross-game system words such as 抽卡/保底/星声/体力/帧率/手柄/
 # 原神/星铁/pity/banner/PS5/DLSS/UID/Waveplate/Tuner/Sealed Tube/Sonance Casket).
 _WUWA_DOMAIN_CJK_TERMS: tuple[str, ...] = (
-    "声骸",
-    "共鸣者",
-    "共鸣技能",
-    "共鸣解放",
-    "共鸣回路",
-    "共鸣效率",
-    "共鸣链",
-    "协奏",
-    "变奏技能",
-    "延奏技能",
-    "专武",
-    "配队",
-    "合轴",
-    "声骸套",
-    "主C",
-    "副C",
-    "逆境深塔",
-    "深塔",
-    "衍射",
-    "湮灭",
-    "热熔",
-    "冷凝",
-    "导电",
-    "气动",
-    "光噪",
-    "风蚀",
-    "残象",
-    "无音区",
-    "鸣潮",
-    "音感仪",
-    "长刃",
-    "迅刀",
-    "佩枪",
-    "臂铠",
-    "漂泊者",
-    "黑海岸",
-    "瑝珑",
-    "今州",
-    "黎那汐塔",
-    "拉古那",
-    "七丘",
-    "乘霄山",
-    "索拉里斯",
-    "岁主",
-    "鸣式",
-    "悲鸣",
-    "声痕",
-    "令尹",
-    "轮切",
-    "速切",
-    "协同攻击",
-    "伤害加深",
+    "声骸", "共鸣者", "共鸣技能", "共鸣解放", "共鸣回路", "共鸣效率", "共鸣链",
+    "协奏", "变奏技能", "延奏技能", "专武", "配队", "合轴", "声骸套", "主C", "副C",
+    "逆境深塔", "深塔", "衍射", "湮灭", "热熔", "冷凝", "导电", "气动", "光噪",
+    "风蚀", "残象", "无音区", "鸣潮", "音感仪", "长刃", "迅刀", "佩枪", "臂铠",
+    "漂泊者", "黑海岸", "瑝珑", "今州", "黎那汐塔", "拉古那", "七丘", "乘霄山",
+    "索拉里斯", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
+    "协同攻击", "伤害加深",
 )
 _WUWA_DOMAIN_LATIN_PHRASE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:"
@@ -272,30 +149,10 @@ _WUWA_DOMAIN_LATIN_PHRASE_RE = re.compile(
 )
 _WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
     {
-        "resonator",
-        "resonators",
-        "sonata",
-        "rectifier",
-        "rectifiers",
-        "broadblade",
-        "broadblades",
-        "gauntlets",
-        "havoc",
-        "spectro",
-        "glacio",
-        "electro",
-        "aero",
-        "tacet",
-        "frazzle",
-        "wuwa",
-        "wuthering",
-        "solaris",
-        "huanglong",
-        "jinzhou",
-        "rinascita",
-        "ragunna",
-        "concerto",
-        "overworld",
+        "resonator", "resonators", "sonata", "rectifier", "rectifiers",
+        "broadblade", "broadblades", "gauntlets", "havoc", "spectro", "glacio",
+        "electro", "aero", "tacet", "frazzle", "wuwa", "wuthering", "solaris",
+        "huanglong", "jinzhou", "rinascita", "ragunna", "concerto", "overworld",
         "tds",
     }
 )
@@ -307,29 +164,11 @@ _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY: frozenset[str] = frozenset(
 # but should not count as in-KB game lore context for admitting unrelated hits.
 _OUT_OF_KB_SYSTEM_SURFACES: frozenset[str] = frozenset(
     {
-        "astrite",
-        "astrites",
-        "convene",
-        "waveplate",
-        "waveplates",
-        "crystal solvent",
-        "sealed tube",
-        "sealed tubes",
-        "tuner",
-        "tuners",
-        "sonance casket",
-        "sonance caskets",
-        "union level",
-        "data bank",
-        "星声",
-        "唤取",
-        "结晶波片",
-        "密音筒",
-        "调谐器",
-        "声匣",
-        "联觉等级",
-        "数据坞",
-        "先约电台",
+        "astrite", "astrites", "convene", "waveplate", "waveplates",
+        "crystal solvent", "sealed tube", "sealed tubes", "tuner", "tuners",
+        "sonance casket", "sonance caskets", "union level", "data bank",
+        "星声", "唤取", "结晶波片", "密音筒", "调谐器", "声匣", "联觉等级",
+        "数据坞", "先约电台",
     }
 )
 
@@ -364,35 +203,25 @@ class DomainKnowledgeCandidate:
 
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:
-            raise ValueError(
-                "DomainKnowledgeCandidate.lock_eligible must always be False"
-            )
+            raise ValueError("DomainKnowledgeCandidate.lock_eligible must always be False")
         if not self.entity_id or not self.source_surface:
             raise ValueError("entity_id and source_surface must be non-empty")
-        if self.trust_tier not in TRUST_TIERS:
-            raise ValueError(f"unsupported trust_tier: {self.trust_tier!r}")
-        if self.retrieval_channel not in RETRIEVAL_CHANNELS:
-            raise ValueError(
-                f"unsupported retrieval_channel: {self.retrieval_channel!r}"
-            )
-        if self.evidence_tier not in EVIDENCE_TIERS:
-            raise ValueError(f"unsupported evidence_tier: {self.evidence_tier!r}")
+        for field_name, value, allowed in (
+            ("trust_tier", self.trust_tier, TRUST_TIERS),
+            ("retrieval_channel", self.retrieval_channel, RETRIEVAL_CHANNELS),
+            ("evidence_tier", self.evidence_tier, EVIDENCE_TIERS),
+        ):
+            if value not in allowed:
+                raise ValueError(f"unsupported {field_name}: {value!r}")
         if not 0.0 <= float(self.surface_coverage) <= 1.0:
-            raise ValueError(
-                f"surface_coverage must be in [0.0, 1.0]: {self.surface_coverage!r}"
-            )
-        if self.matched_char_len < 0:
-            raise ValueError(
-                f"matched_char_len must be non-negative: {self.matched_char_len!r}"
-            )
-        if self.matched_probe_count < 0:
-            raise ValueError(
-                f"matched_probe_count must be non-negative: {self.matched_probe_count!r}"
-            )
-        if self.graph_anchor_count < 0:
-            raise ValueError(
-                f"graph_anchor_count must be non-negative: {self.graph_anchor_count!r}"
-            )
+            raise ValueError(f"surface_coverage must be in [0.0, 1.0]: {self.surface_coverage!r}")
+        for field_name, count in (
+            ("matched_char_len", self.matched_char_len),
+            ("matched_probe_count", self.matched_probe_count),
+            ("graph_anchor_count", self.graph_anchor_count),
+        ):
+            if count < 0:
+                raise ValueError(f"{field_name} must be non-negative: {count!r}")
         for start, end in self.matched_source_spans:
             if start < 0 or end <= start:
                 raise ValueError(f"invalid matched_source_span: {(start, end)!r}")
@@ -492,25 +321,10 @@ def is_rejected_lowercase_single_latin_candidate(
             if not _is_span_covered(span, occ_list)
         ]
 
-    if check_spans:
-        # Require at least one uncovered matched span to carry an uppercase
-        # letter (matching proper-noun / title-cased game terminology).
-        return not any(
-            any(ch.isupper() for ch in text[start:end]) for start, end in check_spans
-        )
-
-    # No direct surface span matched in text (e.g. gloss-only FTS5 hit for a
-    # single-word Latin entity): reject unless the surface appears with
-    # uppercase somewhere uncovered in text.
-    norm_idx = build_normalized_index(text) if index is None else index
-    occ_list = [] if occupied is None else occupied
-    direct_spans = [
-        span
-        for span in find_normalized_spans(norm_idx, surf)
-        if not _is_span_covered(span, occ_list)
-    ]
+    # Require at least one uncovered matched span (or uncovered direct surface
+    # match when gloss-only) to carry an uppercase letter.
     return not any(
-        any(ch.isupper() for ch in text[start:end]) for start, end in direct_spans
+        any(ch.isupper() for ch in text[start:end]) for start, end in check_spans
     )
 
 
@@ -854,22 +668,8 @@ def _spans_are_all_lowercase_latin(
 # the wider set used to decide what counts as a content word of a surface.
 _PARTIAL_MISMATCH_STOPWORDS: frozenset[str] = frozenset(
     {
-        "a",
-        "an",
-        "and",
-        "as",
-        "at",
-        "by",
-        "for",
-        "from",
-        "in",
-        "into",
-        "of",
-        "on",
-        "or",
-        "the",
-        "to",
-        "with",
+        "a", "an", "and", "as", "at", "by", "for", "from",
+        "in", "into", "of", "on", "or", "the", "to", "with",
     }
 )
 _PARTIAL_MISMATCH_BRIDGE_WORDS: frozenset[str] = frozenset(
@@ -953,45 +753,33 @@ def _capitalized_phrase_tokens(
             return None
         token_folded = token_text.strip("'").casefold()
 
-        phrase_start = index
-        bridged = 0
-        while phrase_start > 0 and bridged <= 2:
-            prev_text, _prev_start, prev_end = tokens[phrase_start - 1]
-            if not gap_is_phrase_internal(prev_end, tokens[phrase_start][1]):
-                break
-            if _is_capitalized_content_word(prev_text):
-                phrase_start -= 1
-                bridged = 0
-                continue
-            if prev_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
-                phrase_start -= 1
-                bridged += 1
-                continue
-            break
-        while phrase_start < index and not _is_capitalized_content_word(
-            tokens[phrase_start][0]
-        ):
-            phrase_start += 1
+        def extend(step: int) -> int:
+            edge = index
+            bridged = 0
+            limit = 0 if step < 0 else len(tokens) - 1
+            while edge != limit and bridged <= 2:
+                adj_text, adj_start, adj_end = tokens[edge + step]
+                gap_ok = (
+                    gap_is_phrase_internal(adj_end, tokens[edge][1])
+                    if step < 0
+                    else gap_is_phrase_internal(tokens[edge][2], adj_start)
+                )
+                if not gap_ok:
+                    break
+                if _is_capitalized_content_word(adj_text):
+                    edge += step
+                    bridged = 0
+                elif adj_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
+                    edge += step
+                    bridged += 1
+                else:
+                    break
+            while edge != index and not _is_capitalized_content_word(tokens[edge][0]):
+                edge -= step
+            return edge
 
-        phrase_end = index
-        bridged = 0
-        while phrase_end < len(tokens) - 1 and bridged <= 2:
-            next_text, next_start, _next_end = tokens[phrase_end + 1]
-            if not gap_is_phrase_internal(tokens[phrase_end][2], next_start):
-                break
-            if _is_capitalized_content_word(next_text):
-                phrase_end += 1
-                bridged = 0
-                continue
-            if next_text.strip("'").casefold() in _PARTIAL_MISMATCH_BRIDGE_WORDS:
-                phrase_end += 1
-                bridged += 1
-                continue
-            break
-        while phrase_end > index and not _is_capitalized_content_word(
-            tokens[phrase_end][0]
-        ):
-            phrase_end -= 1
+        phrase_start = extend(-1)
+        phrase_end = extend(1)
 
         run = tokens[phrase_start : phrase_end + 1]
         if len(run) <= 1 or not any(
@@ -1075,6 +863,42 @@ def _is_isolated_single_token_partial_mismatch(
     return not (phrase_words & unmatched_content)
 
 
+def _candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
+    return candidate.requires_domain_context or is_homograph_risk_surface(
+        candidate.source_surface
+    )
+
+
+def _candidate_sort_key(
+    item: DomainKnowledgeCandidate,
+) -> tuple[float, int, str, str]:
+    return (
+        -float(item.score),
+        _TRUST_TIER_PRIORITY[item.trust_tier],
+        item.entity_id,
+        item.source_surface,
+    )
+
+
+def _fit_candidate_to_budget(
+    candidate: DomainKnowledgeCandidate, remaining: int
+) -> tuple[DomainKnowledgeCandidate, int] | None:
+    base_cost = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
+    if base_cost > remaining:
+        return None
+    full_cost = base_cost + len(candidate.context_gloss)
+    if full_cost > remaining:
+        allowed_gloss = remaining - base_cost
+        trimmed = (
+            candidate.context_gloss[:allowed_gloss].rstrip()
+            if allowed_gloss > 0
+            else ""
+        )
+        candidate = replace(candidate, context_gloss=trimmed)
+        full_cost = base_cost + len(candidate.context_gloss)
+    return candidate, full_cost
+
+
 def _evaluate_tier_admission(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -1091,15 +915,20 @@ def _evaluate_tier_admission(
         if candidate.retrieval_channel == "dense_semantic"
         else candidate.evidence_tier
     )
+    has_anchor = candidate.graph_anchor_count >= 1
+    in_bounds_fragments = [
+        text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
+    ]
 
     if tier in ("exact_surface", "exact_alias"):
-        needs_context = candidate.requires_domain_context or is_homograph_risk_surface(
-            candidate.source_surface
-        )
-        if needs_context:
-            # Single-character resonator names already vetted by cjk_span's strict
-            # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
-            if (
+        if not _candidate_needs_domain_context(candidate):
+            return "admit"
+        # Single-character resonator names already vetted by cjk_span's strict
+        # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
+        if (
+            has_domain_context
+            or has_anchor
+            or (
                 is_single_cjk_char(candidate.source_surface)
                 and candidate.entity_type == "resonator"
                 and _has_uncovered_name_mention_single_cjk(
@@ -1109,125 +938,80 @@ def _evaluate_tier_admission(
                     occupied,
                     spans=uncovered_spans,
                 )
-            ):
-                return "admit"
-            if has_domain_context or candidate.graph_anchor_count >= 1:
-                return "admit"
-            return "homograph"
-        return "admit"
+            )
+        ):
+            return "admit"
+        return "homograph"
 
     if tier == "partial_surface":
         surf = candidate.source_surface.strip()
-        is_cjk_match = has_cjk(surf) or any(
-            has_cjk(text[s:e])
-            for s, e in uncovered_spans
-            if 0 <= s < e <= len(text)
-        )
+        is_cjk_match = has_cjk(surf) or any(has_cjk(frag) for frag in in_bounds_fragments)
         min_chars = (
-            PARTIAL_SURFACE_MIN_CJK_CHARS
-            if is_cjk_match
-            else PARTIAL_SURFACE_MIN_LATIN_CHARS
+            PARTIAL_SURFACE_MIN_CJK_CHARS if is_cjk_match else PARTIAL_SURFACE_MIN_LATIN_CHARS
         )
-        if candidate.matched_char_len < min_chars:
-            return "evidence"
         min_cov = (
             PARTIAL_SURFACE_MIN_COVERAGE_WITH_ANCHOR
-            if candidate.graph_anchor_count >= 1
+            if has_anchor
             else PARTIAL_SURFACE_MIN_COVERAGE
         )
-        if float(candidate.surface_coverage) < min_cov:
+        if (
+            candidate.matched_char_len < min_chars
+            or float(candidate.surface_coverage) < min_cov
+            or candidate.matched_probe_count <= 0
+            or _is_isolated_single_token_partial_mismatch(text, candidate, uncovered_spans)
+        ):
             return "evidence"
-        if candidate.matched_probe_count <= 0:
-            return "evidence"
-        # One ordinary word borrowed from a longer official title carries none of
-        # the title's own distinguishing words (``Heart`` inside
-        # ``Simulacrum of the Heart`` against ``Qin Heart`` / ``Heart Realm`` /
-        # ``Heartpour``). Domain context in the surrounding announcement prose
-        # says nothing about that entity, so the match shape alone decides.
-        if _is_isolated_single_token_partial_mismatch(text, candidate, uncovered_spans):
-            return "evidence"
-        # An everyday word that matched only as one token of a multi-word
-        # official title ("Discord" in "Tacet Discord", "Remove" -> "Removed")
-        # carries the same everyday sense as the bare surface, so it needs
-        # domain context or a 1-hop graph anchor exactly like the curated
-        # whole-word homographs. Every matched fragment has to be such a word:
-        # a genuine multi-word partial title ("Order of the Deep" -> "Order of
-        # the Deep Acolyte") also carries a single-token probe for its everyday
-        # word, and only the wording of the whole match separates the two.
-        if not has_domain_context and candidate.graph_anchor_count < 1:
-            matched_fragments = [
-                text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
-            ]
-            if matched_fragments and all(
-                _is_everyday_latin_fragment(fragment)
-                for fragment in matched_fragments
-            ):
-                return "homograph"
+        # Everyday word matched only as a token of a multi-word title requires
+        # domain context or a 1-hop anchor, just like whole-word homographs.
+        if (
+            not has_domain_context
+            and not has_anchor
+            and in_bounds_fragments
+            and all(_is_everyday_latin_fragment(frag) for frag in in_bounds_fragments)
+        ):
+            return "homograph"
         # Lowercase Latin partial hits against a capitalized official title
-        # (e.g. "final" -> "Final Act", "bank"+"street" -> "Bank Street")
-        # require either a 1-hop graph anchor or domain context plus strong
-        # multi-probe / long-token lexical specificity.
+        # require a 1-hop anchor or domain context plus lexical specificity.
         if (
             not is_cjk_match
+            and not has_anchor
             and any(ch.isupper() for ch in surf)
             and uncovered_spans
             and _spans_are_all_lowercase_latin(text, uncovered_spans)
+            and (
+                not has_domain_context
+                or (
+                    candidate.matched_probe_count <= 1
+                    and candidate.matched_char_len
+                    < PARTIAL_SURFACE_LOWERCASE_SOLO_MIN_CHARS
+                )
+            )
         ):
-            if candidate.graph_anchor_count >= 1:
-                return "admit"
-            if not has_domain_context:
-                return "evidence"
-            if (
-                candidate.matched_probe_count <= 1
-                and candidate.matched_char_len
-                < PARTIAL_SURFACE_LOWERCASE_SOLO_MIN_CHARS
-            ):
-                return "evidence"
+            return "evidence"
         return "admit"
 
     if tier == "gloss":
         bm25_ceiling = _effective_gloss_bm25_ceiling(corpus_size)
-        is_cjk_gloss = any(
-            has_cjk(text[s:e])
-            for s, e in uncovered_spans
-            if 0 <= s < e <= len(text)
-        ) or (not uncovered_spans and has_cjk(text))
-        min_chars = GLOSS_MIN_CJK_CHARS if is_cjk_gloss else GLOSS_MIN_LATIN_CHARS
-        if candidate.matched_probe_count < GLOSS_MIN_PROBE_COUNT:
-            return "evidence"
-        if candidate.matched_char_len < min_chars:
-            return "evidence"
-        bm25_ok = (
-            candidate.raw_bm25 is None
-            or float(candidate.raw_bm25) <= bm25_ceiling
+        is_cjk_gloss = any(has_cjk(frag) for frag in in_bounds_fragments) or (
+            not uncovered_spans and has_cjk(text)
         )
-        if not (bm25_ok or candidate.graph_anchor_count >= 1):
+        min_chars = GLOSS_MIN_CJK_CHARS if is_cjk_gloss else GLOSS_MIN_LATIN_CHARS
+        bm25_ok = candidate.raw_bm25 is None or float(candidate.raw_bm25) <= bm25_ceiling
+        if (
+            candidate.matched_probe_count < GLOSS_MIN_PROBE_COUNT
+            or candidate.matched_char_len < min_chars
+            or not (bm25_ok or has_anchor)
+        ):
             return "evidence"
-        # The gloss column is shared lore prose, so any sentence that names a
-        # game concept can legitimately reach an entity it did not name ("nebula
-        # observatory" -> a celestial-observatory chronicle). That recall stays.
-        # What makes a hit a homograph instead is the query carrying an everyday
-        # word that is itself a KB surface: "Discord" is both a chat app and a
-        # Wuthering Waves concept, so the sentence matches Calcharo's "summon a
-        # special Tacet Discord" and Tacet Discord's own gloss without the user
-        # meaning the game at all. Such a query is explanation, not evidence of
-        # intent, unless context or a 1-hop anchor says otherwise.
-        #
-        # Judge the matched spans rather than the whole sentence: an unrelated
-        # everyday word elsewhere in a neutral question ("Which team operates
-        # the nebula observatory?" contains "team") says nothing about this
-        # hit. Only when no span survived does the whole text decide.
-        if not has_domain_context and candidate.graph_anchor_count < 1:
-            matched_fragments = [
-                text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
-            ]
-            if matched_fragments:
-                ambiguous = any(
-                    _has_everyday_latin_token(fragment)
-                    for fragment in matched_fragments
-                )
-            else:
-                ambiguous = _has_everyday_latin_token(text)
+        # Judge matched spans (falling back to whole text only when no span
+        # survived) so an everyday homograph word in gloss-hit prose requires
+        # domain context or a 1-hop anchor.
+        if not has_domain_context and not has_anchor:
+            ambiguous = (
+                any(_has_everyday_latin_token(frag) for frag in in_bounds_fragments)
+                if in_bounds_fragments
+                else _has_everyday_latin_token(text)
+            )
             if ambiguous:
                 return "homograph"
         return "admit"
@@ -1235,6 +1019,80 @@ def _evaluate_tier_admission(
     # Tier D ("graph_neighbor") and "dense_semantic" pass directly after
     # upstream lock/single-char/lowercase checks.
     return "admit"
+
+
+def _resolve_candidate_uncovered_spans(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    *,
+    norm_index: NormalizedTextIndex,
+    occupied: list[tuple[int, int]],
+    surface_norm: str,
+) -> tuple[Literal["ok", "skip", "covered_exact", "homograph"], list[tuple[int, int]]]:
+    """Resolve uncovered spans and single-char/lowercase-Latin pre-checks."""
+    if candidate.matched_source_spans:
+        text_len = len(text)
+        valid_spans = [
+            (start, end)
+            for start, end in candidate.matched_source_spans
+            if 0 <= start < end <= text_len
+        ]
+        if not valid_spans:
+            return "skip", []
+        uncovered = [s for s in valid_spans if not _is_span_covered(s, occupied)]
+        if not uncovered:
+            return "covered_exact", []
+        if is_single_cjk_char(candidate.source_surface):
+            if not any(
+                end - start == 1
+                and text[start:end] == candidate.source_surface
+                and classify_single_character_mention(text, start, end)
+                != SINGLE_CHAR_ORDINARY_WORD
+                for start, end in uncovered
+            ):
+                return "homograph", []
+        elif is_single_cjk_char(candidate.zh):
+            matched_in_spans = bool(surface_norm) and any(
+                (span_norm := normalize_text(text[start:end]))
+                and (span_norm in surface_norm or surface_norm in span_norm)
+                for start, end in uncovered
+            )
+            if not matched_in_spans and not _has_uncovered_non_ordinary_single_cjk(
+                text, norm_index, candidate.zh, occupied
+            ):
+                return "homograph", []
+    else:
+        surface_occs = find_normalized_spans(norm_index, candidate.source_surface)
+        uncovered = [s for s in surface_occs if not _is_span_covered(s, occupied)]
+        if surface_occs and not uncovered:
+            return "covered_exact", []
+        if not surface_occs and occupied:
+            if _is_entire_index_covered(norm_index, occupied):
+                return "covered_exact", []
+            partial_spans = _candidate_partial_match_spans(norm_index, candidate)
+            if partial_spans and all(_is_span_covered(s, occupied) for s in partial_spans):
+                return "skip", []
+        if is_single_cjk_char(candidate.source_surface):
+            if not _has_uncovered_non_ordinary_single_cjk(
+                text, norm_index, candidate.source_surface, occupied
+            ):
+                return "homograph", []
+        elif is_single_cjk_char(candidate.zh):
+            directly_matched = bool(uncovered) or (
+                len(norm_index.norm_text) >= 3
+                and bool(surface_norm)
+                and norm_index.norm_text in surface_norm
+            )
+            if not directly_matched and not _has_uncovered_non_ordinary_single_cjk(
+                text, norm_index, candidate.zh, occupied
+            ):
+                return "homograph", []
+
+    if is_rejected_lowercase_single_latin_candidate(
+        text, candidate, uncovered_spans=uncovered, index=norm_index, occupied=occupied
+    ):
+        return "homograph", []
+    return "ok", uncovered
 
 
 def evaluate_knowledge_admission(
@@ -1253,33 +1111,22 @@ def evaluate_knowledge_admission(
     Shared by both standalone ``/v1/knowledge/query`` retrieval and translation
     prompt preparation so both paths make identical admission decisions.
     """
-    if not text or max_candidates <= 0 or max_scalars <= 0:
-        return KnowledgeAdmissionResult(
-            candidates=(), abstained=True, decision_reason="no_candidates"
-        )
-    allowed_categories: frozenset[str] | None = (
-        frozenset(categories) if categories is not None else None
+    allowed_categories = frozenset(categories) if categories is not None else None
+    raw_candidates = (
+        list(candidates)
+        if text
+        and max_candidates > 0
+        and max_scalars > 0
+        and (allowed_categories is None or bool(allowed_categories))
+        else []
     )
-    if allowed_categories is not None and not allowed_categories:
-        return KnowledgeAdmissionResult(
-            candidates=(), abstained=True, decision_reason="no_candidates"
-        )
-
-    raw_candidates = list(candidates)
-    if not raw_candidates:
-        return KnowledgeAdmissionResult(
-            candidates=(), abstained=True, decision_reason="no_candidates"
-        )
-
     category_candidates = [
         item
         for item in raw_candidates
         if allowed_categories is None or item.entity_type in allowed_categories
     ]
     if not category_candidates:
-        return KnowledgeAdmissionResult(
-            candidates=(), abstained=True, decision_reason="no_candidates"
-        )
+        return KnowledgeAdmissionResult()
 
     norm_index = build_normalized_index(text)
     blocked_surfaces = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
@@ -1287,22 +1134,11 @@ def evaluate_knowledge_admission(
         norm for surface in blocked_surfaces if (norm := normalize_text(surface))
     }
     occupied = _occupied_spans(text, norm_index, blocked_surfaces)
-
     domain_context = has_query_domain_context(
         text,
         raw_candidates,
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
-    )
-
-    ordered = sorted(
-        category_candidates,
-        key=lambda item: (
-            -float(item.score),
-            _TRUST_TIER_PRIORITY[item.trust_tier],
-            item.entity_id,
-            item.source_surface,
-        ),
     )
 
     selected: list[DomainKnowledgeCandidate] = []
@@ -1312,133 +1148,34 @@ def evaluate_knowledge_admission(
     rejected_homograph = False
     rejected_non_homograph_exact = False
 
-    for candidate in ordered:
+    for candidate in sorted(category_candidates, key=_candidate_sort_key):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:
             continue
 
         is_exact_tier = candidate.evidence_tier in ("exact_surface", "exact_alias")
+        is_plain_exact = is_exact_tier and not _candidate_needs_domain_context(candidate)
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
         en_norm = normalize_text(candidate.en)
-        if (
-            (surface_norm and surface_norm in blocked_norm)
-            or (zh_norm and zh_norm in blocked_norm)
-            or (en_norm and en_norm in blocked_norm)
-        ):
-            if is_exact_tier and not (
-                candidate.requires_domain_context
-                or is_homograph_risk_surface(candidate.source_surface)
-            ):
-                rejected_non_homograph_exact = True
+        if any(n and n in blocked_norm for n in (surface_norm, zh_norm, en_norm)):
+            rejected_non_homograph_exact = rejected_non_homograph_exact or is_plain_exact
             continue
 
-        uncovered_spans: list[tuple[int, int]] = []
-        if candidate.matched_source_spans:
-            text_len = len(text)
-            valid_spans = [
-                (start, end)
-                for start, end in candidate.matched_source_spans
-                if 0 <= start < end <= text_len
-            ]
-            if not valid_spans:
-                continue
-            uncovered_spans = [
-                span
-                for span in valid_spans
-                if not _is_span_covered(span, occupied)
-            ]
-            if not uncovered_spans:
-                if is_exact_tier and not (
-                    candidate.requires_domain_context
-                    or is_homograph_risk_surface(candidate.source_surface)
-                ):
-                    rejected_non_homograph_exact = True
-                continue
-            if is_single_cjk_char(candidate.source_surface):
-                if not any(
-                    end - start == 1
-                    and text[start:end] == candidate.source_surface
-                    and classify_single_character_mention(text, start, end)
-                    != SINGLE_CHAR_ORDINARY_WORD
-                    for start, end in uncovered_spans
-                ):
-                    rejected_homograph = True
-                    continue
-            elif is_single_cjk_char(candidate.zh):
-                surface_matched_in_spans = bool(surface_norm) and any(
-                    (span_norm := normalize_text(text[start:end]))
-                    and (span_norm in surface_norm or surface_norm in span_norm)
-                    for start, end in uncovered_spans
-                )
-                if not surface_matched_in_spans and not _has_uncovered_non_ordinary_single_cjk(
-                    text, norm_index, candidate.zh, occupied
-                ):
-                    rejected_homograph = True
-                    continue
-            if is_rejected_lowercase_single_latin_candidate(
-                text,
-                candidate,
-                uncovered_spans=uncovered_spans,
-                index=norm_index,
-                occupied=occupied,
-            ):
+        span_status, uncovered_spans = _resolve_candidate_uncovered_spans(
+            text,
+            candidate,
+            norm_index=norm_index,
+            occupied=occupied,
+            surface_norm=surface_norm,
+        )
+        if span_status != "ok":
+            if span_status == "covered_exact" and is_plain_exact:
+                rejected_non_homograph_exact = True
+            elif span_status == "homograph":
                 rejected_homograph = True
-                continue
-        else:
-            surface_occs = find_normalized_spans(norm_index, candidate.source_surface)
-            uncovered_surface_occs = [
-                span for span in surface_occs if not _is_span_covered(span, occupied)
-            ]
-            uncovered_spans = uncovered_surface_occs
-            if surface_occs and not uncovered_surface_occs:
-                if is_exact_tier and not (
-                    candidate.requires_domain_context
-                    or is_homograph_risk_surface(candidate.source_surface)
-                ):
-                    rejected_non_homograph_exact = True
-                continue
-            if not surface_occs and occupied:
-                if _is_entire_index_covered(norm_index, occupied):
-                    if is_exact_tier and not (
-                        candidate.requires_domain_context
-                        or is_homograph_risk_surface(candidate.source_surface)
-                    ):
-                        rejected_non_homograph_exact = True
-                    continue
-                partial_spans = _candidate_partial_match_spans(norm_index, candidate)
-                if partial_spans and all(
-                    _is_span_covered(span, occupied) for span in partial_spans
-                ):
-                    continue
-
-            if is_single_cjk_char(candidate.source_surface):
-                if not _has_uncovered_non_ordinary_single_cjk(
-                    text, norm_index, candidate.source_surface, occupied
-                ):
-                    rejected_homograph = True
-                    continue
-            elif is_single_cjk_char(candidate.zh):
-                surface_directly_matched = bool(uncovered_surface_occs) or (
-                    len(norm_index.norm_text) >= 3
-                    and bool(surface_norm)
-                    and norm_index.norm_text in surface_norm
-                )
-                if not surface_directly_matched and not _has_uncovered_non_ordinary_single_cjk(
-                    text, norm_index, candidate.zh, occupied
-                ):
-                    rejected_homograph = True
-                    continue
-            if is_rejected_lowercase_single_latin_candidate(
-                text,
-                candidate,
-                uncovered_spans=uncovered_surface_occs,
-                index=norm_index,
-                occupied=occupied,
-            ):
-                rejected_homograph = True
-                continue
+            continue
 
         tier_verdict = _evaluate_tier_admission(
             text,
@@ -1449,35 +1186,21 @@ def evaluate_knowledge_admission(
             occupied=occupied,
             corpus_size=corpus_size,
         )
-        if tier_verdict == "homograph":
-            rejected_homograph = True
-            continue
-        if tier_verdict == "evidence":
+        if tier_verdict != "admit":
+            if tier_verdict == "homograph":
+                rejected_homograph = True
             continue
 
         pair_key = (zh_norm, en_norm)
         if pair_key in seen_pairs:
             continue
 
-        base_cost = (
-            len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
-        )
-        full_cost = base_cost + len(candidate.context_gloss)
-        remaining = max_scalars - used_scalars
-        if base_cost > remaining:
+        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
+        if fitted is None:
             if is_exact_tier:
                 rejected_non_homograph_exact = True
             continue
-        if full_cost > remaining:
-            allowed_gloss = remaining - base_cost
-            trimmed_gloss = (
-                candidate.context_gloss[:allowed_gloss].rstrip()
-                if allowed_gloss > 0
-                else ""
-            )
-            candidate = replace(candidate, context_gloss=trimmed_gloss)
-            full_cost = base_cost + len(candidate.context_gloss)
-
+        candidate, full_cost = fitted
         selected.append(candidate)
         seen_entities.add(candidate.entity_id)
         seen_pairs.add(pair_key)
@@ -1485,21 +1208,14 @@ def evaluate_knowledge_admission(
 
     if selected:
         return KnowledgeAdmissionResult(
-            candidates=tuple(selected),
-            abstained=False,
-            decision_reason="matched",
+            candidates=tuple(selected), abstained=False, decision_reason="matched"
         )
-    if rejected_homograph and not rejected_non_homograph_exact:
-        return KnowledgeAdmissionResult(
-            candidates=(),
-            abstained=True,
-            decision_reason="homograph_suppressed",
-        )
-    return KnowledgeAdmissionResult(
-        candidates=(),
-        abstained=True,
-        decision_reason="below_evidence_threshold",
+    reason: KnowledgeDecisionReason = (
+        "homograph_suppressed"
+        if rejected_homograph and not rejected_non_homograph_exact
+        else "below_evidence_threshold"
     )
+    return KnowledgeAdmissionResult(candidates=(), abstained=True, decision_reason=reason)
 
 
 def select_domain_knowledge_candidates(
@@ -1544,13 +1260,11 @@ def prepare_prompt_domain_knowledge_candidates(
     bypass type checks, ``lock_eligible is False``, lock/reference collision checks,
     single-character ordinary-word gating, evidence-tier thresholds, or scalar budgets.
     """
-    valid: list[DomainKnowledgeCandidate] = []
-    for item in candidates:
-        if not isinstance(item, DomainKnowledgeCandidate):
-            continue
-        if item.lock_eligible is not False:
-            continue
-        valid.append(item)
+    valid = [
+        item
+        for item in candidates
+        if isinstance(item, DomainKnowledgeCandidate) and item.lock_eligible is False
+    ]
     if not valid or max_candidates <= 0 or max_scalars <= 0:
         return ()
 
@@ -1571,20 +1285,11 @@ def prepare_prompt_domain_knowledge_candidates(
         for surface in (*locked_surfaces, *reference_surfaces)
         if surface and (norm := normalize_text(surface))
     }
-    ordered = sorted(
-        valid,
-        key=lambda item: (
-            -float(item.score),
-            _TRUST_TIER_PRIORITY[item.trust_tier],
-            item.entity_id,
-            item.source_surface,
-        ),
-    )
     selected: list[DomainKnowledgeCandidate] = []
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
     used_scalars = 0
-    for candidate in ordered:
+    for candidate in sorted(valid, key=_candidate_sort_key):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:
@@ -1594,31 +1299,15 @@ def prepare_prompt_domain_knowledge_candidates(
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
         en_norm = normalize_text(candidate.en)
-        if (
-            (surface_norm and surface_norm in blocked_norm)
-            or (zh_norm and zh_norm in blocked_norm)
-            or (en_norm and en_norm in blocked_norm)
-        ):
+        if any(n and n in blocked_norm for n in (surface_norm, zh_norm, en_norm)):
             continue
         pair_key = (zh_norm, en_norm)
         if pair_key in seen_pairs:
             continue
-        base_cost = (
-            len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
-        )
-        full_cost = base_cost + len(candidate.context_gloss)
-        remaining = max_scalars - used_scalars
-        if base_cost > remaining:
+        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
+        if fitted is None:
             continue
-        if full_cost > remaining:
-            allowed_gloss = remaining - base_cost
-            trimmed_gloss = (
-                candidate.context_gloss[:allowed_gloss].rstrip()
-                if allowed_gloss > 0
-                else ""
-            )
-            candidate = replace(candidate, context_gloss=trimmed_gloss)
-            full_cost = base_cost + len(candidate.context_gloss)
+        candidate, full_cost = fitted
         selected.append(candidate)
         seen_entities.add(candidate.entity_id)
         seen_pairs.add(pair_key)
