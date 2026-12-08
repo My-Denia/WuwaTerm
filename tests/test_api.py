@@ -329,8 +329,10 @@ def test_a_repeated_credential_is_verified_without_a_second_derivation(tmp_path)
     remembered = list(store._verifier_cache)
     assert remembered, "the verified credential was not remembered"
     for key in remembered:
-        assert secret.encode("utf-8") not in key
-        assert token.encode("utf-8") not in key
+        # Tuple membership compares each element, so this covers the str and the
+        # bytes form of both the secret and the whole token.
+        assert secret not in key and secret.encode("utf-8") not in key
+        assert token not in key and token.encode("utf-8") not in key
 
 
 def test_revocation_and_rotation_apply_immediately_after_a_cache_hit(tmp_path):
@@ -350,7 +352,11 @@ def test_revocation_and_rotation_apply_immediately_after_a_cache_hit(tmp_path):
     assert revoked_store.authenticate(revoked_token) is not None
     assert revoked_store.authenticate(revoked_token) is not None  # cache hit
 
-    revoked_store.revoke(revoked_device.device_id)
+    # `device revoke` is an operator command in a SEPARATE process, so the
+    # serving process' cache never hears about it. Revoking through a second
+    # DeviceStore over the same file is what that looks like from here: only
+    # the live row can carry the withdrawal into the warm cache.
+    DeviceStore(revoked_store.path).revoke(revoked_device.device_id)
 
     assert revoked_store.authenticate(revoked_token) is None
 

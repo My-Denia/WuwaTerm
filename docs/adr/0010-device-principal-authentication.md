@@ -168,10 +168,12 @@ change:
 
 - the row is still READ from the store on every request, so a missing,
 deleted or unreadable store still raises into the 503 path;
-- `revoked_at` is still checked LIVE, on the hit path too, so a revocation
-applies to the next request rather than at expiry (`revoke()` also drops the
-device's entries, so the next presentation costs a derivation like any other
-refusal);
+- `revoked_at` is read LIVE from that row BEFORE the cache is consulted, so a
+revoked device never takes the cache path at all: it falls through to the
+normal derivation and is refused. This covers a revocation committed in
+process AND one committed out of process — `device revoke` is an operator
+command in its own process, which a serving process' cache can never be
+notified about, and does not need to be;
 - a rotation that replaces `salt`/`token_hash` cannot be satisfied by a cached
 key, because both are part of it;
 - a REJECTED credential is never remembered, so an unknown device id and a
@@ -180,10 +182,12 @@ dummy derivation is untouched;
 - `record_use` is still the write that decides admission, so a revocation
 committing between verification and admission is still caught.
 
-Measured on this change: repeat `authenticate` 21.1 ms -> 0.12 ms p50
-(46.9 -> 7615 ops/s single-threaded), two-worker throughput 44.7 -> 2962
-ops/s, and `GET /v1/meta` end-to-end 22.8 ms -> 2.0 ms p50. A wrong secret
-still costs 20.8-23.7 ms.
+Measured on one host, same session, 80 rounds each, this change against
+`main`: repeat `authenticate` 22.2 ms -> 0.14 ms p50 (44.8 -> ~6700 ops/s
+single-threaded, p50 stable across runs while throughput varies with the
+machine), two-worker throughput 22.7 ms -> 0.27 ms p50 (43.5 -> ~3650 ops/s,
+the shipped `auth_max_concurrency=2`), and `GET /v1/meta` end-to-end
+22.9 ms -> 2.0 ms p50. A wrong secret still costs 20.9-25.0 ms.
 
 ### A dedicated credential pool bounds verification concurrency
 
@@ -244,7 +248,7 @@ chat allowlist, and no Telegram identity confers API access.
   in flight, and the store file itself is a break-glass kill switch the
   request path cannot undo.
 - Positive: a repeat presentation of an already-verified credential skips the
-  derivation (21.1 ms -> 0.12 ms p50), so the floor of an authenticated route
+  derivation (22.2 ms -> 0.14 ms p50), so the floor of an authenticated route
   is the route, not the credential check. Admission still bounds how many
   FIRST verifications and how many refusals can run at once.
 - Positive: verification cost is bounded independently of everything else in
@@ -282,8 +286,8 @@ chat allowlist, and no Telegram identity confers API access.
 - `src/wuwaterm_api/auth.py` -- token scheme, `parse_token`, `_is_presentable`,
   `MIN_SECRET_LENGTH`, scrypt parameters, `_verify` compensating derivation,
   the verified-credential cache (`VERIFIER_CACHE_MAX_ENTRIES`,
-  `_secret_digest`, `_remembered_verifier`/`_remember_verifier`,
-  `_forget_verifiers`), `record_use` rowcount, `is_active`, `revoke`,
+  `_secret_digest`, `_remembered_verifier`/`_remember_verifier`),
+  `record_use` rowcount, `is_active`, `revoke`,
   legacy-path guard, `_restrict_permissions`,
   `_connect_readonly`/`_connect_existing`
 - `src/wuwaterm_api/app.py` -- `authenticated_device`, `require_scope`,

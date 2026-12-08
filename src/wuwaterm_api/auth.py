@@ -81,18 +81,19 @@ SCRYPT_DKLEN = 32
 SALT_BYTES = 16
 
 # A credential that verified once is remembered, so a REPEAT request does not
-# pay a second derivation: measured at ~21 ms of the ~23 ms floor of every
+# pay a second derivation: measured at 22.2 ms of the 22.9 ms floor of every
 # authenticated `/v1` route, which capped the whole surface at the derivation
 # rate. What is remembered is neither a secret nor a Device: the key is a
-# SHA-256 digest of the presented secret under a per-process random pepper,
+# SHA-256 digest of the presented secret under a per-instance random pepper,
 # joined to the exact ``(device_id, salt, token_hash)`` the verification
 # succeeded against. A hit therefore only ever matches a secret that already
 # verified against that very row, a restart drops every entry, and a stored
 # key cannot be replayed as a credential.
 #
 # The store stays the authority: the row is still read on every request and
-# ``revoked_at`` is checked live, so a revocation, a scope change or a
-# replaced verifier takes effect on the next request rather than at expiry.
+# ``revoked_at`` is checked LIVE from it before this cache is consulted, so a
+# revoked device never takes the cache path and a revocation applies to the
+# next request whether it committed in this process or in another one.
 # 256 bounds a cache that holds one entry per principal (this is a
 # single-owner surface) by a wide margin while keeping memory flat if it is
 # ever not.
@@ -441,11 +442,6 @@ class DeviceStore:
                 row = conn.execute(
                     "SELECT * FROM devices WHERE device_id = ?", (device_id,)
                 ).fetchone()
-        # Correctness does not rest on this: the request path checks the live
-        # `revoked_at` and would refuse either way. Dropping the entry here just
-        # means the next presentation of a withdrawn credential costs a
-        # derivation again, like any other refusal.
-        self._forget_verifiers(device_id)
         return _row_to_device(row)
 
     # -- request path ------------------------------------------------------
@@ -514,13 +510,11 @@ class DeviceStore:
                 self._spend_dummy_derivation(secret)
                 return None
             key = (device_id, salt, stored, digest)
-            if self._remembered_verifier(key):
+            if row["revoked_at"] is None and self._remembered_verifier(key):
                 # This exact secret already verified against this exact row, so
-                # the derivation is the only thing skipped. The live row is
-                # still what decides: a revocation that committed since then is
-                # still a refusal.
-                if row["revoked_at"] is not None:
-                    return None
+                # the derivation is the only thing skipped. Nothing else about
+                # the request is cached: the row was read above, and the live
+                # `revoked_at` had to be NULL to reach this line.
                 return _row_to_device(row)
             if not hmac.compare_digest(_derive(secret, salt), stored):
                 return None
@@ -549,18 +543,6 @@ class DeviceStore:
             self._verifier_cache.move_to_end(key)
             while len(self._verifier_cache) > VERIFIER_CACHE_MAX_ENTRIES:
                 self._verifier_cache.popitem(last=False)
-
-    def _forget_verifiers(self, device_id: str) -> None:
-        """Drop every remembered verifier for ``device_id``.
-
-        Not required for correctness — a revocation is answered from the live
-        row, and a rotated verifier no longer matches the cached ``salt`` and
-        ``token_hash`` — but it keeps the cache from holding entries that can
-        never hit again.
-        """
-        with self._cache_lock:
-            for key in [item for item in self._verifier_cache if item[0] == device_id]:
-                del self._verifier_cache[key]
 
     @staticmethod
     def _spend_dummy_derivation(secret: str) -> None:
