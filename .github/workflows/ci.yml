@@ -121,13 +121,17 @@ jobs:
       # check instead of a second baseline. One install step, as before: a step
       # is a cache consumer to the code-scanning query, and a second one in this
       # job would be a new alert rather than the same step doing one more thing.
+      # The `--suite` probe is the era check: a `workflow_dispatch` on an
+      # admitted historical commit checks out THAT tree, whose `validate.py` may
+      # predate both these flags and the locked install, so it keeps the install
+      # it shipped with.
       - name: Install source dependencies
         env:
           TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
           PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
           python -m pip install -U pip
-          if [ "$PYTHON_VERSION" = 3.11 ]; then
+          if [ "$PYTHON_VERSION" = 3.11 ] && grep -q -- '--suite' scripts/validate.py; then
             python -m pip install uv==0.11.3
             extras=(--extra api --extra dev)
             if [ "$TELEGRAM_MODE" = optional ]; then extras+=(--extra telegram); fi
@@ -155,10 +159,22 @@ jobs:
       # margin while the legs still finish well inside the workflow.
       - name: Validate with coverage floor (Python 3.11)
         if: matrix.python-version == '3.11'
-        run: .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel --workers 3
+        run: |
+          if grep -q -- '--suite' scripts/validate.py; then
+            .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel --workers 3
+          elif grep -q -- '--cov' scripts/validate.py; then
+            python scripts/validate.py --cov
+          else
+            python scripts/validate.py
+          fi
       - name: Validate
         if: matrix.python-version != '3.11'
-        run: python scripts/validate.py --only pytest --suite fast --parallel --workers 3
+        run: |
+          if grep -q -- '--suite' scripts/validate.py; then
+            python scripts/validate.py --only pytest --suite fast --parallel --workers 3
+          else
+            python scripts/validate.py
+          fi
 
   lock:
     needs: source
@@ -199,8 +215,14 @@ jobs:
       # tests, which drive deploy/'s shell tooling and are the reason this job
       # installs the runtime image's serving extras. Those modules are minutes
       # long, so the stealing scheduler hands tests out one at a time instead of
-      # idling workers behind one module.
-      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 8
+      # idling workers behind one module. Same era probe as the matrix legs: a
+      # dispatched historical commit gets this script with no flags at all.
+      - run: |
+          if grep -q -- '--suite' scripts/validate.py; then
+            .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 8
+          else
+            .venv/bin/python scripts/validate.py
+          fi
 
   web-contract:
     needs: source

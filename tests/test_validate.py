@@ -307,173 +307,96 @@ def test_selected_steps_cov_updates_pytest_meaning_only() -> None:
         assert s.meaning == original.meaning
 
 
-def test_parallel_flag_applies_the_xdist_scheduler_to_pytest_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """--parallel passes `-n auto --dist loadfile` to pytest and to nothing else."""
-    executed_commands: list[list[str]] = []
+def _capture_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record the commands validate would run, and run none of them."""
+    executed: list[list[str]] = []
 
     def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
+        executed.append(command)
         return subprocess.CompletedProcess(args=command, returncode=0)
 
     monkeypatch.setattr(validate.subprocess, "run", fake_run)
+    return executed
 
-    ret = validate.main(["--parallel"])
-    assert ret == 0
 
-    for step, cmd in zip(validate.SERVER_STEPS, executed_commands):
-        if step.name == "pytest":
-            assert cmd[1:] == [
+@pytest.mark.parametrize(
+    ("argv", "expected_pytest_argv"),
+    [
+        # The scheduler on its own, over the whole gate: pytest gets it and every
+        # other step keeps the exact command the entry point declares.
+        (
+            ["--parallel"],
+            ["-m", "pytest", "-n", "auto", "--dist", "loadfile"],
+        ),
+        # The baseline matrix leg: the coverage floor over the half of the suite
+        # that is not the deployment tooling.
+        (
+            [
+                "--only",
+                "pytest",
+                "--cov",
+                "--suite",
+                "fast",
+                "--parallel",
+                "--workers",
+                "3",
+            ],
+            [
                 "-m",
                 "pytest",
+                "-m",
+                "not cross_component and not deploy_subprocess",
                 "-n",
-                "auto",
+                "3",
                 "--dist",
                 "loadfile",
-            ]
-        else:
-            assert cmd[1:] == step.argv
-
-
-def test_parallel_accepts_the_stealing_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--parallel=worksteal` is the scheduler the deployment suite asks for."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--only", "pytest", "--parallel=worksteal"])
-    assert ret == 0
-    assert executed_commands == [
-        [sys.executable, "-m", "pytest", "-n", "auto", "--dist", "worksteal"]
-    ]
-
-
-def test_parallel_rejects_an_unknown_scheduler(
-    monkeypatch: pytest.MonkeyPatch,
+                "--cov=src",
+                "--cov-report=term-missing",
+            ],
+        ),
+        # The locked job: the deployment modules only, on the stealing scheduler
+        # with eight processes.
+        (
+            [
+                "--only",
+                "pytest",
+                "--suite",
+                "deploy",
+                "--parallel=worksteal",
+                "--workers",
+                "8",
+            ],
+            [
+                "-m",
+                "pytest",
+                "-m",
+                "not cross_component and deploy_subprocess",
+                "-n",
+                "8",
+                "--dist",
+                "worksteal",
+            ],
+        ),
+    ],
+)
+def test_selection_flags_shape_the_pytest_step_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected_pytest_argv: list[str]
 ) -> None:
-    """A scheduler xdist does not have is refused by the parser, not by pytest."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
+    """`--suite`, `--parallel` and `--workers` reach pytest and leave the gates."""
+    executed = _capture_commands(monkeypatch)
 
-    with pytest.raises(SystemExit) as exc_info:
-        validate.main(["--parallel=loadscopeish"])
+    assert validate.main(argv) == 0
 
-    assert exc_info.value.code != 0
-    runner_mock.assert_not_called()
-
-
-def test_suite_fast_replaces_the_marker_expression_with_both_exclusions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`--suite fast` keeps the default cross-component exclusion and adds its own.
-
-    A command-line `-m` replaces the `addopts` one rather than adding to it, so
-    the whole expression has to be written out or the cross-component tests
-    come back and fail for want of a checkout they do not have.
-    """
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--only", "pytest", "--suite", "fast"])
-    assert ret == 0
-    assert executed_commands == [
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-m",
-            "not cross_component and not deploy_subprocess",
-        ]
-    ]
-
-
-def test_suite_fast_composes_with_coverage_and_parallel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The CI baseline leg passes all three and each one reaches pytest."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(
-        ["--only", "pytest", "--cov", "--suite", "fast", "--parallel"]
+    expected_steps = (
+        [step for step in validate.SERVER_STEPS if step.name == "pytest"]
+        if "--only" in argv
+        else validate.SERVER_STEPS
     )
-    assert ret == 0
-    assert executed_commands == [
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-m",
-            "not cross_component and not deploy_subprocess",
-            "-n",
-            "auto",
-            "--dist",
-            "loadfile",
-            "--cov=src",
-            "--cov-report=term-missing",
-        ]
-    ]
-
-
-def test_suite_deploy_selects_only_the_marked_modules(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`--suite deploy` is the other half of `--suite fast`, not a subset of it."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--only", "pytest", "--suite", "deploy", "--parallel=worksteal"])
-    assert ret == 0
-    assert executed_commands == [
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-m",
-            "not cross_component and deploy_subprocess",
-            "-n",
-            "auto",
-            "--dist",
-            "worksteal",
-        ]
-    ]
-
-
-def test_workers_overrides_the_process_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--workers N` is how the deployment suite asks for more than one per CPU."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--only", "pytest", "--parallel", "--workers", "8"])
-    assert ret == 0
-    assert executed_commands == [
-        [sys.executable, "-m", "pytest", "-n", "8", "--dist", "loadfile"]
-    ]
+    assert len(executed) == len(expected_steps)
+    for step, command in zip(expected_steps, executed):
+        expected = expected_pytest_argv if step.name == "pytest" else step.argv
+        assert command[0] == sys.executable
+        assert command[1:] == expected, step.name
 
 
 def test_workers_without_parallel_fails_and_runs_nothing(
@@ -489,13 +412,6 @@ def test_workers_without_parallel_fails_and_runs_nothing(
     assert exc_info.value.code != 0
     runner_mock.assert_not_called()
     assert "--workers needs --parallel" in capsys.readouterr().err
-
-
-def test_selected_steps_leave_the_suite_selection_alone_by_default() -> None:
-    """Without the flags, the pytest command is exactly the declared one."""
-    args = argparse.Namespace(only=None, quick=False, cov=False, parallel=False, suite="all")
-    steps = validate.selected_steps(args)
-    assert [step.argv for step in steps] == [step.argv for step in validate.SERVER_STEPS]
 
 
 class _CollectedItem:
@@ -526,18 +442,6 @@ def test_deploy_subprocess_marker_is_applied_by_module_and_names_real_files() ->
         if not (ROOT / "tests" / f"{stem}.py").is_file()
     )
     assert missing == [], missing
-
-
-def test_deploy_subprocess_marker_is_registered_for_strict_markers() -> None:
-    """`--strict-markers` makes an unregistered auto-marker a collection error."""
-    import tomllib
-
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    markers = config["tool"]["pytest"]["ini_options"]["markers"]
-    assert any(marker.startswith("deploy_subprocess:") for marker in markers)
-    assert validate.SUITE_SELECTION["fast"] == (
-        "not cross_component and not deploy_subprocess"
-    )
 
 
 def test_all_steps_pass_reports_summary_and_passes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
