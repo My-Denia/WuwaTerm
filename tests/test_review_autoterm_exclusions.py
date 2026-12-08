@@ -169,6 +169,26 @@ def _candidate(finding, zh: str, en: str):
     raise AssertionError(f"no ({zh}, {en}) candidate on finding {finding.id}")
 
 
+def _not_a_term(finding) -> tuple[dict[str, str], ...]:
+    return ({"mention_id": finding.id, "choice": "not_a_term"},)
+
+
+def _resolved_review(service: TermService, source: str, target: str, direction: str, resolution=None):
+    """The pair reviewed twice: the baseline finding, then the same pair with it resolved."""
+    baseline = _v2(service, source, target, direction)
+    finding = baseline.findings[0]
+    resolutions = resolution(finding) if resolution is not None else (_official_pair(finding, finding.candidates[0]),)
+    report = _v2(
+        service,
+        source,
+        target,
+        direction,
+        resolutions=resolutions,
+        resolution_context=_context(baseline, source),
+    )
+    return baseline, finding, report.findings[0]
+
+
 def _finding_identity(finding):
     """Everything about a finding except the verdict and target span."""
     return (
@@ -301,29 +321,14 @@ def test_excluded_automatic_without_mapping_is_not_evaluated(excluded_service):
 
 def test_excluded_not_a_term_is_not_evaluated(excluded_service, plain_service):
     source, target = "It matters.", "祂很重要。"
-    baseline = _v2(excluded_service, source, target, "zh")
-    resolutions = ({"mention_id": baseline.findings[0].id, "choice": "not_a_term"},)
-    report = _v2(
-        excluded_service,
-        source,
-        target,
-        "zh",
-        resolutions=resolutions,
-        resolution_context=_context(baseline, source),
-    )
-    finding = report.findings[0]
+
+    baseline, _finding, finding = _resolved_review(excluded_service, source, target, "zh", _not_a_term)
     assert finding.verdict == VERDICT_NOT_EVALUATED
     assert finding.target_span is None
     assert _finding_identity(finding) == _finding_identity(baseline.findings[0])
 
-    plain = _v2(
-        plain_service,
-        source,
-        target,
-        "zh",
-        resolutions=resolutions,
-        resolution_context=_context(baseline, source),
-    )
+    plain = _v2(plain_service, source, target, "zh", resolutions=_not_a_term(baseline.findings[0]),
+                resolution_context=_context(baseline, source))
     assert plain.findings[0].verdict == VERDICT_NOT_EVALUATED
 
 
@@ -331,23 +336,12 @@ def test_excluded_official_pair_verifies_with_exact_target_span(excluded_service
     # The genuine weapon case: automatic discovery is unassessed, the explicit
     # authoritative check still verifies with the exact official span.
     source, target = "Discord.", "异响空灵。"
-    baseline = _v2(excluded_service, source, target, "zh")
-    finding = baseline.findings[0]
+    _baseline, finding, resolved = _resolved_review(excluded_service, source, target, "zh")
     assert finding.verdict == VERDICT_NOT_EVALUATED
     assert finding.target_span is None
     assert [(c.zh, c.en, c.category) for c in finding.candidates] == [
         ("异响空灵", "Discord", "weapon")
     ]
-
-    report = _v2(
-        excluded_service,
-        source,
-        target,
-        "zh",
-        resolutions=(_official_pair(finding, finding.candidates[0]),),
-        resolution_context=_context(baseline, source),
-    )
-    resolved = report.findings[0]
     assert resolved.id == finding.id
     assert resolved.verdict == VERDICT_VERIFIED
     assert (resolved.target_span.start, resolved.target_span.end, resolved.target_span.text) == (
@@ -359,36 +353,16 @@ def test_excluded_official_pair_verifies_with_exact_target_span(excluded_service
 
 def test_excluded_official_pair_conflicts_when_the_form_is_absent(excluded_service):
     source, target = "Tea is ready.", "Taste is ready."
-    baseline = _v2(excluded_service, source, target, "en")
-    finding = baseline.findings[0]
+    _baseline, finding, resolved = _resolved_review(excluded_service, source, target, "en")
     assert finding.verdict == VERDICT_NOT_EVALUATED
-
-    report = _v2(
-        excluded_service,
-        source,
-        target,
-        "en",
-        resolutions=(_official_pair(finding, finding.candidates[0]),),
-        resolution_context=_context(baseline, source),
-    )
-    resolved = report.findings[0]
     assert resolved.verdict == VERDICT_CONFLICT
     assert resolved.target_span is None
 
 
 def test_excluded_official_pair_with_elsewhere_only_form_is_not_evaluated(excluded_service):
-    source, target = "Fish swims. Birds sing.", "Birds sing. Fish swim."
-    baseline = _v2(excluded_service, source, target, "en")
-    finding = baseline.findings[0]
-    report = _v2(
-        excluded_service,
-        source,
-        target,
-        "en",
-        resolutions=(_official_pair(finding, finding.candidates[0]),),
-        resolution_context=_context(baseline, source),
+    _baseline, _finding, resolved = _resolved_review(
+        excluded_service, "Fish swims. Birds sing.", "Birds sing. Fish swim.", "en"
     )
-    resolved = report.findings[0]
     assert resolved.verdict == VERDICT_NOT_EVALUATED
     assert resolved.target_span is None
 
@@ -396,37 +370,16 @@ def test_excluded_official_pair_with_elsewhere_only_form_is_not_evaluated(exclud
 def test_excluded_official_pair_without_mapping_is_not_evaluated(excluded_service):
     # Sentence counts (1/2) and paragraph counts (1/2) both differ, so
     # nothing maps; a confirmed pair does not create a region.
-    source, target = "Tea.", "Tea or coffee.\n\nHmm."
-    baseline = _v2(excluded_service, source, target, "en")
-    finding = baseline.findings[0]
+    source = "Tea."
+    baseline, _finding, resolved = _resolved_review(excluded_service, source, "Tea or coffee.\n\nHmm.", "en")
     assert baseline.dictionary.term_count == len(TERMS)
-    report = _v2(
-        excluded_service,
-        source,
-        target,
-        "en",
-        resolutions=(_official_pair(finding, finding.candidates[0]),),
-        resolution_context=_context(baseline, source),
-    )
-    resolved = report.findings[0]
     assert resolved.verdict == VERDICT_NOT_EVALUATED
     assert resolved.target_span is None
     assert resolved.reason == REASON_NO_TARGET_REGION
 
     # One paragraph on each side pairs as one region even though the
     # sentence counts differ, and the confirmed pair is then checked there.
-    target = "Tea or coffee. Hmm."
-    baseline = _v2(excluded_service, source, target, "en")
-    finding = baseline.findings[0]
-    report = _v2(
-        excluded_service,
-        source,
-        target,
-        "en",
-        resolutions=(_official_pair(finding, finding.candidates[0]),),
-        resolution_context=_context(baseline, source),
-    )
-    resolved = report.findings[0]
+    _baseline, _finding, resolved = _resolved_review(excluded_service, source, "Tea or coffee. Hmm.", "en")
     assert resolved.verdict == VERDICT_VERIFIED
     assert resolved.target_span is not None
     assert resolved.target_span.text == "Tea"
@@ -437,20 +390,14 @@ def test_excluded_official_pair_with_stale_candidate_id_is_rejected(excluded_ser
     # excluded; gating never neutralizes request validation.
     source, target = "Discord.", "异响空灵。"
     baseline = _v2(excluded_service, source, target, "zh")
-    resolutions = (
-        {
-            "mention_id": baseline.findings[0].id,
-            "choice": "official_pair",
-            "candidate_id": "f" * 64,
-        },
-    )
     with pytest.raises(ReviewRequestError) as error:
         _v2(
             excluded_service,
             source,
             target,
             "zh",
-            resolutions=resolutions,
+            resolutions=({"mention_id": baseline.findings[0].id, "choice": "official_pair",
+                          "candidate_id": "f" * 64},),
             resolution_context=_context(baseline, source),
         )
     assert error.value.code == "invalid_request"
@@ -465,15 +412,12 @@ def test_repeated_explicit_selections_do_not_reuse_the_target_span(excluded_serv
     source, target = "Tea and Tea.", "Tea is here."
     baseline = _v2(excluded_service, source, target, "en")
     candidate = baseline.findings[0].candidates[0]
-    resolutions = tuple(
-        _official_pair(finding, candidate) for finding in baseline.findings
-    )
     report = _v2(
         excluded_service,
         source,
         target,
         "en",
-        resolutions=resolutions,
+        resolutions=tuple(_official_pair(finding, candidate) for finding in baseline.findings),
         resolution_context=_context(baseline, source),
     )
     assert [f.verdict for f in report.findings] == [VERDICT_NOT_EVALUATED] * 2

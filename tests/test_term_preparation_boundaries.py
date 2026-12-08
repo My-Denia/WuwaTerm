@@ -14,6 +14,8 @@ import sys
 import httpx
 import pytest
 
+from wuwaterm.db import connect, initialize, insert_records
+from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_preparation import (
@@ -26,23 +28,42 @@ from wuwaterm.term_preparation import (
 )
 
 
-def test_protected_translation_numbers_locks_and_deduplicates_references(
-    monkeypatch, sample_db
-):
+def _fixed_llm_env(monkeypatch) -> None:
+    """A fixed endpoint, key, model and placeholder nonce, so prompts are comparable."""
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
     monkeypatch.setattr(secrets, "token_hex", lambda _size: "0123456789abcdef")
-    calls = []
 
-    def echo(request):
+
+def _echo_transport(sink: list[dict]) -> httpx.MockTransport:
+    """A transport that records each request body and echoes the user prompt back."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        calls.append(body)
+        sink.append(body)
         return httpx.Response(
             200, json={"choices": [{"message": {"content": body["messages"][-1]["content"]}}]}
         )
 
-    translator = SentenceTranslator(sample_db, llm_transport=httpx.MockTransport(echo))
+    return httpx.MockTransport(handler)
+
+
+def _terms_db(path: Path, records) -> Path:
+    """A terms database holding only ``records``, with no metadata rows."""
+    with connect(path) as conn:
+        initialize(conn)
+        insert_records(conn, records)
+        conn.commit()
+    return path
+
+
+def test_protected_translation_numbers_locks_and_deduplicates_references(
+    monkeypatch, sample_db
+):
+    _fixed_llm_env(monkeypatch)
+    calls: list[dict] = []
+    translator = SentenceTranslator(sample_db, llm_transport=_echo_transport(calls))
 
     async def run():
         try:
@@ -236,12 +257,9 @@ def test_prepared_terms_carries_structured_references_with_occurrences_and_prove
 
 
 def test_structured_references_preserve_exact_llm_request_payload(monkeypatch, sample_db):
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
+    _fixed_llm_env(monkeypatch)
     monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_ZH_EN", "omit")
     monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "omit")
-    monkeypatch.setattr(secrets, "token_hex", lambda _size: "0123456789abcdef")
 
     raw_bodies: list[bytes] = []
 
@@ -403,43 +421,15 @@ def test_context_mode_keeps_intra_paragraph_single_newline_as_one_paragraph(
     line so an unrelated line does not inherit an official term from another.
     """
     from wuwaterm.application import TranslationContext
-    from wuwaterm.db import connect, initialize, insert_records
-    from wuwaterm.models import TermRecord
 
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
-
-    db_path = tmp_path / "context-newline.db"
-    with connect(db_path) as conn:
-        initialize(conn)
-        insert_records(
-            conn,
-            [
-                TermRecord("core_term", "fixture", "1", "1", "共鸣者", "Resonator"),
-                TermRecord(
-                    "location",
-                    "Textmaps/multi_text/MultiText.json",
-                    "Area_41043_Title",
-                    "Area_41043_Title",
-                    "教学楼",
-                    "Academia Hall",
-                ),
-            ],
-        )
-        conn.commit()
-
-    prompts: list[str] = []
-
-    def echo(request):
-        body = json.loads(request.content)
-        prompts.append(body["messages"][0]["content"])
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": body["messages"][-1]["content"]}}]},
-        )
-
-    translator = SentenceTranslator(db_path, llm_transport=httpx.MockTransport(echo))
+    _fixed_llm_env(monkeypatch)
+    db_path = _terms_db(tmp_path / "context-newline.db", [
+        TermRecord("core_term", "fixture", "1", "1", "共鸣者", "Resonator"),
+        TermRecord("location", "Textmaps/multi_text/MultiText.json", "Area_41043_Title",
+                   "Area_41043_Title", "教学楼", "Academia Hall"),
+    ])
+    bodies: list[dict] = []
+    translator = SentenceTranslator(db_path, llm_transport=_echo_transport(bodies))
 
     async def run():
         try:
@@ -465,7 +455,8 @@ def test_context_mode_keeps_intra_paragraph_single_newline_as_one_paragraph(
             await translator.aclose()
 
     asyncio.run(run())
-    assert len(prompts) == 3
+    assert len(bodies) == 3
+    prompts = [body["messages"][0]["content"] for body in bodies]
     assert "教学楼 = Academia Hall (location)" in prompts[0]
     assert "教学楼 = Academia Hall" not in prompts[1]
     assert "教学楼 = Academia Hall" not in prompts[2]
@@ -639,25 +630,13 @@ def test_selective_locking_still_covers_the_ordinary_document_names(tmp_path, mo
     # ordinary-zh-en keeps its locks: neither 心 nor 椿 is also carried by a
     # longer reference there (no 心月狐/Hsin, no 椿华/Camellya pair), so the
     # mixed one-character mentions 心 x1 and 椿 x3 are still locked in place.
-    from wuwaterm.db import connect, initialize, insert_records
-    from wuwaterm.models import TermRecord
     from wuwaterm.sentence import _call_llm_async_with_client
 
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
-
-    db_path = tmp_path / "ordinary-names.db"
-    with connect(db_path) as conn:
-        initialize(conn)
-        insert_records(
-            conn,
-            [
-                TermRecord("resonator", "BinData/role/roleinfo.json", "1", "1", "心", "Hsin"),
-                TermRecord("resonator", "BinData/role/roleinfo.json", "2", "2", "椿", "Camellya"),
-            ],
-        )
-        conn.commit()
+    _fixed_llm_env(monkeypatch)
+    db_path = _terms_db(tmp_path / "ordinary-names.db", [
+        TermRecord("resonator", "BinData/role/roleinfo.json", "1", "1", "心", "Hsin"),
+        TermRecord("resonator", "BinData/role/roleinfo.json", "2", "2", "椿", "Camellya"),
+    ])
     translator = SentenceTranslator(db_path)
 
     source = (

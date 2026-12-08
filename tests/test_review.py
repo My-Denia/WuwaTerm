@@ -44,6 +44,25 @@ def _finding(report, text: str):
     return matches[0]
 
 
+def _resolve(mention_id: str, choice: str, **fields: str) -> tuple[dict[str, str], ...]:
+    """One explicit resolution, the way a caller answers a finding."""
+    return ({"mention_id": mention_id, "choice": choice, **fields},)
+
+
+def _echo_id(service, source: str, target: str) -> str:
+    """The 声骸 mention id that a baseline zh->en review of this pair assigns."""
+    return _finding(review_pair(service, source, target, "en"), "声骸").id
+
+
+def _resolved_echo(service, source: str, target: str, resolutions):
+    return _finding(review_pair(service, source, target, "en", resolutions=resolutions), "声骸")
+
+
+JINHSI_ECHO = "今汐拿到了声骸。"
+JINHSI_ECHO_EN = "Jinhsi got an Echo."
+JINHSI_NO_ECHO = "Jinhsi got something."
+
+
 def test_review_module_source_does_not_import_sentence():
     source = (ROOT / "src" / "wuwaterm" / "review.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -131,34 +150,17 @@ def test_revisions_are_utf8_sha256_of_submitted_strings(sample_db):
     assert report.rule_version == "review-v1"
 
 
-def test_empty_source_is_invalid_request(sample_db):
+@pytest.mark.parametrize(("source", "target", "direction", "code"), [
+    ("", "Jinhsi", "en", "invalid_request"),
+    ("今汐", "", "en", "invalid_request"),
+    ("今汐\ud800", "Jinhsi", "en", "invalid_request"),
+    ("今" * 2001, "Jinhsi", "en", "input_too_long"),
+    ("今汐", "Jinhsi", "jp", "invalid_request"),
+])
+def test_malformed_requests_are_rejected_before_review(sample_db, source, target, direction, code):
     with pytest.raises(ReviewRequestError) as caught:
-        review_pair(_service(sample_db), "", "Jinhsi", "en")
-    assert caught.value.code == "invalid_request"
-
-
-def test_empty_target_is_invalid_request(sample_db):
-    with pytest.raises(ReviewRequestError) as caught:
-        review_pair(_service(sample_db), "今汐", "", "en")
-    assert caught.value.code == "invalid_request"
-
-
-def test_isolated_surrogate_is_invalid_request(sample_db):
-    with pytest.raises(ReviewRequestError) as caught:
-        review_pair(_service(sample_db), "今汐\ud800", "Jinhsi", "en")
-    assert caught.value.code == "invalid_request"
-
-
-def test_overlong_side_is_input_too_long(sample_db):
-    with pytest.raises(ReviewRequestError) as caught:
-        review_pair(_service(sample_db), "今" * 2001, "Jinhsi", "en")
-    assert caught.value.code == "input_too_long"
-
-
-def test_bad_direction_is_invalid_request(sample_db):
-    with pytest.raises(ReviewRequestError) as caught:
-        review_pair(_service(sample_db), "今汐", "Jinhsi", "jp")
-    assert caught.value.code == "invalid_request"
+        review_pair(_service(sample_db), source, target, direction)
+    assert caught.value.code == code
 
 
 def test_spans_use_unicode_scalar_offsets_and_include_text(sample_db):
@@ -345,24 +347,11 @@ def test_official_pair_elsewhere_stays_not_evaluated(sample_db):
     service = _service(sample_db)
     source = "前言。声骸。"
     target = "Preface. More. Echo."
-    baseline = review_pair(service, source, target, "en")
-    echo = _finding(baseline, "声骸")
+    echo = _finding(review_pair(service, source, target, "en"), "声骸")
     assert echo.verdict == VERDICT_NOT_EVALUATED
-    report = review_pair(
-        service,
-        source,
-        target,
-        "en",
-        resolutions=(
-            {
-                "mention_id": echo.id,
-                "choice": CHOICE_OFFICIAL_PAIR,
-                "zh": "声骸",
-                "en": "Echo",
-            },
-        ),
+    resolved = _resolved_echo(
+        service, source, target, _resolve(echo.id, CHOICE_OFFICIAL_PAIR, zh="声骸", en="Echo")
     )
-    resolved = _finding(report, "声骸")
     assert resolved.verdict == VERDICT_NOT_EVALUATED
     assert resolved.target_span is None
     assert resolved.verdict != VERDICT_CONFLICT
@@ -370,77 +359,38 @@ def test_official_pair_elsewhere_stays_not_evaluated(sample_db):
 
 def test_official_pair_resolution_conflict_when_aligned_region_fails(sample_db):
     service = _service(sample_db)
-    source = "今汐拿到了声骸。"
-    target = "Jinhsi got something."
-    baseline = review_pair(service, source, target, "en")
-    echo_id = _finding(baseline, "声骸").id
-    report = review_pair(
-        service,
-        source,
-        target,
-        "en",
-        resolutions=(
-            {
-                "mention_id": echo_id,
-                "choice": CHOICE_OFFICIAL_PAIR,
-                "zh": "声骸",
-                "en": "Echo",
-            },
-        ),
+    echo = _resolved_echo(
+        service, JINHSI_ECHO, JINHSI_NO_ECHO,
+        _resolve(_echo_id(service, JINHSI_ECHO, JINHSI_NO_ECHO), CHOICE_OFFICIAL_PAIR, zh="声骸", en="Echo"),
     )
-    echo = _finding(report, "声骸")
     assert echo.verdict == VERDICT_CONFLICT
     assert echo.target_span is None
 
 
 def test_official_pair_must_be_a_candidate(sample_db):
     service = _service(sample_db)
-    baseline = review_pair(service, "今汐拿到了声骸。", "Jinhsi got an Echo.", "en")
-    echo_id = _finding(baseline, "声骸").id
     with pytest.raises(ReviewRequestError) as caught:
         review_pair(
-            service,
-            "今汐拿到了声骸。",
-            "Jinhsi got an Echo.",
-            "en",
-            resolutions=(
-                {
-                    "mention_id": echo_id,
-                    "choice": CHOICE_OFFICIAL_PAIR,
-                    "zh": "声骸",
-                    "en": "NotARealGloss",
-                },
-            ),
+            service, JINHSI_ECHO, JINHSI_ECHO_EN, "en",
+            resolutions=_resolve(_echo_id(service, JINHSI_ECHO, JINHSI_ECHO_EN), CHOICE_OFFICIAL_PAIR,
+                                 zh="声骸", en="NotARealGloss"),
         )
     assert caught.value.code == "invalid_request"
 
 
 def test_unknown_mention_id_is_invalid_request(sample_db):
     with pytest.raises(ReviewRequestError) as caught:
-        review_pair(
-            _service(sample_db),
-            "今汐",
-            "Jinhsi",
-            "en",
-            resolutions=(
-                {"mention_id": "0:2:nope", "choice": CHOICE_NOT_A_TERM},
-            ),
-        )
+        review_pair(_service(sample_db), "今汐", "Jinhsi", "en",
+                    resolutions=_resolve("0:2:nope", CHOICE_NOT_A_TERM))
     assert caught.value.code == "invalid_request"
 
 
 def test_not_a_term_is_not_needs_review_or_conflict(sample_db):
     service = _service(sample_db)
-    baseline = review_pair(service, "今汐拿到了声骸。", "Jinhsi got something.", "en")
-    echo_id = _finding(baseline, "声骸").id
-    report = review_pair(
-        service,
-        "今汐拿到了声骸。",
-        "Jinhsi got something.",
-        "en",
-        resolutions=({"mention_id": echo_id, "choice": CHOICE_NOT_A_TERM},),
+    echo = _resolved_echo(
+        service, JINHSI_ECHO, JINHSI_NO_ECHO,
+        _resolve(_echo_id(service, JINHSI_ECHO, JINHSI_NO_ECHO), CHOICE_NOT_A_TERM),
     )
-    echo = _finding(report, "声骸")
     assert echo.verdict == VERDICT_NOT_EVALUATED
     assert echo.verdict not in {VERDICT_NEEDS_REVIEW, VERDICT_CONFLICT}
 
@@ -449,23 +399,10 @@ def test_unaligned_official_pair_cannot_confirm_conflict(sample_db):
     service = _service(sample_db)
     source = "前言在此。今汐拿到了声骸。"
     target = "Only one target sentence."
-    baseline = review_pair(service, source, target, "en")
-    echo_id = _finding(baseline, "声骸").id
-    report = review_pair(
-        service,
-        source,
-        target,
-        "en",
-        resolutions=(
-            {
-                "mention_id": echo_id,
-                "choice": CHOICE_OFFICIAL_PAIR,
-                "zh": "声骸",
-                "en": "Echo",
-            },
-        ),
+    echo = _resolved_echo(
+        service, source, target, _resolve(_echo_id(service, source, target), CHOICE_OFFICIAL_PAIR,
+                                          zh="声骸", en="Echo"),
     )
-    echo = _finding(report, "声骸")
     assert echo.verdict == VERDICT_NOT_EVALUATED
     assert echo.target_span is None
     assert echo.verdict != VERDICT_CONFLICT
@@ -483,10 +420,7 @@ def test_ascii_boundaries_do_not_lock_glued_echo(sample_db):
     assert all(item.source_span.text != "Echo" for item in report.findings)
 
 
-def test_same_surface_keeps_all_sources(sample_db, tmp_path):
-    from wuwaterm.db import connect, insert_records
-    from wuwaterm.models import TermRecord
-
+def test_same_surface_keeps_all_sources(sample_db):
     with connect(sample_db) as conn:
         insert_records(
             conn,
