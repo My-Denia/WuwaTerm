@@ -29,7 +29,7 @@ from tests.test_api import (
     run,
 )
 
-from conftest import (
+from tests.conftest import (
     get,
     make_knowledge_db,
     make_mock_llm_app,

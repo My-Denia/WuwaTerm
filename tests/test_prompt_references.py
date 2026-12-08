@@ -64,7 +64,7 @@ from wuwaterm.translation_plan import (
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, DeviceStore
 
-from conftest import get, make_knowledge_db, make_terms_db, post, provenance
+from tests.conftest import get, make_knowledge_db, make_terms_db, post, provenance
 
 
 TERMS_RECORDS = (

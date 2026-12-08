@@ -36,7 +36,7 @@ from wuwaterm.translation_cache import (
 )
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import DeviceStore
-from conftest import make_knowledge_db, make_terms_db, post, provenance
+from tests.conftest import make_knowledge_db, make_terms_db, post, provenance
 from wuwaterm_api.settings import (
     ApiConfigError,
     ApiSettings,

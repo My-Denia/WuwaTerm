@@ -34,7 +34,7 @@ import pytest
 from wuwaterm import llm_transport
 from wuwaterm import request_trace
 from wuwaterm_api.auth import TOKEN_SCHEME
-from conftest import (
+from tests.conftest import (
     RecordingHandler,
     bearer,
     call,

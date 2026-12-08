@@ -30,7 +30,7 @@ from starlette.requests import ClientDisconnect
 
 from wuwaterm_api.settings import ApiConfigError, validate_log_level
 
-from conftest import (
+from tests.conftest import (
     RecordingHandler,
     bearer,
     captured_records as shared_captured_records,

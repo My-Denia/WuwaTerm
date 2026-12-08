@@ -40,7 +40,7 @@ from wuwaterm_api.auth import (
 from wuwaterm_api.errors import MESSAGE_BY_CODE, STATUS_BY_CODE
 from wuwaterm_api.settings import ApiConfigError, ApiSettings, DEFAULT_LONG_TEXT_INPUT_LIMIT
 
-from conftest import bearer, build_settings, call, get, post, run
+from tests.conftest import bearer, build_settings, call, get, post, run
 
 ROOT = Path(__file__).resolve().parents[1]
 
