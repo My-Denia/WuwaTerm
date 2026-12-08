@@ -64,6 +64,21 @@ from wuwaterm.application import (
 # --------------------------------------------------------------------------
 
 
+def _validate_protected_shape(model: Any) -> Any:
+    """One more visible segment than structures, and no isolated surrogates.
+
+    Shared by ``ProtectedTextRequestBody`` and its deprecated compat alias so
+    the two cannot drift apart in what they accept.
+    """
+    if len(model.visible_segments) != len(model.structures) + 1:
+        raise ValueError("one more visible segment than structures is required")
+    if any(_has_isolated_surrogate(seg) for seg in model.visible_segments) or any(
+        _has_isolated_surrogate(item.visible_context) for item in model.structures
+    ):
+        raise ValueError("protected payload contains an isolated surrogate")
+    return model
+
+
 class ProtectedStructureRequestBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     visible_context: str = Field(
@@ -101,13 +116,7 @@ class ProtectedTextRequestBody(BaseModel):
 
     @model_validator(mode="after")
     def validate_protected_shape(self) -> "ProtectedTextRequestBody":
-        if len(self.visible_segments) != len(self.structures) + 1:
-            raise ValueError("one more visible segment than structures is required")
-        if any(_has_isolated_surrogate(seg) for seg in self.visible_segments) or any(
-            _has_isolated_surrogate(item.visible_context) for item in self.structures
-        ):
-            raise ValueError("protected payload contains an isolated surrogate")
-        return self
+        return _validate_protected_shape(self)
 
 
 class ProtectedStructureCompatBody(BaseModel):
@@ -136,13 +145,7 @@ class ProtectedTextCompatRequestBody(BaseModel):
 
     @model_validator(mode="after")
     def validate_protected_shape(self) -> "ProtectedTextCompatRequestBody":
-        if len(self.visible_segments) != len(self.structures) + 1:
-            raise ValueError("one more visible segment than structures is required")
-        if any(_has_isolated_surrogate(seg) for seg in self.visible_segments) or any(
-            _has_isolated_surrogate(item.visible_context) for item in self.structures
-        ):
-            raise ValueError("protected payload contains an isolated surrogate")
-        return self
+        return _validate_protected_shape(self)
 
 
 class TranslationRequestBody(BaseModel):
@@ -948,18 +951,11 @@ def _cap_json_text(
     return trimmed, truncated
 
 
-def _cap_opt_json_text(
-    value: str | None,
-    *,
-    max_scalars: int,
-    max_json_bytes: int,
-) -> str | None:
-    if value is None:
-        return None
-    trimmed, _ = _cap_json_text(
+def _cap(value: str, max_scalars: int, max_json_bytes: int) -> str:
+    """The capped, non-empty-preserving form of ``value``; the flag is dropped."""
+    return _cap_json_text(
         value, max_scalars=max_scalars, max_json_bytes=max_json_bytes
-    )
-    return trimmed
+    )[0]
 
 
 def _knowledge_response_wire_bytes(body: KnowledgeQueryResponseBody) -> int:
@@ -1119,35 +1115,25 @@ def _build_bounded_knowledge_query_response(
         return response
 
     # Stage 4a (extreme fallback): Cap newly added dynamic fields first.
-    response.source_provenance.source_profile = _cap_opt_json_text(
-        response.source_provenance.source_profile, max_scalars=96, max_json_bytes=192
-    )
-    response.source_provenance.source_commit = _cap_opt_json_text(
-        response.source_provenance.source_commit, max_scalars=96, max_json_bytes=192
-    )
-    response.source_provenance.source_game_version = _cap_opt_json_text(
-        response.source_provenance.source_game_version, max_scalars=96, max_json_bytes=192
-    )
-    response.source_provenance.source_resource_version = _cap_opt_json_text(
-        response.source_provenance.source_resource_version,
-        max_scalars=96,
-        max_json_bytes=192,
-    )
-    response.source_provenance.source_changelist = _cap_opt_json_text(
-        response.source_provenance.source_changelist, max_scalars=96, max_json_bytes=192
-    )
+    provenance = response.source_provenance
+    for field in (
+        "source_profile",
+        "source_commit",
+        "source_game_version",
+        "source_resource_version",
+        "source_changelist",
+    ):
+        current = getattr(provenance, field)
+        if current is not None:
+            setattr(provenance, field, _cap(current, 96, 192))
     for hit in response.hits:
-        hit.source_file = _cap_json_text(
-            hit.source_file, max_scalars=160, max_json_bytes=256
-        )[0]
-        hit.source_id = _cap_json_text(
-            hit.source_id, max_scalars=96, max_json_bytes=128
-        )[0]
+        hit.source_file = _cap(hit.source_file, 160, 256)
+        hit.source_id = _cap(hit.source_id, 96, 128)
         hit.match_reason.matched_spans = hit.match_reason.matched_spans[
             :_KNOWLEDGE_MAX_SPANS_PER_HIT
         ]
         hit.match_reason.anchor_entity_ids = [
-            _cap_json_text(aid, max_scalars=96, max_json_bytes=128)[0]
+            _cap(aid, 96, 128)
             for aid in hit.match_reason.anchor_entity_ids[:_KNOWLEDGE_MAX_ANCHORS_PER_HIT]
         ]
 
@@ -1156,17 +1142,11 @@ def _build_bounded_knowledge_query_response(
 
     # Stage 4b (last-resort fallback for adversarial oversized legacy fields).
     for hit in response.hits:
-        hit.entity_id = _cap_json_text(
-            hit.entity_id, max_scalars=96, max_json_bytes=128
-        )[0]
-        hit.source_surface = _cap_json_text(
-            hit.source_surface, max_scalars=120, max_json_bytes=360
-        )[0]
-        hit.zh = _cap_json_text(hit.zh, max_scalars=120, max_json_bytes=360)[0]
-        hit.en = _cap_json_text(hit.en, max_scalars=200, max_json_bytes=360)[0]
-        hit.entity_type = _cap_json_text(
-            hit.entity_type, max_scalars=48, max_json_bytes=96
-        )[0]
+        hit.entity_id = _cap(hit.entity_id, 96, 128)
+        hit.source_surface = _cap(hit.source_surface, 120, 360)
+        hit.zh = _cap(hit.zh, 120, 360)
+        hit.en = _cap(hit.en, 200, 360)
+        hit.entity_type = _cap(hit.entity_type, 48, 96)
 
     return response
 

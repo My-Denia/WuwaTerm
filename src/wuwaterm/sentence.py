@@ -13,7 +13,7 @@ from contextlib import contextmanager
 import inspect
 import logging
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,7 +55,6 @@ from .lookup import (
     LockableSnapshot,
     TermService,
     build_lockable_snapshot,
-    free_text_exclusions,
     preferred_exact_entry,
 )
 from .models import TermEntry
@@ -140,7 +139,6 @@ from .translation_plan import (
     redact_effective_effort,
     redact_provider_profile_name,
     render_context_instruction,
-    resolve_configured_thinking_mode,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
@@ -258,10 +256,6 @@ def _protected_visible_query_text(protected: ProtectedText) -> str:
         if tail:
             parts.append(tail)
     return "".join(parts)
-
-
-def _free_text_exclusions(metadata: Mapping[str, str]) -> frozenset[str]:
-    return free_text_exclusions(metadata, logger=LOGGER)
 
 
 class SentenceTranslator:
@@ -1519,29 +1513,10 @@ class SentenceTranslator:
                 guarded = before_llm_call()
                 if inspect.isawaitable(guarded):
                     await guarded
-            if op_budget is None:
-                return await llm_transport.post_chat_completion(
-                    client,
-                    messages,
-                    purpose=purpose,
-                    max_tokens=max_tokens,
-                    response_format=response_format,
-                    model_env=model_env,
-                    extra_body=extra_body,
-                    timeout_seconds=timeout_seconds,
-                    max_transient_retries=self.llm_max_transient_retries,
-                )
-            effective_timeout = timeout_seconds
-            own_rem = op_budget.own_remaining_seconds()
-            if own_rem is not None:
-                base = (
-                    self.llm_timeout_seconds
-                    if timeout_seconds is None
-                    else timeout_seconds
-                )
-                effective_timeout = min(base, max(0.05, own_rem))
-            with _maybe_activate_budget(op_budget), op_budget.call_attempt():
-                return await llm_transport.post_chat_completion(
+
+            def _post(effective_timeout: float | None) -> Awaitable[str]:
+                """The one POST this method makes, under either timeout rule."""
+                return llm_transport.post_chat_completion(
                     client,
                     messages,
                     purpose=purpose,
@@ -1552,6 +1527,20 @@ class SentenceTranslator:
                     timeout_seconds=effective_timeout,
                     max_transient_retries=self.llm_max_transient_retries,
                 )
+
+            if op_budget is None:
+                return await _post(timeout_seconds)
+            effective_timeout = timeout_seconds
+            own_rem = op_budget.own_remaining_seconds()
+            if own_rem is not None:
+                base = (
+                    self.llm_timeout_seconds
+                    if timeout_seconds is None
+                    else timeout_seconds
+                )
+                effective_timeout = min(base, max(0.05, own_rem))
+            with _maybe_activate_budget(op_budget), op_budget.call_attempt():
+                return await _post(effective_timeout)
 
     def _call_llm_sync(
         self,
@@ -1957,34 +1946,6 @@ def _is_timeout_failure(failure: LLMTranslationError) -> bool:
     return type(raw_reason) is str and raw_reason == "timeout"
 
 
-def _translation_thinking_mode(to_chinese: bool) -> str:
-    """The thinking mode one translation request is configured to run under."""
-    return resolve_configured_thinking_mode(to_chinese=to_chinese, logger=LOGGER)
-
-
-def _resolved_translation_thinking_mode(
-    to_chinese: bool, prepared_text: str, *, lock_count: int
-) -> ConcreteThinkingMode:
-    """The mode one request actually sends, ``auto`` resolved if it says so."""
-    policy = resolve_request_policy_from_env(
-        to_chinese=to_chinese, logger=LOGGER
-    )
-    return policy.resolve_initial_thinking_mode(
-        to_chinese=to_chinese,
-        locked_text=prepared_text,
-        lock_count=lock_count,
-    )
-
-
-def _translation_thinking_body(
-    mode: ConcreteThinkingMode,
-    *,
-    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-) -> dict[str, Any]:
-    """Provider reasoning fields for a translation request under ``mode``."""
-    return provider_profile.reasoning_extra_body(mode)
-
-
 async def _call_llm_async_with_client(
     client: httpx.AsyncClient,
     locked_text: str,
@@ -2086,21 +2047,21 @@ async def _call_llm_async_with_client(
         with llm_transport.activate_call_metadata(
             spec.call_metadata(effective_timeout_seconds=effective_timeout)
         ):
-            if max_transient_retries > 0:
-                content = await llm_transport.post_chat_completion(
-                    client,
-                    [dict(message) for message in spec.messages],
-                    purpose=spec.purpose,
-                    **spec.transport_options(),
-                    max_transient_retries=max_transient_retries,
-                )
-            else:
-                content = await llm_transport.post_chat_completion(
-                    client,
-                    [dict(message) for message in spec.messages],
-                    purpose=spec.purpose,
-                    **spec.transport_options(),
-                )
+            # A zero retry budget is what the transport's own default already
+            # is, so the keyword is added only when this request asked for more;
+            # every other field of the call stays exactly what it was.
+            retry_kwargs: dict[str, Any] = (
+                {"max_transient_retries": max_transient_retries}
+                if max_transient_retries > 0
+                else {}
+            )
+            content = await llm_transport.post_chat_completion(
+                client,
+                [dict(message) for message in spec.messages],
+                purpose=spec.purpose,
+                **spec.transport_options(),
+                **retry_kwargs,
+            )
     except BaseException:
         if call_handle is not None:
             call_handle.mark_failed()
