@@ -51,7 +51,7 @@ Windows and Web product CI own full manuscript file interoperability.
 The legacy in-process Python Web UI (`/wuwaterm-web`) has been retired from Core
 (roll back to `v0.16.0` if needed); both self-hosted private Web and the
 anonymous public beta are now served by standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
-See [Web Presentation Layer](web-presentation-layer.md) and [Public Beta Site](sites.md).
+See [Public Beta Site](sites.md).
 
 ## Public beta Site
 

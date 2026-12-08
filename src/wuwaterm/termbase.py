@@ -70,7 +70,6 @@ _TIMESTAMP_RE = re.compile(
     r"\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?"
     r"(Z|[+-]00:00)\Z"
 )
-_LATIN_LETTER_RE = re.compile(r"[0-9A-Za-z]")
 
 
 class TermbaseError(ValueError):
@@ -140,10 +139,6 @@ def _has_isolated_surrogate(text: str) -> bool:
 
 def _has_control_nul(text: str) -> bool:
     return "\x00" in text
-
-
-def _has_latin_or_digit(text: str) -> bool:
-    return _LATIN_LETTER_RE.search(text) is not None
 
 
 def _contains_non_whitespace(text: str) -> bool:
@@ -349,82 +344,6 @@ def parse_termbase(payload: str | bytes) -> tuple[TermbaseEntry, ...]:
             raise TermbaseError("termbase entry ids must be unique")
         seen_ids.add(entry.id)
     return entries
-
-
-def _surface_pattern(surface: str) -> re.Pattern[str] | None:
-    """Compile the match rule for one surface, or ``None`` for a blank one."""
-    if not surface or not _contains_non_whitespace(surface):
-        return None
-    if _has_latin_or_digit(surface):
-        # Latin/digit surfaces need word edges so ``Tuner`` does not match
-        # inside ``retuner`` or ``Tuners``. A space, hyphen or punctuation is an
-        # edge; another letter or digit is not.
-        return re.compile(
-            rf"(?<![0-9A-Za-z]){re.escape(surface)}(?![0-9A-Za-z])",
-            re.IGNORECASE,
-        )
-    return re.compile(re.escape(surface))
-
-
-def _first_occurrence(text: str, surface: str) -> int:
-    pattern = _surface_pattern(surface)
-    if pattern is None:
-        return -1
-    match = pattern.search(text)
-    return -1 if match is None else match.start()
-
-
-def match_user_glossary(
-    entries: Sequence[TermbaseEntry],
-    source_text: str,
-    *,
-    direction: TermbaseDirection,
-    excluded_surfaces: Iterable[str] = (),
-    limit: int = MAX_USER_GLOSSARY_REFERENCES,
-) -> tuple[UserGlossaryReference, ...]:
-    """Match at most ``limit`` entries of one direction against ``source_text``.
-
-    ``direction`` is the entry's own encoding: ``"en"`` for Chinese into
-    English, ``"zh"`` for English into Chinese (ADR 0021 §2). ``excluded_surfaces``
-    carries official surfaces the caller already knows about; a matching entry is
-    dropped here as well as at render time. The result is ordered by first
-    occurrence in the segment, then by file order, so the same inputs always
-    produce the same lines.
-    """
-    if direction not in TERMBASE_DIRECTIONS:
-        raise ValueError(f"unknown termbase direction {direction!r}")
-    if limit < 1:
-        return ()
-    effective_limit = min(int(limit), MAX_USER_GLOSSARY_REFERENCES)
-    excluded = {_collision_key(surface) for surface in excluded_surfaces if surface}
-    matches: list[tuple[int, int, UserGlossaryReference]] = []
-    seen_sources: set[str] = set()
-    for index, entry in enumerate(entries):
-        if entry.direction != direction:
-            continue
-        source_key = _collision_key(entry.source)
-        if source_key in excluded or source_key in seen_sources:
-            continue
-        position = _first_occurrence(source_text, entry.source)
-        if position < 0:
-            continue
-        seen_sources.add(source_key)
-        matches.append(
-            (
-                position,
-                index,
-                UserGlossaryReference(
-                    id=entry.id,
-                    source=entry.source,
-                    target=entry.target,
-                    direction=entry.direction,
-                    kind=entry.kind,
-                    note=entry.note,
-                ),
-            )
-        )
-    matches.sort(key=lambda item: (item[0], item[1]))
-    return tuple(reference for _position, _index, reference in matches[:effective_limit])
 
 
 def select_prompt_references(

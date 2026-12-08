@@ -68,9 +68,6 @@ A good share of what gets asked is already documented:
   when.
 - [docs/sites.md](docs/sites.md) — the anonymous public beta, shared quota,
   Hosted/VPS trust boundary, privacy limits and current service caveats.
-- [docs/web-presentation-layer.md](docs/web-presentation-layer.md) — historical
-  (`v0.16.0`) reference for the retired in-process Python Web UI; active Web
-  deployments live in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
 - [docs/data-refresh.md](docs/data-refresh.md) — refreshing the dictionary from
   upstream game data.
 - [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web),

@@ -5,12 +5,6 @@ diagnostic types and a redacted per-attempt log line. It carries no prompt
 construction and no domain logic, so sentence translation and other callers
 (for example the semantic review engine) share one transport.
 
-Per-attempt hooks:
-
-* pre-send hooks run synchronously right before every POST attempt and may
-  raise ``LLMTranslationError`` to refuse the call (no request is sent);
-* call observers receive one ``LlmCallRecord`` per attempted POST.
-
 Nothing here ever logs the base URL, key, model output or any text.
 """
 
@@ -25,7 +19,7 @@ import math
 import os
 import random
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -490,74 +484,6 @@ class LlmCallMetadata:
     direction: str | None = None
 
 
-@dataclass(frozen=True)
-class LlmCallRecord:
-    """Outcome of one attempted HTTP POST. Carries no request or response text."""
-
-    purpose: str
-    outcome: CallOutcome
-    status_code: int | None
-    elapsed_ms: int
-    requested_effort: str | None = None
-    effective_effort: str | None = None
-    provider_profile: str | None = None
-    timeout_seconds: float | None = None
-    cancelled: bool = False
-    cancel_reason: str | None = None
-    attempt_kind: str | None = None
-
-    def to_metadata_dict(self) -> dict[str, Any]:
-        """Return redacted per-attempt execution metadata for offline analysis."""
-        return {
-            "purpose": self.purpose,
-            "outcome": self.outcome,
-            "status_code": self.status_code,
-            "elapsed_ms": self.elapsed_ms,
-            "requested_effort": self.requested_effort,
-            "effective_effort": self.effective_effort,
-            "provider_profile": self.provider_profile,
-            "timeout_seconds": self.timeout_seconds,
-            "cancelled": self.cancelled,
-            "cancel_reason": self.cancel_reason,
-            "attempt_kind": self.attempt_kind,
-        }
-
-
-PreSendHook = Callable[[str], None]
-CallObserver = Callable[[LlmCallRecord], None]
-
-_PRE_SEND_HOOKS: list[PreSendHook] = []
-_CALL_OBSERVERS: list[CallObserver] = []
-
-
-def add_pre_send_hook(fn: PreSendHook) -> Callable[[], None]:
-    """Register ``fn(purpose)`` run before every POST; returns a remover."""
-
-    _PRE_SEND_HOOKS.append(fn)
-
-    def remove() -> None:
-        try:
-            _PRE_SEND_HOOKS.remove(fn)
-        except ValueError:
-            pass
-
-    return remove
-
-
-def add_call_observer(fn: CallObserver) -> Callable[[], None]:
-    """Register ``fn(record)`` run once per attempted POST; returns a remover."""
-
-    _CALL_OBSERVERS.append(fn)
-
-    def remove() -> None:
-        try:
-            _CALL_OBSERVERS.remove(fn)
-        except ValueError:
-            pass
-
-    return remove
-
-
 class ExecutionBudgetGuard(Protocol):
     """Protocol for operation-scoped call, cancellation, and deadline guards."""
 
@@ -799,8 +725,6 @@ async def _post_chat_completion_once(
         if attempt_timeout_seconds is not None
         else base_timeout
     )
-    for hook in tuple(_PRE_SEND_HOOKS):
-        hook(purpose)
     outcome: CallOutcome = "request"
     status_code: int | None = None
     cancelled = False
@@ -1024,7 +948,7 @@ async def _post_chat_completion_once(
         LOGGER.info(
             "llm call purpose=%s outcome=%s status=%s elapsed_ms=%s "
             "requested_effort=%s effective_effort=%s provider_profile=%s "
-            "timeout_s=%s cancelled=%s",
+            "timeout_s=%s cancelled=%s cancel_reason=%s attempt_kind=%s",
             purpose,
             outcome,
             status_code,
@@ -1034,22 +958,9 @@ async def _post_chat_completion_once(
             provider_profile or "-",
             f"{recorded_timeout:.2f}" if recorded_timeout is not None else "-",
             "true" if cancelled else "false",
+            cancel_reason or "-",
+            attempt_kind or "-",
         )
-        record = LlmCallRecord(
-            purpose=purpose,
-            outcome=outcome,
-            status_code=status_code,
-            elapsed_ms=elapsed_ms,
-            requested_effort=requested_effort,
-            effective_effort=effective_effort,
-            provider_profile=provider_profile,
-            timeout_seconds=recorded_timeout,
-            cancelled=cancelled,
-            cancel_reason=cancel_reason,
-            attempt_kind=attempt_kind,
-        )
-        for observer in tuple(_CALL_OBSERVERS):
-            observer(record)
 
 
 async def post_chat_completion(

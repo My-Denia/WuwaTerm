@@ -2,8 +2,8 @@
 
 Every guide in this repository, grouped by what you are trying to do. The
 [project README](../README.md) ([简体中文](../README.zh-CN.md)) is the short
-introduction; the pages below carry the detail. Most are in English; the
-desktop client guide and a few design and audit records are in Chinese.
+introduction; the pages below carry the detail. Most are in English; a few
+design and audit records are in Chinese.
 
 ## Using WuwaTerm
 
@@ -57,12 +57,6 @@ desktop client guide and a few design and audit records are in Chinese.
   specific host, with the transactional updater, state migration and smoke
   checks. Self-hosters should start from [Self-Hosting](self-hosting.md)
   instead.
-- [Web Presentation Layer](web-presentation-layer.md): historical (`v0.16.0`
-  and earlier) reference for the retired in-process Python Web UI. Retired from
-  Core after `v0.16.0`; use standalone
-  [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) instead.
-- [Desktop client UI redesign](client-ui-redesign.md): the historical design proposal
-  for the client interface. In Chinese.
 - [Repository audit](repo-audit.md): a dated, read-only inventory of the tree at
   one commit. In Chinese.
 - [Shared public beta design](superpowers/specs/2026-09-02-wuwaterm-shared-beta.md):

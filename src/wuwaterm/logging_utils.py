@@ -9,17 +9,6 @@ from typing import Any
 
 
 REDACTION_SECRET_ENV = "WUWATERM_REDACTION_SECRET"
-_runtime_redaction_secret: bytes | None = None
-
-
-def configure_redaction_secret(secret: str | bytes | None) -> None:
-    """Set a process-local log redaction secret.
-
-    Passing None clears the runtime override so redact_id falls back to the
-    environment variable, or to the legacy deterministic hash when unset.
-    """
-    global _runtime_redaction_secret
-    _runtime_redaction_secret = _coerce_secret(secret)
 
 
 def _coerce_secret(secret: str | bytes | None) -> bytes | None:
@@ -31,8 +20,6 @@ def _coerce_secret(secret: str | bytes | None) -> bytes | None:
 
 
 def _active_redaction_secret() -> bytes | None:
-    if _runtime_redaction_secret is not None:
-        return _runtime_redaction_secret
     return _coerce_secret(os.environ.get(REDACTION_SECRET_ENV))
 
 

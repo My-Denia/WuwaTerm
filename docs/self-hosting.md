@@ -309,9 +309,8 @@ to `GET /` (or `/<prefix>`), expects the session cookie, then sends
 underscores or hyphens, and the same value belongs in the proxy's
 `proxy_set_header X-WuwaTerm-Edge "..."` directive.
 
-The legacy in-process owner-private web layer described in
-[The owner-private web presentation layer](web-presentation-layer.md) has been
-retired from Core after `v0.16.0` and is replaced by standalone `WuwaTerm-Web`
+The legacy in-process owner-private web layer has been retired from Core after
+`v0.16.0` and is replaced by standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
 via `--with-web`.
 
 The script does not do TLS, reverse-proxy authentication, the Telegram token,
@@ -518,8 +517,7 @@ the standalone `My-Denia/WuwaTerm-Web` workbench (`./deploy/setup.sh --with-web`
 instead, or roll back to `v0.16.0`. Existing `.env` files with
 `WUWATERM_API_WEB_ENABLED` unset, empty, or falsey (`0`/`false`/`no`/`off`)
 continue to start `wuwaterm-api` cleanly; any truthy or unrecognised value
-fails closed on `wuwaterm-api serve` with `ApiConfigError` (see
-[The owner-private web presentation layer](web-presentation-layer.md)).
+fails closed on `wuwaterm-api serve` with `ApiConfigError`.
 
 ## Build The Terminology Database
 

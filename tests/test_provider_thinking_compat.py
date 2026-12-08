@@ -108,24 +108,19 @@ def translate(db_path, entrypoint="raise"):
 def test_structured_rejection_has_safe_actionable_diagnostic(
     provider, empty_db, monkeypatch, caplog, parameter
 ):
-    caplog.set_level(logging.WARNING, logger="wuwaterm.llm_transport")
+    caplog.set_level(logging.INFO, logger="wuwaterm.llm_transport")
     provider.parameter = parameter
     provider.error["error"]["param"] = parameter
     if parameter == "reasoning_effort":
         monkeypatch.setenv(ZH_EN, "low")
-    records = []
-    remove = lt.add_call_observer(records.append)
-    try:
-        with pytest.raises(lt.LLMTranslationError) as caught:
-            translate(empty_db)
-    finally:
-        remove()
+    with pytest.raises(lt.LLMTranslationError) as caught:
+        translate(empty_db)
 
     error = caught.value
     assert error.reason == error.diagnostic.reason == "http"
     assert error.diagnostic.detail == f"unsupported_{parameter}"
     assert error.user_message == lt.TRANSLATION_UNAVAILABLE_NOTICE
-    assert [(r.outcome, r.status_code) for r in records] == [("http_error", 400)]
+    assert "outcome=http_error status=400" in caplog.text
     assert len(provider.calls) == 1
     assert provider.calls[0][:2] == ("POST", "/v1/chat/completions")
     body = provider.calls[0][2]
