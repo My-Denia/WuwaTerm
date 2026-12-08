@@ -1743,76 +1743,26 @@ def test_translator_env_provider_profile_aligns_with_operation_identity_and_reda
         asyncio.run(t_custom.aclose())
 
 
-def test_frozen_eval_semantic_stays_on_default_profile_while_runtime_entries_honor_env(
+def test_direct_sentence_translator_stays_on_default_profile_while_runtime_entries_honor_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Frozen eval_semantic and direct SentenceTranslator stay on DEFAULT_PROVIDER_PROFILE.
+    """Direct SentenceTranslator stays on DEFAULT_PROVIDER_PROFILE.
 
     When WUWATERM_PROVIDER_PROFILE=neon_gateway is set in the shell:
-    - eval_semantic.config_fingerprint() and eval_semantic.build_runtime() both use
-      DEFAULT_PROVIDER_PROFILE (DeepSeek), so outbound wire requests match the
-      fingerprinted provider profile byte-for-byte.
     - Direct SentenceTranslator(db_path) without explicit provider_profile also
       uses DEFAULT_PROVIDER_PROFILE.
     - Normal application/API/bot/CLI entry points explicitly resolve
       WUWATERM_PROVIDER_PROFILE=neon_gateway.
     """
-    import importlib.util
-    import shutil
-    import sys
-    from types import SimpleNamespace
-
     from wuwaterm.application import build_translator
     from wuwaterm_api.app import create_app
     from wuwaterm_api.settings import ApiSettings
 
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "eval_semantic.py"
-    eval_semantic = sys.modules.get("eval_semantic")
-    if eval_semantic is None:
-        spec = importlib.util.spec_from_file_location("eval_semantic", script_path)
-        assert spec is not None and spec.loader is not None
-        eval_semantic = importlib.util.module_from_spec(spec)
-        sys.modules["eval_semantic"] = eval_semantic
-        spec.loader.exec_module(eval_semantic)
-
     db_path = _make_encore_db(tmp_path)
-    run_dir = tmp_path / "eval_run"
-    snapshot_dst = run_dir / eval_semantic.SNAPSHOT_DB
-    snapshot_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(db_path, snapshot_dst)
-    inputs = SimpleNamespace(run_dir=run_dir)
-
-    baseline_fp = eval_semantic.config_fingerprint()
 
     monkeypatch.setenv(PROVIDER_PROFILE_ENV, "neon_gateway")
-    neon_env_fp = eval_semantic.config_fingerprint()
-    assert neon_env_fp["config_sha256"] == baseline_fp["config_sha256"]
 
-    # 1. Frozen eval_semantic.build_runtime() emits default DeepSeek wire payload.
-    eval_bodies: list[dict[str, Any]] = []
-
-    def capture_eval(request: httpx.Request) -> httpx.Response:
-        eval_bodies.append(json.loads(request.content))
-        return httpx.Response(200, json={"choices": [{"message": {"content": "Hello."}}]})
-
-    eval_translator, _eval_service, _db_copy = eval_semantic.build_runtime(
-        inputs, tmp_path / "eval_out", fake=True
-    )
-    eval_translator._llm_transport = httpx.MockTransport(capture_eval)
-    try:
-        assert eval_translator._provider_profile == DEFAULT_PROVIDER_PROFILE
-        out_eval = asyncio.run(
-            eval_translator.translate_async("你好世界。", to_chinese=False)
-        )
-        assert out_eval == "Hello."
-    finally:
-        asyncio.run(eval_translator.aclose())
-
-    assert len(eval_bodies) == 1
-    assert eval_bodies[0].get("thinking") == {"type": "disabled"}
-    assert "reasoning_effort" not in eval_bodies[0]
-
-    # 2. Direct SentenceTranslator without provider_profile also stays on DEFAULT_PROVIDER_PROFILE.
+    # 1. Direct SentenceTranslator without provider_profile also stays on DEFAULT_PROVIDER_PROFILE.
     direct_bodies: list[dict[str, Any]] = []
 
     def capture_direct(request: httpx.Request) -> httpx.Response:
@@ -1835,7 +1785,7 @@ def test_frozen_eval_semantic_stays_on_default_profile_while_runtime_entries_hon
     assert direct_bodies[0].get("thinking") == {"type": "disabled"}
     assert "reasoning_effort" not in direct_bodies[0]
 
-    # 3. Normal application layer (build_translator) and HTTP API (create_app) resolve neon_gateway.
+    # 2. Normal application layer (build_translator) and HTTP API (create_app) resolve neon_gateway.
     app_bodies: list[dict[str, Any]] = []
 
     def capture_app(request: httpx.Request) -> httpx.Response:

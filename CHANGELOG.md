@@ -5,6 +5,33 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### Offline Evaluation Harness Retirement
+
+- Remove the historical offline evaluation harnesses and the tests that only
+  exercised them: the H3 protocol tools (`scripts/eval_h3.py`,
+  `scripts/eval_h3_corpus.py`, `scripts/eval_h3_export.py`,
+  `scripts/eval_h3_tree_diff.py`), the usability, p2 translation-quality,
+  semantic-review and structure-measurement harnesses
+  (`scripts/eval_usability.py`, `scripts/eval_p2_translation_quality.py`,
+  `scripts/eval_semantic.py`, `scripts/eval_structure_checks.py`), and
+  `scripts/build_q7_eval_manifest.py` and
+  `scripts/verify_paragraph_regroup.py`, together with
+  `tests/test_eval_h3.py`, `tests/test_eval_h3_corpus.py`,
+  `tests/test_eval_h3_tree_diff.py`, `tests/test_eval_usability.py`,
+  `tests/test_eval_p2_translation_quality.py`, `tests/test_eval_semantic.py`,
+  `tests/test_eval_structure_checks.py`,
+  `tests/test_build_q7_eval_manifest.py` and the synthetic `h3-corpus` fixture
+  directory. These were offline research tools whose studies concluded; no
+  runtime module, API route or versioned contract imported them. Unchanged: the
+  contract generators `scripts/build_segmentation_fixtures.py` and
+  `scripts/build_semantic_review_fixtures.py`, `scripts/benchmark_core_perf.py`,
+  `scripts/eval_rag_offline.py` and `contracts/**`. The removed code and its
+  documentation stay in git history at `v0.19.0` and earlier.
+- `docs/eval/` keeps its records and gains an index that marks which harnesses
+  are retired, which RAG baseline still runs, and what shipped from the retired
+  research (`wuwaterm.structural_checks`, `wuwaterm.attribution_candidates`) —
+  including the two frozen fixtures the accepted ADRs cite.
+
 ## 0.19.0 - 2026-12-07
 
 ### Upgrade Guidance
