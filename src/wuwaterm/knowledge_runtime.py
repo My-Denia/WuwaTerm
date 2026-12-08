@@ -411,6 +411,7 @@ class KnowledgeRuntime:
                     use_graph=use_graph,
                     max_candidates=max_candidates,
                     max_scalars=max_scalars,
+                    prose_translation=True,
                 )
             except (KnowledgeBaseError, sqlite3.Error):
                 failed_rev = self._reader_revision

@@ -2071,3 +2071,177 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
         assert as_boss[0].entity_id == "monster:340000120", as_boss
 
 
+def test_prose_translation_admits_real_multiword_and_cjk_partial_hits(tmp_path: Path):
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "prose_real_hits_kb.db",
+        [
+            _ent("event:waking_moon", "event", "朝月会", "Waking Moon Festival", src="BinData/activity/activity.json", sid="1"),
+            _ent("area:simulacrum_nexus", "area", "梦枢天罗", "Simulacrum Nexus of Mengzhou", src="BinData/area/area.json", sid="2"),
+            _ent("echo:skywatch", "echo", "异相·巡霄枪卫", "Phantom: Skywatch Lancer", src="BinData/phantom/phantom.json", sid="3"),
+            _ent("echo:smolder", "echo", "异相·不熄猎手", "Phantom: Smolder", src="BinData/phantom/phantom.json", sid="4"),
+            _ent("weapon:training_rectifier", "weapon", "教学音感仪", "Training Rectifier", sid="5"),
+        ],
+        rev="a" * 64,
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        waking = reader.query("[Gifts of Waking Moon] 7-Day Login Event", prose_translation=True)
+        assert [c.entity_id for c in waking] == ["event:waking_moon"]
+
+        nexus = reader.query("New Tacet Discord Nest: Simulacrum Nexus Tacet Discord Nest", prose_translation=True)
+        assert [c.entity_id for c in nexus] == ["area:simulacrum_nexus"]
+
+        # Head word "Phantom" is locked, so uncovered_spans holds only "Smolder" /
+        # "Skywatch Lancer"; counting on matched_source_spans preserves both.
+        phantom_line = "Phantom Echoes: Phantom - Skywatch Lancer, Phantom - Smolder"
+        phantoms = reader.query(phantom_line, locked_surfaces=("Phantom",), prose_translation=True)
+        assert {c.entity_id for c in phantoms} == {"echo:skywatch", "echo:smolder"}
+
+        zh_hits = reader.query("5星共鸣者「心」(导电 | 音感仪)", prose_translation=True)
+        assert [c.entity_id for c in zh_hits] == ["weapon:training_rectifier"]
+
+    # Render-time prompt gate also enforces the same matched_source_spans count.
+    smolder_cand = _partial_surface_candidate(
+        "Phantom: Smolder",
+        entity_id="echo:smolder",
+        zh="异相·不熄猎手",
+        matched_source_spans=(_span_of(phantom_line, "Phantom"), _span_of(phantom_line, "Smolder")),
+        matched_probe_count=2,
+    )
+    assert [
+        c.entity_id
+        for c in prepare_prompt_domain_knowledge_candidates(
+            phantom_line, [smolder_cand], locked_surfaces=("Phantom",)
+        )
+    ] == ["echo:smolder"]
+
+
+def test_prose_translation_rejects_single_capitalized_and_lowercase_partial_noise(tmp_path: Path):
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "prose_noise_hits_kb.db",
+        [
+            _ent("term:tethys_system", "term", "泰缇斯", "Tethys System", src="BinData/Term/termconfig.json", sid="1"),
+            _ent("area:vernal_screen", "area", "翠落画屏", "Vernal Screen", src="BinData/area/area.json", sid="2"),
+            _ent("term:weapon_dmg", "term", "武器伤害", "Weapon DMG", src="BinData/Term/termconfig.json", sid="3"),
+            _ent("weapon:tyro_rectifier", "weapon", "原初音感仪·听浪", "Tyro Rectifier", sid="4"),
+            _ent("area:heart_of_appearance", "area", "相心域", "Heart of Appearance", src="BinData/area/area.json", sid="5"),
+            _ent("lore:beyond_the_cycle", "lore", "终始之外", "Beyond the Cycle", src="BinData/lore/lore.json", sid="6"),
+        ],
+        rev="b" * 64,
+    )
+
+    noise_cases = (
+        "Android: [System] Android 7.0 or later",
+        "PS5: Open the home screen > Select Wuthering Waves",
+        "5-Star Weapon: Unspoken Rue (Sword)",
+        "5-Star Resonator: Hsin (Electro/Rectifier)",
+        "Sanhua's Appearance",
+        "Beyond the Waves: Featured Exploration Event",
+    )
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        for text in noise_cases:
+            assert reader.query(text, prose_translation=True) == (), (text,)
+
+    # Direct render-time gate check for all four noise shapes + stopword-only second token.
+    rect_line = "5-Star Resonator: Hsin (Electro/Rectifier)"
+    weapon_line = "5-Star Weapon: Unspoken Rue (Sword)"
+    beyond_line = "Beyond the Waves: Featured Exploration Event"
+    direct_noise = (
+        ("Android: [System] Android 7.0 or later", "Tethys System", "term:tethys_system", (_span_of("Android: [System] Android 7.0 or later", "System"),)),
+        ("PS5: Open the home screen > Select Wuthering Waves", "Vernal Screen", "area:vernal_screen", (_span_of("PS5: Open the home screen > Select Wuthering Waves", "screen"),)),
+        (weapon_line, "Weapon DMG", "term:weapon_dmg", (_span_of(weapon_line, "Weapon"),)),
+        (rect_line, "Tyro Rectifier", "weapon:tyro_rectifier", (_span_of(rect_line, "Rectifier"),)),
+        (beyond_line, "Beyond the Cycle", "lore:beyond_the_cycle", (_span_of(beyond_line, "Beyond"), _span_of(beyond_line, "Beyond the"))),
+    )
+    for text, surf, eid, spans in direct_noise:
+        cand = _partial_surface_candidate(surf, entity_id=eid, matched_source_spans=spans, matched_probe_count=len(spans))
+        assert prepare_prompt_domain_knowledge_candidates(text, [cand]) == (), (text, surf)
+
+
+def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "short_queries_kb.db",
+        [
+            _ent("sonata_fetter:14", "sonata_fetter", "隐世回光", "Rejuvenating Glow", src="BinData/phantom/phantomfetter.json", sid="14"),
+            _ent("weapon_reson:21040023", "weapon_passive", "愈合", "Rejuvinate", sid="21040023"),
+            _ent("term:850072", "term", "声痕", "Tacet Mark", src="BinData/Term/termconfig.json", sid="850072"),
+            _ent("term:850078", "term", "无音区", "Tacet Field", src="BinData/Term/termconfig.json", sid="850078"),
+            _ent("area:1301", "area", "原点科考站", "Tower of Adversity", src="BinData/area/area.json", sid="1301"),
+        ],
+        rev="c" * 64,
+        aliases=[AliasSpec("area:1301", "深塔", "zh", "community_nickname")],
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        expected = {
+            "Rejuv": {"weapon_reson:21040023"},
+            "Rejuvenating": {"sonata_fetter:14"},
+            "Tacet": {"term:850072", "term:850078"},
+            "深塔": {"area:1301"},
+        }
+        for query_text, expected_ids in expected.items():
+            lookup_hits = reader.query_with_evidence(query_text)
+            prose_path_hits = reader.query(query_text, prose_translation=True)
+            assert {h.entity_id for h in lookup_hits} == expected_ids, query_text
+            assert {c.entity_id for c in prose_path_hits} == expected_ids, query_text
+            re_gated = prepare_prompt_domain_knowledge_candidates(query_text, prose_path_hits)
+            assert {c.entity_id for c in re_gated} == expected_ids, query_text
+
+
+def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
+    from wuwaterm.domain_knowledge import (
+        evaluate_knowledge_admission,
+        prepare_prompt_domain_knowledge_candidates,
+    )
+
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "prose_gloss_kb.db",
+        [
+            _ent("lore:blazing_valor", "lore", "炽盛决意", "Blazing Valor", src="BinData/lore.json", sid="1", gloss="Once the following Resonator enters battle, grant bonus."),
+            _ent("skill:tianluo_fox", "skill", "天罗狐影", "Nexus Fox Shadow", src="BinData/skill.json", sid="2", gloss="梦枢天罗区域的狐影机关说明。"),
+        ],
+        rev="d" * 64,
+    )
+
+    en_prose = "Once the maintenance begins, apply the following Resonator steps."
+    zh_prose = "「梦枢天罗」区域开启探索。"
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        # Standalone /v1/knowledge/query lookup still returns gloss hits.
+        assert [h.entity_id for h in reader.query_with_evidence(en_prose)] == ["lore:blazing_valor"]
+        assert [h.entity_id for h in reader.query_with_evidence(zh_prose)] == ["skill:tianluo_fox"]
+        # Prose translation path drops gloss-only hits in both directions.
+        assert reader.query(en_prose, prose_translation=True) == ()
+        assert reader.query(zh_prose, prose_translation=True) == ()
+
+    anchored_gloss = _cand(
+        "lore:blazing_valor",
+        "Blazing Valor",
+        zh="炽盛决意",
+        en="Blazing Valor",
+        entity_type="lore",
+        retrieval_channel="fts5_trigram",
+        score=0.05,
+        matched_source_spans=((0, 4), (43, 52)),
+        evidence_tier="gloss",
+        raw_bm25=-6.0,
+        surface_coverage=0.0,
+        matched_char_len=13,
+        matched_probe_count=2,
+        graph_anchor_count=1,
+    )
+    assert prepare_prompt_domain_knowledge_candidates(en_prose, [anchored_gloss]) == ()
+    adm = evaluate_knowledge_admission(en_prose, [anchored_gloss], prose_translation=True)
+    assert adm.candidates == () and adm.abstained is True and adm.decision_reason == "below_evidence_threshold"
+
+
+
