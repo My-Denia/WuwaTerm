@@ -97,6 +97,25 @@ def free_text_exclusions(
     return frozenset(surfaces)
 
 
+class ReviewSnapshotCache:
+    """Thread-safe lazy cache for immutable derived review structures on one snapshot."""
+
+    __slots__ = (
+        "lock",
+        "derived_reference_only",
+        "review_index",
+        "auto_exclusions_key",
+        "auto_exclusions",
+    )
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.derived_reference_only: frozenset[str] | None = None
+        self.review_index: object = None
+        self.auto_exclusions_key: tuple[str | None, str | None] | None = None
+        self.auto_exclusions: frozenset[str] | None = None
+
+
 @dataclass(frozen=True)
 class ReviewSnapshot:
     """One transaction's complete dictionary basis for pair review."""
@@ -104,6 +123,9 @@ class ReviewSnapshot:
     metadata: dict[str, str]
     entries: tuple[TermEntry, ...]
     revision: str | None = None
+    derived_cache: ReviewSnapshotCache | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def term_count(self) -> int:
@@ -251,6 +273,7 @@ def build_lockable_snapshot(
     entries: Sequence[TermEntry],
     *,
     logger: logging.Logger | None = None,
+    reference_only: frozenset[str] | None = None,
 ) -> LockableSnapshot:
     """Build an immutable :class:`LockableSnapshot` from one dictionary view."""
     excluded = free_text_exclusions(metadata, logger=logger)
@@ -280,8 +303,14 @@ def build_lockable_snapshot(
     source_categories = MappingProxyType(
         {source: official[2] for source, official in rows}
     )
-    reference_only = derived_reference_only_sources(entries)
-    context_gated = derived_context_gated_sources(entries)
+    resolved_reference_only = (
+        reference_only
+        if reference_only is not None
+        else derived_reference_only_sources(entries)
+    )
+    context_gated = derived_context_gated_sources(
+        entries, reference_only=resolved_reference_only
+    )
     candidates = model_reference_candidates(
         entries,
         sources,
@@ -309,7 +338,7 @@ def build_lockable_snapshot(
         eligible_lockable=eligible_lockable,
         source_categories=source_categories,
         nfkc_spelling_sources=nfkc_sources,
-        reference_only_sources=reference_only,
+        reference_only_sources=resolved_reference_only,
         context_gated_reference_only_sources=context_gated,
         reference_candidates=candidates,
         skill_references=skills,
@@ -361,6 +390,7 @@ class DictionarySnapshot:
         "_scoring_rows",
         "_fuzzy_index",
         "_lockable_snapshot",
+        "_review_cache",
     )
 
     def __init__(
@@ -378,6 +408,7 @@ class DictionarySnapshot:
         self._scoring_rows: tuple[_ScoringRow, ...] | None = None
         self._fuzzy_index: FuzzyIndex | None = None
         self._lockable_snapshot: LockableSnapshot | None = None
+        self._review_cache = ReviewSnapshotCache()
 
     @property
     def storage_stamp(self) -> tuple[object, ...]:
@@ -412,6 +443,18 @@ class DictionarySnapshot:
             return self._dictionary_identity
 
     @property
+    def derived_reference_only_sources(self) -> frozenset[str]:
+        cached = self._review_cache.derived_reference_only
+        if cached is not None:
+            return cached
+        with self._review_cache.lock:
+            cached = self._review_cache.derived_reference_only
+            if cached is None:
+                cached = derived_reference_only_sources(self._entries)
+                self._review_cache.derived_reference_only = cached
+            return cached
+
+    @property
     def review_snapshot(self) -> ReviewSnapshot:
         """Return a ReviewSnapshot with an isolated copy of metadata."""
         identity = self.dictionary_identity
@@ -419,6 +462,7 @@ class DictionarySnapshot:
             metadata=dict(self._metadata),
             entries=self._entries,
             revision=identity.revision,
+            derived_cache=self._review_cache,
         )
 
     @property
@@ -450,7 +494,10 @@ class DictionarySnapshot:
         with self._derived_lock:
             if self._lockable_snapshot is None:
                 self._lockable_snapshot = build_lockable_snapshot(
-                    self._metadata, self._entries, logger=logger
+                    self._metadata,
+                    self._entries,
+                    logger=logger,
+                    reference_only=self.derived_reference_only_sources,
                 )
             return self._lockable_snapshot
 
@@ -477,9 +524,12 @@ def _optional_stat_tuple(path: Path) -> tuple[int, int, int, int, int] | None:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _is_coarse_timestamp(stat: tuple[int, int, int, int, int]) -> bool:
-    """Return True when file mtime/ctime has whole-second (coarse) granularity."""
-    return (stat[3] % 1_000_000_000 == 0) or (stat[4] % 1_000_000_000 == 0)
+_EXACT_LOOKUP_SQL = """
+SELECT id, category, source_file, source_id, text_key, zh, en, pinyin, pinyin_abbrev
+FROM terms
+WHERE zh_norm = ? OR en_norm = ?
+ORDER BY priority, length(zh), category, source_file, source_id
+"""
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:
@@ -754,12 +804,12 @@ class TermService:
     def snapshot(self) -> DictionarySnapshot:
         """Return the current immutable :class:`DictionarySnapshot`.
 
-        In DELETE mode (no ``-wal``/``-shm`` sidecars and sub-second file
-        timestamps), keeps an idle ``?mode=ro`` handle to validate cache hits
-        via ``PRAGMA data_version``, catching even same-subsecond-tick
-        equal-length in-place ``UPDATE`` statements without holding any file
-        locks. Whenever ``-wal`` or ``-shm`` exists (or timestamps are coarse
-        whole-second), any idle handle is closed immediately and reads bypass
+        In DELETE mode (no ``-wal``/``-shm`` sidecars), keeps an idle
+        ``?mode=ro`` handle to validate cache hits via ``PRAGMA data_version``
+        plus inode/stat checks, catching even same-second equal-length in-place
+        ``UPDATE`` statements on coarse-timestamp filesystems without holding
+        any file locks. Whenever ``-wal`` or ``-shm`` exists (or journal_mode
+        is not DELETE), any idle handle is closed immediately and reads bypass
         caching through a short-lived ``?mode=ro`` connection.
         """
         with self._lock:
@@ -782,7 +832,7 @@ class TermService:
                     has_wal_or_shm,
                 ) = self._sidecar_stats(path)
 
-                if has_wal_or_shm or _is_coarse_timestamp(main_stat):
+                if has_wal_or_shm:
                     self._close_version_conn()
                     self._snapshot_cache = None
                     self._snapshot_stamp = None
@@ -895,7 +945,6 @@ class TermService:
                     if (
                         journal_mode == "delete"
                         and not has_wal_or_shm_after
-                        and not _is_coarse_timestamp(main_stat_after)
                         and main_stat_after == main_stat
                     ):
                         try:
@@ -937,7 +986,6 @@ class TermService:
                     if (
                         journal_mode != "delete"
                         or has_wal_or_shm_after
-                        or _is_coarse_timestamp(main_stat_after)
                     ):
                         return snapshot
                 except BaseException:
@@ -1024,32 +1072,92 @@ class TermService:
     def _exact(self, query: str) -> list[LookupCandidate]:
         # One normalization serves both sides: the query is matched against
         # zh_norm and en_norm with the same normalized form via SQLite's
-        # indexed query (short-lived ?mode=ro connection), preserving exact
-        # tie-breaking across both ANALYZE and non-ANALYZE query plans.
+        # indexed query, reusing the idle DELETE-mode ?mode=ro handle when
+        # safe so steady-state exact lookups avoid per-call connect/close
+        # overhead while preserving exact tie-breaking across both ANALYZE and
+        # non-ANALYZE query plans.
         norm = normalize_text(query)
         rows: list[sqlite3.Row] = []
-        for attempt in range(2):
-            conn = _connect_readonly(self.db_path)
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM terms
-                    WHERE zh_norm = ? OR en_norm = ?
-                    ORDER BY priority, length(zh), category, source_file, source_id
-                    """,
-                    (norm, norm),
-                ).fetchall()
-                break
-            except sqlite3.OperationalError as exc:
-                conn.close()
-                if attempt == 0 and _maybe_recover_hot_journal(self.db_path, exc):
-                    continue
-                raise
-            finally:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
+        got_rows = False
+        with self._lock:
+            path = self.db_path.resolve(strict=False)
+            main_stat = _optional_stat_tuple(path)
+            has_wal_or_shm = (
+                self._sidecar_stats(path)[4] if main_stat is not None else True
+            )
+            if main_stat is None:
+                self._close_version_conn()
+                self._snapshot_cache = None
+                self._snapshot_stamp = None
+            elif has_wal_or_shm:
+                self._close_version_conn()
+            elif self._version_conn is not None:
+                inode = (main_stat[0], main_stat[1])
+                if self._version_inode != inode:
+                    self._close_version_conn()
+                else:
+                    try:
+                        rows = self._version_conn.execute(
+                            _EXACT_LOOKUP_SQL, (norm, norm)
+                        ).fetchall()
+                        got_rows = True
+                    except sqlite3.Error:
+                        self._close_version_conn()
+
+            if not got_rows:
+                for attempt in range(2):
+                    conn = _connect_readonly(self.db_path)
+                    keep_conn = False
+                    try:
+                        rows = conn.execute(
+                            _EXACT_LOOKUP_SQL, (norm, norm)
+                        ).fetchall()
+                        if main_stat is not None and not has_wal_or_shm:
+                            mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+                            journal_mode = (
+                                str(mode_row[0]).lower()
+                                if mode_row is not None
+                                else "delete"
+                            )
+                            main_stat_after = _optional_stat_tuple(path)
+                            if (
+                                journal_mode == "delete"
+                                and main_stat_after == main_stat
+                                and not self._sidecar_stats(path)[4]
+                            ):
+                                self._close_version_conn()
+                                self._version_conn = conn
+                                self._version_inode = (main_stat[0], main_stat[1])
+                                keep_conn = True
+                        break
+                    except sqlite3.OperationalError as exc:
+                        conn.close()
+                        if attempt == 0 and _maybe_recover_hot_journal(
+                            self.db_path, exc
+                        ):
+                            main_stat = _optional_stat_tuple(path)
+                            has_wal_or_shm = (
+                                self._sidecar_stats(path)[4]
+                                if main_stat is not None
+                                else True
+                            )
+                            continue
+                        raise
+                    finally:
+                        if not keep_conn:
+                            try:
+                                conn.close()
+                            except sqlite3.Error:
+                                pass
+
+        if not rows:
+            return []
+        if len(rows) == 1:
+            return [
+                LookupCandidate(
+                    entry=row_to_entry(rows[0]), score=100.0, reason="exact"
+                )
+            ]
         candidates: list[LookupCandidate] = []
         seen: set[tuple[str, str, str]] = set()
         for row in rows:
@@ -1059,15 +1167,16 @@ class TermService:
                 continue
             seen.add(key)
             candidates.append(LookupCandidate(entry=entry, score=100.0, reason="exact"))
-        candidates.sort(
-            key=lambda c: (
-                CATEGORY_ORDER.get(c.entry.category, 999),
-                self._source_priority(c.entry),
-                len(c.entry.zh),
-                c.entry.en,
-                c.entry.source_id,
+        if len(candidates) > 1:
+            candidates.sort(
+                key=lambda c: (
+                    CATEGORY_ORDER.get(c.entry.category, 999),
+                    self._source_priority(c.entry),
+                    len(c.entry.zh),
+                    c.entry.en,
+                    c.entry.source_id,
+                )
             )
-        )
         return candidates
 
     def _scoring_rows(self) -> tuple[_ScoringRow, ...]:

@@ -47,6 +47,36 @@ def source_priority(entry: TermEntry) -> int:
     return 5
 
 
+def _build_peq(query: str) -> dict[str, int]:
+    """Build character-to-position bitmasks for bit-parallel LCS upper bounds."""
+    peq: dict[str, int] = {}
+    for pos, ch in enumerate(query):
+        peq[ch] = peq.get(ch, 0) | (1 << pos)
+    return peq
+
+
+def _lcs_upper_bound_ok(
+    target: str,
+    peq: dict[str, int],
+    full_mask: int,
+    max_v_bits: int,
+) -> bool:
+    """Return True iff ``LCS(query, target)`` can still reach the active floor.
+
+    Uses Crochemore-Iliopoulos-Pinzon bit-parallel LCS. Every ``SequenceMatcher``
+    matching block is strictly increasing in both strings, so its match count M
+    never exceeds ``LCS(query, target) = len(query) - (v & full_mask).bit_count()``.
+    """
+    v = full_mask
+    peq_get = peq.get
+    for ch in target:
+        p = peq_get(ch)
+        if p is not None:
+            u = v & p
+            v = (v + u) | (v ^ u)
+    return (v & full_mask).bit_count() <= max_v_bits
+
+
 def _posting_to_mask(posting: Posting) -> int:
     if isinstance(posting, int):
         return posting
@@ -431,27 +461,10 @@ class FuzzyIndex:
                 q_norm, floor, fast_pinyin_rows, record
             )
 
-        if q_ascii and floor <= PY_WEIGHT:
-            floor = self._search_bitsliced(
-                q=q_ascii,
-                weight=PY_WEIGHT,
-                occ_index=self._py_occ,
-                len_masks=self._py_len_masks,
-                targets=self._pinyins,
-                target_lengths=self._py_lengths,
-                floor=floor,
-                excluded=fast_pinyin_rows,
-                record=record,
-            )
-
-        if q_norm and floor <= EN_WEIGHT:
-            floor = self._search_bitsliced(
-                q=q_norm,
-                weight=EN_WEIGHT,
-                occ_index=self._en_occ,
-                len_masks=self._en_len_masks,
-                targets=self._en_norms,
-                target_lengths=self._en_lengths,
+        if (q_ascii and floor <= PY_WEIGHT) or (q_norm and floor <= EN_WEIGHT):
+            floor = self._search_py_and_en(
+                q_ascii=q_ascii,
+                q_norm=q_norm,
                 floor=floor,
                 excluded=fast_pinyin_rows,
                 record=record,
@@ -549,15 +562,21 @@ class FuzzyIndex:
             return floor
 
         scored_cands.sort(key=lambda item: -item[0])
+        peq = _build_peq(q_norm)
+        full_mask = (1 << lq) - 1
         for ub, idx in scored_cands:
             if ub + _BOUND_EPS < floor:
                 break
-            score = SequenceMatcher(None, q_norm, zh_norms[idx]).ratio() * ZH_WEIGHT
+            target = zh_norms[idx]
+            min_lcs = math.ceil(floor * (lq + zh_lengths[idx]) / (2.0 * ZH_WEIGHT) - _BOUND_EPS)
+            if not _lcs_upper_bound_ok(target, peq, full_mask, lq - min_lcs):
+                continue
+            score = SequenceMatcher(None, q_norm, target).ratio() * ZH_WEIGHT
             if score >= floor:
                 floor = record(idx, score, "fuzzy")
         return floor
 
-    def _search_bitsliced(
+    def _collect_bitsliced_arm(
         self,
         *,
         q: str,
@@ -569,19 +588,20 @@ class FuzzyIndex:
         floor: float,
         excluded: set[int],
         record: Callable[[int, float, str], float],
-    ) -> float:
+        arm_id: int,
+    ) -> tuple[float, list[tuple[float, int, int, int]]]:
         lq = len(q)
         if lq == 0 or floor > weight:
-            return floor
+            return floor, []
 
         r_min = floor / weight
         denom = 2.0 - r_min
         if denom <= 0.0:
-            return floor
+            return floor, []
         lt_min = max(1, math.ceil(r_min * lq / denom - _BOUND_EPS))
         lt_max = math.floor(denom * lq / r_min + _BOUND_EPS)
         if lt_min > lt_max:
-            return floor
+            return floor, []
 
         univ = 0
         for lt in range(lt_min, lt_max + 1):
@@ -589,12 +609,11 @@ class FuzzyIndex:
             if lm:
                 univ |= lm
         if univ == 0:
-            return floor
-
-        q_items = tuple(Counter(q).items())
+            return floor, []
 
         # Direct path when very few dictionary entries fall in [lt_min, lt_max].
         if univ.bit_count() <= _DIRECT_UNIV_THRESHOLD:
+            q_items = tuple(Counter(q).items())
             direct: list[tuple[float, int]] = []
             m = univ
             while m:
@@ -613,14 +632,23 @@ class FuzzyIndex:
                 ub = (2.0 * ov / (lq + lt)) * weight
                 if ub + _BOUND_EPS >= floor:
                     direct.append((ub, idx))
-            direct.sort(key=lambda item: -item[0])
-            for ub, idx in direct:
-                if ub + _BOUND_EPS < floor:
-                    break
-                score = SequenceMatcher(None, q, targets[idx]).ratio() * weight
-                if score >= floor:
-                    floor = record(idx, score, "fuzzy")
-            return floor
+            if direct:
+                direct.sort(key=lambda item: -item[0])
+                peq = _build_peq(q)
+                full_mask = (1 << lq) - 1
+                for ub, idx in direct:
+                    if ub + _BOUND_EPS < floor:
+                        break
+                    target = targets[idx]
+                    min_lcs = math.ceil(
+                        floor * (lq + target_lengths[idx]) / (2.0 * weight) - _BOUND_EPS
+                    )
+                    if not _lcs_upper_bound_ok(target, peq, full_mask, lq - min_lcs):
+                        continue
+                    score = SequenceMatcher(None, q, target).ratio() * weight
+                    if score >= floor:
+                        floor = record(idx, score, "fuzzy")
+            return floor, []
 
         q_bitsets: list[int] = []
         seen: dict[str, int] = {}
@@ -636,14 +664,14 @@ class FuzzyIndex:
 
         min_req = math.ceil(r_min * (lq + lt_min) / 2.0 - _BOUND_EPS)
         if len(q_bitsets) < min_req:
-            return floor
+            return floor, []
 
         planes = _bit_add_all(q_bitsets)
         ov_masks = _eq_masks_min(planes, univ, max(1, min_req))
         if not ov_masks:
-            return floor
+            return floor, []
 
-        buckets: list[tuple[float, int]] = []
+        buckets: list[tuple[float, int, int, int]] = []
         for ov, omask in ov_masks.items():
             if ov == 0:
                 continue
@@ -658,15 +686,99 @@ class FuzzyIndex:
                     break
                 mask = omask & lm
                 if mask:
-                    buckets.append((ub, mask))
+                    buckets.append((ub, arm_id, lt, mask))
+        return floor, buckets
+
+    def _search_py_and_en(
+        self,
+        *,
+        q_ascii: str,
+        q_norm: str,
+        floor: float,
+        excluded: set[int],
+        record: Callable[[int, float, str], float],
+    ) -> float:
+        """Evaluate pinyin and English bit-sliced buckets in descending upper-bound order.
+
+        Evaluating both arms together by global upper bound lets whichever arm
+        carries the true top matches raise ``floor`` immediately, pruning the
+        other arm's lower-bound buckets, while the exact bit-parallel LCS gate
+        eliminates scrambled-character false positives before ``SequenceMatcher``.
+        """
+        buckets: list[tuple[float, int, int, int]] = []
+        if q_ascii and floor <= PY_WEIGHT:
+            floor, py_buckets = self._collect_bitsliced_arm(
+                q=q_ascii,
+                weight=PY_WEIGHT,
+                occ_index=self._py_occ,
+                len_masks=self._py_len_masks,
+                targets=self._pinyins,
+                target_lengths=self._py_lengths,
+                floor=floor,
+                excluded=excluded,
+                record=record,
+                arm_id=0,
+            )
+            buckets.extend(py_buckets)
+
+        if q_norm and floor <= EN_WEIGHT:
+            floor, en_buckets = self._collect_bitsliced_arm(
+                q=q_norm,
+                weight=EN_WEIGHT,
+                occ_index=self._en_occ,
+                len_masks=self._en_len_masks,
+                targets=self._en_norms,
+                target_lengths=self._en_lengths,
+                floor=floor,
+                excluded=excluded,
+                record=record,
+                arm_id=1,
+            )
+            buckets.extend(en_buckets)
 
         if not buckets:
             return floor
 
         buckets.sort(key=lambda item: -item[0])
-        for ub, mask in buckets:
+
+        py_peq = _build_peq(q_ascii) if q_ascii else {}
+        py_lq = len(q_ascii)
+        py_full_mask = (1 << py_lq) - 1 if py_lq else 0
+        if q_norm == q_ascii:
+            en_peq = py_peq
+            en_lq = py_lq
+            en_full_mask = py_full_mask
+        else:
+            en_peq = _build_peq(q_norm) if q_norm else {}
+            en_lq = len(q_norm)
+            en_full_mask = (1 << en_lq) - 1 if en_lq else 0
+
+        pinyins = self._pinyins
+        en_norms = self._en_norms
+
+        for ub, arm_id, lt, mask in buckets:
             if ub + _BOUND_EPS < floor:
                 break
+            if arm_id == 0:
+                q = q_ascii
+                weight = PY_WEIGHT
+                targets = pinyins
+                peq = py_peq
+                lq = py_lq
+                full_mask = py_full_mask
+            else:
+                q = q_norm
+                weight = EN_WEIGHT
+                targets = en_norms
+                peq = en_peq
+                lq = en_lq
+                full_mask = en_full_mask
+
+            peq_get = peq.get
+            cur_floor = floor
+            max_v_bits = lq - math.ceil(
+                cur_floor * (lq + lt) / (2.0 * weight) - _BOUND_EPS
+            )
             m = mask
             while m:
                 lsb = m & -m
@@ -674,7 +786,23 @@ class FuzzyIndex:
                 m ^= lsb
                 if idx in excluded:
                     continue
-                score = SequenceMatcher(None, q, targets[idx]).ratio() * weight
+                target = targets[idx]
+                v = full_mask
+                for ch in target:
+                    p = peq_get(ch)
+                    if p is not None:
+                        u = v & p
+                        v = (v + u) | (v ^ u)
+                if (v & full_mask).bit_count() > max_v_bits:
+                    continue
+                score = SequenceMatcher(None, q, target).ratio() * weight
                 if score >= floor:
                     floor = record(idx, score, "fuzzy")
+                    if floor != cur_floor:
+                        if ub + _BOUND_EPS < floor:
+                            break
+                        cur_floor = floor
+                        max_v_bits = lq - math.ceil(
+                            cur_floor * (lq + lt) / (2.0 * weight) - _BOUND_EPS
+                        )
         return floor

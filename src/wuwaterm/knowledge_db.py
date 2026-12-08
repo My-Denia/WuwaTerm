@@ -10,10 +10,11 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,6 +41,7 @@ from .normalize import has_cjk, normalize_text
 
 KB_SCHEMA_VERSION = "1"
 RRF_K = 60
+_FTS_UNION_CHUNK = 64
 
 EXPECTED_KB_LOGICAL_TABLES = frozenset(
     {
@@ -968,6 +970,52 @@ def _highlighted_spans(highlighted: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _find_case_insensitive_spans(
+    column_text: str,
+    probe: str,
+) -> list[tuple[int, int]] | None:
+    """Return merged case-insensitive substring spans, or ``None`` if lowercasing shifts indices."""
+    if not column_text or not probe:
+        return []
+    col_lower = column_text.lower()
+    probe_lower = probe.lower()
+    if len(col_lower) != len(column_text) or len(probe_lower) != len(probe):
+        return None
+    spans: list[tuple[int, int]] = []
+    plen = len(probe_lower)
+    pos = col_lower.find(probe_lower)
+    while pos != -1:
+        spans.append((pos, pos + plen))
+        pos = col_lower.find(probe_lower, pos + 1)
+    return _merge_intervals(spans) if len(spans) > 1 else spans
+
+
+def _classify_latin_probe_spans(
+    column_text: str,
+    spans: Sequence[tuple[int, int]],
+    probe: str,
+) -> Literal["full", "prefix", "none"]:
+    if not spans:
+        return "none"
+    col_len = len(column_text)
+    probe_starts_upper = bool(probe) and probe[0].isupper()
+    prefix_seen = False
+    for start, end in spans:
+        if not (0 <= start < end <= col_len):
+            continue
+        left_ok = start == 0 or not (
+            column_text[start - 1].isalnum() and not has_cjk(column_text[start - 1])
+        )
+        right_ok = end == col_len or not (
+            column_text[end].isalnum() and not has_cjk(column_text[end])
+        )
+        if left_ok and right_ok:
+            return "full"
+        if left_ok and probe_starts_upper and len(probe) >= 3:
+            prefix_seen = True
+    return "prefix" if prefix_seen else "none"
+
+
 # A capitalized word-start prefix hit really does mean the abbreviation of the
 # official word in a short typed query (``Rejuv``, ``Firm``, ``Rejuv set``).
 # Full announcement prose or a dialogue line is never that, so a prefix-only hit
@@ -989,26 +1037,9 @@ def _classify_latin_probe_column_match(
     prefix noise (``for`` -> ``Forest``, ``can`` -> ``Cantarella``, ``share`` ->
     ``Shared``).
     """
-    spans = _highlighted_spans(highlighted)
-    if not spans:
-        return "none"
-    col_len = len(column_text)
-    probe_starts_upper = bool(probe) and probe[0].isupper()
-    prefix_seen = False
-    for start, end in spans:
-        if not (0 <= start < end <= col_len):
-            continue
-        left_ok = start == 0 or not (
-            column_text[start - 1].isalnum() and not has_cjk(column_text[start - 1])
-        )
-        right_ok = end == col_len or not (
-            column_text[end].isalnum() and not has_cjk(column_text[end])
-        )
-        if left_ok and right_ok:
-            return "full"
-        if left_ok and probe_starts_upper and len(probe) >= 3:
-            prefix_seen = True
-    return "prefix" if prefix_seen else "none"
+    return _classify_latin_probe_spans(
+        column_text, _highlighted_spans(highlighted), probe
+    )
 
 
 def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -1259,6 +1290,8 @@ class KnowledgeBaseReader:
         self._entity_graph: EntityGraph | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
+        self._fts_rowid_to_entity_id: dict[int, str] | None = None
+        self._entity_type_by_id: dict[str, str] | None = None
         try:
             self._metadata = self._load_and_validate_metadata()
             self._entity_count = self.entity_count()
@@ -1334,7 +1367,29 @@ class KnowledgeBaseReader:
         self._entity_graph = None
         self._sonata_piece_by_entity = None
         self._entity_elements = None
+        self._fts_rowid_to_entity_id = None
+        self._entity_type_by_id = None
         self._conn.close()
+
+    def _get_fts_rowid_to_entity_id(self) -> dict[int, str]:
+        if self._fts_rowid_to_entity_id is None:
+            rows = self._conn.execute(
+                "SELECT rowid, entity_id FROM kb_fts_trigram"
+            ).fetchall()
+            self._fts_rowid_to_entity_id = {
+                int(row[0]): str(row[1]) for row in rows
+            }
+        return self._fts_rowid_to_entity_id
+
+    def _get_entity_type_map(self) -> dict[str, str]:
+        if self._entity_type_by_id is None:
+            rows = self._conn.execute(
+                "SELECT entity_id, entity_type FROM kb_entities"
+            ).fetchall()
+            self._entity_type_by_id = {
+                str(row[0]): str(row[1]) for row in rows
+            }
+        return self._entity_type_by_id
 
     def _get_sonata_piece_map(self) -> dict[str, int]:
         """Lazily load 2pc/5pc role per ``sonata_fetter`` from ``same_sonata_group``."""
@@ -1571,170 +1626,246 @@ class KnowledgeBaseReader:
                         )
         return hits
 
-    def _discover_fts_candidate_ids(
+    def _execute_fts_tier_batch(
         self,
-        extracted: list[tuple[str, tuple[tuple[int, int], ...]]],
-        *,
-        per_probe_limit: int,
-        categories: frozenset[str] | None = None,
-    ) -> set[str]:
-        """Phase 1 (bounded): discover candidate entity IDs from FTS5."""
-        discovered: set[str] = set()
-        ordered_categories = sorted(categories) if categories else []
-        category_placeholders = ",".join("?" for _ in ordered_categories)
-        for probe_raw, _probe_spans in extracted:
-            phrase = _quote_fts5_phrase(probe_raw)
-            for fts_query in (f"{{surface zh en}} : {phrase}", f"context_gloss : {phrase}"):
-                try:
-                    if ordered_categories:
-                        rows = self._conn.execute(
-                            f"""
-                            SELECT kb_fts_trigram.entity_id
-                            FROM kb_fts_trigram
-                            JOIN kb_entities ON kb_entities.entity_id = kb_fts_trigram.entity_id
-                            WHERE kb_fts_trigram MATCH ?
-                              AND kb_entities.entity_type IN ({category_placeholders})
-                            ORDER BY bm25(kb_fts_trigram) ASC, kb_fts_trigram.entity_id ASC
-                            LIMIT ?
-                            """,
-                            (fts_query, *ordered_categories, per_probe_limit),
+        probe_queries: Sequence[tuple[int, str]],
+        rowid_to_eid: dict[int, str],
+    ) -> dict[int, list[tuple[float, str, int]]]:
+        """Run batched single-pass FTS5 ``(rowid, bm25)`` queries without reading content blobs."""
+        by_probe: dict[int, list[tuple[float, str, int]]] = {}
+        if not probe_queries:
+            return by_probe
+        for start in range(0, len(probe_queries), _FTS_UNION_CHUNK):
+            chunk = probe_queries[start : start + _FTS_UNION_CHUNK]
+            branches = [
+                f"SELECT {probe_idx} AS probe_idx, rowid, bm25(kb_fts_trigram) AS rank_score "
+                "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?"
+                for probe_idx, _fts_query in chunk
+            ]
+            params = [fts_query for _probe_idx, fts_query in chunk]
+            try:
+                rows = self._conn.execute(
+                    " UNION ALL ".join(branches), params
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+                for probe_idx, fts_query in chunk:
+                    try:
+                        sub_rows = self._conn.execute(
+                            "SELECT ? AS probe_idx, rowid, bm25(kb_fts_trigram) AS rank_score "
+                            "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?",
+                            (probe_idx, fts_query),
                         ).fetchall()
-                    else:
-                        rows = self._conn.execute(
-                            """
-                            SELECT entity_id
-                            FROM kb_fts_trigram
-                            WHERE kb_fts_trigram MATCH ?
-                            ORDER BY bm25(kb_fts_trigram) ASC, entity_id ASC
-                            LIMIT ?
-                            """,
-                            (fts_query, per_probe_limit),
-                        ).fetchall()
-                except sqlite3.OperationalError:
+                    except sqlite3.OperationalError:
+                        continue
+                    rows.extend(sub_rows)
+            for row in rows:
+                probe_idx = int(row[0])
+                rowid = int(row[1])
+                entity_id = rowid_to_eid.get(rowid)
+                if entity_id is None:
                     continue
-                for row in rows:
-                    discovered.add(str(row["entity_id"]))
-        return discovered
+                by_probe.setdefault(probe_idx, []).append(
+                    (float(row[2]), entity_id, rowid)
+                )
+        return by_probe
 
-    def _complete_fts_evidence(
+    def _load_fts_content_rows(
+        self,
+        rowids: Collection[int],
+        *,
+        include_gloss: bool,
+    ) -> dict[int, tuple[str, str, str, str]]:
+        if not rowids:
+            return {}
+        ordered = sorted(set(rowids))
+        columns = (
+            "rowid, surface, zh, en, context_gloss"
+            if include_gloss
+            else "rowid, surface, zh, en"
+        )
+        loaded: dict[int, tuple[str, str, str, str]] = {}
+        for start in range(0, len(ordered), _SQL_IN_CHUNK):
+            chunk = ordered[start : start + _SQL_IN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self._conn.execute(
+                f"SELECT {columns} FROM kb_fts_trigram WHERE rowid IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            if include_gloss:
+                for row in rows:
+                    loaded[int(row[0])] = (
+                        str(row[1]),
+                        str(row[2]),
+                        str(row[3]),
+                        str(row[4]),
+                    )
+            else:
+                for row in rows:
+                    loaded[int(row[0])] = (
+                        str(row[1]),
+                        str(row[2]),
+                        str(row[3]),
+                        "",
+                    )
+        return loaded
+
+    def _highlight_column_fallback(
+        self,
+        rowid: int,
+        col_idx: int,
+        fts_query: str,
+    ) -> str:
+        row = self._conn.execute(
+            f"SELECT highlight(kb_fts_trigram, {col_idx}, ?, ?) "
+            "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ? AND rowid = ?",
+            (_FTS_HIGHLIGHT_OPEN, _FTS_HIGHLIGHT_CLOSE, fts_query, rowid),
+        ).fetchone()
+        return str(row[0]) if row is not None else ""
+
+    def _query_fts_batched(
         self,
         text: str,
         extracted: list[tuple[str, tuple[tuple[int, int], ...]]],
         *,
-        candidate_entity_ids: set[str],
+        per_probe_limit: int,
         existing_tier0_entities: set[str],
-    ) -> list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]]:
-        """Phase 2 (unbounded per entity): collect complete SQLite FTS5 evidence.
+        categories: frozenset[str] | None = None,
+    ) -> tuple[
+        set[str],
+        list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]],
+    ]:
+        """Single-pass batched FTS5 discovery + complete per-entity evidence.
 
-        Scoped strictly to ``candidate_entity_ids`` without ``LIMIT 32`` so
-        distractor rows from other entities can never truncate a discovered
-        entity's Tier 0 (``{surface zh en}``) or Tier 1 (``context_gloss``)
-        matches. Retains best ``raw_bm25``, deduplicated probe set, and merged
-        source spans, and enforces Latin word boundaries on ``{surface zh en}``.
+        Executes batched ``UNION ALL`` FTS5 queries selecting only ``(rowid, bm25)``
+        so each trigram posting list is scanned once (instead of Phase 1 + Phase 2
+        re-scanning), then fetches text columns only for matched candidate rowids
+        in chunked ``WHERE rowid IN (...)`` queries. Preserves bit-exact BM25
+        scores, top-K discovery, Latin boundary classification, and tie-breaking.
         """
-        if not extracted or not candidate_entity_ids:
-            return []
-        cjk_query = has_cjk(text)
-        ordered_candidates = sorted(candidate_entity_ids)
+        if not extracted:
+            return set(), []
 
+        rowid_to_eid = self._get_fts_rowid_to_entity_id()
+        tier0_queries: list[tuple[int, str]] = []
+        tier1_queries: list[tuple[int, str]] = []
+        for idx, (probe_raw, _probe_spans) in enumerate(extracted):
+            phrase = _quote_fts5_phrase(probe_raw)
+            tier0_queries.append((idx, f"{{surface zh en}} : {phrase}"))
+            tier1_queries.append((idx, f"context_gloss : {phrase}"))
+
+        tier0_matches = self._execute_fts_tier_batch(tier0_queries, rowid_to_eid)
+        tier1_matches = self._execute_fts_tier_batch(tier1_queries, rowid_to_eid)
+
+        # Phase 1 (bounded): select top per_probe_limit by (bm25, entity_id) per probe & tier.
+        discovered: set[str] = set()
+        eid_to_type = self._get_entity_type_map() if categories else None
+        for tier_matches in (tier0_matches, tier1_matches):
+            for rows in tier_matches.values():
+                if eid_to_type is not None and categories is not None:
+                    eligible = [
+                        item for item in rows if eid_to_type.get(item[1]) in categories
+                    ]
+                else:
+                    eligible = rows
+                if len(eligible) <= per_probe_limit:
+                    for _sc, eid, _rid in eligible:
+                        discovered.add(eid)
+                else:
+                    for _sc, eid, _rid in heapq.nsmallest(
+                        per_probe_limit,
+                        eligible,
+                        key=lambda item: (item[0], item[1]),
+                    ):
+                        discovered.add(eid)
+
+        candidate_entity_ids = existing_tier0_entities | discovered
+        if not candidate_entity_ids:
+            return discovered, []
+
+        cjk_query = has_cjk(text)
         scored: dict[tuple[str, str, int], float] = {}
         hit_spans: dict[tuple[str, str, int], set[tuple[int, int]]] = {}
         hit_probes: dict[tuple[str, str, int], set[str]] = {}
-        # Prefix-only Latin hits on their own are ambiguous: the same shape is a
-        # player abbreviation (``Rejuv``) and an ordinary word sitting inside a
-        # longer compound surface (``Heart`` -> ``Heartpour``). They are held
-        # back here and only admitted when the query itself is a short typed
-        # query or when another probe of this query independently hits the same
-        # candidate surface.
         pending_prefix: dict[tuple[str, str, int], _PendingPrefixHit] = {}
         prefix_only_ok = is_short_typed_query(text)
 
-        # Tier 0: complete direct matches on {surface zh en} for all discovered entities.
-        for probe_raw, probe_spans in extracted:
-            fts_direct_query = f"{{surface zh en}} : {_quote_fts5_phrase(probe_raw)}"
+        # Phase 2 Tier 0: filter already-scanned matches to candidate_entity_ids.
+        tier0_filtered: list[tuple[int, list[tuple[float, str, int]]]] = []
+        tier0_rowids: set[int] = set()
+        for probe_idx, rows in tier0_matches.items():
+            matched = [item for item in rows if item[1] in candidate_entity_ids]
+            if matched:
+                tier0_filtered.append((probe_idx, matched))
+                for _sc, _eid, rid in matched:
+                    tier0_rowids.add(rid)
+
+        tier0_content = self._load_fts_content_rows(tier0_rowids, include_gloss=False)
+
+        for probe_idx, matched in tier0_filtered:
+            probe_raw, probe_spans = extracted[probe_idx]
             is_latin_probe = not has_cjk(probe_raw)
-            for start in range(0, len(ordered_candidates), _SQL_IN_CHUNK):
-                chunk = ordered_candidates[start : start + _SQL_IN_CHUNK]
-                placeholders = ",".join("?" for _ in chunk)
-                try:
-                    rows = self._conn.execute(
-                        f"""
-                        SELECT entity_id, surface, zh, en,
-                               highlight(kb_fts_trigram, 1, ?, ?) AS h_surface,
-                               highlight(kb_fts_trigram, 2, ?, ?) AS h_zh,
-                               highlight(kb_fts_trigram, 3, ?, ?) AS h_en,
-                               bm25(kb_fts_trigram) AS rank_score
-                        FROM kb_fts_trigram
-                        WHERE kb_fts_trigram MATCH ?
-                          AND entity_id IN ({placeholders})
-                        """,
-                        [
-                            _FTS_HIGHLIGHT_OPEN,
-                            _FTS_HIGHLIGHT_CLOSE,
-                            _FTS_HIGHLIGHT_OPEN,
-                            _FTS_HIGHLIGHT_CLOSE,
-                            _FTS_HIGHLIGHT_OPEN,
-                            _FTS_HIGHLIGHT_CLOSE,
-                            fts_direct_query,
-                            *chunk,
-                        ],
-                    ).fetchall()
-                except sqlite3.OperationalError:
+            fts_direct_query = tier0_queries[probe_idx][1]
+            for rank_score, entity_id, rowid in matched:
+                content = tier0_content.get(rowid)
+                if content is None:
                     continue
+                surface, zh, en, _gloss = content
 
-                for row in rows:
-                    entity_id = str(row["entity_id"])
-                    surface = str(row["surface"])
-                    zh = str(row["zh"])
-                    en = str(row["en"])
-                    h_surface = str(row["h_surface"])
-                    h_zh = str(row["h_zh"])
-                    h_en = str(row["h_en"])
-
-                    matched_surface: str | None = None
-                    match_kind: Literal["full", "prefix"] = "full"
-                    if is_latin_probe:
-                        for col_text, h_col in (
-                            (surface, h_surface),
-                            (zh, h_zh),
-                            (en, h_en),
-                        ):
+                matched_surface: str | None = None
+                match_kind: Literal["full", "prefix"] = "full"
+                if is_latin_probe:
+                    for col_idx, col_text in ((1, surface), (2, zh), (3, en)):
+                        spans = _find_case_insensitive_spans(col_text, probe_raw)
+                        if spans is None:
+                            h_col = self._highlight_column_fallback(
+                                rowid, col_idx, fts_direct_query
+                            )
                             col_kind = _classify_latin_probe_column_match(
                                 col_text, h_col, probe_raw
                             )
-                            if col_kind == "none":
-                                continue
-                            matched_surface = col_text
-                            match_kind = col_kind
-                            break
-                        if matched_surface is None:
-                            continue
-                    else:
-                        if len(h_surface) > len(surface):
-                            matched_surface = surface
-                        elif len(h_zh) > len(zh):
-                            matched_surface = zh
-                        elif len(h_en) > len(en):
-                            matched_surface = en
                         else:
-                            matched_surface = surface
-
-                    key = (entity_id, matched_surface, 0)
-                    rank_score = float(row["rank_score"])
-                    if match_kind == "prefix" and not prefix_only_ok:
-                        pending = pending_prefix.setdefault(
-                            key, _PendingPrefixHit(rank_score, set(), set())
-                        )
-                        if rank_score < pending.rank_score:
-                            pending.rank_score = rank_score
-                        pending.spans.update(probe_spans)
-                        pending.probes.add(probe_raw)
+                            col_kind = _classify_latin_probe_spans(
+                                col_text, spans, probe_raw
+                            )
+                        if col_kind == "none":
+                            continue
+                        matched_surface = col_text
+                        match_kind = col_kind
+                        break
+                    if matched_surface is None:
                         continue
-                    prev = scored.get(key)
-                    if prev is None or rank_score < prev:
-                        scored[key] = rank_score
-                    hit_spans.setdefault(key, set()).update(probe_spans)
-                    hit_probes.setdefault(key, set()).add(probe_raw)
+                else:
+                    for col_idx, col_text in ((1, surface), (2, zh), (3, en)):
+                        spans = _find_case_insensitive_spans(col_text, probe_raw)
+                        if spans is None:
+                            h_col = self._highlight_column_fallback(
+                                rowid, col_idx, fts_direct_query
+                            )
+                            hit_col = len(h_col) > len(col_text)
+                        else:
+                            hit_col = bool(spans)
+                        if hit_col:
+                            matched_surface = col_text
+                            break
+                    if matched_surface is None:
+                        matched_surface = surface
+
+                key = (entity_id, matched_surface, 0)
+                if match_kind == "prefix" and not prefix_only_ok:
+                    pending = pending_prefix.setdefault(
+                        key, _PendingPrefixHit(rank_score, set(), set())
+                    )
+                    if rank_score < pending.rank_score:
+                        pending.rank_score = rank_score
+                    pending.spans.update(probe_spans)
+                    pending.probes.add(probe_raw)
+                    continue
+                prev = scored.get(key)
+                if prev is None or rank_score < prev:
+                    scored[key] = rank_score
+                hit_spans.setdefault(key, set()).update(probe_spans)
+                hit_probes.setdefault(key, set()).add(probe_raw)
 
         # Resolve deferred prefix-only hits: keep them only when at least one
         # other probe of this query hits the same candidate surface.
@@ -1751,68 +1882,63 @@ class KnowledgeBaseReader:
         tier0_entities = existing_tier0_entities | {
             entity_id for entity_id, _surface, _tier in scored
         }
-        gloss_only_candidates = sorted(candidate_entity_ids - tier0_entities)
+        gloss_only_candidates = candidate_entity_ids - tier0_entities
 
-        # Tier 1: complete context_gloss matches ONLY for entities with zero Tier 0 evidence.
-        if gloss_only_candidates:
-            for probe_raw, probe_spans in extracted:
-                fts_gloss_query = f"context_gloss : {_quote_fts5_phrase(probe_raw)}"
+        # Phase 2 Tier 1: complete context_gloss matches ONLY for entities with zero Tier 0 evidence.
+        if gloss_only_candidates and tier1_matches:
+            tier1_filtered: list[tuple[int, list[tuple[float, str, int]]]] = []
+            tier1_rowids: set[int] = set()
+            for probe_idx, rows in tier1_matches.items():
+                matched = [item for item in rows if item[1] in gloss_only_candidates]
+                if matched:
+                    tier1_filtered.append((probe_idx, matched))
+                    for _sc, _eid, rid in matched:
+                        tier1_rowids.add(rid)
+
+            tier1_content = self._load_fts_content_rows(
+                tier1_rowids, include_gloss=True
+            )
+            for probe_idx, matched in tier1_filtered:
+                probe_raw, probe_spans = extracted[probe_idx]
                 is_latin_probe = not has_cjk(probe_raw)
-                for start in range(0, len(gloss_only_candidates), _SQL_IN_CHUNK):
-                    chunk = gloss_only_candidates[start : start + _SQL_IN_CHUNK]
-                    placeholders = ",".join("?" for _ in chunk)
-                    try:
-                        rows = self._conn.execute(
-                            f"""
-                            SELECT entity_id, surface, zh, en, context_gloss,
-                                   highlight(kb_fts_trigram, 4, ?, ?) AS h_gloss,
-                                   bm25(kb_fts_trigram) AS rank_score
-                            FROM kb_fts_trigram
-                            WHERE kb_fts_trigram MATCH ?
-                              AND entity_id IN ({placeholders})
-                            """,
-                            [
-                                _FTS_HIGHLIGHT_OPEN,
-                                _FTS_HIGHLIGHT_CLOSE,
-                                fts_gloss_query,
-                                *chunk,
-                            ],
-                        ).fetchall()
-                    except sqlite3.OperationalError:
+                fts_gloss_query = tier1_queries[probe_idx][1]
+                for rank_score, entity_id, rowid in matched:
+                    content = tier1_content.get(rowid)
+                    if content is None:
                         continue
-
-                    for row in rows:
-                        if is_latin_probe and (
-                            _classify_latin_probe_column_match(
-                                str(row["context_gloss"]),
-                                str(row["h_gloss"]),
-                                probe_raw,
+                    surface, zh, en, context_gloss = content
+                    if is_latin_probe:
+                        spans = _find_case_insensitive_spans(context_gloss, probe_raw)
+                        if spans is None:
+                            h_gloss = self._highlight_column_fallback(
+                                rowid, 4, fts_gloss_query
                             )
-                            == "none"
-                        ):
-                            continue
-                        entity_id = str(row["entity_id"])
-                        surface = str(row["surface"])
-                        zh = str(row["zh"])
-                        en = str(row["en"])
-                        if is_single_cjk_char(zh):
-                            matched_surface = zh
+                            col_kind = _classify_latin_probe_column_match(
+                                context_gloss, h_gloss, probe_raw
+                            )
                         else:
-                            matched_surface = zh if (cjk_query and zh) else (en or surface)
+                            col_kind = _classify_latin_probe_spans(
+                                context_gloss, spans, probe_raw
+                            )
+                        if col_kind == "none":
+                            continue
+                    if is_single_cjk_char(zh):
+                        matched_surface = zh
+                    else:
+                        matched_surface = zh if (cjk_query and zh) else (en or surface)
 
-                        key = (entity_id, matched_surface, 1)
-                        rank_score = float(row["rank_score"])
-                        prev = scored.get(key)
-                        if prev is None or rank_score < prev:
-                            scored[key] = rank_score
-                        hit_spans.setdefault(key, set()).update(probe_spans)
-                        hit_probes.setdefault(key, set()).add(probe_raw)
+                    key = (entity_id, matched_surface, 1)
+                    prev = scored.get(key)
+                    if prev is None or rank_score < prev:
+                        scored[key] = rank_score
+                    hit_spans.setdefault(key, set()).update(probe_spans)
+                    hit_probes.setdefault(key, set()).add(probe_raw)
 
         ordered = sorted(
             scored.items(),
             key=lambda item: (item[0][2], item[1], item[0][0], item[0][1]),
         )
-        return [
+        hits = [
             (
                 entity_id,
                 surface,
@@ -1823,6 +1949,7 @@ class KnowledgeBaseReader:
             )
             for (entity_id, surface, tier_rank), best_bm25 in ordered
         ]
+        return discovered, hits
 
     def _load_entities(self, entity_ids: Collection[str]) -> dict[str, sqlite3.Row]:
         if not entity_ids:
@@ -2023,36 +2150,25 @@ class KnowledgeBaseReader:
         if category_filter is not None and not category_filter:
             return empty_details
 
-        # Phase 1: Bounded candidate discovery across alias, short-ngram, and FTS5.
+        # Phase 1 + 2: Bounded discovery + complete unbounded SQLite FTS5 evidence in one pass.
         alias_hits = self._query_exact_aliases(text)
         short_hits = self._query_short_ngrams(text)
         fts_probes = _extract_fts_probes(text)
         fts_probe_spans_map = dict(fts_probes)
         per_probe_limit = max(max(max_candidates, 8) * 4, 32)
-        fts_discovered_ids = (
-            self._discover_fts_candidate_ids(
-                fts_probes,
-                per_probe_limit=per_probe_limit,
-                categories=category_filter,
-            )
-            if fts_probes
-            else set()
-        )
-
         existing_tier0_entities = {entity_id for entity_id, *_ in alias_hits} | {
             entity_id for entity_id, *_ in short_hits
         }
+        fts_discovered_ids, fts_hits = self._query_fts_batched(
+            text,
+            fts_probes,
+            per_probe_limit=per_probe_limit,
+            existing_tier0_entities=existing_tier0_entities,
+            categories=category_filter,
+        )
         candidate_entity_ids = existing_tier0_entities | fts_discovered_ids
         if not candidate_entity_ids:
             return empty_details
-
-        # Phase 2: Complete unbounded SQLite FTS5 evidence for discovered entities.
-        fts_hits = self._complete_fts_evidence(
-            text,
-            fts_probes,
-            candidate_entity_ids=candidate_entity_ids,
-            existing_tier0_entities=existing_tier0_entities,
-        )
 
         raw_hits: list[_RawChannelHit] = []
         for rank, (entity_id, surface, trust_tier, spans, alias_kind) in enumerate(
