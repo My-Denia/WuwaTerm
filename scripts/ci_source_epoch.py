@@ -96,11 +96,9 @@ def load_config(raw: bytes) -> dict[str, Any]:
     # receipts. The committed config always carries it; dropping it from the
     # working tree fails tests/test_telegram_contract.py.
     split_telegram = jobs.get("split_telegram")
-    _require(split_telegram is None or split_telegram == "API to Telegram contract",
-             "invalid split Telegram job")
     _require(split_telegram is None
-             or split_telegram not in (*COMMON_JOBS, jobs["split_windows"], legacy_job),
-             "duplicate split Telegram job")
+             or (split_telegram == "API to Telegram contract" and legacy_job != split_telegram),
+             "invalid split Telegram job")
     return config
 
 

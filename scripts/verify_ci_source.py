@@ -135,7 +135,7 @@ def require_selected_jobs(policy: dict) -> None:
         require("API to Windows contract" in selected, "missing split Windows contract")
     else:
         require(len(selected) == 1, "incomplete selected job policy")
-        require("API to Windows contract" not in selected, "wrong historical Windows job")
+        require(selected.isdisjoint(CONTRACT_JOBS), "wrong historical Windows job")
 
 
 def verify_record(

@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -172,6 +173,7 @@ def test_receipt_rejects_identity_binding_and_job_failures(case):
     ("split", ["API to Telegram contract"], False),
     ("split", [], False),
     ("legacy", ["API to Windows contract"], False),
+    ("legacy", ["API to Telegram contract"], False),
     ("legacy", ["Historical bundled Windows validation / build and test",
                 "API to Telegram contract"], False),
     ("split", ["API to Windows contract", "API to Telegram contract", "other check"], False),
@@ -433,6 +435,9 @@ def test_consumer_contract_jobs_checkout_and_pass_their_pins():
     assert checkout["if"] == "steps.telegram.outputs.present == 'true'"
     contract = next(step for step in telegram_steps if "tests/test_telegram_contract.py" in step.get("run", ""))
     assert contract["env"]["WUWATERM_TELEGRAM_ROOT"] == "${{ github.workspace }}/telegram"
+    assert re.fullmatch(r"[0-9a-f]{40}", (ROOT / "contracts/telegram-ref.txt").read_text().strip())
+    assert jobs["telegram-contract"]["name"] == json.loads(
+        (ROOT / "contracts/ci-source-epochs.json").read_bytes())["jobs"]["split_telegram"]
 
 
 def _source_repo(path):

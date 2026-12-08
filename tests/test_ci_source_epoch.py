@@ -339,7 +339,7 @@ def test_invalid_or_incomplete_control_config_rejected(config):
         elif change == "telegram":
             broken["jobs"]["split_telegram"] = "API to Telegram check"
         elif change == "duplicate_telegram":
-            broken["jobs"]["split_telegram"] = "API to Windows contract"
+            broken["jobs"]["legacy_windows"] = "API to Telegram contract"
         else:
             broken["schema"] = 2
         with pytest.raises(ValueError):
