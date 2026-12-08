@@ -426,97 +426,65 @@ def fields(message: str) -> dict[str, str]:
 # --------------------------------------------------------------------------
 
 
+def _capture_completion(fn):
+    with captured_records() as captured:
+        response = fn()
+    assert len(captured.completions) == 1, captured.messages
+    return response, fields(captured.completions[0]), captured
+
+
 def test_an_authenticated_success_produces_one_completion_record(tmp_path, sample_db):
     app, store = build_app(tmp_path, sample_db)
     device, token = issue_device(store)
 
-    with captured_records() as captured:
-        response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-
+    response, record, captured = _capture_completion(
+        lambda: post(app, "/v1/translations", {"text": "声骸"}, token=token)
+    )
     assert response.status_code == 200, response.text
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
-    assert record["request_id"] == response.headers["X-Request-Id"]
-    assert record["request_id"] == response.json()["request_id"]
+    assert record["request_id"] == response.headers["X-Request-Id"] == response.json()["request_id"]
     assert record["method"] == "POST"
     assert record["route"] == "/v1/translations"
     assert record["status"] == "200"
     assert float(record["duration_ms"]) >= 0.0
-    # The principal is present and is the redaction helper's output, never the
-    # device id it was derived from.
     assert record["device"].startswith("id:")
     assert device.device_id not in captured.completions[0]
 
 
 def test_an_unauthenticated_request_produces_one_completion_record(tmp_path, sample_db):
     app, _ = build_app(tmp_path, sample_db)
-
-    with captured_records() as captured:
-        response = post(app, "/v1/translations", {"text": "声骸"})
-
+    response, record, _ = _capture_completion(
+        lambda: post(app, "/v1/translations", {"text": "声骸"})
+    )
     assert response.status_code == 401
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
-    assert record["request_id"] == response.headers["X-Request-Id"]
-    assert record["request_id"] == response.json()["request_id"]
+    assert record["request_id"] == response.headers["X-Request-Id"] == response.json()["request_id"]
     assert record["status"] == "401"
     assert record["route"] == "/v1/translations"
-    # No device was authenticated, so there is no principal to name.
     assert record["device"] == "-"
 
 
 def test_an_error_path_produces_one_completion_record(tmp_path, sample_db, monkeypatch):
-    """An unhandled failure still leaves exactly one record behind.
-
-    This is the case a naive implementation loses: the application's own
-    ``Exception`` handler runs OUTSIDE the request-id middleware, so the
-    exception passes straight through it. Without a ``finally`` the request
-    that most needs a server-side record is the one that produces none.
-    """
+    """An unhandled failure still leaves exactly one record behind."""
     app, store = build_app(tmp_path, sample_db)
     _, token = issue_device(store)
+    monkeypatch.setattr("wuwaterm_api.app.service_metadata", lambda _s: (_ for _ in ()).throw(RuntimeError("metadata read failed")))
 
-    def boom(_service):
-        raise RuntimeError("metadata read failed")
-
-    monkeypatch.setattr("wuwaterm_api.app.service_metadata", boom)
-
-    with captured_records() as captured:
-        response = get(app, "/v1/meta", token=token, raise_app_exceptions=False)
-
+    response, record, _ = _capture_completion(
+        lambda: get(app, "/v1/meta", token=token, raise_app_exceptions=False)
+    )
     assert response.status_code == 500
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
     assert record["status"] == "500"
     assert record["route"] == "/v1/meta"
-    # The envelope is the only place the id is published on this path, and it
-    # is the same id the server recorded.
     assert record["request_id"] == response.json()["request_id"]
     assert record["device"].startswith("id:")
 
 
-def test_an_automatic_redirect_is_recorded_and_correlates_by_header_only(
-    tmp_path, sample_db
-):
-    """A trailing slash is answered by the framework with an empty body.
-
-    Pinned because the runbook tells an operator where to find the correlation
-    id per response kind, and this is the one that has no body to put it in.
-    """
+def test_an_automatic_redirect_is_recorded_and_correlates_by_header_only(tmp_path, sample_db):
+    """A trailing slash is answered by the framework with an empty body."""
     app, _ = build_app(tmp_path, sample_db)
-
-    with captured_records() as captured:
-        response = get(app, "/v1/meta/")
-
-    assert response.status_code == 307
-    assert response.text == ""
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
+    response, record, _ = _capture_completion(lambda: get(app, "/v1/meta/"))
+    assert response.status_code == 307 and response.text == ""
     assert record["status"] == "307"
     assert record["request_id"] == response.headers["X-Request-Id"]
-    # The redirect is produced without matching a route, so the target takes
-    # the escaped-value branch rather than being named by a template. Pinned
-    # because the runbook orders those cases and puts this one in the third.
     assert record["route"] == "/v1/meta/"
 
 
@@ -571,20 +539,9 @@ def test_a_caller_that_goes_away_is_not_recorded_as_a_server_fault(
 
 
 def test_a_request_refused_before_routing_still_produces_a_record(tmp_path, sample_db):
-    """The record comes from the outermost layer, not from the route handler.
-
-    A body over the cap is rejected by middleware that runs before anything is
-    matched, so a record attached to the handler would silently miss it — and
-    an oversized-body flood is exactly the traffic an operator needs to see.
-    """
     app, _ = build_app(tmp_path, sample_db, max_body_bytes=64)
-
-    with captured_records() as captured:
-        response = post(app, "/v1/translations", {"text": "x" * 4096})
-
+    response, record, _ = _capture_completion(lambda: post(app, "/v1/translations", {"text": "x" * 4096}))
     assert response.status_code == 413
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
     assert record["status"] == "413"
     assert record["request_id"] == response.headers["X-Request-Id"]
 
@@ -704,45 +661,20 @@ def test_a_handler_that_always_raises_cannot_take_the_request_with_it(
 def test_no_credential_device_id_or_request_text_reaches_any_record(
     tmp_path, sample_db
 ):
-    """The privacy contract, asserted against emitted records.
-
-    The caller here does everything it can to get its own material written
-    down: it presents a real credential AND sends a token-shaped
-    ``X-Request-Id``, which is the exact shape that used to be echoed into the
-    auth-reject line. Nothing it controls may appear; the server-minted id and
-    the redacted principal must.
-    """
     app, store = build_app(tmp_path, sample_db)
     device, token = issue_device(store)
     body_marker = "MARKER-4f3c1d-request-body-text"
 
-    with captured_records() as captured:
-        response = run(
-            call(
-                app,
-                "POST",
-                "/v1/translations",
-                json={"text": body_marker},
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "X-Request-Id": token,
-                },
-            )
-        )
+    response, _, captured = _capture_completion(
+        lambda: post(app, "/v1/translations", {"text": body_marker}, headers={**bearer(token), "X-Request-Id": token})
+    )
 
     assert response.status_code in (200, 503), response.text
-    assert len(captured.completions) == 1, captured.messages
     emitted = "\n".join(captured.messages)
-
-    assert token not in emitted
-    assert TEST_SECRET not in emitted
-    assert device.device_id not in emitted
-    assert body_marker not in emitted
-
+    for forbidden in (token, TEST_SECRET, device.device_id, body_marker):
+        assert forbidden not in emitted
     minted = response.headers["X-Request-Id"]
-    assert minted != token
-    assert minted in emitted
-    assert "device=id:" in emitted
+    assert minted != token and minted in emitted and "device=id:" in emitted
 
 
 def test_the_privacy_scan_covers_the_exception_text_a_handler_would_write(
@@ -888,75 +820,26 @@ def test_a_rendered_target_is_bounded_by_what_is_written_not_what_arrived(
 
 
 def test_a_target_shortened_by_either_bound_says_so(tmp_path, sample_db):
-    """The mark is about being shortened, not about being escaped.
-
-    A long PLAIN target renders well inside the written bound, so only the
-    source bound applies to it — and without a mark there it reads as the whole
-    of what arrived, which is the thing the bound exists to prevent. Escaping is
-    not the signal either way: a value can be escaped for holding one control
-    character and still be complete.
-    """
     app, _ = build_app(tmp_path, sample_db)
-
-    with captured_records() as captured:
-        shortened_response = get(app, "/" + "a" * 120)
-    assert shortened_response.status_code == 404
-    assert len(captured.completions) == 1, captured.messages
-    shortened = fields(captured.completions[0])["route"]
-
-    with captured_records() as captured:
-        whole_response = get(app, "/" + "a" * 40)
-    assert whole_response.status_code == 404
-    assert len(captured.completions) == 1, captured.messages
-    whole = fields(captured.completions[0])["route"]
-
-    assert shortened.endswith("~"), shortened
-    assert not whole.endswith("~"), whole
-    assert "a" * 40 in whole
+    shortened_response, shortened_rec, _ = _capture_completion(lambda: get(app, "/" + "a" * 120))
+    whole_response, whole_rec, _ = _capture_completion(lambda: get(app, "/" + "a" * 40))
+    assert shortened_response.status_code == whole_response.status_code == 404
+    assert shortened_rec["route"].endswith("~")
+    assert not whole_rec["route"].endswith("~") and "a" * 40 in whole_rec["route"]
 
 
-def test_an_unsupported_method_on_a_known_route_is_named_by_its_template(
-    tmp_path, sample_db
-):
-    """A 405 is a MATCH, not a miss.
-
-    The router records a partial match before refusing the method, so the
-    template is available and the escaped fallback does not apply. Pinned
-    because the runbook tells an operator which of the two a record contains.
-    """
+def test_an_unsupported_method_on_a_known_route_is_named_by_its_template(tmp_path, sample_db):
     app, _ = build_app(tmp_path, sample_db)
-
-    with captured_records() as captured:
-        response = request(app, 'DELETE', "/healthz")
-
+    response, record, _ = _capture_completion(lambda: request(app, "DELETE", "/healthz"))
     assert response.status_code == 405
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
-    assert record["route"] == "/healthz"
-    assert record["method"] == "DELETE"
+    assert record["route"] == "/healthz" and record["method"] == "DELETE"
 
 
-def test_a_method_outside_the_known_set_is_recorded_by_membership_only(
-    tmp_path, sample_db
-):
-    """The method field records which verb arrived, not what a caller wrote.
-
-    A method is a caller-chosen token, so a free-text field fed from it is a
-    place for anything to end up — a device id, for instance, which is sixteen
-    hexadecimal characters and would pass every escaping rule untouched. This
-    service publishes GET and POST and refuses everything else, so the exact
-    spelling of a refused verb carries nothing an operator can act on, and the
-    field records membership instead of content.
-    """
+def test_a_method_outside_the_known_set_is_recorded_by_membership_only(tmp_path, sample_db):
     app, _ = build_app(tmp_path, sample_db)
     device_shaped = "0123456789abcdef"
-
-    with captured_records() as captured:
-        response = run(call(app, device_shaped, "/healthz"))
-
+    response, record, captured = _capture_completion(lambda: request(app, device_shaped, "/healthz"))
     assert response.status_code == 405
-    assert len(captured.completions) == 1, captured.messages
-    record = fields(captured.completions[0])
     assert record["method"] == "other"
     assert device_shaped not in "\n".join(captured.messages)
 
@@ -1062,45 +945,27 @@ def test_a_hostile_path_that_matched_a_route_is_recorded_as_the_template(
 # --------------------------------------------------------------------------
 
 
-def test_serving_installs_the_process_log_handler_at_the_configured_level(
-    tmp_path, sample_db, monkeypatch
+@pytest.mark.parametrize(("env_level", "expected_level"), [("debug", logging.DEBUG), (None, logging.INFO)])
+def test_serving_installs_the_process_log_handler_at_the_configured_or_default_level(
+    tmp_path, sample_db, monkeypatch, env_level, expected_level
 ):
     from wuwaterm_api import cli
 
     configured: list[dict] = []
     served: list[dict] = []
-    monkeypatch.setattr(
-        logging, "basicConfig", lambda **kwargs: configured.append(kwargs)
-    )
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: configured.append(kwargs))
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: served.append(kwargs))
     monkeypatch.setenv("WUWATERM_DB_PATH", str(sample_db))
     monkeypatch.setenv("WUWATERM_API_STATE_DIR", str(tmp_path / "state-api"))
-    monkeypatch.setenv("WUWATERM_API_LOG_LEVEL", "debug")
+    if env_level is None:
+        monkeypatch.delenv("WUWATERM_API_LOG_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("WUWATERM_API_LOG_LEVEL", env_level)
 
     assert cli.main(["serve"]) == 0
-
-    assert len(configured) == 1, configured
-    assert configured[0]["level"] == logging.DEBUG
-    assert "%(levelname)s" in configured[0]["format"]
-    assert "%(message)s" in configured[0]["format"]
+    assert len(configured) == 1 and configured[0]["level"] == expected_level
+    assert "%(levelname)s" in configured[0]["format"] and "%(message)s" in configured[0]["format"]
     assert served, "the server was never started"
-
-
-def test_the_log_level_defaults_to_info(tmp_path, sample_db, monkeypatch):
-    from wuwaterm_api import cli
-
-    configured: list[dict] = []
-    monkeypatch.setattr(
-        logging, "basicConfig", lambda **kwargs: configured.append(kwargs)
-    )
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: None)
-    monkeypatch.setenv("WUWATERM_DB_PATH", str(sample_db))
-    monkeypatch.setenv("WUWATERM_API_STATE_DIR", str(tmp_path / "state-api"))
-    monkeypatch.delenv("WUWATERM_API_LOG_LEVEL", raising=False)
-
-    assert cli.main(["serve"]) == 0
-
-    assert configured[0]["level"] == logging.INFO
 
 
 def test_quieting_the_http_client_never_relaxes_a_stricter_level(
