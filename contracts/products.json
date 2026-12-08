@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "observed_on": "2026-12-07",
+  "observed_on": "2026-12-09",
   "scope": "A dated discovery and compatibility snapshot, not a live version authority. Check each repository and release for newer evidence. The releases recorded here were read from their GitHub Release pages, including each asset's published SHA-256. Here each product's release is also the one its release page marks latest, and for Telegram and Web the tag this checkout's installer names.",
   "coordination": {
     "github_project": "https://github.com/users/My-Denia/projects/1",
@@ -81,34 +81,34 @@
       "repository": "https://github.com/My-Denia/WuwaTerm",
       "responsibility": "Shared dictionary, translation and review logic, HTTP API, data builder and validation, and common deployment and recovery tools.",
       "main": {
-        "commit": "df6b81b1d6a91de957f24f222f469ca7ca0c3c6c",
-        "tree": "b840690c72418712fc2059ed29da159e0ed56937",
+        "commit": "696efffd5fcf7e6a68bb92246e38311e02faf867",
+        "tree": "8bdf8675cd4c72018d9beb95a06c0e01b32ffc36",
         "status": "success",
-        "status_note": "The v0.19.0 release source (#410, chore(release): prepare Core 0.19.0), which is also this repository's main baseline when this snapshot was recorded. ci.yml main push run 47793507582, Dependency audit run 47793507047 and CodeQL run 47793507089 passed on this commit; release.yml dry_run=false run 47796663326 succeeded to build v0.19.0, and after public release publication the release event triggered release.yml run 47797135799 (promote GHCR release tags) to tag the images as v0.19.0 and 0.19."
+        "status_note": "The v0.20.0 release source (#455, chore(release): prepare Core 0.20.0), which is also this repository's main baseline when this snapshot was recorded. ci.yml main push run 48125589275, Dependency audit run 48125588414 and CodeQL run 48125588189 passed on this commit; release.yml dry_run=false run 48126206673 succeeded to build v0.20.0, and after public release publication the release event triggered release.yml run 48126922620 (promote GHCR release tags) to tag the images as v0.20.0 and 0.20."
       },
-      "source_version": "0.19.0",
+      "source_version": "0.20.0",
       "release": {
-        "version": "0.19.0",
-        "tag": "v0.19.0",
+        "version": "0.20.0",
+        "tag": "v0.20.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.19.0",
-        "published_at": "2026-12-07T10:08:39Z",
-        "source_commit": "df6b81b1d6a91de957f24f222f469ca7ca0c3c6c",
-        "source_tree": "b840690c72418712fc2059ed29da159e0ed56937",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.20.0",
+        "published_at": "2026-12-08T18:09:58Z",
+        "source_commit": "696efffd5fcf7e6a68bb92246e38311e02faf867",
+        "source_tree": "8bdf8675cd4c72018d9beb95a06c0e01b32ffc36",
         "assets": [
-          "wuwaterm-0.19.0-py3-none-any.whl",
-          "wuwaterm-0.19.0.tar.gz",
+          "wuwaterm-0.20.0-py3-none-any.whl",
+          "wuwaterm-0.20.0.tar.gz",
           "release-manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm-0.19.0-py3-none-any.whl": "3abd686c7d9a6818b8582649fb021744d5562381460965caff07b50d7f8fa4cd",
-          "wuwaterm-0.19.0.tar.gz": "6ffceb9c25611ded3dd5e8642c920c7f0a30668970fd5e11bbb177576c36b2c4",
-          "release-manifest.json": "8cd2f7ba7469c3402be245b78cfbedada3d1d305b6da33a0845f3c0116fb913a",
-          "SHA256SUMS": "747a75b7626195864964347a9c6af343811920e18134b7289b22e761f51b9e21"
+          "wuwaterm-0.20.0-py3-none-any.whl": "67bfae93cec6ab06148fe767c244f3c14b8d8f2d5d5a2ad5c02924a7bb580847",
+          "wuwaterm-0.20.0.tar.gz": "64e4906148b1ce1c9c8dbcf5f3c62343698f4df630e59e740b449c06729d3491",
+          "release-manifest.json": "323e01a9f9920ac4579d797582529b5ed9b1f34b8d392a786b255ec8d92f7b15",
+          "SHA256SUMS": "0c151ac8249c24fc326e8088d2feb656585c85b195f060e232ba868dd6183207"
         },
-        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-07T10:06:03Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:1399c0d47758694cc913d70ec8fc8ba2caacc4ad7e7dae99c2e463d3afde9359 and builder sha256:1b66e6d96c0ff65fd2a105525211e4ec3991c5a9d15c4420e828daeea56b4984. Both were first pushed under sha-df6b81b and promoted to v0.19.0 and 0.19 after publication.",
-        "note": "v0.19.0 bumps the pinned WutheringData source to 3.8.0 (a96f6c6e, resource 3.8.9, changelist 9436312; full rebuild yields terms.db with 12,026 entries, knowledge.db with 3,111 entities, and 414 of 414 curated aliases applying) (#402), adds bounded transient LLM failure retries (WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES) and 60 s httpx keep-alive tuning (#401), adds a bounded in-memory LRU+TTL translation cache (#405), adds loopback-only GET /metrics (WUWATERM_API_METRICS_ENABLED), Compose /healthz liveness probe and bounded json-file container log rotation (#408), hot-backups state-api/devices.db with isolated 5-snapshot retention via deploy/backup-retention.sh (#404), stops single-word partial_surface hits from borrowing longer unrelated capitalized phrases (#403, MY-689), aligns Docker 29 lowercase missing-object matching in updater/installer and build isolation (#399, #409), writes .release-commit and git exclude atomically (#400), splits dual-db Docker acceptance into parallel CI shards (#407), moves published wire models into wuwaterm_api.schemas while keeping docs/api/openapi.json byte-identical outside info.version (#406), and prepares 0.19.0 alongside tightened package-artifact gates and doc alignment (#410). Upgrading from v0.18.0 requires a full update (not --runtime-only) to rebuild terms.db and knowledge.db from WutheringData 3.8.0. On source_commit df6b81b1, ci.yml main push run 47793507582, Dependency audit run 47793507047, CodeQL run 47793507089, release.yml dry_run=false run 47796663326 and release-triggered run 47797135799 (promote GHCR release tags) all succeeded; no dry-run dispatch was made for this source. Published assets: wuwaterm-0.19.0-py3-none-any.whl (675,352 bytes), wuwaterm-0.19.0.tar.gz (659,118 bytes), release-manifest.json (861 bytes), SHA256SUMS (188 bytes)."
+        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-08T18:06:38Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:7552071ebc3cb762e59f3adf0e805ac0451cea97b74eadbab2b590efc4d23e23 and builder sha256:ab17e999f47a4500596f5b00286938ed3bebb8837b326e5af19cb639836bc17b. Both were first pushed under sha-696efff and promoted to v0.20.0 and 0.20 after publication.",
+        "note": "v0.20.0 imports nine more official WutheringData 3.8.0 BinData tables into terms.db (+1,461 rows after filtering 3.8.0 placeholder rows, grading six non-core tables reference-only, #438), gates pinyin fuzzy matching while restoring consonant-only abbreviations (#427, #432), serves exact hits from a per-snapshot surface index and drops _ScoringRow while moving the Web pin to v0.9.2 (#444), adds en->zh case-relaxed English term recall via soft_casing_reference_index (#454) and mixed-script naturalness prompting (#440), drops gloss and single-word Latin partial_surface hits in prose translation (#429), adds kb_short_ngrams leading two-char CJK stems (#435), disambiguates weapon subtypes and records kb_builder_version 2 with kb_feature_fingerprint (#437), gives each thread its own read-only knowledge.db handle and splits CJK/Latin FTS5 budgets in knowledge_probes.py (#449), adds deterministic POST /v1/reviews/targets (targeted-review-v1) and POST /v1/reviews/repair-preview (targeted-repair-v1) (#447) plus opt-in targeted_triggers_v1 (#443), ignores <SapTag=...> wrappers and fixes SOL-3 structure checks (#436), splits src/wuwaterm_api/app.py into route modules (#452), caches verified credentials in a 256-entry LRU (#412), hardens full-update SIGKILL recovery (#442, #453), retires deploy/product-update.sh, offline eval harnesses, the unused Rust kernel, the No-Go vector RAG stack and deploy_smoke (#415, #416, #417, #423, #441, #446), and prepares 0.20.0 alongside knowledge_probes.py artifact checks (#455). Upgrading from v0.19.0 requires a full update (not --runtime-only) to rebuild terms.db and knowledge.db. On source_commit 696efffd, ci.yml main push run 48125589275, Dependency audit run 48125588414, CodeQL run 48125588189, release.yml dry_run=false run 48126206673 and release-triggered run 48126922620 (promote GHCR release tags) all succeeded. Published assets: wuwaterm-0.20.0-py3-none-any.whl (679,155 bytes), wuwaterm-0.20.0.tar.gz (658,669 bytes), release-manifest.json (861 bytes), SHA256SUMS (188 bytes)."
       },
       "candidate_source": {
         "branch": "feat/product-delivery-and-contextual-terms",
@@ -127,14 +127,37 @@
         "status": "superseded_ci_artifact",
         "note": "A CI artifact of an earlier candidate checkout, recorded before the release; it is not the published 0.7.0 wheel."
       },
-      "adoption": "not_deployed",
-      "adoption_note": "Core v0.19.0 (df6b81b1) is published and has not yet been deployed to the production VPS. Production VPS API wuwaterm-api still runs Core v0.18.0 in release slot r20 (local runtime image wuwaterm-runtime:83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, sha256:98c1ecdc7a5fdebed2716fbd0b5a32eea11e71e655ef71e97eb017f220a8ba30; verified 2026-12-07): .deploy_commit reads back verbatim as 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378; deployment manifest records knowledge_database provenance; container wuwaterm-api reports RestartCount=0, MemoryReservation=96m and OomScoreAdj=-500; /readyz answers HTTP 200, /openapi.json reports info.version 0.18.0 and /v1/capabilities lists 9 capabilities; .env keeps mode 0600; data/terms.db sha256 is c2f5b1962ac767d8e67343d3e4285cfbec31bd07d600a470c29066be60deaebe (11,832 entries) and companion data/knowledge.db sha256 is f3168da8735490de1a5bae6fa16b8b93cfc447d62c199e57f71d92f167d362b8 (3,076 entities / 2,013 aliases, including 414 community_curated aliases and 31 same_sonata_group edges); live read-only /v1/knowledge/query probes confirmed curated slang hit (abstained: false) and everyday-word abstention (abstained: true); sanitized log scan reports 0 errors; no leftover staging, archive or run containers remain; remote backup is stored at ~/.agent-backups/2026-12-07-core-v0.18.0/ (expires 2026-12-14). Rollback slot r19 (main commit ca8984c85ec38c52758a683da7865b1dc42aca61, Core v0.17.0) is retained.",
+      "adoption": "deployed",
+      "adoption_note": "Production VPS API wuwaterm-api was upgraded via full update and WutheringData 3.8.0 dual-DB rebuild to Core v0.20.0 (source commit 696efffd5fcf7e6a68bb92246e38311e02faf867; verified 2026-12-09; published Core v0.19.0 was not deployed): container wuwaterm-api reports healthy with RestartCount=0; /healthz answers HTTP 200, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, /metrics reports wuwaterm_up 1 and wuwaterm_ready 1, GET /v1/meta answers HTTP 200 with service_version=0.20.0, term_count=13073, source_game_version=3.8.0 and source_resource_version=3.8.9, and /v1/capabilities lists 11 capabilities (including targeted-review-v1 and targeted-repair-v1); data/terms.db sha256 is 0652e8879634643c2f878e430e30e19f0624a3a4d599fe2a19d939329ca804a4 (4,591,616 bytes, 13,073 deduplicated rows / 13,487 extracted rows, revision c3fa299be62ace42bddd669d2d5bbd6aed655384bdc026ff0edeffde81e30b59) and companion data/knowledge.db sha256 is 01172469a229503f820ab26cd188e4837caa3f1eadd7b99b65410e6585afbf7c (16,154,624 bytes, kb_builder_version=2, 3,111 entities, matching the new terms.db revision). Previously ran release slot r20 (Core v0.18.0, 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, local runtime image wuwaterm-runtime:83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, sha256:98c1ecdc7a5fdebed2716fbd0b5a32eea11e71e655ef71e97eb017f220a8ba30; verified 2026-12-07; data/terms.db c2f5b196... 11,832 entries and data/knowledge.db f3168da8... 3,076 entities / 2,013 aliases; remote backup ~/.agent-backups/2026-12-07-core-v0.18.0/, expires 2026-12-14) and earlier rollback slot r19 (ca8984c8, Core v0.17.0).",
       "transition": "The legacy inline Telegram bot and in-process Python Web UI were retired in Core v0.17.0 (#365); standalone WuwaTerm-Telegram and WuwaTerm-Web are the supported successors (roll back to v0.16.0 if the retired adapters are still required).",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm/blob/df6b81b1d6a91de957f24f222f469ca7ca0c3c6c/docs/self-hosting.md",
-        "https://github.com/My-Denia/WuwaTerm/blob/df6b81b1d6a91de957f24f222f469ca7ca0c3c6c/docs/data-refresh.md"
+        "https://github.com/My-Denia/WuwaTerm/blob/696efffd5fcf7e6a68bb92246e38311e02faf867/docs/self-hosting.md",
+        "https://github.com/My-Denia/WuwaTerm/blob/696efffd5fcf7e6a68bb92246e38311e02faf867/docs/data-refresh.md"
       ],
       "archived_releases": [
+        {
+          "version": "0.18.0",
+          "tag": "v0.18.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.18.0",
+          "published_at": "2026-12-07T03:43:13Z",
+          "source_commit": "83a7e1df8e8ce79c8986df366dbfaf8a8de8b378",
+          "source_tree": "248b7b11af87992f30183a003009901efd43e969",
+          "assets": [
+            "wuwaterm-0.18.0-py3-none-any.whl",
+            "wuwaterm-0.18.0.tar.gz",
+            "release-manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm-0.18.0-py3-none-any.whl": "a193aa70ee377aae56f51a7b50a6a34d61f425b8fbd17e3edf24ed771880e155",
+            "wuwaterm-0.18.0.tar.gz": "7590a10c5895b91315311319a3c8d9e5d1af4cdc3c3d7522f630086c01512164",
+            "release-manifest.json": "61c067f269a1f1396558d89141a03785f21ddd99819bc9bb66d5c10a37874a7f",
+            "SHA256SUMS": "67402e8284a119303f4899b02a2c4736f2b0853e4a4d4c73c2874ed6bd93e632"
+          },
+          "manifest_note": "The release manifest records the source commit, built_utc 2026-12-07T03:39:17Z, the pinned upstream data revision (arikatsu, 9218d612, 3.7.0 / 3.7.8 / 8975829) and image digests: runtime sha256:5a0d5f88387c2fc4f155a7e906bd3722349f7d1180ec13ce2d7a574099d9da0f and builder sha256:4571ed39664a795f47e30e10f0abaa5b2362212fc6e367bf1f6e858d6797b7e8. Both were first pushed under sha-83a7e1d and promoted to v0.18.0 and 0.18 after publication.",
+          "note": "v0.18.0 enriches POST /v1/knowledge/query with source provenance, match reason and bounded contexts/relations (#375), adds opt-in prompt_references reporting (prompt-references-v1) on POST /v1/translations (#380), supports atomic dual-DB full updates, recovery, manifest v4, journal v6 and runtime protection (#376, #377, #381, #382), compacts EntityGraph construction (#386), adds the shared evidence-tier admission gate, FTS5 probe denoising, explicit abstained/decision_reason contract and everyday-word homograph gates (#388, #394), adds curated aliases, structural derivations, context disambiguation, echo-set co-group edges and controlled 1-hop graph recall (#389), adds dense gating and Wave 1 three-arm evaluation keeping hybrid-rag-v1 disabled in production (No-Go) (#390, #393), adds frozen v1/v2 query datasets and Wave 3 live-model full-manuscript validation (#378, #387, #392, #395, #396), removes dead code and aligns CI/validation docs (#374, #379, #385, #391), and converges consumer pins and defaults on Telegram v0.8.0, Web v0.9.1 and Windows v0.11.0 (#397). Upgrading from v0.17.0 requires a full update (not --runtime-only) to rebuild knowledge.db with curated aliases and echo-set co-group edges. On source_commit 83a7e1df, ci.yml main push run 47741942045, Dependency audit run 47741941597, CodeQL run 47741940580, release.yml dry_run=false run 47743849196 and release-triggered promote-images run 47744310835 all succeeded. Published assets: wuwaterm-0.18.0-py3-none-any.whl (658,760 bytes), wuwaterm-0.18.0.tar.gz (643,831 bytes), release-manifest.json (861 bytes), SHA256SUMS (188 bytes). Kept as history after v0.19.0; v0.18.0 and earlier remain published."
+        },
         {
           "version": "0.17.0",
           "tag": "v0.17.0",
@@ -229,27 +252,27 @@
         }
       ],
       "previous_release": {
-        "version": "0.18.0",
-        "tag": "v0.18.0",
+        "version": "0.19.0",
+        "tag": "v0.19.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.18.0",
-        "published_at": "2026-12-07T03:43:13Z",
-        "source_commit": "83a7e1df8e8ce79c8986df366dbfaf8a8de8b378",
-        "source_tree": "248b7b11af87992f30183a003009901efd43e969",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.19.0",
+        "published_at": "2026-12-07T10:08:39Z",
+        "source_commit": "df6b81b1d6a91de957f24f222f469ca7ca0c3c6c",
+        "source_tree": "b840690c72418712fc2059ed29da159e0ed56937",
         "assets": [
-          "wuwaterm-0.18.0-py3-none-any.whl",
-          "wuwaterm-0.18.0.tar.gz",
+          "wuwaterm-0.19.0-py3-none-any.whl",
+          "wuwaterm-0.19.0.tar.gz",
           "release-manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm-0.18.0-py3-none-any.whl": "a193aa70ee377aae56f51a7b50a6a34d61f425b8fbd17e3edf24ed771880e155",
-          "wuwaterm-0.18.0.tar.gz": "7590a10c5895b91315311319a3c8d9e5d1af4cdc3c3d7522f630086c01512164",
-          "release-manifest.json": "61c067f269a1f1396558d89141a03785f21ddd99819bc9bb66d5c10a37874a7f",
-          "SHA256SUMS": "67402e8284a119303f4899b02a2c4736f2b0853e4a4d4c73c2874ed6bd93e632"
+          "wuwaterm-0.19.0-py3-none-any.whl": "3abd686c7d9a6818b8582649fb021744d5562381460965caff07b50d7f8fa4cd",
+          "wuwaterm-0.19.0.tar.gz": "6ffceb9c25611ded3dd5e8642c920c7f0a30668970fd5e11bbb177576c36b2c4",
+          "release-manifest.json": "8cd2f7ba7469c3402be245b78cfbedada3d1d305b6da33a0845f3c0116fb913a",
+          "SHA256SUMS": "747a75b7626195864964347a9c6af343811920e18134b7289b22e761f51b9e21"
         },
-        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-07T03:39:17Z, the pinned upstream data revision (arikatsu, 9218d612, 3.7.0 / 3.7.8 / 8975829) and image digests: runtime sha256:5a0d5f88387c2fc4f155a7e906bd3722349f7d1180ec13ce2d7a574099d9da0f and builder sha256:4571ed39664a795f47e30e10f0abaa5b2362212fc6e367bf1f6e858d6797b7e8. Both were first pushed under sha-83a7e1d and promoted to v0.18.0 and 0.18 after publication.",
-        "note": "v0.18.0 enriches POST /v1/knowledge/query with source provenance, match reason and bounded contexts/relations (#375), adds opt-in prompt_references reporting (prompt-references-v1) on POST /v1/translations (#380), supports atomic dual-DB full updates, recovery, manifest v4, journal v6 and runtime protection (#376, #377, #381, #382), compacts EntityGraph construction (#386), adds the shared evidence-tier admission gate, FTS5 probe denoising, explicit abstained/decision_reason contract and everyday-word homograph gates (#388, #394), adds curated aliases, structural derivations, context disambiguation, echo-set co-group edges and controlled 1-hop graph recall (#389), adds dense gating and Wave 1 three-arm evaluation keeping hybrid-rag-v1 disabled in production (No-Go) (#390, #393), adds frozen v1/v2 query datasets and Wave 3 live-model full-manuscript validation (#378, #387, #392, #395, #396), removes dead code and aligns CI/validation docs (#374, #379, #385, #391), and converges consumer pins and defaults on Telegram v0.8.0, Web v0.9.1 and Windows v0.11.0 (#397). Upgrading from v0.17.0 requires a full update (not --runtime-only) to rebuild knowledge.db with curated aliases and echo-set co-group edges. On source_commit 83a7e1df, ci.yml main push run 47741942045, Dependency audit run 47741941597, CodeQL run 47741940580, release.yml dry_run=false run 47743849196 and release-triggered promote-images run 47744310835 all succeeded. Published assets: wuwaterm-0.18.0-py3-none-any.whl (658,760 bytes), wuwaterm-0.18.0.tar.gz (643,831 bytes), release-manifest.json (861 bytes), SHA256SUMS (188 bytes). Kept as history after v0.19.0; v0.18.0 and earlier remain published."
+        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-07T10:06:03Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:1399c0d47758694cc913d70ec8fc8ba2caacc4ad7e7dae99c2e463d3afde9359 and builder sha256:1b66e6d96c0ff65fd2a105525211e4ec3991c5a9d15c4420e828daeea56b4984. Both were first pushed under sha-df6b81b and promoted to v0.19.0 and 0.19 after publication.",
+        "note": "v0.19.0 bumps the pinned WutheringData source to 3.8.0 (a96f6c6e, resource 3.8.9, changelist 9436312; full rebuild yields terms.db with 12,026 entries, knowledge.db with 3,111 entities, and 414 of 414 curated aliases applying) (#402), adds bounded transient LLM failure retries (WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES) and 60 s httpx keep-alive tuning (#401), adds a bounded in-memory LRU+TTL translation cache (#405), adds loopback-only GET /metrics (WUWATERM_API_METRICS_ENABLED), Compose /healthz liveness probe and bounded json-file container log rotation (#408), hot-backups state-api/devices.db with isolated 5-snapshot retention via deploy/backup-retention.sh (#404), stops single-word partial_surface hits from borrowing longer unrelated capitalized phrases (#403, MY-689), aligns Docker 29 lowercase missing-object matching in updater/installer and build isolation (#399, #409), writes .release-commit and git exclude atomically (#400), splits dual-db Docker acceptance into parallel CI shards (#407), moves published wire models into wuwaterm_api.schemas while keeping docs/api/openapi.json byte-identical outside info.version (#406), and prepares 0.19.0 alongside tightened package-artifact gates and doc alignment (#410). Upgrading from v0.18.0 requires a full update (not --runtime-only) to rebuild terms.db and knowledge.db from WutheringData 3.8.0. On source_commit df6b81b1, ci.yml main push run 47793507582, Dependency audit run 47793507047, CodeQL run 47793507089, release.yml dry_run=false run 47796663326 and release-triggered run 47797135799 (promote GHCR release tags) all succeeded; no dry-run dispatch was made for this source. Published assets: wuwaterm-0.19.0-py3-none-any.whl (675,352 bytes), wuwaterm-0.19.0.tar.gz (659,118 bytes), release-manifest.json (861 bytes), SHA256SUMS (188 bytes). Kept as history after v0.20.0; v0.19.0 and earlier remain published."
       }
     },
     {
@@ -304,7 +327,7 @@
         "https://github.com/My-Denia/WuwaTerm-Telegram/blob/dd667e5d144aad32c7c8f6c0b79a2c117d89a252/README.md",
         "https://github.com/My-Denia/WuwaTerm-Telegram/blob/dd667e5d144aad32c7c8f6c0b79a2c117d89a252/docs/artifact-verification.md"
       ],
-      "adoption_note": "Production VPS container wuwaterm-telegram is deployed on Telegram v0.8.0 (source commit dd667e5d144aad32c7c8f6c0b79a2c117d89a252, official v0.8.0 OCI manifest ID sha256:3054c3a77e5ad8bd7254efe83f97003c4439de513e53ebd997897cc26d0232c7, config sha256:4deb34632ac0eb8e345403c74f3af2ed52e2620f07a8af0f7006f9c3ffe17498, image.oci.tar SHA-256 7acf37569ed56f8925f279bcd8d72982893eba4034fff6316e1e00acaa1eed91; verified 2026-12-07), with WUWATERM_CHANNEL_QUEUE_PERSIST=1 enabled (persisted to writable state mount state/channel_queue.json). Verified RestartCount=0, .env mode 0600, read-only operations health returning status=ready, core_mode=http, poll_checked=true, service_version=0.18.0 and term_count=11832, sanitized log scan 0 errors, no leftover containers, rollback image tag v0.7.0 retained, and remote backup stored at ~/.agent-backups/2026-12-07-telegram-v0.8.0/ (expires 2026-12-14). v0.8.0 is also this Core checkout's, Core v0.19.0's and Core v0.18.0's installer default for deploy/setup.sh --with-telegram.",
+      "adoption_note": "Production VPS container wuwaterm-telegram is deployed on Telegram v0.8.0 (source commit dd667e5d144aad32c7c8f6c0b79a2c117d89a252, official v0.8.0 OCI manifest ID sha256:3054c3a77e5ad8bd7254efe83f97003c4439de513e53ebd997897cc26d0232c7, config sha256:4deb34632ac0eb8e345403c74f3af2ed52e2620f07a8af0f7006f9c3ffe17498, image.oci.tar SHA-256 7acf37569ed56f8925f279bcd8d72982893eba4034fff6316e1e00acaa1eed91; verified 2026-12-07), with WUWATERM_CHANNEL_QUEUE_PERSIST=1 enabled (persisted to writable state mount state/channel_queue.json). Verified RestartCount=0, .env mode 0600, read-only operations health at cutover returning status=ready, core_mode=http, poll_checked=true, service_version=0.18.0 and term_count=11832, sanitized log scan 0 errors, no leftover containers, rollback image tag v0.7.0 retained, and remote backup stored at ~/.agent-backups/2026-12-07-telegram-v0.8.0/ (expires 2026-12-14); left untouched when Core on the production VPS upgraded to v0.20.0 (now serving HTTP Core v0.20.0). v0.8.0 is also this Core checkout's, Core v0.20.0's, Core v0.19.0's and Core v0.18.0's installer default for deploy/setup.sh --with-telegram.",
       "archived_releases": [
         {
           "version": "0.6.1",
@@ -617,7 +640,7 @@
         "https://github.com/My-Denia/WuwaTerm-Web/blob/43293e58898f60687ad5b416cc492423960c70a3/README.md",
         "https://github.com/My-Denia/WuwaTerm-Web/blob/43293e58898f60687ad5b416cc492423960c70a3/docs/self-hosting.md"
       ],
-      "adoption_note": "Web v0.9.2 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.2, from source commit 43293e58898f60687ad5b416cc492423960c70a3 and tree 28df72ffb47f745dbb2491cbef1b1669ef695006. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive eafd8108..., /private archive ec093b9d...). v0.9.2 is also this Core checkout's installer default now, so deploy/setup.sh downloads it without an override. Public Sites is not deployed from v0.9.2 (this release publishes only the GitHub self-hosted bundles; public Sites deployment is handled separately by the owner). Public Sites previously published version 34 on 2026-11-22 and versions 35 and 36 on 2026-11-26, with version 36 published at 2026-11-26 13:06 UTC as the latest known public Sites deployment (its exact corresponding public Web tag is unknown because that source commit is not in the public WuwaTerm-Web repository; the earlier version 33 / v0.4.2 record is historical).",
+      "adoption_note": "Web v0.9.2 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.9.2, from source commit 43293e58898f60687ad5b416cc492423960c70a3 and tree 28df72ffb47f745dbb2491cbef1b1669ef695006. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive eafd8108..., /private archive ec093b9d...). v0.9.2 is also this Core checkout's and Core v0.20.0's installer default now, so deploy/setup.sh downloads it without an override. Public Sites is not deployed from v0.9.2 (this release publishes only the GitHub self-hosted bundles; public Sites deployment is handled separately by the owner). Public Sites previously published version 34 on 2026-11-22 and versions 35 and 36 on 2026-11-26, with version 36 published at 2026-11-26 13:06 UTC as the latest known public Sites deployment (its exact corresponding public Web tag is unknown because that source commit is not in the public WuwaTerm-Web repository; the earlier version 33 / v0.4.2 record is historical).",
       "archived_releases": [
         {
           "version": "0.9.0",
@@ -872,6 +895,6 @@
     "core_tests_web": "43293e58898f60687ad5b416cc492423960c70a3",
     "core_tests_windows": "649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2",
     "web_tests_core": "83a7e1df8e8ce79c8986df366dbfaf8a8de8b378",
-    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is the Web v0.9.2 tag commit, which carries manuscript v5 and the wuwaterm-workbench-state-cases-v1 cases; the Windows pin is the Windows v0.11.0 tag commit, which carries manuscript v5 and names Core commit b7abb953b8e997328344064e85c9db28f55f40aa and Web commit 6cd0a7c5 in contracts/sources.json; Web v0.9.2's contracts/backend-ref.txt names the Core v0.18.0 tag commit 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which Web v0.9.2 keeps on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), and the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), while main pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
+    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is the Web v0.9.2 tag commit, which carries manuscript v5 and the wuwaterm-workbench-state-cases-v1 cases; the Windows pin is the Windows v0.11.0 tag commit, which carries manuscript v5 and names Core commit b7abb953b8e997328344064e85c9db28f55f40aa and Web commit 6cd0a7c5 in contracts/sources.json; Web v0.9.2's contracts/backend-ref.txt names the Core v0.18.0 tag commit 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which Web v0.9.2 keeps on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), and the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), while the Core v0.20.0 tag (696efffd) and main pin Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
   }
 }
