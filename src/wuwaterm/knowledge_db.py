@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import importlib.resources
 import json
 import re
 import sqlite3
@@ -30,17 +31,48 @@ from .domain_knowledge import (
     TRUST_TIERS,
     TrustTier,
     evaluate_knowledge_admission,
+    extract_weapon_subtype_cues,
     has_query_domain_context,
+    infer_weapon_subtype,
     is_homograph_risk_surface,
     is_short_typed_query,
     is_single_cjk_char,
+    is_weak_prose_latin_partial,
 )
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .normalize import has_cjk, normalize_text
 
 
 KB_SCHEMA_VERSION = "1"
+KB_BUILDER_VERSION = "2"
 RRF_K = 60
+
+
+def read_packaged_curated_aliases_bytes() -> bytes | None:
+    """Read packaged ``curated_aliases.json`` bytes, or return ``None`` if absent."""
+    package = __package__ or "wuwaterm"
+    resource = importlib.resources.files(package).joinpath("curated_aliases.json")
+    if not resource.is_file():
+        return None
+    return resource.read_bytes()
+
+
+def compute_kb_feature_fingerprint() -> str:
+    """Compute canonical SHA-256 fingerprint of the active KB builder contract."""
+    raw_bytes = read_packaged_curated_aliases_bytes()
+    aliases_digest = hashlib.sha256(raw_bytes if raw_bytes is not None else b"").hexdigest()
+    payload = json.dumps(
+        {
+            "builder_version": KB_BUILDER_VERSION,
+            "curated_aliases_sha256": aliases_digest,
+            "schema_version": KB_SCHEMA_VERSION,
+        },
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 _FTS_UNION_CHUNK = 64
 
 EXPECTED_KB_LOGICAL_TABLES = frozenset(
@@ -432,7 +464,6 @@ _CHANNEL_WEIGHTS: dict[RetrievalChannel, float] = {
     "lexical_alias": 1.35,
     "short_ngram": 1.15,
     "fts5_trigram": 1.0,
-    "dense_semantic": 0.95,
     "graph_neighbor": 0.85,
 }
 _MAX_SHORT_UNIGRAM_PROBES = 4096
@@ -455,10 +486,9 @@ _MATCH_TRUST_BONUS: dict[str, float] = {
     "community_curated": 0.0,
 }
 
-_WEAPON_CUE_CJK = ("武器", "专武", "长刃", "迅刀", "佩枪", "音感仪", "臂铠", "法器", "拳套")
-_WEAPON_CUE_LATIN_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:weapon|weapons|signature|rectifier|rectifiers|"
-    r"broadblade|broadblades|sword|swords|pistol|pistols|gauntlet|gauntlets)(?![A-Za-z0-9])",
+_WEAPON_GENERAL_CUE_CJK = ("武器", "专武")
+_WEAPON_GENERAL_CUE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:weapon|weapons|signature)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _RESONATOR_CUE_CJK = (
@@ -499,6 +529,7 @@ _ELEMENT_CUES: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
 @dataclass(frozen=True)
 class _QueryDisambiguationCues:
     weapon: bool
+    weapon_subtypes: frozenset[str]
     resonator: bool
     echo_boss: bool
     area_country: bool
@@ -516,13 +547,15 @@ def _has_cue(text: str, cjk_terms: tuple[str, ...], latin_re: re.Pattern[str]) -
 def _extract_disambiguation_cues(text: str) -> _QueryDisambiguationCues:
     has_2pc = _has_cue(text, _SONATA_2PC_CUE_CJK, _SONATA_2PC_CUE_LATIN_RE)
     has_5pc = _has_cue(text, _SONATA_5PC_CUE_CJK, _SONATA_5PC_CUE_LATIN_RE)
+    weapon_subtypes = extract_weapon_subtype_cues(text)
     matched = [
         (elem_id, (zh_cue, en_cue))
         for elem_id, zh_cue, en_cue, en_re in _ELEMENT_CUES
         if zh_cue in text or en_re.search(text) is not None
     ]
     return _QueryDisambiguationCues(
-        weapon=_has_cue(text, _WEAPON_CUE_CJK, _WEAPON_CUE_LATIN_RE),
+        weapon=bool(weapon_subtypes) or _has_cue(text, _WEAPON_GENERAL_CUE_CJK, _WEAPON_GENERAL_CUE_LATIN_RE),
+        weapon_subtypes=weapon_subtypes,
         resonator=_has_cue(text, _RESONATOR_CUE_CJK, _RESONATOR_CUE_LATIN_RE),
         echo_boss=_has_cue(text, _ECHO_BOSS_CUE_CJK, _ECHO_BOSS_CUE_LATIN_RE),
         area_country=_has_cue(text, _AREA_COUNTRY_CUE_CJK, _AREA_COUNTRY_CUE_LATIN_RE),
@@ -1194,6 +1227,8 @@ class KnowledgeBaseReader:
         *,
         entity_id: str,
         entity_type: str,
+        zh: str,
+        en: str,
         entity_trust_tier: str,
         match_trust_tier: str,
         context_gloss: str,
@@ -1205,7 +1240,14 @@ class KnowledgeBaseReader:
         )
         if cues.weapon:
             if entity_type == "weapon":
-                bonus += 0.0045
+                if cues.weapon_subtypes:
+                    weapon_subtype = infer_weapon_subtype(entity_id, zh, en)
+                    if weapon_subtype in cues.weapon_subtypes:
+                        bonus += 0.0105
+                    elif weapon_subtype is None:
+                        bonus += 0.0045
+                else:
+                    bonus += 0.0045
             elif entity_type == "weapon_passive":
                 bonus += 0.0025
         if cues.resonator and entity_type == "resonator":
@@ -1901,6 +1943,7 @@ class KnowledgeBaseReader:
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(
                 entity_id=entity_id, entity_type=entity_type,
+                zh=zh_text, en=en_text,
                 entity_trust_tier=entity_tier_raw, match_trust_tier=tier_raw,
                 context_gloss=context_gloss, cues=cues,
             )
@@ -1953,19 +1996,32 @@ class KnowledgeBaseReader:
                 neighbor_cands = self.entity_graph.generate_neighbor_candidates(
                     text, enriched, has_domain_context=query_has_ctx,
                     locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
+                    weapon_subtypes=cues.weapon_subtypes,
                 )
                 if neighbor_cands:
                     if (missing_nb_ids := [nc.entity_id for nc in neighbor_cands if nc.entity_id not in entities]):
                         entities.update(self._load_entities(missing_nb_ids))
+                    neighbor_ids = {nc.entity_id for nc in neighbor_cands}
+                    filtered_enriched = [
+                        cand
+                        for cand in enriched
+                        if not (
+                            cand.entity_id in neighbor_ids
+                            and (
+                                cand.evidence_tier == "gloss"
+                                or is_weak_prose_latin_partial(text, cand)
+                            )
+                        )
+                    ]
                     for nc in neighbor_cands:
                         nb_key = (nc.entity_id, nc.source_surface)
                         channel_contributions.setdefault(nb_key, {})["graph_neighbor"] = nc.score
                         pre_boost_scores.setdefault(nb_key, 0.0)
-                    ranked_candidates = (*enriched, *neighbor_cands)
+                    ranked_candidates = (*filtered_enriched, *neighbor_cands)
                     graph_outcome = GraphBoostOutcome(
                         candidates=ranked_candidates,
                         anchor_entity_ids=graph_outcome.anchor_entity_ids,
-                        boosted_entity_ids=graph_outcome.boosted_entity_ids | {nc.entity_id for nc in neighbor_cands},
+                        boosted_entity_ids=graph_outcome.boosted_entity_ids | neighbor_ids,
                         triggered_count=graph_outcome.triggered_count + len(neighbor_cands),
                     )
                 else:
@@ -2131,7 +2187,9 @@ class KnowledgeBaseReader:
             channels = _ordered_channels(candidate.retrieval_channel, contrib_map)
             evidence_tier = details.best_tier_by_entity.get(candidate.entity_id, 0)
             evidence_kind: KnowledgeEvidenceKind = (
-                "gloss" if evidence_tier >= 1 else "surface"
+                "surface"
+                if candidate.retrieval_channel == "graph_neighbor"
+                else ("gloss" if evidence_tier >= 1 else "surface")
             )
             matched_spans = _normalize_shifted_spans(
                 candidate.matched_source_spans,
@@ -2210,7 +2268,7 @@ class KnowledgeBaseReader:
         """Run hybrid Lexical RAG retrieval (exact alias + short-ngram + FTS5 trigram) with RRF fusion.
 
         Every returned item is an immutable ``DomainKnowledgeCandidate`` with
-        ``lock_eligible=False`` and has passed the ``select_domain_knowledge_candidates``
+        ``lock_eligible=False`` and has passed the ``evaluate_knowledge_admission``
         isolation and budget gate.
         """
         selected, _graph_outcome = self.query_with_diagnostics(

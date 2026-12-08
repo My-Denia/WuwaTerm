@@ -101,9 +101,17 @@ _PROSE_PATH_TIGHTENED_EXPECTATIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("v2", "amb-16"): (),
     # v2:amb-20 admitted partial_surface ('Moonlit' single cap word; _ctx exact_alias lacks cue) only; #429 drops sonata_fetter:16 in prose (domain_knowledge.py:1007-1013).
     ("v2", "amb-20"): (),
-    # v2:amb-21 admitted weapon:21010043 via lowercase partial_surface ('broadblade': 0 cap words) only; #429 drops it in prose leaving exact_surface + graph_neighbor (domain_knowledge.py:1007-1013).
-    ("v2", "amb-21"): ("weapon_reson:21010043", "weapon:21030043"),
 }
+
+# Disambiguation cases upgraded to strict zero-forbidden + positive-recall across
+# standalone, prompt-admission, and prose_translation=True paths.
+_STRICT_ZERO_FORBIDDEN_AMB_CASES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("v2", "amb-12"),
+        ("v2", "amb-15"),
+        ("v2", "amb-21"),
+    }
+)
 
 # Five entity_relation negative-choice queries ('Is X in A or B?') literally quote the wrong
 # option B verbatim in forbidden_entity_ids; retrieving the true answer A is deterministic
@@ -364,7 +372,27 @@ def test_rag_player_queries_offline_accuracy_gate(
                         f"missed primary relevance-3 entities {missing_rel3}; got {sorted(wide_ids)} "
                         f"for {query!r}"
                     )
-                if category == "ambiguous_shorthand_disambiguation" and forbidden_ids:
+                if key in _STRICT_ZERO_FORBIDDEN_AMB_CASES:
+                    prose_cands = reader.query(
+                        query, max_candidates=10, prose_translation=True
+                    )
+                    prose_set = {c.entity_id for c in prose_cands}
+                    for stage_name, stage_set in (
+                        ("standalone", ranked_set),
+                        ("prompt", prompt_set),
+                        ("prose_translation=True", prose_set),
+                    ):
+                        missing_exp = sorted(set(expected_ids) - stage_set)
+                        assert not missing_exp, (
+                            f"[knowledge-admission] {dataset_tag}:{case_id} ({stage_name}) "
+                            f"missed expected entities {missing_exp}; got {sorted(stage_set)} for {query!r}"
+                        )
+                        leaked_forb = sorted(set(forbidden_ids) & stage_set)
+                        assert not leaked_forb, (
+                            f"[knowledge-admission] {dataset_tag}:{case_id} ({stage_name}) "
+                            f"injected forbidden entities {leaked_forb}; got {sorted(stage_set)} for {query!r}"
+                        )
+                elif category == "ambiguous_shorthand_disambiguation" and forbidden_ids:
                     exp_positions = [
                         ranked_ids.index(eid) for eid in expected_ids if eid in ranked_set
                     ]
@@ -397,6 +425,16 @@ def test_rag_player_queries_offline_accuracy_gate(
                     f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) matched "
                     f"forbidden homograph entities {leaked} for {query!r}"
                 )
+
+        # Short non-prefixed variant of amb-15 ("Square in Startorch Academy"):
+        # exact_surface + graph_anchor_count>=1 on area:36170 must dominate and
+        # suppress unanchored partial_surface sibling area:1692 on the same span.
+        short_square_ids = {
+            c.entity_id
+            for c in reader.query("Square in Startorch Academy", max_candidates=10)
+        }
+        assert "area:36170" in short_square_ids
+        assert "area:1692" not in short_square_ids
 
     assert excluded_count == len(_RAG_QUERY_EXCLUSIONS)
     assert asserted_count + excluded_count == 320

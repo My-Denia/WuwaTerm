@@ -26,9 +26,11 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
+    KB_BUILDER_VERSION,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     KnowledgeBaseReader,
+    compute_kb_feature_fingerprint,
     compute_terms_db_revision,
     connect_knowledge_db_read_only,
 )
@@ -106,12 +108,21 @@ def _foreign_key_errors(conn: sqlite3.Connection) -> list[str]:
     return []
 
 
+def _is_legacy_builder_metadata(metadata: dict[str, str]) -> bool:
+    """Return True when ``kb_metadata`` predates builder version/fingerprint tracking."""
+    return (
+        "kb_builder_version" not in metadata
+        and "kb_feature_fingerprint" not in metadata
+    )
+
+
 def _metadata_errors(
     metadata: dict[str, str],
     *,
     expected_terms_db_revision: str | None,
     expected_source_commit: str | None = None,
     raw_source_commit: object | None = None,
+    allow_legacy_builder: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     for key in REQUIRED_METADATA_KEYS:
@@ -122,6 +133,25 @@ def _metadata_errors(
             f"kb_schema_version mismatch: expected {KB_SCHEMA_VERSION!r}, "
             f"got {metadata.get('kb_schema_version')!r}"
         )
+    if not (allow_legacy_builder and _is_legacy_builder_metadata(metadata)):
+        actual_builder_version = metadata.get("kb_builder_version")
+        if not actual_builder_version:
+            errors.append("kb_metadata kb_builder_version is missing or empty")
+        elif actual_builder_version != KB_BUILDER_VERSION:
+            errors.append(
+                f"kb_builder_version mismatch: expected {KB_BUILDER_VERSION!r}, "
+                f"got {actual_builder_version!r}"
+            )
+        expected_fingerprint = compute_kb_feature_fingerprint()
+        actual_fingerprint = metadata.get("kb_feature_fingerprint")
+        if not actual_fingerprint:
+            errors.append("kb_metadata kb_feature_fingerprint is missing or empty")
+        elif actual_fingerprint != expected_fingerprint:
+            errors.append(
+                "kb_feature_fingerprint mismatch: "
+                f"expected {expected_fingerprint[:12]}, "
+                f"got {actual_fingerprint[:12]}"
+            )
     if (
         expected_terms_db_revision is not None
         and metadata.get("terms_db_revision") != expected_terms_db_revision
@@ -213,6 +243,7 @@ def _index_queryability_errors(
     conn: sqlite3.Connection,
     *,
     terms_surfaces: frozenset[str] | None = None,
+    require_leading_stems: bool = True,
 ) -> list[str]:
     errors: list[str] = []
     bad_tier_rows = conn.execute(
@@ -243,8 +274,7 @@ def _index_queryability_errors(
     base_short, stem_short, expected_fts = _expected_index_entries(
         conn, terms_surfaces=terms_surfaces
     )
-    stem_only = stem_short - base_short
-    if terms_surfaces is not None and bool(actual_short & stem_only):
+    if terms_surfaces is not None and require_leading_stems:
         required_short = base_short | stem_short
     else:
         required_short = base_short
@@ -374,6 +404,7 @@ def verify_knowledge_database(
     terms_db_path: str | Path | None = None,
     expected_terms_db_revision: str | None = None,
     expected_source_commit: str | None = None,
+    allow_legacy_builder: bool = False,
 ) -> tuple[dict[str, int], dict[str, str]]:
     """Verify structure, constraints, FKs, revision/source binding and lexical indexes."""
     resolved_expected = expected_terms_db_revision
@@ -447,6 +478,7 @@ def verify_knowledge_database(
                 expected_terms_db_revision=resolved_expected,
                 expected_source_commit=resolved_source_commit,
                 raw_source_commit=raw_metadata.get("source_commit"),
+                allow_legacy_builder=allow_legacy_builder,
             )
         )
 
@@ -460,7 +492,16 @@ def verify_knowledge_database(
         if not counts:
             errors.append("kb_entities is empty")
 
-        errors.extend(_index_queryability_errors(conn, terms_surfaces=terms_surfaces))
+        is_legacy_builder = allow_legacy_builder and _is_legacy_builder_metadata(
+            metadata
+        )
+        errors.extend(
+            _index_queryability_errors(
+                conn,
+                terms_surfaces=terms_surfaces,
+                require_leading_stems=not is_legacy_builder,
+            )
+        )
 
     if errors:
         raise VerificationError("; ".join(errors))
@@ -501,6 +542,12 @@ def main(argv: list[str] | None = None) -> int:
         help="explicitly require source_commit parity verification alongside --terms-db",
     )
     parser.add_argument(
+        "--allow-legacy-builder",
+        action="store_true",
+        default=False,
+        help="allow offline verification of legacy pre-v2 knowledge.db artifacts lacking builder version/fingerprint metadata",
+    )
+    parser.add_argument(
         "--check-terms-source",
         metavar="TERMS_DB",
         default=None,
@@ -523,9 +570,10 @@ def main(argv: list[str] | None = None) -> int:
             args.terms_db is not None
             or args.expected_terms_db_revision is not None
             or args.require_source_commit
+            or args.allow_legacy_builder
         ):
             parser.error(
-                "--check-terms-source cannot be combined with --terms-db, --expected-terms-db-revision, or --require-source-commit"
+                "--check-terms-source cannot be combined with --terms-db, --expected-terms-db-revision, --require-source-commit, or --allow-legacy-builder"
             )
         try:
             profile_name, terms_commit = check_terms_source_commit(
@@ -554,6 +602,7 @@ def main(argv: list[str] | None = None) -> int:
             args.db,
             terms_db_path=args.terms_db,
             expected_terms_db_revision=args.expected_terms_db_revision,
+            allow_legacy_builder=args.allow_legacy_builder,
         )
     except (VerificationError, sqlite3.Error) as exc:
         print(f"knowledge database verification failed: {exc}", file=sys.stderr)
@@ -563,6 +612,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{entity_type}\t{counts[entity_type]}")
     for key in REQUIRED_METADATA_KEYS:
         print(f"{key}\t{metadata[key]}")
+    for key in ("kb_builder_version", "kb_feature_fingerprint"):
+        if key in metadata:
+            print(f"{key}\t{metadata[key]}")
     return 0
 
 
