@@ -106,178 +106,68 @@ def test_clean_report_passes_without_asking_osv(tmp_path, capsys):
     assert "PASSED" in output
 
 
-def test_critical_advisory_blocks_and_names_the_fix(tmp_path, capsys):
+def test_blocking_advisories_and_output(tmp_path, capsys):
     osv = Osv(CRITICAL)
-    report = _report(
-        tmp_path,
-        [
-            _dependency(
-                "certifi",
-                "2026.6.17",
-                [_vuln("GHSA-6q48-6c7w-9gw2", ["2026.10.19"])],
-            )
-        ],
-    )
-
+    report = _report(tmp_path, [_dependency("certifi", "2026.6.17", [_vuln("GHSA-6q48-6c7w-9gw2", ["2026.10.19"])])])
     assert gate.main([str(report)], fetch=osv) == 1
     captured = capsys.readouterr()
-    assert "critical" in captured.out
-    assert "certifi" in captured.out
-    assert "2026.6.17" in captured.out
-    assert "GHSA-6q48-6c7w-9gw2" in captured.out
-    assert "fix: 2026.10.19" in captured.out
-    assert "::error title=certifi GHSA-6q48-6c7w-9gw2::" in captured.out
+    for token in ("critical", "certifi", "2026.6.17", "GHSA-6q48-6c7w-9gw2", "fix: 2026.10.19", "::error title=certifi GHSA-6q48-6c7w-9gw2::"):
+        assert token in captured.out
     assert "FAILED: 1 blocking advisory" in captured.err
 
-
-def test_high_advisory_blocks(tmp_path):
-    osv = Osv(HIGH)
-    report = _report(
-        tmp_path, [_dependency("jinja2", "3.1.4", [_vuln("GHSA-h5c8-rqwp-cp95", ["3.1.5"])])]
-    )
-
-    assert gate.main([str(report)], fetch=osv) == 1
+    high_report = _report(tmp_path, [_dependency("jinja2", "3.1.4", [_vuln("GHSA-h5c8-rqwp-cp95", ["3.1.5"])])], name="high.json")
+    assert gate.main([str(high_report)], fetch=Osv(HIGH)) == 1
 
 
 def test_moderate_and_low_are_reported_but_do_not_block(tmp_path, capsys):
     osv = Osv({**MODERATE, **LOW})
-    report = _report(
-        tmp_path,
-        [
-            _dependency(
-                "requests",
-                "2.31.0",
-                [
-                    _vuln("GHSA-9wx4-h78v-vm56", ["2.32.0"]),
-                    _vuln("GHSA-aaaa-bbbb-cccc"),
-                ],
-            )
-        ],
-    )
-
+    report = _report(tmp_path, [_dependency("requests", "2.31.0", [_vuln("GHSA-9wx4-h78v-vm56", ["2.32.0"]), _vuln("GHSA-aaaa-bbbb-cccc")])])
     assert gate.main([str(report)], fetch=osv) == 0
-    captured = capsys.readouterr()
-    assert "moderate" in captured.out
-    assert "low" in captured.out
-    assert "GHSA-9wx4-h78v-vm56" in captured.out
-    assert "no fixed version published" in captured.out
-    assert "::error" not in captured.out
-    assert "PASSED" in captured.out
+    out = capsys.readouterr().out
+    assert all(tok in out for tok in ("moderate", "low", "GHSA-9wx4-h78v-vm56", "no fixed version published", "PASSED"))
+    assert "::error" not in out
 
 
-def test_an_advisory_reported_twice_is_one_finding(tmp_path, capsys):
-    osv = Osv(HIGH)
-    duplicate = _vuln("GHSA-h5c8-rqwp-cp95", ["3.1.5"])
-    report = _report(
-        tmp_path, [_dependency("jinja2", "3.1.4", [duplicate, dict(duplicate)])]
-    )
+def test_advisory_dedup_aliases_and_lookup_rules(tmp_path, capsys):
+    osv_dup = Osv(HIGH)
+    dup = _vuln("GHSA-h5c8-rqwp-cp95", ["3.1.5"])
+    assert gate.main([str(_report(tmp_path, [_dependency("jinja2", "3.1.4", [dup, dict(dup)])], "dup.json"))], fetch=osv_dup) == 1
+    assert osv_dup.asked == ["GHSA-h5c8-rqwp-cp95"] and "totals: 1 advisory (1 high)" in capsys.readouterr().out
 
-    assert gate.main([str(report)], fetch=osv) == 1
-    assert osv.asked == ["GHSA-h5c8-rqwp-cp95"]
-    output = capsys.readouterr().out
-    assert "totals: 1 advisory (1 high)" in output
+    osv_alias = Osv({"PYSEC-2026-4320": {"severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/x"}]}, **CRITICAL})
+    assert gate.main([str(_report(tmp_path, [_dependency("certifi", "2026.6.17", [_vuln("PYSEC-2026-4320", ["2026.10.18"], ["GHSA-6q48-6c7w-9gw2"])])], "alias.json"))], fetch=osv_alias) == 1
+    assert osv_alias.asked == ["GHSA-6q48-6c7w-9gw2"]
 
-
-def test_severity_comes_from_the_ghsa_alias_when_the_primary_has_none(tmp_path):
-    """A PYSEC record carries a CVSS vector, not GitHub's label."""
-    osv = Osv(
-        {
-            "PYSEC-2026-4320": {"severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/x"}]},
-            **CRITICAL,
-        }
-    )
-    report = _report(
-        tmp_path,
-        [
-            _dependency(
-                "certifi",
-                "2026.6.17",
-                [_vuln("PYSEC-2026-4320", ["2026.10.18"], ["GHSA-6q48-6c7w-9gw2"])],
-            )
-        ],
-    )
-
-    assert gate.main([str(report)], fetch=osv) == 1
-    # The GHSA is asked for first precisely so the PYSEC record - which has no
-    # label to read - is not needed.
-    assert osv.asked == ["GHSA-6q48-6c7w-9gw2"]
+    osv_cve = Osv({"PYSEC-2024-38": {"database_specific": {"severity": "HIGH"}}})
+    assert gate.main([str(_report(tmp_path, [_dependency("python-multipart", "0.0.6", [
+        _vuln("PYSEC-2024-38", ["0.0.7"], ["CVE-2024-24762", "PYSEC-2026-1850"]),
+        _vuln("PYSEC-2026-1850", ["0.0.7"], ["CVE-2024-24762"]),
+    ])], "cve.json"))], fetch=osv_cve) == 1
+    out = capsys.readouterr().out
+    assert "totals: 1 advisory (1 high)" in out and out.count("python-multipart  0.0.6") == 1 and "PYSEC-2026-1850" in out
 
 
-def test_records_sharing_a_cve_are_one_vulnerability(tmp_path, capsys):
-    osv = Osv({"PYSEC-2024-38": {"database_specific": {"severity": "HIGH"}}})
-    report = _report(
-        tmp_path,
-        [
-            _dependency(
-                "python-multipart",
-                "0.0.6",
-                [
-                    _vuln("PYSEC-2024-38", ["0.0.7"], ["CVE-2024-24762", "PYSEC-2026-1850"]),
-                    _vuln("PYSEC-2026-1850", ["0.0.7"], ["CVE-2024-24762"]),
-                ],
-            )
-        ],
-    )
-
-    assert gate.main([str(report)], fetch=osv) == 1
-    output = capsys.readouterr().out
-    assert "totals: 1 advisory (1 high)" in output
-    # The second record survives as an identifier on the first row, not as a
-    # row of its own.
-    assert output.count("python-multipart  0.0.6") == 1
-    assert "PYSEC-2026-1850" in output
-
-
-def test_counts_pluralise_explicitly():
-    """`advisory` does not take a bare `s`, and `package` still does."""
+def test_counts_and_grouping_semantics(tmp_path, capsys):
     assert gate._count(1, "advisory", "advisories") == "1 advisory"
     assert gate._count(3, "advisory", "advisories") == "3 advisories"
     assert gate._count(2, "package") == "2 packages"
-
-
-def test_totals_line_spells_the_advisory_plural(tmp_path, capsys):
-    osv = Osv({**MODERATE, **LOW})
-    report = _report(
-        tmp_path,
-        [
-            _dependency("requests", "2.31.0", [_vuln("GHSA-9wx4-h78v-vm56", ["2.32.0"])]),
-            _dependency("jinja2", "3.1.4", [_vuln("GHSA-aaaa-bbbb-cccc")]),
-        ],
-    )
-
-    assert gate.main([str(report)], fetch=osv) == 0
-    output = capsys.readouterr().out
-    assert "2 packages audited" in output
-    assert "totals: 2 advisories (1 moderate, 1 low)" in output
-    assert "advisorys" not in output
-
-
-def test_grouping_keeps_other_packages_apart():
+    report = _report(tmp_path, [
+        _dependency("requests", "2.31.0", [_vuln("GHSA-9wx4-h78v-vm56", ["2.32.0"])]),
+        _dependency("jinja2", "3.1.4", [_vuln("GHSA-aaaa-bbbb-cccc")]),
+    ])
+    assert gate.main([str(report)], fetch=Osv({**MODERATE, **LOW})) == 0
+    out = capsys.readouterr().out
+    assert "2 packages audited" in out and "totals: 2 advisories (1 moderate, 1 low)" in out and "advisorys" not in out
     shared = ("PYSEC-1", ("CVE-9",), ("2.0",))
-
-    grouped = gate.group_advisories(
-        [gate.Advisory("a", "1.0", *shared), gate.Advisory("b", "1.0", *shared)]
-    )
-
-    assert [advisory.package for advisory in grouped] == ["a", "b"]
+    assert [a.package for a in gate.group_advisories([gate.Advisory("a", "1.0", *shared), gate.Advisory("b", "1.0", *shared)])] == ["a", "b"]
+    assert gate.lookup_order(gate.Advisory("pkg", "1.0", "PYSEC-1", ("CVE-2", "GHSA-abc-def-ghi"), ())) == ("GHSA-abc-def-ghi", "PYSEC-1", "CVE-2")
 
 
 def test_unreadable_severity_blocks(tmp_path, capsys):
-    osv = Osv({})
     report = _report(tmp_path, [_dependency("certifi", "2026.6.17", [_vuln("PYSEC-1")])])
-
-    assert gate.main([str(report)], fetch=osv) == 1
-    captured = capsys.readouterr()
-    assert "severity could not be read from OSV" in captured.out
-    assert "unknown" in captured.out
-
-
-def test_lookup_order_prefers_the_ghsa_identifier():
-    advisory = gate.Advisory(
-        "pkg", "1.0", "PYSEC-1", ("CVE-2", "GHSA-abc-def-ghi"), ()
-    )
-
-    assert gate.lookup_order(advisory) == ("GHSA-abc-def-ghi", "PYSEC-1", "CVE-2")
+    assert gate.main([str(report)], fetch=Osv({})) == 1
+    out = capsys.readouterr().out
+    assert "severity could not be read from OSV" in out and "unknown" in out
 
 
 @pytest.mark.parametrize(
@@ -408,29 +298,16 @@ def test_the_export_sentinel_matches_the_workflow():
     assert set(names) == gate.REQUIRED_PINS
 
 
-def test_an_unreadable_export_is_red(tmp_path, capsys):
-    export = _export(tmp_path, _whole_export("this is not a pin"))
+@pytest.mark.parametrize(("pins", "expected"), [
+    (_whole_export("this is not a pin"), "unreadable line"),
+    ([_pin("colorama", "0.4.6", OTHER_PLATFORM)], "selects no requirements for this platform"),
+    (None, "could not be read"),
+])
+def test_bad_or_absent_export_is_red(tmp_path, capsys, pins, expected):
     report = _report(tmp_path, _whole_report())
-
-    assert gate.main([str(report), "--export", str(export)], fetch=Osv()) == 2
-    assert "unreadable line" in capsys.readouterr().err
-
-
-def test_an_export_with_no_applicable_pin_is_red(tmp_path, capsys):
-    export = _export(tmp_path, [_pin("colorama", "0.4.6", OTHER_PLATFORM)])
-    report = _report(tmp_path, _whole_report())
-
-    assert gate.main([str(report), "--export", str(export)], fetch=Osv()) == 2
-    assert "selects no requirements for this platform" in capsys.readouterr().err
-
-
-def test_an_absent_export_is_red(tmp_path, capsys):
-    report = _report(tmp_path, _whole_report())
-
-    assert gate.main(
-        [str(report), "--export", str(tmp_path / "absent.txt")], fetch=Osv()
-    ) == 2
-    assert "could not be read" in capsys.readouterr().err
+    export_path = _export(tmp_path, pins) if pins is not None else tmp_path / "absent.txt"
+    assert gate.main([str(report), "--export", str(export_path)], fetch=Osv()) == 2
+    assert expected in capsys.readouterr().err
 
 
 def test_without_an_export_the_gate_answers_the_narrower_question(tmp_path, capsys):
