@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts import component_runtime
 from test_deploy_scripts import NEW_COMMIT, OLD_COMMIT, _make_deploy_harness
 from test_full_deploy_recovery import (
     API_ROLLBACK_REF,
@@ -741,40 +740,21 @@ def test_repeated_git_interruption_blocks_current_writer_until_legacy_recovery(t
     root, env, _payload = deployment(tmp_path, capsule, "full")
     # Install the actual current entrypoints in this isolated Git fixture. The
     # dispatcher must still restore the historical journal's original source.
-    paths = tuple(dict.fromkeys((
+    paths = (
         "deploy/vps-update.sh", "scripts/deployment_admission.py", "scripts/deployment_manifest.py",
-        "scripts/runtime_update.py", "scripts/full_update.py", "scripts/component_runtime.py",
-        "scripts/component_build.py", "scripts/product_manifest.py", "scripts/package_recovery_source.py",
-        *component_runtime.TOOL_PATHS,
-    )))
+        "scripts/runtime_update.py", "scripts/full_update.py", "scripts/component_artifact.py",
+        "scripts/package_recovery_source.py",
+    )
     for name in paths:
         destination = root / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, destination)
-    # This test isolates legacy-journal admission after the lock is released.
-    # Enable the copied current writer's legitimate recovery capability so an
-    # unrelated development gate cannot mask that refusal. The historical
-    # capsule and production defaults remain untouched.
-    recovery_path = root / "scripts/component_recovery.py"
-    recovery_text = recovery_path.read_text(encoding="utf-8")
-    disabled_recovery = "\nRECOVERY_EXECUTION_READY = False\n"
-    assert disabled_recovery in recovery_text or "\nRECOVERY_EXECUTION_READY = True\n" in recovery_text
-    recovery_path.write_text(recovery_text.replace(disabled_recovery, "\nRECOVERY_EXECUTION_READY = True\n"),
-                             encoding="utf-8")
-    runtime_path = root / "scripts/component_runtime.py"
-    runtime_text = runtime_path.read_text(encoding="utf-8")
-    entrypoint = 'if __name__ == "__main__":\n'
-    assert runtime_text.count(entrypoint) == 1
-    if "\nCAPSULE_RECOVERY_PROTOCOL = 1\n" not in runtime_text:
-        runtime_text = runtime_text.replace(entrypoint, "CAPSULE_RECOVERY_PROTOCOL = 1\n\n" + entrypoint)
-    runtime_path.write_text(runtime_text, encoding="utf-8")
     with (root / "README.md").open("a", encoding="utf-8") as stream:
         stream.write("\ncurrent admission fixture\n")
     git(root, "add", "--", *paths, "README.md")
     git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture current admission")
     source = git(root, "rev-parse", "HEAD")
-    lock = root / ".deployments/.deployment.lock"
     journal = root / ".deployments/.full-transaction.json"
     journal_before = journal.read_bytes()
     data = (root / "data/terms.db").read_bytes()
@@ -792,11 +772,8 @@ os.execv("/usr/bin/git", ["git", *args])
     wrapper.chmod(0o755)
 
     def current_writer():
-        command = ('exec 9>>"$1"; shift; exec "$@"')
         return subprocess.run(
-            ["sh", "-c", command, "fixture", str(lock), sys.executable, "-I", "-B",
-             str(root / "scripts/component_runtime.py"), "--root", str(root), "adopt",
-             "--project", "fixture", "--compose-executable", "/bin/false"],
+            ["sh", str(root / "deploy/vps-update.sh")],
             cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False,
         )
 
@@ -828,8 +805,8 @@ os.execv("/usr/bin/git", ["git", *args])
             process.communicate(timeout=10)
             assert process.returncode == -signal.SIGKILL
             blocked = current_writer()
-            assert blocked.returncode != 0
-            assert "deployment lock" in blocked.stderr
+            assert blocked.returncode == 75
+            assert "deployment already in progress" in blocked.stderr
             assert journal.read_bytes() == journal_before
         finally:
             release.write_text("continue", encoding="ascii")
@@ -851,7 +828,7 @@ os.execv("/usr/bin/git", ["git", *args])
             env.pop(key)
         blocked = current_writer()
         assert blocked.returncode != 0
-        assert "legacy full transaction requires recovery" in blocked.stderr
+        assert "transaction journal requires recovery" in blocked.stderr
         assert journal.read_bytes() == journal_before
         assert (root / "data/terms.db").read_bytes() == data
         assert git(root, "rev-parse", "HEAD") == source
@@ -872,31 +849,16 @@ def test_closed_legacy_runtime_journal_allows_checks_deploy_and_admission(
     _write_runtime_fake_docker(root)
     env["FAKE_DEPLOY_ROOT"] = str(root)
     env["PYTHONPATH"] = ""
-    paths = tuple(dict.fromkeys((
+    paths = (
         "deploy/vps-update.sh", "deploy/docker-compose.yml",
         "scripts/deployment_admission.py", "scripts/deployment_manifest.py",
         "scripts/runtime_update.py", "scripts/full_update.py",
-        "scripts/product_manifest.py", "scripts/package_recovery_source.py",
-        *component_runtime.TOOL_PATHS,
-    )))
+        "scripts/component_artifact.py", "scripts/package_recovery_source.py",
+    )
     for name in paths:
         destination = root / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, destination)
-    recovery_path = root / "scripts/component_recovery.py"
-    recovery_text = recovery_path.read_text(encoding="utf-8")
-    recovery_path.write_text(
-        recovery_text.replace("\nRECOVERY_EXECUTION_READY = False\n", "\nRECOVERY_EXECUTION_READY = True\n"),
-        encoding="utf-8",
-    )
-    runtime_path = root / "scripts/component_runtime.py"
-    runtime_text = runtime_path.read_text(encoding="utf-8")
-    entrypoint = 'if __name__ == "__main__":\n'
-    if "\nCAPSULE_RECOVERY_PROTOCOL = 1\n" not in runtime_text:
-        runtime_path.write_text(
-            runtime_text.replace(entrypoint, "CAPSULE_RECOVERY_PROTOCOL = 1\n\n" + entrypoint, 1),
-            encoding="utf-8",
-        )
     old_manifest_path = root / ".deployments" / f"{OLD_COMMIT}.json"
     old_manifest_path.chmod(0o600)
     old_manifest = json.loads(old_manifest_path.read_text(encoding="utf-8"))
@@ -949,7 +911,7 @@ if fd != 9:
 fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 sys.path[:0] = [str(root), str(root / 'src')]
 from scripts import deployment_admission as admission
-admission.admit_component(root, operation='adopt', code_root=root)
+admission.admit_legacy(root)
 check = subprocess.run(
     [sys.executable, '-B', str(root / 'scripts/runtime_update.py'), '--check-runtime-journal'],
     cwd=root, pass_fds=(9,), capture_output=True, text=True, check=False,

@@ -279,10 +279,6 @@ What it does, in this order:
    `--with-windows`: every client receives its own device token and state
    directory (`state-api/`, `state-web/`, `state-telegram/`) while sharing the
    single `wuwaterm-api` container and `data/terms.db`.
-9. Adopts the installed topology into `deploy/product-update.sh` metadata when
-   a standalone `docker-compose` binary and its `.sha256` receipt are present,
-   so later upgrades use the transactional path. Pass `--no-adopt` to skip it;
-   the script says when it skipped and why.
 
 Re-running a command is how a surface is added later: existing `.env` values,
 the database, the credential store and `state-web/web.env` are reused, and only
@@ -403,13 +399,6 @@ The bot's settings and channel reply index are plain JSON at
 Copy those two files into the product's `state/` while both processes are
 stopped, to keep group permissions and channel replies; the database is already
 copied by `--telegram-dir`.
-
-A deployment that `deploy/product-update.sh` has adopted does not use this
-hands-on path: build or download the product's delivery bundle, then follow
-[Component runtime](component-runtime.md#completed-artifact-deployment-workflow)
-(`component_artifact.py acquire`, then `runtime-update --components telegram`).
-That path rewrites the retained recipe for the `wuwaterm-telegram` image and
-keeps the existing database and state bindings.
 
 ## Configure
 

@@ -406,31 +406,20 @@ across different outer `OperationExecutionBudget` caps.
 are a second graph, and the same script checks it for cycles over real AST
 imports — a reverse edge written inside a function body counts, so keeping it
 lazy does not hide it. `deployment_admission.py` is the read-only layer every
-tool calls, so it necessarily calls tools back to verify them; what it must not
-become is a cycle. `component_handoff.py` therefore holds only the predecessor
-primitives, and `component_handoff_finish.py` — above both modules — owns the
-admission-dependent removal. Neither is in a cycle.
+deployment tool calls, so it resolves dynamic tools by name and proves their
+source instead of forming static import cycles.
 
-The check walks strongly connected components rather than mutual pairs,
-because a pair test only sees cycles of two: the builder graph
-(`component_build` → `component_build_isolation` → `component_wheel_build`) and
-the transaction graph (`component_deployment` → `component_full` →
-`component_runtime`) are already three-module cycles. Both predate the rule,
-belong to other subsystems, and are recorded in `KNOWN_SCRIPTS_CYCLES`. Naming
-a component is what keeps the gate honest in both directions: anything this set
-does not name fails, and an entry whose cycle is gone fails until it is
-deleted.
+The check walks strongly connected components rather than mutual pairs, so any
+cycle of two or more scripts fails unless recorded in `KNOWN_SCRIPTS_CYCLES`
+(currently empty), and any stale entry fails until it is deleted.
 
 Because `deployment_admission.py` loads verified tools dynamically via
-`_tool_module` / `_tool_modules` (including `_ATTEMPT_PRODUCERS`), those
-dynamic edges are pinned by `DECLARED_DYNAMIC_TOOL_DEPS` in
-`scripts/deployment_admission.py`. `scripts/check_architecture_boundaries.py`
-parses `_tool_module` / `_tool_modules` and `_ATTEMPT_PRODUCERS` via AST and
-rejects any undeclared or non-discoverable dynamic load, any stale manifest
-entry, any declared tool missing from `scripts/` or
-`component_journal_runtime.TOOL_PATHS` (outside the legacy `runtime_update`
-exception), and any dynamic dependency on higher-layer modules such as
-`component_handoff_finish`.
+`_tool_module` / `_tool_modules`, those dynamic edges are pinned by
+`DECLARED_DYNAMIC_TOOL_DEPS` in `scripts/deployment_admission.py`.
+`scripts/check_architecture_boundaries.py` parses `_tool_module` /
+`_tool_modules` via AST and rejects any undeclared or non-discoverable dynamic
+load, any stale manifest entry, any declared tool missing from `scripts/`, and
+any forbidden higher-layer dynamic dependency.
 
 The application layer holds the shared API/CLI/library pipeline (prepare →
 direction → exact hit → trusted fuzzy hit → length gate → chunked
@@ -576,8 +565,8 @@ segmentation and bilingual pairing for clients follow
 
 | Kind | Location | Mutability | Notes |
 |------|----------|------------|-------|
-| Terminology SQLite | `data/terms.db` (Compose: `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline; promoted by `deploy/vps-update.sh` or `deploy/product-update.sh full-update` ([ADR 0004](adr/0004-sqlite-terminology-data.md), [ADR 0008](adr/0008-candidate-verification-and-transactional-deployment.md)) |
-| Companion knowledge SQLite (optional) | `data/knowledge.db` (`WUWATERM_API_KNOWLEDGE_DB_PATH`, `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline against the same `terms.db` revision and upstream `source_commit`; promoted atomically alongside `terms.db` via `deploy/vps-update.sh` or `deploy/product-update.sh full-update --candidate-kb` |
+| Terminology SQLite | `data/terms.db` (Compose: `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline; promoted by `deploy/vps-update.sh` ([ADR 0004](adr/0004-sqlite-terminology-data.md), [ADR 0008](adr/0008-candidate-verification-and-transactional-deployment.md)) |
+| Companion knowledge SQLite (optional) | `data/knowledge.db` (`WUWATERM_API_KNOWLEDGE_DB_PATH`, `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline against the same `terms.db` revision and upstream `source_commit`; promoted atomically alongside `terms.db` via `deploy/vps-update.sh` |
 | Device credential store | `state-api/devices.db` | Mutable, operator-written | Sibling of any legacy or standalone Telegram `state/` directory; created by the operator path only, never by a request ([ADR 0010](adr/0010-device-principal-authentication.md)) |
 | Legacy / standalone Telegram chat state | `state/chat_settings.json`, `state/channel_replies.json` (owned by standalone `WuwaTerm-Telegram`; legacy Core `v0.16.0` layout preserved for migration/rollback) | Mutable | Not mounted or accessed by `wuwaterm-api` ([ADR 0005](adr/0005-file-backed-single-instance-state.md)) |
 | Rate limiters, model budgets, credential pool | Process memory, inside `wuwaterm-api` | Mutable, lost on restart | Per-process only; never shared with external products |
