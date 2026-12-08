@@ -2209,12 +2209,16 @@ def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
         [
             _ent("lore:blazing_valor", "lore", "炽盛决意", "Blazing Valor", src="BinData/lore.json", sid="1", gloss="Once the following Resonator enters battle, grant bonus."),
             _ent("skill:tianluo_fox", "skill", "天罗狐影", "Nexus Fox Shadow", src="BinData/skill.json", sid="2", gloss="梦枢天罗区域的狐影机关说明。"),
+            _ent("area:distractor_1", "area", "今州城", "Jinzhou", src="BinData/area.json", sid="11", gloss="Capital city of Huanglong."),
+            _ent("area:distractor_2", "area", "黑海岸", "Black Shores", src="BinData/area.json", sid="12", gloss="Archipelago monitoring the Lament."),
+            _ent("area:distractor_3", "area", "乘霄山", "Mt. Firmament", src="BinData/area.json", sid="13", gloss="Misty island of ancient ruins."),
+            _ent("area:distractor_4", "area", "七丘", "Septimont", src="BinData/area.json", sid="14", gloss="Mountain arena city."),
         ],
         rev="d" * 64,
     )
 
     en_prose = "Once the maintenance begins, apply the following Resonator steps."
-    zh_prose = "「梦枢天罗」区域开启探索。"
+    zh_prose = "「梦枢天罗」区域的神秘机关说明。"
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         # Standalone /v1/knowledge/query lookup still returns gloss hits.
         assert [h.entity_id for h in reader.query_with_evidence(en_prose)] == ["lore:blazing_valor"]
