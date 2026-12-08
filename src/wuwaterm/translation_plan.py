@@ -793,6 +793,9 @@ def _active_context_signals(
     return len(reasons), tuple(reasons)
 
 
+_PARAGRAPH_SPLIT_RE = re.compile(r"\n[^\S\n]*\n")
+
+
 def extract_reasoning_complexity_signals(
     prepared_text: str,
     *,
@@ -808,7 +811,7 @@ def extract_reasoning_complexity_signals(
     paragraph_count = len(para_counts)
     paragraphs = [
         chunk.strip()
-        for chunk in re.split(r"\n[^\S\n]*\n", prepared_text)
+        for chunk in _PARAGRAPH_SPLIT_RE.split(prepared_text)
         if chunk.strip()
     ]
     max_paragraph_chars = max((len(chunk) for chunk in paragraphs), default=0)

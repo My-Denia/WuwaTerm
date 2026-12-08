@@ -38,6 +38,7 @@ _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n+")
 # CJK Ext A, CJK Unified, CJK Compatibility Ideographs, CJK Ext B-F.
 CJK_RE = re.compile(r"[㐀-䶿一-鿿豈-﫿\U00020000-\U0002ebef]")
 LATIN_RE = re.compile(r"[A-Za-z]")
+_NON_ASCII_ALNUM_RE = re.compile(r"[^0-9A-Za-z]+")
 
 
 def strip_markup(value: str) -> str:
@@ -95,9 +96,10 @@ def normalize_user_text(value: str) -> str:
 
 
 def normalize_ascii(value: str) -> str:
-    value = unicodedata.normalize("NFKD", value)
-    value = "".join(ch for ch in value if not unicodedata.combining(ch))
-    value = re.sub(r"[^0-9A-Za-z]+", "", value)
+    if not value.isascii():
+        value = unicodedata.normalize("NFKD", value)
+        value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    value = _NON_ASCII_ALNUM_RE.sub("", value)
     return value.casefold()
 
 

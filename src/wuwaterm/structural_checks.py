@@ -744,6 +744,9 @@ def _roman_value(token: str) -> int:
     return total
 
 
+_ASCII_DIGITS_RE = re.compile(r"[0-9]+")
+
+
 def _numeric_view(
     text: str, masked: Sequence[tuple[int, int]]
 ) -> tuple[str, list[int], list[frozenset[str]], str]:
@@ -783,8 +786,12 @@ def _numeric_view(
             chars.append(str(unicodedata.decimal(char)))
             origin.append(index)
             continue
+        if char.isascii():
+            chars.append(char)
+            origin.append(index)
+            continue
         folded = unicodedata.normalize("NFKC", char)
-        digits = re.findall(r"[0-9]+", folded)
+        digits = _ASCII_DIGITS_RE.findall(folded)
         if category in ("No", "Nl") or digits:
             values = {_canonical(int(run)) for run in digits}
             numeric = unicodedata.numeric(char, None)
