@@ -36,12 +36,14 @@ from .term_classification import (
 )
 from .term_matching import (
     ReferenceCandidates,
+    SoftCasingReferenceIndex,
     TermSpanMatcher,
     admissible_nfkc_sources,
     case_variant_sources,
     exact_lockable_source_records,
     is_eligible_lockable,
     model_reference_candidates,
+    soft_casing_reference_index,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -183,6 +185,7 @@ class LockableSnapshot:
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
     extended_lockable: tuple[tuple[str, tuple[str, str]], ...]
+    soft_casing_index: SoftCasingReferenceIndex
     _extended_matcher_lock: threading.Lock = field(
         default_factory=threading.Lock, repr=False, compare=False
     )
@@ -304,6 +307,7 @@ def build_lockable_snapshot(
         matcher=matcher,
         soft_sources=soft_sources,
         extended_lockable=extended_lockable,
+        soft_casing_index=soft_casing_reference_index(entries, excluded),
     )
 
 
