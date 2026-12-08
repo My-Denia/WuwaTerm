@@ -1096,3 +1096,160 @@ def test_build_database_excludes_cleaned_noise_and_keeps_schema_v2(
     ]
     assert json.loads(metadata["free_text_lock_exclusions"])["surfaces"] == []
     assert json.loads(metadata["free_text_lock_exclusions_zh"])["surfaces"] == []
+
+
+@pytest.mark.parametrize(
+    ("config_file", "zh", "en", "expected_category", "reference_only"),
+    [
+        ("element_info/elementinfo.json", "冷凝", "Glacio", "core_term", False),
+        ("influence/country.json", "黎那汐塔", "Rinascita", "location", False),
+        ("influence/influence.json", "先行公约", "Pioneer Association", "core_term", False),
+        ("role/roletag.json", "共鸣解放伤害", "Resonance Liberation Damage", "core_term", False),
+        ("monster_Info/monsterinfo.json", "赫卡忒", "Hecate", "echo", True),
+        ("activity/activity.json", "飞檐同好会", "Overdash Club", "core_term", True),
+        ("activity/activity.json", "初霁赠礼", "Gifts of Thawing Frost", "core_term", True),
+        ("achievement/achievementgroup.json", "战斗的记忆", "Battle Memories", "core_term", True),
+        ("quest_chapter/questchapter.json", "但觉今州胜旧州", "Jinzhou Rising", "core_term", True),
+        ("quest_chapter/questchapter.json", "嘤鸣初相召", "First Resonance", "core_term", True),
+        ("quest_chapter/questchapter.json", "瑝珑 第一章", "Huanglong I", "core_term", True),
+        ("QuestTree/questtreechapter.json", "驶向尚未点亮之星", "To the Stars Yet to Shine", "core_term", True),
+        ("QuestTree/questtreechapter.json", "罗伊冰原", "Roya Frostlands", "core_term", True),
+        ("QuestTree/questtreechapter.json", "黎那汐塔 第二章", "Rinascita - Chapter II", "core_term", True),
+    ],
+)
+def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
+    monkeypatch,
+    tmp_path: Path,
+    config_file: str,
+    zh: str,
+    en: str,
+    expected_category: str,
+    reference_only: bool,
+):
+    from wuwaterm.sentence import SentenceTranslator
+    from wuwaterm.term_classification import derived_reference_only_sources
+
+    texts = {
+        "ElementInfo_1_Name": ("冷凝", "Glacio"),
+        "Country_0_Title": ("随机国家", "Random Nation"),
+        "Country_3_Title": ("黎那汐塔", "Rinascita"),
+        "Influence_0_Title": ("随机势力", "Random Force"),
+        "Influence_1_Title": ("先行公约", "Pioneer Association"),
+        "RoleTag7": ("共鸣解放伤害", "Resonance Liberation Damage"),
+        "PhantomItem_340000010_MonsterName": ("无冠者", "Crownless"),
+        "MonsterInfo_340000010_Name": ("无冠者", "Crownless"),
+        "MonsterInfo_340000120_Name": ("赫卡忒", "Hecate"),
+        "Activity_100_Title": ("飞檐同好会", "Overdash Club"),
+        "Activity_100100001_Title": (
+            "<color=#c09c5d>初霁</color>赠礼",
+            "Gifts of <color=#c09c5d>Thawing Frost</color>",
+        ),
+        "AchievementGroup_3001_Name": ("战斗的记忆", "Battle Memories"),
+        "QuestChapter_2_ChapterName": ("但觉今州胜旧州", "Jinzhou Rising"),
+        "QuestChapter_2_ActName": ("嘤鸣初相召", "First Resonance"),
+        "QuestChapter_2_ChapterNum": ("瑝珑 第一章", "Huanglong I"),
+        "QuestTree_Chapter_3_Name": ("驶向尚未点亮之星", "To the Stars Yet to Shine"),
+        "QuestTree_ChapterRegion_3": ("罗伊冰原", "Roya Frostlands"),
+        "QuestTree_ChapterInfo_2": ("黎那汐塔 第二章", "Rinascita - Chapter II"),
+    }
+    # High-collision unaligned lines to exercise free-text exclusion mining.
+    for idx in range(12):
+        texts[f"unaligned_{idx}"] = (
+            f"共鸣解放伤害提高了，第{idx}行。",
+            f"Battle Memories faded, line {idx}.",
+        )
+    table_rows = {
+        "phantom/phantomitem.json": [{"ItemId": 6000001, "MonsterName": "PhantomItem_340000010_MonsterName"}],
+        "element_info/elementinfo.json": [{"Id": 1, "Name": "ElementInfo_1_Name"}],
+        "influence/country.json": [
+            {"Id": 0, "Title": "Country_0_Title"},
+            {"Id": 3, "Title": "Country_3_Title"},
+        ],
+        "influence/influence.json": [
+            {"Id": 0, "Title": ""},
+            {"Id": 1, "Title": ""},
+        ],
+        "role/roletag.json": [{"Id": 7, "TagName": "RoleTag7"}],
+        "monster_Info/monsterinfo.json": [
+            {"Id": 340000010, "Name": "MonsterInfo_340000010_Name"},
+            {"Id": 340000120, "Name": "MonsterInfo_340000120_Name"},
+        ],
+        "activity/activity.json": [
+            {"Id": 100, "Name": "Activity_100_Title", "Title": "Activity_100_Title"},
+            {"Id": 100100001, "Name": "Activity_100_Title", "Title": "Activity_100100001_Title"},
+        ],
+        "achievement/achievementgroup.json": [{"Id": 3001, "Name": "AchievementGroup_3001_Name"}],
+        "quest_chapter/questchapter.json": [
+            {
+                "Id": 2,
+                "ChapterName": "QuestChapter_2_ChapterName",
+                "ActName": "QuestChapter_2_ActName",
+                "ChapterNum": "QuestChapter_2_ChapterNum",
+            }
+        ],
+        "QuestTree/questtreechapter.json": [
+            {
+                "Id": 3,
+                "Name": "QuestTree_Chapter_3_Name",
+                "RegionName": "QuestTree_ChapterRegion_3",
+                "TitleText": "QuestTree_ChapterInfo_2",
+            }
+        ],
+    }
+
+    root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
+    (root / "README.md").write_text(
+        "# WW_Data\n\n> Game Version: 3.8.0</br>\n> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n",
+        encoding="utf-8",
+    )
+    _init_git_checkout(root, "arikatsu", monkeypatch)
+
+    db_path = tmp_path / "terms.db"
+    build_database(root, db_path, profile_name="arikatsu")
+
+    with connect(db_path) as conn:
+        meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
+        row = conn.execute(
+            "SELECT category, source_file FROM terms WHERE zh = ? AND en = ? AND source_file = ?",
+            (zh, en, f"BinData/{config_file}"),
+        ).fetchone()
+        placeholders = conn.execute(
+            "SELECT zh FROM terms WHERE zh IN ('随机国家', '随机势力')"
+        ).fetchall()
+    assert row is not None
+    assert row["category"] == expected_category
+    assert placeholders == []
+
+    # High-collision EN & ZH surfaces from new tables enter automatic exclusions.
+    en_exc = {item[0] for item in json.loads(meta["free_text_lock_exclusions"])["surfaces"]}
+    zh_exc = {item[0] for item in json.loads(meta["free_text_lock_exclusions_zh"])["surfaces"]}
+    assert "Battle Memories" in en_exc
+    assert "共鸣解放伤害" in zh_exc
+
+    _without_model(monkeypatch)
+    translator = SentenceTranslator(db_path)
+    ref_only = derived_reference_only_sources(translator.service.entries())
+    # Established echo pair shared with phantomitem stays non-reference-only.
+    assert "无冠者" not in ref_only and "Crownless" not in ref_only
+
+    if reference_only:
+        assert zh in ref_only and en in ref_only
+        assert translator.translate(f"Welcome to {en}.", to_chinese=True) == f"Welcome to {en}."
+        assert translator.translate(f"欢迎来到{zh}。", to_chinese=False) == f"欢迎来到{zh}。"
+        # Non-excluded reference-only terms still reach the prompt as reference_only.
+        if en not in en_exc:
+            locked_en = translator._lock_terms_with_references(
+                translator.prepare_text(f"Welcome to {en}."), to_chinese=True
+            )
+            assert locked_en.locks == ()
+            assert [(r.source, r.reason) for r in locked_en.references] == [(en, "reference_only")]
+        if zh not in zh_exc:
+            locked_zh = translator._lock_terms_with_references(
+                translator.prepare_text(f"欢迎来到{zh}。"), to_chinese=False
+            )
+            assert locked_zh.locks == ()
+            assert [(r.source, r.reason) for r in locked_zh.references] == [(zh, "reference_only")]
+    else:
+        assert zh not in ref_only and en not in ref_only
+        if en not in en_exc:
+            assert translator.translate(f"Use {en} now.", to_chinese=True) == f"Use {zh} now."

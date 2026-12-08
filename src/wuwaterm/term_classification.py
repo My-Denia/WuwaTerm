@@ -17,6 +17,7 @@ from .constants import (
     ARIKATSU_MULTITEXT_SOURCE_FILE,
     CORE_TERM_KEYS,
     ITEM_TIER_BASE_SOURCE_PREFIX,
+    REFERENCE_ONLY_BIN_SOURCE_FILES,
 )
 from .models import LookupCandidate, TermEntry
 from .normalize import normalize_text
@@ -32,20 +33,34 @@ def _normalized_surface(surface: str) -> str:
     return normalize_text(surface)
 
 
+def _is_bidirectional_reference_only(entry: TermEntry) -> bool:
+    """Return whether ``entry`` stays reference-only in both zh and en."""
+    if entry.source_file in REFERENCE_ONLY_BIN_SOURCE_FILES:
+        return True
+    return (
+        entry.source_file == ARIKATSU_MULTITEXT_SOURCE_FILE
+        and entry.text_key not in CORE_TERM_KEYS
+        and ADVERTISING_VERSION_TITLE_RE.fullmatch(entry.text_key) is not None
+    )
+
+
 def is_derived_name_entry(entry: TermEntry) -> bool:
     """Return whether the builder derived ``entry`` instead of reading a pair.
 
-    Three mechanisms do: an Area_<n>_Title key no area/area.json row
-    references, imported from the TextMap as a location; an uncurated
-    Advertising_VersionTitle_<n> key from the same file, which is a version
-    title rather than a glossary pair; and the base pair of a complete
-    four-tier item family (``tier-base:<id>``). A curated CORE_TERM_KEYS row
-    shares the TextMap source file and stays an ordinary row.
+    Covers:
+    - orphan ``Area_<n>_Title`` keys from ``MultiText.json`` (location);
+    - uncurated ``Advertising_VersionTitle_<n>`` keys from ``MultiText.json``;
+    - four-tier item family base pairs (``tier-base:<id>``);
+    - reference-only BinData tables listed in ``REFERENCE_ONLY_BIN_SOURCE_FILES``.
 
-    Term matching, sentence preparation, lookup and pair review all read this
-    one predicate, so a surface they must not force is identical across paths.
+    A curated ``CORE_TERM_KEYS`` row shares the TextMap source file and stays an
+    ordinary row. Term matching, sentence preparation, lookup and pair review
+    all read this one predicate, so a surface they must not force is identical
+    across paths.
     """
     if entry.source_id.startswith(ITEM_TIER_BASE_SOURCE_PREFIX):
+        return True
+    if entry.source_file in REFERENCE_ONLY_BIN_SOURCE_FILES:
         return True
     if entry.source_file != ARIKATSU_MULTITEXT_SOURCE_FILE:
         return False
@@ -67,29 +82,29 @@ def derived_reference_only_sources(entries: Iterable[TermEntry]) -> frozenset[st
     span selection, so it still owns its span and the model receives it as a
     contextual reference, but it never becomes a placeholder: without a model
     the text is left as written. A surface any other row also carries, also
-    under lookup normalization, keeps that row's behavior. Derived version
-    titles are references on both sides because a title is never a fixed
-    substitution; other English surfaces are not affected (en->zh still locks
-    the exact "Academia Hall").
+    under lookup normalization, keeps that row's behavior. Version titles and
+    reference-only BinData tables (``REFERENCE_ONLY_BIN_SOURCE_FILES``) are
+    references on both sides so they never hard-replace ordinary prose; other
+    derived English surfaces are not affected (en->zh still locks the exact
+    "Academia Hall").
     """
     derived: set[str] = set()
     established: set[str] = set()
-    version_titles: set[str] = set()
+    bidirectional_surfaces: set[str] = set()
     for entry in entries:
         is_derived = is_derived_name_entry(entry)
         surfaces = derived if is_derived else established
+        is_bidirectional = is_derived and _is_bidirectional_reference_only(entry)
         for surface in (entry.zh, entry.en):
             if surface:
                 surfaces.add(surface)
-                if is_derived and ADVERTISING_VERSION_TITLE_RE.fullmatch(
-                    entry.text_key
-                ):
-                    version_titles.add(surface)
+                if is_bidirectional:
+                    bidirectional_surfaces.add(surface)
     established_norms = {_normalized_surface(surface) for surface in established}
     return frozenset(
         surface
         for surface in derived
-        if (any(map(_is_cjk_character, surface)) or surface in version_titles)
+        if (any(map(_is_cjk_character, surface)) or surface in bidirectional_surfaces)
         and _normalized_surface(surface) not in established_norms
     )
 
@@ -105,26 +120,22 @@ def derived_context_gated_sources(
     bases (e.g. ``能量袋``, ``能源核心``) share surfaces with everyday words, so
     they are only handed to the model as references inside a paragraph that
     also contains at least one non-derived official dictionary hit. Uncurated
-    ``Advertising_VersionTitle_<n>`` rows remain reference-only (never
-    hard-locked) but are official multi-character release titles directly
-    paired in ``MultiText.json``, so they are not dropped when a paragraph
-    mentions only the release title.
+    ``Advertising_VersionTitle_<n>`` rows and reference-only BinData tables
+    remain reference-only (never hard-locked) but are official paired titles
+    and names, so they are not dropped when a paragraph mentions only them.
     """
     if reference_only is None:
         reference_only = derived_reference_only_sources(entries)
     if not reference_only:
         return frozenset()
-    version_title_surfaces: set[str] = set()
+    ungated_surfaces: set[str] = set()
     for entry in entries:
-        if (
-            is_derived_name_entry(entry)
-            and ADVERTISING_VERSION_TITLE_RE.fullmatch(entry.text_key) is not None
-        ):
+        if _is_bidirectional_reference_only(entry):
             if entry.zh:
-                version_title_surfaces.add(entry.zh)
+                ungated_surfaces.add(entry.zh)
             if entry.en:
-                version_title_surfaces.add(entry.en)
-    return reference_only - version_title_surfaces
+                ungated_surfaces.add(entry.en)
+    return reference_only - ungated_surfaces
 
 
 def select_preferred_exact_entry(

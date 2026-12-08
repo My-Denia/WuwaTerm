@@ -141,6 +141,19 @@ AREA_TITLE_KEY_RE = re.compile(r"Area_\d+_Title")
 ADVERTISING_VERSION_TITLE_RE = re.compile(r"Advertising_VersionTitle_\d+")
 ITEM_TIER_BASE_SOURCE_PREFIX = "tier-base:"
 
+# Official BinData tables imported strictly as contextual references
+# (term_classification.derived_reference_only_sources): never hard-locked on
+# either side, and never displacing established dictionary pairs.
+REFERENCE_ONLY_BIN_SOURCE_FILES = frozenset(
+    {
+        "BinData/monster_Info/monsterinfo.json",
+        "BinData/activity/activity.json",
+        "BinData/achievement/achievementgroup.json",
+        "BinData/quest_chapter/questchapter.json",
+        "BinData/QuestTree/questtreechapter.json",
+    }
+)
+
 # Fixed official bilingual announcement terms with no standalone MultiText key:
 # the CMS announcement label that the 3.7 maintenance notice renders as
 # 飞讯外观 / WavesLine Looks (absent from client MultiText, 0 zh / 0 en), the

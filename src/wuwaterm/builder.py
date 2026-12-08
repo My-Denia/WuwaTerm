@@ -54,6 +54,7 @@ class CategorySpec:
     id_field: str
     text_fields: tuple[str, ...]
     row_filter: Callable[[dict[str, Any]], bool] | None = None
+    fallback_text_key_fmt: str | None = None
 
 
 def _keep_phone_cosmetic(row: dict[str, Any]) -> bool:
@@ -77,6 +78,10 @@ def _keep_phone_cosmetic(row: dict[str, Any]) -> bool:
 
 def _keep_quest_main_type(row: dict[str, Any]) -> bool:
     return row.get("Id") not in (0, 100)
+
+
+def _keep_non_zero_id(row: dict[str, Any]) -> bool:
+    return row.get("Id") != 0
 
 
 def _keep_item_info(row: dict[str, Any]) -> bool:
@@ -135,6 +140,39 @@ ARIKATSU_BIN_SPECS = (
         "Id",
         ("MainTypeName",),
         _keep_quest_main_type,
+    ),
+    CategorySpec("core_term", "element_info/elementinfo.json", "Id", ("Name",)),
+    CategorySpec(
+        "location",
+        "influence/country.json",
+        "Id",
+        ("Title",),
+        _keep_non_zero_id,
+    ),
+    CategorySpec(
+        "core_term",
+        "influence/influence.json",
+        "Id",
+        ("Title",),
+        _keep_non_zero_id,
+        "Influence_{id}_Title",
+    ),
+    CategorySpec("core_term", "role/roletag.json", "Id", ("TagName",)),
+    # Non-core tables graded as reference-only via REFERENCE_ONLY_BIN_SOURCE_FILES.
+    CategorySpec("echo", "monster_Info/monsterinfo.json", "Id", ("Name",)),
+    CategorySpec("core_term", "activity/activity.json", "Id", ("Name", "Title")),
+    CategorySpec("core_term", "achievement/achievementgroup.json", "Id", ("Name",)),
+    CategorySpec(
+        "core_term",
+        "quest_chapter/questchapter.json",
+        "Id",
+        ("ChapterName", "ActName", "ChapterNum"),
+    ),
+    CategorySpec(
+        "core_term",
+        "QuestTree/questtreechapter.json",
+        "Id",
+        ("Name", "RegionName", "TitleText"),
     ),
 )
 
@@ -450,7 +488,9 @@ def iter_arikatsu_records(
             for field in spec.text_fields:
                 raw_text_key = row.get(field)
                 if not isinstance(raw_text_key, str) or not raw_text_key:
-                    continue
+                    if spec.fallback_text_key_fmt is None:
+                        continue
+                    raw_text_key = spec.fallback_text_key_fmt.format(id=source_id)
                 record = _record_for_key(
                     category=spec.category,
                     source_file=f"BinData/{spec.config_file}",
@@ -630,7 +670,9 @@ def iter_dimbreath_records(
             for field in spec.text_fields:
                 raw_text_key = row.get(field)
                 if not isinstance(raw_text_key, str) or not raw_text_key:
-                    continue
+                    if spec.fallback_text_key_fmt is None:
+                        continue
+                    raw_text_key = spec.fallback_text_key_fmt.format(id=source_id)
                 record = _record_for_key(
                     category=spec.category,
                     source_file=spec.config_file,
