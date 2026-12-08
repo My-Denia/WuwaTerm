@@ -75,7 +75,7 @@ add any combination of client surfaces.
                         and HTTPS reverse-proxy pairing instructions from
                         contracts/products.json.
   --with-telegram       Also orchestrate standalone WuwaTerm-Telegram in HTTP
-                        mode against Core (requires >= v0.7.0, default v0.8.0,
+                        mode against Core (requires >= v0.7.0, default v0.9.0,
                         or an explicit compatible --telegram-package; older
                         releases such as v0.6.1 have no HTTP backend and fail
                         closed): issues a dedicated telegram
@@ -123,14 +123,14 @@ unset or empty, single-DB behaviour is unchanged. Missing or revision-mismatched
 knowledge.db at API runtime degrades safely to dictionary-only mode without
 blocking wuwaterm-api startup.
 WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
-(default: the tag contracts/products.json of this checkout records, v0.8.0 here;
+(default: the tag contracts/products.json of this checkout records, v0.9.0 here;
 the script's own constant when that file is absent).
 WUWATERM_WEB_VERSION picks the WuwaTerm-Web release the Web install downloads:
 v0.9.2, the current published release, or latest (default: the tag
 contracts/products.json records, v0.9.2 here; the script's own constant when
 that file is absent).
 WUWATERM_WINDOWS_VERSION selects the WuwaTerm-Windows release tag named in
-pairing instructions (default: the tag contracts/products.json records, v0.11.0
+pairing instructions (default: the tag contracts/products.json records, v0.12.0
 here; the script's own constant when that file is absent).
 EOF
 }
@@ -737,9 +737,9 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.8.0
+DEFAULT_TELEGRAM_VERSION=v0.9.0
 DEFAULT_WEB_VERSION=v0.9.2
-DEFAULT_WINDOWS_VERSION=v0.11.0
+DEFAULT_WINDOWS_VERSION=v0.12.0
 
 recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1

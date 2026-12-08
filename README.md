@@ -96,7 +96,8 @@ from Core (roll back to `v0.16.0` if you still need them).
 
 A clone of the Core v0.9.0 tag prints the install steps of Telegram v0.2.10
 and a clone of the v0.9.1 tag those of Telegram v0.3.0 (which pins Core
-v0.9.0), the release each tag records. `main` and the `v0.20.0`, `v0.19.0` and `v0.18.0` tags record Telegram v0.8.0
+v0.9.0), the release each tag records. `main` records Telegram v0.9.0
+(pinning Core v0.20.0 with pure HTTP Core mode), the `v0.20.0`, `v0.19.0` and `v0.18.0` tags record Telegram v0.8.0
 (pinning Core v0.16.0 with pure HTTP Core mode), the `v0.17.0` tag records
 Telegram v0.7.0 (pinning Core v0.16.0 and adding pure HTTP Core mode), the
 `v0.16.0` tag records Telegram v0.6.1, and the `v0.15.0`, `v0.14.1` and
@@ -109,7 +110,7 @@ A checkout of those earlier tags can either run from `main` or pass the newer
 release explicitly:
 
 ```bash
-WUWATERM_TELEGRAM_VERSION=v0.8.0 ./deploy/setup.sh --with-telegram
+WUWATERM_TELEGRAM_VERSION=v0.9.0 ./deploy/setup.sh --with-telegram
 ```
 
 The v0.10.0 tag predates both and still names v0.3.1, which is what the v0.9.2
@@ -144,7 +145,7 @@ and needs the HTTPS origin your proxy serves (`--web-origin`).
 
 ### Windows client
 
-Download the portable package from [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) (`v0.11.0` is the latest release). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It connects to a server through the device-token-protected API.
+Download the portable package from [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) (`v0.12.0` is the latest release). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It connects to a server through the device-token-protected API.
 
 ### Telegram bot
 
