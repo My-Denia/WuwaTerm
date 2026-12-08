@@ -263,10 +263,13 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/app.py` |
+| Routes | `/v1/translations`, `/v1/terms`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `review`) |
+| Request guards | Device verification and revocation windows, the three per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
+| Request record | The server-minted correlation id and the one sanitized completion record per request | `src/wuwaterm_api/request_record.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
 | Prometheus exposition | The loopback-only scrape body: integer counters in the 0.0.4 text format, the address and forwarding-header test that guards it, and nothing caller-supplied | `src/wuwaterm_api/metrics.py` |
 | Middleware | Server-minted request id, body size/arrival cap, request time budget | `src/wuwaterm_api/app.py` |
+| App assembly | The factory, the middleware stack, the error envelope's handlers, the OpenAPI client limits and the route mounting | `src/wuwaterm_api/app.py` |
 | Identity | Device store, scopes, revocation, credential pool | `src/wuwaterm_api/auth.py` |
 | Error vocabulary | Enumerated codes and their HTTP statuses | `src/wuwaterm_api/errors.py` |
 | Operator entry | `serve`, and `device issue` / `list` / `revoke` | `src/wuwaterm_api/cli.py` |
@@ -282,7 +285,8 @@ Intended layers (modular monolith — [ADR 0002](adr/0002-modular-monolith.md)):
 
 ```
 cli (bootstrap)                    wuwaterm_api (separate top-level package)
-  |                                  |-> app / schemas / auth / errors / settings / cli / metrics
+  |                                  |-> app / routes / dependencies / request_record /
+  |                                  |   schemas / auth / errors / settings / cli / metrics
   |                                  |     `-> application (allowlisted imports only)
   |                                  |           `-> lookup / review / sentence / normalize / translation_policy   domain
   |                                  |                             |-> term_preparation -> term_matching
@@ -302,8 +306,8 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_runtime`, `lookup`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
-| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
+| Domain core | `attribution_candidates`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -440,12 +444,14 @@ shared model slot. Unguarded legacy hooks remain supported.
 Observed edges (static imports among shipped modules):
 
 - `wuwaterm_api` → `wuwaterm.application` (pipeline, translator factory,
-  lookup entry points, error codes) from `app.py` and `errors.py`;
-  `wuwaterm.logging_utils` (`redact_id`) from `app.py`;
-  `wuwaterm.request_trace` (start/reset the per-request stage trace, render its
-  fields) from `app.py`; and `wuwaterm.translation_policy`
-  (`LLM_INPUT_CHAR_LIMIT`) from `app.py`. The boundary guard permits those four
-  modules plus `models`, and nothing beyond the five.
+  lookup entry points, error codes) from `app.py`, `dependencies.py`,
+  `errors.py`, `schemas.py` and the route modules; `wuwaterm.logging_utils`
+  (`redact_id`) from `dependencies.py`, `request_record.py` and the route
+  modules; `wuwaterm.request_trace` (start/reset the per-request stage trace,
+  render its fields) from `app.py`, `dependencies.py`, `request_record.py` and
+  the route modules; and `wuwaterm.translation_policy`
+  (`LLM_INPUT_CHAR_LIMIT`) from `app.py` and the route modules. The boundary
+  guard permits those four modules plus `models`, and nothing beyond the five.
 - `sentence` → `request_trace` (open the model-slot stage and record the
   direction), so the slot wait and the POST are timed by the layer that runs
   them; `llm_transport` → `request_trace` for the POST stage. Both edges are
@@ -487,8 +493,9 @@ Automated enforcement: `scripts/check_architecture_boundaries.py`,
 
 ### `POST /v1/translations`
 
-Evidence: `src/wuwaterm_api/app.py` `create_translation`,
-`authenticated_device`, `_require_active_device`; `tests/test_api.py`.
+Evidence: `src/wuwaterm_api/routes/translate.py` `create_translation`,
+`src/wuwaterm_api/dependencies.py` `authenticated_device`,
+`require_active_device`; `tests/test_api.py`.
 
 1. Request id minted server-side; an inbound `X-Request-Id` is ignored.
 2. Body read incrementally against the size cap and its own arrival deadline;
