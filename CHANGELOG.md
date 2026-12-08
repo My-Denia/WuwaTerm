@@ -5,6 +5,14 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Remove the dead synchronous translation path (`SentenceTranslator.translate`,
+  `SentenceTranslator.translate_protected`, `SentenceTranslator._call_llm_sync`,
+  and `application.translate_request`), switch `wuwaterm lookup` /
+  `wuwaterm sentence` CLI fallbacks to `asyncio.run(...)` over
+  `translate_async`, and advance `contracts/telegram-ref.txt` to
+  `2c55657e262107b8a6134bccb82da211635555b6` (after Telegram PR #63 dropped
+  its unused `translate_request` probe).
+
 ## 0.20.0 - 2026-12-09
 
 ### Upgrade Guidance

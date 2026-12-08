@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sys
 
 from .builder import build_database, build_database_atomic
@@ -21,6 +22,17 @@ RETIRED_BOT_MESSAGE = (
     "from WuwaTerm Core; use the standalone My-Denia/WuwaTerm-Telegram "
     "product instead (or roll back to v0.16.0 if you still need the inline bot)"
 )
+
+
+async def _translate_cli_async(db_path: str, text: str) -> str:
+    translator = SentenceTranslator(
+        db_path,
+        provider_profile=resolve_provider_profile_from_env(),
+    )
+    try:
+        return await translator.translate_async(text)
+    finally:
+        await translator.aclose()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,21 +119,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "lookup":
         text = TermService(args.db).term_text(args.query)
-        print(
-            text
-            or SentenceTranslator(
-                args.db,
-                provider_profile=resolve_provider_profile_from_env(),
-            ).translate(args.query)
-        )
+        print(text or asyncio.run(_translate_cli_async(args.db, args.query)))
         return 0
     if args.command == "sentence":
-        print(
-            SentenceTranslator(
-                args.db,
-                provider_profile=resolve_provider_profile_from_env(),
-            ).translate(args.text)
-        )
+        print(asyncio.run(_translate_cli_async(args.db, args.text)))
         return 0
     parser.error("unhandled command")
     return 2

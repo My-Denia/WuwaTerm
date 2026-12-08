@@ -466,9 +466,8 @@ def test_review_pair_does_not_call_translate_request(monkeypatch, sample_db):
     import wuwaterm.application as application
 
     def boom(*_args, **_kwargs):
-        raise AssertionError("review must not call translate_request")
+        raise AssertionError("review must not call translate_request_async")
 
-    monkeypatch.setattr(application, "translate_request", boom)
     monkeypatch.setattr(application, "translate_request_async", boom)
     report = review_pair(_service(sample_db), "今汐", "Jinhsi", "en")
     assert report.findings

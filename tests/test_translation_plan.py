@@ -426,21 +426,18 @@ def test_provider_profile_propagates_across_sync_async_and_protected_paths(
             ("", "你好世界", ""),
             (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
         )
-        omit_translator.translate("你好世界", to_chinese=False)
-        omit_translator.translate_protected(protected, to_chinese=False)
         asyncio.run(omit_translator.translate_async("你好世界", to_chinese=False))
         asyncio.run(
             omit_translator.translate_protected_async(protected, to_chinese=False)
         )
-        assert len(captured) == 4
+        assert len(captured) == 2
         for body in captured:
             assert "thinking" not in body
             assert "reasoning_effort" not in body
 
         captured.clear()
-        default_translator.translate("你好世界", to_chinese=False)
         asyncio.run(default_translator.translate_async("你好世界", to_chinese=False))
-        assert len(captured) == 2
+        assert len(captured) == 1
         for body in captured:
             assert body.get("thinking") == {"type": "disabled"}
     finally:

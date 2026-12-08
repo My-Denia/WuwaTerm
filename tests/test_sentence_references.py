@@ -20,7 +20,6 @@ from wuwaterm.application import (
     KIND_EXACT,
     TranslationJob,
     lookup_exact_terms,
-    translate_request,
     translate_request_async,
 )
 from wuwaterm.db import connect, initialize, insert_records
@@ -653,16 +652,12 @@ def test_exact_translation_keeps_established_owner_across_entry_points(
     def unexpected_model(*_args, **_kwargs):
         pytest.fail("exact translations must not call the model")
 
-    monkeypatch.setattr("wuwaterm.sentence._call_llm", unexpected_model)
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", unexpected_model)
 
-    assert translator.translate("Tuner", to_chinese=True) == "调音师"
     assert asyncio.run(translator.translate_async("Tuner", to_chinese=True)) == "调音师"
-    sync_outcome = translate_request(service, translator, TranslationJob(text="Tuner"))
     async_outcome = asyncio.run(
         translate_request_async(service, translator, TranslationJob(text="Tuner"))
     )
-    assert (sync_outcome.kind, sync_outcome.text) == (KIND_EXACT, "调音师")
     assert (async_outcome.kind, async_outcome.text) == (KIND_EXACT, "调音师")
     results = lookup_exact_terms(service, "Tuner", limit=derived_count + 1)
     assert {result.zh for result in results} == {record.zh for record in records}
@@ -675,7 +670,7 @@ def test_exact_translation_keeps_a_derived_entry_when_it_is_the_only_hit(tmp_pat
             _item("调谐器", "Tuner", 1),
         ),
     )
-    assert translator.translate("Tuner", to_chinese=True) == "调谐器"
+    assert asyncio.run(translator.translate_async("Tuner", to_chinese=True)) == "调谐器"
 
 
 def test_soft_casing_needs_term_context_in_the_segment(tmp_path):

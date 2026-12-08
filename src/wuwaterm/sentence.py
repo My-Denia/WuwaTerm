@@ -157,10 +157,6 @@ LOGGER = logging.getLogger(__name__)
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[^\S\n]*\n\s*")
 SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<body>.*)$")
 DEFAULT_LLM_MAX_CONCURRENCY = 4
-SYNC_TRANSLATION_RUNNING_LOOP_ERROR = (
-    "Synchronous sentence translation cannot call the LLM from a running "
-    "event loop; use translate_async() or translate_protected_async() instead."
-)
 
 LlmCallGuard = Callable[[], object]
 
@@ -810,74 +806,6 @@ class SentenceTranslator:
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
             ) from exc
 
-    def translate(self, text: str, *, to_chinese: bool = False) -> str:
-        """Translate plain text through the synchronous API.
-
-        Async callers should use ``translate_async`` when LLM translation is
-        configured; the sync API cannot run an LLM request inside an existing
-        event loop.
-        """
-        prepared = self.prepare_text(text)
-        if not prepared:
-            return ""
-        exact = self.preferred_exact_entry(prepared)
-        if exact is not None:
-            official = exact.zh if to_chinese else exact.en
-            if official:
-                return official
-        # C1: plural inflection is admitted only when the target is Chinese
-        # (Chinese has no plural marking, so restoring the official zh term
-        # is well-formed); zh->en and en->en keep exact-surface matching.
-        if not llm_configured():
-            locked = self._lock_terms(
-                prepared,
-                allow_plural_inflection=to_chinese,
-                allow_nfkc_spelling=True,
-            )
-            return locked.restore(locked.locked_text, to_en=not to_chinese)
-        # The model gets contextual references for the same spans (see
-        # _lock_terms_with_references), so a term whose meaning or English
-        # word form depends on the sentence is not overwritten.
-        locked = self._lock_terms_with_references(
-            prepared,
-            to_chinese=to_chinese,
-            allow_plural_inflection=to_chinese,
-            allow_nfkc_spelling=True,
-            single_newline_paragraphs=True,
-        )
-        kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared,
-            locked=locked,
-            to_chinese=to_chinese,
-        )
-        kb_call_kwargs: dict[str, Any] = {
-            "domain_knowledge_candidates": kb_result.candidates,
-        }
-        if kb_result.knowledge_revision is not None:
-            kb_call_kwargs["knowledge_revision"] = kb_result.knowledge_revision
-        try:
-            if to_chinese:
-                translated = self._call_llm_sync(
-                    locked.locked_text,
-                    locked.locks,
-                    to_chinese=True,
-                    references=locked.references,
-                    **kb_call_kwargs,
-                )
-            else:
-                translated = self._call_llm_sync(
-                    locked.locked_text,
-                    locked.locks,
-                    references=locked.references,
-                    **kb_call_kwargs,
-                )
-            translated = _require_nonblank_llm_output(translated)
-            return locked.restore(translated, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            diagnostic = safe_llm_failure_diagnostic(exc)
-            log_llm_failure(diagnostic)
-            return exc.user_message
-
     async def translate_async(
         self,
         text: str,
@@ -1268,52 +1196,6 @@ class SentenceTranslator:
         request_trace.note_paragraph_repair(succeeded=True)
         return retry_regrouped
 
-    def translate_protected(
-        self,
-        protected: ProtectedText,
-        *,
-        to_chinese: bool = False,
-        retrieval_mode: str | None = None,
-    ) -> ProtectedText:
-        """Translate visible segments, preserving opaque originals and context.
-
-        As with the historic markup path, failures propagate and this skips
-        plain-text preparation; the adapter decides how to handle failures.
-        """
-        locked = self._lock_protected_terms_with_references(
-            protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
-        )
-        visible_text = _protected_visible_query_text(protected)
-        kb_result = (
-            self.retrieve_domain_knowledge_with_revision(
-                visible_text,
-                locked=locked,
-                to_chinese=to_chinese,
-                retrieval_mode=retrieval_mode,
-            )
-            if llm_configured()
-            else DomainKnowledgeCandidatesResult()
-        )
-        kb_candidates = kb_result.candidates
-        kb_call_kwargs: dict[str, Any] = {
-            "domain_knowledge_candidates": kb_candidates,
-            "kb_source_text": visible_text if kb_candidates else None,
-        }
-        if kb_result.knowledge_revision is not None:
-            kb_call_kwargs["knowledge_revision"] = kb_result.knowledge_revision
-        translated = self._call_llm_sync(
-            locked.locked_text,
-            locked.locks,
-            html_mode=True,
-            to_chinese=to_chinese,
-            references=locked.references,
-            **kb_call_kwargs,
-        )
-        return self._restore_protected(
-            protected, locked, _require_nonblank_llm_output(translated),
-            to_en=not to_chinese,
-        )
-
     async def translate_protected_async(
         self,
         protected: ProtectedText,
@@ -1581,39 +1463,6 @@ class SentenceTranslator:
             with _maybe_activate_budget(op_budget), op_budget.call_attempt():
                 return await _post(effective_timeout)
 
-    def _call_llm_sync(
-        self,
-        locked_text: str,
-        locks: tuple[tuple[str, str, str], ...],
-        html_mode: bool = False,
-        to_chinese: bool = False,
-        references: Sequence[TermReference] = (),
-        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        kb_source_text: str | None = None,
-        knowledge_revision: str | None = None,
-    ) -> str:
-        extra_kb_kwargs: dict[str, Any] = {}
-        if domain_knowledge_candidates:
-            extra_kb_kwargs["domain_knowledge_candidates"] = tuple(
-                domain_knowledge_candidates
-            )
-        if kb_source_text is not None:
-            extra_kb_kwargs["kb_source_text"] = kb_source_text
-        if knowledge_revision is not None:
-            extra_kb_kwargs["knowledge_revision"] = knowledge_revision
-        return _call_llm(
-            locked_text,
-            locks,
-            html_mode=html_mode,
-            to_chinese=to_chinese,
-            timeout_seconds=self.llm_timeout_seconds,
-            en_zh_protocol=self._en_zh_protocol,
-            references=references,
-            provider_profile=self._provider_profile,
-            transport=self._llm_transport,
-            **extra_kb_kwargs,
-        )
-
     def _current_llm_slots(self) -> asyncio.Semaphore:
         # Tests may create a translator once and drive it through multiple
         # asyncio.run loops; bind the semaphore lazily to the active loop.
@@ -1846,54 +1695,6 @@ def current_prompt_templates() -> PromptTemplates:
         user_glossary_header=_USER_GLOSSARY_HEADER,
         domain_knowledge=_DOMAIN_KNOWLEDGE_INSTRUCTION,
         domain_knowledge_header=_DOMAIN_KNOWLEDGE_HEADER,
-    )
-
-
-def _ensure_sync_llm_outside_running_loop() -> None:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    raise RuntimeError(SYNC_TRANSLATION_RUNNING_LOOP_ERROR)
-
-
-def _call_llm(
-    locked_text: str,
-    locks: tuple[tuple[str, str, str], ...],
-    html_mode: bool = False,
-    to_chinese: bool = False,
-    timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
-    en_zh_protocol: bool = False,
-    references: Sequence[TermReference] = (),
-    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-    transport: httpx.AsyncBaseTransport | None = None,
-    domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-    kb_source_text: str | None = None,
-    knowledge_revision: str | None = None,
-) -> str:
-    _ensure_sync_llm_outside_running_loop()
-    extra_kb_kwargs: dict[str, Any] = {}
-    if domain_knowledge_candidates:
-        extra_kb_kwargs["domain_knowledge_candidates"] = tuple(
-            domain_knowledge_candidates
-        )
-    if kb_source_text is not None:
-        extra_kb_kwargs["kb_source_text"] = kb_source_text
-    if knowledge_revision is not None:
-        extra_kb_kwargs["knowledge_revision"] = knowledge_revision
-    return asyncio.run(
-        _call_llm_async(
-            locked_text,
-            locks,
-            html_mode=html_mode,
-            to_chinese=to_chinese,
-            timeout_seconds=timeout_seconds,
-            transport=transport,
-            en_zh_protocol=en_zh_protocol,
-            references=references,
-            provider_profile=provider_profile,
-            **extra_kb_kwargs,
-        )
     )
 
 

@@ -3151,9 +3151,8 @@ def test_review_does_not_call_translate_request(tmp_path, sample_db, monkeypatch
     import wuwaterm.application as application
 
     def boom(*_args, **_kwargs):
-        raise AssertionError("POST /v1/reviews must not call translate_request")
+        raise AssertionError("POST /v1/reviews must not call translate_request_async")
 
-    monkeypatch.setattr(application, "translate_request", boom)
     monkeypatch.setattr(application, "translate_request_async", boom)
     app, _, token = _client_app(tmp_path, sample_db)
 
