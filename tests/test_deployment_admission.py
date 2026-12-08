@@ -119,6 +119,8 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
         "scripts/full_update.py",
         "scripts/runtime_update.py",
         "scripts/component_artifact.py",
+        "scripts/_oci_archive.py",
+        "scripts/_docker_socket.py",
         "scripts/install_probe.py",
     ):
         shutil.copy2(ROOT / name, root / name)
