@@ -154,13 +154,6 @@ job.
 uv lock --check
 ```
 
-Additional CI and offline evaluation gates outside `scripts/validate.py`:
-
-- **Offline RAG player-query baseline (`.github/workflows/rag-offline-bench.yml`)**:
-  runs `scripts/eval_rag_offline.py --cases tests/fixtures/rag-player-queries-v1.json`
-  on the frozen 120-query blind-annotated simulated player dataset in isolated
-  subprocesses (see [docs/eval/rag-player-queries-v1.md](eval/rag-player-queries-v1.md)).
-
 Running `python scripts/validate.py --cov` appends `--cov=src --cov-report=term-missing`
 to the `pytest` step. Test coverage is measured with branch coverage enabled
 (`[tool.coverage.run] branch = true`) and enforced by a regression floor in

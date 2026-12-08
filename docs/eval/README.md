@@ -1,16 +1,23 @@
 # Offline evaluation records
 
-Dated research and evaluation records for Core, plus the offline harness that
-still runs today.
+Dated research and evaluation records for Core. Every offline harness these
+records were produced with has been retired; each document keeps its measured
+numbers and the command lines used to generate them.
 
-## Still runnable
+## RAG player-query baselines
 
 - [RAG player queries v1](rag-player-queries-v1.md) and
   [v2](rag-player-queries-v2.md), with the
   [wave-1 comparison](rag-wave1-comparison.md): the `lexical_only` versus
-  `lexical_graph` baselines behind `scripts/eval_rag_offline.py` and the frozen
-  query sets in `tests/fixtures/rag-player-queries-v1.json` and
+  `lexical_graph` baselines behind the frozen query sets in
+  `tests/fixtures/rag-player-queries-v1.json` and
   `tests/fixtures/rag-player-queries-v2.json`.
+
+The harness that produced them, `scripts/eval_rag_offline.py`, together with
+`scripts/build_knowledge_vectors.py`, `src/wuwaterm/retrieval_vector.py` and
+`.github/workflows/rag-offline-bench.yml`, was retired after MY-559 ruled the
+dense `hybrid-rag-v1` channel **No-Go**. Production still serves those routes
+from `lexical_graph`; only the evaluation tooling is gone.
 
 ## Retired harnesses
 

@@ -24,13 +24,33 @@ does not distribute generated game data or generated SQLite databases.
   directory. These were offline research tools whose studies concluded; no
   runtime module, API route or versioned contract imported them. Unchanged: the
   contract generators `scripts/build_segmentation_fixtures.py` and
-  `scripts/build_semantic_review_fixtures.py`, `scripts/benchmark_core_perf.py`,
-  `scripts/eval_rag_offline.py` and `contracts/**`. The removed code and its
-  documentation stay in git history at `v0.19.0` and earlier.
+  `scripts/build_semantic_review_fixtures.py`, `scripts/benchmark_core_perf.py`
+  and `contracts/**`. The removed code and its documentation stay in git
+  history at `v0.19.0` and earlier.
 - `docs/eval/` keeps its records and gains an index that marks which harnesses
-  are retired, which RAG baseline still runs, and what shipped from the retired
-  research (`wuwaterm.structural_checks`, `wuwaterm.attribution_candidates`) —
-  including the two frozen fixtures the accepted ADRs cite.
+  are retired and what shipped from the retired research
+  (`wuwaterm.structural_checks`, `wuwaterm.attribution_candidates`) — including
+  the two frozen fixtures the accepted ADRs cite.
+
+### Dead Code Removal
+
+- Retire two subsystems with no production caller, following the same-PR rule
+  that code, switches, configuration and files nothing calls go with the tests
+  and documentation that only exist for them. The Rust text kernel (`crates/`,
+  `src/wuwaterm/native_kernel.py`, `scripts/benchmark_rust_adoption.py`,
+  `tests/test_native_kernel.py`, `tests/test_benchmark_rust_adoption.py`,
+  `.github/workflows/rust-text-kernel.yml`, `docs/rust-text-kernel.md`) went
+  because `native_kernel` was never imported from `src/` and never entered
+  `deploy/Dockerfile` or the `pyproject.toml` build; the `hybrid-rag-v1`
+  vector stack (`src/wuwaterm/retrieval_vector.py`,
+  `scripts/build_knowledge_vectors.py`, `scripts/eval_rag_offline.py`,
+  `tests/test_retrieval_vector.py`, `tests/test_eval_rag_offline.py`,
+  `.github/workflows/rag-offline-bench.yml`, and the `rag-onnx` / `rag-vec`
+  extras) went because MY-559 ruled the dense channel **No-Go** and `app.py`
+  hardcodes `hybrid_rag_available=False`. The `hybrid-rag-v1` capability
+  string, `POST /v1/knowledge/query` and every `/v1` behaviour are unchanged.
+  The dated reports under `docs/benchmarks/` and `docs/eval/` keep their
+  measurements and now say which files they described.
 
 ## 0.19.0 - 2026-12-07
 

@@ -5,8 +5,7 @@ Intended layers (must stay aligned with docs/architecture.md):
 
   domain core:     attribution_candidates, domain_knowledge, entity_graph,
                    fuzzy_index, knowledge_db, knowledge_runtime, lookup,
-                   native_kernel, normalize,
-                   models, retrieval_vector, review, cjk_span, document_anchor,
+                   normalize, models, review, cjk_span, document_anchor,
                    protected_text, english_plural, segmentation,
                    semantic_review_contract, single_char_context,
                    skill_references, term_classification, term_matching,
@@ -69,7 +68,7 @@ nested subpackages discovered via rglob):
    strongly connected component may appear — a two-module mutual import is one
    cycle shape, not the only one.
 11. Pure matching modules (``attribution_candidates``, ``domain_knowledge``,
-   ``fuzzy_index``, ``native_kernel``, ``term_matching``,
+   ``fuzzy_index``, ``term_matching``,
    ``term_preparation``, ``cjk_span``, ``document_anchor``, ``protected_text``,
    ``segmentation``, ``english_plural``, ``single_char_context``,
    ``skill_references``, ``structural_checks``, ``term_classification``,
@@ -123,10 +122,8 @@ DOMAIN_CORE = frozenset(
         "knowledge_db",
         "knowledge_runtime",
         "lookup",
-        "native_kernel",
         "normalize",
         "models",
-        "retrieval_vector",
         "review",
         "cjk_span",
         "protected_text",
@@ -163,7 +160,6 @@ PURE_MATCHING = frozenset(
         "attribution_candidates",
         "domain_knowledge",
         "fuzzy_index",
-        "native_kernel",
         "term_matching",
         "term_preparation",
         "cjk_span",
@@ -187,7 +183,6 @@ PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
         "knowledge_db",
         "knowledge_runtime",
         "lookup",
-        "retrieval_vector",
         "review",
     }
 )
