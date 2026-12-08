@@ -43,6 +43,9 @@ ALL_CAPABILITIES = sorted([*BASE_CAPABILITIES, "semantic-review-v1"])
 MODEL_FREE_CAPABILITIES = ["ambiguous-mention-v1", "dictionary-fallback-v1", "dictionary-identity-v1", "prompt-references-v1", "structure-check-v1"]
 
 
+FakeModel = ScriptedLlm
+
+
 def configure_llm(monkeypatch, *, semantic_enabled: bool = True) -> None:
     enable_llm_env(monkeypatch, api_key=API_KEY, semantic_enabled=semantic_enabled)
 

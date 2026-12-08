@@ -48,10 +48,6 @@ def _llm_failure_diagnostic_type():
     return diagnostic_type
 
 
-def add_synthetic_terms(sample_db, records):
-    add_terms(sample_db, records)
-
-
 def _protected_from_markup(markup: str):
     """Test-only helper splitting synthetic markup/entities into ProtectedText."""
     from wuwaterm.protected_text import ProtectedStructure, ProtectedText
@@ -522,7 +518,7 @@ def test_restore_rejects_missing_duplicate_or_modified_placeholders(sample_db):
     ],
 )
 def test_overlapping_cjk_terms_selection_and_stability(sample_db, pairs, text, expected, repeats):
-    add_synthetic_terms(sample_db, [TermRecord("term", "Synthetic.json", str(i + 1), f"Synthetic_{i + 1}", zh, en) for i, (zh, en) in enumerate(pairs)])
+    add_terms(sample_db, [TermRecord("term", "Synthetic.json", str(i + 1), f"Synthetic_{i + 1}", zh, en) for i, (zh, en) in enumerate(pairs)])
     translator = SentenceTranslator(sample_db)
     for _ in range(repeats):
         locked = translator.lock_terms(text)
@@ -530,7 +526,7 @@ def test_overlapping_cjk_terms_selection_and_stability(sample_db, pairs, text, e
 
 
 def test_ascii_word_boundaries_and_mixed_terms(sample_db):
-    add_synthetic_terms(sample_db, [TermRecord("term", "Synthetic.json", "1", "S1", "左项", "AB"), TermRecord("term", "Synthetic.json", "2", "S2", "右项", "BC")])
+    add_terms(sample_db, [TermRecord("term", "Synthetic.json", "1", "S1", "左项", "AB"), TermRecord("term", "Synthetic.json", "2", "S2", "右项", "BC")])
     translator = SentenceTranslator(sample_db)
     for text, exp_count, restored, to_en in (
         ("ABC", 0, "ABC", False),
@@ -1298,9 +1294,12 @@ def test_exclusions_keep_case_variant_ambiguity_and_exact_blocking(case_variant_
 def test_invalid_exclusion_metadata_fails_open_with_one_warning(exclusion_db, caplog, meta_key, value):
     set_metadata_value(exclusion_db, meta_key, value)
     translator = SentenceTranslator(exclusion_db)
+    pair_text, repeat_text = (
+        ("维米拉见了雷恩", "雷恩 again") if meta_key == EXCLUSIONS_ZH_KEY else ("Velmira met Wren", "Wren again")
+    )
     with caplog.at_level(logging.WARNING, logger="wuwaterm.sentence"):
-        assert _locked_pairs(translator, "Velmira met Wren") == [("维米拉", "Velmira"), ("雷恩", "Wren")]
-        translator.lock_terms("Wren again")
+        assert _locked_pairs(translator, pair_text) == [("维米拉", "Velmira"), ("雷恩", "Wren")]
+        translator.lock_terms(repeat_text)
     warnings = [r for r in caplog.records if meta_key in r.getMessage() and (meta_key == EXCLUSIONS_ZH_KEY or EXCLUSIONS_ZH_KEY not in r.getMessage())]
     assert len(warnings) == 1
 
@@ -1550,7 +1549,7 @@ NFKC_TITLE_EN = "Prism's Illusion, Heart's Illumination"
 
 @pytest.fixture()
 def nfkc_surface_db(sample_db):
-    add_synthetic_terms(
+    add_terms(
         sample_db,
         [
             TermRecord("core_term", "Synthetic.json", "31", "Synthetic_title", NFKC_TITLE_ZH, NFKC_TITLE_EN),
@@ -1598,7 +1597,7 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
     spans = select_term_spans(source, ((official[0], official), (official[1], official)), source, 0, nfkc_spelling_sources=translator._nfkc_spelling_sources())
     assert len(spans) == 1 and spans[0].source == "回声(常见)" and source[spans[0].start : spans[0].end] == spans[0].source
 
-    add_synthetic_terms(
+    add_terms(
         nfkc_surface_db,
         [TermRecord("term", "Synthetic.json", "36", "S_kou", "甲（乙）", "Alpha Item"), TermRecord("term", "Synthetic.json", "37", "S_kou2", "甲(乙)", "Beta Item")],
     )
@@ -1810,7 +1809,7 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
     assert [(s.start, s.end) for s in spans] == [(2, 8), (9, 15)] and [s.source for s in spans] == [raw, raw] and [s.official for s in spans] == [official, official]
     assert select_term_spans("回声(常见)", ((raw, official),), "回声(常见)", 0) == []
 
-    add_synthetic_terms(
+    add_terms(
         nfkc_surface_db,
         [
             TermRecord("term", "Synthetic.json", "38", "S_glimmer_s", "微光", "Glimmer"),

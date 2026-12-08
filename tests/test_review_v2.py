@@ -573,6 +573,16 @@ def test_review_v2_one_character_mentions_and_compounds(tmp_path):
     found = _finding_for(_pair(service, "心加入队伍。", "Hsin joins the party."), "心")
     assert found.verdict == VERDICT_VERIFIED and found.target_span.text == "Hsin"
 
+    for source, translated, mistranslated in (
+        ("欢迎椿来到黑海岸。", "Welcome Camellya to the Black Shores.", "Welcome Chun to the Black Shores."),
+        ("快找椿商量对策。", "Find Camellya quickly to discuss the plan.", "Find Chun quickly to discuss the plan."),
+        ("给椿。", "Give it to Camellya.", "Give it to Chun."),
+    ):
+        bad = _finding_for(_pair(service, source, mistranslated), "椿")
+        assert bad.verdict == VERDICT_NEEDS_REVIEW and bad.target_span is None
+        good = _finding_for(_pair(service, source, translated), "椿")
+        assert good.verdict == VERDICT_VERIFIED and good.target_span is not None and good.target_span.text == "Camellya"
+
 
 def test_review_v2_unknown_mention_cross_word_drops_and_matcher_revision(sample_db, tmp_path):
     service = _one_character_service(tmp_path)

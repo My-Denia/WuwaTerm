@@ -80,7 +80,6 @@ def block_network_and_configure_mock_env(monkeypatch: pytest.MonkeyPatch) -> Non
     ):
         monkeypatch.setattr(target, attr, refuse)
 
-    enable_llm_env(monkeypatch, base_url=TEST_BASE_URL, api_key=TEST_API_KEY, model=TEST_MODEL, semantic_enabled=False)
     clear_llm_env_vars = (
         TRANSLATION_THINKING_ZH_EN_ENV,
         TRANSLATION_THINKING_EN_ZH_ENV,
@@ -89,7 +88,6 @@ def block_network_and_configure_mock_env(monkeypatch: pytest.MonkeyPatch) -> Non
         PROVIDER_CAPABILITIES_JSON_ENV,
     )
     clear_llm_env(monkeypatch, extra=clear_llm_env_vars)
-    # Re-enable mock gateway vars after clear_llm_env wiped base/key/model.
     enable_llm_env(monkeypatch, base_url=TEST_BASE_URL, api_key=TEST_API_KEY, model=TEST_MODEL, semantic_enabled=False)
 
 

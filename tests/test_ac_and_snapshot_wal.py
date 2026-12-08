@@ -182,14 +182,18 @@ def _readonly_dir(directory: Path, file_path: Path | None = None) -> Iterator[No
             os.chmod(file_path, 0o644)
 
 
-def _leave_hot_journal(target: Path, *, update_sql: str, table: str = "dirty_spill", pad: str = "z", exit_code: int = 1) -> Path:
+def _leave_hot_journal(
+    target: Path, *, update_sql: str | tuple[str, ...], table: str = "dirty_spill", pad: str = "z", exit_code: int = 1
+) -> Path:
+    statements = (update_sql,) if isinstance(update_sql, str) else update_sql
+    exec_updates = " ".join(f"c.execute({stmt!r});" for stmt in statements)
     script = (
         "import os, sqlite3, sys; "
         "c = sqlite3.connect(sys.argv[1], isolation_level=None); "
         "c.execute('PRAGMA journal_mode = DELETE'); "
         "c.execute('PRAGMA cache_size = 1'); "
         "c.execute('BEGIN IMMEDIATE'); "
-        f"c.execute({update_sql!r}); "
+        f"{exec_updates} "
         f"c.execute('CREATE TABLE {table}(pad TEXT)'); "
         f"c.executemany('INSERT INTO {table} VALUES (?)', [({pad!r} * 3000,) for _ in range(32)]); "
         f"os._exit({exit_code})"
@@ -1030,7 +1034,10 @@ def test_hot_rollback_journal_recovers_on_snapshot_and_exact_lookup_while_ro_sta
     expected_rev = expected_svc.dictionary_identity().revision
     expected_svc.close()
 
-    crash_sql = "UPDATE terms SET en = 'CorruptedUncommitted', en_norm = 'corrupteduncommitted' WHERE zh = '声骸'"
+    crash_sql = (
+        "UPDATE terms SET en = 'CorruptedUncommitted', en_norm = 'corrupteduncommitted' WHERE zh = '声骸'",
+        "UPDATE metadata SET value = 'crashed-commit' WHERE key = 'source_commit'",
+    )
 
     db_snap = tmp_path / "hot-journal-snap.db"
     shutil.copy2(sample_db, db_snap)
