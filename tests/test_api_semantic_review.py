@@ -14,8 +14,9 @@ from tests._product_test_helpers import ScriptedLlm, clear_llm_env, enable_llm_e
 from tests.test_api import bearer, build_client_app, build_settings, call, issue_device, run
 from wuwaterm.semantic_review_contract import PRECEDENT_WORDING
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm_api.app import SemanticReviewResponseBody, create_app
+from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE, DeviceStore
+from wuwaterm_api.schemas import SemanticReviewResponseBody
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "contracts" / "semantic-review-v1"

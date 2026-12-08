@@ -5,6 +5,29 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+### API Route Modules
+
+- Split `src/wuwaterm_api/app.py` (2,422 lines) into the modules its content
+  actually had: the endpoints move to `src/wuwaterm_api/routes/` — `system`
+  (`/healthz`, `/readyz`, `/v1/auth/status`, and the operator-gated
+  `GET /metrics`), `dictionary` (terms, meta, dictionary identity, capabilities
+  and `knowledge/query`), `translate` (`/v1/translations`) and `review`
+  (`/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`,
+  `/v1/semantic-reviews`, `/v1/structure-checks`) — while the guards they depend
+  on move to `src/wuwaterm_api/dependencies.py` and the sanitized request record
+  to `src/wuwaterm_api/request_record.py`. `app.py` (849 lines) is now the app
+  factory, the middleware stack, the error envelope's handlers, the OpenAPI
+  client limits and the route mounting, and it imports the routers rather than
+  declaring them. Every path, method, tag, scope, rate limit, error code,
+  response header, log field and timeout semantic is unchanged: the regenerated
+  `docs/api/openapi.json` is byte-identical and the architecture boundary guard
+  stays green. `create_app`, the `wuwaterm_api.app:create_app` entry point and
+  the middleware classes keep their import paths; callers that imported a wire
+  model through `wuwaterm_api.app` import it from `wuwaterm_api.schemas`, which
+  is where it is defined. `scripts/check_package_artifacts.py` now also requires
+  the seven new files (`dependencies.py`, `request_record.py`,
+  `routes/__init__.py` and the four route modules) in both artifacts.
+
 ### Targeted Review And Repair Preview
 
 - Add two deterministic, stateless review endpoints for ADR 0024 stages 2, 4

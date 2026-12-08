@@ -31,7 +31,7 @@ from wuwaterm.semantic_review_contract import (
     serialize,
     text_revision,
 )
-from wuwaterm_api.app import SemanticReviewRequestBody, SemanticReviewResponseBody
+from wuwaterm_api.schemas import SemanticReviewRequestBody, SemanticReviewResponseBody
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "contracts" / "semantic-review-v1"

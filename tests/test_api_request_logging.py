@@ -249,7 +249,7 @@ def test_malformed_llm_diagnostic_is_not_a_log_or_response_channel(
         return SimpleNamespace(kind=KIND_ERROR, direction="en", text=marker,
                                error_code=ERROR_LLM_UNAVAILABLE, llm_failure=marker)
 
-    monkeypatch.setattr("wuwaterm_api.app.translate_request_async", outcome)
+    monkeypatch.setattr("wuwaterm_api.routes.translate.translate_request_async", outcome)
     with captured_records() as captured:
         response = post(app, "/v1/translations", {"text": "diagnostic"}, token=token)
     assert response.status_code == 503
@@ -311,7 +311,7 @@ def test_raising_llm_diagnostic_getter_cannot_replace_the_original_503(
 
     app, store = build_app(tmp_path, sample_db)
     _, token = issue_device(store)
-    monkeypatch.setattr("wuwaterm_api.app.translate_request_async", outcome)
+    monkeypatch.setattr("wuwaterm_api.routes.translate.translate_request_async", outcome)
     with captured_records() as captured:
         response = post(
             app,
@@ -466,7 +466,7 @@ def test_an_error_path_produces_one_completion_record(tmp_path, sample_db, monke
     """An unhandled failure still leaves exactly one record behind."""
     app, store = build_app(tmp_path, sample_db)
     _, token = issue_device(store)
-    monkeypatch.setattr("wuwaterm_api.app.service_metadata", lambda _s: (_ for _ in ()).throw(RuntimeError("metadata read failed")))
+    monkeypatch.setattr("wuwaterm_api.routes.dictionary.service_metadata", lambda _s: (_ for _ in ()).throw(RuntimeError("metadata read failed")))
 
     response, record, _ = _capture_completion(
         lambda: get(app, "/v1/meta", token=token, raise_app_exceptions=False)
@@ -562,7 +562,7 @@ def test_a_failure_while_recording_cannot_replace_the_requests_own_outcome(
     def unwritable(*_args, **_kwargs):
         raise RuntimeError("the record itself failed")
 
-    monkeypatch.setattr("wuwaterm_api.app._log_request_completed", unwritable)
+    monkeypatch.setattr("wuwaterm_api.app.log_request_completed", unwritable)
 
     with captured_records() as captured:
         served = post(app, "/v1/translations", {"text": "声骸"}, token=token)
@@ -582,7 +582,7 @@ def test_a_failure_while_recording_cannot_replace_the_requests_own_outcome(
     def boom(_service):
         raise RuntimeError("metadata read failed")
 
-    monkeypatch.setattr("wuwaterm_api.app.service_metadata", boom)
+    monkeypatch.setattr("wuwaterm_api.routes.dictionary.service_metadata", boom)
     with captured_records() as captured:
         failed = get(app, "/v1/meta", token=token, raise_app_exceptions=False)
 
@@ -694,7 +694,7 @@ def test_the_privacy_scan_covers_the_exception_text_a_handler_would_write(
     def boom(*_args, **_kwargs):
         raise RuntimeError("dictionary stage failed")
 
-    monkeypatch.setattr("wuwaterm_api.app.translate_request_async", boom)
+    monkeypatch.setattr("wuwaterm_api.routes.translate.translate_request_async", boom)
 
     with captured_records() as captured:
         response = post(app, "/v1/translations", {"text": body_marker}, token=token, raise_app_exceptions=False)
@@ -761,16 +761,16 @@ def test_a_padded_target_cannot_spend_the_event_loop_on_being_examined(
     what is bounded, and a wall-clock threshold on a shared runner measures the
     runner.
     """
-    from wuwaterm_api import app as app_module
+    from wuwaterm_api import request_record as record_module
 
     passes: list[int] = []
-    real_unquote = app_module.unquote
+    real_unquote = record_module.unquote
 
     def counting_unquote(value):
         passes.append(len(value))
         return real_unquote(value)
 
-    monkeypatch.setattr(app_module, "unquote", counting_unquote)
+    monkeypatch.setattr(record_module, "unquote", counting_unquote)
     app, _ = build_app(tmp_path, sample_db)
     # As long as a request line is realistically allowed to be, and nested so
     # that every layer costs a full pass over what is left.
@@ -783,14 +783,14 @@ def test_a_padded_target_cannot_spend_the_event_loop_on_being_examined(
     assert len(captured.completions) == 1, captured.messages
     # Both the number of passes and the size of each are bounded by the prefix
     # that could be written, not by what the caller sent.
-    assert len(passes) <= app_module.RAW_TARGET_LOG_LIMIT, len(passes)
-    assert max(passes) <= app_module.RAW_TARGET_LOG_LIMIT, max(passes)
+    assert len(passes) <= record_module.RAW_TARGET_LOG_LIMIT, len(passes)
+    assert max(passes) <= record_module.RAW_TARGET_LOG_LIMIT, max(passes)
     # And the other half of the same bound, which is what makes the first half
     # safe rather than merely cheap: this target ends in a credential marker
     # beyond the prefix, the check does not see it — and neither does the
     # record, because the same cut produced both.
     record = fields(captured.completions[0])
-    assert record["route"] != app_module.CREDENTIAL_SHAPED_TARGET
+    assert record["route"] != record_module.CREDENTIAL_SHAPED_TARGET
     assert "td1" not in record["route"]
 
 

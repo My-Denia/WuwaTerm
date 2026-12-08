@@ -631,7 +631,7 @@ def test_semantic_review_deadline_expired_at_preflight_returns_504_not_503(
     tmp_path, sample_db, monkeypatch
 ):
     """Expired server time budget on /v1/semantic-reviews preflight returns 504."""
-    from wuwaterm_api import app as api_app_mod
+    from wuwaterm_api.routes import review as review_routes
 
     llm_env(monkeypatch)
     monkeypatch.setenv("WUWATERM_SEMANTIC_REVIEW_ENABLED", "true")
@@ -642,14 +642,14 @@ def test_semantic_review_deadline_expired_at_preflight_returns_504_not_503(
     app.state.translator._llm_transport = counting.transport()
     token = issue_token(store)
 
-    orig_set_stage = api_app_mod.set_stage
+    orig_set_stage = review_routes.set_stage
 
     def expire_on_prepare_terms(name: str) -> None:
         orig_set_stage(name)
-        if name == api_app_mod.STAGE_PREPARE_TERMS:
+        if name == request_trace.STAGE_PREPARE_TERMS:
             request_trace.set_deadline(0.0)
 
-    monkeypatch.setattr(api_app_mod, "set_stage", expire_on_prepare_terms)
+    monkeypatch.setattr(review_routes, "set_stage", expire_on_prepare_terms)
 
     with captured_records() as recorder:
         response = run(
@@ -682,7 +682,7 @@ def test_expired_deadline_guard_preserves_503_for_unexpired_timeout_and_hostile_
 ):
     """Unexpired upstream timeout and hostile diagnostic getter both keep 503."""
     from wuwaterm.application import ERROR_LLM_UNAVAILABLE, KIND_ERROR
-    from wuwaterm_api import app as api_app_mod
+    from wuwaterm_api.routes import translate as translate_routes
 
     llm_env(monkeypatch)
     app, store = build_app(
@@ -717,7 +717,7 @@ def test_expired_deadline_guard_preserves_503_for_unexpired_timeout_and_hostile_
         request_trace.set_deadline(0.0)
         return HostileOutcome()
 
-    monkeypatch.setattr(api_app_mod, "translate_request_async", hostile_outcome)
+    monkeypatch.setattr(translate_routes, "translate_request_async", hostile_outcome)
     with captured_records() as recorder_b:
         res_b = post(app, "/v1/translations", {"text": "超时且诊断属性抛异常。"}, token=token)
 
