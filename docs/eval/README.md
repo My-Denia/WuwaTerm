@@ -1,7 +1,7 @@
 # Offline evaluation records
 
-Dated research and evaluation records for Core, plus the offline harnesses that
-still run today.
+Dated research and evaluation records for Core, plus the offline harness that
+still runs today.
 
 ## Still runnable
 

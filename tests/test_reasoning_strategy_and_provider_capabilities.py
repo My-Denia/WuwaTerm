@@ -1743,6 +1743,79 @@ def test_translator_env_provider_profile_aligns_with_operation_identity_and_reda
         asyncio.run(t_custom.aclose())
 
 
+def test_direct_sentence_translator_stays_on_default_profile_while_runtime_entries_honor_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Direct SentenceTranslator stays on DEFAULT_PROVIDER_PROFILE.
+
+    When WUWATERM_PROVIDER_PROFILE=neon_gateway is set in the shell:
+    - Direct SentenceTranslator(db_path) without explicit provider_profile also
+      uses DEFAULT_PROVIDER_PROFILE.
+    - Normal application/API/bot/CLI entry points explicitly resolve
+      WUWATERM_PROVIDER_PROFILE=neon_gateway.
+    """
+    from wuwaterm.application import build_translator
+    from wuwaterm_api.app import create_app
+    from wuwaterm_api.settings import ApiSettings
+
+    db_path = _make_encore_db(tmp_path)
+
+    monkeypatch.setenv(PROVIDER_PROFILE_ENV, "neon_gateway")
+
+    # 1. Direct SentenceTranslator without provider_profile also stays on DEFAULT_PROVIDER_PROFILE.
+    direct_bodies: list[dict[str, Any]] = []
+
+    def capture_direct(request: httpx.Request) -> httpx.Response:
+        direct_bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Hello."}}]})
+
+    direct_translator = SentenceTranslator(
+        db_path, llm_transport=httpx.MockTransport(capture_direct)
+    )
+    try:
+        assert direct_translator._provider_profile == DEFAULT_PROVIDER_PROFILE
+        out_direct = asyncio.run(
+            direct_translator.translate_async("你好世界。", to_chinese=False)
+        )
+        assert out_direct == "Hello."
+    finally:
+        asyncio.run(direct_translator.aclose())
+
+    assert len(direct_bodies) == 1
+    assert direct_bodies[0].get("thinking") == {"type": "disabled"}
+    assert "reasoning_effort" not in direct_bodies[0]
+
+    # 2. Normal application layer (build_translator) and HTTP API (create_app) resolve neon_gateway.
+    app_bodies: list[dict[str, Any]] = []
+
+    def capture_app(request: httpx.Request) -> httpx.Response:
+        app_bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Hello."}}]})
+
+    app_translator = build_translator(db_path)
+    app_translator._llm_transport = httpx.MockTransport(capture_app)
+    try:
+        assert app_translator._provider_profile == NEON_GATEWAY_PROVIDER_PROFILE
+        out_app = asyncio.run(
+            app_translator.translate_async("你好世界。", to_chinese=False)
+        )
+        assert out_app == "Hello."
+    finally:
+        asyncio.run(app_translator.aclose())
+
+    assert len(app_bodies) == 1
+    assert app_bodies[0].get("reasoning_effort") == "none"
+    assert "thinking" not in app_bodies[0]
+
+    api_app = create_app(
+        ApiSettings(db_path=db_path, device_db_path=tmp_path / "devices.db")
+    )
+    try:
+        assert api_app.state.translator._provider_profile == NEON_GATEWAY_PROVIDER_PROFILE
+    finally:
+        asyncio.run(api_app.state.translator.aclose())
+
+
 def test_max_reasoning_effort_disabled_preserves_requested_effort() -> None:
     """Clamping an active effort down to disabled preserves requested_effort metadata."""
     deepseek_capped = provider_profile_from_config(
