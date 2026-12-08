@@ -317,8 +317,10 @@ def _build_exact_index(
     stored ``terms.priority`` column is ``CATEGORY_ORDER[category]`` (see
     :func:`wuwaterm.db.insert_records`), so that tie-break is derivable from the
     entry alone and no extra column is carried here. ``length()`` counts
-    characters, which is what ``len()`` counts too. The row id only settles keys
-    the statement leaves fully tied, where SQLite returns table order.
+    characters, which is what ``len()`` counts too. The row id settles keys the
+    statement left fully tied: SQLite answered those from whichever plan it
+    happened to pick (two-index OR union or table scan), so this index pins
+    table order instead of inheriting a plan.
 
     One hit is shared by both normalized sides: a surface that is both some
     ``zh_norm`` and some ``en_norm`` appears once, exactly as the ``OR`` in that

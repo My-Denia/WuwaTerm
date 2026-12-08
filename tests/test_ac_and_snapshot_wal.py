@@ -659,8 +659,16 @@ def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache
 
 
 @pytest.mark.parametrize("run_analyze", [False, True])
-def test_exact_lookup_cross_index_zh_norm_vs_en_norm_tie_matches_sqlite(tmp_path: Path, run_analyze: bool):
-    """Exact lookup matches origin/main SQLite ordering both without and with ANALYZE stats."""
+def test_exact_lookup_cross_index_tie_is_plan_independent(tmp_path: Path, run_analyze: bool):
+    """Exact lookup pins row id order for rows the retired statement left tied.
+
+    ``Foo`` matches row 2 through ``zh_norm``/``en_norm`` and row 1 through
+    ``en_norm``, and both rows tie on every ``ORDER BY`` key, so the old
+    statement answered from whichever plan SQLite picked: the two-index OR
+    union returned the ``zh_norm`` hit first, while an ANALYZE-assisted scan
+    returned table order. The snapshot index holds one deterministic order,
+    row id, in both modes.
+    """
     tie_db = tmp_path / f"cross-index-tie-{run_analyze}.db"
     with connect(tie_db) as conn:
         initialize(conn)
@@ -676,18 +684,14 @@ def test_exact_lookup_cross_index_zh_norm_vs_en_norm_tie_matches_sqlite(tmp_path
         if run_analyze:
             conn.execute("ANALYZE")
             conn.commit()
-        sql_order = [
-            (row["id"], row["zh"])
-            for row in conn.execute(
-                "SELECT id, zh FROM terms WHERE zh_norm = ? OR en_norm = ? ORDER BY priority, length(zh), category, source_file, source_id",
-                ("foo", "foo"),
-            ).fetchall()
-        ]
 
     service = TermService(tie_db)
     result = service.lookup_exact("Foo", limit=10)
     assert result.exact is True
-    assert [(c.entry.id, c.entry.zh) for c in result.candidates] == sql_order
+    assert [(c.entry.id, c.entry.zh) for c in result.candidates] == [
+        (1, "甲乙"),
+        (2, "fo"),
+    ]
     service.close()
 
 
