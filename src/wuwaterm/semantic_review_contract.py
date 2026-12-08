@@ -263,16 +263,30 @@ def _rationale(text: str) -> str:
     return text[: MAX_RATIONALE_SCALARS - 1] + EXCERPT_JOINER
 
 
+def validate_allowed_categories(categories: Sequence[str]) -> tuple[str, ...]:
+    """Validate and canonically order a subset of ``CATEGORIES``."""
+    allowed: set[str] = set()
+    for category in categories:
+        allowed.add(_check_choice("allowed_categories", category, CATEGORIES))
+    return tuple(category for category in CATEGORIES if category in allowed)
+
+
 def _project_issue(
     issue: AnchoredIssue,
     source: str,
     target: str,
     source_revision: str,
     target_revision: str,
+    *,
+    allowed_categories: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(issue, AnchoredIssue):
         raise SemanticContractError("issues must be AnchoredIssue values")
     category = _check_choice("category", issue.category, CATEGORIES)
+    if allowed_categories is not None and category not in allowed_categories:
+        raise SemanticContractError(
+            f"category {category!r} is outside allowed_categories"
+        )
     confidence = _check_choice("confidence", issue.confidence, CONFIDENCES)
     source_span = (
         None
@@ -432,6 +446,7 @@ def build_response(
     issues: Sequence[AnchoredIssue],
     dropped_unanchored: int = 0,
     byte_budget: int = SEMANTIC_RESPONSE_BYTE_BUDGET,
+    allowed_categories: Sequence[str] | None = None,
 ) -> FittedResponse:
     """Project anchored issues into a ``complete`` response within the budget.
 
@@ -454,12 +469,24 @@ def build_response(
     target = _check_side("target", target)
     basis = _check_term_basis(term_basis)
     dropped = _check_count("dropped_unanchored", dropped_unanchored)
+    allowed_set = (
+        None
+        if allowed_categories is None
+        else frozenset(validate_allowed_categories(allowed_categories))
+    )
     source_revision = text_revision(source)
     target_revision = text_revision(target)
 
     ordered = sorted(
         (
-            _project_issue(issue, source, target, source_revision, target_revision)
+            _project_issue(
+                issue,
+                source,
+                target,
+                source_revision,
+                target_revision,
+                allowed_categories=allowed_set,
+            )
             for issue in issues
         ),
         key=_sort_key,

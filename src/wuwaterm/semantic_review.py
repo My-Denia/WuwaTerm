@@ -26,15 +26,26 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from . import semantic_review_contract as contract
 from .attribution_candidates import AttributionCandidate, detect_attribution_candidates
+from .domain_knowledge import HOMOGRAPH_ENGLISH_WORDS, is_homograph_risk_surface
 from .llm_transport import LLMTranslationError
-from .review import VERDICT_NEEDS_REVIEW, VERDICT_VERIFIED, ReviewReport
+from .normalize import CJK_RE
+from .review import (
+    REASON_AMBIGUOUS_MENTION,
+    VERDICT_NEEDS_REVIEW,
+    VERDICT_VERIFIED,
+    ReviewFinding,
+    ReviewReport,
+)
 from .segmentation import WHITESPACE
+from .structural_checks import check_segment_structure
+from .text_spans import CLAUSE_END_RE
 
 SEMANTIC_PURPOSE = "semantic_review"
 SEMANTIC_MODEL_ENV = "WUWATERM_SEMANTIC_REVIEW_MODEL"
@@ -68,6 +79,35 @@ SEMANTIC_TIMEOUT_ENV = "WUWATERM_SEMANTIC_REVIEW_TIMEOUT_SECONDS"
 SEMANTIC_ATTRIBUTION_HINTS_ENV = "WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS"
 _ATTRIBUTION_HINTS_TRUTHY = frozenset({"1", "true", "yes"})
 
+# Opt-in targeted Layer 2 trigger gating (ADR 0024, MY-228). Off by default so
+# full-segment semantic review and prompt bytes remain unchanged unless enabled.
+SEMANTIC_TARGETED_TRIGGERS_ENV = "WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS"
+SEMANTIC_MODE_FULL = "full"
+SEMANTIC_MODE_TARGETED = "targeted_triggers_v1"
+SEMANTIC_MODES = (SEMANTIC_MODE_FULL, SEMANTIC_MODE_TARGETED)
+
+_NUMERIC_STRUCTURE_RULES = frozenset({"number_missing", "number_unexpected"})
+
+# Linear-time, ReDoS-safe negation polarity scanners. High-frequency lexicalized
+# Chinese compounds containing 不/没/非/无/禁/未/别 are skipped before the
+# single-character negation match so they do not raise spurious imbalances.
+_ZH_NEGATION_SCAN_RE = re.compile(
+    r"(?:非常|特别|分别|区别|类别|告别|未来|无音区)|(?P<neg>[不没非无禁未别])"
+)
+_EN_NEGATION_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"must[ \t]+not|can[ \t]+not|cannot|unless|without|never|not|no|"
+    r"(?:can|wo|sha|do|does|did|is|are|was|were|have|has|had|would|could|should|might|must|need|dare|ain)n['’]t"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_BOUNDED_MARKUP_RE = re.compile(r"<[^<>\n]{0,128}>|\{[^{}\n]{0,128}\}")
+_EN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+_EXTREME_RATIO_MIN_ZH = 12
+_EXTREME_RATIO_MIN_EN = 10
+_EXTREME_ZH_PER_EN_RATIO = 4.0
+_EXTREME_EN_PER_ZH_RATIO = 2.2
+
 
 def attribution_hints_enabled(raw: str | None = None) -> bool:
     """Whether a review prompt may carry the numeric attribution hint.
@@ -78,6 +118,23 @@ def attribution_hints_enabled(raw: str | None = None) -> bool:
     if raw is None:
         raw = os.environ.get(SEMANTIC_ATTRIBUTION_HINTS_ENV, "")
     return raw.strip().casefold() in _ATTRIBUTION_HINTS_TRUTHY
+
+
+def targeted_triggers_enabled(raw: str | None = None) -> bool:
+    """Whether ``targeted_triggers_v1`` deterministic gating is enabled."""
+    if raw is None:
+        raw = os.environ.get(SEMANTIC_TARGETED_TRIGGERS_ENV, "")
+    normalized = raw.strip().casefold()
+    return normalized in _ATTRIBUTION_HINTS_TRUTHY or normalized == SEMANTIC_MODE_TARGETED
+
+
+def resolve_review_mode(mode: str | None = None) -> str:
+    """Resolve the active review mode (``full`` by default)."""
+    if mode is None:
+        return SEMANTIC_MODE_TARGETED if targeted_triggers_enabled() else SEMANTIC_MODE_FULL
+    if mode in SEMANTIC_MODES:
+        return mode
+    raise ValueError(f"semantic review mode must be one of {', '.join(SEMANTIC_MODES)}")
 
 
 def semantic_timeout_seconds(raw: str | None) -> float:
@@ -134,6 +191,12 @@ ATTRIBUTION_HINT_WORDING = (
     "sentence can raise it while the translation is right. Check whether a "
     "value sits on a different stat than the source puts it on; when the "
     "attribution reads correctly, report nothing for it."
+)
+
+ALLOWED_CATEGORIES_WORDING = (
+    "Targeted review mode: report only issues whose category is listed in "
+    "allowed_categories. Do not report any other category; return "
+    '{"issues": []} when none of those categories apply.'
 )
 
 _LANGUAGE_NAMES = {"zh": "Chinese", "en": "English"}
@@ -304,14 +367,21 @@ def build_messages(
     facts: Sequence[str],
     *,
     attribution_hints: bool | None = None,
+    allowed_categories: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """The two messages for one review.
 
     ``attribution_hints`` defaults to :func:`attribution_hints_enabled`; with it
-    off the messages are byte for byte what they are without the hint feature.
+    and ``allowed_categories`` off the messages are byte for byte what they are
+    without those features.
     """
     if attribution_hints is None:
         attribution_hints = attribution_hints_enabled()
+    validated_categories = (
+        None
+        if allowed_categories is None
+        else contract.validate_allowed_categories(allowed_categories)
+    )
     source_language = "en" if job.direction == "zh" else "zh"
     payload: dict[str, Any] = {
         "source_language": _LANGUAGE_NAMES[source_language],
@@ -325,6 +395,9 @@ def build_messages(
         }
     payload["source"] = job.source
     payload["target"] = job.target
+    if validated_categories is not None:
+        payload["allowed_categories_note"] = ALLOWED_CATEGORIES_WORDING
+        payload["allowed_categories"] = list(validated_categories)
     if attribution_hints:
         hint: AttributionCandidate | None = detect_attribution_candidates(
             job.source, job.target
@@ -536,6 +609,215 @@ def _place(issue: ModelIssue, source: str, target: str) -> _Placed | None:
 
 
 # --------------------------------------------------------------------------
+# Deterministic triggers & post-placement denoising (ADR 0024 / MY-228)
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TargetedTriggerPlan:
+    """Deterministic Layer 2 risk triggers and narrowed categories for one job."""
+
+    triggers: tuple[str, ...]
+    allowed_categories: tuple[str, ...]
+    attribution_candidate: AttributionCandidate | None = None
+
+
+def _zh_en_sides(source: str, target: str, direction: str) -> tuple[str, str]:
+    if direction == "en":
+        return source, target
+    return target, source
+
+
+def _has_negation_polarity_imbalance(source: str, target: str, direction: str) -> bool:
+    zh_text, en_text = _zh_en_sides(source, target, direction)
+    zh_count = sum(
+        1 for match in _ZH_NEGATION_SCAN_RE.finditer(zh_text) if match.lastgroup == "neg"
+    )
+    en_count = sum(1 for _ in _EN_NEGATION_RE.finditer(en_text))
+    return zh_count != en_count
+
+
+def _clause_count(text: str) -> int:
+    return sum(1 for part in CLAUSE_END_RE.split(text) if not _is_blank(part))
+
+
+def _has_extreme_length_ratio(source: str, target: str, direction: str) -> bool:
+    zh_text, en_text = _zh_en_sides(source, target, direction)
+    zh_clean = _BOUNDED_MARKUP_RE.sub(" ", zh_text)
+    en_clean = _BOUNDED_MARKUP_RE.sub(" ", en_text)
+    if _clause_count(zh_clean) < 2 and _clause_count(en_clean) < 2:
+        return False
+    zh_chars = sum(1 for _ in CJK_RE.finditer(zh_clean))
+    en_words = sum(1 for _ in _EN_WORD_RE.finditer(en_clean))
+    if zh_chars >= _EXTREME_RATIO_MIN_ZH and (
+        en_words == 0 or zh_chars / en_words >= _EXTREME_ZH_PER_EN_RATIO
+    ):
+        return True
+    if en_words >= _EXTREME_RATIO_MIN_EN and (
+        zh_chars == 0 or en_words / zh_chars >= _EXTREME_EN_PER_ZH_RATIO
+    ):
+        return True
+    return False
+
+
+def evaluate_targeted_triggers(
+    job: SemanticReviewJob, base: ReviewReport
+) -> TargetedTriggerPlan:
+    """Compute O(L) deterministic Layer 2 triggers and narrowed categories."""
+    triggers: list[str] = []
+    categories: set[str] = set()
+
+    attribution = detect_attribution_candidates(job.source, job.target)
+    if attribution is not None:
+        triggers.append("numeric_attribution")
+        categories.add("quantity_change")
+
+    if _has_negation_polarity_imbalance(job.source, job.target, job.direction):
+        triggers.append("negation_polarity")
+        categories.add("negation_change")
+
+    if any(
+        finding.verdict == VERDICT_NEEDS_REVIEW
+        or finding.reason == REASON_AMBIGUOUS_MENTION
+        for finding in base.findings
+    ):
+        triggers.append("term_ambiguity")
+        categories.add("term_sense")
+
+    if _has_extreme_length_ratio(job.source, job.target, job.direction):
+        triggers.append("extreme_length_ratio")
+        categories.update(("omission", "unsupported_addition"))
+
+    ordered_categories = contract.validate_allowed_categories(tuple(categories))
+    return TargetedTriggerPlan(
+        triggers=tuple(triggers),
+        allowed_categories=ordered_categories,
+        attribution_candidate=attribution,
+    )
+
+
+def _spans_overlap(start_a: int, end_a: int, start_b: int, end_b: int) -> bool:
+    return start_a < end_b and start_b < end_a
+
+
+def _is_homograph_or_ambiguous_finding(finding: ReviewFinding, direction: str) -> bool:
+    target_forms = {
+        candidate.en if direction == "en" else candidate.zh
+        for candidate in finding.candidates
+    }
+    if len(target_forms) > 1:
+        return True
+    surfaces: list[str] = [finding.source_span.text]
+    if finding.target_span is not None:
+        surfaces.append(finding.target_span.text)
+    for candidate in finding.candidates:
+        surfaces.append(candidate.zh)
+        surfaces.append(candidate.en)
+    for surface in surfaces:
+        stripped = surface.strip()
+        if not stripped:
+            continue
+        if stripped.casefold() in HOMOGRAPH_ENGLISH_WORDS or is_homograph_risk_surface(
+            stripped
+        ):
+            return True
+    return False
+
+
+def _is_verified_unambiguous_term_sense(
+    item: _Placed, base: ReviewReport, direction: str
+) -> bool:
+    """True when ``item`` flags a review-v2 verified non-homograph term span."""
+    matched_verified: list[ReviewFinding] = []
+    for finding in base.findings:
+        src_overlaps = item.source_span is not None and _spans_overlap(
+            item.source_span.start,
+            item.source_span.end,
+            finding.source_span.start,
+            finding.source_span.end,
+        )
+        tgt_overlaps = (
+            item.target_span is not None
+            and finding.target_span is not None
+            and _spans_overlap(
+                item.target_span.start,
+                item.target_span.end,
+                finding.target_span.start,
+                finding.target_span.end,
+            )
+        )
+        if not (src_overlaps or tgt_overlaps):
+            continue
+        if finding.verdict != VERDICT_VERIFIED or finding.target_span is None:
+            return False
+        both_sides_match = (
+            (item.source_span is None or src_overlaps)
+            and (item.target_span is None or tgt_overlaps)
+        )
+        if not both_sides_match:
+            continue
+        if (
+            item.suggestion_span is not None
+            and not _spans_overlap(
+                item.suggestion_span.start,
+                item.suggestion_span.end,
+                finding.target_span.start,
+                finding.target_span.end,
+            )
+        ):
+            return False
+        matched_verified.append(finding)
+
+    if not matched_verified:
+        return False
+    return not any(
+        _is_homograph_or_ambiguous_finding(finding, direction)
+        for finding in matched_verified
+    )
+
+
+def _filter_placed_issues(
+    placed: Sequence[_Placed],
+    job: SemanticReviewJob,
+    base: ReviewReport,
+    *,
+    allowed_categories: Sequence[str] | None = None,
+    attribution_candidate: AttributionCandidate | None = None,
+    attribution_checked: bool = False,
+) -> list[_Placed]:
+    """Apply deterministic Layer 1 denoising and Layer 2 category narrowing."""
+    allowed_set = None if allowed_categories is None else frozenset(allowed_categories)
+    kept: list[_Placed] = []
+    has_l1_numeric_warning: bool | None = None
+    has_attribution: bool | None = (
+        attribution_candidate is not None if attribution_checked else None
+    )
+
+    for item in placed:
+        category = item.issue.category
+        if allowed_set is not None and category not in allowed_set:
+            continue
+        if category == "quantity_change":
+            if has_l1_numeric_warning is None:
+                structure_report = check_segment_structure(job.source, job.target)
+                has_l1_numeric_warning = any(
+                    finding.rule_id in _NUMERIC_STRUCTURE_RULES
+                    for finding in structure_report.findings
+                )
+            if has_attribution is None:
+                has_attribution = (
+                    detect_attribution_candidates(job.source, job.target) is not None
+                )
+            if not has_l1_numeric_warning and not has_attribution:
+                continue
+        elif category == "term_sense":
+            if _is_verified_unambiguous_term_sense(item, base, job.direction):
+                continue
+        kept.append(item)
+    return kept
+
+
+# --------------------------------------------------------------------------
 # Term effect
 # --------------------------------------------------------------------------
 
@@ -669,6 +951,7 @@ async def review_segment(
     complete: ChatComplete,
     term_reviewer: TermReviewer,
     offload: Offload | None = None,
+    mode: str | None = None,
 ) -> SemanticReviewResult:
     """Review one paired segment with at most one model call.
 
@@ -676,6 +959,7 @@ async def review_segment(
     failures; the caller maps them to its error codes. Blank or malformed
     model output is not an error here: it is a ``not_reviewed`` response.
     """
+    active_mode = resolve_review_mode(mode)
     # review-v2 refuses an empty side; a single space has no mentions and no
     # forms, so the facts for an empty side are what they should be: none on
     # the source side, "not found" on the translation side.
@@ -693,7 +977,32 @@ async def review_segment(
         )
         return SemanticReviewResult(fitted, model_calls=0, parsed_issues=0, dropped_unanchored=0)
 
-    messages = build_messages(job, term_facts(base, job.source, job.direction))
+    trigger_plan: TargetedTriggerPlan | None = None
+    allowed_categories: tuple[str, ...] | None = None
+    attribution_override: bool | None = None
+    if active_mode == SEMANTIC_MODE_TARGETED:
+        trigger_plan = evaluate_targeted_triggers(job, base)
+        if not trigger_plan.allowed_categories:
+            fitted = contract.build_response(
+                request_id=request_id,
+                source=job.source,
+                target=job.target,
+                term_basis=basis,
+                issues=(),
+            )
+            return SemanticReviewResult(
+                fitted, model_calls=0, parsed_issues=0, dropped_unanchored=0
+            )
+        allowed_categories = trigger_plan.allowed_categories
+        if trigger_plan.attribution_candidate is not None:
+            attribution_override = True
+
+    messages = build_messages(
+        job,
+        term_facts(base, job.source, job.direction),
+        attribution_hints=attribution_override,
+        allowed_categories=allowed_categories,
+    )
     try:
         content = await complete(messages)
         parsed = parse_model_output(content)
@@ -720,8 +1029,18 @@ async def review_segment(
             dropped += 1
         else:
             placed.append(item)
+    filtered = _filter_placed_issues(
+        placed,
+        job,
+        base,
+        allowed_categories=allowed_categories,
+        attribution_candidate=(
+            None if trigger_plan is None else trigger_plan.attribution_candidate
+        ),
+        attribution_checked=trigger_plan is not None,
+    )
     anchored = await _run_blocking(
-        offload, _anchored_issues, placed, base, term_reviewer, job
+        offload, _anchored_issues, filtered, base, term_reviewer, job
     )
     fitted = contract.build_response(
         request_id=request_id,
@@ -730,6 +1049,7 @@ async def review_segment(
         term_basis=basis,
         issues=anchored,
         dropped_unanchored=dropped,
+        allowed_categories=allowed_categories,
     )
     return SemanticReviewResult(
         fitted, model_calls=1, parsed_issues=len(parsed), dropped_unanchored=dropped

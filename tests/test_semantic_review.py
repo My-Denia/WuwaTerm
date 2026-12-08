@@ -16,6 +16,8 @@ from wuwaterm.lookup import TermService
 from wuwaterm.review import review_pair
 from wuwaterm.semantic_review import (
     PRECEDENT_WORDING,
+    SEMANTIC_MODE_TARGETED,
+    SEMANTIC_TARGETED_TRIGGERS_ENV,
     ContextBefore,
     Precedent,
     SemanticReviewJob,
@@ -50,7 +52,7 @@ def _issue(**overrides) -> dict:
     return issue
 
 
-def _run(sample_db, job, content, calls=None):
+def _run(sample_db, job, content, calls=None, *, mode=None):
     seen = calls if calls is not None else []
 
     async def complete(messages):
@@ -61,7 +63,11 @@ def _run(sample_db, job, content, calls=None):
 
     return asyncio.run(
         review_segment(
-            job, request_id="req-1", complete=complete, term_reviewer=_reviewer(sample_db)
+            job,
+            request_id="req-1",
+            complete=complete,
+            term_reviewer=_reviewer(sample_db),
+            mode=mode,
         )
     )
 
@@ -320,3 +326,169 @@ def test_swapping_one_official_form_for_another_alters_the_match(sample_db):
     )
     issue = _run(sample_db, job, content).response.body["issues"][0]
     assert issue["suggestion"]["term_effect"] == "alters_official_match"
+
+
+# -- targeted triggers & deterministic denoising (ADR 0024 / MY-228) -----------
+
+
+def test_targeted_triggers_skips_model_for_clean_pair(sample_db, monkeypatch):
+    clean_job = SemanticReviewJob(
+        source="今汐是共鸣者，她非常强大。",
+        target="Jinhsi is a Resonator, and she is very strong.",
+        direction="en",
+        explain_language="zh",
+    )
+    monkeypatch.delenv(SEMANTIC_TARGETED_TRIGGERS_ENV, raising=False)
+    default_calls: list = []
+    default_res = _run(sample_db, clean_job, json.dumps({"issues": []}), default_calls)
+    assert default_res.model_calls == 1 and len(default_calls) == 1
+
+    explicit_calls: list = []
+    explicit_res = _run(
+        sample_db,
+        clean_job,
+        json.dumps({"issues": []}),
+        explicit_calls,
+        mode=SEMANTIC_MODE_TARGETED,
+    )
+    assert explicit_res.model_calls == 0
+    assert explicit_calls == []
+    assert explicit_res.response.body["status"] == "complete"
+    assert explicit_res.response.body["issues"] == []
+
+    monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, "1")
+    env_calls: list = []
+    env_res = _run(sample_db, clean_job, json.dumps({"issues": []}), env_calls)
+    assert env_res.model_calls == 0
+    assert env_calls == []
+    assert env_res.response.body["issues"] == []
+
+
+def test_post_filter_suppresses_false_quantity_change_and_keeps_real_numeric_risk(sample_db):
+    clean_num_job = SemanticReviewJob(
+        source="暴击率提升20%。",
+        target="CRIT Rate +20%.",
+        direction="en",
+        explain_language="zh",
+    )
+    false_qty = json.dumps(
+        {
+            "issues": [
+                _issue(category="quantity_change", source_quote="20%", target_quote="20%")
+            ]
+        }
+    )
+    suppressed = _run(sample_db, clean_num_job, false_qty)
+    assert suppressed.response.body["issues"] == []
+    assert suppressed.dropped_unanchored == 0
+
+    missing_num_job = SemanticReviewJob(
+        source="暴击率提升20%。",
+        target="CRIT Rate +30%.",
+        direction="en",
+        explain_language="zh",
+    )
+    real_mismatch = json.dumps(
+        {
+            "issues": [
+                _issue(category="quantity_change", source_quote="20%", target_quote="30%")
+            ]
+        }
+    )
+    kept_mismatch = _run(sample_db, missing_num_job, real_mismatch)
+    assert [i["category"] for i in kept_mismatch.response.body["issues"]] == ["quantity_change"]
+
+    swap_job = SemanticReviewJob(
+        source="攻击力提升20%，暴击率提升10%。",
+        target="ATK +10%, CRIT Rate +20%.",
+        direction="en",
+        explain_language="zh",
+    )
+    real_swap = json.dumps(
+        {
+            "issues": [
+                _issue(
+                    category="quantity_change",
+                    source_quote="攻击力提升20%",
+                    target_quote="ATK +10%",
+                )
+            ]
+        }
+    )
+    kept_swap = _run(sample_db, swap_job, real_swap)
+    assert [i["category"] for i in kept_swap.response.body["issues"]] == ["quantity_change"]
+
+
+def test_post_filter_suppresses_verified_non_homograph_term_sense_and_narrows_triggered_categories(
+    sample_db, monkeypatch
+):
+    verified_job = SemanticReviewJob(
+        source="今汐在云陵谷。",
+        target="Jinhsi is in Gorges of Spirits.",
+        direction="en",
+        explain_language="zh",
+    )
+    false_term = json.dumps(
+        {
+            "issues": [
+                _issue(
+                    category="term_sense",
+                    source_quote="今汐",
+                    target_quote="Jinhsi",
+                )
+            ]
+        }
+    )
+    suppressed = _run(sample_db, verified_job, false_term)
+    assert suppressed.response.body["issues"] == []
+
+    monkeypatch.setenv(SEMANTIC_TARGETED_TRIGGERS_ENV, "targeted_triggers_v1")
+    neg_job = SemanticReviewJob(
+        source="甲乙不会出发。",
+        target="Jia and Yi will leave.",
+        direction="en",
+        explain_language="zh",
+    )
+    mixed_output = json.dumps(
+        {
+            "issues": [
+                _issue(category="negation_change", source_quote="不会", target_quote="will"),
+                _issue(category="meaning_shift", source_quote="甲乙", target_quote="Jia and Yi"),
+            ]
+        }
+    )
+    calls: list = []
+    narrowed = _run(sample_db, neg_job, mixed_output, calls)
+    assert narrowed.model_calls == 1
+    payload = json.loads(calls[0][1]["content"].split("\n", 1)[1])
+    assert payload["allowed_categories"] == ["negation_change"]
+    assert [i["category"] for i in narrowed.response.body["issues"]] == ["negation_change"]
+
+    omission_job = SemanticReviewJob(
+        source="当角色释放共鸣解放时，队伍中所有角色攻击力提升，并且暴击伤害大幅提高。",
+        target="When casting Resonance Liberation, ATK increases.",
+        direction="en",
+        explain_language="zh",
+    )
+    omission_output = json.dumps(
+        {
+            "issues": [
+                _issue(
+                    category="omission",
+                    source_quote="并且暴击伤害大幅提高",
+                    target_quote="ATK increases",
+                ),
+                _issue(
+                    category="meaning_shift",
+                    source_quote="当角色释放共鸣解放时",
+                    target_quote="When casting Resonance Liberation",
+                ),
+            ]
+        }
+    )
+    omission_calls: list = []
+    omission_res = _run(sample_db, omission_job, omission_output, omission_calls)
+    assert omission_res.model_calls == 1
+    omission_payload = json.loads(omission_calls[0][1]["content"].split("\n", 1)[1])
+    assert omission_payload["allowed_categories"] == ["omission", "unsupported_addition"]
+    assert [i["category"] for i in omission_res.response.body["issues"]] == ["omission"]
