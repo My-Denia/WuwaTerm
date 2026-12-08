@@ -197,7 +197,7 @@ def test_hints_require_the_official_row_and_never_enter_the_hard_lock_path(tmp_p
     )
 
 
-@pytest.mark.parametrize("mode", ["sync", "async_context", "protected", "async_protected"])
+@pytest.mark.parametrize("mode", ["async", "async_context", "async_protected"])
 def test_actual_request_contains_exact_ranges_after_placeholders(tmp_path, monkeypatch, mode):
     bodies = []
 
@@ -229,8 +229,13 @@ def test_actual_request_contains_exact_ranges_after_placeholders(tmp_path, monke
     )
     translator = _translator(tmp_path, extra=(hard_term,), transport=transport)
     text = "固定字词，切换角色触发变奏入场。"
-    if mode == "sync":
-        translator.translate(text)
+    if mode == "async":
+
+        async def translate_plain():
+            await translator.translate_async(text)
+            await translator._close_llm_client()
+
+        asyncio.run(translate_plain())
     elif mode == "async_context":
 
         async def translate_context():
@@ -244,20 +249,17 @@ def test_actual_request_contains_exact_ranges_after_placeholders(tmp_path, monke
             ("固定字词，切换角色", "触发变奏入场", "。"),
             (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
         )
-        if mode == "protected":
-            translator.translate_protected(protected)
-        else:
 
-            async def translate_protected():
-                await translator.translate_protected_async(protected)
-                await translator._close_llm_client()
+        async def translate_protected():
+            await translator.translate_protected_async(protected)
+            await translator._close_llm_client()
 
-            asyncio.run(translate_protected())
+        asyncio.run(translate_protected())
 
     assert len(bodies) == 1
     user, scoped_lines = _scoped_section(bodies[0])
     assert "__WUWA_TERM_" in user
-    if mode in {"protected", "async_protected"}:
+    if mode == "async_protected":
         assert "__WUWA_HTML_" in user
     assert len(scoped_lines) == 1
     assert scoped_lines[0].startswith("变奏 = Intro Skill (core_term) — ONLY at: ")

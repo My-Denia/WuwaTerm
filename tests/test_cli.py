@@ -203,3 +203,14 @@ raise SystemExit(main(sys.argv[1:]))
     bot = run_cli("bot")
     assert bot.returncode == 64
     assert "WuwaTerm-Telegram" in bot.stderr
+
+
+def test_cli_sentence_and_lookup_fallback_use_async_translator(monkeypatch, sample_db, capsys):
+    for var in ("WUWATERM_OPENAI_BASE_URL", "OPENAI_BASE_URL", "WUWATERM_OPENAI_API_KEY", "OPENAI_API_KEY", "WUWATERM_OPENAI_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+
+    assert main(["sentence", "今汐装备了声骸", "--db", str(sample_db)]) == 0
+    assert capsys.readouterr().out.strip() == "Jinhsi装备了Echo"
+
+    assert main(["lookup", "今汐装备了声骸", "--db", str(sample_db)]) == 0
+    assert capsys.readouterr().out.strip() == "Jinhsi装备了Echo"

@@ -142,10 +142,9 @@ def test_protocol_candidate_still_fails_closed_without_retry(monkeypatch, sample
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("to_chinese,html_mode", [(True, False), (False, False), (True, True), (False, True)])
 def test_public_translation_entries_preserve_default_payloads(
-    monkeypatch, sample_db, sync, to_chinese, html_mode,
+    monkeypatch, sample_db, to_chinese, html_mode,
 ):
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-only")
@@ -158,7 +157,7 @@ def test_public_translation_entries_preserve_default_payloads(
         payloads.append(payload)
         return httpx.Response(200, json={"choices": [{"message": {"content": payload["messages"][1]["content"]}}]})
 
-    # Only the external HTTP boundary is replaced, including the sync-created client.
+    # Only the external HTTP boundary is replaced.
     client_type = httpx.AsyncClient
 
     def client(**kwargs):
@@ -170,21 +169,17 @@ def test_public_translation_entries_preserve_default_payloads(
     source = _protected(plain) if html_mode else plain
     for enabled in (False, True):
         translator = SentenceTranslator(sample_db, en_zh_protocol=enabled)
-        if sync:
-            if html_mode:
-                translator.translate_protected(source, to_chinese=to_chinese)
-            else:
-                translator.translate(source, to_chinese=to_chinese)
-        else:
-            async def run():
-                try:
-                    if html_mode:
-                        await translator.translate_protected_async(source, to_chinese=to_chinese)
-                    else:
-                        await translator.translate_async(source, to_chinese=to_chinese)
-                finally:
-                    await translator._close_llm_client()
-            asyncio.run(run())
+
+        async def run():
+            try:
+                if html_mode:
+                    await translator.translate_protected_async(source, to_chinese=to_chinese)
+                else:
+                    await translator.translate_async(source, to_chinese=to_chinese)
+            finally:
+                await translator._close_llm_client()
+
+        asyncio.run(run())
     assert len(payloads) == 2
     before, after = payloads
     if to_chinese and not html_mode:

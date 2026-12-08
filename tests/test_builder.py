@@ -789,12 +789,11 @@ def test_derived_name_rows_never_rewrite_chinese_text_without_a_model(
     _without_model(monkeypatch)
     translator = SentenceTranslator(names_db)
     for sentence in DERIVED_NAME_PROSE:
-        assert translator.translate(sentence) == sentence
         assert asyncio.run(translator.translate_async(sentence)) == sentence
     # The material still owns its span, so 核心 inside it is not locked alone.
-    assert translator.translate("今天去刷能源核心。") == "今天去刷能源核心。"
+    assert asyncio.run(translator.translate_async("今天去刷能源核心。")) == "今天去刷能源核心。"
     # Nor is a line that starts like a speaker prefix rewritten.
-    assert translator.translate("教学楼：门口集合。") == "教学楼:门口集合。"
+    assert asyncio.run(translator.translate_async("教学楼：门口集合。")) == "教学楼:门口集合。"
 
 
 def test_rows_main_already_had_still_lock_without_a_model(monkeypatch, names_db):
@@ -804,15 +803,18 @@ def test_rows_main_already_had_still_lock_without_a_model(monkeypatch, names_db)
 
     _without_model(monkeypatch)
     translator = SentenceTranslator(names_db)
-    assert translator.translate("明天去泊金港。") == "明天去Gold's Landing。"
-    assert translator.translate("泊金港：晴。") == "Gold's Landing: 晴。"
-    assert translator.translate("先刷初级能源核心。") == "先刷Basic Energy Core。"
-    assert translator.translate("核心很重要。") == "Core很重要。"
+    assert asyncio.run(translator.translate_async("明天去泊金港。")) == "明天去Gold's Landing。"
+    assert asyncio.run(translator.translate_async("泊金港：晴。")) == "Gold's Landing: 晴。"
+    assert asyncio.run(translator.translate_async("先刷初级能源核心。")) == "先刷Basic Energy Core。"
+    assert asyncio.run(translator.translate_async("核心很重要。")) == "Core很重要。"
     assert (
-        translator.translate("Meet me at Academia Hall.", to_chinese=True)
+        asyncio.run(translator.translate_async("Meet me at Academia Hall.", to_chinese=True))
         == "Meet me at 教学楼."
     )
-    assert translator.translate("Farm Energy Cores.", to_chinese=True) == "Farm 能源核心."
+    assert (
+        asyncio.run(translator.translate_async("Farm Energy Cores.", to_chinese=True))
+        == "Farm 能源核心."
+    )
 
 
 def test_derived_name_rows_reach_the_zh_en_model_as_references(monkeypatch, names_db):
@@ -1245,8 +1247,8 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
         assert rows_by_key[(f"BinData/{config_file}", zh, en)] == expected_category
         if reference_only:
             assert zh in ref_only and en in ref_only
-            assert translator.translate(f"Welcome to {en}.", to_chinese=True) == f"Welcome to {en}."
-            assert translator.translate(f"欢迎来到{zh}。", to_chinese=False) == f"欢迎来到{zh}。"
+            assert asyncio.run(translator.translate_async(f"Welcome to {en}.", to_chinese=True)) == f"Welcome to {en}."
+            assert asyncio.run(translator.translate_async(f"欢迎来到{zh}。", to_chinese=False)) == f"欢迎来到{zh}。"
             if en not in en_exc:
                 locked_en = translator._lock_terms_with_references(
                     translator.prepare_text(f"Welcome to {en}."), to_chinese=True
@@ -1262,4 +1264,4 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
         else:
             assert zh not in ref_only and en not in ref_only
             if en not in en_exc:
-                assert translator.translate(f"Use {en} now.", to_chinese=True) == f"Use {zh} now."
+                assert asyncio.run(translator.translate_async(f"Use {en} now.", to_chinese=True)) == f"Use {zh} now."

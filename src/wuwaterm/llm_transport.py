@@ -366,8 +366,8 @@ def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
             "omit uses the provider default and does not disable thinking",
             parameter,
         )
-        # Keep the notice and reason: the sync application classifies the
-        # returned notice, while async callers receive the safe diagnostic.
+        # Keep the notice and reason so callers receive both the safe
+        # diagnostic and the user-facing notice.
         return LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="http",

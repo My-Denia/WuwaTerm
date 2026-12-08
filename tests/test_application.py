@@ -52,7 +52,6 @@ from wuwaterm.application import (
     review_pair,
     service_metadata,
     split_plain_text,
-    translate_request,
     translate_request_async,
 )
 from wuwaterm.db import connect
@@ -349,13 +348,10 @@ def test_llm_failure_diagnostics_redaction_and_precedence(monkeypatch, caplog, s
     assert out3.error_code == ERROR_LLM_BUDGET_EXHAUSTED and out3.llm_failure.reason == "unknown"
 
 
-def test_error_code_for_llm_reason_and_sync_match(sample_db):
+def test_error_code_for_llm_reason():
     assert error_code_for_llm_reason("budget") == ERROR_LLM_BUDGET_EXHAUSTED
     for reason in ("timeout", "connect", "http", "rate_limit", None):
         assert error_code_for_llm_reason(reason) == ERROR_LLM_UNAVAILABLE
-    service, translator = build_pair(sample_db)
-    outcome = translate_request(service, translator, TranslationJob(text="声骸"))
-    assert outcome.kind == KIND_EXACT and outcome.text == "Echo"
 
 
 # --------------------------------------------------------------------------
@@ -417,18 +413,6 @@ def test_split_plain_text_contracts():
 def test_split_plain_text_is_never_empty_for_non_empty_input(text: str):
     chunks = split_plain_text(text, limit=10)
     assert chunks and all(len(c) <= 10 for c in chunks)
-
-
-def test_sync_pipeline_separates_budget_exhaustion_from_unavailability(monkeypatch, sample_db):
-    service, translator = build_pair(sample_db)
-    enable_llm_env(monkeypatch)
-    for reason, notice, code in (
-        ("budget", BUDGET_EXHAUSTED_NOTICE, ERROR_LLM_BUDGET_EXHAUSTED),
-        ("upstream", TRANSLATION_UNAVAILABLE_NOTICE, ERROR_LLM_UNAVAILABLE),
-    ):
-        monkeypatch.setattr("wuwaterm.sentence._call_llm", lambda *_a, r=reason, n=notice, **_kw: (_ for _ in ()).throw(LLMTranslationError(n, reason=r)))
-        out = translate_request(service, translator, TranslationJob(text="一个需要翻译的句子。"))
-        assert out.kind == KIND_ERROR and out.error_code == code
 
 
 def test_lookup_terms_exact_fuzzy_and_category_order(sample_db):

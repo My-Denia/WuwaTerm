@@ -136,15 +136,6 @@ def test_neutral_public_path_uses_visible_context_and_preserves_structure(sample
     assert "Opaque placeholders represent source structure" in payload["messages"][0]["content"]
 
 
-def test_synchronous_public_path_uses_the_real_model_request(sample_db, model_server):
-    translator = build_translator(sample_db)
-    source = ProtectedText(("Use ", "Echo", " now."), (ProtectedStructure("["), ProtectedStructure("]")))
-    assert translator.translate_protected(source, to_chinese=True).render() == "Use [声骸] now."
-    bold = ProtectedText(("", "椿", " joins."), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
-    assert translator.translate_protected(bold).render() == "<b>Camellya</b> joins."
-    assert len(model_server.requests) == 2
-
-
 @pytest.mark.parametrize(
     ("source", "to_chinese", "expected"),
     [
