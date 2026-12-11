@@ -21,6 +21,13 @@ does not distribute generated game data or generated SQLite databases.
   `translate_async`, and advance `contracts/telegram-ref.txt` to
   `2c55657e262107b8a6134bccb82da211635555b6` (after Telegram PR #63 dropped
   its unused `translate_request` probe).
+- Record Telegram `0.10.0` in `contracts/products.json` and advance
+  `contracts/telegram-ref.txt` to
+  `8a6432c85b5bb7dab23268a55040ae962d7eb594`: the image now defaults
+  `WUWATERM_STATE_DIR=/app/state` (Core `setup.sh --with-telegram` already
+  writes that value and mounts it), the accepted Core version range is defined
+  only in Telegram's `pyproject.toml`, and `core-lock.json` still pins
+  Core `0.20.0`.
 
 ## 0.20.0 - 2026-12-09
 

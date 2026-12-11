@@ -226,6 +226,7 @@ one of its modules, so the check is the adapter's list, not a second copy of it.
 With that revision checked out at `WUWATERM_TELEGRAM_ROOT`, run:
 
 ```sh
+python -m pip install --no-deps -e /path/to/telegram
 WUWATERM_TELEGRAM_ROOT=/path/to/telegram python -m pytest -m cross_component tests/test_telegram_contract.py
 ```
 
