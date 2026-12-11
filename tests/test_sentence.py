@@ -1599,13 +1599,13 @@ def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db)
     ],
 )
 def test_regrouping_restores_only_the_blank_lines_of_the_source_layout(source, answer, expected):
-    from wuwaterm.review import _paragraph_ranges
     from wuwaterm.sentence import _regroup_lines_into_source_paragraphs
+    from wuwaterm.text_spans import paragraph_ranges
 
     out = _regroup_lines_into_source_paragraphs(source, answer)
     assert out == expected
     if out != answer:
-        assert len(_paragraph_ranges(out)) == len(_paragraph_ranges(source))
+        assert len(paragraph_ranges(out)) == len(paragraph_ranges(source))
         assert [[line.strip() for line in t.split("\n") if line.strip()] for t in (out, answer)] == [
             [line.strip() for line in answer.split("\n") if line.strip()]
         ] * 2

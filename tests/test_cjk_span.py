@@ -90,7 +90,7 @@ def test_lexicon_is_the_pinned_jieba_slice():
         assert word in _WORDS
     payload = json.dumps(
         [
-            "wuwaterm-cjk-matcher-v11",
+            "wuwaterm-cjk-matcher-v12",
             JIEBA_COMMIT,
             LEXICON_FILTER,
             sorted(_WORDS),
@@ -326,7 +326,7 @@ def test_lexicon_is_loaded_lazily_on_first_use():
 import wuwaterm.cjk_span as cjk_span
 
 assert "_WORDS" not in cjk_span.__dict__
-assert cjk_span.MATCHER_REVISION == "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664"
+assert cjk_span.MATCHER_REVISION == "475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3"
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
 assert "_WORDS" in cjk_span.__dict__
 assert len(cjk_span._WORDS) == cjk_span.LEXICON_COUNT

@@ -135,6 +135,15 @@ and a resolution may now name it. A review that does not ask for the feature
 gives the v10 report, but the same request can now give a different report, so
 stored resolution contexts and saved manuscript segment results carrying v10
 go stale by the existing freshness rule and are re-reviewed.
+
+wuwaterm-cjk-matcher-v12 changes no matcher input. Every matcher function, the
+lexicon slice and the single-character name sets are the v11 ones. review-v2
+without alignments now also pairs paragraphs when the paragraph counts differ
+only because the target moved blank lines over the same non-empty lines (the
+pair structural_checks.check_paragraph_structure calls regroupable), so the
+same input can give a different report, and stored resolution contexts and
+saved manuscript segment results carrying v11 go stale by the existing
+freshness rule and are re-reviewed.
 """
 
 from __future__ import annotations
@@ -415,4 +424,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return False
 
 
-MATCHER_REVISION = "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664"
+MATCHER_REVISION = "475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3"

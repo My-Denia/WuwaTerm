@@ -5,6 +5,18 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Review-v2 without alignments now also maps term mentions when the target's
+  paragraph count differs only because the model added or dropped blank lines
+  over the same non-empty lines (the pair the translation path regroups);
+  regions are offsets into the submitted target. Any other paragraph-count
+  mismatch still maps nothing.
+- The matcher label moves to `wuwaterm-cjk-matcher-v12` (`MATCHER_REVISION =
+  475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3`) with the
+  `v11` matcher inputs, because the same review request can now give a
+  different report: stored `v11` resolution contexts and saved manuscript
+  segment results go stale and are re-reviewed, and `OperationIdentity`
+  hashes change with the revision.
+
 ## 0.21.0 - 2026-12-11
 
 - Paragraph regroup now also covers plain translation without a `context`

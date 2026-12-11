@@ -32,13 +32,14 @@ from wuwaterm.review import (
     ReviewRequestError,
     _allocate_occurrences,
     _matching_size,
-    _paragraph_ranges,
+    _paragraph_pairing,
     _ReviewIndex,
     _review_sentence_ranges_v2,
     _sentence_ranges,
     _sentence_ranges_v2,
 )
 from wuwaterm.sentence import exact_lockable_sources, select_term_spans
+from wuwaterm.text_spans import paragraph_ranges
 
 ROOT = Path(__file__).resolve().parents[1]
 FROZEN = {
@@ -192,8 +193,8 @@ def test_list_markers_no_longer_split_a_sentence(v2_service):
     source = "一、机制\n\n1. 今汐登场。\n\n声骸出现。"
     target = "I. Mechanics\n\n1. Jinhsi appears.\n\nAn Echo appears."
     assert len(_review_sentence_ranges_v2(source)) == len(_review_sentence_ranges_v2(target)) == 3
-    target_paragraphs = _paragraph_ranges(target)
-    assert len(_paragraph_ranges(source)) == len(target_paragraphs) == 3
+    target_paragraphs = paragraph_ranges(target)
+    assert len(paragraph_ranges(source)) == len(target_paragraphs) == 3
 
     report = _pair(v2_service, source, target)
     assert [item.verdict for item in report.findings] == [VERDICT_VERIFIED, VERDICT_VERIFIED]
@@ -220,7 +221,7 @@ def test_form_found_only_in_another_paragraph_is_not_credited(v2_service, source
 def test_unequal_paragraph_counts_and_guarded_shortage(v2_service):
     source, target = "今汐登场。\n\n声骸出现。", "Jinhsi appears. An Echo appears. Truly."
     _differing_counts(source, target)
-    assert len(_paragraph_ranges(source)) != len(_paragraph_ranges(target))
+    assert len(paragraph_ranges(source)) != len(paragraph_ranges(target))
     report = _pair(v2_service, source, target)
     assert [f.verdict for f in report.findings] == [VERDICT_NOT_EVALUATED] * 2
     assert [f.reason for f in report.findings] == [REASON_NO_TARGET_REGION] * 2
@@ -234,6 +235,30 @@ def test_unequal_paragraph_counts_and_guarded_shortage(v2_service):
     assert all(f.verdict == VERDICT_NOT_EVALUATED and f.reason == REASON_AMBIGUOUS_REPEAT for f in resolved.findings)
     equal = _v2(v2_service, "repeat-shortage")
     assert all(f.verdict == VERDICT_NOT_EVALUATED and f.reason == REASON_AMBIGUOUS_REPEAT for f in equal.findings)
+
+
+def test_regroupable_paragraph_mismatch_maps_mentions_on_original_target_offsets(v2_service):
+    # The model turned the single newline before the last line into a blank
+    # line, so the target has three paragraphs to the source's two while every
+    # non-empty line is still there. The extra sentence in the first target
+    # line only makes the sentence counts differ, which is what sends review
+    # down the paragraph-pairing path at all.
+    source = "今汐登场。\n\n声骸出现。\n夜色降临。"
+    target = "Jinhsi appears. Truly.\n\nAn Echo appears.\n\nThe night falls."
+    assert len(paragraph_ranges(source)) == 2
+    assert len(paragraph_ranges(target)) == 3
+    _differing_counts(source, target)
+
+    alignments, _guarded = _paragraph_pairing(source, target)
+    assert [target[a.target.start : a.target.end] for a in alignments if a.target is not None] == [
+        "Jinhsi appears. Truly.",
+        "An Echo appears.\n\n",
+        "The night falls.",
+    ]
+
+    report = _pair(v2_service, source, target)
+    assert [f.verdict for f in report.findings] == [VERDICT_VERIFIED, VERDICT_VERIFIED]
+    assert all(f.reason is None for f in report.findings)
 
 
 def test_guarded_mentions_compete_for_an_inflected_occurrence(tmp_path, v2_service):
@@ -344,7 +369,7 @@ def test_occurrence_matrix(tmp_path, path, case, source, target, equal, guarded,
     if path == "guarded":
         source, target = "一、" + source + "机制。", "I. " + target
         _differing_counts(source, target)
-        assert len(_paragraph_ranges(source)) == len(_paragraph_ranges(target))
+        assert len(paragraph_ranges(source)) == len(paragraph_ranges(target))
         expected = guarded or equal
     else:
         assert len(_review_sentence_ranges_v2(source)) == len(_review_sentence_ranges_v2(target))
