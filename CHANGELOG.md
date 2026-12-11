@@ -16,6 +16,13 @@ does not distribute generated game data or generated SQLite databases.
   different report: stored `v11` resolution contexts and saved manuscript
   segment results go stale and are re-reviewed, and `OperationIdentity`
   hashes change with the revision.
+- Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
+  specs do not register, so names come from the game rather than a model
+  guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /
+  New Federation, 寒尽觉春生 / Thawborn Renewal, 梦构狐像 / Dream Fox Statue,
+  衍世千瓣 / Thousandfold Petals and 回音频段 / Waveband (previously read as
+  the substring 回音). Upgrading needs a full update that rebuilds `terms.db`
+  and `knowledge.db`, not `--runtime-only`.
 
 ## 0.21.0 - 2026-12-11
 
