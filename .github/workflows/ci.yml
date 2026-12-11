@@ -394,6 +394,7 @@ jobs:
           telegram_version=$(grep -m1 '^python-telegram-bot==' telegram/requirements.lock | cut -d= -f3 | cut -d' ' -f1)
           [[ "$telegram_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           python -m pip install "python-telegram-bot==$telegram_version"
+          python -m pip install --no-deps -e telegram
       - if: steps.telegram.outputs.present == 'true'
         run: python -m pytest -m cross_component tests/test_telegram_contract.py
         env:
