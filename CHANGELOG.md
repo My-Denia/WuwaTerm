@@ -13,9 +13,10 @@ does not distribute generated game data or generated SQLite databases.
   line comes back as a single newline. The protected path regroups the
   placeholder form before structure is restored; structures are what the
   adapter supplies (Telegram: tags and entities), so text inside a
-  `<pre>` block counts as ordinary lines. The source's own whitespace
-  between paragraphs is kept as-is, so consecutive blank lines in a
-  protected source are not collapsed. An answer whose line count differs
+  `<pre>` block counts as ordinary lines. The source's blank lines
+  between paragraphs are kept as-is (not the indentation or trailing
+  spaces around them), so consecutive blank lines in a protected source
+  are not collapsed. An answer whose line count differs
   is returned unchanged, and neither path gets a repair retry (no extra
   model call).
 - Plain translation now sends paragraph blank lines to the model instead of

@@ -1770,8 +1770,8 @@ def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db)
         # A protected source is not normalized: its consecutive blank lines
         # between paragraphs survive regrouping instead of collapsing to one.
         (
-            "第一段\n\n\n第二段第一行\n第二段第二行",
-            "第一段\n\n\n第二段第一行\n第二段第二行",
+            "第一段\n\n\n　　第二段第一行\n第二段第二行",
+            "第一段\n\n\n　　第二段第一行\n第二段第二行",
         ),
     ],
 )
