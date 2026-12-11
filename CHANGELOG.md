@@ -6,7 +6,8 @@ does not distribute generated game data or generated SQLite databases.
 ## Unreleased
 
 - Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
-  re-export): they only served the offline evaluation scripts retired in #415
+  re-export), plus the `TranslationPlan`/`TranslationRequestSpec` fields that
+  only fed it: they only served the offline evaluation scripts retired in #415
   and had no production caller; `RequestIdentity` and the translation cache key
   carry the production identity now.
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and

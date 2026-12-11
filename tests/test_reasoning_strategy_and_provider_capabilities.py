@@ -400,7 +400,6 @@ def test_ambiguous_encore_contexts_provide_non_locking_candidates_and_escalate_e
             locks=(),
             references=(TermReference("encore", "安可", "Encore", "resonator"),),
             to_chinese=True,
-            dictionary_identity=plan_b2.dictionary_identity,
         )
         meta_b2 = explicit_candidate_plan.term_planning_metadata()
         assert meta_b2.has_ambiguous_candidates is True and meta_b2.guidance_mode == "contextual_candidates" and meta_b2.lock_candidate_collisions == ()

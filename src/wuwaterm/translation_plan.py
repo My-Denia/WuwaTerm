@@ -27,7 +27,6 @@ from typing import Any, Literal, Protocol
 
 from . import llm_transport
 from . import request_trace
-from .cjk_span import MATCHER_REVISION
 from .document_anchor import bounded_anchor_fields
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
@@ -1730,8 +1729,6 @@ class TranslationPlan:
     to_chinese: bool
     html_mode: bool = False
     context: TranslationContextProtocol | None = None
-    dictionary_identity: str | None = None
-    matcher_revision: str = MATCHER_REVISION
     prompt_templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES
     # Ambiguous one-character mentions recorded by term preparation. They are
     # rendered only under ``ambiguous_mention_exposure="scoped_alternative"``

@@ -226,7 +226,7 @@ def _default_path_snapshot(sample_db, monkeypatch) -> dict[str, object]:
         elif ctx == "empty":
             context = TranslationContext()
         exact, plan = translator.plan_translation(
-            text, to_chinese=to_chinese, context=context, dictionary_identity="fixture"
+            text, to_chinese=to_chinese, context=context
         )
         assert exact is None and plan is not None, name
         spec = translator.build_request_spec(plan, policy=policy, model="fixture")
@@ -492,7 +492,6 @@ def _plan(text: str, prepared: PreparedTerms, *, to_chinese: bool = False, conte
         references=prepared.references,
         to_chinese=to_chinese,
         context=context,
-        dictionary_identity="fixture",
         ambiguous=prepared.ambiguous,
     )
 

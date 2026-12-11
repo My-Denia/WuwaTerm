@@ -233,7 +233,6 @@ def test_default_empty_domain_knowledge_keeps_prompt_and_request_identity_byte_i
         locks=(),
         references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
         to_chinese=False,
-        dictionary_identity="dict-rev-1",
     )
     base_plan = TranslationPlan(context=before, **shared)
     explicit_empty_plan = TranslationPlan(

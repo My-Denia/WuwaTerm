@@ -473,6 +473,44 @@ def test_cache_key_dimensions_and_privacy_invariants(
     )
 
 
+def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    source = "今汐在测试缓存键。"
+    prepared = translator.prepare_text(source)
+
+    def key() -> str:
+        return build_translation_cache_key(
+            translator,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        )
+
+    base_key = key()
+
+    # A new terms.db revision must not reuse translations cached under the old one.
+    original_digest = translator.dictionary_identity_digest
+    monkeypatch.setattr(
+        translator, "dictionary_identity_digest", lambda: "other-dictionary-digest"
+    )
+    assert key() != base_key
+    monkeypatch.setattr(translator, "dictionary_identity_digest", original_digest)
+    assert key() == base_key
+
+    # A matcher label bump must invalidate keys cached under the previous label.
+    monkeypatch.setattr("wuwaterm.translation_cache.MATCHER_REVISION", "0" * 64)
+    assert key() != base_key
+
+
 def test_errors_fallbacks_markup_and_disabled_cache_never_cache(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
