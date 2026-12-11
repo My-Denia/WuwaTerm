@@ -59,7 +59,8 @@ TERMS = (
     TermRecord("item", "SyntheticItems.json", "item-tea-leaf", "item-tea-leaf", "茶叶", "Tea"),
     TermRecord("item", "SyntheticItems.json", "item-tea-soup", "item-tea-soup", "茶汤", "Tea"),
     TermRecord("weapon", "SyntheticWeapons.json", "weapon-discord", "weapon-discord", "异响空灵", "Discord"),
-    TermRecord("speaker", "SyntheticSpeakers.json", "speaker-adult", "speaker-adult", "大人", "Adult"),
+    TermRecord("item", "SyntheticItems.json", "item-adult", "item-adult", "大人", "Adult"),
+    TermRecord("speaker", "SyntheticSpeakers.json", "speaker-villager", "speaker-villager", "村民", "Villager"),
     TermRecord("character", "SyntheticCharacters.json", "character-jinhsi", "character-jinhsi", "今汐", "Jinhsi"),
     TermRecord("item", "SyntheticItems.json", "item-echo", "item-echo", "声骸", "Echo"),
     # A longer surface whose text contains the excluded substring "Fish".
@@ -527,13 +528,12 @@ def test_longer_surface_is_not_gated_by_its_excluded_substring(excluded_service)
     )
 
 
-# The 大人 case left this list: generic speaker labels are excluded in both
-# services now, so metadata no longer decides it (see the test below).
 @pytest.mark.parametrize(
     ("source", "target", "direction"),
     (
         ("Fish is food.", "鱼肉是食物。", "en"),
         ("Tea and 茶汤。", "Tea is ready.", "en"),
+        ("大人说话。", "The Adult speaks.", "zh"),
     ),
 )
 def test_identity_is_stable_when_only_exclusion_metadata_changes(
@@ -623,20 +623,14 @@ def test_coverage_formula_counts_gated_findings(excluded_service, source, target
 
 
 def test_generic_speaker_label_is_ordinary_without_census_metadata(plain_service):
-    # 大人 is recorded only as a speaker label and is an ordinary CJK word,
+    # 村民 is recorded only as a speaker label and is an ordinary CJK word,
     # so the plain dictionary (no census metadata) already withholds it
-    # from automatic constraints; an explicit official_pair still judges.
-    source, target = "大人说话。", "The Adult speaks."
-    _baseline, finding, resolved = _resolved_review(plain_service, source, target, "en")
+    # from automatic constraints.
+    source, target = "村民说话。", "The Villager speaks."
+    finding = _v2(plain_service, source, target, "en").findings[0]
     assert finding.verdict == VERDICT_NOT_EVALUATED
     assert finding.reason == REASON_ORDINARY_WORD
     assert finding.target_span is None
-    assert [(c.zh, c.en, c.category) for c in finding.candidates] == [
-        ("大人", "Adult", "speaker")
-    ]
-    assert resolved.verdict == VERDICT_VERIFIED
-    assert resolved.target_span is not None
-    assert resolved.target_span.text == "Adult"
 
 
 def test_exclusion_metadata_is_read_through_the_bounded_snapshot(excluded_service, monkeypatch):

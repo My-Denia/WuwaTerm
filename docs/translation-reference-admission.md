@@ -116,17 +116,14 @@ stays on the existing derived soft-casing path.
 ## Generic speaker labels are not references
 
 A Chinese surface whose every dictionary record is a `speaker` label and
-which is also an ordinary CJK word (`term_classification.generic_speaker_label_sources`)
-e.g. `视界 = The Eye (speaker)`, `主角`, `公告`, `战士`, `怪物`, `众人`,
-`父母`, `村民` is a generic label, not a name in use: offered as a
+which is also an ordinary CJK word (`term_classification.generic_speaker_label_sources`; e.g. `视界 = The Eye (speaker)`, `主角`, `公告`) is a generic label, not a name in use: offered as a
 reference it teaches the model the label's English, which ordinary prose
 then copies. Both admission paths exclude the same set through that one
 function, `lookup.build_lockable_snapshot` for translation references and
 `review._automatic_term_exclusions_for` for review-v2 automatic
 constraints, so a surface is withheld from the prompt and from review
-together. On the full dictionary (13,073 rows) 347 surfaces qualify;
-47 are already excluded by the official-corpus census, leaving 300 new
-exclusions. A surface any other category also carries (`偃师`) and a
+together. The measured size is in ADR 0017's 2026-12-11 amendment.
+A surface any other category also carries (`偃师`) and a
 speaker name outside the ordinary-word slice stay admitted. Exact
 whole-input lookup still returns the official pair, and the plain-text
 speaker-prefix rewrite is unaffected; the no-model path no longer

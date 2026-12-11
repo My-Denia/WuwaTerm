@@ -830,7 +830,7 @@ def model_reference_candidates(
 ) -> ReferenceCandidates:
     """Keep competing official pairs and soft casing of derived names.
 
-    Exact owners and both exclusion lists still win. Only derived names gain
+    Exact owners and the free-text exclusions still win. Only derived names gain
     additional spellings here; they never enter deterministic locking.
 
     ``pre_exclusion_sources`` carries the pre-exclusion exact surface map so
@@ -1013,8 +1013,9 @@ def soft_casing_reference_index(
 
     Only an established row's own English surface participates: a derived name
     already reaches the model through ``model_reference_candidates``, and a
-    surface in ``excluded`` is one the official-corpus census measured as an
-    ordinary word in free text, so it stays out of every channel as before.
+    surface in ``excluded`` is a free-text exclusion (an official-corpus census
+    ordinary word or a generic speaker label), so it stays out of every channel
+    as before.
     Each surface contributes itself and its bounded plural (``english_plural``
     is the single rule for that), so ``Waveplate`` covers ``waveplates``.
 

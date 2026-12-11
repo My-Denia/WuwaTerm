@@ -644,10 +644,9 @@ def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
     # Census exclusions plus generic speaker labels: the same set the
     # lockable snapshot excludes (lookup.build_lockable_snapshot), so a
     # surface is withheld from the model and from review together.
-    generic = generic_speaker_label_sources(snapshot.entries)
     cache = snapshot.derived_cache
     if cache is None:
-        return _automatic_term_exclusions(snapshot.metadata)[0] | generic
+        return _automatic_term_exclusions(snapshot.metadata)[0] | generic_speaker_label_sources(snapshot.entries)
     key = (
         snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
         snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),
@@ -656,7 +655,7 @@ def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
     if entry is not None and entry[0] == key:
         return entry[1]
     parsed, had_invalid = _automatic_term_exclusions(snapshot.metadata)
-    result = parsed | generic
+    result = parsed | generic_speaker_label_sources(snapshot.entries)
     if not had_invalid:
         with cache.lock:
             cache.auto_exclusions_entry = (key, result)
@@ -686,10 +685,7 @@ def _automatic_term_exclusions(
     evidence — a surface locked at least ten times whose official parallel
     line carried the official form in under one fifth of those lines — so
     automatic term discovery treats such a surface as an ordinary word
-    unless the user says otherwise. Generic speaker labels
-    (``generic_speaker_label_sources`` over the snapshot entries, joined in
-    ``_automatic_term_exclusions_for``) share the resulting exclusion set
-    without census evidence. Each metadata key is read independently: a
+    unless the user says otherwise. Each metadata key is read independently: a
     missing key is the normal state of a database built without it and
     contributes nothing; an invalid
     value is warned about and contributes nothing from that key while the

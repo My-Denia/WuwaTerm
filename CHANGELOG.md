@@ -34,21 +34,14 @@ does not distribute generated game data or generated SQLite databases.
   change with the revision.
 - Generic speaker labels leave translation references and review-v2
   automatic constraints: a Chinese surface recorded only as `speaker` and
-  also an ordinary CJK word (`视界`, `主角`, `公告`, `战士`, `怪物`, `众人`,
-  `父母`, `村民`) is no longer offered as e.g. `视界 = The Eye (speaker)`,
-  so ordinary prose stops copying the label's English. The same category
-  rule (`generic_speaker_label_sources`) feeds both paths; on the full
-  dictionary 347 surfaces qualify, 47 already census-excluded, for 300 net
-  new exclusions. The matcher label moves to `wuwaterm-cjk-matcher-v13`
-  (`MATCHER_REVISION = e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6`)
-  with the `v12` matcher inputs, because the cache key's dictionary
-  identity, template digest and policy do not change with this admission
-  rule: stored `v12` resolution contexts and saved manuscript results go
-  stale and are re-reviewed. Exact whole-input lookup still returns the
-  official pair, and the plain-text speaker-prefix rewrite is unaffected.
-  Two side effects are deliberate: the no-model path (`llm_configured()`
-  false) no longer substitutes these surfaces locally, and an HTML label
-  line such as `视界：` loses its reference hint.
+  also an ordinary CJK word (`视界`, `主角`, `公告`) is no longer offered as
+  e.g. `视界 = The Eye (speaker)` (`generic_speaker_label_sources`). Exact
+  whole-input lookup and the plain-text speaker-prefix rewrite are
+  unchanged; the no-model path no longer substitutes these surfaces and an
+  HTML label line such as `视界：` loses its hint. The matcher label moves
+  to `wuwaterm-cjk-matcher-v13` (`MATCHER_REVISION = e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6`)
+  with the `v12` inputs, so cached translations, stored `v12` resolution
+  contexts and saved manuscript results go stale.
 - Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
   specs do not register, so names come from the game rather than a model
   guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /

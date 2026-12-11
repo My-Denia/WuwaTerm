@@ -146,16 +146,11 @@ def generic_speaker_label_sources(
 
     A surface whose every record is a ``speaker`` label and which is also
     an ordinary CJK word (``视界`` = *The Eye*, ``主角``, ``公告``) is a
-    generic label, not a name the prose is using: offered as a reference
-    it teaches the model the label's English, and review-v2 turns its
-    ordinary uses into terminology findings. Translation references and
-    review-v2 both exclude this set (one shared function); exact
+    generic label, not a name the prose is using. Translation references
+    and review-v2 automatic constraints both exclude this set; exact
     whole-input lookup and the plain-text speaker-prefix rewrite are
-    unaffected. On the full dictionary (13,073 rows) 347 surfaces meet
-    the condition, 47 of them already excluded by the official-corpus
-    census, for a net 300 new exclusions. A surface any other category
-    also carries (``偃师``) and a speaker name outside the ordinary-word
-    slice stay admitted.
+    unaffected. A surface another category also carries (``偃师``) and a
+    speaker name outside the ordinary-word slice stay admitted.
     """
     categories: dict[str, set[str]] = {}
     for entry in entries:
