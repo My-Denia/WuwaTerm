@@ -500,7 +500,7 @@ The 0.8.0 capability checks still apply to this release:
   release reaches that in-process wheel until its own lock is moved and
   released. Telegram `0.10.0` pins the published Core `v0.20.0` wheel (`0.9.0`
   also pinned Core `v0.20.0`; `0.8.0` and `0.7.0` pinned Core `v0.16.0`) and
-  also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs `wuwaterm-telegram` `v0.10.0` against production Core (`main` `13813dd3`).
+  also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs `wuwaterm-telegram` `v0.10.0` against the production Core recorded in `contracts/products.json` (`products.core.adoption_note`). Telegram `0.10.0`'s accepted Core version range (`wuwaterm>=0.16.0,<1.0` in its `pyproject.toml`) includes Core `0.21.0`; its `core-lock.json` still pins the published `0.20.0` wheel.
   Core releases after `v0.20.0` reach
   Telegram users' pinned in-process wheel only after WuwaTerm-Telegram moves its
   lock to the new tag and releases, which this checklist does not assume.

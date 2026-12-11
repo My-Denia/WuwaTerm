@@ -5,6 +5,8 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.21.0 - 2026-12-11
+
 - Paragraph regroup now also covers plain translation without a `context`
   and the protected (HTML) path: when the model adds or drops blank lines
   but keeps every non-empty line (same non-empty line count, nested
@@ -42,6 +44,22 @@ does not distribute generated game data or generated SQLite databases.
   writes that value and mounts it), the accepted Core version range is defined
   only in Telegram's `pyproject.toml`, and `core-lock.json` still pins
   Core `0.20.0`.
+
+### Release Preparation
+
+- Bump the package to `0.21.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`; the regenerated OpenAPI document differs from
+  the `0.20.0` one only in `info.version`. The minor bump carries the
+  two removals above (`prepare_text_keeping_paragraphs` and the dead
+  synchronous translation path): callers still on those entry points move
+  to the async paths. `contracts/products.json` keeps Core's recorded
+  published snapshot at `v0.20.0` until this release is published and
+  its assets and image digests are recorded in a follow-up snapshot PR,
+  which `scripts/check_release_manifest.py` allows.
+- Telegram `0.10.0`'s accepted Core version range
+  (`wuwaterm>=0.16.0,<1.0` in its `pyproject.toml`) includes `0.21.0`;
+  its `core-lock.json` still pins the published Core `0.20.0` wheel until
+  WuwaTerm-Telegram moves its lock.
 
 ## 0.20.0 - 2026-12-09
 
