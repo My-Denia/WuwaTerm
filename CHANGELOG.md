@@ -20,7 +20,7 @@ does not distribute generated game data or generated SQLite databases.
   spaces around them), so consecutive blank lines in a protected source
   are not collapsed. An answer whose line count differs
   is returned unchanged, and neither path gets a repair retry (no extra
-  model call).
+  model call) (#464).
 - Plain translation now sends paragraph blank lines to the model instead of
   folding them away before the request: `normalize_prose_text` keeps a single
   blank line between paragraphs (collapsing longer runs), so non-context
@@ -29,24 +29,35 @@ does not distribute generated game data or generated SQLite databases.
   paths prepare text the same way. `wuwaterm.normalize.strip_telegram_wrapper_noise`
   now keeps paragraph blank lines by default as well, so
   `keep_paragraphs=False` and `keep_paragraphs=True` return the same text; the
-  keyword stays accepted for existing adapter calls.
+  keyword stays accepted for existing adapter calls (#461).
 - Remove the dead synchronous translation path (`SentenceTranslator.translate`,
   `SentenceTranslator.translate_protected`, `SentenceTranslator._call_llm_sync`,
   and `application.translate_request`), switch `wuwaterm lookup` /
   `wuwaterm sentence` CLI fallbacks to `asyncio.run(...)` over
   `translate_async`, and advance `contracts/telegram-ref.txt` to
   `2c55657e262107b8a6134bccb82da211635555b6` (after Telegram PR #63 dropped
-  its unused `translate_request` probe).
+  its unused `translate_request` probe) (#457).
 - Record Telegram `0.10.0` in `contracts/products.json` and advance
   `contracts/telegram-ref.txt` to
   `8a6432c85b5bb7dab23268a55040ae962d7eb594`: the image now defaults
   `WUWATERM_STATE_DIR=/app/state` (Core `setup.sh --with-telegram` already
   writes that value and mounts it), the accepted Core version range is defined
-  only in Telegram's `pyproject.toml`, and `core-lock.json` still pins
-  Core `0.20.0`.
+  only in Telegram's `pyproject.toml` (#462).
+- Move the installer defaults and the Web/Windows consumer contract pins to the
+  published client releases (#458, #459, #462): `deploy/setup.sh` now installs
+  Telegram `v0.10.0` (was `v0.8.0`, `v0.9.0` in between) and Web `v0.10.0` (was
+  `v0.9.2`) and names Windows `v0.13.0` (was `v0.11.0`, `v0.12.0` in between) in
+  pairing instructions, taking each from `contracts/products.json`;
+  `contracts/web-ref.txt` pins Web `v0.10.0`
+  (`ba9337e998ec8a78f32ba3911f88b832665c710b`) and `contracts/windows-ref.txt`
+  pins Windows `v0.13.0` (`d1e0f52825d24cd3f97c495b08d4a3e44ac27010`).
 
 ### Release Preparation
 
+- Upgrading from `v0.20.0` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`): since `v0.20.0` the `src/` changes
+  touch only the translation paths, with no builder, pinned-data or schema
+  change, so both databases carry over unchanged.
 - Bump the package to `0.21.0` in `pyproject.toml`, `uv.lock` and
   `docs/api/openapi.json`; the regenerated OpenAPI document differs from
   the `0.20.0` one only in `info.version`. The minor bump carries the
