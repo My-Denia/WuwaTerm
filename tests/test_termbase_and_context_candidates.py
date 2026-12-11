@@ -32,7 +32,6 @@ from wuwaterm.termbase import (
 )
 from wuwaterm.translation_plan import (
     DEFAULT_PROMPT_TEMPLATES,
-    DEFAULT_PROVIDER_PROFILE,
     TRANSLATION_THINKING_ZH_EN_ENV,
     PromptTemplates,
     RequestPolicy,
@@ -45,7 +44,6 @@ from wuwaterm.translation_plan import (
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking,
     select_zh_en_auto_thinking,
-    sha256_bytes,
 )
 
 ZH_EN_GLOSSARY = "User preference references (non-binding; judge by context; official game terms take precedence):"
@@ -108,10 +106,6 @@ def _glossary(*entries: TermbaseEntry, direction: str = "en") -> tuple[UserGloss
 
 def _prompt(plan: TranslationPlan) -> str:
     return build_translation_prompt(plan).messages[0]["content"]
-
-
-def _op_identity(plan: TranslationPlan, policy: RequestPolicy):
-    return build_translation_request_spec(plan, policy=policy, model="m").operation_identity(policy, DEFAULT_PROVIDER_PROFILE)
 
 
 # --------------------------------------------------------------------------
@@ -428,7 +422,6 @@ def test_zh_en_auto_identity_and_non_auto_invariance():
         "retry_budget_headroom_seconds", "direction", "configured_thinking",
     }
     assert disabled_payload["configured_thinking"] == "disabled" and omit_policy.to_identity_dict(to_chinese=False)["configured_thinking"] == "omit"
-    assert sha256_bytes(canonical_json(disabled_payload)) == _op_identity(plan, disabled_policy).policy_sha256
 
     auto_payload = auto_policy.to_identity_dict(to_chinese=False)
     assert auto_payload["configured_thinking"] == "auto"
@@ -436,16 +429,17 @@ def test_zh_en_auto_identity_and_non_auto_invariance():
         "auto_lock_limit", "auto_paragraph_limit", "zh_en_auto_scalar_limit",
         "timeout_fallback_min_remaining_seconds", "timeout_fallback_timeout_seconds",
     }
-    ids = {n: _op_identity(plan, p) for n, p in (("disabled", disabled_policy), ("omit", omit_policy), ("auto", auto_policy))}
-    assert len({v.policy_sha256 for v in ids.values()}) == 3 and ids["auto"].operation_sha256 not in {ids["disabled"].operation_sha256, ids["omit"].operation_sha256}
-    assert ids["auto"].request.thinking_mode == "low" and ids["auto"].request.request_sha256 != ids["disabled"].request.request_sha256
+    # The cache key hashes each direction-scoped policy dict, so distinct payloads separate keys.
+    payloads = {n: p.to_identity_dict(to_chinese=False) for n, p in (("disabled", disabled_policy), ("omit", omit_policy), ("auto", auto_policy))}
+    assert len({canonical_json(v) for v in payloads.values()}) == 3
+    auto_req = build_translation_request_spec(plan, policy=auto_policy, model="m").request_identity()
+    disabled_req = build_translation_request_spec(plan, policy=disabled_policy, model="m").request_identity()
+    assert auto_req.thinking_mode == "low" and auto_req.request_sha256 != disabled_req.request_sha256
 
     tweaked = RequestPolicy(auto_lock_limit=1, auto_paragraph_limit=2, zh_en_auto_scalar_limit=3)
     assert RequestPolicy().to_identity_dict(to_chinese=False) == tweaked.to_identity_dict(to_chinese=False)
     for k in ("auto_lock_limit", "auto_paragraph_limit", "zh_en_auto_scalar_limit"):
         assert k not in RequestPolicy().to_identity_dict(to_chinese=False)
-    assert _op_identity(plan, RequestPolicy()).policy_sha256 == _op_identity(plan, tweaked).policy_sha256
-    assert _op_identity(plan, RequestPolicy()).operation_sha256 == _op_identity(plan, tweaked).operation_sha256
     assert RequestPolicy(configured_thinking_zh_en="omit").to_identity_dict(to_chinese=False) == RequestPolicy(configured_thinking_zh_en="omit", auto_lock_limit=1).to_identity_dict(to_chinese=False)
 
 
@@ -453,11 +447,10 @@ def test_zh_en_auto_identity_and_non_auto_invariance():
     ("overrides", "changed"),
     [({"auto_lock_limit": 2}, True), ({"auto_paragraph_limit": 3}, True), ({"zh_en_auto_scalar_limit": 5}, True), ({"timeout_fallback_timeout_seconds": 11.0}, True), ({}, False)],
 )
-def test_every_zh_en_auto_bound_moves_both_identities(overrides, changed):
-    plan = _plan("短句一句。")
-    base_id, other_id = _op_identity(plan, RequestPolicy(zh_en_auto_thinking=True)), _op_identity(plan, RequestPolicy(zh_en_auto_thinking=True, **overrides))
-    assert (base_id.policy_sha256 != other_id.policy_sha256) is changed
-    assert (base_id.operation_sha256 != other_id.operation_sha256) is changed
+def test_every_zh_en_auto_bound_moves_policy_identity(overrides, changed):
+    base = RequestPolicy(zh_en_auto_thinking=True)
+    other = RequestPolicy(zh_en_auto_thinking=True, **overrides)
+    assert (base.to_identity_dict(to_chinese=False) != other.to_identity_dict(to_chinese=False)) is changed
 
 
 def test_zh_en_auto_selection_fallback_repair_and_official_gates():

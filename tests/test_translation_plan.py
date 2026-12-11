@@ -1,4 +1,4 @@
-"""Tests for TranslationPlan, RequestPolicy, ProviderProfile, and request/operation identities."""
+"""Tests for TranslationPlan, RequestPolicy, ProviderProfile, and request identity."""
 
 from __future__ import annotations
 
@@ -169,9 +169,8 @@ def test_request_policy_fallback_repair_and_segment_budget():
         budget.consume_corrective_call()
 
 
-def test_request_vs_operation_identity_separation_and_random_lock_rules():
-    plan = _plan("你好", references=(TermReference(source="声骸", zh="声骸", en="Echo", category="core_term"),),
-                 dictionary_identity="db-digest-1", matcher_revision="matcher-1")
+def test_request_identity_separation_and_random_lock_rules():
+    plan = _plan("你好", references=(TermReference(source="声骸", zh="声骸", en="Echo", category="core_term"),))
     policy_a = RequestPolicy(
         configured_thinking_zh_en="disabled",
         max_corrective_calls=1,
@@ -183,22 +182,14 @@ def test_request_vs_operation_identity_separation_and_random_lock_rules():
     spec_a = _spec(plan, policy=policy_a)
     spec_b = _spec(plan, policy=policy_b)
 
-    op_a = spec_a.operation_identity(policy_a, DEFAULT_PROVIDER_PROFILE)
-    op_b = spec_b.operation_identity(policy_b, DEFAULT_PROVIDER_PROFILE)
-    assert op_a.request.request_sha256 == op_b.request.request_sha256
-    assert op_a.request.exact_reuse_allowed is True
-    assert op_a.policy_sha256 != op_b.policy_sha256
-    assert op_a.operation_sha256 != op_b.operation_sha256
-
-    # Changing dictionary identity or matcher revision keeps request_sha256 equal
-    # when the wire request is unchanged, while separating operation_sha256.
-    plan_other_db = _plan("你好", references=(TermReference(source="声骸", zh="声骸", en="Echo",
-                                                             category="core_term"),),
-                          dictionary_identity="db-digest-2", matcher_revision="matcher-1")
-    spec_other_db = _spec(plan_other_db, policy=policy_a)
-    op_other_db = spec_other_db.operation_identity(policy_a, DEFAULT_PROVIDER_PROFILE)
-    assert op_other_db.request.request_sha256 == op_a.request.request_sha256
-    assert op_other_db.operation_sha256 != op_a.operation_sha256
+    req_a = spec_a.request_identity()
+    req_b = spec_b.request_identity()
+    assert req_a.request_sha256 == req_b.request_sha256
+    assert req_a.exact_reuse_allowed is True
+    # Policy separation lives in the translation cache key, which covers this dict.
+    assert policy_a.to_identity_dict(to_chinese=False) != policy_b.to_identity_dict(
+        to_chinese=False
+    )
 
     # Random placeholder nonces keep normalized_request_sha256 equal while keeping
     # exact request_sha256 distinct and forbidding exact reuse.
@@ -308,7 +299,7 @@ def test_scoped_speaker_disambiguation_in_plan_messages():
     assert "(speaker)" in spec.system_prompt
 
 
-def test_direction_scoped_operation_identity():
+def test_direction_scoped_policy_identity():
     zh_en_plan = _plan("你好")
     en_zh_plan = _plan("Hello.", to_chinese=True)
     policy_omit = RequestPolicy(configured_thinking_en_zh="omit")
@@ -316,19 +307,18 @@ def test_direction_scoped_operation_identity():
 
     zh_spec_omit = _spec(zh_en_plan, policy=policy_omit)
     zh_spec_auto = _spec(zh_en_plan, policy=policy_auto)
-    zh_op_omit = zh_spec_omit.operation_identity(policy_omit, DEFAULT_PROVIDER_PROFILE)
-    zh_op_auto = zh_spec_auto.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
-    assert zh_op_omit.request.request_sha256 == zh_op_auto.request.request_sha256
-    assert zh_op_omit.policy_sha256 == zh_op_auto.policy_sha256
-    assert zh_op_omit.operation_sha256 == zh_op_auto.operation_sha256
+    assert zh_spec_omit.request_identity() == zh_spec_auto.request_identity()
+    # The cache key hashes this direction-scoped policy dict.
+    assert policy_omit.to_identity_dict(to_chinese=False) == policy_auto.to_identity_dict(
+        to_chinese=False
+    )
 
     en_spec_omit = _spec(en_zh_plan, policy=policy_omit, thinking_mode_override="disabled")
     en_spec_auto = _spec(en_zh_plan, policy=policy_auto, thinking_mode_override="disabled")
-    en_op_omit = en_spec_omit.operation_identity(policy_omit, DEFAULT_PROVIDER_PROFILE)
-    en_op_auto = en_spec_auto.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
-    assert en_op_omit.request.request_sha256 == en_op_auto.request.request_sha256
-    assert en_op_omit.policy_sha256 != en_op_auto.policy_sha256
-    assert en_op_omit.operation_sha256 != en_op_auto.operation_sha256
+    assert en_spec_omit.request_identity() == en_spec_auto.request_identity()
+    assert policy_omit.to_identity_dict(to_chinese=True) != policy_auto.to_identity_dict(
+        to_chinese=True
+    )
 
 
 def test_en_zh_auto_retry_ignores_hostile_failure_reason(tmp_path: Path, monkeypatch):
@@ -497,7 +487,7 @@ def test_omit_all_auto_skips_futile_timeout_fallback_and_repair_escalation(
         asyncio.run(translator.aclose())
 
 
-def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
+def test_corrective_attempt_kinds_and_prompt_template_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     db_path = _make_db(tmp_path)
@@ -527,7 +517,9 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
     assert repair_spec.thinking_mode == "low"
     assert "exactly 2 paragraphs" in repair_spec.system_prompt
 
-    # Corrective template change updates OperationIdentity without changing initial RequestIdentity.
+    # Corrective template change leaves the initial RequestIdentity alone but
+    # changes the paragraph-repair prompt; the cache key additionally covers
+    # the templates digest.
     altered_plan = _plan(
         "One.\n\nTwo.",
         to_chinese=True,
@@ -537,11 +529,15 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
     )
     init_a = _spec(repair_plan, policy=policy_auto)
     init_b = _spec(altered_plan, policy=policy_auto)
-    op_a = init_a.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
-    op_b = init_b.operation_identity(policy_auto, DEFAULT_PROVIDER_PROFILE)
-    assert op_a.request.request_sha256 == op_b.request.request_sha256
-    assert op_a.corrective_prompt_sha256 != op_b.corrective_prompt_sha256
-    assert op_a.operation_sha256 != op_b.operation_sha256
+    assert init_a.request_identity() == init_b.request_identity()
+    assert build_paragraph_repair_request_spec(
+        altered_plan,
+        policy=policy_auto,
+        paragraphs=2,
+        initial_thinking_mode="disabled",
+        model="m",
+        timeout_override=30.0,
+    ).system_prompt != repair_spec.system_prompt
 
     # Production translate_async timeout_fallback and paragraph_repair pass attempt_kind cleanly.
     recorded_specs: list[tuple[str, str]] = []
@@ -649,9 +645,6 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
     spec_with = _spec(plan, policy=policy)
     spec_without = _spec(plan_without_rev, policy=policy)
     assert spec_with.request_identity() == spec_without.request_identity()
-    assert spec_with.operation_identity(policy, DEFAULT_PROVIDER_PROFILE) == (
-        spec_without.operation_identity(policy, DEFAULT_PROVIDER_PROFILE)
-    )
 
 
 def test_zh_en_prompt_bytes_unchanged_after_en_zh_naturalness_update():

@@ -394,15 +394,16 @@ align `OperationExecutionBudget` with their own admission guards; and
 `llm_transport.post_chat_completion` enforces active cancellation, deadline, and
 total-call bounds at the HTTP choke point.
 
-Evidence boundary for `translation_plan.OperationIdentity`: `OperationIdentity`
-identifies single-segment wire request, `RequestPolicy`, `ProviderProfile`,
-dictionary identity, matcher revision, postprocess version, and corrective prompt
-hash, and does not encode outer `OperationExecutionBudget` caps
-(`max_total_calls`, `max_corrective_calls`, `max_corrective_calls_per_segment`,
-`timeout_seconds`, and cooperative cancellation) or multi-segment/channel
-orchestration envelopes. Identical single-segment
-`OperationIdentity` therefore does not by itself prove execution equivalence
-across different outer `OperationExecutionBudget` caps.
+Production identity boundary: `RequestIdentity` identifies the concrete wire
+request (messages, model, options, timeout), and the translation cache key in
+`translation_cache` additionally covers the `RequestPolicy` identity dict,
+`ProviderProfile` identity dict, dictionary identity, matcher revision,
+postprocess version, and prompt-template digest. Neither encodes outer
+`OperationExecutionBudget` caps (`max_total_calls`, `max_corrective_calls`,
+`max_corrective_calls_per_segment`, `timeout_seconds`, and cooperative
+cancellation) or multi-segment/channel orchestration envelopes, so an identical
+wire request does not by itself prove execution equivalence across different
+outer `OperationExecutionBudget` caps.
 
 **The deployment-tool import direction.** The flat `scripts/` deployment tools
 are a second graph, and the same script checks it for cycles over real AST
