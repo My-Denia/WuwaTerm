@@ -35,6 +35,7 @@ from .term_matching import (
     TermSpanMatcher,
     has_latin_word_boundaries,
     is_cjk_character,
+    nfkc_spellings,
     reference_span_admitted,
     select_term_spans,
 )
@@ -357,7 +358,7 @@ def validated_reference_ranges(
                 or start < 0
                 or end <= start
                 or end > len(text)
-                or text[start:end] not in (ref.source, occ.matched_text)
+                or text[start:end] not in (ref.source, *nfkc_spellings(ref.source))
             ):
                 raise ValueError("reference range does not match the model input")
             raw_spans.append((start, end, ref.source, target))

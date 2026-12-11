@@ -1581,7 +1581,7 @@ def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db)
     t2 = SentenceTranslator(nfkc_surface_db)
     assert len(t2.lock_terms("微光（稀有）").locks) == 1
     hidden = t2._lock_protected_terms_with_references(_protected_from_markup("<b>微光(稀有)</b>"), to_chinese=False)
-    assert hidden.locks == () and hidden.references == ()
+    assert hidden.locks == () and [ref.source for ref in hidden.references] == ["微光（稀有）"]
     raw = t2._lock_protected_terms_with_references(_protected_from_markup("<b>微光（稀有）</b>"), to_chinese=False)
     assert ("微光（稀有）", "微光（稀有）", "Glimmer（Rare）", "term") in {ref.as_tuple() for ref in raw.references}
 
