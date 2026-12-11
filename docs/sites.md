@@ -25,7 +25,7 @@ The public Web consumes the API; it does not duplicate authoritative translation
 One existing Linear WuwaTerm Project coordinates linked changes across both repositories.
 
 The backend contract job checks the exact Web commit in `contracts/web-ref.txt`.
-See [Contributing](../CONTRIBUTING.md#api--public-web-contract) for commands.
+See [Contributing](../CONTRIBUTING.md#web-consumer-contract) for commands.
 Strict BFF field allowlists remain: an additive API response change can require a
 consumer update. API version, report schema, matcher identity and manuscript format
 are separate compatibility boundaries.
