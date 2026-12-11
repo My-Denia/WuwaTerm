@@ -106,6 +106,7 @@ CORE_TERM_KEYS = {
     # A pinned map mark rather than a core system name. The value is still the
     # term category, so it enters lookup and locking as a location.
     "MapMark_170100_MarkTitle": "location",  # 扶风转标 -> Gravity Calibrator
+    "MapMark_3760001_MarkTitle": "location",  # 梦构狐像 -> Dream Fox Statue
     # World, region, faction and field names that the Term/Influence tables
     # carry with an exact official pair but the BinData specs do not register.
     "Term850078_Title": "core_term",  # 无音区 -> Tacet Field
@@ -125,6 +126,22 @@ CORE_TERM_KEYS = {
     "OrnamentName_80871006": "item",  # 布是偶 -> Not Even Close
     "OrnamentName_80870016": "item",  # 何处梦清辉 -> Where Dreams Shine Clear
     "FlySkinConfig_84100004_Name": "item",  # 缀星纺宙之缍 -> Cosmic Spindle
+    # Official labels the BinData specs do not register, each verified against
+    # the pinned TextMap. The TextMap repeats most of these surfaces under
+    # unrelated keys, so the individual row is pinned instead of importing the
+    # family. 回音频段 is also the surface the knowledge base otherwise reads as
+    # the substring 回音 -> Remnant Energy; 巨浪级 is Elite Class (Overlord is
+    # 怒涛级); 共鸣效率 is Energy Regen, not a literal "Resonance Efficiency";
+    # 新联邦 is one faction name that must not split before 人.
+    "Text_RoleFragment_Text": "core_term",  # 回音频段 -> Waveband
+    "DetectionText_0_Text": "core_term",  # 轻波级 -> Common Class
+    "DetectionText_1_Text": "core_term",  # 巨浪级 -> Elite Class
+    "DetectionText_2_Text": "core_term",  # 怒涛级 -> Overlord Class
+    "DetectionText_3_Text": "core_term",  # 海啸级 -> Calamity Class
+    "PropertyIndex_11_Name": "core_term",  # 共鸣效率 -> Energy Regen
+    "FavorRoleInfo_1203_Country": "core_term",  # 新联邦 -> New Federation
+    "FavorRoleInfo_1304_TalentName": "core_term",  # 寒尽觉春生 -> Thawborn Renewal
+    "Tutorial_34369_Title": "core_term",  # 衍世千瓣 -> Thousandfold Petals
 }
 
 OFFICIAL_ANNOUNCEMENT_SOURCE_FILE = "official_announcement"
