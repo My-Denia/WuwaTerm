@@ -121,7 +121,6 @@ from .translation_plan import (
     ConcreteThinkingMode,
     EffortResolution as EffortResolution,
     OperationExecutionBudget as OperationExecutionBudget,
-    OperationIdentity as OperationIdentity,
     PromptTemplates as PromptTemplates,
     ProviderProfile as ProviderProfile,
     ReasoningDecision as ReasoningDecision,

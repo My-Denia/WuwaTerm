@@ -50,7 +50,6 @@ from wuwaterm.sentence import LLMTranslationError, SentenceTranslator
 from wuwaterm.single_char_context import ContextEvaluation
 from wuwaterm.term_preparation import AmbiguousMention, TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
-    DEFAULT_PROVIDER_PROFILE,
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
@@ -371,7 +370,7 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
         assert rec.gloss == rendered_dict.get("gloss")
     assert built.rendered_references.knowledge_revision == "a" * 64
 
-    # RequestIdentity & OperationIdentity stay unchanged with or without knowledge_revision
+    # RequestIdentity stays unchanged with or without knowledge_revision
     plan_no_rev = TranslationPlan(
         source_text=text,
         prepared_text=text,
@@ -386,9 +385,6 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
     spec_a = build_translation_request_spec(plan, policy=policy, model="m")
     spec_b = build_translation_request_spec(plan_no_rev, policy=policy, model="m")
     assert spec_a.request_identity() == spec_b.request_identity()
-    assert spec_a.operation_identity(policy, DEFAULT_PROVIDER_PROFILE) == (
-        spec_b.operation_identity(policy, DEFAULT_PROVIDER_PROFILE)
-    )
 
 
 def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(

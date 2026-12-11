@@ -555,7 +555,7 @@ class ProviderProfile:
         return not resolution.omitted and bool(resolution.extra_body)
 
     def to_identity_dict(self) -> dict[str, Any]:
-        """Stable identity dictionary for operation hashing.
+        """Stable identity dictionary for the translation cache key.
 
         Standard profiles with default capability overrides keep the exact
         3-key representation so existing hashes remain stable; custom gateway

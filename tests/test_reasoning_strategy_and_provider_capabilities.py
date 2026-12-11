@@ -54,10 +54,8 @@ from wuwaterm.translation_plan import (
     TranslationPlan,
     analyze_term_planning,
     build_translation_request_spec,
-    canonical_json,
     demote_ambiguous_locks_with_mentions,
     resolve_request_policy_from_env,
-    sha256_bytes,
 )
 
 TEST_API_KEY = "sk-zero-cost-mock-secret-key-9999"
@@ -878,24 +876,17 @@ def test_custom_prefix_profile_name_cannot_bypass_hashing_and_matches_across_lay
     assert effort_meta["effective_effort"] == exec_meta["effective_effort"] == records[0].effective_effort == trace.effective_effort
 
 
-def test_translator_env_provider_profile_aligns_with_operation_identity_and_redaction(
+def test_translator_env_provider_profile_and_redaction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Runtime build_translator env resolution aligns with OperationIdentity and redaction."""
+    """Runtime build_translator env resolution resolves the profile and redacts its name."""
     db_path = _make_encore_db(tmp_path)
     plan = _plain_plan("你好世界。")
     policy = RequestPolicy(configured_thinking_zh_en="high")
 
-    def op_id(translator: SentenceTranslator):
-        return build_translation_request_spec(plan, policy=policy, provider_profile=translator._provider_profile, model=TEST_MODEL).operation_identity(
-            policy, translator._provider_profile
-        )
-
     t_default = build_translator(db_path)
     try:
         assert t_default._provider_profile == DEFAULT_PROVIDER_PROFILE
-        op_default = op_id(t_default)
-        assert op_default.provider_profile_sha256 == sha256_bytes(canonical_json(DEFAULT_PROVIDER_PROFILE.to_identity_dict()))
     finally:
         asyncio.run(t_default.aclose())
 
@@ -903,8 +894,8 @@ def test_translator_env_provider_profile_aligns_with_operation_identity_and_reda
     t_neon = build_translator(db_path)
     try:
         assert t_neon._provider_profile == NEON_GATEWAY_PROVIDER_PROFILE
-        op_neon = op_id(t_neon)
-        assert op_neon.provider_profile_sha256 != op_default.provider_profile_sha256 and op_neon.operation_sha256 != op_default.operation_sha256
+        # The cache key covers this dict, so a different profile separates keys.
+        assert t_neon._provider_profile.to_identity_dict() != DEFAULT_PROVIDER_PROFILE.to_identity_dict()
     finally:
         asyncio.run(t_neon.aclose())
 
@@ -923,10 +914,6 @@ def test_translator_env_provider_profile_aligns_with_operation_identity_and_reda
     try:
         assert t_custom._provider_profile.name == secret_name
         spec_custom = build_translation_request_spec(plan, policy=policy, provider_profile=t_custom._provider_profile, model=TEST_MODEL)
-        assert spec_custom.operation_identity(policy, t_custom._provider_profile).provider_profile_sha256 not in {
-            op_default.provider_profile_sha256,
-            op_neon.provider_profile_sha256,
-        }
         exec_meta = spec_custom.execution_metadata_dict()
         assert exec_meta["provider_profile"] == redact_provider_profile_name(secret_name)
         assert secret_name not in json.dumps(exec_meta)

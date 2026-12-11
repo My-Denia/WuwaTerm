@@ -3,13 +3,11 @@
 This module separates *what* a translation call asks for (``TranslationPlan``),
 *how* retries, fallbacks, and timeouts are governed (``RequestPolicy`` and
 ``SegmentExecutionBudget``), *how* a model gateway represents capabilities such
-as reasoning fields (``ProviderProfile``), and the exact wire request and
-operation identities derived from them (``TranslationRequestSpec``,
-``RequestIdentity``, ``OperationIdentity``).
+as reasoning fields (``ProviderProfile``), and the exact wire request
+identity derived from them (``TranslationRequestSpec``, ``RequestIdentity``).
 
-Production execution and offline evaluation/manifest scripts share this exact
-request-construction path, preventing evaluation scripts from having to guess
-how prompts or provider options are assembled.
+Production execution builds its requests through this exact path, so prompts
+and provider options are assembled in one place.
 """
 
 from __future__ import annotations
@@ -1740,8 +1738,8 @@ class TranslationPlan:
     # and only from this precomputed state, never re-evaluated from ``context``.
     ambiguous: tuple[AmbiguousMention, ...] = ()
     # Opt-in companion knowledge-base soft background candidates (default empty).
-    # Never enters ``locks`` or placeholder substitution; empty keeps all prompts
-    # and ``OperationIdentity`` hashes byte-for-byte identical.
+    # Never enters ``locks`` or placeholder substitution; empty keeps all prompt
+    # bytes and request identities byte-for-byte identical.
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     # Revision of the companion ``knowledge.db`` read atomically with
     # ``domain_knowledge_candidates`` (None when no KB candidates were retrieved).
@@ -2308,37 +2306,8 @@ class RequestIdentity:
 
 
 @dataclass(frozen=True)
-class OperationIdentity:
-    """Full single-segment operation identity (request + policy + profile + dictionary).
-
-    Identifies single-segment request, ``RequestPolicy``, ``ProviderProfile``,
-    dictionary identity, matcher revision, postprocess version, and corrective
-    prompt hash. Does not encode outer ``OperationExecutionBudget`` caps
-    (``max_total_calls``, ``max_corrective_calls``,
-    ``max_corrective_calls_per_segment``, ``timeout_seconds``, and cooperative
-    cancellation) or multi-segment/channel orchestration envelopes; identical single-segment
-    ``OperationIdentity`` therefore does not prove execution equivalence across
-    different outer ``OperationExecutionBudget`` caps.
-    """
-
-    request: RequestIdentity
-    policy_sha256: str
-    provider_profile_sha256: str
-    dictionary_identity: str | None
-    matcher_revision: str
-    postprocess_version: str
-    corrective_prompt_sha256: str | None
-    operation_sha256: str
-
-    def to_dict(self) -> dict[str, Any]:
-        out = {f.name: getattr(self, f.name) for f in fields(self)}
-        out["request"] = self.request.to_dict()
-        return out
-
-
-@dataclass(frozen=True)
 class TranslationRequestSpec:
-    """Final constructed translation request ready for transport or offline hashing."""
+    """Final constructed translation request ready for transport."""
 
     model: str
     messages: tuple[dict[str, str], ...]
@@ -2351,9 +2320,6 @@ class TranslationRequestSpec:
     attempt_kind: AttemptKind = "initial"
     purpose: str = "translation"
     has_random_locks: bool = False
-    dictionary_identity: str | None = None
-    matcher_revision: str = MATCHER_REVISION
-    corrective_prompt_sha256: str = sha256_text(PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE)
     provider_profile_name: str = DEFAULT_PROVIDER_PROFILE.name
     requested_effort: ConcreteThinkingMode | None = None
     effective_effort: str | None = None
@@ -2516,52 +2482,6 @@ class TranslationRequestSpec:
             ),
         )
 
-    def operation_identity(
-        self,
-        policy: RequestPolicy,
-        provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-        *,
-        postprocess_version: str = POSTPROCESS_POLICY_VERSION,
-    ) -> OperationIdentity:
-        """Compute full operation identity combining request, policy, profile, and DB."""
-        req_id = self.request_identity(
-            effective_timeout_seconds=policy.timeout_seconds
-        )
-        policy_sha = sha256_bytes(
-            canonical_json(
-                policy.to_identity_dict(to_chinese=self.direction == "en->zh")
-            )
-        )
-        profile_sha = sha256_bytes(canonical_json(provider_profile.to_identity_dict()))
-        corrective_prompt_sha = (
-            self.corrective_prompt_sha256
-            if policy.max_corrective_calls > 0
-            else None
-        )
-        operation_sha = sha256_bytes(
-            canonical_json(
-                {
-                    "request_sha256": req_id.request_sha256,
-                    "policy_sha256": policy_sha,
-                    "provider_profile_sha256": profile_sha,
-                    "dictionary_identity": self.dictionary_identity,
-                    "matcher_revision": self.matcher_revision,
-                    "postprocess_version": postprocess_version,
-                    "corrective_prompt_sha256": corrective_prompt_sha,
-                }
-            )
-        )
-        return OperationIdentity(
-            request=req_id,
-            policy_sha256=policy_sha,
-            provider_profile_sha256=profile_sha,
-            dictionary_identity=self.dictionary_identity,
-            matcher_revision=self.matcher_revision,
-            postprocess_version=postprocess_version,
-            corrective_prompt_sha256=corrective_prompt_sha,
-            operation_sha256=operation_sha,
-        )
-
 
 def build_translation_request_spec(
     plan: TranslationPlan,
@@ -2627,11 +2547,6 @@ def build_translation_request_spec(
         attempt_kind=attempt_kind,
         purpose="translation",
         has_random_locks=plan.has_random_locks,
-        dictionary_identity=plan.dictionary_identity,
-        matcher_revision=plan.matcher_revision,
-        corrective_prompt_sha256=sha256_text(
-            plan.prompt_templates.paragraph_repair_template
-        ),
         provider_profile_name=effort_resolution.provider_profile,
         requested_effort=effort_resolution.requested_effort,
         effective_effort=effort_resolution.effective_effort,

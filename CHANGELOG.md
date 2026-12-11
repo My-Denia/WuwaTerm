@@ -5,12 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
+  re-export): they only served the offline evaluation scripts retired in #415
+  and had no production caller; `RequestIdentity` and the translation cache key
+  carry the production identity now.
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
   `paragraph_repair_enabled`: no production path ever set either to false, so
   the regroup and repair paths now always run when their other conditions hold
   (repair still needs a translation context). Their entries leave the policy
-  identity payload, so **identity hashes change**: `policy_sha256`,
-  `operation_sha256` and the in-memory translation cache keys are recomputed.
+  identity payload, so **identity hashes change**: `policy_sha256` and the
+  in-memory translation cache keys are recomputed.
   Nothing persisted is keyed by them, so a deploy needs no migration.
   `_paragraph_pairing` also stops returning
   its guarded source ranges, which no caller read; review behaviour is
@@ -25,8 +29,8 @@ does not distribute generated game data or generated SQLite databases.
   475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3`) with the
   `v11` matcher inputs, because the same review request can now give a
   different report: stored `v11` resolution contexts and saved manuscript
-  segment results go stale and are re-reviewed, and `OperationIdentity`
-  hashes change with the revision.
+  segment results go stale and are re-reviewed, and translation cache keys
+  change with the revision.
 - Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
   specs do not register, so names come from the game rather than a model
   guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /
