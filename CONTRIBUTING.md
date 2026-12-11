@@ -40,37 +40,6 @@ database or upstream text may be committed.
 [Architecture](docs/architecture.md) is the map, and
 [docs/adr/README.md](docs/adr/README.md) records why the shape is what it is.
 
-### API / public Web contract
-
-The default Python suite excludes `cross_component` tests and needs no Node.js
-for the meta projection contract. CI runs these tests in the dedicated
-`API to Web contract` job with Python 3.12 and Node.js 24. To reproduce a red
-run of that job, run them explicitly with:
-
-```sh
-python -m pytest -m cross_component tests/test_meta_site_contract.py
-```
-
-`WUWATERM_WEB_ROOT` must select the external Web source root. It must
-contain `tests/helpers/project-live-meta.mjs` and the BFF implementation it
-imports. An explicit contract run fails if Node or the helper is missing.
-For a separate Web checkout, set this variable to its absolute path and record
-both repository commit SHAs with the result. The test passes real API response
-bytes through the consumer; strict field rejection remains part of the contract.
-CI pins that checkout using `contracts/web-ref.txt`. To reproduce the pair locally:
-
-```sh
-git clone https://github.com/My-Denia/WuwaTerm-Web.git web
-git -C web checkout --detach "$(cat contracts/web-ref.txt)"
-WUWATERM_WEB_ROOT="$PWD/web" python -m pytest -m cross_component tests/test_meta_site_contract.py
-WUWATERM_BACKEND_ROOT="$PWD" WUWATERM_WINDOWS_ROOT=/path/to/windows npm --prefix web run test:contract
-```
-
-The Web contract requires Node 24, Python 3.12 or newer and its pinned Windows
-checkout, but no npm dependency installation. Full Web validation belongs to the
-Web repository. Keep its pin immutable and update it
-through a reviewed PR when the producer/consumer contract changes.
-
 ## Getting The Code
 
 ```bash
@@ -200,6 +169,31 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 The full Site suite runs in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
 CI publishes nothing.
 
+## Web consumer contract
+
+The default Python suite excludes `cross_component` tests and needs no Node.js
+for the meta projection contract. CI runs these tests in the dedicated
+`API to Web contract` job with Python 3.12 and Node.js 24. With the Web
+revision in `contracts/web-ref.txt` checked out at `WUWATERM_WEB_ROOT` and
+the Windows revision in `$WUWATERM_WEB_ROOT/contracts/windows-ref.txt`
+checked out at `WUWATERM_WINDOWS_ROOT` (absolute paths), run:
+
+```sh
+WUWATERM_WEB_ROOT="$WUWATERM_WEB_ROOT" python -m pytest -m cross_component tests/test_meta_site_contract.py
+WUWATERM_BACKEND_ROOT="$PWD" WUWATERM_WINDOWS_ROOT="$WUWATERM_WINDOWS_ROOT" npm --prefix "$WUWATERM_WEB_ROOT" run test:contract
+```
+
+`WUWATERM_WEB_ROOT` must contain `tests/helpers/project-live-meta.mjs` and
+the BFF implementation it imports; an explicit contract run fails if Node
+or the helper is missing, and the npm run fails unless
+`WUWATERM_WINDOWS_ROOT` is at the commit in
+`$WUWATERM_WEB_ROOT/contracts/windows-ref.txt`.
+The test passes real API response bytes through the consumer; strict
+field rejection remains part of the contract. The Web contract requires Node 24, Python 3.12 or newer and its
+pinned Windows checkout, but no npm dependency installation. Full Web
+validation belongs to the Web repository, and its pin stays immutable until
+a reviewed PR changes the producer/consumer contract.
+
 ## Windows consumer contract
 
 Windows source, tests, builds, releases and issues live in [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows).
@@ -207,7 +201,7 @@ Core CI checks the exact revision in `contracts/windows-ref.txt` without Qt or
 keyring. With that revision checked out at `WUWATERM_WINDOWS_ROOT`, run:
 
 ```sh
-WUWATERM_WINDOWS_ROOT=/path/to/windows python -m pytest -m cross_component tests/test_windows_contract.py
+WUWATERM_WINDOWS_ROOT="$WUWATERM_WINDOWS_ROOT" python -m pytest -m cross_component tests/test_windows_contract.py
 ```
 
 The test reads the consumer's API versions and sends a synthetic review through
@@ -224,13 +218,21 @@ in [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram). Core CI
 runs that pinned revision's own probe against this source tree and imports every
 one of its modules, so the check is the adapter's list, not a second copy of it.
 With that revision checked out at `WUWATERM_TELEGRAM_ROOT` (the WuwaTerm-Telegram
-checkout directory), run:
+checkout directory), reproduce CI in a separate disposable venv, not the
+development venv: a `uv venv` without `--seed` has no pip, so the installs
+below go through `uv pip install`, and the pinned `python-telegram-bot`
+downgrades `httpx` below the version `uv.lock` pins. Delete the venv
+when done. With a plain `python3 -m venv` venv, its
+interpreter's `python -m pip` takes the place of the three `uv pip install`
+lines:
 
 ```sh
+uv venv --python 3.11 ../wuwaterm-telegram-contract-venv
+uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python -e ".[dev]"
 telegram_version=$(grep -m1 '^python-telegram-bot==' "$WUWATERM_TELEGRAM_ROOT/requirements.lock" | cut -d= -f3 | cut -d' ' -f1)
-python -m pip install "python-telegram-bot==$telegram_version"
-python -m pip install --no-deps -e "$WUWATERM_TELEGRAM_ROOT"
-WUWATERM_TELEGRAM_ROOT="$WUWATERM_TELEGRAM_ROOT" python -m pytest -m cross_component tests/test_telegram_contract.py
+uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python "python-telegram-bot==$telegram_version"
+uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python --no-deps -e "$WUWATERM_TELEGRAM_ROOT"
+WUWATERM_TELEGRAM_ROOT="$WUWATERM_TELEGRAM_ROOT" ../wuwaterm-telegram-contract-venv/bin/python -m pytest -m cross_component tests/test_telegram_contract.py
 ```
 
 CI pins that checkout using `contracts/telegram-ref.txt`. A source that predates
