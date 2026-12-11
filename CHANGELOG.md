@@ -16,19 +16,13 @@ does not distribute generated game data or generated SQLite databases.
   different report: stored `v11` resolution contexts and saved manuscript
   segment results go stale and are re-reviewed, and `OperationIdentity`
   hashes change with the revision.
-- Pin ten official TextMap labels in `CORE_TERM_KEYS` so exact lookup and
-  locking use the game's own wording instead of a guessed translation: the
-  enemy difficulty classes 轻波级 / Common Class, 巨浪级 / Elite Class,
-  怒涛级 / Overlord Class and 海啸级 / Calamity Class (巨浪级 is Elite Class,
-  not Overlord), the stat 共鸣效率 / Energy Regen, the faction 新联邦 / New
-  Federation (which must not split before 人), the talent 寒尽觉春生 / Thawborn
-  Renewal, the map mark 梦构狐像 / Dream Fox Statue, the tutorial 衍世千瓣 /
-  Thousandfold Petals, and 回音频段 / Waveband, which the knowledge base
-  previously read as the substring 回音 / Remnant Energy. The BinData specs do
-  not register these rows, and the TextMap repeats most surfaces under
-  unrelated keys, so only the verified row is pinned. Upgrading needs a full
-  update that rebuilds `terms.db` and the bound `knowledge.db`, not
-  `--runtime-only`.
+- Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
+  specs do not register, so names come from the game rather than a model
+  guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /
+  New Federation, 寒尽觉春生 / Thawborn Renewal, 梦构狐像 / Dream Fox Statue,
+  衍世千瓣 / Thousandfold Petals and 回音频段 / Waveband (previously read as
+  the substring 回音). Upgrading needs a full update that rebuilds `terms.db`
+  and `knowledge.db`, not `--runtime-only`.
 
 ## 0.21.0 - 2026-12-11
 

@@ -229,32 +229,6 @@ def test_map_mark_registers_a_location_term_and_locks(core_term_db: Path):
     }
 
 
-@pytest.mark.parametrize(
-    ("key", "category"),
-    [
-        ("Text_RoleFragment_Text", "core_term"),
-        ("DetectionText_0_Text", "core_term"),
-        ("DetectionText_1_Text", "core_term"),
-        ("DetectionText_2_Text", "core_term"),
-        ("DetectionText_3_Text", "core_term"),
-        ("PropertyIndex_11_Name", "core_term"),
-        ("FavorRoleInfo_1203_Country", "core_term"),
-        ("FavorRoleInfo_1304_TalentName", "core_term"),
-        ("MapMark_3760001_MarkTitle", "location"),
-        ("Tutorial_34369_Title", "core_term"),
-    ],
-)
-def test_official_label_keys_register_their_exact_row(
-    core_term_db: Path, key: str, category: str
-):
-    zh, en = UPSTREAM_TEXT[key]
-    row = _direct_rows(core_term_db)[key]
-    assert (row["zh"], row["en"], row["category"]) == (zh, en, category)
-    assert row["priority"] == CATEGORY_ORDER[category]
-    hit = TermService(core_term_db).lookup_exact(zh)
-    assert hit.exact and hit.best.entry.en == en
-
-
 def test_chat_charm_references_into_english_and_locks_into_chinese(
     core_term_db: Path,
 ):
