@@ -153,8 +153,6 @@ _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
 
 
 LOGGER = logging.getLogger(__name__)
-# A blank line: two line breaks with only non-newline whitespace between.
-_PARAGRAPH_BREAK_RE = re.compile(r"\n[^\S\n]*\n\s*")
 SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<body>.*)$")
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
@@ -477,11 +475,7 @@ class SentenceTranslator:
         retrieval_mode: str | None = None,
     ) -> tuple[str | None, TranslationPlan | None]:
         """Build an immutable ``TranslationPlan`` or return a deterministic answer."""
-        prepared = (
-            self.prepare_text(text)
-            if context is None
-            else self.prepare_text_keeping_paragraphs(text)
-        )
+        prepared = self.prepare_text(text)
         if not prepared:
             return "", None
         exact = self.preferred_exact_entry(prepared)
@@ -557,18 +551,6 @@ class SentenceTranslator:
         if not text:
             return ""
         return "\n".join(self._resolve_speaker_prefix(line) for line in text.splitlines())
-
-    def prepare_text_keeping_paragraphs(self, text: str) -> str:
-        """``prepare_text`` per paragraph, keeping one blank line between them.
-
-        ``prepare_text`` folds blank lines away. A context-mode request
-        (translation-context-v1) is one segment of a document, where a blank
-        line is structure the translation should keep, so each paragraph is
-        prepared on its own and the paragraphs are joined with a blank line.
-        """
-        unified = text.replace("\r\n", "\n").replace("\r", "\n")
-        parts = (self.prepare_text(part) for part in _PARAGRAPH_BREAK_RE.split(unified))
-        return "\n\n".join(part for part in parts if part)
 
     def lock_terms(
         self, text: str, *, allow_plural_inflection: bool = False
@@ -820,14 +802,11 @@ class SentenceTranslator:
         """Translate plain text; ``context`` opts into translation-context-v1.
 
         ``context`` is any object with ``before`` (``source``/``target`` or
-        None) and ``precedents``. ``None`` keeps the original preparation and
-        prompt; a context also keeps paragraph breaks in the text sent.
+        None) and ``precedents``. ``None`` keeps the original prompt; a
+        context only adds context/precedents (paragraph breaks are kept
+        either way).
         """
-        prepared = (
-            self.prepare_text(text)
-            if context is None
-            else self.prepare_text_keeping_paragraphs(text)
-        )
+        prepared = self.prepare_text(text)
         if not prepared:
             return ""
         exact = self.preferred_exact_entry(prepared)

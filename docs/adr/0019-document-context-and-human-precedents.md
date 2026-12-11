@@ -1,6 +1,8 @@
 # ADR 0019: Document context and human precedents for model calls
 
-- Status: Accepted (contract and engine)
+> Partly amended (2026-12-11, #461): Decision 1's "per-line preparation that folds blank lines away" and "A request without `context` keeps the old preparation" no longer hold. That preparation dropped every blank line of a non-context request before the model saw it (a source with 11 blank lines reached the model with none). The clause had kept non-context requests on their existing preparation while context mode was introduced. Now `normalize_prose_text` keeps one blank line between paragraphs, both paths call `prepare_text`, and `prepare_text_keeping_paragraphs` is removed; what a context-mode request sends to the model is unchanged. The decision below is kept as written on 2026-11-10.
+
+- Status: Accepted (contract and engine); Decision 1's preparation note amended 2026-12-11 (see note above)
 - Date: 2026-11-10
 - Supplements: [ADR 0017](0017-contextual-term-references.md). The reference
   mechanism of ADR 0017 is unchanged.
