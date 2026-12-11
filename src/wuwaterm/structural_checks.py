@@ -237,11 +237,19 @@ def regroup_lines_into_source_paragraphs(source: str, answer: str) -> str:
         return answer
     start, end = segment_core(answer, 0, len(answer))
     lines = iter(line for line in answer[start:end].split("\n") if has_text(line))
-    paragraphs = (
+    paragraphs = [
         "\n".join(next(lines) for _ in range(count))
         for count in report.source_counts
-    )
-    return answer[:start] + "\n\n".join(paragraphs) + answer[end:]
+    ]
+    # Keep the source's own whitespace between paragraphs: a protected source
+    # is not normalized, so consecutive blank lines must survive regrouping.
+    ranges = paragraph_ranges(source)
+    body = paragraphs[0]
+    for index, paragraph in enumerate(paragraphs[1:], start=1):
+        prev_start, prev_end = ranges[index - 1]
+        _, core_end = segment_core(source, prev_start, prev_end)
+        body += source[core_end : ranges[index][0]] + paragraph
+    return answer[:start] + body + answer[end:]
 
 
 def extract_placeholders(text: str) -> tuple[str, ...]:

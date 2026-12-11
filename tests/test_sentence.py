@@ -1760,7 +1760,22 @@ def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db)
     assert sent_plain == ["first line\nsecond line\nthird line"]
 
 
-def test_protected_translation_regroups_model_blank_lines_into_source_single_newlines(monkeypatch, sample_db):
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        (
+            "<b>今汐</b>说声骸很强\n第二行文字。\n第三行文字。",
+            "<b>Jinhsi</b>说Echo很强\n第二行文字。\n第三行文字。",
+        ),
+        # A protected source is not normalized: its consecutive blank lines
+        # between paragraphs survive regrouping instead of collapsing to one.
+        (
+            "第一段\n\n\n第二段第一行\n第二段第二行",
+            "第一段\n\n\n第二段第一行\n第二段第二行",
+        ),
+    ],
+)
+def test_protected_translation_regroups_model_blank_lines_into_source_single_newlines(monkeypatch, sample_db, markup, expected):
     enable_llm_env(monkeypatch)
 
     async def fake_call(locked_text, *_args, **_kwargs):
@@ -1770,10 +1785,10 @@ def test_protected_translation_regroups_model_blank_lines_into_source_single_new
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
     out = asyncio.run(
         SentenceTranslator(sample_db).translate_protected_async(
-            _protected_from_markup("<b>今汐</b>说声骸很强\n第二行文字。\n第三行文字。")
+            _protected_from_markup(markup)
         )
     ).render()
-    assert out == "<b>Jinhsi</b>说Echo很强\n第二行文字。\n第三行文字。"
+    assert out == expected
 
 
 def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):

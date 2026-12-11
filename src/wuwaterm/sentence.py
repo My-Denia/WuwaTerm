@@ -777,8 +777,7 @@ class SentenceTranslator:
         """Regroup ``answer`` lines into ``source`` paragraphs, policy permitting.
 
         Shared by the plain and protected paths. The protected path calls it
-        before restoring structure, while the placeholders still stand for the
-        opaque parts, so newlines inside a structure never enter the counts.
+        on the placeholder form, before structure is restored.
         """
         if not policy.paragraph_regroup_enabled:
             return answer

@@ -317,3 +317,11 @@ beats every earlier generation on both the reported cases and the draw set
 rather than trading one for the other. What it costs is the +/-40% tail recorded
 above; that tail is the overlap between a merged line drawn short and a faithful
 line drawn short, and it cannot be bought back with another bound.
+
+## Amendment, 2026-12-11 (#464)
+
+The Scope paragraph in Results above ("Calls without a context are unchanged:
+short Telegram, API and Web requests, channel posts, HTML and no-model
+translation") no longer describes the code: #464 extends the paragraph-regroup
+post-check to non-context plain answers and to the protected (HTML) path. See
+the #464 partly-amended note in ADR 0019. The text above is kept as written.
