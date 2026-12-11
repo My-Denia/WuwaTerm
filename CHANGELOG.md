@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Review-v2 paragraph pairing now also maps term mentions when the target's
+  paragraph count differs only because the model added or dropped a blank
+  line while keeping every non-empty line: the target paragraphs are
+  regrouped by the source line counts on offsets into the submitted target,
+  using the same regroupable test the translation path uses, so such
+  mentions get a target region instead of `no_target_region`. A mismatch
+  that is not regroupable (different non-empty line count, crossing
+  paragraph cuts, or a merged-and-split line) still maps nothing, and the
+  response shape is unchanged.
+
 ## 0.21.0 - 2026-12-11
 
 - Paragraph regroup now also covers plain translation without a `context`

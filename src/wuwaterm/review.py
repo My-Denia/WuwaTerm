@@ -45,6 +45,7 @@ from .single_char_context import (
     RequestContextIndex,
     evaluate_ambiguous_mention,
 )
+from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_matching import AhoCorasickAutomaton
 from .text_spans import (
     WHITESPACE as WHITESPACE,
@@ -886,7 +887,6 @@ def _candidates_for(
 
 _sentence_ranges_v2 = sentence_ranges_v2
 _core = segment_core
-_paragraph_ranges = paragraph_ranges
 
 
 def _coerce_alignment_span(name: str, item: object, text: str) -> ReviewSpan:
@@ -984,17 +984,29 @@ def _paragraph_pairing(
     "一、"), so the sentence counts differ although every paragraph still
     answers its own. Paragraph regions are the segmentation-v1 ones, and when
     both sides have the same number of them, paragraph i pairs with paragraph
-    i. Inside a pair whose sentence counts agree the sentences pair one to
-    one, exactly as on the equal-count path. Inside a pair whose counts still
-    differ the whole paragraph is one region, and its source range is returned
-    in the guarded set because the sentence order no longer says which
-    mention answers which occurrence. A different number of paragraphs, or a
-    side with none, maps nothing.
+    i. When the numbers differ only because the translation moved blank lines
+    (same non-empty lines, nested paragraph cuts, and no merged-and-split
+    line, in the sense of ``structural_checks.check_paragraph_structure``),
+    the target paragraphs are regrouped by the source line counts instead.
+    Those ranges are offsets into the submitted target, which is never
+    rewritten here, so every offset this function returns still points at the
+    text the caller sent. Inside a pair whose sentence counts agree the
+    sentences pair one to one, exactly as on the equal-count path. Inside a
+    pair whose counts still differ the whole paragraph is one region, and its
+    source range is returned in the guarded set because the sentence order no
+    longer says which mention answers which occurrence. A different number
+    of paragraphs that is not regroupable that way, or a side with none, maps
+    nothing.
     """
-    source_paragraphs = _paragraph_ranges(source)
-    target_paragraphs = _paragraph_ranges(target)
-    if not source_paragraphs or len(source_paragraphs) != len(target_paragraphs):
+    source_paragraphs = paragraph_ranges(source)
+    if not source_paragraphs:
         return (), frozenset()
+    target_paragraphs = paragraph_ranges(target)
+    if len(source_paragraphs) != len(target_paragraphs):
+        regrouped = regrouped_answer_paragraph_ranges(source, target)
+        if regrouped is None:
+            return (), frozenset()
+        target_paragraphs = list(regrouped)
     regions: list[ReviewAlignment] = []
     guarded: set[tuple[int, int]] = set()
     for (s_lo, s_hi), (t_lo, t_hi) in zip(
