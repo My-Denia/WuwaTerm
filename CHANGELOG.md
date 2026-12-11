@@ -10,9 +10,9 @@ does not distribute generated game data or generated SQLite databases.
   the regroup and repair paths now always run when their other conditions hold
   (repair still needs a translation context). Their entries leave the policy
   identity payload, so **identity hashes change**: `policy_sha256`,
-  `operation_sha256` and the translation cache keys derived from them are
-  recomputed, and stored operation identities or cache entries keyed by the
-  old hashes are no longer reused. `_paragraph_pairing` also stops returning
+  `operation_sha256` and the in-memory translation cache keys are recomputed.
+  Nothing persisted is keyed by them, so a deploy needs no migration.
+  `_paragraph_pairing` also stops returning
   its guarded source ranges, which no caller read; review behaviour is
   unchanged.
 

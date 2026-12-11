@@ -527,8 +527,7 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
     assert repair_spec.thinking_mode == "low"
     assert "exactly 2 paragraphs" in repair_spec.system_prompt
 
-    # Corrective template change updates OperationIdentity without changing initial RequestIdentity,
-    # and does not change OperationIdentity when paragraph repair is disabled.
+    # Corrective template change updates OperationIdentity without changing initial RequestIdentity.
     altered_plan = _plan(
         "One.\n\nTwo.",
         to_chinese=True,

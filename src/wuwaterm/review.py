@@ -1213,7 +1213,7 @@ class _OccurrenceModel:
       after ``official_pair``, none after ``not_a_term`` or as an unresolved
       ordinary word. Each form also answers to its bounded inflection.
     - Those forms, and only those, are what the mention is judged on, what it
-      claims in a guarded paragraph, and what it reserves.
+      claims in its mapped region, and what it reserves.
     - An occurrence qualifies on the full target (word boundaries, the
       one-character name rule, inflection) and is available unless it lies
       strictly inside an occurrence of a form some mention reserves, or of a
