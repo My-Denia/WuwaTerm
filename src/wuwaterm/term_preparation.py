@@ -588,12 +588,12 @@ def _paragraph_spans(
 ) -> tuple[tuple[int, int], ...]:
     """Return ``(start, end)`` ranges of paragraphs separated by blank lines.
 
-    Under ``translation-context-v1`` (``single_newline_paragraphs=False``, the
-    default), only blank lines (``\\n\\n``) split paragraphs and a single ``\\n``
-    remains an intra-paragraph line break. Only non-context folded-newline
-    paths (``context is None``, where ``prepare_text()`` collapsed blank lines
-    to single ``\\n``) opt into ``single_newline_paragraphs=True`` to split
-    non-empty lines when no blank line is present.
+    When blank lines are present they always split paragraphs. Under
+    ``translation-context-v1`` (``single_newline_paragraphs=False``, the
+    default), a single ``\\n`` remains an intra-paragraph line break. Only
+    non-context paths (``context is None``) opt into
+    ``single_newline_paragraphs=True`` to split non-empty lines when no
+    blank line is present.
     """
     spans: list[tuple[int, int]] = []
     if _PARAGRAPH_SPLIT_RE.search(text) is not None:

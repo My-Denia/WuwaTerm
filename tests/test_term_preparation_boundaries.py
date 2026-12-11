@@ -423,9 +423,9 @@ def test_context_mode_keeps_intra_paragraph_single_newline_as_one_paragraph(
     """Under translation-context-v1, single \\n stays within one paragraph.
 
     ``共鸣者前往\\n教学楼。`` must keep ``教学楼 = Academia Hall`` in context mode
-    (only ``\\n\\n`` separates paragraphs), whereas non-context mode (where
-    ``prepare_text()`` folds blank lines to single ``\\n``) gates per non-empty
-    line so an unrelated line does not inherit an official term from another.
+    (only ``\\n\\n`` separates paragraphs), whereas non-context mode gates per
+    paragraph (per non-empty line when no blank line is present) so an
+    unrelated paragraph does not inherit an official term from another.
     """
     from wuwaterm.application import TranslationContext
 
@@ -452,7 +452,7 @@ def test_context_mode_keeps_intra_paragraph_single_newline_as_one_paragraph(
                 to_chinese=False,
                 context=TranslationContext(),
             )
-            # Non-context (context=None): folded single \n gates per line -> 教学楼 dropped.
+            # Non-context (context=None): blank line separates paragraphs -> 教学楼 dropped.
             await translator.translate_async(
                 "共鸣者前往。\n\n我们学校的教学楼很旧。",
                 to_chinese=False,
@@ -653,7 +653,7 @@ def test_selective_locking_still_covers_the_ordinary_document_names(tmp_path, mo
         "红椿蕊很强，香椿拌豆腐很好吃。"
     )
     locked = translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(source),
+        translator.prepare_text(source),
         to_chinese=False,
         allow_nfkc_spelling=True,
     )

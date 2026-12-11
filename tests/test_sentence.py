@@ -334,10 +334,19 @@ def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db)
 
     assert translator.prepare_text(">50% Energy Regen") == ">50% Energy Regen"
     assert translator.prepare_text("#spoilersafe Please do not reveal the ending.") == "#spoilersafe Please do not reveal the ending."
-    assert translator.prepare_text("[Wuthering Waves 3.7]\n\nBody text.") == "[Wuthering Waves 3.7]\nBody text."
-    assert translator.prepare_text_keeping_paragraphs("[Wuthering Waves 3.7]\n\nBody text.") == "[Wuthering Waves 3.7]\n\nBody text."
+    assert translator.prepare_text("[Wuthering Waves 3.7]\n\nBody text.") == "[Wuthering Waves 3.7]\n\nBody text."
     assert translator.prepare_text(wrapped) == "(WW 3.4)\n[spoiler]\n> 洛瑟菈:声骸"
     assert translator.prepare_text("洛瑟菈：声骸") == "Lucilla: 声骸"
+
+
+def test_plain_translation_keeps_paragraph_blank_lines_in_user_message(monkeypatch, sample_db):
+    source = "第一段说明文字。\n\n第二段说明文字。\n\n第三段说明文字。"
+    _result, payload = _reference_payload(
+        monkeypatch, sample_db, source, "First.\n\nSecond.\n\nThird.", to_chinese=False
+    )
+    user = payload["messages"][1]["content"]
+    assert user.count("\n\n") == 2
+    assert user == SentenceTranslator(sample_db).prepare_text(source)
 
 
 def test_sentence_locks_english_official_terms_after_nfkc(sample_db):
@@ -1578,8 +1587,7 @@ def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db)
     assert ("微光（稀有）", "微光（稀有）", "Glimmer（Rare）", "term") in {ref.as_tuple() for ref in raw.references}
 
     src = "第一段 微光（稀有）\n\n第二段 微光（稀有）"
-    assert t2.prepare_text(src) == "第一段 微光(稀有)\n第二段 微光(稀有)"
-    assert t2.prepare_text_keeping_paragraphs(src) == "第一段 微光(稀有)\n\n第二段 微光(稀有)"
+    assert t2.prepare_text(src) == "第一段 微光(稀有)\n\n第二段 微光(稀有)"
 
 
 @pytest.mark.parametrize(

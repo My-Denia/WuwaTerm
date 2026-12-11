@@ -71,7 +71,7 @@ def normalize_prose_text(value: str) -> str:
     value = unicodedata.normalize("NFKC", value)
     value = value.replace("\r\n", "\n").replace("\r", "\n")
     lines = [SPACE_RE.sub(" ", line).strip() for line in value.splitlines()]
-    value = "\n".join(line for line in lines if line)
+    value = "\n".join(lines)
     value = BLANK_LINES_RE.sub("\n\n", value)
     return value.strip()
 
