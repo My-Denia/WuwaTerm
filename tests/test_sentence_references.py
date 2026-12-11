@@ -369,13 +369,12 @@ def test_single_newline_non_context_text_uses_line_level_derived_context_gate(tm
             RABELLE_COLLEGE,
         ),
     )
-    # prepare_text() keeps the blank line on non-context requests; the
-    # \n\n still splits paragraphs, so line 1 (with 共鸣者) must still gate
-    # independently from line 2 (ordinary) when single_newline_paragraphs=True
-    # (non-context path), while context mode
+    # No blank line: the non-context path (single_newline_paragraphs=True)
+    # gates each non-empty line on its own, so line 1 (with 共鸣者) must not
+    # admit 教学楼 on line 2, while context mode
     # (single_newline_paragraphs=False) keeps single \n in one paragraph.
-    non_context = translator.prepare_text("共鸣者前往拉贝尔学部。\n\n我们学校的教学楼很旧。")
-    assert "\n\n" in non_context
+    non_context = translator.prepare_text("共鸣者前往拉贝尔学部。\n我们学校的教学楼很旧。")
+    assert "\n\n" not in non_context and "\n" in non_context
     locked = translator._lock_terms_with_references(
         non_context,
         to_chinese=False,

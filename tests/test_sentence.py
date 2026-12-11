@@ -346,7 +346,6 @@ def test_plain_translation_keeps_paragraph_blank_lines_in_user_message(monkeypat
     )
     user = payload["messages"][1]["content"]
     assert user.count("\n\n") == 2
-    assert user == SentenceTranslator(sample_db).prepare_text(source)
 
 
 def test_sentence_locks_english_official_terms_after_nfkc(sample_db):

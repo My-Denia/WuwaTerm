@@ -452,9 +452,9 @@ def test_context_mode_keeps_intra_paragraph_single_newline_as_one_paragraph(
                 to_chinese=False,
                 context=TranslationContext(),
             )
-            # Non-context (context=None): blank line separates paragraphs -> 教学楼 dropped.
+            # Non-context (context=None), no blank line: single \n gates per line -> 教学楼 dropped.
             await translator.translate_async(
-                "共鸣者前往。\n\n我们学校的教学楼很旧。",
+                "共鸣者前往。\n我们学校的教学楼很旧。",
                 to_chinese=False,
                 context=None,
             )

@@ -10,7 +10,10 @@ does not distribute generated game data or generated SQLite databases.
   blank line between paragraphs (collapsing longer runs), so non-context
   zh-en and en-zh translations can retain the source paragraph structure.
   `SentenceTranslator.prepare_text_keeping_paragraphs` is removed; both
-  paths prepare text the same way.
+  paths prepare text the same way. `wuwaterm.normalize.strip_telegram_wrapper_noise`
+  now keeps paragraph blank lines by default as well, so
+  `keep_paragraphs=False` and `keep_paragraphs=True` return the same text; the
+  keyword stays accepted for existing adapter calls.
 - Remove the dead synchronous translation path (`SentenceTranslator.translate`,
   `SentenceTranslator.translate_protected`, `SentenceTranslator._call_llm_sync`,
   and `application.translate_request`), switch `wuwaterm lookup` /
