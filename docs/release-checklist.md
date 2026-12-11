@@ -12,24 +12,9 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.21.0`, which extends
-  paragraph regrouping to plain translation without a `context` and to the
-  protected (HTML) path, regrouping the model's lines into the source's
-  paragraphs when every non-empty line is kept, the source's blank lines are
-  kept as-is and no repair retry is made (#464), sends paragraph blank lines
-  to the model in plain translation instead of folding them away
-  (`normalize_prose_text` keeps a single blank line between paragraphs,
-  `SentenceTranslator.prepare_text_keeping_paragraphs` removed,
-  `strip_telegram_wrapper_noise` keeps blank lines by default; upgrading from
-  `v0.20.0` needs only a runtime update (`--runtime-only`) because no builder,
-  pinned-data or schema change landed since `v0.20.0`, so both databases carry
-  over unchanged, #461), removes the dead synchronous translation path and
-  switches the `lookup`/`sentence` CLI fallbacks to `asyncio.run` over the
-  async path (#457), records Telegram `0.10.0` and advances the Telegram
-  contract pin (#462), moves the installer defaults and the Web/Windows
-  consumer contract pins to the published client releases (Telegram `v0.10.0`,
-  Web `v0.10.0`, Windows `v0.13.0`) (#458, #459, #462), and prepares Core
-  `0.21.0` (#466). Its predecessor is `v0.20.0`, which imports nine more
+  published tag. The latest published Core release is `v0.21.0` (changes and
+  upgrade guidance in the `## 0.21.0` section of `CHANGELOG.md`). Its
+  predecessor is `v0.20.0`, which imports nine more
   official WutheringData `3.8.0` BinData tables into `terms.db`
   (`+1,461` rows after filtering `3.8.0` placeholder rows, grading six non-core
   tables reference-only; upgrading from `v0.19.0` requires a full update to
