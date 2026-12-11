@@ -106,14 +106,39 @@ def is_eligible_lockable(source: str, official: tuple[str, str, str]) -> bool:
     )
 
 
+_KATAKANA_MIDDLE_DOT = "\u30fb"
+_HALFWIDTH_MIDDLE_DOT = "\uff65"
+
+
 def _nfkc_spelling(source: str) -> str:
     """Return the pure NFKC spelling of a dictionary surface.
 
     ``normalize_text`` also removes every space and casefolds, which would
     compare different text. Prepared plain input keeps its spacing and case,
     so only the NFKC step describes how a raw surface can occur there.
+
+    NFKC folds the halfwidth middle dot into ``・`` but leaves both ``・`` and
+    the dictionary's ``·`` alone, so a surface stored with ``·`` never occurs
+    in text that spells the same separator ``・``. Mapping the stored dot onto
+    the NFKC-stable form makes one spelling cover all three dots.
     """
-    return unicodedata.normalize("NFKC", source)
+    spelling = unicodedata.normalize("NFKC", source)
+    return spelling.replace("\u00b7", _KATAKANA_MIDDLE_DOT)
+
+
+def nfkc_spellings(source: str) -> tuple[str, ...]:
+    """Return the spellings the NFKC channel may additionally locate.
+
+    NFKC-prepared text only ever carries ``・``, but review reads the raw
+    submitted source, where the halfwidth dot can survive; the halfwidth
+    variant keeps that path equivalent without touching either text.
+    """
+    spelling = _nfkc_spelling(source)
+    if not spelling or spelling == source:
+        return ()
+    if _KATAKANA_MIDDLE_DOT in spelling:
+        return (spelling, spelling.replace(_KATAKANA_MIDDLE_DOT, _HALFWIDTH_MIDDLE_DOT))
+    return (spelling,)
 
 
 def admissible_nfkc_sources(
@@ -487,15 +512,13 @@ class TermSpanMatcher:
             for order, (source, official) in enumerate(lockable):
                 if source not in nfkc_spelling_sources:
                     continue
-                spelling = _nfkc_spelling(source)
-                if not spelling or spelling == source:
-                    continue
-                patterns.append(
-                    (
-                        spelling,
-                        (_KIND_NFKC, order, len(spelling), source, official, spelling),
+                for spelling in nfkc_spellings(source):
+                    patterns.append(
+                        (
+                            spelling,
+                            (_KIND_NFKC, order, len(spelling), source, official, spelling),
+                        )
                     )
-                )
 
         if include_plural:
             for order, (source, official) in enumerate(lockable):

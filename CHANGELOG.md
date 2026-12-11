@@ -10,6 +10,13 @@ does not distribute generated game data or generated SQLite databases.
   only fed it: they only served the offline evaluation scripts retired in #415
   and had no production caller; `RequestIdentity` and the translation cache key
   carry the production identity now.
+
+- Middle-dot spellings and a lowercase leading article no longer miss in term
+  matching. The NFKC spelling channel maps the dictionary's `·` onto the
+  NFKC-stable `・` (covering `・` and halfwidth `･`), and review-v2 reads its
+  source side through the same channel; review also accepts `the Black Shores`
+  for an official `The Black Shores`. The submitted text is never rewritten and
+  exclusion and ambiguity rules are unchanged.
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
   `paragraph_repair_enabled`: no production path ever set either to false, so
   the regroup and repair paths now always run when their other conditions hold

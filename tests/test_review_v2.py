@@ -38,7 +38,8 @@ from wuwaterm.review import (
     _sentence_ranges,
     _sentence_ranges_v2,
 )
-from wuwaterm.sentence import exact_lockable_sources, select_term_spans
+from wuwaterm.sentence import SentenceTranslator, exact_lockable_sources, select_term_spans
+from wuwaterm.term_preparation import validated_reference_ranges
 from wuwaterm.text_spans import paragraph_ranges
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -822,3 +823,54 @@ def test_review_v2_plural_forward_reverse_and_v1_contracts(tmp_path):
     v1_target = review_pair(service, "交付共鸣者。", "Deliver Resonators.", "en")
     assert _finding_for(v1_target, "共鸣者").verdict == VERDICT_NEEDS_REVIEW and _finding_for(v1_target, "共鸣者").target_span is None
     assert review_pair(service, "Collect Type-S Restoratives.", "收集并交付。", "zh").findings == ()
+
+
+def test_review_v2_middle_dot_spelling_reaches_the_long_reference(tmp_path):
+    # The dictionary stores the name separator as "·"; submitted text may
+    # spell it "・" or halfwidth "･". The NFKC spelling channel joins them
+    # without rewriting the text, so the reference range stays the raw one and
+    # a neighbouring unadmitted spelling cannot claim the long form.
+    db = make_terms_db(
+        tmp_path / "middle-dot.db",
+        (
+            TermRecord("echo", "SyntheticMonsters.json", "phantom-lancer", "phantom-lancer", "异相·巡霄枪卫", "Phantom: Skywatch Lancer"),
+            TermRecord("echo", "SyntheticMonsters.json", "lancer", "lancer", "巡霄枪卫", "Skywatch Lancer"),
+        ),
+        metadata=SYNTHETIC_META,
+    )
+    source = "异相・巡霄枪卫与异相•巡霄枪卫。"
+    translator = SentenceTranslator(db)
+    locked = translator._lock_terms_with_references(
+        translator.prepare_text(source), to_chinese=False, allow_nfkc_spelling=True
+    )
+    long_ref = next(ref for ref in locked.references if ref.source == "异相·巡霄枪卫")
+    assert long_ref.as_tuple() == (
+        "异相·巡霄枪卫", "异相·巡霄枪卫", "Phantom: Skywatch Lancer", "echo",
+    )
+    assert [(o.start, o.end, o.matched_text) for o in long_ref.occurrences] == [
+        (0, 7, "异相・巡霄枪卫")
+    ]
+    assert "异相・巡霄枪卫" in locked.locked_text and "异相•巡霄枪卫" in locked.locked_text
+    assert validated_reference_ranges(
+        locked.locked_text, locked.references, to_chinese=False
+    ) == []
+
+    report = _pair(TermService(db), source, "Phantom: Skywatch Lancer and Skywatch Lancer.")
+    assert _finding_for(report, "异相・巡霄枪卫").verdict == VERDICT_VERIFIED
+    assert [f.source_span.text for f in report.findings].count("异相・巡霄枪卫") == 1
+
+
+def test_review_v2_accepts_a_lowercase_leading_article(tmp_path):
+    service = TermService(
+        make_terms_db(
+            tmp_path / "article.db",
+            (
+                TermRecord("location", "SyntheticLocations.json", "black-shores", "black-shores", "黑海岸", "The Black Shores"),
+            ),
+            metadata=SYNTHETIC_META,
+        )
+    )
+    assert _finding_for(_pair(service, "黑海岸在海上。", "The Black Shores is at sea."), "黑海岸").verdict == VERDICT_VERIFIED
+    assert _finding_for(_pair(service, "黑海岸在海上。", "the Black Shores is at sea."), "黑海岸").verdict == VERDICT_VERIFIED
+    # Only the leading article is relaxed; the rest of the form stays exact.
+    assert _finding_for(_pair(service, "黑海岸在海上。", "the black shores are at sea."), "黑海岸").verdict == VERDICT_NEEDS_REVIEW
