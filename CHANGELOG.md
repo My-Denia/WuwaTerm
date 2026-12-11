@@ -5,6 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Paragraph regroup now also covers plain translation without a `context`
+  and the protected (HTML) path: when the model turns a source single
+  newline into a blank line (same non-empty line count, nested paragraph
+  cuts), the answer's lines are regrouped into the source's paragraphs
+  instead of being delivered with the added blank lines. The protected
+  path regroups before restoring structure, so newlines inside an opaque
+  structure never enter the line counts. An answer whose line count
+  differs is returned unchanged, and the non-context path gets no repair
+  retry (no extra model call).
 - Plain translation now sends paragraph blank lines to the model instead of
   folding them away before the request: `normalize_prose_text` keeps a single
   blank line between paragraphs (collapsing longer runs), so non-context

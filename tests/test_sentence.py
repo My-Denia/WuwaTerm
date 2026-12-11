@@ -1756,8 +1756,24 @@ def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db)
     assert sent_ctx == [src]
 
     t_plain, sent_plain = _paragraph_model(monkeypatch, sample_db, lambda _text: "One\n\nTwo\n\nThree")
-    assert _translate_opt(t_plain, "first line\nsecond line\nthird line", None) == "One\n\nTwo\n\nThree"
+    assert _translate_opt(t_plain, "first line\nsecond line\nthird line", None) == "One\nTwo\nThree"
     assert sent_plain == ["first line\nsecond line\nthird line"]
+
+
+def test_protected_translation_regroups_model_blank_lines_into_source_single_newlines(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+
+    async def fake_call(locked_text, *_args, **_kwargs):
+        translated = locked_text.replace("今汐", "Jinhsi").replace("声骸", "Echo")
+        return translated.replace("\n", "\n\n")
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+    out = asyncio.run(
+        SentenceTranslator(sample_db).translate_protected_async(
+            _protected_from_markup("<b>今汐</b>说声骸很强\n第二行文字。\n第三行文字。")
+        )
+    ).render()
+    assert out == "<b>Jinhsi</b>说Echo很强\n第二行文字。\n第三行文字。"
 
 
 def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):

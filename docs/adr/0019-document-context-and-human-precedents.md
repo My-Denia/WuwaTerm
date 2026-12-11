@@ -2,7 +2,9 @@
 
 > Partly amended (2026-12-11, #461): Decision 1's "per-line preparation that folds blank lines away" and "A request without `context` keeps the old preparation" no longer hold. That preparation dropped every blank line of a non-context request before the model saw it (a source with 11 blank lines reached the model with none). The clause had kept non-context requests on their existing preparation while context mode was introduced. Now `normalize_prose_text` keeps one blank line between paragraphs, both paths call `prepare_text`, and `prepare_text_keeping_paragraphs` is removed; what a context-mode request sends to the model is unchanged. The decision below is kept as written on 2026-11-10.
 
-- Status: Accepted (contract and engine); Decision 1's preparation note amended 2026-12-11 (see note above)
+> Partly amended (2026-12-12): the paragraph-regroup post-check introduced for context-mode answers in #271 now also runs on non-context plain answers and on the protected (HTML) path, before structure is restored. #271 kept it context-only because non-context preparation folded blank lines away; #461 removed that difference, and short channel posts reach Core through the protected path, where the model can turn a source single newline into a blank line. The regroup still only moves blank lines when the non-empty line counts match and the paragraph cuts nest; an answer whose line count differs is returned unchanged, and the non-context path gets no repair retry.
+
+- Status: Accepted (contract and engine); Decision 1's preparation note amended 2026-12-11, paragraph-regroup scope amended 2026-12-12 (see notes above)
 - Date: 2026-11-10
 - Supplements: [ADR 0017](0017-contextual-term-references.md). The reference
   mechanism of ADR 0017 is unchanged.
