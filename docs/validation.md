@@ -234,22 +234,21 @@ function bodies, so a lazily imported reverse edge fails the same gate (see
 | `scripts/check_api_contract.py` | The committed `docs/api/openapi.json` still equals the document the application generates. A route, model or error code cannot change without the published contract changing in the same commit | `scripts/validate.py`, offline and once per workflow in `uv locked runtime behavior (py3.11)`, before the suite |
 | `tests/test_api_request_logging.py` | Every HTTP request leaves exactly one server-side **completion** record — on the authenticated path, on `401`, on a failure that never reaches a handler — carrying the same `request_id` the caller was given; and that no record the deployed process would write holds any of what the service itself knows: a credential, the device id behind an authenticated principal, or submitted text. A caller-supplied target is recorded escaped, bounded, and replaced entirely when it could be a credential. The adapter's other diagnostic lines are outside the one-per-request count and inside the privacy scan. Asserted against captured records rather than by reading the source, because a field added later is invisible to inspection | The repository `pytest` run |
 | `WUWATERM_WEB_ROOT=... python -m pytest -m cross_component tests/test_meta_site_contract.py`; Web `npm run test:contract` | Real API metadata through the pinned BFF plus category/reason/client-label compatibility; strict response projection retained | Backend CI `web-contract`; Web CI also tests a pinned backend |
-| `python -m pip install --no-deps -e "$WUWATERM_TELEGRAM_ROOT"`; `WUWATERM_TELEGRAM_ROOT=... python -m pytest -m cross_component tests/test_telegram_contract.py` | The pinned Telegram adapter's own `verify_core_compatibility()` probe accepts this source tree, and every module of that revision imports, so a renamed or removed Core symbol fails here instead of at the adapter's start-up | Backend CI `telegram-contract` |
+| `tests/test_telegram_contract.py` ([commands](../CONTRIBUTING.md#telegram-consumer-contract)) | The pinned Telegram adapter's own `verify_core_compatibility()` probe accepts this source tree, and every module of that revision imports, so a renamed or removed Core symbol fails here instead of at the adapter's start-up | Backend CI `telegram-contract` |
 
 `WUWATERM_WINDOWS_ROOT=... python -m pytest -m cross_component tests/test_windows_contract.py`
 checks the pinned Windows version declaration and pure manuscript validator against
 actual Core API responses, including a nonempty review. Web and Windows product CI
 check their full file interoperability.
 
-Install the adapter first (`python -m pip install --no-deps -e "$WUWATERM_TELEGRAM_ROOT"`), then
-`WUWATERM_TELEGRAM_ROOT=... python -m pytest -m cross_component tests/test_telegram_contract.py`
-checks the third consumer, which imports Core instead of calling it: the pinned
-adapter's own probe (`wuwaterm_telegram.core_compat.verify_core_compatibility`)
+The [Telegram consumer contract](../CONTRIBUTING.md#telegram-consumer-contract)
+commands check the third consumer, which imports Core instead of calling it: the
+pinned adapter's own probe (`wuwaterm_telegram.core_compat.verify_core_compatibility`)
 must accept the installed Core, and every module of that revision must import.
-The checkout comes from `contracts/telegram-ref.txt`, the client library is the
-version that revision's own `requirements.lock` names, and a source older than
-the pin runs the job without the checkout, so a dispatched historical commit
-still produces its usual receipt.
+The `WUWATERM_TELEGRAM_ROOT` checkout comes from `contracts/telegram-ref.txt`,
+the client library is the version that revision's own `requirements.lock` names,
+and a source older than the pin runs the job without the checkout, so a
+dispatched historical commit still produces its usual receipt.
 
 ## Historical CI sources
 

@@ -223,11 +223,14 @@ fails at start-up when one is missing. Telegram source, tests and releases live
 in [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram). Core CI
 runs that pinned revision's own probe against this source tree and imports every
 one of its modules, so the check is the adapter's list, not a second copy of it.
-With that revision checked out at `WUWATERM_TELEGRAM_ROOT`, run:
+With that revision checked out at `WUWATERM_TELEGRAM_ROOT` (the WuwaTerm-Telegram
+checkout directory), run:
 
 ```sh
-python -m pip install --no-deps -e /path/to/telegram
-WUWATERM_TELEGRAM_ROOT=/path/to/telegram python -m pytest -m cross_component tests/test_telegram_contract.py
+telegram_version=$(grep -m1 '^python-telegram-bot==' "$WUWATERM_TELEGRAM_ROOT/requirements.lock" | cut -d= -f3 | cut -d' ' -f1)
+python -m pip install "python-telegram-bot==$telegram_version"
+python -m pip install --no-deps -e "$WUWATERM_TELEGRAM_ROOT"
+WUWATERM_TELEGRAM_ROOT="$WUWATERM_TELEGRAM_ROOT" python -m pytest -m cross_component tests/test_telegram_contract.py
 ```
 
 CI pins that checkout using `contracts/telegram-ref.txt`. A source that predates
