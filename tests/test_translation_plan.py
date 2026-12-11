@@ -175,12 +175,10 @@ def test_request_vs_operation_identity_separation_and_random_lock_rules():
     policy_a = RequestPolicy(
         configured_thinking_zh_en="disabled",
         max_corrective_calls=1,
-        paragraph_regroup_enabled=True,
     )
     policy_b = RequestPolicy(
         configured_thinking_zh_en="disabled",
         max_corrective_calls=0,
-        paragraph_regroup_enabled=False,
     )
     spec_a = _spec(plan, policy=policy_a)
     spec_b = _spec(plan, policy=policy_b)
@@ -545,15 +543,6 @@ def test_corrective_attempt_kinds_and_prompt_template_operation_identity(
     assert op_a.request.request_sha256 == op_b.request.request_sha256
     assert op_a.corrective_prompt_sha256 != op_b.corrective_prompt_sha256
     assert op_a.operation_sha256 != op_b.operation_sha256
-
-    policy_no_repair = RequestPolicy(
-        configured_thinking_en_zh="auto", paragraph_repair_enabled=False
-    )
-    op_no_repair_a = init_a.operation_identity(policy_no_repair, DEFAULT_PROVIDER_PROFILE)
-    op_no_repair_b = init_b.operation_identity(policy_no_repair, DEFAULT_PROVIDER_PROFILE)
-    assert op_no_repair_a.corrective_prompt_sha256 is None
-    assert op_no_repair_b.corrective_prompt_sha256 is None
-    assert op_no_repair_a.operation_sha256 == op_no_repair_b.operation_sha256
 
     # Production translate_async timeout_fallback and paragraph_repair pass attempt_kind cleanly.
     recorded_specs: list[tuple[str, str]] = []

@@ -975,9 +975,7 @@ def _mapped_target_range(
     return (alignment.target.start, alignment.target.end)
 
 
-def _paragraph_pairing(
-    source: str, target: str
-) -> tuple[tuple[ReviewAlignment, ...], frozenset[tuple[int, int]]]:
+def _paragraph_pairing(source: str, target: str) -> tuple[ReviewAlignment, ...]:
     """Pair regions by paragraph when the two sentence counts differ.
 
     A translation often writes a list marker the source does not ("I." for
@@ -992,23 +990,21 @@ def _paragraph_pairing(
     rewritten here, so every offset this function returns still points at the
     text the caller sent. Inside a pair whose sentence counts agree the
     sentences pair one to one, exactly as on the equal-count path. Inside a
-    pair whose counts still differ the whole paragraph is one region, and its
-    source range is returned in the guarded set because the sentence order no
-    longer says which mention answers which occurrence. A different number
-    of paragraphs that is not regroupable that way, or a side with none, maps
-    nothing.
+    pair whose counts still differ the whole paragraph is one region, because
+    the sentence order no longer says which mention answers which occurrence.
+    A different number of paragraphs that is not regroupable that way, or a
+    side with none, maps nothing.
     """
     source_paragraphs = paragraph_ranges(source)
     if not source_paragraphs:
-        return (), frozenset()
+        return ()
     target_paragraphs = paragraph_ranges(target)
     if len(source_paragraphs) != len(target_paragraphs):
         regrouped = regrouped_answer_paragraph_ranges(source, target)
         if regrouped is None:
-            return (), frozenset()
+            return ()
         target_paragraphs = list(regrouped)
     regions: list[ReviewAlignment] = []
-    guarded: set[tuple[int, int]] = set()
     for (s_lo, s_hi), (t_lo, t_hi) in zip(
         source_paragraphs, target_paragraphs, strict=True
     ):
@@ -1031,8 +1027,7 @@ def _paragraph_pairing(
                     target=_span_at(target, t_lo, t_hi),
                 )
             )
-            guarded.add((s_lo, s_hi))
-    return tuple(regions), frozenset(guarded)
+    return tuple(regions)
 
 
 def _sentence_index(ranges: Sequence[tuple[int, int]], start: int) -> int | None:
@@ -2099,10 +2094,7 @@ def _review_pair_v2(
             # found outside the region rather than credited. Inside one region
             # the wording stays free, so "Echo of Jinhsi" still answers a
             # source sentence naming both terms in the opposite order.
-            #
-            # The guarded set is no longer needed as a special case: every
-            # mapped region now runs the same claim and allocation step.
-            mappings, _guarded_regions = _paragraph_pairing(source, target)
+            mappings = _paragraph_pairing(source, target)
     else:
         mappings = _coerce_alignments(alignments, source, target, mentions)
 

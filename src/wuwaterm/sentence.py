@@ -773,14 +773,12 @@ class SentenceTranslator:
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     @staticmethod
-    def _regroup_if_enabled(source: str, answer: str, policy: RequestPolicy) -> str:
-        """Regroup ``answer`` lines into ``source`` paragraphs, policy permitting.
+    def _regroup_answer(source: str, answer: str) -> str:
+        """Regroup ``answer`` lines into ``source`` paragraphs.
 
         Shared by the plain and protected paths. The protected path calls it
         on the placeholder form, before structure is restored.
         """
-        if not policy.paragraph_regroup_enabled:
-            return answer
         regrouped = _regroup_lines_into_source_paragraphs(source, answer)
         if regrouped != answer:
             request_trace.note_paragraph_regroup()
@@ -939,8 +937,8 @@ class SentenceTranslator:
             )
             translated = _require_nonblank_llm_output(translated)
             restored = locked.restore(translated, to_en=not to_chinese)
-            regrouped = self._regroup_if_enabled(prepared, restored, policy)
-            if context is None or not policy.paragraph_repair_enabled:
+            regrouped = self._regroup_answer(prepared, restored)
+            if context is None:
                 return regrouped
             repaired = await self._repaired_paragraph_translation(
                 locked,
@@ -1107,8 +1105,6 @@ class SentenceTranslator:
             if policy is None
             else policy
         )
-        if not active_policy.paragraph_repair_enabled:
-            return None
         source_layout = _paragraph_line_counts(prepared)
         if len(source_layout) < 2:
             return None
@@ -1170,7 +1166,7 @@ class SentenceTranslator:
                 raise
             request_trace.note_paragraph_repair(succeeded=False)
             return None
-        retry_regrouped = self._regroup_if_enabled(prepared, restored, active_policy)
+        retry_regrouped = self._regroup_answer(prepared, restored)
         if len(_paragraph_line_counts(retry_regrouped)) != len(source_layout):
             request_trace.note_paragraph_repair(succeeded=False)
             return None
@@ -1223,8 +1219,8 @@ class SentenceTranslator:
             kb_source_text=visible_text if has_kb else None,
             knowledge_revision=kb_result.knowledge_revision,
         )
-        regrouped = self._regroup_if_enabled(
-            locked.locked_text, _require_nonblank_llm_output(translated), policy
+        regrouped = self._regroup_answer(
+            locked.locked_text, _require_nonblank_llm_output(translated)
         )
         return self._restore_protected(
             protected, locked, regrouped, to_en=not to_chinese,

@@ -425,7 +425,7 @@ def test_zh_en_auto_identity_and_non_auto_invariance():
     disabled_payload = disabled_policy.to_identity_dict(to_chinese=False)
     assert set(disabled_payload) == {
         "timeout_seconds", "max_corrective_calls", "structural_retry_min_remaining_seconds",
-        "retry_budget_headroom_seconds", "paragraph_regroup_enabled", "paragraph_repair_enabled", "direction", "configured_thinking",
+        "retry_budget_headroom_seconds", "direction", "configured_thinking",
     }
     assert disabled_payload["configured_thinking"] == "disabled" and omit_policy.to_identity_dict(to_chinese=False)["configured_thinking"] == "omit"
     assert sha256_bytes(canonical_json(disabled_payload)) == _op_identity(plan, disabled_policy).policy_sha256
