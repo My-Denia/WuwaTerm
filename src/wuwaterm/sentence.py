@@ -23,7 +23,6 @@ import httpx
 from . import llm_transport
 from . import prompt_references
 from . import request_trace
-from .cjk_span import MATCHER_REVISION
 from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
@@ -121,7 +120,6 @@ from .translation_plan import (
     ConcreteThinkingMode,
     EffortResolution as EffortResolution,
     OperationExecutionBudget as OperationExecutionBudget,
-    OperationIdentity as OperationIdentity,
     PromptTemplates as PromptTemplates,
     ProviderProfile as ProviderProfile,
     ReasoningDecision as ReasoningDecision,
@@ -471,7 +469,6 @@ class SentenceTranslator:
         *,
         to_chinese: bool = False,
         context: TranslationContextProtocol | None = None,
-        dictionary_identity: str | None = None,
         retrieval_mode: str | None = None,
     ) -> tuple[str | None, TranslationPlan | None]:
         """Build an immutable ``TranslationPlan`` or return a deterministic answer."""
@@ -506,12 +503,6 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             html_mode=False,
             context=context,
-            dictionary_identity=(
-                self.dictionary_identity_digest()
-                if dictionary_identity is None
-                else dictionary_identity
-            ),
-            matcher_revision=MATCHER_REVISION,
             prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=kb_result.candidates,
             knowledge_revision=kb_result.knowledge_revision,

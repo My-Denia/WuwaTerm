@@ -441,7 +441,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     rev = _create_terms_db(terms_db)
     _create_knowledge_db(kb_path, terms_db_revision=rev)
 
-    # 1. Baseline without knowledge_db_path: prompt and OperationIdentity are byte-for-byte identical.
+    # 1. Baseline without knowledge_db_path: prompt and request identity are byte-for-byte identical.
     base_captured: list[dict] = []
     app_no_kb, store_no_kb, _ = _mock_llm_app(
         tmp_path / "no_kb",
@@ -468,7 +468,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert len(base_captured) == 1
     assert DOMAIN_KNOWLEDGE_HEADER not in base_captured[0]["messages"][0]["content"]
 
-    # Verify plan_translation OperationIdentity is byte-identical when knowledge_db_path=None.
+    # Verify plan_translation request identity is byte-identical when knowledge_db_path=None.
     tr_a = SentenceTranslator(terms_db)
     tr_b = SentenceTranslator(terms_db, knowledge_db_path=None)
     policy_a = tr_a.request_policy(to_chinese=False)
@@ -476,9 +476,12 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     _, plan_a = tr_a.plan_translation("夜归释放了冷凝技能。", to_chinese=False)
     _, plan_b = tr_b.plan_translation("夜归释放了冷凝技能。", to_chinese=False)
     assert plan_a is not None and plan_b is not None
-    assert tr_a.build_request_spec(plan_a, policy=policy_a).operation_identity(
-        policy_a
-    ) == tr_b.build_request_spec(plan_b, policy=policy_b).operation_identity(policy_b)
+    assert tr_a.build_request_spec(plan_a, policy=policy_a).request_identity() == (
+        tr_b.build_request_spec(plan_b, policy=policy_b).request_identity()
+    )
+    assert tr_a.build_request_spec(plan_a, policy=policy_a).messages == (
+        tr_b.build_request_spec(plan_b, policy=policy_b).messages
+    )
 
     # 2. Mounted knowledge.db: protected HTML path injects soft KB from visible text only,
     # preserves all structural placeholders, and never exposes raw markup to retrieval.
