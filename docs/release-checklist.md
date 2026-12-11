@@ -501,9 +501,12 @@ The 0.8.0 capability checks still apply to this release:
   released. Telegram `0.10.0` pins the published Core `v0.20.0` wheel (`0.9.0`
   also pinned Core `v0.20.0`; `0.8.0` and `0.7.0` pinned Core `v0.16.0`) and
   also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how
-  the production VPS runs `wuwaterm-telegram` `v0.9.0` (last verified
-  2026-12-09) against Core `v0.20.0` (upgraded from `v0.8.0`); no production
-  deployment receipt for `v0.10.0` is recorded in this snapshot. The `0.10.0`
+  the production VPS runs `wuwaterm-telegram` `v0.10.0` (deployed
+  2026-12-11 14:47:34 UTC from the official `image.oci.tar`; `operations
+  identity` reports `telegram_version=0.10.0`, health is `ready` in HTTP
+  mode, RestartCount 0, no post-deploy errors) against production Core
+  (`main` `13813dd3` since 2026-12-11 14:32 UTC). Immediately before the
+  switch, production ran a `main`-built `main-c8ce9e2` (#65), not `v0.9.0`. The `0.10.0`
   image defaults `WUWATERM_STATE_DIR=/app/state`, which `setup.sh
   --with-telegram` already writes and mounts at `/app/state`, and its accepted
   Core version range is defined only in its `pyproject.toml`.
