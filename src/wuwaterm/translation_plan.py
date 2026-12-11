@@ -1135,8 +1135,6 @@ class RequestPolicy:
     )
     timeout_fallback_timeout_seconds: float = TIMEOUT_FALLBACK_TIMEOUT_SECONDS
     retry_budget_headroom_seconds: float = RETRY_BUDGET_HEADROOM_SECONDS
-    paragraph_regroup_enabled: bool = True
-    paragraph_repair_enabled: bool = True
     # "off" (default) keeps ambiguous one-character mentions out of the prompt
     # and out of the policy identity entirely. "scoped_alternative" is for
     # offline tests and future experiments only; production never sets it.
@@ -1403,8 +1401,6 @@ class RequestPolicy:
                 self.structural_retry_min_remaining_seconds
             ),
             "retry_budget_headroom_seconds": float(self.retry_budget_headroom_seconds),
-            "paragraph_regroup_enabled": self.paragraph_regroup_enabled,
-            "paragraph_repair_enabled": self.paragraph_repair_enabled,
         }
         if to_chinese is None:
             payload.update(
@@ -2539,7 +2535,7 @@ class TranslationRequestSpec:
         profile_sha = sha256_bytes(canonical_json(provider_profile.to_identity_dict()))
         corrective_prompt_sha = (
             self.corrective_prompt_sha256
-            if (policy.paragraph_repair_enabled and policy.max_corrective_calls > 0)
+            if policy.max_corrective_calls > 0
             else None
         )
         operation_sha = sha256_bytes(

@@ -354,17 +354,17 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
               'user': 'Camellya '
                       '__WUWA_HTML_0123456789abcdef_0000__Jinhsi__WUWA_HTML_0123456789abcdef_0001__ '
                       '红椿蕊'},
- 'p1_zh_en_compound': {'operation_sha256': '45967b9f96a5b43b3985494dfe293ea732ed15871c3083ed4e9bbccb30c00493',
+ 'p1_zh_en_compound': {'operation_sha256': '503391363889b52e0c2874101522130591e4b29f98cd37add432aef26fe2835f',
                        'request_sha256': '4443b77ecfce2755e1765060156b0914266b007864a6aaa84e92b5f0d4106398',
                        'system_sha256': '2b1325160b643d222920eb7dba52a6084bd1b8da9a09fae288cbc4cd80969c8b',
                        'terms': "('红椿蕊很漂亮。', (), ())",
                        'user': '红椿蕊很漂亮。'},
- 'p2_zh_en_speaker_like': {'operation_sha256': '60a4dbd547ffceeb73d0d0af0466132d45166b3bec5094f109868fee096fe99a',
+ 'p2_zh_en_speaker_like': {'operation_sha256': 'c5657767122c594e35caa4b1dfd39499bb35a44c12b80bef2968279c80c6c933',
                            'request_sha256': 'b52867accc7d80244867b3d2f08f0ab3c887c0eef0711330ae0177475cb415e2',
                            'system_sha256': '2b1325160b643d222920eb7dba52a6084bd1b8da9a09fae288cbc4cd80969c8b',
                            'terms': "('椿姐:你好', (), ())",
                            'user': '椿姐:你好'},
- 'p3_zh_en_enumeration': {'operation_sha256': 'fae91f0543391c9cfcd9584f5e0bf6f4a3d0fc9e4b7f7320ad94d2c06f62b64c',
+ 'p3_zh_en_enumeration': {'operation_sha256': '4a446cca57d459eb1b0f9b84ae78522959c510b37493e674ab44c6ac3521a32e',
                           'request_sha256': '30cac6a6520d1c5e063497b3227ad3d5195704cd7895b40a818d930ab64c48b6',
                           'system_sha256': '75978fabd8aed184852914ae4ff8a369cec2e7a74c7ebf2d0b79e147f707c8ca',
                           'terms': "('今汐、椿姐、守岸人一起出发。', (), (TermReference(source='今汐', "
@@ -379,14 +379,14 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                                    'model_start=6, model_end=9),), '
                                    "origin='dictionary', reason='contextual')))",
                           'user': '今汐、椿姐、守岸人一起出发。'},
- 'p4_zh_en_mixed_lock': {'operation_sha256': '2d2abaadd0e58da6593321bc7d3e1ebc03cf4ee96d74cc7723cd4537ed149662',
+ 'p4_zh_en_mixed_lock': {'operation_sha256': '6b5885ab93b84facd6291f962306bb101ae299ad5251f1289f536180dcce1204',
                          'request_sha256': '70a0cbca48a89494e706df34d797d8fb051a46372b9cea00df2ee338cd33f343',
                          'system_sha256': '3bdebc9714301f9f99a7fe19aa4037dbe99bc79f8c583b1275ded217b0392063',
                          'terms': "('欢迎__WUWA_TERM_0123456789abcdef_0000__来到今州。\\n红椿蕊开了。', "
                                   "(('__WUWA_TERM_0123456789abcdef_0000__', '椿', "
                                   "'Camellya'),), ())",
                          'user': '欢迎__WUWA_TERM_0123456789abcdef_0000__来到今州。\n红椿蕊开了。'},
- 'p5_zh_en_context_before': {'operation_sha256': '49b9f595100861687912b73128aeab94449401f117e600cc0b974a62d09598ac',
+ 'p5_zh_en_context_before': {'operation_sha256': '50fc25fe4fa4fc7681d7639c51628032d5a00753da1ade2b7cda7f671eca7c9b',
                              'request_sha256': '211efa58cf3ae8c96fb20fa04200279de3a060c309c356243095df8a3a988ed4',
                              'system_sha256': '3d1b8f1043b34d14e90b32e345d8800603cd444edc7544a3597dddbc9d137bc8',
                              'terms': "('红椿蕊开了。\\n\\n欢迎__WUWA_TERM_0123456789abcdef_0000__。', "
@@ -395,7 +395,7 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                              'user': '红椿蕊开了。\n'
                                      '\n'
                                      '欢迎__WUWA_TERM_0123456789abcdef_0000__。'},
- 'p6_zh_en_config': {'operation_sha256': '801335dbf38dad35ea0bb100a2a45988317c83cafdd4613ec2fa70074b3761d5',
+ 'p6_zh_en_config': {'operation_sha256': 'f382c439f4e3d6244758e97555f08ef0dc2d614609f2c94bb24a9aedb647c131',
                      'request_sha256': 'd0ad2567e665232f9f128a539e2b6d984e84bc34d5407c9bd59221ff09ef0a38',
                      'system_sha256': 'e06f156754cf45f87e62a450e80af6302fbbe06ce8b10f547d60eb69e3096b36',
                      'terms': "('0+1 椿姐 配今汐,椿姐和声骸。', (), (TermReference(source='今汐', "
@@ -410,7 +410,7 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                               "model_end=16),), origin='dictionary', "
                               "reason='contextual')))",
                      'user': '0+1 椿姐 配今汐,椿姐和声骸。'},
- 'p7_en_zh': {'operation_sha256': '3489fb49d598e110309beb05cae383dddc1364f50136ccaa33972e1a567ae9c0',
+ 'p7_en_zh': {'operation_sha256': '7dbcdce6c46362f35eed8164c8f4a32489e7f4886090dba9a28480a846632f11',
               'request_sha256': '1a40b6c51db67e2ac7f7e98e0224f3d52105bb7f3d9f468bec293343f6d0f2d1',
               'system_sha256': 'd53c9b456cb589ccaff4e2f852fe5fe241e909b55ca3b038bd0d41026abbb68a',
               'terms': "('Camellya and Jinhsi saw 红椿蕊 and an "
@@ -427,12 +427,12 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                        "model_end=19),), origin='dictionary', reason='contextual')))",
               'user': 'Camellya and Jinhsi saw 红椿蕊 and an '
                       '__WUWA_TERM_0123456789abcdef_0000__.'},
- 'p8_zh_en_ordinary': {'operation_sha256': '515f4023d9c5903faa473bf7cf9232558a4a0d75c687ae2bd051f305d0796ef0',
+ 'p8_zh_en_ordinary': {'operation_sha256': '69d4c3adc4cb2fef4c707f1f61dae8c922a8f9b8dbc3cbd994f63a26aef6c559',
                        'request_sha256': 'e68c1e8eeae1e1eba0e61eff15b4932d4c60fe36b4413e4671bd6dd172ac0ca0',
                        'system_sha256': '2b1325160b643d222920eb7dba52a6084bd1b8da9a09fae288cbc4cd80969c8b',
                        'terms': "('红椿·蕾和香椿拌豆腐', (), ())",
                        'user': '红椿·蕾和香椿拌豆腐'},
- 'p9_zh_en_topic': {'operation_sha256': 'a2371097398b0b76f494d03a2caa5e92481a5a4830875096fb32b52bdec3fdba',
+ 'p9_zh_en_topic': {'operation_sha256': 'c6dc1e448ca836d9c9c6f4a742a0e703fe97afd903623233e56c1387ef48c747',
                     'request_sha256': 'cc7cf4c949850766d47f2a6465db4b64ecb986bc34ce0d3fbcf28a5da081b529',
                     'system_sha256': '747fe798e7a0d589d923bcb598ee8d9fb2cd30e391e64c1585f126e181e45b23',
                     'terms': "('椿姐配队攻略\\n\\n共鸣者椿姐和今汐一起出发,椿姐很强。', (), "
@@ -454,8 +454,6 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                                'direction': 'en->zh',
                                'en_zh_protocol': False,
                                'max_corrective_calls': 1,
-                               'paragraph_regroup_enabled': True,
-                               'paragraph_repair_enabled': True,
                                'retry_budget_headroom_seconds': 2.0,
                                'structural_retry_min_remaining_seconds': 15.0,
                                'timeout_fallback_min_remaining_seconds': 10.0,
@@ -467,8 +465,6 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                               'configured_thinking_zh_en': 'disabled',
                               'en_zh_protocol': False,
                               'max_corrective_calls': 1,
-                              'paragraph_regroup_enabled': True,
-                              'paragraph_repair_enabled': True,
                               'retry_budget_headroom_seconds': 2.0,
                               'structural_retry_min_remaining_seconds': 15.0,
                               'timeout_fallback_min_remaining_seconds': 10.0,
@@ -477,8 +473,6 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
                      'zh_en': {'configured_thinking': 'disabled',
                                'direction': 'zh->en',
                                'max_corrective_calls': 1,
-                               'paragraph_regroup_enabled': True,
-                               'paragraph_repair_enabled': True,
                                'retry_budget_headroom_seconds': 2.0,
                                'structural_retry_min_remaining_seconds': 15.0,
                                'timeout_seconds': 45.0}}}
