@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import sys
 import time
 
 import pytest
@@ -422,28 +423,44 @@ def test_letter_glued_digits_and_roman_boundaries():
 def test_numeric_facts_stay_linear_on_adversarial_sides(pair):
     """Cost may grow with the input, but not faster than it does.
 
-    Measured as the ratio between the full-length pair and the same pair cut in
-    half, rather than as an absolute millisecond bound. The absolute version
-    measured the coverage instrumentation and the scheduler of a shared runner:
-    measured best of five was 8.7 ms here and 0.12-0.15 s under CI's instrumented
-    parallel run, and the defect this is for - a rescan per match - is quadratic,
-    so it costs about four times as much at twice the length while a linear pass
-    costs about two. Measured ratios are 1.8x-2.2x for every pair below, plain
-    and under coverage.
+    Counted as executed Python lines for the full-length pair and for the same
+    pair cut in half, not as wall-clock time. A wall-clock ratio measured the
+    coverage instrumentation and the scheduler of a shared runner: this test
+    once failed twice on CI's instrumented py3.11 leg at a 3.4x ratio while
+    py3.14 passed on the same commit, which changed no source. The defect this
+    is for - a rescan per match - is quadratic: doubling the input quadruples
+    the executed lines, while a linear pass only doubles them. The count is
+    deterministic for a given interpreter, and a 3x bound leaves room for the
+    fixed per-call overhead (a linear pair measures about 2x) while a quadratic
+    one measures about 4x.
     """
     source, target = pair
-    half = min(
-        _timed(source[: len(source) // 2], target[: len(target) // 2])
-        for _ in range(5)
-    )
-    full = min(_timed(source, target) for _ in range(5))
-    assert full < 3 * half + 0.005
+    half = _executed_lines(source[: len(source) // 2], target[: len(target) // 2])
+    full = _executed_lines(source, target)
+    assert full < 3 * half
 
 
-def _timed(source: str, target: str) -> float:
-    started = time.perf_counter()
-    check_segment_structure(source, target)
-    return time.perf_counter() - started
+def _executed_lines(source: str, target: str) -> int:
+    """Executed Python lines of one structure check; deterministic, unlike time."""
+    count = 0
+
+    def trace(frame, event, arg):
+        nonlocal count
+        if event == "line":
+            count += 1
+            return trace
+        if event == "call":
+            return trace
+        return None
+
+    # Keep any outer tracer (coverage) and hand it back afterwards.
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        check_segment_structure(source, target)
+    finally:
+        sys.settrace(previous)
+    return count
 
 
 def test_printf_zero_run_is_read_in_linear_time():
