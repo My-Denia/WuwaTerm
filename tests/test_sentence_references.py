@@ -23,7 +23,7 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.db import connect, initialize, insert_records
-from wuwaterm.models import TermRecord
+from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE,
@@ -35,6 +35,7 @@ from wuwaterm.sentence import (
     _UNTRUSTED_SOURCE_INSTRUCTION,
     _call_llm_async_with_client,
 )
+from wuwaterm.term_classification import generic_speaker_label_sources
 from wuwaterm.term_preparation import (
     TermOccurrence,
     TermReference,
@@ -839,3 +840,47 @@ def test_restore_rejection_carries_its_detail_and_logs_no_source_text(
     assert "椿的红椿蕊很强" not in caplog.text
     assert "Camellya的红椿蕊很强" not in caplog.text
     assert placeholder not in caplog.text
+
+
+def test_generic_speaker_label_sources_require_speaker_only_and_ordinary_slice():
+    def entry(category, zh, en):
+        return TermEntry(
+            id=0, category=category, source_file="x.json", source_id=zh,
+            text_key=zh, zh=zh, en=en, pinyin="", pinyin_abbrev="",
+        )
+
+    entries = (
+        entry("speaker", "视界", "The Eye"),
+        entry("speaker", "主角", "Protagonist"),
+        entry("speaker", "主角", "Main Character"),
+        entry("speaker", "调音师", "Tuner"),
+        entry("speaker", "偃师", "Yanshi"),
+        entry("core_term", "偃师", "Engineer"),
+    )
+    # 视界/主角: every record is a speaker label and the surface is in the
+    # ordinary-word slice. 调音师 is speaker-only but outside the slice;
+    # 偃师 is in the slice but a core_term record shares the surface.
+    assert generic_speaker_label_sources(entries) == frozenset({"视界", "主角"})
+
+
+def test_generic_speaker_label_is_not_a_reference_but_exact_hit_still_answers(
+    tmp_path, monkeypatch
+):
+    translator = _service(
+        tmp_path,
+        (
+            _record("视界", "The Eye", category="speaker", table="speaker"),
+            _record("声骸", "Echo", category="item"),
+        ),
+    )
+
+    locked = _lock(translator, "视界变得模糊，声骸散落。", to_chinese=False)
+    assert {(ref.zh, ref.en, ref.category) for ref in locked.references} == {
+        ("声骸", "Echo", "item")
+    }
+
+    def unexpected_model(*_args, **_kwargs):
+        pytest.fail("exact translations must not call the model")
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", unexpected_model)
+    assert asyncio.run(translator.translate_async("视界", to_chinese=False)) == "The Eye"

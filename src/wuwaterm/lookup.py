@@ -31,6 +31,7 @@ from .skill_references import SkillReference, skill_references
 from .term_classification import (
     derived_context_gated_sources,
     derived_reference_only_sources as derived_reference_only_sources,
+    generic_speaker_label_sources,
     is_derived_name_entry as is_derived_name_entry,
     select_preferred_exact_entry,
 )
@@ -238,7 +239,9 @@ def build_lockable_snapshot(
     reference_only: frozenset[str] | None = None,
 ) -> LockableSnapshot:
     """Build an immutable :class:`LockableSnapshot` from one dictionary view."""
-    excluded = free_text_exclusions(metadata, logger=logger)
+    excluded = free_text_exclusions(metadata, logger=logger) | generic_speaker_label_sources(
+        entries
+    )
     pre_exclusion_sources = exact_lockable_source_records(entries)
     sources = dict(pre_exclusion_sources)
     # Case variants come after every exact source, so an exact surface

@@ -144,6 +144,20 @@ pair structural_checks.check_paragraph_structure calls regroupable), so the
 same input can give a different report, and stored resolution contexts and
 saved manuscript segment results carrying v11 go stale by the existing
 freshness rule and are re-reviewed.
+
+wuwaterm-cjk-matcher-v13 changes no matcher input. Every matcher function, the
+lexicon slice and the single-character name sets are the v12 ones; what
+changed is admission: a Chinese surface recorded only as a speaker label and
+also an ordinary CJK word (``generic_speaker_label_sources``) is no longer
+offered as a translation reference and no longer asserts a review-v2
+constraint, so the model stops copying labels such as ``视界 = The Eye
+(speaker)`` into ordinary prose. The dictionary identity in the translation
+cache key, the template digest and the request policy do not change with
+this admission rule, so without the label move cached translations built
+under the old prompt would keep hitting; the same input can now give a
+different prompt and a different report, and stored resolution contexts
+and saved manuscript segment results carrying v12 go stale by the existing
+freshness rule and are re-reviewed.
 """
 
 from __future__ import annotations
@@ -424,4 +438,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return False
 
 
-MATCHER_REVISION = "475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3"
+MATCHER_REVISION = "e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6"

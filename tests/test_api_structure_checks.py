@@ -235,7 +235,7 @@ REVIEW_CONTRACT_SHA256 = "cc7bdd22147b44bf73813118d2f2b697a707bed6c4d57de02acec4
 REVIEW_RESPONSE_SHA256 = {
     "review-v1": "e05fbb6238692bc470837dc1d138d386b06a293863f1f8cc186be00c1f480b91",
     "review-v2": "9360a29eef240a97050c7d4f43b1187fca4df20faa1ecda6ee918d1201017e78",
-    "review-v2-basis-features": "6cfc658a5af4661a68e6babc0e50a67c0aa663984b4c3dbe3f7d801bfd1aaa5f",
+    "review-v2-basis-features": "93ed58e2b859a0924d71e5808417c5bc8f9d94380d1c8510e0678bdcaf349d13",
     "invalid": "ab443ded6062379594904b9c323234d2aecb7a61d422b658c7e6607b6d338b8a",
 }
 _REVIEW_SCHEMAS = (

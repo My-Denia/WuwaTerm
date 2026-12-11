@@ -109,8 +109,29 @@ the selective admission this channel exists to avoid.
 Exact behavior is untouched. An exact `Echo`/`Echoes` keeps its existing
 decision and may still lock, `zh->en` never consults the index, and both
 free-text exclusion lists still apply: a surface the official-corpus census
-measured as an ordinary word gains no spelling. A derived row's English surface
+measured as an ordinary word, or a generic speaker label (next section),
+gains no spelling. A derived row's English surface
 stays on the existing derived soft-casing path.
+
+## Generic speaker labels are not references
+
+A Chinese surface whose every dictionary record is a `speaker` label and
+which is also an ordinary CJK word (`term_classification.generic_speaker_label_sources`)
+e.g. `视界 = The Eye (speaker)`, `主角`, `公告`, `战士`, `怪物`, `众人`,
+`父母`, `村民` is a generic label, not a name in use: offered as a
+reference it teaches the model the label's English, which ordinary prose
+then copies. Both admission paths exclude the same set through that one
+function, `lookup.build_lockable_snapshot` for translation references and
+`review._automatic_term_exclusions_for` for review-v2 automatic
+constraints, so a surface is withheld from the prompt and from review
+together. On the full dictionary (13,073 rows) 347 surfaces qualify;
+47 are already excluded by the official-corpus census, leaving 300 new
+exclusions. A surface any other category also carries (`偃师`) and a
+speaker name outside the ordinary-word slice stay admitted. Exact
+whole-input lookup still returns the official pair, and the plain-text
+speaker-prefix rewrite is unaffected; the no-model path no longer
+substitutes these surfaces locally, and an HTML label line such as
+`视界：` loses its hint.
 
 ## A one-character name does not name every compound containing it
 
@@ -166,7 +187,9 @@ exposure stays off by default. Because the same request can now yield a
 different report, stored `v10` resolution contexts and saved manuscript
 results go stale by the same freshness contract and are re-reviewed.
 
-The current matcher is `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher inputs are the `v11` ones; the label moves because `review-v2` without alignments now also pairs paragraphs whose counts differ only because the target moved blank lines over the same non-empty lines. The same request can now yield a different report, so stored `v11` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
+The previous matcher was `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher inputs are the `v11` ones; the label moved because `review-v2` without alignments now also pairs paragraphs whose counts differ only because the target moved blank lines over the same non-empty lines. The same request can then yield a different report, so stored `v11` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
+
+The current matcher is `wuwaterm-cjk-matcher-v13` (`e12a375f…`). Its matcher inputs are the `v12` ones; the label moves because generic speaker labels (above) are no longer admitted as translation references or asserted by `review-v2`. The dictionary identity in the translation cache key, the template digest and the request policy do not change with this admission rule, so without the label move cached translations built under a prompt carrying e.g. `视界 = The Eye (speaker)` would keep hitting; the same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
 ## Closed-class skill stem references (`zh->en` only)
 
