@@ -275,7 +275,7 @@ release. That boundary has not moved.
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
-  `products.telegram` records the published Telegram `v0.9.0`, because the
+  `products.telegram` records the published Telegram `v0.10.0`, because the
   installer takes its default Telegram release from that entry.
   `products.web` records the published Web `v0.10.0`, because the installer
   takes its default Web release from that entry; `products.windows` records the
@@ -285,7 +285,7 @@ release. That boundary has not moved.
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
   `docs/self-hosting.md` name the same published release: `main` records and
-  uses `v0.9.0` (pinning Core `v0.20.0` with pure HTTP Core mode), the
+  uses `v0.10.0` (pinning Core `v0.20.0` with pure HTTP Core mode; `main` recorded `v0.9.0` before this snapshot), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
   Core mode), the `v0.17.0` tag records and uses `v0.7.0` (pinning Core
   `v0.16.0` and adding pure HTTP Core mode), the `v0.16.0` tag records and
@@ -300,7 +300,7 @@ release. That boundary has not moved.
   `setup.sh`, the `v0.10.2`–`v0.12.0` tags, frozen before `v0.5.0` was
   published, keep `v0.4.1`, and the `v0.10.1` tag keeps `v0.4.0` (which pins Core
   `v0.10.0`). An install from those frozen tags
-  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.9.0`) or runs
+  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.10.0`) or runs
   from `main`. The `v0.10.0` tag, frozen before Telegram `v0.4.0` was published,
   keeps `v0.3.1`; that is what the `v0.9.2` tag records too, which pins Core
   `v0.9.1`. Clones of `v0.9.1` and `v0.9.0` record `v0.3.0` (pinning Core
@@ -498,10 +498,15 @@ The 0.8.0 capability checks still apply to this release:
   carries.
 - Telegram pins an exact Core wheel for in-process mode; do not claim a new Core
   release reaches that in-process wheel until its own lock is moved and
-  released. Telegram `0.9.0` pins the published Core `v0.20.0` wheel (`0.8.0`
-  and `0.7.0` pinned Core `v0.16.0`) and also supports pure HTTP Core mode
-  (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs
-  `wuwaterm-telegram` `v0.9.0` against Core `v0.20.0` (upgraded from `v0.8.0`).
+  released. Telegram `0.10.0` pins the published Core `v0.20.0` wheel (`0.9.0`
+  also pinned Core `v0.20.0`; `0.8.0` and `0.7.0` pinned Core `v0.16.0`) and
+  also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how
+  the production VPS runs `wuwaterm-telegram` `v0.9.0` (last verified
+  2026-12-09) against Core `v0.20.0` (upgraded from `v0.8.0`); no production
+  deployment receipt for `v0.10.0` is recorded in this snapshot. The `0.10.0`
+  image defaults `WUWATERM_STATE_DIR=/app/state`, which `setup.sh
+  --with-telegram` already writes and mounts at `/app/state`, and its accepted
+  Core version range is defined only in its `pyproject.toml`.
   Core releases after `v0.20.0` reach
   Telegram users' pinned in-process wheel only after WuwaTerm-Telegram moves its
   lock to the new tag and releases, which this checklist does not assume.
