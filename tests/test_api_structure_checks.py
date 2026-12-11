@@ -228,13 +228,14 @@ def test_structure_check_logs_counts_and_never_text(tmp_path, sample_db, caplog)
 
 # Recorded on main 6e096e1, without structure checks. review-v1, review-v2 and
 # the 400 are also what Core 0.13.0 (e5b7f1a) served; the schemas and the
-# matcher-basis response moved with ambiguous-mention-v1 and matcher v11 (#325).
+# matcher-basis response moved with ambiguous-mention-v1 and matcher v11 (#325),
+# and again with matcher v12 (regrouped paragraph pairing).
 # A legitimate change to /v1/reviews updates these together with its own tests.
 REVIEW_CONTRACT_SHA256 = "cc7bdd22147b44bf73813118d2f2b697a707bed6c4d57de02acec4aaa625886f"
 REVIEW_RESPONSE_SHA256 = {
     "review-v1": "e05fbb6238692bc470837dc1d138d386b06a293863f1f8cc186be00c1f480b91",
     "review-v2": "9360a29eef240a97050c7d4f43b1187fca4df20faa1ecda6ee918d1201017e78",
-    "review-v2-basis-features": "955ebad4548ab50d6727f3a43adb2b1cdc6fd848f3eae9e05784c82685a5103b",
+    "review-v2-basis-features": "6cfc658a5af4661a68e6babc0e50a67c0aa663984b4c3dbe3f7d801bfd1aaa5f",
     "invalid": "ab443ded6062379594904b9c323234d2aecb7a61d422b658c7e6607b6d338b8a",
 }
 _REVIEW_SCHEMAS = (

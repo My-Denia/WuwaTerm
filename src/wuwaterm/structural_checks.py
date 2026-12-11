@@ -230,16 +230,47 @@ def check_paragraph_structure(source: str, answer: str) -> ParagraphStructureRep
     )
 
 
-def regroup_lines_into_source_paragraphs(source: str, answer: str) -> str:
-    """Put the lines of ``answer`` back into the paragraphs of ``source`` when safe."""
+def regrouped_answer_paragraph_ranges(
+    source: str, answer: str
+) -> tuple[tuple[int, int], ...] | None:
+    """Ranges of ``answer`` regrouped into the paragraphs of ``source``.
+
+    ``None`` unless :func:`check_paragraph_structure` calls the pair
+    regroupable. Otherwise each range is an offset pair
+    into the original ``answer``, from the first non-empty line of its group
+    to the last: blank lines the model put inside a group lie inside its
+    range, blank lines between groups lie outside every range. Lines are read
+    inside the core of ``answer``, as in regrouping, so whitespace outside the
+    core belongs to no range.
+    """
     report = check_paragraph_structure(source, answer)
     if not report.regroupable:
+        return None
+    start, end = segment_core(answer, 0, len(answer))
+    lines: list[tuple[int, int]] = []
+    offset = start
+    for line in answer[start:end].split("\n"):
+        line_end = offset + len(line)
+        if has_text(line):
+            lines.append((offset, line_end))
+        offset = line_end + 1
+    ranges: list[tuple[int, int]] = []
+    index = 0
+    for count in report.source_counts:
+        ranges.append((lines[index][0], lines[index + count - 1][1]))
+        index += count
+    return tuple(ranges)
+
+
+def regroup_lines_into_source_paragraphs(source: str, answer: str) -> str:
+    """Put the lines of ``answer`` back into the paragraphs of ``source`` when safe."""
+    grouped = regrouped_answer_paragraph_ranges(source, answer)
+    if grouped is None:
         return answer
     start, end = segment_core(answer, 0, len(answer))
-    lines = iter(line for line in answer[start:end].split("\n") if has_text(line))
     paragraphs = [
-        "\n".join(next(lines) for _ in range(count))
-        for count in report.source_counts
+        "\n".join(line for line in answer[lo:hi].split("\n") if has_text(line))
+        for lo, hi in grouped
     ]
     # Keep the source's own blank lines between paragraphs (a protected source
     # is not normalized, so consecutive blank lines must survive regrouping),
