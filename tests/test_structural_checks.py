@@ -423,16 +423,12 @@ def test_letter_glued_digits_and_roman_boundaries():
 def test_numeric_facts_stay_linear_on_adversarial_sides(pair):
     """Cost may grow with the input, but not faster than it does.
 
-    Counted as executed Python lines for the full-length pair and for the same
-    pair cut in half, not as wall-clock time. A wall-clock ratio measured the
-    coverage instrumentation and the scheduler of a shared runner: this test
-    once failed twice on CI's instrumented py3.11 leg at a 3.4x ratio while
-    py3.14 passed on the same commit, which changed no source. The defect this
-    is for - a rescan per match - is quadratic: doubling the input quadruples
-    the executed lines, while a linear pass only doubles them. The count is
-    deterministic for a given interpreter, and a 3x bound leaves room for the
-    fixed per-call overhead (a linear pair measures about 2x) while a quadratic
-    one measures about 4x.
+    Counted as executed Python lines for the full pair and for the same pair
+    cut in half, which does not depend on the runner's load or on coverage.
+    A linear pass measures about 2x; a Python loop that walks every token for
+    each number measures about 4x. Work inside a single C call, such as a
+    regex or str method re-reading the text for every match, adds no lines,
+    so this test does not catch it.
     """
     source, target = pair
     half = _executed_lines(source[: len(source) // 2], target[: len(target) // 2])
@@ -446,12 +442,8 @@ def _executed_lines(source: str, target: str) -> int:
 
     def trace(frame, event, arg):
         nonlocal count
-        if event == "line":
-            count += 1
-            return trace
-        if event == "call":
-            return trace
-        return None
+        count += event == "line"
+        return trace
 
     # Keep any outer tracer (coverage) and hand it back afterwards.
     previous = sys.gettrace()
