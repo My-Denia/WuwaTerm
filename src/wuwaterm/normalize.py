@@ -34,7 +34,6 @@ QUOTE_BAR_RE = re.compile(
     r"(?m)^[^\S\n]*(?:[|｜│┃▌▍▏]+[^\S\n]*|>{1,}(?:[^\S\n]+|$))+"
 )
 BLANK_LINES_RE = re.compile(r"\n{3,}")
-_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n+")
 # CJK Ext A, CJK Unified, CJK Compatibility Ideographs, CJK Ext B-F.
 CJK_RE = re.compile(r"[㐀-䶿一-鿿豈-﫿\U00020000-\U0002ebef]")
 LATIN_RE = re.compile(r"[A-Za-z]")
@@ -71,23 +70,25 @@ def normalize_prose_text(value: str) -> str:
     value = unicodedata.normalize("NFKC", value)
     value = value.replace("\r\n", "\n").replace("\r", "\n")
     lines = [SPACE_RE.sub(" ", line).strip() for line in value.splitlines()]
-    value = "\n".join(line for line in lines if line)
+    value = "\n".join(lines)
     value = BLANK_LINES_RE.sub("\n\n", value)
     return value.strip()
 
 
 def strip_telegram_wrapper_noise(value: str, *, keep_paragraphs: bool = False) -> str:
-    """Strip explicit Telegram screenshot/wrapper markers before translation."""
+    """Strip explicit Telegram screenshot/wrapper markers before translation.
+
+    Paragraph blank lines are always kept (``normalize_prose_text``).
+    ``keep_paragraphs`` no longer changes the result; it is accepted only so
+    existing adapter calls (``keep_paragraphs=True``) keep working.
+    """
 
     value = unicodedata.normalize("NFKC", value)
     value = value.replace("\r\n", "\n").replace("\r", "\n")
     value = VERSION_TAG_RE.sub("", value)
     value = SPOILER_RE.sub("", value)
     value = QUOTE_BAR_RE.sub("", value)
-    if not keep_paragraphs:
-        return normalize_prose_text(value)
-    parts = (normalize_prose_text(part) for part in _PARAGRAPH_BREAK_RE.split(value))
-    return "\n\n".join(part for part in parts if part)
+    return normalize_prose_text(value)
 
 
 def normalize_ascii(value: str) -> str:

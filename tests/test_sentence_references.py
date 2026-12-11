@@ -81,7 +81,7 @@ def _lock_paragraphs(translator, text: str, *, to_chinese: bool = False, single_
     """Lock a request whose paragraph breaks the caller kept (or folded) itself."""
     options = {} if single_newline_paragraphs is None else {"single_newline_paragraphs": single_newline_paragraphs}
     return translator._lock_terms_with_references(
-        translator.prepare_text_keeping_paragraphs(text),
+        translator.prepare_text(text),
         to_chinese=to_chinese,
         allow_plural_inflection=to_chinese,
         allow_nfkc_spelling=True,
@@ -369,11 +369,11 @@ def test_single_newline_non_context_text_uses_line_level_derived_context_gate(tm
             RABELLE_COLLEGE,
         ),
     )
-    # prepare_text() collapses \n\n to single \n on non-context requests;
-    # line 1 (with 共鸣者) must still gate independently from line 2 (ordinary)
-    # when single_newline_paragraphs=True (non-context path), while context
-    # mode (single_newline_paragraphs=False) keeps single \n in one paragraph.
-    non_context = translator.prepare_text("共鸣者前往拉贝尔学部。\n\n我们学校的教学楼很旧。")
+    # No blank line: the non-context path (single_newline_paragraphs=True)
+    # gates each non-empty line on its own, so line 1 (with 共鸣者) must not
+    # admit 教学楼 on line 2, while context mode
+    # (single_newline_paragraphs=False) keeps single \n in one paragraph.
+    non_context = translator.prepare_text("共鸣者前往拉贝尔学部。\n我们学校的教学楼很旧。")
     assert "\n\n" not in non_context and "\n" in non_context
     locked = translator._lock_terms_with_references(
         non_context,
