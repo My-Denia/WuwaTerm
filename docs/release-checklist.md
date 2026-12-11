@@ -285,7 +285,7 @@ release. That boundary has not moved.
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
   `docs/self-hosting.md` name the same published release: `main` records and
-  uses `v0.10.0` (pinning Core `v0.20.0` with pure HTTP Core mode; `main` recorded `v0.9.0` before this snapshot), the
+  uses `v0.10.0` (pinning Core `v0.20.0` with pure HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
   Core mode), the `v0.17.0` tag records and uses `v0.7.0` (pinning Core
   `v0.16.0` and adding pure HTTP Core mode), the `v0.16.0` tag records and
@@ -500,16 +500,7 @@ The 0.8.0 capability checks still apply to this release:
   release reaches that in-process wheel until its own lock is moved and
   released. Telegram `0.10.0` pins the published Core `v0.20.0` wheel (`0.9.0`
   also pinned Core `v0.20.0`; `0.8.0` and `0.7.0` pinned Core `v0.16.0`) and
-  also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how
-  the production VPS runs `wuwaterm-telegram` `v0.10.0` (deployed
-  2026-12-11 14:47:34 UTC from the official `image.oci.tar`; `operations
-  identity` reports `telegram_version=0.10.0`, health is `ready` in HTTP
-  mode, RestartCount 0, no post-deploy errors) against production Core
-  (`main` `13813dd3` since 2026-12-11 14:32 UTC). Immediately before the
-  switch, production ran a `main`-built `main-c8ce9e2` (#65), not `v0.9.0`. The `0.10.0`
-  image defaults `WUWATERM_STATE_DIR=/app/state`, which `setup.sh
-  --with-telegram` already writes and mounts at `/app/state`, and its accepted
-  Core version range is defined only in its `pyproject.toml`.
+  also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs `wuwaterm-telegram` `v0.10.0` against production Core (`main` `13813dd3`).
   Core releases after `v0.20.0` reach
   Telegram users' pinned in-process wheel only after WuwaTerm-Telegram moves its
   lock to the new tag and releases, which this checklist does not assume.

@@ -97,7 +97,7 @@ from Core (roll back to `v0.16.0` if you still need them).
 A clone of the Core v0.9.0 tag prints the install steps of Telegram v0.2.10
 and a clone of the v0.9.1 tag those of Telegram v0.3.0 (which pins Core
 v0.9.0), the release each tag records. `main` records Telegram v0.10.0
-(pinning Core v0.20.0 with pure HTTP Core mode; `main` recorded v0.9.0 before this snapshot), the `v0.20.0`, `v0.19.0` and `v0.18.0` tags record Telegram v0.8.0
+(pinning Core v0.20.0 with pure HTTP Core mode), the `v0.20.0`, `v0.19.0` and `v0.18.0` tags record Telegram v0.8.0
 (pinning Core v0.16.0 with pure HTTP Core mode), the `v0.17.0` tag records
 Telegram v0.7.0 (pinning Core v0.16.0 and adding pure HTTP Core mode), the
 `v0.16.0` tag records Telegram v0.6.1, and the `v0.15.0`, `v0.14.1` and
