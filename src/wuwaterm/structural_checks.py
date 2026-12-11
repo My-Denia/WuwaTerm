@@ -235,9 +235,8 @@ def regrouped_answer_paragraph_ranges(
 ) -> tuple[tuple[int, int], ...] | None:
     """Ranges of ``answer`` regrouped into the paragraphs of ``source``.
 
-    ``None`` when :func:`check_paragraph_structure` does not call the pair
-    regroupable, so no line of ``answer`` can be trusted to answer the source
-    line at the same reading position. Otherwise each range is an offset pair
+    ``None`` unless :func:`check_paragraph_structure` calls the pair
+    regroupable. Otherwise each range is an offset pair
     into the original ``answer``, from the first non-empty line of its group
     to the last: blank lines the model put inside a group lie inside its
     range, blank lines between groups lie outside every range. Lines are read
@@ -258,12 +257,8 @@ def regrouped_answer_paragraph_ranges(
     ranges: list[tuple[int, int]] = []
     index = 0
     for count in report.source_counts:
-        if count <= 0 or index + count > len(lines):
-            return None
         ranges.append((lines[index][0], lines[index + count - 1][1]))
         index += count
-    if index != len(lines):
-        return None
     return tuple(ranges)
 
 

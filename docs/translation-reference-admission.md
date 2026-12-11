@@ -144,7 +144,7 @@ the `MATCHER_REVISION` label moved to `57428b88…`, and stored `v9` resolution
 contexts and saved manuscript results went stale by the same freshness
 contract and were re-reviewed with the same outcome.
 
-The current matcher is `wuwaterm-cjk-matcher-v11` (`286d29e8…`). Its matcher
+Under `wuwaterm-cjk-matcher-v11` (`286d29e8…`) the matcher
 inputs are the `v10` ones; the label moves because `review-v2` gained the
 opt-in `ambiguous-mention-v1` feature (`X-WuwaTerm-Review-Features`, together
 with `reason-v1`, and listed by `GET /v1/capabilities`). With it, a
@@ -165,6 +165,8 @@ translation side still admits only `name_mention`, and its ambiguous-mention
 exposure stays off by default. Because the same request can now yield a
 different report, stored `v10` resolution contexts and saved manuscript
 results go stale by the same freshness contract and are re-reviewed.
+
+The current matcher is `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher inputs are the `v11` ones; the label moves because `review-v2` without alignments now also pairs paragraphs whose counts differ only because the target moved blank lines over the same non-empty lines. The same request can now yield a different report, so stored `v11` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
 ## Closed-class skill stem references (`zh->en` only)
 

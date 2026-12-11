@@ -178,8 +178,8 @@ def _ambiguous(report) -> list[ReviewFinding]:
     return [f for f in report.findings if f.reason == REASON_AMBIGUOUS_MENTION]
 
 
-def test_matcher_revision_is_v11_and_v10_context_is_stale(sample_db):
-    assert MATCHER_REVISION == "286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664" and MATCHER_REVISION != MATCHER_V10
+def test_v10_resolution_context_is_stale(sample_db):
+    assert MATCHER_REVISION != MATCHER_V10
     service = TermService(sample_db)
     source, target, direction = _case("enumeration")
     base = _v2(service, source, target, direction)

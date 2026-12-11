@@ -539,11 +539,7 @@ The installer and Web checks from 0.7.x still apply to this release:
   judged paragraph by paragraph instead of being left unassessed. The canonical
   matcher label is `wuwaterm-cjk-matcher-v8` with the v7 matcher functions and
   lexicon slice, so resolution contexts carrying an older hash, `v7` included,
-  are stale by design, not by accident. Without alignments, that paragraph
-  judgment also covers a paragraph-count mismatch that only moved blank
-  lines over the same non-empty lines (the regroupable case); a mismatch
-  with a different line count, crossing cuts, or a merged-and-split line
-  still maps nothing.
+  are stale by design, not by accident.
 - `docs/self-hosting.md`'s backup and restore steps still match what
   `./deploy/setup.sh --with-web` writes under `state-web/`.
 - `docs/api/openapi.json` matches the generated document after the version and
