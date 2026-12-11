@@ -5,6 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
+  `paragraph_repair_enabled`: no production path ever set either to false, so
+  the regroup and repair paths now always run when their other conditions hold
+  (repair still needs a translation context). Their entries leave the policy
+  identity payload, so **identity hashes change**: `policy_sha256`,
+  `operation_sha256` and the in-memory translation cache keys are recomputed.
+  Nothing persisted is keyed by them, so a deploy needs no migration.
+  `_paragraph_pairing` also stops returning
+  its guarded source ranges, which no caller read; review behaviour is
+  unchanged.
+
 - Review-v2 without alignments now also maps term mentions when the target's
   paragraph count differs only because the model added or dropped blank lines
   over the same non-empty lines (the pair the translation path regroups);

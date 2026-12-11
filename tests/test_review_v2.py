@@ -249,7 +249,7 @@ def test_regroupable_paragraph_mismatch_maps_mentions_on_original_target_offsets
     assert len(paragraph_ranges(target)) == 3
     _differing_counts(source, target)
 
-    alignments, _guarded = _paragraph_pairing(source, target)
+    alignments = _paragraph_pairing(source, target)
     assert [target[a.target.start : a.target.end] for a in alignments if a.target is not None] == [
         "Jinhsi appears. Truly.",
         "An Echo appears.\n\n",
