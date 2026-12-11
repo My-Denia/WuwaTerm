@@ -241,11 +241,6 @@ checks the pinned Windows version declaration and pure manuscript validator
 against actual Core API responses, including a nonempty review. Web and
 Windows product CI check their full file interoperability.
 
-The [Telegram consumer contract](../CONTRIBUTING.md#telegram-consumer-contract)
-checks the third consumer, which imports Core instead of calling it: the
-pinned adapter's own probe must accept the installed Core, and every module
-of that revision must import.
-
 ## Historical CI sources
 
 The running workflow revision supplies the epoch policy; the exact source
