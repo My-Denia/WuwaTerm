@@ -91,6 +91,19 @@ UPSTREAM_TEXT = {
     "Term850079_Title": ("索拉里斯", "Solaris"),
     "Term850093_Title": ("瑝珑", "Huanglong"),
     "Influence_998_Title": ("残星会", "Fractsidus"),
+    # Official labels pinned in CORE_TERM_KEYS because the BinData specs do not
+    # register them. Each surface also occurs under unrelated TextMap keys in
+    # the real snapshot, and those keys stay unimported.
+    "Text_RoleFragment_Text": ("回音频段", "Waveband"),
+    "DetectionText_0_Text": ("轻波级", "Common Class"),
+    "DetectionText_1_Text": ("巨浪级", "Elite Class"),
+    "DetectionText_2_Text": ("怒涛级", "Overlord Class"),
+    "DetectionText_3_Text": ("海啸级", "Calamity Class"),
+    "PropertyIndex_11_Name": ("共鸣效率", "Energy Regen"),
+    "FavorRoleInfo_1203_Country": ("新联邦", "New Federation"),
+    "FavorRoleInfo_1304_TalentName": ("寒尽觉春生", "Thawborn Renewal"),
+    "MapMark_3760001_MarkTitle": ("梦构狐像", "Dream Fox Statue"),
+    "Tutorial_34369_Title": ("衍世千瓣", "Thousandfold Petals"),
     # Mirror key carrying the identical pair, and the bare achievement name
     # with different official English: neither may become a second row.
     "LoadingTipsText_901401_Title": (VERSION_ZH, VERSION_EN),
@@ -214,6 +227,32 @@ def test_map_mark_registers_a_location_term_and_locks(core_term_db: Path):
     assert (MAPMARK_ZH, MAPMARK_ZH, MAPMARK_EN, "location") in {
         ref.as_tuple() for ref in locked.references
     }
+
+
+@pytest.mark.parametrize(
+    ("key", "category"),
+    [
+        ("Text_RoleFragment_Text", "core_term"),
+        ("DetectionText_0_Text", "core_term"),
+        ("DetectionText_1_Text", "core_term"),
+        ("DetectionText_2_Text", "core_term"),
+        ("DetectionText_3_Text", "core_term"),
+        ("PropertyIndex_11_Name", "core_term"),
+        ("FavorRoleInfo_1203_Country", "core_term"),
+        ("FavorRoleInfo_1304_TalentName", "core_term"),
+        ("MapMark_3760001_MarkTitle", "location"),
+        ("Tutorial_34369_Title", "core_term"),
+    ],
+)
+def test_official_label_keys_register_their_exact_row(
+    core_term_db: Path, key: str, category: str
+):
+    zh, en = UPSTREAM_TEXT[key]
+    row = _direct_rows(core_term_db)[key]
+    assert (row["zh"], row["en"], row["category"]) == (zh, en, category)
+    assert row["priority"] == CATEGORY_ORDER[category]
+    hit = TermService(core_term_db).lookup_exact(zh)
+    assert hit.exact and hit.best.entry.en == en
 
 
 def test_chat_charm_references_into_english_and_locks_into_chinese(
