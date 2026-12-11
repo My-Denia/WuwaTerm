@@ -603,9 +603,6 @@ class SentenceTranslator:
         Only model-facing translation paths call this, so a term whose meaning
         depends on the sentence, or whose English form has to inflect, stays
         visible instead of being replaced.
-
-        ``allow_nfkc_spelling`` is enabled only by the plain prepared-text
-        paths; protected text is not prepared and must not use the candidate.
         """
         return self._lock_terms_selected(
             text,
@@ -732,6 +729,7 @@ class SentenceTranslator:
             ),
             skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher,
+            nfkc_spelling_sources=bundle.nfkc_spelling_sources,
             extended_lockable=bundle.extended_lockable,
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,

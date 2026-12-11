@@ -518,9 +518,9 @@ class _ReviewIndex:
         )
         patterns: list[tuple[str, _ReviewACPattern]] = []
         single_char: list[tuple[int, str, str]] = []
-        # The same admission the plain translation path uses: a spelling is
-        # only searched when it is unambiguous and no exclusion names it.
-        # Exclusions are per request here, so they are applied at collection.
+        # The plain translation path's ambiguity rule over the same rows;
+        # review passes no case variants and applies its own per-request
+        # exclusions at collection.
         nfkc_sources = admissible_nfkc_sources(
             exact_lockable_source_records(entries), [], frozenset()
         )
@@ -589,17 +589,19 @@ class _ReviewIndex:
 
         surfaces = self.surfaces
         exact_hits: list[tuple[int, int, int, str]] = []
-        plural_hits: list[tuple[int, int, int, str, str]] = []
-        nfkc_hits: list[tuple[int, int, int, str, str]] = []
+        variant_hits: list[tuple[int, int, int, str, str]] = []
 
         for end, outs in self._automaton.iter_matches(source):
             for kind, order, length, surface, matched in outs:
                 if kind == _REVIEW_AC_EXACT:
                     exact_hits.append((end - length, end, order, surface))
-                elif kind == _REVIEW_AC_NFKC and allow_nfkc_spelling:
-                    nfkc_hits.append((end - length, end, order, surface, matched))
-                elif kind == _REVIEW_AC_PLURAL and allow_plural_inflection:
-                    plural_hits.append((end - length, end, order, surface, matched))
+                elif kind == _REVIEW_AC_NFKC:
+                    if allow_nfkc_spelling and matched not in excluded_sources:
+                        variant_hits.append(
+                            (end - length, end, order, surface, matched)
+                        )
+                elif allow_plural_inflection:
+                    variant_hits.append((end - length, end, order, surface, matched))
 
         spans: list[_TermSpan] = []
         for start, end, order, surface in exact_hits:
@@ -611,41 +613,21 @@ class _ReviewIndex:
                     _TermSpan(start=start, end=end, source=surface, order=order)
                 )
 
-        if allow_nfkc_spelling and nfkc_hits:
-            # Keep an exact mention's identity at the same bounds, and never
-            # let a spelling the request excludes stand in for its surface.
-            exact_bounds = {(span.start, span.end) for span in spans}
-            for start, end, order, surface, spelling in nfkc_hits:
-                if (
-                    (start, end) in exact_bounds
-                    or surface in excluded_sources
-                    or spelling in excluded_sources
-                    or not _ascii_word_boundaries_ok(source, start, end, spelling)
-                    or (
-                        eligible is not None
-                        and not eligible(start, end, surface, surfaces[surface])
-                    )
-                ):
-                    continue
-                spans.append(
-                    _TermSpan(start=start, end=end, source=surface, order=order)
+        exact_bounds = {(span.start, span.end) for span in spans}
+        for start, end, order, surface, matched in variant_hits:
+            if (
+                (start, end) in exact_bounds
+                or surface in excluded_sources
+                or not _ascii_word_boundaries_ok(source, start, end, matched)
+                or (
+                    eligible is not None
+                    and not eligible(start, end, surface, surfaces[surface])
                 )
-
-        if allow_plural_inflection and plural_hits:
-            exact_bounds = {(span.start, span.end) for span in spans}
-            for start, end, order, surface, inflected in plural_hits:
-                if (
-                    surface not in excluded_sources
-                    and (start, end) not in exact_bounds
-                    and _ascii_word_boundaries_ok(source, start, end, inflected)
-                    and (
-                        eligible is None
-                        or eligible(start, end, surface, surfaces[surface])
-                    )
-                ):
-                    spans.append(
-                        _TermSpan(start=start, end=end, source=surface, order=order)
-                    )
+            ):
+                continue
+            spans.append(
+                _TermSpan(start=start, end=end, source=surface, order=order)
+            )
 
         return _select_non_overlapping_spans(spans)
 
@@ -1200,25 +1182,17 @@ def _target_occurrences(
     }
 
     def occurrences(text: str, form: str) -> list[tuple[int, int]]:
-        searched = [form]
-        # The official English form opens with a capitalized article, while
-        # running prose often keeps it lowercase. Only that leading article
-        # is relaxed; the rest of the form stays exact.
-        if direction == "en" and form.startswith("The "):
-            searched.append("the " + form[4:])
-        found: list[tuple[int, int]] = []
-        for needle in searched:
-            found.extend(
-                _find_occurrences_v2(
-                    text,
-                    needle,
-                    single_character_name=needle in single_character_names,
-                )
-            )
-        for variant in plural_variants.get(form, ()):
+        found = _find_occurrences_v2(
+            text, form, single_character_name=form in single_character_names
+        )
+        variants = plural_variants.get(form, ())
+        for variant in variants:
             found.extend(_find_occurrences_v2(text, variant))
-            if direction == "en" and variant.startswith("The "):
-                found.extend(_find_occurrences_v2(text, "the " + variant[4:]))
+        # Running prose keeps an official leading "The" lowercase; only that article is relaxed.
+        if direction == "en":
+            for spelled in (form, *variants):
+                if spelled.startswith("The "):
+                    found.extend(_find_occurrences_v2(text, "t" + spelled[1:]))
         return sorted(found)
 
     return occurrences

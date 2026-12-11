@@ -357,7 +357,7 @@ def validated_reference_ranges(
                 or start < 0
                 or end <= start
                 or end > len(text)
-                or text[start:end] != ref.source
+                or text[start:end] not in (ref.source, occ.matched_text)
             ):
                 raise ValueError("reference range does not match the model input")
             raw_spans.append((start, end, ref.source, target))
@@ -1758,6 +1758,7 @@ def prepare_protected_terms(
     context_gated_reference_only: frozenset[str] = frozenset(),
     skill_refs: tuple[SkillReference, ...] = (),
     matcher: TermSpanMatcher | None = None,
+    nfkc_spelling_sources: frozenset[str] = frozenset(),
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
@@ -1813,7 +1814,7 @@ def prepare_protected_terms(
                 categories=categories,
                 reference_only=reference_only,
                 allow_plural_inflection=allow_plural_inflection,
-                nfkc_spelling_sources=frozenset(),
+                nfkc_spelling_sources=nfkc_spelling_sources,
                 matcher=matcher,
             )
 
@@ -1828,7 +1829,7 @@ def prepare_protected_terms(
             categories=categories,
             reference_only=reference_only,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=frozenset(),
+            nfkc_spelling_sources=nfkc_spelling_sources,
             matcher=matcher,
         )
 
@@ -1850,7 +1851,7 @@ def prepare_protected_terms(
             reference_only=reference_only,
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=frozenset(),
+            nfkc_spelling_sources=nfkc_spelling_sources,
             placeholder_prefix=placeholder_prefix,
             placeholder_offset=len(locks),
             segment_index=segment_index,

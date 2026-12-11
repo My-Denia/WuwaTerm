@@ -384,10 +384,9 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
     assert en_locked.locked_text == f"Version 3.7 {placeholder} is coming."
     assert VERSION_ZH in en_locked.restore(en_locked.locked_text, to_en=False)
 
-    # Protected text is not prepared, so its raw U+FF0C segment matches the
-    # raw dictionary surface exactly. An ASCII-comma variant inside protected
-    # text has no NFKC candidate by design (protected text keeps exact
-    # matching): that is a stated source boundary, not full coverage.
+    # Protected text is not prepared, but it reads the same NFKC spelling
+    # channel: the raw U+FF0C segment matches exactly, and the ASCII-comma
+    # variant is located through its spelling.
     raw_protected = ProtectedText(
         ("", f"全新3.7版本「{VERSION_ZH}」即将开启！", ""),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
@@ -406,7 +405,9 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
     ascii_locked = translator._lock_protected_terms_with_references(
         ascii_protected, to_chinese=False
     )
-    assert ascii_locked.references == ()
+    assert [ref.source for ref in ascii_locked.references] == [
+        "镜锁妄世，心照红尘"
+    ]
 
 
 def test_term_glossary_titles_are_imported(tmp_path: Path):

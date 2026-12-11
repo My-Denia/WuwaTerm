@@ -1,7 +1,8 @@
 """Pure dictionary-surface admission and term span selection.
 
 The builder and sentence translation use the same exact default. Prepared
-plain translation may opt into its existing unambiguous NFKC spellings.
+plain and protected translation and review-v2's source side may opt into its
+existing unambiguous NFKC spellings.
 """
 
 from __future__ import annotations
@@ -111,11 +112,12 @@ _HALFWIDTH_MIDDLE_DOT = "\uff65"
 
 
 def _nfkc_spelling(source: str) -> str:
-    """Return the pure NFKC spelling of a dictionary surface.
+    """Return the prepared-text spelling of a dictionary surface.
 
+    That is its NFKC form with the stored ``·`` written as ``・``.
     ``normalize_text`` also removes every space and casefolds, which would
-    compare different text. Prepared plain input keeps its spacing and case,
-    so only the NFKC step describes how a raw surface can occur there.
+    compare different text. Prepared input keeps its spacing and case, so only
+    the NFKC step describes how a raw surface can occur there.
 
     NFKC folds the halfwidth middle dot into ``・`` but leaves both ``・`` and
     the dictionary's ``·`` alone, so a surface stored with ``·`` never occurs
@@ -146,12 +148,13 @@ def admissible_nfkc_sources(
     variants: list[tuple[str, tuple[str, str, str]]],
     excluded: frozenset[str],
 ) -> frozenset[str]:
-    """Return raw surfaces whose pure-NFKC spelling is safe to compare too.
+    """Return raw surfaces whose prepared spelling is safe to compare too.
 
-    Prepared plain text is NFKC while dictionary surfaces are stored raw, so
+    Prepared text is NFKC while dictionary surfaces are stored raw, so
     a surface such as ``镜锁妄世，心照红尘`` never occurs in prepared text. The
-    runtime may additionally locate its NFKC spelling, but only when that
-    spelling is unambiguous and not excluded:
+    runtime may additionally locate its prepared spelling
+    (``_nfkc_spelling``), but only when that spelling is unambiguous and not
+    excluded:
 
     - neither the raw surface nor the spelling is excluded, so a spelling
       change cannot bypass either exclusion metadata key;
@@ -160,9 +163,9 @@ def admissible_nfkc_sources(
       different-official collision keeps the original exact behavior and
       adds no candidate instead of choosing a new winner by iteration order.
 
-    Only the runtime's prepared plain-text paths consult this set; the
-    selector's default, the builder's corpus measurement and protected text
-    keep exact matching.
+    The runtime's prepared plain-text and protected paths and review-v2's
+    source side consult this set; the selector's default and the builder's
+    corpus measurement keep exact matching.
     """
     spellings = {source: _nfkc_spelling(source) for source in sources}
     changed = {source for source, spelling in spellings.items() if spelling != source}

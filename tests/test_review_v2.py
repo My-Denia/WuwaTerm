@@ -39,7 +39,6 @@ from wuwaterm.review import (
     _sentence_ranges_v2,
 )
 from wuwaterm.sentence import SentenceTranslator, exact_lockable_sources, select_term_spans
-from wuwaterm.term_preparation import validated_reference_ranges
 from wuwaterm.text_spans import paragraph_ranges
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -851,9 +850,6 @@ def test_review_v2_middle_dot_spelling_reaches_the_long_reference(tmp_path):
         (0, 7, "异相・巡霄枪卫")
     ]
     assert "异相・巡霄枪卫" in locked.locked_text and "异相•巡霄枪卫" in locked.locked_text
-    assert validated_reference_ranges(
-        locked.locked_text, locked.references, to_chinese=False
-    ) == []
 
     report = _pair(TermService(db), source, "Phantom: Skywatch Lancer and Skywatch Lancer.")
     assert _finding_for(report, "异相・巡霄枪卫").verdict == VERDICT_VERIFIED

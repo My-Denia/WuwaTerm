@@ -50,20 +50,21 @@ ambiguous.
 
 The dictionary stores the name separator as `·` (U+00B7), while game text and
 channel posts may spell it `・` (U+30FB) or halfwidth `･` (U+FF65). NFKC folds
-`･` into `・` but leaves `・` and `·` alone, so the plain prepared-text channel
-never joined them. That channel already searched pure NFKC spellings of
+`･` into `・` but leaves `・` and `·` alone, so exact matching never joined
+them. The prepared-text channel already searched pure NFKC spellings of
 dictionary surfaces (`admissible_nfkc_sources`); the spelling now also maps the
 stored dot onto the NFKC-stable `・`, so `异相・巡霄枪卫` (and the halfwidth
-form) mentions `异相·巡霄枪卫`. `review-v2` reads its source side through the
-same channel, so translation and review agree on the long form.
+form) mentions `异相·巡霄枪卫`. Plain translation, protected HTML translation
+and `review-v2`'s source side all read that channel, so the long form is the
+same everywhere.
 
 The submitted text is never rewritten. A matched reference keeps the
 dictionary surface as its `source`, and its occurrence coordinates cover the
-raw spelling in `locked_text`, so nothing downstream sees a mutated input.
-Admission rules are unchanged: an excluded surface or spelling is never
-matched, and a spelling that already belongs to a different official pair adds
-no candidate. Channels that keep exact matching (the protected-HTML path, the
-builder's corpus measurement) are untouched.
+raw spelling in `locked_text`; range validation accepts either the surface or
+the spelling the occurrence matched. Admission rules are unchanged: an
+excluded surface or spelling is never matched, and a spelling that already
+belongs to a different official pair adds no candidate. The selector's exact
+default, used by the builder's corpus measurement, is untouched.
 
 On the target side, `review-v2` also accepts a lowercase leading article when
 the official English form begins with `The `: `the Black Shores` is an

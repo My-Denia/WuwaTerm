@@ -33,8 +33,8 @@ from wuwaterm.term_matching import (
     _ascii_word_boundaries_ok,
     _case_variant_boundaries_ok,
     _matched_span_ok,
-    _nfkc_spelling,
     exact_lockable_sources,
+    nfkc_spellings,
     select_term_spans,
 )
 from wuwaterm_api.app import create_app
@@ -76,17 +76,15 @@ def _naive_select_term_spans(
         for order, (source, official) in enumerate(lockable):
             if source not in nfkc_spelling_sources:
                 continue
-            spelling = _nfkc_spelling(source)
-            if not spelling or spelling == source:
-                continue
-            start = text.find(spelling)
-            while start != -1:
-                end = start + len(spelling)
-                if (start, end) not in exact_bounds and _matched_span_ok(
-                    context_text, context_offset, start, end, spelling, official
-                ):
-                    spans.append(TermSpan(start=start, end=end, source=source, official=official, order=order))
-                start = text.find(spelling, start + 1)
+            for spelling in nfkc_spellings(source):
+                start = text.find(spelling)
+                while start != -1:
+                    end = start + len(spelling)
+                    if (start, end) not in exact_bounds and _matched_span_ok(
+                        context_text, context_offset, start, end, spelling, official
+                    ):
+                        spans.append(TermSpan(start=start, end=end, source=source, official=official, order=order))
+                    start = text.find(spelling, start + 1)
 
     if allow_plural_inflection:
         exact_bounds = {(span.start, span.end) for span in spans}
