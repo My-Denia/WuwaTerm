@@ -12,8 +12,9 @@ import bisect
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from .cjk_span import (
     MATCHER_REVISION,
@@ -40,6 +41,7 @@ from .lookup import (
     dictionary_revision,
 )
 from .models import TermEntry
+from .native_gate import build_term_automaton
 from .single_char_context import (
     ContextEntity,
     RequestContextIndex,
@@ -475,6 +477,62 @@ class _TargetSurfaceLookup:
         return frozenset(found)
 
 
+class _NativeReviewAutomaton:
+    """Mention scanner backed by the Rust ``TermAutomaton``.
+
+    Mirrors ``AhoCorasickAutomaton.iter_matches``: one ``(end, outputs)`` item
+    per matching end position, with that position's outputs in pattern order
+    (direct matches first, then suffix matches). Payloads stay in the original
+    pattern order and are resolved through the ``pattern_idx`` the Rust
+    scanner reports, so duplicate surfaces, overlaps and every suffix match
+    survive without building a second trie in Python.
+    """
+
+    __slots__ = ("_native", "_payloads", "pattern_count", "state_count")
+
+    def __init__(
+        self,
+        patterns: Sequence[tuple[str, _ReviewACPattern]],
+        native: Any,
+    ) -> None:
+        self._payloads = [payload for _surface, payload in patterns]
+        self._native = native
+        self.pattern_count = sum(1 for surface, _payload in patterns if surface)
+        self.state_count = int(native.state_count)
+
+    def iter_matches(
+        self, text: str
+    ) -> Iterator[tuple[int, tuple[_ReviewACPattern, ...]]]:
+        if not text or self.pattern_count == 0:
+            return
+        payloads = self._payloads
+        end_position = -1
+        bucket: list[_ReviewACPattern] = []
+        for _start, end, _order, pattern_idx in self._native.find_all_with_pattern_idx(
+            text
+        ):
+            if end != end_position:
+                if bucket:
+                    yield end_position, tuple(bucket)
+                end_position = end
+                bucket = []
+            bucket.append(payloads[pattern_idx])
+        if bucket:
+            yield end_position, tuple(bucket)
+
+
+def _review_automaton(
+    patterns: Sequence[tuple[str, _ReviewACPattern]],
+) -> AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton:
+    """Build one mention scanner: Rust when available, Python otherwise."""
+    native = build_term_automaton(
+        [(surface, index) for index, (surface, _payload) in enumerate(patterns)]
+    )
+    if native is None:
+        return AhoCorasickAutomaton.build(patterns)
+    return _NativeReviewAutomaton(patterns, native)
+
+
 class _ReviewIndex:
     """Immutable cached review surface index and Aho-Corasick mention matcher."""
 
@@ -495,7 +553,7 @@ class _ReviewIndex:
         single_char_resonators: tuple[tuple[int, str, str], ...],
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
-        automaton: AhoCorasickAutomaton[_ReviewACPattern],
+        automaton: AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton,
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
@@ -574,7 +632,7 @@ class _ReviewIndex:
             target_lookup_zh=_TargetSurfaceLookup.build(
                 entry.zh for entry in entries if entry.zh
             ),
-            automaton=AhoCorasickAutomaton.build(patterns),
+            automaton=_review_automaton(patterns),
         )
 
     def collect_mentions(
