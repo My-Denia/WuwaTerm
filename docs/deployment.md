@@ -1314,7 +1314,8 @@ cd /opt/wuwaterm/current
 export WUWATERM_STATE_ROOT=/opt/wuwaterm
 docker compose -f deploy/docker-compose.yml stop wuwaterm
 mkdir -p "$WUWATERM_STATE_ROOT/state"
-docker compose -f deploy/docker-compose.yml up -d --build wuwaterm
+SOURCE_COMMIT="$(git rev-parse HEAD)" \
+  docker compose -f deploy/docker-compose.yml up -d --build wuwaterm
 ```
 
 Do not manually copy these files while the old bot is running. Do not delete or
