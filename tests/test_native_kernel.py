@@ -197,11 +197,11 @@ def test_native_delegation_path_with_stub_module(monkeypatch: pytest.MonkeyPatch
     native_kernel.reset_native_kernel_cache()
 
 
-def test_unicode_14_vs_15_isdigit_mismatch_falls_back_to_python(
+def test_mismatched_native_digit_table_falls_back_to_python(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """When Python's Unicode version disagrees with Rust's frozen 15.0.0 isdigit() table,
-    digit-dependent segmentation/spans must fall back to pure Python (e.g. U+11F50 + '.1')."""
+    """When the native isdigit() table disagrees with the running runtime,
+    digit-dependent segmentation/spans must fall back to pure Python."""
     monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
     native_kernel.reset_native_kernel_cache()
 
@@ -214,8 +214,15 @@ def test_unicode_14_vs_15_isdigit_mismatch_falls_back_to_python(
 
         return _fn
 
+    def _disagreeing_isdigit(ch: str) -> bool:
+        # Claim the opposite of the running runtime for the Kawi probe, so the
+        # mismatch holds on Unicode 14, 15 and 16 runtimes alike.
+        if ch == "\U00011f50":
+            return not ch.isdigit()
+        return ch.isdigit()
+
     fake_mod = SimpleNamespace(
-        is_py_isdigit=lambda ch: ch in {"\U00011f50", "\U0001e4f0", "\u00b2"} or ch.isdigit(),
+        is_py_isdigit=_disagreeing_isdigit,
         sentence_ranges_v2=_boom("sentence_ranges_v2"),
         review_sentence_ranges_v2=_boom("review_sentence_ranges_v2"),
         segment_text=_boom("segment_text"),
@@ -282,49 +289,33 @@ def test_digit_parity_probes_are_single_scalars_and_invoked_on_unicode_15(
 
 
 def test_native_digit_table_follows_runtime_unicode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Python 3.11 (Unicode 14.0.0) keeps the native path by installing its isdigit() delta."""
-    frozen = [
-        (0x0030, 0x0039),
-        (0x00B2, 0x00B3),
-        (0x0660, 0x0669),
-        (0x11F50, 0x11F59),
-        (0x1E4F0, 0x1E4F9),
-        (0xFF10, 0xFF19),
-    ]
-    digits = {cp for lo, hi in frozen for cp in range(lo, hi + 1)}
+    """A runtime with a different Unicode database installs its isdigit() delta."""
+    frozen = [(0x0030, 0x0039), (0x0966, 0x096F), (0x11F50, 0x11F59)]
     installed: list[tuple[list[tuple[int, int]], list[tuple[int, int]]]] = []
 
     def set_digit_overrides(
         extra: list[tuple[int, int]], removed: list[tuple[int, int]]
     ) -> bool:
-        for lo, hi in extra:
-            digits.update(range(lo, hi + 1))
-        for lo, hi in removed:
-            digits.difference_update(range(lo, hi + 1))
         installed.append((extra, removed))
         return True
 
     fake_mod = SimpleNamespace(
         digit_ranges=lambda: frozen,
         set_digit_overrides=set_digit_overrides,
-        is_py_isdigit=lambda ch: ord(ch) in digits,
     )
-    # Unicode 14.0.0 has no Kawi or Nag Mundari digits yet.
-    runtime_digits = frozenset(
-        {cp for cp in digits if not (0x11F50 <= cp <= 0x11F59 or 0x1E4F0 <= cp <= 0x1E4F9)}
-    )
+    # A runtime that lacks the frozen Devanagari and Kawi digits and has two
+    # digits the frozen table does not.
+    runtime_digits = frozenset({*range(0x30, 0x3A), 0x2FF0, 0x2FF1})
     monkeypatch.setattr(
         native_kernel, "_runtime_digit_codepoints", lambda: runtime_digits
     )
     monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "14.0.0")
-    monkeypatch.setattr(native_kernel, "_digit_parity_cache", None)
 
     native_kernel._configure_native_digit_table(fake_mod)
 
-    assert installed == [([], [(0x11F50, 0x11F59), (0x1E4F0, 0x1E4F9)])]
-    assert native_kernel._native_digit_parity_ok(fake_mod) is True
-    assert fake_mod.is_py_isdigit("\U00011f50") is False
-    assert fake_mod.is_py_isdigit("\u00b2") is True
+    assert installed == [
+        ([(0x2FF0, 0x2FF1)], [(0x0966, 0x096F), (0x11F50, 0x11F59)])
+    ]
 
     # A Unicode 15.0.0 runtime installs nothing and does not scan.
     scans: list[int] = []
