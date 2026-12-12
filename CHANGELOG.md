@@ -10,6 +10,16 @@ does not distribute generated game data or generated SQLite databases.
   only fed it: they only served the offline evaluation scripts retired in #415
   and had no production caller; `RequestIdentity` and the translation cache key
   carry the production identity now.
+
+- Middle-dot spellings and a lowercase leading article no longer miss in term
+  matching. The pure NFKC spelling keeps matching, and a surface that stores
+  `·` also matches the same string written with `・` or halfwidth `･`, once
+  for the raw surface and once for its NFKC spelling; plain translation,
+  protected HTML translation and review-v2's source side all read those
+  spellings, each admitted on its own. Review also accepts `the Black Shores`
+  for an official `The Black Shores`. The submitted text is never rewritten
+  and exclusion and ambiguity rules are unchanged.
+
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
   `paragraph_repair_enabled`: no production path ever set either to false, so
   the regroup and repair paths now always run when their other conditions hold
@@ -32,19 +42,22 @@ does not distribute generated game data or generated SQLite databases.
   different report: stored `v11` resolution contexts and saved manuscript
   segment results go stale and are re-reviewed, and translation cache keys
   change with the revision.
-- Generic speaker labels leave translation references and review-v2
-  automatic constraints: a label from the curated `_GENERIC_SPEAKER_LABELS`
-  list (`视界`, `主角`, `公告`) is no longer offered as e.g.
-  `视界 = The Eye (speaker)` (`generic_speaker_label_sources`); a surface
-  is excluded only when it is on that list and every dictionary record for
-  it is a `speaker` row. A speaker name
-  that is also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its
-  reference. Exact whole-input lookup and the plain-text speaker-prefix
-  rewrite are unchanged; the no-model path no longer substitutes these
-  labels and an HTML label line such as `视界：` loses its hint. The matcher
-  label moves to `wuwaterm-cjk-matcher-v13` (`MATCHER_REVISION = e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6`)
-  with the `v12` inputs, so cached translations, stored `v12` resolution
-  contexts and saved manuscript results go stale.
+- Generic speaker labels are split by use: review-v2 no longer asserts any
+  label from the curated `_GENERIC_SPEAKER_LABELS` list (`视界`, `主角`,
+  `公告`), while translation references withhold only its system/interface
+  subset (`公告`, `终端`, `视界`) through
+  `generic_speaker_system_label_sources`. A surface is withheld only when
+  every dictionary record for it is a `speaker` row; a speaker name that is
+  also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its reference
+  and a role label keeps its soft reference. Exact whole-input lookup and
+  the plain-text speaker-prefix rewrite are unchanged; the no-model path no
+  longer substitutes the three system/interface labels locally, and an HTML
+  label line such as `视界：` loses its hint. The matcher label moves to
+  `wuwaterm-cjk-matcher-v15`
+  (`MATCHER_REVISION = 0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca`)
+  with the `v12` inputs, together with the middle-dot spellings above, so
+  cached translations, stored `v12` resolution contexts and saved manuscript
+  results go stale.
 - Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
   specs do not register, so names come from the game rather than a model
   guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /

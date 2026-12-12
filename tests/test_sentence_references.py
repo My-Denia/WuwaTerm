@@ -18,6 +18,8 @@ import pytest
 
 from wuwaterm.application import (
     KIND_EXACT,
+    ProtectedStructure,
+    ProtectedText,
     TranslationJob,
     lookup_exact_terms,
     translate_request_async,
@@ -35,7 +37,10 @@ from wuwaterm.sentence import (
     _UNTRUSTED_SOURCE_INSTRUCTION,
     _call_llm_async_with_client,
 )
-from wuwaterm.term_classification import generic_speaker_label_sources
+from wuwaterm.term_classification import (
+    generic_speaker_label_sources,
+    generic_speaker_system_label_sources,
+)
 from wuwaterm.term_preparation import (
     TermOccurrence,
     TermReference,
@@ -440,6 +445,33 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
     assert "Scoped term references:\n" in en_prompt
     assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
     assert "| NOT at:" in en_prompt
+
+
+def test_nfkc_middle_dot_scoped_reference_passes_range_validation(tmp_path):
+    # A paragraph-gated derived reference with one admitted "・" spelling and
+    # one unadmitted raw "·" occurrence is promoted to the scoped block. Its
+    # range check must accept the NFKC spelling instead of failing closed.
+    translator = _service(
+        tmp_path,
+        (
+            _record("漂泊者", "Rover", category="core_term"),
+            TermRecord(
+                "item",
+                "BinData/item/iteminfo.json",
+                "tier-base:1",
+                "tier-base:1",
+                "拾遗封装箱·拉海洛",
+                "Enclosure Tank - Lahai-Roi",
+            ),
+        ),
+    )
+    source = "漂泊者看到了拾遗封装箱・拉海洛。\n\n拾遗封装箱·拉海洛很好。"
+    locked = _lock_paragraphs(translator, source)
+    prompt = _prompt(locked)
+    assert (
+        "拾遗封装箱·拉海洛 = Enclosure Tank - Lahai-Roi (item) — ONLY at: "
+        "漂泊者看到了「拾遗封装箱・拉海洛」。 | NOT at: 「拾遗封装箱·拉海洛」很好。"
+    ) in prompt
 
 
 def test_colliding_scoped_snippets_escalate_until_strictly_disjoint():
@@ -864,6 +896,9 @@ def test_generic_speaker_label_sources_require_a_listed_label_and_speaker_only_r
     # all-speaker condition keeps it out; 伤痕 is a speaker-only name that is
     # also an ordinary word.
     assert generic_speaker_label_sources(entries) == frozenset({"视界", "主角"})
+    # review-v2 withholds both halves, translation references only the
+    # system/interface label: 主角 is a role label and stays a soft reference.
+    assert generic_speaker_system_label_sources(entries) == frozenset({"视界"})
 
 
 def test_named_speaker_label_keeps_its_reference_beside_generic_labels(tmp_path):
@@ -873,17 +908,21 @@ def test_named_speaker_label_keeps_its_reference_beside_generic_labels(tmp_path)
             _record("伤痕", "Scar", category="speaker", table="speaker"),
             _record("白莲", "Baizhi", category="speaker", table="speaker"),
             _record("视界", "The Eye", category="speaker", table="speaker"),
+            _record("主角", "Protagonist", category="speaker", table="speaker"),
         ),
     )
 
     locked = _lock(
         translator,
-        "漂泊者遇到了伤痕。伤痕加入了残星会。白莲在湖边。异常视界变得模糊。",
+        "漂泊者遇到了伤痕。伤痕加入了残星会。白莲在湖边。主角登场。异常视界变得模糊。",
         to_chinese=False,
     )
+    # A name and a role label stay references; the system/interface label is
+    # withheld from the translation prompt.
     assert {(ref.zh, ref.en) for ref in locked.references} == {
         ("伤痕", "Scar"),
         ("白莲", "Baizhi"),
+        ("主角", "Protagonist"),
     }
 
 
@@ -908,3 +947,54 @@ def test_generic_speaker_label_is_not_a_reference_but_exact_hit_still_answers(
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", unexpected_model)
     assert asyncio.run(translator.translate_async("视界", to_chinese=False)) == "The Eye"
+
+
+def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
+    # Protected segments are not normalized, but they consult the same spelling
+    # channel as plain text: the pure NFKC candidate stays, and a stored "·"
+    # surface also mentions U+30FB "・" or halfwidth U+FF65 "･" in both its
+    # raw and NFKC spellings. Plain text is NFKC-prepared, so only the raw
+    # paths can show the halfwidth dot.
+    translator = _service(
+        tmp_path,
+        (
+            _record("异相·巡霄枪卫", "Phantom: Skywatch Lancer", category="echo"),
+            _record("巡霄枪卫", "Skywatch Lancer", category="echo"),
+            _record(
+                "梦魇·绿熔蜥（稚形）",
+                "Nightmare: Baby Viridblaze Saurian",
+                category="echo",
+            ),
+        ),
+    )
+    protected = ProtectedText(
+        ("", "异相・巡霄枪卫", ""),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    locked = translator._lock_protected_terms_with_references(
+        protected, to_chinese=False
+    )
+    assert [ref.source for ref in locked.references] == ["异相·巡霄枪卫"]
+    assert locked.references[0].occurrences[0].matched_text == "异相・巡霄枪卫"
+
+    # Fullwidth parentheses fold under NFKC, so prepared text carries the
+    # ASCII form; adding the dot writings must not lose that pure candidate.
+    surface = "梦魇·绿熔蜥（稚形）"
+    plain = translator._lock_terms_with_references(
+        translator.prepare_text(f"击败{surface}。"),
+        to_chinese=False,
+        allow_nfkc_spelling=True,
+    )
+    assert [ref.source for ref in plain.references] == [surface]
+
+    for dot in ("\u30fb", "\uff65"):
+        raw = surface.replace("\u00b7", dot)
+        protected = ProtectedText(
+            ("", raw, ""),
+            (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+        )
+        locked = translator._lock_protected_terms_with_references(
+            protected, to_chinese=False
+        )
+        assert [ref.source for ref in locked.references] == [surface]
+        assert locked.references[0].occurrences[0].matched_text == raw

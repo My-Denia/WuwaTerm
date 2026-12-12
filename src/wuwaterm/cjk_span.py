@@ -150,17 +150,30 @@ lexicon slice and the single-character name sets are the v12 ones; what
 changed is admission: a curated set of generic speaker labels
 (``term_classification._GENERIC_SPEAKER_LABELS``, e.g. ``视界`` = The Eye,
 ``主角``, ``公告``) whose dictionary records are all speaker rows is no longer
-offered as a translation reference and no longer asserts a review-v2
-constraint, so the model stops copying labels such as ``视界 = The Eye
-(speaker)`` into ordinary prose. A name that is also an ordinary word (``伤痕``
-= Scar, ``白莲`` = Baizhi) stays admitted: it is not a generic label. The
-dictionary identity in the translation cache key, the template digest and
-the request policy do not change with
-this admission rule, so without the label move cached translations built
-under the old prompt would keep hitting; the same input can now give a
-different prompt and a different report, and stored resolution contexts
-and saved manuscript segment results carrying v12 go stale by the existing
-freshness rule and are re-reviewed.
+asserted by review-v2, and the system/interface subset of that set is no
+longer offered as a translation reference, so the model stops copying labels
+such as ``视界 = The Eye (speaker)`` into ordinary prose. A role label stays a
+soft reference, and a name that is also an ordinary word (``伤痕`` = Scar,
+``白莲`` = Baizhi) stays admitted: it is not a generic label.
+
+wuwaterm-cjk-matcher-v14 changes no input to the CJK matcher itself: the
+lexicon slice, the single-character name sets and the boundary functions are
+the v12 ones. Dictionary-surface admission moves instead. A surface keeps its
+pure NFKC spelling, and a surface that stores ``·`` also adds that same string
+written with ``・`` or halfwidth ``･``, once for the raw surface and once for
+its NFKC spelling; each spelling is admitted on its own, so an excluded or
+differently-owned one adds nothing while the surface keeps the others. Plain
+translation, protected HTML translation and review-v2's source side all read
+that set. review-v2 also accepts a lowercase leading ``the`` for an official
+form beginning with ``The ``.
+
+wuwaterm-cjk-matcher-v15 carries the v13 and v14 admission together; no
+release carried either label on its own, so the pair moves the label once.
+The v12 matcher functions, lexicon slice and single-character name sets are
+unchanged. The same request can give a different prompt and a different
+report than v12, so stored v12 resolution contexts and saved manuscript
+segment results go stale by the existing freshness rule and are re-reviewed,
+and translation cache keys change with the revision.
 """
 
 from __future__ import annotations
@@ -441,4 +454,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return False
 
 
-MATCHER_REVISION = "e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6"
+MATCHER_REVISION = "0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca"

@@ -603,9 +603,6 @@ class SentenceTranslator:
         Only model-facing translation paths call this, so a term whose meaning
         depends on the sentence, or whose English form has to inflect, stays
         visible instead of being replaced.
-
-        ``allow_nfkc_spelling`` is enabled only by the plain prepared-text
-        paths; protected text is not prepared and must not use the candidate.
         """
         return self._lock_terms_selected(
             text,
@@ -637,8 +634,8 @@ class SentenceTranslator:
         uses_bundle_lockable = lockable is None
         active_lockable = bundle.eligible_lockable if uses_bundle_lockable else lockable
         assert active_lockable is not None
-        nfkc_sources = (
-            bundle.nfkc_spelling_sources if allow_nfkc_spelling else frozenset()
+        nfkc_spellings = (
+            bundle.nfkc_spellings if allow_nfkc_spelling else frozenset()
         )
         prepared = prepare_term_segment(
             text,
@@ -649,7 +646,7 @@ class SentenceTranslator:
             reference_only=bundle.reference_only_sources,
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=nfkc_sources,
+            nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
             reference_candidates=(
@@ -732,6 +729,7 @@ class SentenceTranslator:
             ),
             skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher,
+            nfkc_spellings=bundle.nfkc_spellings,
             extended_lockable=bundle.extended_lockable,
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
@@ -1527,7 +1525,7 @@ class SentenceTranslator:
         tuple[tuple[str, tuple[str, str]], ...], frozenset[str]
     ]:
         bundle = self._lockable_bundle()
-        return bundle.eligible_lockable, bundle.nfkc_spelling_sources
+        return bundle.eligible_lockable, bundle.nfkc_spellings
 
     def _lockable_sources_identity(self) -> tuple[object, ...]:
         provenance = tuple(sorted(self.service.metadata().items()))
@@ -1545,9 +1543,9 @@ class SentenceTranslator:
     def _lockable_sources(self) -> tuple[tuple[str, tuple[str, str, str]], ...]:
         return self._lockable_bundle().rows
 
-    def _nfkc_spelling_sources(self) -> frozenset[str]:
-        """Raw surfaces the prepared plain-text paths may also match by NFKC."""
-        return self._lockable_bundle().nfkc_spelling_sources
+    def _nfkc_spellings(self) -> frozenset[str]:
+        """Admissible spellings the prepared-text paths may also match."""
+        return self._lockable_bundle().nfkc_spellings
 
     def _reference_only_sources(self) -> frozenset[str]:
         """Surfaces that are references, never locks (derived names/titles)."""

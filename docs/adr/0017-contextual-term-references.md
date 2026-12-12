@@ -234,13 +234,19 @@ and `R1-A3` now carry zero locks and keep `心 = Hsin` as a scoped reference.
 Decision #1's rule text is unchanged; the set it selects from narrows. A
 dialogue label that names a role, a relation, a group or an interface
 element rather than a person (`视界` = *The Eye*, `主角`, `公告`) is not a
-name the prose is using. The twelve labels are listed in
-`_GENERIC_SPEAKER_LABELS`. Appearing on the list is necessary but not
-sufficient: `generic_speaker_label_sources` withholds a label only when
-every dictionary record for the surface is a `speaker` row, so a listed
-label another category also carries keeps its reference. Translation
-references and review-v2 automatic constraints both read that one set;
-exact whole-input lookup, en->zh, the plain-text speaker-prefix rewrite and
+name the prose is using, and the two uses are not the same question.
+Review-v2 withholds all twelve labels in `_GENERIC_SPEAKER_LABELS` from its
+automatic constraints, because an ordinary mention must not assert an
+official form. Translation references withhold only the system/interface
+subset `_GENERIC_SPEAKER_SYSTEM_LABELS` (`公告`, `终端`, `视界`), because
+their label English is a different sense of the ordinary word (`异常视界` is
+not *The Eye*), while a role label (`主角`, `众人`) can still name a person
+and stays a soft reference. One union, `_GENERIC_SPEAKER_LABELS`, is the fact
+source for
+both subsets, and one filter keeps a label only when every dictionary
+record for the surface is a `speaker` row, so a listed label another
+category also carries keeps its reference and neither path drops it.
+Exact whole-input lookup, en->zh, the plain-text speaker-prefix rewrite and
 knowledge-base blocks are unaffected.
 
 An ordinary-word test over the pinned CJK lexicon is not that set. The
@@ -254,10 +260,12 @@ labels.
 
 Two earlier statements narrow with this admission. Decision #4 (and the
 ADR 0006 amendment it carried) said the no-model path still substitutes
-official terms locally, which no longer holds for these twelve labels, and
-Consequences said `review-v2` judgments are unchanged, which no longer
-holds because the automatic exclusion set gains a non-census source. On
-the 13,083-row dictionary the set excludes twelve surfaces, each one a
-single speaker row with no other category. The matcher label moves to
-`wuwaterm-cjk-matcher-v13` with the v12 matcher inputs unchanged, so stored
-v12 resolution contexts go stale by the existing freshness rule.
+official terms locally, which no longer holds for the three system/interface
+labels, and Consequences said `review-v2` judgments are unchanged, which no
+longer holds because the automatic exclusion set gains a non-census source.
+On the 13,083-row dictionary review-v2 withholds twelve surfaces, each one a
+single speaker row with no other category, and translation references
+withhold three of them. The matcher label moves to
+`wuwaterm-cjk-matcher-v15`, which also carries the dictionary-surface
+admission merged from main, so stored v12 resolution contexts go stale by
+the existing freshness rule.

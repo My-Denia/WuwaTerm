@@ -31,7 +31,7 @@ from .skill_references import SkillReference, skill_references
 from .term_classification import (
     derived_context_gated_sources,
     derived_reference_only_sources as derived_reference_only_sources,
-    generic_speaker_label_sources,
+    generic_speaker_system_label_sources,
     is_derived_name_entry as is_derived_name_entry,
     select_preferred_exact_entry,
 )
@@ -39,7 +39,7 @@ from .term_matching import (
     ReferenceCandidates,
     SoftCasingReferenceIndex,
     TermSpanMatcher,
-    admissible_nfkc_sources,
+    admissible_nfkc_spellings,
     case_variant_sources,
     exact_lockable_source_records,
     is_eligible_lockable,
@@ -178,7 +178,7 @@ class LockableSnapshot:
     rows: tuple[tuple[str, tuple[str, str, str]], ...]
     eligible_lockable: tuple[tuple[str, tuple[str, str]], ...]
     source_categories: Mapping[str, str]
-    nfkc_spelling_sources: frozenset[str]
+    nfkc_spellings: frozenset[str]
     reference_only_sources: frozenset[str]
     context_gated_reference_only_sources: frozenset[str]
     reference_candidates: ReferenceCandidates
@@ -206,7 +206,7 @@ class LockableSnapshot:
     ]:
         return (
             self.rows,
-            self.nfkc_spelling_sources,
+            self.nfkc_spellings,
             self.reference_only_sources,
             self.context_gated_reference_only_sources,
             self.reference_candidates,
@@ -224,7 +224,7 @@ class LockableSnapshot:
                 self._extended_matcher_cache.append(
                     TermSpanMatcher.build(
                         self.extended_lockable,
-                        nfkc_spelling_sources=self.nfkc_spelling_sources,
+                        nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
                     )
                 )
@@ -239,9 +239,9 @@ def build_lockable_snapshot(
     reference_only: frozenset[str] | None = None,
 ) -> LockableSnapshot:
     """Build an immutable :class:`LockableSnapshot` from one dictionary view."""
-    excluded = free_text_exclusions(metadata, logger=logger) | generic_speaker_label_sources(
-        entries
-    )
+    excluded = free_text_exclusions(
+        metadata, logger=logger
+    ) | generic_speaker_system_label_sources(entries)
     pre_exclusion_sources = exact_lockable_source_records(entries)
     sources = dict(pre_exclusion_sources)
     # Case variants come after every exact source, so an exact surface
@@ -251,7 +251,7 @@ def build_lockable_snapshot(
     variants = case_variant_sources(pre_exclusion_sources, excluded)
     # Same pre-exclusion snapshot: a spelling collision or exclusion still
     # counts even when one of the colliding surfaces is later removed.
-    nfkc_sources = admissible_nfkc_sources(
+    nfkc_spellings = admissible_nfkc_spellings(
         pre_exclusion_sources, variants, excluded
     )
     for surface in excluded:
@@ -285,7 +285,7 @@ def build_lockable_snapshot(
     skills = skill_references(entries, set(pre_exclusion_sources), excluded)
     matcher = TermSpanMatcher.build(
         eligible_lockable,
-        nfkc_spelling_sources=nfkc_sources,
+        nfkc_spellings=nfkc_spellings,
         include_plural=True,
     )
     eligible_keys = {source for source, _official in eligible_lockable}
@@ -302,7 +302,7 @@ def build_lockable_snapshot(
         rows=rows,
         eligible_lockable=eligible_lockable,
         source_categories=source_categories,
-        nfkc_spelling_sources=nfkc_sources,
+        nfkc_spellings=nfkc_spellings,
         reference_only_sources=resolved_reference_only,
         context_gated_reference_only_sources=context_gated,
         reference_candidates=candidates,

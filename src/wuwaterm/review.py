@@ -47,7 +47,12 @@ from .single_char_context import (
 )
 from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_classification import generic_speaker_label_sources
-from .term_matching import AhoCorasickAutomaton
+from .term_matching import (
+    AhoCorasickAutomaton,
+    admissible_nfkc_spellings,
+    exact_lockable_source_records,
+    spelling_candidates,
+)
 from .text_spans import (
     WHITESPACE as WHITESPACE,
     paragraph_ranges as paragraph_ranges,
@@ -375,6 +380,7 @@ def _candidate_id(
 
 _REVIEW_AC_EXACT = 0
 _REVIEW_AC_PLURAL = 1
+_REVIEW_AC_NFKC = 2
 # (kind, order, pattern_len, dictionary_surface, matched_text)
 _ReviewACPattern = tuple[int, int, int, str, str]
 
@@ -513,11 +519,32 @@ class _ReviewIndex:
         )
         patterns: list[tuple[str, _ReviewACPattern]] = []
         single_char: list[tuple[int, str, str]] = []
+        # Every candidate spelling is admitted on its own, by the same rule
+        # plain translation uses; review passes no case variants and applies
+        # its own per-request exclusions at collection.
+        nfkc_spellings = admissible_nfkc_spellings(
+            exact_lockable_source_records(entries), [], frozenset()
+        )
 
         for order, (surface, surface_entries) in enumerate(surfaces.items()):
             patterns.append(
                 (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
             )
+            for spelling in spelling_candidates(surface):
+                if spelling not in nfkc_spellings:
+                    continue
+                patterns.append(
+                    (
+                        spelling,
+                        (
+                            _REVIEW_AC_NFKC,
+                            order,
+                            len(spelling),
+                            surface,
+                            spelling,
+                        ),
+                    )
+                )
             if len(surface) == 1 and _is_cjk_character(surface):
                 winner = _winning_entry(surface_entries)
                 if surface == winner.zh and winner.category == "resonator":
@@ -556,6 +583,7 @@ class _ReviewIndex:
         *,
         eligible: Callable[[int, int, str, Sequence[TermEntry]], bool] | None = None,
         allow_plural_inflection: bool = False,
+        allow_nfkc_spelling: bool = False,
         excluded_sources: frozenset[str] = frozenset(),
     ) -> list[_TermSpan]:
         if not source or self._automaton.pattern_count == 0:
@@ -563,14 +591,23 @@ class _ReviewIndex:
 
         surfaces = self.surfaces
         exact_hits: list[tuple[int, int, int, str]] = []
-        plural_hits: list[tuple[int, int, int, str, str]] = []
+        variant_hits: list[tuple[int, int, int, str, str]] = []
 
         for end, outs in self._automaton.iter_matches(source):
             for kind, order, length, surface, matched in outs:
                 if kind == _REVIEW_AC_EXACT:
                     exact_hits.append((end - length, end, order, surface))
+                elif kind == _REVIEW_AC_NFKC:
+                    if (
+                        allow_nfkc_spelling
+                        and matched not in excluded_sources
+                        and surface not in excluded_sources
+                    ):
+                        variant_hits.append(
+                            (end - length, end, order, surface, matched)
+                        )
                 elif allow_plural_inflection:
-                    plural_hits.append((end - length, end, order, surface, matched))
+                    variant_hits.append((end - length, end, order, surface, matched))
 
         spans: list[_TermSpan] = []
         for start, end, order, surface in exact_hits:
@@ -582,21 +619,21 @@ class _ReviewIndex:
                     _TermSpan(start=start, end=end, source=surface, order=order)
                 )
 
-        if allow_plural_inflection and plural_hits:
-            exact_bounds = {(span.start, span.end) for span in spans}
-            for start, end, order, surface, inflected in plural_hits:
-                if (
-                    surface not in excluded_sources
-                    and (start, end) not in exact_bounds
-                    and _ascii_word_boundaries_ok(source, start, end, inflected)
-                    and (
-                        eligible is None
-                        or eligible(start, end, surface, surfaces[surface])
-                    )
-                ):
-                    spans.append(
-                        _TermSpan(start=start, end=end, source=surface, order=order)
-                    )
+        exact_bounds = {(span.start, span.end) for span in spans}
+        for start, end, order, surface, matched in variant_hits:
+            if (
+                (start, end) in exact_bounds
+                or surface in excluded_sources
+                or not _ascii_word_boundaries_ok(source, start, end, matched)
+                or (
+                    eligible is not None
+                    and not eligible(start, end, surface, surfaces[surface])
+                )
+            ):
+                continue
+            spans.append(
+                _TermSpan(start=start, end=end, source=surface, order=order)
+            )
 
         return _select_non_overlapping_spans(spans)
 
@@ -641,9 +678,10 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
 
 
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
-    # Census exclusions plus the curated generic speaker labels: the same set
-    # the lockable snapshot excludes (lookup.build_lockable_snapshot), so a
-    # surface is withheld from the model and from review together.
+    # Census exclusions plus every curated generic speaker label: review-v2
+    # withholds all twelve, while translation references withhold only the
+    # system/interface labels (lookup.build_lockable_snapshot), so a surface
+    # is withheld from the prompt and from review together where both agree.
     cache = snapshot.derived_cache
     if cache is None:
         parsed = _automatic_term_exclusions(snapshot.metadata)[0]
@@ -1160,8 +1198,14 @@ def _target_occurrences(
         found = _find_occurrences_v2(
             text, form, single_character_name=form in single_character_names
         )
-        for variant in plural_variants.get(form, ()):
+        variants = plural_variants.get(form, ())
+        for variant in variants:
             found.extend(_find_occurrences_v2(text, variant))
+        # Running prose keeps an official leading "The" lowercase; only that article is relaxed.
+        if direction == "en":
+            for spelled in (form, *variants):
+                if spelled.startswith("The "):
+                    found.extend(_find_occurrences_v2(text, "t" + spelled[1:]))
         return sorted(found)
 
     return occurrences
@@ -2075,6 +2119,10 @@ def _review_pair_v2(
         # a plural English term must still be recognized. The zh->en source is
         # Chinese and its plural gap is on the target side instead.
         allow_plural_inflection=direction == "zh",
+        # The source side reads the same NFKC spelling channel as plain
+        # translation, so a surface stored with "·" also mentions where the
+        # submitted text spells the separator "・".
+        allow_nfkc_spelling=True,
         # The plural pass must skip the same ordinary words: sentence locking
         # removes excluded surfaces before selecting spans, so a possessive
         # "Its" is never an "It" mention.
