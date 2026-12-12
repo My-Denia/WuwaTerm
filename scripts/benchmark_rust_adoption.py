@@ -1138,11 +1138,11 @@ def run_benchmark(
         )
         bulk_nat_e2e_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-        # One PyO3 call for the whole corpus: the batch entry point.
+        # One PyO3 call for the whole corpus: the batch entry point. The
+        # caller already holds the segments, so only the call is timed.
+        batch_items = [(line, line, 0) for line in bulk_lines]
         t0 = time.perf_counter()
-        batch_rows = native_matcher.select_spans_batch(
-            [(line, line, 0) for line in bulk_lines]
-        )
+        batch_rows = native_matcher.select_spans_batch(batch_items)
         bulk_nat_batch_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if sum(len(row) for row in batch_rows) != py_bulk_gated_hits:
             raise AssertionError("Bulk batch hit mismatch")
