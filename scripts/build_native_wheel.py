@@ -69,6 +69,7 @@ def build(out_dir: Path, *, commit: str, python: str) -> Path:
         [
             "cargo",
             "build",
+            "--locked",
             "--release",
             "-p",
             "wuwaterm-text-kernel-py",

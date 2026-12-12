@@ -109,14 +109,6 @@ def _pure_python_lexicon() -> Iterator[None]:
         cjk_span._NATIVE_GATE_TRIED = tried
 
 
-def _pure(fn: Callable[[], Any]) -> Callable[[], Any]:
-    def wrapped() -> Any:
-        with _pure_python_lexicon():
-            return fn()
-
-    return wrapped
-
-
 def _measure(
     fn: Callable[[], Any], *, warmup: int, iterations: int
 ) -> dict[str, float]:
@@ -970,11 +962,12 @@ def run_benchmark(
             if native_available and digit_parity
             else None
         )
-        sel_py = _measure(
-            _pure(lambda: select_term_spans(src, lockable, src, 0, matcher=py_matcher)),
-            warmup=w_iters,
-            iterations=n_iters,
-        )
+        with _pure_python_lexicon():
+            sel_py = _measure(
+                lambda: select_term_spans(src, lockable, src, 0, matcher=py_matcher),
+                warmup=w_iters,
+                iterations=n_iters,
+            )
         sel_nat = (
             _measure(
                 lambda m=native_matcher: select_term_spans(
@@ -988,7 +981,8 @@ def run_benchmark(
         )
         # Parity check between Pure Python TermSpanMatcher and Native AC + Python gates
         if native_matcher is not None:
-            got_py = select_term_spans(src, lockable, src, 0, matcher=py_matcher)
+            with _pure_python_lexicon():
+                got_py = select_term_spans(src, lockable, src, 0, matcher=py_matcher)
             got_nat = select_term_spans(
                 src, lockable, src, 0, matcher=native_matcher  # type: ignore[arg-type]
             )
@@ -998,13 +992,14 @@ def run_benchmark(
                 )
 
         prefix = new_placeholder_prefix(src)
-        lock_py = _measure(
-            _pure(lambda: _lock_segment(
-                normalize_prose_text(src), prefix=prefix, matcher=py_matcher
-            )),
-            warmup=w_iters,
-            iterations=n_iters,
-        )
+        with _pure_python_lexicon():
+            lock_py = _measure(
+                lambda: _lock_segment(
+                    normalize_prose_text(src), prefix=prefix, matcher=py_matcher
+                ),
+                warmup=w_iters,
+                iterations=n_iters,
+            )
         lock_nat = (
             _measure(
                 lambda m=native_matcher: _lock_segment(
@@ -1034,7 +1029,8 @@ def run_benchmark(
             _lock_segment(norm, prefix=prefix, matcher=native_matcher)
             check_segment_structure(src, tgt)
 
-        req_py = _measure(_pure(_req_py), warmup=w_iters, iterations=n_iters)
+        with _pure_python_lexicon():
+            req_py = _measure(_req_py, warmup=w_iters, iterations=n_iters)
         req_nat = (
             _measure(_req_nat, warmup=w_iters, iterations=n_iters)
             if native_matcher is not None and digit_parity
@@ -1089,10 +1085,11 @@ def run_benchmark(
         check_segment_structure(src, tgt)
     ms_struct_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
-    t0 = time.perf_counter()
-    for src, _ in manuscript_pairs:
-        _lock_segment(src, prefix="__WUWA_BENCH_", matcher=py_matcher)
-    ms_lock_py_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    with _pure_python_lexicon():
+        t0 = time.perf_counter()
+        for src, _ in manuscript_pairs:
+            _lock_segment(src, prefix="__WUWA_BENCH_", matcher=py_matcher)
+        ms_lock_py_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
     ms_lock_nat_ms: float | None = None
     if native_matcher is not None:
@@ -1132,13 +1129,13 @@ def run_benchmark(
     py_bulk_raw_hits = sum(len(py_scanner.scan_and_select(line)) for line in bulk_lines)
     bulk_py_ac_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    t0 = time.perf_counter()
     with _pure_python_lexicon():
+        t0 = time.perf_counter()
         py_bulk_gated_hits = sum(
             len(select_term_spans(line, lockable, line, 0, matcher=py_matcher))
             for line in bulk_lines
         )
-    bulk_py_e2e_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        bulk_py_e2e_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     bulk_nat_ac_ms: float | None = None
     bulk_nat_direct_ms: float | None = None

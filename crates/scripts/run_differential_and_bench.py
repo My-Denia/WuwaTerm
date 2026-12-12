@@ -739,10 +739,13 @@ def main() -> int:
     print(f"contract_pair_cases\t{pair_n}/{pair_n}")
     print(f"text_spans_and_segment_corpus_fuzz\t{ts_n}/{ts_n}")
     print(f"dynamic_pair_corpus_fuzz\t{dyn_pair_n}/{dyn_pair_n}")
-    print(
-        f"multi_pattern_parity\tdocs={len(real_docs)}\t"
-        f"surfaces={len(patterns)}\tselected_hits={selected_hits}\tmismatches=0"
-    )
+    if real_docs and patterns:
+        print(
+            f"multi_pattern_parity\tdocs={len(real_docs)}\t"
+            f"surfaces={len(patterns)}\tselected_hits={selected_hits}\tmismatches=0"
+        )
+    else:
+        print("multi_pattern_parity\tunavailable\tno real documents or dictionary surfaces")
     print(f"pyo3_verified\t{args.verify_pyo3}")
 
     if not args.skip_bench and real_docs and lockable:

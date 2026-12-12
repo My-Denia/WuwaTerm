@@ -122,6 +122,7 @@ jobs:
           BENCH_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_mode || 'quick' }}
         run: |
           mkdir -p crates/target/bench
+          set -o pipefail
           bench_args=(--json-out crates/target/bench/rust-adoption-bench.json)
           if [ "$BENCH_MODE" = quick ]; then bench_args+=(--quick); fi
           python -B scripts/benchmark_rust_adoption.py "${bench_args[@]}" \

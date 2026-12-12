@@ -97,6 +97,7 @@ jobs:
           {
             echo "SMOKE_T0=${started}"
             echo "SMOKE_COMMIT=$(git rev-parse HEAD)"
+            echo "SOURCE_COMMIT=$(git rev-parse HEAD)"
             echo "SMOKE_ROWS=${RUNNER_TEMP}/smoke-rows.md"
             echo "SMOKE_REPORT=${RUNNER_TEMP}/selfhost-smoke-report.md"
             echo "SMOKE_SECRET_FILE=${RUNNER_TEMP}/device-secret"

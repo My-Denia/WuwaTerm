@@ -12,6 +12,7 @@ goal-runs
 .deployments
 .deploy_commit
 __pycache__
+crates/target
 *.py[cod]
 *.egg-info
 .pytest_cache

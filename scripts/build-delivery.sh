@@ -13,11 +13,11 @@ if [ -e /proc/self/fd/9 ]; then
 fi
 
 usage() {
-    echo "usage: build-delivery.sh --product api --source REPO --out DELIVERY_ROOT --kernel-wheel WHEEL [--commit REV] [--tag NAME]" >&2
+    echo "usage: build-delivery.sh --product api --source REPO --out DELIVERY_ROOT [--commit REV] [--tag NAME]" >&2
     exit 2
 }
 
-product="" source="" out="" rev="HEAD" tag="" kernel_wheel=""
+product="" source="" out="" rev="HEAD" tag=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --product) product="${2-}"; shift 2 ;;
@@ -25,14 +25,11 @@ while [ $# -gt 0 ]; do
         --out) out="${2-}"; shift 2 ;;
         --commit) rev="${2-}"; shift 2 ;;
         --tag) tag="${2-}"; shift 2 ;;
-        --kernel-wheel) kernel_wheel="${2-}"; shift 2 ;;
         *) usage ;;
     esac
 done
 [ "$product" = "api" ] || usage
-[ -n "$source" ] && [ -n "$out" ] && [ -n "$kernel_wheel" ] || usage
-[ -f "$kernel_wheel" ] || { echo "build-delivery: kernel wheel not found: $kernel_wheel" >&2; exit 2; }
-kernel_wheel="$(cd "$(dirname "$kernel_wheel")" && pwd -P)/$(basename "$kernel_wheel")"
+[ -n "$source" ] && [ -n "$out" ] || usage
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 tool="$script_dir/component_artifact.py"
@@ -84,12 +81,6 @@ echo "build-delivery: attempt $attempt_id" >&2
 git -C "$source" archive --format=tar -o "$attempt/inputs/source.tar" "$commit"
 tar -C "$attempt/context" -xf "$attempt/inputs/source.tar"
 
-# The native kernel wheel is verified from the bundle inputs and installed by
-# the runtime image. It is not part of the sealed source archive.
-mkdir -p "$attempt/context/deploy/wheels" "$attempt/inputs/wheels"
-cp "$kernel_wheel" "$attempt/context/deploy/wheels/"
-cp "$kernel_wheel" "$attempt/inputs/wheels/"
-
 base_args=()
 stages=" "
 while read -r keyword ref as name _; do
@@ -111,6 +102,20 @@ docker build "${attestation_args[@]}" --pull=false --force-rm --target runtime -
 iid="$(cat "$attempt/state/iid")"
 
 docker image save -o "$attempt/bundle/image.oci.tar" "$iid"
+
+
+# Export the native kernel wheel from the same Docker stage the runtime image
+# installs, so the sealed wheel and the image bytes come from one build.
+if [ "$buildkit" -eq 0 ]; then
+    echo "build-delivery: exporting the kernel wheel needs BuildKit" >&2
+    exit 2
+fi
+mkdir -p "$attempt/inputs/wheels"
+docker build "${attestation_args[@]}" --pull=false --force-rm --target kernel-build --platform linux/amd64 \
+    --build-arg "SOURCE_COMMIT=$commit" \
+    --output "type=local,dest=$attempt/inputs/wheels" \
+    --file "$attempt/context/deploy/Dockerfile" "$attempt/context" </dev/null >&2
+kernel_wheel="$(ls "$attempt/inputs/wheels"/*.whl)"
 
 exec "$python" -I -B "$tool" seal --delivery "$out" --id "$attempt_id" --product wuwaterm-api \
     --commit "$commit" --tree "$tree" "${tag_args[@]}" --iid "$iid" \
