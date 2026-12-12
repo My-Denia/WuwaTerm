@@ -49,10 +49,6 @@ if docker buildx version >/dev/null 2>&1; then
     fi
     buildkit=1
 fi
-if [ "$buildkit" -eq 0 ]; then
-    echo "build-delivery: exporting the kernel wheel needs BuildKit" >&2
-    exit 2
-fi
 
 # BuildKit adds provenance/SBOM attestations by default. The saved archive
 # would then be an image index with extra annotated manifests, which the
@@ -111,11 +107,21 @@ docker image save -o "$attempt/bundle/image.oci.tar" "$iid"
 
 # Export the native kernel wheel from the same Docker stage the runtime image
 # installs, so the sealed wheel and the image bytes come from one build.
+# The scratch kernel-wheel stage holds only the wheel. Export it through a
+# temporary image and container, so the classic builder works too.
 mkdir -p "$attempt/inputs/wheels"
+kernel_tag="wuwaterm-kernel-wheel:$attempt_id"
+kernel_container=""
+cleanup_kernel_export() {
+    if [ -n "$kernel_container" ]; then docker rm -f "$kernel_container" >/dev/null 2>&1 || true; fi
+    docker rmi -f "$kernel_tag" >/dev/null 2>&1 || true
+}
+trap cleanup_kernel_export EXIT
 docker build "${attestation_args[@]}" --pull=false --force-rm --target kernel-wheel --platform linux/amd64 \
     --build-arg "SOURCE_COMMIT=$commit" \
-    --output "type=local,dest=$attempt/inputs/wheels" \
-    --file "$attempt/context/deploy/Dockerfile" "$attempt/context" </dev/null >&2
+    --file "$attempt/context/deploy/Dockerfile" --tag "$kernel_tag" "$attempt/context" </dev/null >&2
+kernel_container="$(docker create "$kernel_tag")"
+docker cp "$kernel_container:/" "$attempt/inputs/wheels/" >/dev/null
 kernel_wheel="$(ls "$attempt/inputs/wheels"/*.whl)"
 
 exec "$python" -I -B "$tool" seal --delivery "$out" --id "$attempt_id" --product wuwaterm-api \
