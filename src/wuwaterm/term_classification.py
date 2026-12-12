@@ -143,7 +143,7 @@ def derived_context_gated_sources(
 # surface as a plain word and the label's English must not steer it (异常视界
 # is not *The Eye*). The list stays explicit and small: an ordinary-word test
 # over the pinned CJK lexicon also covers names (伤痕 = Scar, 白莲 = Baizhi)
-# and dropped them from references, and a label this list does not carry keeps
+# and drops them from references, and a label this list does not carry keeps
 # its reference until it is verified the same way.
 _GENERIC_SPEAKER_LABELS = frozenset({
     # Roles, relations and groups a dialogue names as its speaker.

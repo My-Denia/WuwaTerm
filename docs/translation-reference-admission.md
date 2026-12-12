@@ -116,7 +116,7 @@ stays on the existing derived soft-casing path.
 ## Generic speaker labels are not names
 
 A dialogue label that names a role, a relation, a group or an interface
-element is not a name the prose is using: offered as a reference
+element is not a name the prose is using; offered as a reference,
 `视界 = The Eye (speaker)` teaches the model `The Eye`, which ordinary prose
 then copies (`异常视界` is not *The Eye*). The twelve labels are listed in
 `term_classification._GENERIC_SPEAKER_LABELS`; both admission paths exclude
@@ -125,8 +125,9 @@ the same set through `term_classification.generic_speaker_label_sources`,
 `review._automatic_term_exclusions_for` for review-v2 automatic
 constraints, so a surface is withheld from the prompt and from review
 together, and only when every dictionary record for it is a `speaker` row.
-The set is that explicit list, not a lexicon-wide ordinary-word test: that
-test also contains names and removed them from the prompt (`伤痕 = Scar`).
+The set is that explicit list, not a lexicon-wide ordinary-word test: the
+lexicon such a test reads also contains names, so it dropped them from the
+prompt (`伤痕 = Scar`).
 A label the list does not carry (`调音师 = Tuner`), a surface any other
 category also carries (`偃师`) and every name stay admitted; ADR 0017's
 2026-12-12 amendment records the evidence. Exact whole-input lookup still

@@ -235,7 +235,7 @@ Decision #1's rule text is unchanged; the set it selects from narrows. A
 dialogue label that names a role, a relation, a group or an interface
 element rather than a person (`视界` = *The Eye*, `主角`, `公告`) is not a
 name the prose is using. The twelve labels are listed in
-`_GENERIC_SPEAKER_LABELS`, and `generic_speaker_label_sources` excludes one
+`_GENERIC_SPEAKER_LABELS`, and `generic_speaker_label_sources` withholds one
 only when every dictionary record for the surface is a `speaker` row, so a
 surface another category also carries (`偃师`) stays admitted. Translation
 references and review-v2 automatic constraints both read that one set;

@@ -35,8 +35,9 @@ does not distribute generated game data or generated SQLite databases.
 - Generic speaker labels leave translation references and review-v2
   automatic constraints: a label from the curated `_GENERIC_SPEAKER_LABELS`
   list (`视界`, `主角`, `公告`) is no longer offered as e.g.
-  `视界 = The Eye (speaker)` (`generic_speaker_label_sources`), and only
-  when every dictionary record for it is a `speaker` row. A speaker name
+  `视界 = The Eye (speaker)` (`generic_speaker_label_sources`); a surface
+  is excluded only when it is on that list and every dictionary record for
+  it is a `speaker` row. A speaker name
   that is also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its
   reference. Exact whole-input lookup and the plain-text speaker-prefix
   rewrite are unchanged; the no-model path no longer substitutes these
