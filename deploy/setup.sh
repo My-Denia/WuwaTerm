@@ -212,11 +212,14 @@ compose_file="$code_root/deploy/docker-compose.yml"
 ghcr_file="$code_root/deploy/docker-compose.ghcr.yml"
 
 compose() {
+    # The commit is read from the controlled source, so an ordinary self-hoster
+    # never sets it. The image build still refuses an unknown revision.
+    source_commit="${SOURCE_COMMIT:-$(git -C "$code_root" rev-parse HEAD 2>/dev/null || echo unknown)}"
     if [ "$build_local" = 1 ] || [ -z "$image_tag" ]; then
-        env WUWATERM_IMAGE_TAG="$image_tag" docker compose \
+        env WUWATERM_IMAGE_TAG="$image_tag" SOURCE_COMMIT="$source_commit" docker compose \
             --env-file "$code_root/.env" -f "$compose_file" "$@"
     else
-        env WUWATERM_IMAGE_TAG="$image_tag" docker compose \
+        env WUWATERM_IMAGE_TAG="$image_tag" SOURCE_COMMIT="$source_commit" docker compose \
             --env-file "$code_root/.env" -f "$compose_file" -f "$ghcr_file" "$@"
     fi
 }

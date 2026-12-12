@@ -7,7 +7,6 @@ may use its admissible NFKC spellings.
 
 from __future__ import annotations
 
-import bisect
 import re
 import secrets
 from collections.abc import Callable, Mapping, Sequence
@@ -996,34 +995,6 @@ def _append_reference_occurrence(
     )
 
 
-_SINGLE_CHAR_LOCKABLE_CACHE: dict[
-    int, tuple[tuple[tuple[str, tuple[str, str]], ...], tuple[tuple[str, tuple[str, str]], ...]]
-] = {}
-
-
-def _single_char_cjk_lockable(
-    lockable: Sequence[tuple[str, tuple[str, str]]],
-) -> tuple[tuple[str, tuple[str, str]], ...]:
-    """Return the one-character CJK lockable rows, cached by lockable identity.
-
-    The runtime dictionary is immutable per revision, so the per-segment scan
-    of every lockable surface only needs to happen once.
-    """
-    key = id(lockable)
-    cached = _SINGLE_CHAR_LOCKABLE_CACHE.get(key)
-    if cached is not None and cached[0] is lockable:
-        return cached[1]
-    filtered = tuple(
-        (source, official)
-        for source, official in lockable
-        if len(source) == 1 and is_cjk_character(source)
-    )
-    if len(_SINGLE_CHAR_LOCKABLE_CACHE) >= 8:
-        _SINGLE_CHAR_LOCKABLE_CACHE.pop(next(iter(_SINGLE_CHAR_LOCKABLE_CACHE)))
-    _SINGLE_CHAR_LOCKABLE_CACHE[key] = (tuple(lockable), filtered)
-    return filtered
-
-
 def _collect_additional_name_references(
     text: str,
     context_text: str,
@@ -1044,17 +1015,16 @@ def _collect_additional_name_references(
     as 红椿蕊 or 红椿·蕾. A mention is guidance, not a forced substitution, and
     the selected spans keep their precedence.
     """
-    selected_starts = [span.start for span in selected]
-    for source, official in _single_char_cjk_lockable(lockable):
+    for source, official in lockable:
+        if len(source) != 1 or not is_cjk_character(source):
+            continue
         category = categories.get(source, "")
         if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
         start = text.find(source)
         while start != -1:
             end = start + 1
-            slot = bisect.bisect_right(selected_starts, start) - 1
-            covered = slot >= 0 and start < selected[slot].end
-            if not covered and (
+            if not any(span.start <= start < span.end for span in selected) and (
                 classify_single_character_mention(
                     context_text, context_offset + start, context_offset + end
                 )

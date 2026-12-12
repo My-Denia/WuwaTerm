@@ -18,7 +18,7 @@ services:
       dockerfile: deploy/Dockerfile
       target: runtime
       args:
-        SOURCE_COMMIT: ${SOURCE_COMMIT:?set SOURCE_COMMIT to the built commit}
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-unknown}
     image: ${WUWATERM_RUNTIME_IMAGE:-wuwaterm-runtime:local}
     container_name: wuwaterm-api
     restart: unless-stopped

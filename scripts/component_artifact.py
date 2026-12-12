@@ -320,7 +320,9 @@ def dockerfile_bases(text: str) -> list[str]:
         args = [w for w in words[1:] if not w.startswith("--")]
         if not args:
             _fail("invalid FROM instruction")
-        if args[0].lower() not in stages and args[0] not in refs:
+        if args[0].lower() == "scratch":
+            pass
+        elif args[0].lower() not in stages and args[0] not in refs:
             refs.append(args[0])
         if len(args) >= 3 and args[1].upper() == "AS":
             stages.add(args[2].lower())

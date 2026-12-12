@@ -19,6 +19,7 @@ import statistics
 import struct
 import subprocess
 import sys
+from contextlib import contextmanager
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -550,6 +551,21 @@ def verify_multi_pattern_parity(
     return total_selected
 
 
+@contextmanager
+def pure_python_gates():
+    """Keep the Python reference side off the Rust gate while it is timed."""
+    from wuwaterm import cjk_span
+
+    gate, tried = cjk_span._NATIVE_GATE, cjk_span._NATIVE_GATE_TRIED
+    cjk_span._NATIVE_GATE = None
+    cjk_span._NATIVE_GATE_TRIED = True
+    try:
+        yield
+    finally:
+        cjk_span._NATIVE_GATE = gate
+        cjk_span._NATIVE_GATE_TRIED = tried
+
+
 def measure_py(call, *, warmup: int, iterations: int) -> tuple[float, float]:
     for _ in range(warmup):
         call()
@@ -598,11 +614,12 @@ def run_benchmarks(
         b_iters = max(1, min(iterations, 5 if wname in ("A3_en", "all_docs") else 10))
         ac_iters = iterations
 
-        full_med, full_p95 = measure_py(
-            lambda ts=texts: sum(len(select_term_spans(t, lockable, t, 0)) for t in ts),
-            warmup=1,
-            iterations=b_iters,
-        )
+        with pure_python_gates():
+            full_med, full_p95 = measure_py(
+                lambda ts=texts: sum(len(select_term_spans(t, lockable, t, 0)) for t in ts),
+                warmup=1,
+                iterations=b_iters,
+            )
         naive_sel_med, naive_sel_p95 = measure_py(
             lambda ts=texts: sum(
                 len(
@@ -630,16 +647,17 @@ def run_benchmarks(
                     cands.append((p, p + len(surface), surface, official))
                     p = t.find(surface, p + 1)
             raw_cands_per_doc.append((t, cands))
-        gate_med, _ = measure_py(
-            lambda rc=raw_cands_per_doc: sum(
-                1
-                for t, cands in rc
-                for a, b, surf, off in cands
-                if _matched_span_ok(t, 0, a, b, surf, off)
-            ),
-            warmup=warmup,
-            iterations=ac_iters,
-        )
+        with pure_python_gates():
+            gate_med, _ = measure_py(
+                lambda rc=raw_cands_per_doc: sum(
+                    1
+                    for t, cands in rc
+                    for a, b, surf, off in cands
+                    if _matched_span_ok(t, 0, a, b, surf, off)
+                ),
+                warmup=warmup,
+                iterations=ac_iters,
+            )
 
         py_rows.append(
             {

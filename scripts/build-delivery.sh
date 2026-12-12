@@ -86,6 +86,7 @@ stages=" "
 while read -r keyword ref as name _; do
     [ "${keyword^^}" = "FROM" ] || continue
     lower="${ref,,}"
+    [ "$lower" = "scratch" ] && continue
     if [[ "$stages" != *" $lower "* ]] && [[ " ${base_args[*]-} " != *"--base-image $ref="* ]]; then
         digest="$(docker image inspect --format '{{.Id}}' "$ref")"
         base_args+=(--base-image "$ref=$digest")

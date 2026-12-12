@@ -179,6 +179,16 @@ def test_native_lexicon_helpers_match_python() -> None:
             )[kind] == expected_kind
 
 
+def test_lookup_snapshot_wiring_builds_the_native_matcher() -> None:
+    from wuwaterm import lookup
+
+    _native_gate()
+    factory = lookup._native_matcher_factory()
+    assert factory is not None
+    matcher = TermSpanMatcher.build(LOCKABLE, native_factory=factory)
+    assert matcher._native is not None
+
+
 def test_latin_word_ranges_cover_the_runtime_table() -> None:
     from bisect import bisect_right
     import unicodedata

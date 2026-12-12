@@ -261,16 +261,18 @@ def _measure_isolated_ac_build(
             "_m = TermSpanMatcher.build(lockable, include_plural=False)"
         )
     elif mode == "native_only":
-        build_stmt = (
-            "from wuwaterm import native_kernel; "
-            "assert native_kernel.native_kernel_available(); "
-            "_s = native_kernel.TermScanner(surfaces, prefer_native=True)"
+        setup_stmt += (
+            "; from wuwaterm import native_kernel; "
+            "assert native_kernel.native_kernel_available()"
         )
+        build_stmt = "_s = native_kernel.TermScanner(surfaces, prefer_native=True)"
     elif mode == "coexisting_both":
-        build_stmt = (
-            "from wuwaterm import native_kernel; "
+        setup_stmt += (
+            "; from wuwaterm import native_kernel; "
             "from wuwaterm.term_matching import TermSpanMatcher; "
-            "assert native_kernel.native_kernel_available(); "
+            "assert native_kernel.native_kernel_available()"
+        )
+        build_stmt = (
             "_m = TermSpanMatcher.build(lockable, include_plural=False); "
             "_s = native_kernel.TermScanner(surfaces, prefer_native=True)"
         )
