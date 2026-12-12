@@ -13,7 +13,7 @@ import unicodedata
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
@@ -503,7 +503,7 @@ class TermSpanMatcher:
         nfkc_spellings: frozenset[str],
         include_plural: bool,
         automaton: AhoCorasickAutomaton[_ACPattern],
-        native: object | None = None,
+        native: Any = None,
     ) -> None:
         self.lockable = lockable
         self.nfkc_spellings = nfkc_spellings
@@ -525,7 +525,7 @@ class TermSpanMatcher:
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
         native_factory: (
-            Callable[[list[tuple[str, _ACPattern]]], object | None] | None
+            Callable[[list[tuple[str, _ACPattern]]], Any] | None
         ) = None,
     ) -> TermSpanMatcher:
         patterns: list[tuple[str, _ACPattern]] = []
@@ -624,7 +624,7 @@ class TermSpanMatcher:
                 and nfkc_spellings != self.nfkc_spellings
             ):
                 nfkc_filter = set(nfkc_spellings)
-            rows = self._native.select_spans(  # type: ignore[attr-defined]
+            rows = self._native.select_spans(
                 text,
                 context_text,
                 context_offset,
@@ -642,7 +642,7 @@ class TermSpanMatcher:
                 )
                 for start, end, order, source in rows
             ]
-        nfkc_filter = want_nfkc and (
+        filter_nfkc = want_nfkc and (
             nfkc_spellings is not self.nfkc_spellings
             and nfkc_spellings != self.nfkc_spellings
         )
@@ -660,7 +660,7 @@ class TermSpanMatcher:
                     )
                 elif kind == _KIND_NFKC:
                     if want_nfkc and (
-                        not nfkc_filter
+                        not filter_nfkc
                         or gate_text in nfkc_spellings
                     ):
                         nfkc_hits.append(
@@ -812,7 +812,7 @@ class TermSpanMatcher:
                 for text, context_text, context_offset in texts
             )
             if simple:
-                rows = self._native.select_spans_batch(  # type: ignore[attr-defined]
+                rows = self._native.select_spans_batch(
                     [text for text, _context, _offset in texts],
                     allow_plural_inflection,
                     want_nfkc,
@@ -820,7 +820,7 @@ class TermSpanMatcher:
                 )
             else:
                 rows = [
-                    self._native.select_spans(  # type: ignore[attr-defined]
+                    self._native.select_spans(
                         text,
                         context_text,
                         context_offset,

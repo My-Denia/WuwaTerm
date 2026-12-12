@@ -307,7 +307,7 @@ def test_native_digit_table_follows_runtime_unicode(monkeypatch: pytest.MonkeyPa
     # digits the frozen table does not.
     runtime_digits = frozenset({*range(0x30, 0x3A), 0x2FF0, 0x2FF1})
     monkeypatch.setattr(
-        native_gate, "_runtime_digit_codepoints", lambda: runtime_digits
+        native_gate, "runtime_digit_codepoints", lambda: runtime_digits
     )
     monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "14.0.0")
 
@@ -320,8 +320,8 @@ def test_native_digit_table_follows_runtime_unicode(monkeypatch: pytest.MonkeyPa
     # A Unicode 15.0.0 runtime installs nothing and does not scan.
     scans: list[int] = []
     monkeypatch.setattr(
-        native_kernel,
-        "_runtime_digit_codepoints",
+        native_gate,
+        "runtime_digit_codepoints",
         lambda: scans.append(1) or frozenset(),
     )
     monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "15.0.0")

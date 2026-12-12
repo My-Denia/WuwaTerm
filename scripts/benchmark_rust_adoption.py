@@ -1114,7 +1114,7 @@ def run_benchmark(
     bulk_nat_direct_ms: float | None = None
     bulk_nat_e2e_ms: float | None = None
     bulk_nat_batch_ms: float | None = None
-    if native_scanner is not None and native_matcher is not None:
+    if native_scanner is not None:
         t0 = time.perf_counter()
         nat_bulk_raw_hits = sum(
             len(native_scanner.scan_and_select(line)) for line in bulk_lines
@@ -1130,6 +1130,7 @@ def run_benchmark(
         sum(len(direct_scan_fn(line)) for line in bulk_lines)
         bulk_nat_direct_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+    if native_matcher is not None:
         t0 = time.perf_counter()
         nat_bulk_gated_hits = sum(
             len(select_term_spans(line, lockable, line, 0, matcher=native_matcher))

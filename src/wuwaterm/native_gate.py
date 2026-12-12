@@ -205,11 +205,11 @@ def latin_word_ranges() -> list[tuple[int, int]]:
 def build_lexicon_gate(
     words_text: str,
     *,
-    single_name_compounds: Sequence[str] = (),
-    everyday_standalone: Sequence[str] = (),
-    honorifics: Sequence[str] = (),
-    particles: Sequence[str] = (),
-    name_followers: Sequence[str] = (),
+    single_name_compounds: Iterable[str] = (),
+    everyday_standalone: Iterable[str] = (),
+    honorifics: Iterable[str] = (),
+    particles: Iterable[str] = (),
+    name_followers: Iterable[str] = (),
 ) -> Any | None:
     """Build the shared native lexicon gate, or None without the extension."""
     mod = load_native_module()

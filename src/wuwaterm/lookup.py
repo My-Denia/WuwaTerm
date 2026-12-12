@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -53,7 +54,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _native_matcher_factory() -> (
-    Callable[[list[tuple[str, tuple[int, int, int, str, tuple[str, str], str]]]], object | None]
+    Callable[[list[tuple[str, tuple[int, int, int, str, tuple[str, str], str]]]], Any]
     | None
 ):
     """Return a factory that backs a TermSpanMatcher with the Rust gate, if available."""

@@ -229,8 +229,10 @@ def test_benchmark_quick_with_stubbed_native_kernel(
     _assert_no_local_home_paths(raw_json)
     _assert_schema_complete(report)
     assert report["environment"]["native_kernel_available"] is True
-    assert report["product_workflows"]["short_50"]["single_request_e2e_native_p50_ms"] is not None
-    assert report["product_workflows"]["manuscript_batch"]["total_with_native_ms"] is not None
+    # The stub covers the raw kernel only; the gated matcher needs the
+    # LexiconGate/GatedTermMatcher classes the real extension adds.
+    assert report["product_workflows"]["short_50"]["single_request_e2e_native_p50_ms"] is None
+    assert report["product_workflows"]["manuscript_batch"]["total_with_native_ms"] is None
     assert report["product_workflows"]["bulk_corpus_scan"]["native_ac_scan_ms"] is not None
 
 

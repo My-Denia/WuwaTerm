@@ -179,7 +179,7 @@ and translation cache keys change with the revision.
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from . import native_gate
 
@@ -240,7 +240,7 @@ _SINGLE_NAME_FOLLOWERS = (
     "加入", "离开", "登场", "使用", "说",
 )
 
-_NATIVE_GATE: object | None = None
+_NATIVE_GATE: Any = None
 _NATIVE_GATE_TRIED = False
 
 
@@ -265,12 +265,12 @@ def _load_words() -> frozenset[str]:
     return frozenset(_load_words_text().splitlines())
 
 
-def native_lexicon_gate() -> object | None:
+def native_lexicon_gate() -> Any:
     """Return the shared Rust lexicon gate, or None without the extension."""
     return _native_gate()
 
 
-def _native_gate() -> object | None:
+def _native_gate() -> Any:
     """Return the shared Rust lexicon gate, or None without the extension."""
     global _NATIVE_GATE, _NATIVE_GATE_TRIED
     if _NATIVE_GATE_TRIED:
