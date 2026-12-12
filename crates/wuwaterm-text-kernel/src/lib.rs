@@ -12,6 +12,7 @@
 //! (WASM via `wuwaterm-text-kernel-wasm`).
 
 pub mod aho_corasick;
+pub mod gating;
 pub mod segmentation;
 pub mod text_spans;
 

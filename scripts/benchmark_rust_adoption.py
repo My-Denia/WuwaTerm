@@ -42,13 +42,13 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from wuwaterm import native_kernel  # noqa: E402
+from wuwaterm.cjk_span import native_lexicon_gate  # noqa: E402
+from wuwaterm.native_gate import build_gated_matcher  # noqa: E402
 from wuwaterm.lookup import TermService  # noqa: E402
 from wuwaterm.normalize import normalize_prose_text  # noqa: E402
 from wuwaterm.structural_checks import check_segment_structure  # noqa: E402
 from wuwaterm.term_matching import (  # noqa: E402
-    TermSpan,
     TermSpanMatcher,
-    _matched_span_ok,
     select_term_spans,
 )
 from wuwaterm.term_preparation import new_placeholder_prefix, prepare_term_segment  # noqa: E402
@@ -442,79 +442,6 @@ def _load_workloads(
     }
 
 
-class _NativeBackedSpanMatcher:
-    """Adapter exposing PyO3 TermAutomaton through TermSpanMatcher's contract.
-
-    Used purely inside this benchmark to measure the real product-level cost of
-    replacing the pure-Python AC pass in `select_term_spans` / `prepare_term_segment`
-    while keeping Python boundary gates (`_matched_span_ok`) and global interval
-    selection identical.
-    """
-
-    def __init__(
-        self,
-        lockable: tuple[tuple[str, tuple[str, str]], ...],
-        scanner: native_kernel.TermScanner,
-    ) -> None:
-        self._lockable = lockable
-        self._scanner = scanner
-
-    def can_serve(
-        self,
-        *,
-        allow_plural_inflection: bool,
-        nfkc_spellings: frozenset[str],
-    ) -> bool:
-        return (not allow_plural_inflection) and (not nfkc_spellings)
-
-    def select_spans(
-        self,
-        text: str,
-        context_text: str,
-        context_offset: int,
-        *,
-        allow_plural_inflection: bool = False,
-        nfkc_spellings: frozenset[str] = frozenset(),
-    ) -> list[TermSpan]:
-        if not text or not self._lockable:
-            return []
-        raw_hits = self._scanner.find_all(text)
-        spans: list[TermSpan] = []
-        for start, end, order in raw_hits:
-            source, official = self._lockable[order]
-            if _matched_span_ok(
-                context_text, context_offset, start, end, source, official
-            ):
-                spans.append(
-                    TermSpan(
-                        start=start,
-                        end=end,
-                        source=source,
-                        official=official,
-                        order=order,
-                    )
-                )
-        if not spans:
-            return []
-        selected: list[TermSpan] = []
-        occupied: list[tuple[int, int]] = []
-        for span in sorted(
-            spans,
-            key=lambda item: (
-                -(item.end - item.start),
-                item.order,
-                item.start,
-                item.source,
-            ),
-        ):
-            if any(span.start < oe and os < span.end for os, oe in occupied):
-                continue
-            selected.append(span)
-            occupied.append((span.start, span.end))
-        selected.sort(key=lambda item: item.start)
-        return selected
-
-
 def _run_wasm_benchmarks(
     *,
     wasm_path: Path,
@@ -816,7 +743,7 @@ def run_benchmark(
     py_scanner = native_kernel.TermScanner(surfaces, prefer_native=False)
 
     native_scanner: native_kernel.TermScanner | None = None
-    native_matcher: _NativeBackedSpanMatcher | None = None
+    native_matcher: TermSpanMatcher | None = None
     native_ac_isolated: dict[str, Any] = {
         "available": False,
         "reason": "_wuwaterm_text_kernel not installed",
@@ -837,7 +764,13 @@ def run_benchmark(
         native_ac_build_ms = float(native_ac_isolated["build_ms"])
         native_ac_rss_delta = float(native_ac_isolated["rss_delta_mib"])
         native_scanner = native_kernel.TermScanner(surfaces, prefer_native=True)
-        native_matcher = _NativeBackedSpanMatcher(lockable, native_scanner)
+        gate = native_lexicon_gate()
+        if gate is not None:
+            native_matcher = TermSpanMatcher.build(
+                lockable,
+                include_plural=False,
+                native_factory=lambda patterns: build_gated_matcher(patterns, gate),
+            )
 
     # 2. FFI Boundary Micro-Call Overhead across payload sizes
     short_zh, short_en = workloads["short_50"]
@@ -1180,6 +1113,7 @@ def run_benchmark(
     bulk_nat_ac_ms: float | None = None
     bulk_nat_direct_ms: float | None = None
     bulk_nat_e2e_ms: float | None = None
+    bulk_nat_batch_ms: float | None = None
     if native_scanner is not None and native_matcher is not None:
         t0 = time.perf_counter()
         nat_bulk_raw_hits = sum(
@@ -1202,6 +1136,16 @@ def run_benchmark(
             for line in bulk_lines
         )
         bulk_nat_e2e_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        # One PyO3 call for the whole corpus: the batch entry point.
+        t0 = time.perf_counter()
+        batch_rows = native_matcher.select_spans_batch(
+            [(line, line, 0) for line in bulk_lines]
+        )
+        bulk_nat_batch_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if sum(len(row) for row in batch_rows) != py_bulk_gated_hits:
+            raise AssertionError("Bulk batch hit mismatch")
+
         if nat_bulk_gated_hits != py_bulk_gated_hits:
             raise AssertionError(
                 f"Bulk gated hit mismatch: py={py_bulk_gated_hits} nat={nat_bulk_gated_hits}"
@@ -1218,6 +1162,7 @@ def run_benchmark(
         "native_ac_scan_ms": bulk_nat_ac_ms,
         "native_direct_ac_scan_ms": bulk_nat_direct_ms,
         "native_with_py_gates_ms": bulk_nat_e2e_ms,
+        "native_batch_e2e_ms": bulk_nat_batch_ms,
         "speedup_native_ac_vs_py_ac": (
             round(bulk_py_ac_ms / bulk_nat_ac_ms, 2)
             if bulk_nat_ac_ms is not None and bulk_nat_ac_ms > 0
@@ -1231,6 +1176,11 @@ def run_benchmark(
         "speedup_native_e2e_vs_py_e2e": (
             round(bulk_py_e2e_ms / bulk_nat_e2e_ms, 2)
             if bulk_nat_e2e_ms is not None and bulk_nat_e2e_ms > 0
+            else None
+        ),
+        "speedup_native_batch_vs_py_e2e": (
+            round(bulk_py_e2e_ms / bulk_nat_batch_ms, 2)
+            if bulk_nat_batch_ms is not None and bulk_nat_batch_ms > 0
             else None
         ),
     }
@@ -1367,6 +1317,11 @@ def _headline_rows(report: dict[str, Any]) -> list[tuple[str, float | None, floa
                 bk["python_select_term_spans_ms"],
                 bk["native_with_py_gates_ms"],
             ),
+            (
+                f"bulk gated E2E batch API ({bk['line_count']} lines)",
+                bk["python_select_term_spans_ms"],
+                bk["native_batch_e2e_ms"],
+            ),
         ]
     )
     return rows
@@ -1478,7 +1433,7 @@ def format_markdown(report: dict[str, Any]) -> str:
             f"- Single request (`short_50`): Python `{pw['short_50']['single_request_e2e_python_p50_ms']} ms` vs PyO3 `{_fmt_ms(pw['short_50']['single_request_e2e_native_p50_ms'])}`",
             f"- Single request (`long_2000`): Python `{pw['long_2000']['single_request_e2e_python_p50_ms']} ms` vs PyO3 `{_fmt_ms(pw['long_2000']['single_request_e2e_native_p50_ms'])}`",
             f"- Manuscript batch (`{mb['segment_count']}` segments): total Python `{mb['total_python_ms']} ms` vs PyO3 `{_fmt_ms(mb['total_with_native_ms'])}` (speedup `{_fmt_ratio(mb['net_speedup'])}`)",
-            f"- Bulk scan (`{bk['line_count']}` lines, `{bk['source']}`): Py AC `{bk['python_ac_scan_ms']} ms` vs PyO3 AC `{_fmt_ms(bk['native_ac_scan_ms'])}` (direct `{_fmt_ms(bk['native_direct_ac_scan_ms'])}`); E2E w/ gates: Py `{bk['python_select_term_spans_ms']} ms` vs PyO3 `{_fmt_ms(bk['native_with_py_gates_ms'])}`",
+            f"- Bulk scan (`{bk['line_count']}` lines, `{bk['source']}`): Py AC `{bk['python_ac_scan_ms']} ms` vs PyO3 AC `{_fmt_ms(bk['native_ac_scan_ms'])}` (direct `{_fmt_ms(bk['native_direct_ac_scan_ms'])}`); E2E w/ gates: Py `{bk['python_select_term_spans_ms']} ms` vs PyO3 `{_fmt_ms(bk['native_with_py_gates_ms'])}`; batch API `{_fmt_ms(bk['native_batch_e2e_ms'])}`",
         ]
     )
 

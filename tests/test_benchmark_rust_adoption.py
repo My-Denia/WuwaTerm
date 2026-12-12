@@ -139,7 +139,7 @@ def test_benchmark_quick_markdown_formats_cleanly(tmp_path: Path) -> None:
 def test_benchmark_quick_with_stubbed_native_kernel(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from wuwaterm import native_kernel, segmentation, text_spans
+    from wuwaterm import native_gate, native_kernel, segmentation, text_spans
 
     class FakeAutomaton:
         def __init__(self, surfaces: list[str]) -> None:
@@ -191,9 +191,9 @@ def test_benchmark_quick_with_stubbed_native_kernel(
 
     monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
     native_kernel.reset_native_kernel_cache()
-    monkeypatch.setattr(native_kernel, "_native_module_cache", fake_mod)
-    monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "15.0.0")
-    monkeypatch.setattr(native_kernel, "_digit_parity_cache", True)
+    monkeypatch.setattr(native_gate, "_native_module_cache", fake_mod)
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "15.0.0")
+    monkeypatch.setattr(native_gate, "_digit_parity_cache", True)
     monkeypatch.setattr(
         bench_mod,
         "_measure_python_cold_import",

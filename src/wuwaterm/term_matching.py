@@ -11,7 +11,7 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict, deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
@@ -488,6 +488,7 @@ class TermSpanMatcher:
 
     __slots__ = (
         "_automaton",
+        "_native",
         "lockable",
         "nfkc_spellings",
         "include_plural",
@@ -502,13 +503,19 @@ class TermSpanMatcher:
         nfkc_spellings: frozenset[str],
         include_plural: bool,
         automaton: AhoCorasickAutomaton[_ACPattern],
+        native: object | None = None,
     ) -> None:
         self.lockable = lockable
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
         self._automaton = automaton
-        self.pattern_count = automaton.pattern_count
-        self.state_count = automaton.state_count
+        self._native = native
+        self.pattern_count = (
+            int(native.pattern_count()) if native is not None else automaton.pattern_count
+        )
+        self.state_count = (
+            int(native.state_count()) if native is not None else automaton.state_count
+        )
 
     @classmethod
     def build(
@@ -517,6 +524,9 @@ class TermSpanMatcher:
         *,
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
+        native_factory: (
+            Callable[[list[tuple[str, _ACPattern]]], object | None] | None
+        ) = None,
     ) -> TermSpanMatcher:
         patterns: list[tuple[str, _ACPattern]] = []
 
@@ -564,6 +574,7 @@ class TermSpanMatcher:
             nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
             automaton=AhoCorasickAutomaton.build(patterns),
+            native=native_factory(patterns) if native_factory is not None else None,
         )
 
     def can_serve(
@@ -596,6 +607,32 @@ class TermSpanMatcher:
             return []
 
         want_nfkc = bool(nfkc_spellings)
+        if self._native is not None:
+            nfkc_filter: set[str] | None = None
+            if (
+                want_nfkc
+                and nfkc_spellings is not self.nfkc_spellings
+                and nfkc_spellings != self.nfkc_spellings
+            ):
+                nfkc_filter = set(nfkc_spellings)
+            rows = self._native.select_spans(  # type: ignore[attr-defined]
+                text,
+                context_text,
+                context_offset,
+                allow_plural_inflection,
+                want_nfkc,
+                nfkc_filter,
+            )
+            return [
+                TermSpan(
+                    start=int(start),
+                    end=int(end),
+                    source=str(source),
+                    official=self.lockable[int(order)][1],
+                    order=int(order),
+                )
+                for start, end, order, source in rows
+            ]
         nfkc_filter = want_nfkc and (
             nfkc_spellings is not self.nfkc_spellings
             and nfkc_spellings != self.nfkc_spellings
@@ -739,6 +776,74 @@ class TermSpanMatcher:
 
         selected.sort(key=lambda item: item.start)
         return selected
+
+    def select_spans_batch(
+        self,
+        texts: Sequence[tuple[str, str, int]],
+        *,
+        allow_plural_inflection: bool = False,
+        nfkc_spellings: frozenset[str] = frozenset(),
+    ) -> list[list[TermSpan]]:
+        """Select spans for many ``(text, context_text, context_offset)`` items.
+
+        The native backend crosses the language boundary once for the whole
+        batch; the pure-Python backend keeps the same per-item results.
+        """
+        want_nfkc = bool(nfkc_spellings)
+        if self._native is not None:
+            nfkc_filter: set[str] | None = None
+            if (
+                want_nfkc
+                and nfkc_spellings is not self.nfkc_spellings
+                and nfkc_spellings != self.nfkc_spellings
+            ):
+                nfkc_filter = set(nfkc_spellings)
+            simple = all(
+                context_text == text and context_offset == 0
+                for text, context_text, context_offset in texts
+            )
+            if simple:
+                rows = self._native.select_spans_batch(  # type: ignore[attr-defined]
+                    [text for text, _context, _offset in texts],
+                    allow_plural_inflection,
+                    want_nfkc,
+                    nfkc_filter,
+                )
+            else:
+                rows = [
+                    self._native.select_spans(  # type: ignore[attr-defined]
+                        text,
+                        context_text,
+                        context_offset,
+                        allow_plural_inflection,
+                        want_nfkc,
+                        nfkc_filter,
+                    )
+                    for text, context_text, context_offset in texts
+                ]
+            return [
+                [
+                    TermSpan(
+                        start=int(start),
+                        end=int(end),
+                        source=str(source),
+                        official=self.lockable[int(order)][1],
+                        order=int(order),
+                    )
+                    for start, end, order, source in item_rows
+                ]
+                for item_rows in rows
+            ]
+        return [
+            self.select_spans(
+                text,
+                context_text,
+                context_offset,
+                allow_plural_inflection=allow_plural_inflection,
+                nfkc_spellings=nfkc_spellings,
+            )
+            for text, context_text, context_offset in texts
+        ]
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()

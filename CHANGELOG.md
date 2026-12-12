@@ -12,7 +12,12 @@ does not distribute generated game data or generated SQLite databases.
   adapter; no production module imports it. The Python fallback now uses the
   shared `term_matching.AhoCorasickAutomaton`, and the Rust digit predicate
   accepts the running Python's `str.isdigit()` delta instead of disabling the
-  native path on Python 3.11 (Unicode 14.0.0).
+  native path on Python 3.11 (Unicode 14.0.0). The admission gates (word
+  boundaries, plurals, single-character names and the pinned CJK lexicon
+  boundary) now run in Rust as well, with the lexicon passed as data and a
+  batch entry point; `lookup` builds the matcher from the runtime snapshot and
+  `wuwaterm.native_gate` holds the optional bindings. The kernel stays
+  default-off with a pure-Python fallback.
 
 - Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
   re-export), plus the `TranslationPlan`/`TranslationRequestSpec` fields that

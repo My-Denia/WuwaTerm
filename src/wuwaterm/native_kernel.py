@@ -20,148 +20,30 @@ The pure-Python Aho-Corasick fallback is the shared
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-import importlib
-import os
-from types import ModuleType
+from collections.abc import Mapping, Sequence
 from typing import Literal
-import unicodedata
 
 from . import segmentation as _py_segmentation
 from . import text_spans as _py_text_spans
 from .segmentation import Region, SEGMENT_LIMIT, Segment, SegmentPair
 from .term_matching import AhoCorasickAutomaton
+from . import native_gate as _native_gate
+
+# Re-exported for the existing adapter API.
+_DIGIT_PARITY_PROBES = _native_gate.DIGIT_PARITY_PROBES
+_RUST_DIGIT_UNICODE_VERSION = _native_gate.RUST_DIGIT_UNICODE_VERSION
+_compress_ranges = _native_gate.compress_ranges
+_configure_native_digit_table = _native_gate.configure_native_digit_table
+_load_digit_safe_native_module = _native_gate.load_digit_safe_native_module
+_load_native_module = _native_gate.load_native_module
+_native_digit_parity_ok = _native_gate.native_digit_parity_ok
+_runtime_digit_codepoints = _native_gate.runtime_digit_codepoints
+kernel_backend = _native_gate.kernel_backend
+native_kernel_available = _native_gate.native_kernel_available
+reset_native_kernel_cache = _native_gate.reset_native_kernel_cache
 
 BackendName = Literal["native", "python"]
 
-_NATIVE_MODULE_NAME = "_wuwaterm_text_kernel"
-_DISABLE_ENV = "WUWATERM_DISABLE_NATIVE_KERNEL"
-# The Rust kernel ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table and
-# accepts the running runtime's delta for any other Unicode database.
-_RUST_DIGIT_UNICODE_VERSION = "15.0.0"
-_DIGIT_PARITY_PROBES = (
-    "\U00011f50",
-    "\U0001e4f0",
-    "\u00b2",
-    "\u00bd",
-    "\u0660",
-    "\uff10",
-)
-
-_UNSET = object()
-_native_module_cache: ModuleType | None | object = _UNSET
-_digit_parity_cache: bool | None = None
-
-
-def _is_native_disabled() -> bool:
-    raw = os.environ.get(_DISABLE_ENV, "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
-
-
-def _load_native_module() -> ModuleType | None:
-    global _native_module_cache
-    if _is_native_disabled():
-        return None
-    if _native_module_cache is _UNSET:
-        try:
-            mod: ModuleType | None = importlib.import_module(_NATIVE_MODULE_NAME)
-        except ImportError:
-            mod = None
-        if mod is not None:
-            _configure_native_digit_table(mod)
-        _native_module_cache = mod
-    assert _native_module_cache is not _UNSET
-    return _native_module_cache  # type: ignore[return-value]
-
-
-def _runtime_digit_codepoints() -> frozenset[int]:
-    """Return every scalar the running Python counts as ``str.isdigit()``."""
-    return frozenset(cp for cp in range(0x110000) if chr(cp).isdigit())
-
-
-def _compress_ranges(codepoints: Iterable[int]) -> list[tuple[int, int]]:
-    """Compress sorted codepoints into inclusive, disjoint ranges."""
-    ranges: list[list[int]] = []
-    for cp in sorted(codepoints):
-        if ranges and cp == ranges[-1][1] + 1:
-            ranges[-1][1] = cp
-        else:
-            ranges.append([cp, cp])
-    return [(lo, hi) for lo, hi in ranges]
-
-
-def _configure_native_digit_table(mod: ModuleType) -> None:
-    """Install the running Python's ``str.isdigit()`` delta into the Rust kernel.
-
-    The Rust core freezes Python 3.12's Unicode 15.0.0 table. Python 3.11
-    reports Unicode 14.0.0, where Kawi U+11F50..U+11F59 and Nag Mundari
-    U+1E4F0..U+1E4F9 are not digits, so the delta is derived from the runtime
-    itself and installed once. Extensions without this hook keep the previous
-    behavior: digit-dependent calls fall back to pure Python.
-    """
-    configure = getattr(mod, "set_digit_overrides", None)
-    frozen = getattr(mod, "digit_ranges", None)
-    if not callable(configure) or not callable(frozen):
-        return
-    if unicodedata.unidata_version == _RUST_DIGIT_UNICODE_VERSION:
-        return
-    frozen_codepoints = {
-        cp for lo, hi in frozen() for cp in range(int(lo), int(hi) + 1)
-    }
-    runtime_codepoints = _runtime_digit_codepoints()
-    configure(
-        _compress_ranges(runtime_codepoints - frozen_codepoints),
-        _compress_ranges(frozen_codepoints - runtime_codepoints),
-    )
-
-
-def _native_digit_parity_ok(mod: ModuleType) -> bool:
-    """Return True only when the native kernel agrees with runtime ``isdigit()``."""
-    global _digit_parity_cache
-    if _digit_parity_cache is not None:
-        return _digit_parity_cache
-    is_py_isdigit = getattr(mod, "is_py_isdigit", None)
-    if callable(is_py_isdigit):
-        _digit_parity_cache = all(
-            ch.isdigit() == bool(is_py_isdigit(ch)) for ch in _DIGIT_PARITY_PROBES
-        )
-    else:
-        _digit_parity_cache = True
-    return _digit_parity_cache
-
-
-def _load_digit_safe_native_module(*, prefer_native: bool) -> ModuleType | None:
-    """Return native module only when `isdigit()`-dependent calls are 100% parity-safe."""
-    if not prefer_native:
-        return None
-    mod = _load_native_module()
-    if mod is None or not _native_digit_parity_ok(mod):
-        return None
-    return mod
-
-
-def reset_native_kernel_cache() -> None:
-    """Clear the cached native-module and Unicode-parity probes (primarily for tests)."""
-    global _native_module_cache, _digit_parity_cache
-    _native_module_cache = _UNSET
-    _digit_parity_cache = None
-
-
-def native_kernel_available() -> bool:
-    """Return True when the optional Rust PyO3 extension is loaded and enabled."""
-    return _load_native_module() is not None
-
-
-def kernel_backend(*, prefer_native: bool = True) -> BackendName:
-    """Return the active backend name (``'native'`` or ``'python'``)."""
-    if prefer_native and _load_native_module() is not None:
-        return "native"
-    return "python"
-
-
-# ---------------------------------------------------------------------------
-# Coordinate conversion (Unicode scalar <-> UTF-16 code units)
-# ---------------------------------------------------------------------------
 
 
 def scalar_to_utf16(text: str, scalar: int, *, prefer_native: bool = True) -> int:

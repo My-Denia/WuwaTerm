@@ -20,13 +20,14 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 1. It probes for the optional `_wuwaterm_text_kernel` native extension lazily on first call.
 2. When the native extension is absent (the default for pure-Python installs) or `WUWATERM_DISABLE_NATIVE_KERNEL=1` is set, every function and `TermScanner` transparently delegates to the pure-Python implementation with identical return types and Unicode-scalar semantics. The `TermScanner` fallback is the shared [`term_matching.AhoCorasickAutomaton`](../src/wuwaterm/term_matching.py), not a second Aho-Corasick implementation.
 3. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so the native path follows the runtime instead of being disabled for digit-dependent calls.
-4. Existing runtime modules (`lookup.py`, `term_matching.py`, `application.py`, `wuwaterm_api/`) and `pyproject.toml` require no Rust toolchain and incur zero breaking changes.
+4. The admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust too. `crates/wuwaterm-text-kernel/src/gating.rs` receives the policy data from Python: the jieba-derived word list, the compound/honorific/particle sets, and the runtime Latin ranges. Scanning is shared; review and translation keep their own decisions.
+5. Existing runtime modules (`lookup.py`, `term_matching.py`, `application.py`, `wuwaterm_api/`) and `pyproject.toml` require no Rust toolchain and incur zero breaking changes.
 
 ## Build & CI Verification
 
 The Rust unit tests, the `wasm32-unknown-unknown` release build with its Node.js contracts, the PyO3 wheel build via `maturin`, the full differential parity run and the Python-vs-Rust benchmark all execute on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml), on every pull request that changes `crates/**`, the Python kernel files it mirrors, `contracts/segmentation-v1.json` or the workflow itself. Push the branch, open a pull request (a draft is enough) and read the workflow result.
 
-The benchmark job runs `scripts/benchmark_rust_adoption.py --quick` against the installed PyO3 wheel and uploads the JSON report as an artifact; the Markdown table is in the job summary.
+The PyO3 job also runs the Python/Rust differential parity tests in `tests/test_native_gate_parity.py` (selection, batch API and lexicon helpers). The benchmark step runs `scripts/benchmark_rust_adoption.py --quick` against the installed PyO3 wheel and uploads the JSON report as an artifact; the Markdown table is in the job summary.
 
 To reproduce one failing test, run it by node id, for example one Python fallback test:
 

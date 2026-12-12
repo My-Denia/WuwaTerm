@@ -284,6 +284,7 @@ def test_pure_term_modules_do_not_reach_lookup_or_db_transitively():
         "english_plural",
         "fuzzy_index",
         "knowledge_probes",
+        "native_gate",
         "native_kernel",
         "protected_text",
         "segmentation",

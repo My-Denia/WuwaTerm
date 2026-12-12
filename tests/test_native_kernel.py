@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from wuwaterm import native_kernel, segmentation, text_spans
+from wuwaterm import native_gate, native_kernel, segmentation, text_spans
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = ROOT / "contracts" / "segmentation-v1.json"
@@ -167,9 +167,9 @@ def test_native_delegation_path_with_stub_module(monkeypatch: pytest.MonkeyPatch
         ],
         TermAutomaton=FakeAutomaton,
     )
-    monkeypatch.setattr(native_kernel, "_native_module_cache", fake_mod)
-    monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "15.0.0")
-    monkeypatch.setattr(native_kernel, "_digit_parity_cache", None)
+    monkeypatch.setattr(native_gate, "_native_module_cache", fake_mod)
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "15.0.0")
+    monkeypatch.setattr(native_gate, "_digit_parity_cache", None)
 
     assert native_kernel.native_kernel_available() is True
     assert native_kernel.kernel_backend() == "native"
@@ -229,9 +229,9 @@ def test_mismatched_native_digit_table_falls_back_to_python(
         pair_segments=_boom("pair_segments"),
         scalar_to_utf16=lambda t, s: native_kernel.scalar_to_utf16(t, s, prefer_native=False),
     )
-    monkeypatch.setattr(native_kernel, "_native_module_cache", fake_mod)
-    monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "14.0.0")
-    monkeypatch.setattr(native_kernel, "_digit_parity_cache", None)
+    monkeypatch.setattr(native_gate, "_native_module_cache", fake_mod)
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "14.0.0")
+    monkeypatch.setattr(native_gate, "_digit_parity_cache", None)
 
     for sample in ("\U00011f50.1", "\U0001e4f0.1"):
         assert len(sample) == 3
@@ -261,7 +261,7 @@ def test_digit_parity_probes_are_single_scalars_and_invoked_on_unicode_15(
     assert "\U0001e4f0" in native_kernel._DIGIT_PARITY_PROBES
 
     monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
-    monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "15.0.0")
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "15.0.0")
     native_kernel.reset_native_kernel_cache()
 
     probed: list[str] = []
@@ -307,9 +307,9 @@ def test_native_digit_table_follows_runtime_unicode(monkeypatch: pytest.MonkeyPa
     # digits the frozen table does not.
     runtime_digits = frozenset({*range(0x30, 0x3A), 0x2FF0, 0x2FF1})
     monkeypatch.setattr(
-        native_kernel, "_runtime_digit_codepoints", lambda: runtime_digits
+        native_gate, "_runtime_digit_codepoints", lambda: runtime_digits
     )
-    monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "14.0.0")
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "14.0.0")
 
     native_kernel._configure_native_digit_table(fake_mod)
 
@@ -324,7 +324,7 @@ def test_native_digit_table_follows_runtime_unicode(monkeypatch: pytest.MonkeyPa
         "_runtime_digit_codepoints",
         lambda: scans.append(1) or frozenset(),
     )
-    monkeypatch.setattr(native_kernel.unicodedata, "unidata_version", "15.0.0")
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "15.0.0")
     native_kernel._configure_native_digit_table(fake_mod)
     assert scans == []
     assert len(installed) == 1

@@ -1,9 +1,16 @@
 //! PyO3 native extension exposing `wuwaterm-text-kernel` to Python as `_wuwaterm_text_kernel`.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString};
 use wuwaterm_text_kernel::KERNEL_VERSION;
+use wuwaterm_text_kernel::gating::{
+    BatchItem, GatePattern, GateResources, GatedMatcher, Lexicon, SelectedSpan,
+};
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
@@ -375,6 +382,183 @@ impl TermAutomaton {
     }
 }
 
+#[pyclass(frozen)]
+struct LexiconGate {
+    resources: Arc<GateResources>,
+}
+
+#[pymethods]
+impl LexiconGate {
+    #[new]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        words: Vec<String>,
+        single_name_compounds: Vec<String>,
+        everyday_standalone: Vec<String>,
+        honorifics: Vec<String>,
+        particles: Vec<String>,
+        name_followers: Vec<String>,
+        latin_word_ranges: Vec<(u32, u32)>,
+    ) -> Self {
+        let lexicon = Lexicon::new(
+            words,
+            single_name_compounds,
+            everyday_standalone,
+            honorifics,
+            particles,
+            name_followers,
+        );
+        Self {
+            resources: Arc::new(GateResources::new(lexicon, latin_word_ranges)),
+        }
+    }
+
+    fn word_count(&self) -> usize {
+        self.resources.lexicon.word_count()
+    }
+
+    fn contains_word(&self, word: &str) -> bool {
+        self.resources.lexicon.contains_word(word)
+    }
+
+    fn classify_single_character_mention(&self, text: &str, start: usize, end: usize) -> u8 {
+        let chars: Vec<char> = text.chars().collect();
+        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
+            .classify_single_character_mention(&chars, start, end)
+    }
+
+    fn single_character_name_context_ok(&self, text: &str, start: usize, end: usize) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
+            .single_character_name_context_ok(&chars, start, end)
+    }
+
+    fn single_character_compound_at(&self, text: &str, start: usize, end: usize) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
+            .single_character_compound_at(&chars, start, end)
+    }
+
+    fn span_inside_known_word(&self, text: &str, start: usize, end: usize) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
+            .span_inside_known_word(&chars, start, end)
+    }
+
+    fn crosses_cjk_word_boundary(&self, text: &str, start: usize, end: usize) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
+            .crosses_cjk_word_boundary(&chars, start, end)
+    }
+}
+
+type GatePatternRow = (String, u8, usize, usize, String, String, String, String);
+type SelectedRow = (usize, usize, usize, String);
+
+fn selected_rows(spans: Vec<SelectedSpan>) -> Vec<SelectedRow> {
+    spans
+        .into_iter()
+        .map(|span| (span.start, span.end, span.order, span.source))
+        .collect()
+}
+
+#[pyclass(frozen)]
+struct GatedTermMatcher {
+    inner: GatedMatcher,
+}
+
+#[pymethods]
+impl GatedTermMatcher {
+    #[new]
+    fn new(patterns: Vec<GatePatternRow>, lexicon: &LexiconGate) -> Self {
+        let patterns = patterns
+            .into_iter()
+            .map(
+                |(surface, kind, order, match_len, span_source, official_zh, official_en, gate_text)| {
+                    GatePattern {
+                        surface,
+                        order,
+                        kind,
+                        match_len,
+                        span_source,
+                        official_zh,
+                        official_en,
+                        gate_text,
+                    }
+                },
+            )
+            .collect();
+        Self {
+            inner: GatedMatcher::build(patterns, Arc::clone(&lexicon.resources)),
+        }
+    }
+
+    fn pattern_count(&self) -> usize {
+        self.inner.pattern_count()
+    }
+
+    fn state_count(&self) -> usize {
+        self.inner.state_count()
+    }
+
+    #[pyo3(signature = (text, context_text, context_offset, allow_plural_inflection, want_nfkc, nfkc_filter = None))]
+    fn select_spans(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        context_text: &str,
+        context_offset: usize,
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<HashSet<String>>,
+    ) -> Vec<SelectedRow> {
+        let filter = nfkc_filter;
+        let spans = py.allow_threads(|| {
+            self.inner.select_spans(
+                text,
+                context_text,
+                context_offset,
+                allow_plural_inflection,
+                want_nfkc,
+                filter.as_ref(),
+            )
+        });
+        selected_rows(spans)
+    }
+
+    #[pyo3(signature = (texts, allow_plural_inflection, want_nfkc, nfkc_filter = None))]
+    fn select_spans_batch(
+        &self,
+        py: Python<'_>,
+        texts: Vec<PyBackedStr>,
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<HashSet<String>>,
+    ) -> Vec<Vec<SelectedRow>> {
+        let batch: Vec<BatchItem<'_>> = texts
+            .iter()
+            .map(|text| {
+                let borrowed: &str = text;
+                BatchItem {
+                    text: borrowed,
+                    context_text: borrowed,
+                    context_offset: 0,
+                }
+            })
+            .collect();
+        let filter = nfkc_filter;
+        let rows = py.allow_threads(|| {
+            self.inner.select_spans_batch(
+                &batch,
+                allow_plural_inflection,
+                want_nfkc,
+                filter.as_ref(),
+            )
+        });
+        rows.into_iter().map(selected_rows).collect()
+    }
+}
+
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
@@ -405,5 +589,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pair_segments, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<TermAutomaton>()?;
+    m.add_class::<LexiconGate>()?;
+    m.add_class::<GatedTermMatcher>()?;
     Ok(())
 }
