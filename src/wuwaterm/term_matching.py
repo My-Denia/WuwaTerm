@@ -569,12 +569,21 @@ class TermSpanMatcher:
                         )
                     )
 
+        native = native_factory(patterns) if native_factory is not None else None
         return cls(
             lockable=lockable,
             nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
-            automaton=AhoCorasickAutomaton.build(patterns),
-            native=native_factory(patterns) if native_factory is not None else None,
+            # The pure-Python automaton is only the fallback; building it
+            # beside a native matcher would pay twice for the same patterns.
+            automaton=(
+                AhoCorasickAutomaton.build(patterns)
+                if native is None
+                else AhoCorasickAutomaton(
+                    children=(), fail=(), outputs=(), pattern_count=0
+                )
+            ),
+            native=native,
         )
 
     def can_serve(
