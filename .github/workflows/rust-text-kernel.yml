@@ -103,6 +103,12 @@ jobs:
           python -c "from wuwaterm import native_kernel; assert native_kernel.native_kernel_available(), 'native extension not loaded'"
           python -m pytest tests/test_native_kernel.py tests/test_native_gate_parity.py
           python -B crates/scripts/run_differential_and_bench.py --skip-bench --verify-pyo3
+      - name: Build the delivery wheel and prove its source commit
+        run: |
+          python scripts/build_native_wheel.py --out crates/target/bench-wheels \
+            --commit "$GITHUB_SHA" --python python
+          python -m pip install --force-reinstall crates/target/bench-wheels/*.whl
+          python -c "import _wuwaterm_text_kernel as k; assert k.SOURCE_COMMIT == '$GITHUB_SHA', k.SOURCE_COMMIT"
       - name: Benchmark the current Python path against the Rust kernel
         if: matrix.python-version == '3.12'
         env:

@@ -23,6 +23,13 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 4. The admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust too. `crates/wuwaterm-text-kernel/src/gating.rs` receives the policy data from Python: the jieba-derived word list, the compound/honorific/particle sets, and the runtime Latin ranges. Scanning is shared; review and translation keep their own decisions.
 5. Existing runtime modules (`lookup.py`, `term_matching.py`, `application.py`, `wuwaterm_api/`) and `pyproject.toml` require no Rust toolchain and incur zero breaking changes.
 
+## Wheel and Runtime Image
+
+- Build the wheel after a Cargo build: `python scripts/build_native_wheel.py --out dist --commit "$(git rev-parse HEAD)" --python .venv/bin/python`. It embeds the source commit, so a delivered image can prove which Rust tree it loads.
+- `scripts/build-delivery.sh` requires `--kernel-wheel` and copies it into the build context (`deploy/wheels/`) and the bundle inputs; `scripts/component_artifact.py` verifies the installed extension files against that wheel.
+- `deploy/Dockerfile` installs `deploy/wheels/*.whl` when present and records the distribution in the install probe. The probe step asserts the extension's `SOURCE_COMMIT` equals the image's `SOURCE_COMMIT` before it runs.
+- A plain `docker compose build` with no wheel keeps the pure-Python path. That fallback is a transition for environments without a wheel and goes away once self-host builds stage one.
+
 ## Build & CI Verification
 
 The Rust unit tests, the `wasm32-unknown-unknown` release build with its Node.js contracts, the PyO3 wheel build via `maturin`, the full differential parity run and the Python-vs-Rust benchmark all execute on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml), on every pull request that changes `crates/**`, the Python kernel files it mirrors, `contracts/segmentation-v1.json` or the workflow itself. Push the branch, open a pull request (a draft is enough) and read the workflow result.

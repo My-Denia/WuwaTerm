@@ -5,6 +5,12 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The runtime image can install the optional Rust text kernel wheel: the PyO3
+  wheel embeds its source commit, `deploy/Dockerfile` records it in the install
+  probe, and `scripts/build-delivery.sh` now requires `--kernel-wheel` so a
+  sealed Core delivery cannot silently ship the pure-Python path. Self-host
+  builds without a wheel keep the fallback.
+
 - Restore the shared Rust text kernel after #417 retired it together with the
   No-Go vector RAG stack: `crates/`, `wuwaterm.native_kernel`,
   `scripts/benchmark_rust_adoption.py` and their tests, the `Rust Text Kernel`

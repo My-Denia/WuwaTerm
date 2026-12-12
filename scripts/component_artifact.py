@@ -356,6 +356,33 @@ def _normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _wheel_entry(path: Path) -> dict[str, str]:
+    """Describe one wheel for the bundle: identity plus its exact bytes."""
+    data = _read_regular(path, 512 * 1024 * 1024)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            metadata = [
+                n
+                for n in archive.namelist()
+                if n.count("/") == 1 and n.endswith(".dist-info/METADATA")
+            ]
+            if len(metadata) != 1:
+                _fail("wheel metadata missing")
+            meta = email.parser.BytesParser().parsebytes(archive.read(metadata[0]))
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError) as exc:
+        raise ArtifactError("invalid wheel") from exc
+    name, version = meta.get("Name"), meta.get("Version")
+    if not name or not version or not _VERSION.fullmatch(version):
+        _fail("wheel metadata is incomplete")
+    return {
+        "filename": path.name,
+        "package": name,
+        "version": version,
+        "sha256": _sha(data),
+        "role": "dependency",
+    }
+
+
 # --------------------------------------------------------------------------
 # bundle schema
 # --------------------------------------------------------------------------
@@ -1643,7 +1670,9 @@ def verify_bundle(bundle_path: Path, *, source_archive: Path | None = None,
             path = folder / wheel["filename"]
             if _hash_file(path)[0] != wheel["sha256"]:
                 _fail("wheel bytes differ from the bundle: " + wheel["filename"])
-            if wheel["role"] in ("core", "telegram"):
+            if wheel["role"] in ("core", "telegram") or bundle["product"] == "wuwaterm-api":
+                # The Core image installs every wheel it carries; the Telegram
+                # image installs only its Core and Telegram wheels.
                 wheels[wheel["package"]] = _wheel_contents(path, wheel["package"], wheel["version"])
                 wheel_hashes[wheel["package"]] = wheel["sha256"]
                 wheel_versions[wheel["package"]] = wheel["version"]
@@ -2313,6 +2342,7 @@ def main(argv: list[str] | None = None) -> int:
     seal.add_argument("--build-script-sha256", required=True)
     seal.add_argument("--base-image", action="append", default=[], help="REF=DIGEST")
     seal.add_argument("--build-arg", action="append", default=[], help="NAME=VALUE")
+    seal.add_argument("--wheel", type=Path, action="append", default=[])
     seal.add_argument("--api", default="v1")
     seal.add_argument("--review", default="v2")
     seal.add_argument("--manuscript", default="v1")
@@ -2353,6 +2383,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.delivery, args.id, product=args.product, commit=args.commit, tree=args.tree, iid=args.iid,
                 build_script_sha256=args.build_script_sha256, base_images=bases,
                 build_args=_pairs_arg(args.build_arg, "name", "value"), tag=tag,
+                wheels=[_wheel_entry(path) for path in args.wheel],
                 compatibility={"api": args.api, "review": args.review, "manuscript": args.manuscript,
                                "db_schema": args.db_schema, "telegram_state_protocol": None})
             result = {"state": "sealed", "bundle": str(verified.path), "bundle_sha256": verified.sha256}

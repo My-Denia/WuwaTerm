@@ -18,6 +18,15 @@ pub mod text_spans;
 
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Core source commit the native extension was built from.
+///
+/// `scripts/build_native_wheel.py` sets it; a plain `cargo build` reports
+/// `unknown`.
+pub const SOURCE_COMMIT: &str = match option_env!("WUWATERM_KERNEL_SOURCE_COMMIT") {
+    Some(commit) => commit,
+    None => "unknown",
+};
+
 #[cfg(test)]
 mod tests {
     use crate::aho_corasick::{

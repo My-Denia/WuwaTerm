@@ -47,3 +47,9 @@ $RECYCLE.BIN/
 
 # Immutable Web checkout used by cross-repository contract CI.
 /web/
+
+# Staged native kernel wheel for image builds (the delivery chain provides it).
+/deploy/wheels/*.whl
+
+# Native wheel build output.
+/dist/

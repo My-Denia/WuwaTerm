@@ -531,6 +531,7 @@ impl GatedTermMatcher {
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
+    m.add("SOURCE_COMMIT", wuwaterm_text_kernel::SOURCE_COMMIT)?;
     m.add("SEGMENT_LIMIT", SEGMENT_LIMIT)?;
     m.add("HARD_CUT_WINDOW", HARD_CUT_WINDOW)?;
     m.add("STATUS_READY", STATUS_READY)?;
