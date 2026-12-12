@@ -160,7 +160,7 @@ def test_prepared_terms_carries_structured_references_with_occurrences_and_prove
         reference_only=frozenset(),
         to_chinese=False,
         allow_plural_inflection=False,
-        nfkc_spelling_sources=frozenset({"微光（稀有）"}),
+        nfkc_spellings=frozenset({"微光(稀有)"}),
         placeholder_prefix="__P_",
     )
     assert plain.locks == ()
@@ -389,7 +389,7 @@ def test_paragraph_level_context_gate_and_enclosing_global_skip():
         context_gated_reference_only=frozenset({"教学楼"}),
         to_chinese=False,
         allow_plural_inflection=False,
-        nfkc_spelling_sources=frozenset(),
+        nfkc_spellings=frozenset(),
         placeholder_prefix="__P_",
     )
     # 教学楼 is emitted ONLY for paragraph 0 (with 共鸣者), not paragraph 1;

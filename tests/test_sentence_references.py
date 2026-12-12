@@ -18,6 +18,8 @@ import pytest
 
 from wuwaterm.application import (
     KIND_EXACT,
+    ProtectedStructure,
+    ProtectedText,
     TranslationJob,
     lookup_exact_terms,
     translate_request_async,
@@ -441,6 +443,33 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
     assert "| NOT at:" in en_prompt
 
 
+def test_nfkc_middle_dot_scoped_reference_passes_range_validation(tmp_path):
+    # A paragraph-gated derived reference with one admitted "・" spelling and
+    # one unadmitted raw "·" occurrence is promoted to the scoped block. Its
+    # range check must accept the NFKC spelling instead of failing closed.
+    translator = _service(
+        tmp_path,
+        (
+            _record("漂泊者", "Rover", category="core_term"),
+            TermRecord(
+                "item",
+                "BinData/item/iteminfo.json",
+                "tier-base:1",
+                "tier-base:1",
+                "拾遗封装箱·拉海洛",
+                "Enclosure Tank - Lahai-Roi",
+            ),
+        ),
+    )
+    source = "漂泊者看到了拾遗封装箱・拉海洛。\n\n拾遗封装箱·拉海洛很好。"
+    locked = _lock_paragraphs(translator, source)
+    prompt = _prompt(locked)
+    assert (
+        "拾遗封装箱·拉海洛 = Enclosure Tank - Lahai-Roi (item) — ONLY at: "
+        "漂泊者看到了「拾遗封装箱・拉海洛」。 | NOT at: 「拾遗封装箱·拉海洛」很好。"
+    ) in prompt
+
+
 def test_colliding_scoped_snippets_escalate_until_strictly_disjoint():
     # Finding #2 regression: identical 6-char left/right windows must expand,
     # cross-paragraph identical texts must add [P1]/[P2], and same-paragraph
@@ -839,3 +868,54 @@ def test_restore_rejection_carries_its_detail_and_logs_no_source_text(
     assert "椿的红椿蕊很强" not in caplog.text
     assert "Camellya的红椿蕊很强" not in caplog.text
     assert placeholder not in caplog.text
+
+
+def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
+    # Protected segments are not normalized, but they consult the same spelling
+    # channel as plain text: the pure NFKC candidate stays, and a stored "·"
+    # surface also mentions U+30FB "・" or halfwidth U+FF65 "･" in both its
+    # raw and NFKC spellings. Plain text is NFKC-prepared, so only the raw
+    # paths can show the halfwidth dot.
+    translator = _service(
+        tmp_path,
+        (
+            _record("异相·巡霄枪卫", "Phantom: Skywatch Lancer", category="echo"),
+            _record("巡霄枪卫", "Skywatch Lancer", category="echo"),
+            _record(
+                "梦魇·绿熔蜥（稚形）",
+                "Nightmare: Baby Viridblaze Saurian",
+                category="echo",
+            ),
+        ),
+    )
+    protected = ProtectedText(
+        ("", "异相・巡霄枪卫", ""),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    locked = translator._lock_protected_terms_with_references(
+        protected, to_chinese=False
+    )
+    assert [ref.source for ref in locked.references] == ["异相·巡霄枪卫"]
+    assert locked.references[0].occurrences[0].matched_text == "异相・巡霄枪卫"
+
+    # Fullwidth parentheses fold under NFKC, so prepared text carries the
+    # ASCII form; adding the dot writings must not lose that pure candidate.
+    surface = "梦魇·绿熔蜥（稚形）"
+    plain = translator._lock_terms_with_references(
+        translator.prepare_text(f"击败{surface}。"),
+        to_chinese=False,
+        allow_nfkc_spelling=True,
+    )
+    assert [ref.source for ref in plain.references] == [surface]
+
+    for dot in ("\u30fb", "\uff65"):
+        raw = surface.replace("\u00b7", dot)
+        protected = ProtectedText(
+            ("", raw, ""),
+            (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+        )
+        locked = translator._lock_protected_terms_with_references(
+            protected, to_chinese=False
+        )
+        assert [ref.source for ref in locked.references] == [surface]
+        assert locked.references[0].occurrences[0].matched_text == raw

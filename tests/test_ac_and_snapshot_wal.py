@@ -33,8 +33,8 @@ from wuwaterm.term_matching import (
     _ascii_word_boundaries_ok,
     _case_variant_boundaries_ok,
     _matched_span_ok,
-    _nfkc_spelling,
     exact_lockable_sources,
+    spelling_candidates,
     select_term_spans,
 )
 from wuwaterm_api.app import create_app
@@ -49,7 +49,7 @@ def _naive_select_term_spans(
     context_offset: int,
     *,
     allow_plural_inflection: bool = False,
-    nfkc_spelling_sources: frozenset[str] = frozenset(),
+    nfkc_spellings: frozenset[str] = frozenset(),
 ) -> list[TermSpan]:
     """Reference pre-Aho-Corasick per-surface ``text.find()`` selector."""
     spans: list[TermSpan] = []
@@ -71,22 +71,20 @@ def _naive_select_term_spans(
                 lambda s, e, src=source, off=official: _matched_span_ok(context_text, context_offset, s, e, src, off),
             )
 
-    if nfkc_spelling_sources:
+    if nfkc_spellings:
         exact_bounds = {(span.start, span.end) for span in spans}
         for order, (source, official) in enumerate(lockable):
-            if source not in nfkc_spelling_sources:
-                continue
-            spelling = _nfkc_spelling(source)
-            if not spelling or spelling == source:
-                continue
-            start = text.find(spelling)
-            while start != -1:
-                end = start + len(spelling)
-                if (start, end) not in exact_bounds and _matched_span_ok(
-                    context_text, context_offset, start, end, spelling, official
-                ):
-                    spans.append(TermSpan(start=start, end=end, source=source, official=official, order=order))
-                start = text.find(spelling, start + 1)
+            for spelling in spelling_candidates(source):
+                if spelling not in nfkc_spellings:
+                    continue
+                start = text.find(spelling)
+                while start != -1:
+                    end = start + len(spelling)
+                    if (start, end) not in exact_bounds and _matched_span_ok(
+                        context_text, context_offset, start, end, spelling, official
+                    ):
+                        spans.append(TermSpan(start=start, end=end, source=source, official=official, order=order))
+                    start = text.find(spelling, start + 1)
 
     if allow_plural_inflection:
         exact_bounds = {(span.start, span.end) for span in spans}
@@ -258,8 +256,8 @@ def test_ac_select_term_spans_differential_boundary_and_priority_cases(allow_plu
         ("fire", ("火", "fire")),
         ("Echo", ("重复声骸", "Duplicate Echo")),
     )
-    nfkc_sources = frozenset({"镜锁妄世，心照红尘", "ﬁre"}) if use_nfkc else frozenset()
-    matcher = TermSpanMatcher.build(lockable, nfkc_spelling_sources=frozenset({"镜锁妄世，心照红尘", "ﬁre"}), include_plural=True)
+    nfkc_spellings = frozenset({"镜锁妄世,心照红尘", "fire"}) if use_nfkc else frozenset()
+    matcher = TermSpanMatcher.build(lockable, nfkc_spellings=nfkc_spellings, include_plural=True)
     cases: list[tuple[str, str, int]] = [
         ("", "", 0),
         ("🌊使用声骸技能ababa✨🌊术语声骸", "🌊使用声骸技能ababa✨🌊术语声骸", 0),
@@ -276,17 +274,17 @@ def test_ac_select_term_spans_differential_boundary_and_priority_cases(allow_plu
     ]
     for text, context_text, context_offset in cases:
         expected = _naive_select_term_spans(
-            text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spelling_sources=nfkc_sources
+            text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings
         )
         assert (
             select_term_spans(
-                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spelling_sources=nfkc_sources
+                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings
             )
             == expected
         )
         assert (
             select_term_spans(
-                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spelling_sources=nfkc_sources, matcher=matcher
+                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, matcher=matcher
             )
             == expected
         )
@@ -304,14 +302,14 @@ def test_ac_select_term_spans_differential_against_real_dictionary(sample_db):
         "🌊✨ 漂泊者、卡卡罗、安可与声骸共振；jinhsi 与 JINHSI，New Echoes 以及 Resonatorses。",
     ]
     for allow_plural in (False, True):
-        for active_nfkc in (frozenset(), bundle.nfkc_spelling_sources):
+        for active_nfkc in (frozenset(), bundle.nfkc_spellings):
             for text in texts:
                 expected = _naive_select_term_spans(
-                    text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spelling_sources=active_nfkc
+                    text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc
                 )
                 assert (
                     select_term_spans(
-                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spelling_sources=active_nfkc, matcher=bundle.matcher
+                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, matcher=bundle.matcher
                     )
                     == expected
                 )

@@ -83,7 +83,7 @@ def _prepare(
         reference_only=snapshot.reference_only_sources,
         to_chinese=to_chinese,
         allow_plural_inflection=to_chinese,
-        nfkc_spelling_sources=snapshot.nfkc_spelling_sources,
+        nfkc_spellings=snapshot.nfkc_spellings,
         placeholder_prefix="__P_",
         reference_candidates=snapshot.reference_candidates,
         soft_sources=snapshot.soft_sources,

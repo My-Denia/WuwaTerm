@@ -1547,14 +1547,14 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
     locked = translator.lock_terms("获得回声（常见）道具")
     assert [(zh, en) for _, zh, en in locked.locks] == [("回声（常见）", "回声(常见)")]
     assert locked.restore(locked.locked_text, to_en=False) == "获得回声（常见）道具"
-    assert "回声（常见）" in translator._nfkc_spelling_sources()
+    assert "回声(常见)" in translator._nfkc_spellings()
 
     source = translator.prepare_text("获得回声（常见）道具")
     assert tuple(ref.as_tuple() for ref in translator._lock_terms_with_references(source, to_chinese=False).references) == (
         ("回声(常见)", "回声（常见）", "回声(常见)", "term"),
     )
     official = ("回声（常见）", "回声(常见)")
-    spans = select_term_spans(source, ((official[0], official), (official[1], official)), source, 0, nfkc_spelling_sources=translator._nfkc_spelling_sources())
+    spans = select_term_spans(source, ((official[0], official), (official[1], official)), source, 0, nfkc_spellings=translator._nfkc_spellings())
     assert len(spans) == 1 and spans[0].source == "回声(常见)" and source[spans[0].start : spans[0].end] == spans[0].source
 
     add_terms(
@@ -1565,7 +1565,7 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
     assert [(zh, en) for _, zh, en in t2.lock_terms("前往甲（乙）地点。").locks] == [("甲(乙)", "Beta Item")]
     raw = select_term_spans("甲（乙）/甲（乙）", exact_lockable_sources(t2.service.entries()), "甲（乙）/甲（乙）", 0)
     assert ["甲（乙）" == "甲（乙）/甲（乙）"[s.start : s.end] and s.official == ("甲（乙）", "Alpha Item") for s in raw] == [True, True]
-    assert "甲（乙）" not in t2._nfkc_spelling_sources()
+    assert "甲(乙)" not in t2._nfkc_spellings()
 
 
 def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db):
@@ -1574,14 +1574,14 @@ def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db)
     translator = SentenceTranslator(nfkc_surface_db)
     for text in ("星光（稀有）", "微光（稀有）", "Glimmer（Rare）"):
         assert translator.lock_terms(text).locks == ()
-    assert {"星光（稀有）", "微光（稀有）", "Glimmer（Rare）"}.isdisjoint(translator._nfkc_spelling_sources())
+    assert {"星光(稀有)", "微光(稀有)", "Glimmer(Rare)"}.isdisjoint(translator._nfkc_spellings())
 
     set_metadata_value(nfkc_surface_db, EXCLUSIONS_ZH_KEY, exclusion_metadata_json([]))
     set_metadata_value(nfkc_surface_db, EXCLUSIONS_KEY, exclusion_metadata_json([]))
     t2 = SentenceTranslator(nfkc_surface_db)
     assert len(t2.lock_terms("微光（稀有）").locks) == 1
     hidden = t2._lock_protected_terms_with_references(_protected_from_markup("<b>微光(稀有)</b>"), to_chinese=False)
-    assert hidden.locks == () and hidden.references == ()
+    assert hidden.locks == () and [ref.source for ref in hidden.references] == ["微光（稀有）"]
     raw = t2._lock_protected_terms_with_references(_protected_from_markup("<b>微光（稀有）</b>"), to_chinese=False)
     assert ("微光（稀有）", "微光（稀有）", "Glimmer（Rare）", "term") in {ref.as_tuple() for ref in raw.references}
 
@@ -1795,7 +1795,7 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
     from wuwaterm.sentence import select_term_spans
 
     official, raw = ("回声（常见）", "回声(常见)"), "回声（常见）"
-    spans = select_term_spans("获得回声（常见）后回声(常见)。", ((raw, official),), "获得回声（常见）后回声(常见)。", 0, nfkc_spelling_sources=frozenset({raw}))
+    spans = select_term_spans("获得回声（常见）后回声(常见)。", ((raw, official),), "获得回声（常见）后回声(常见)。", 0, nfkc_spellings=frozenset({official[1]}))
     assert [(s.start, s.end) for s in spans] == [(2, 8), (9, 15)] and [s.source for s in spans] == [raw, raw] and [s.official for s in spans] == [official, official]
     assert select_term_spans("回声(常见)", ((raw, official),), "回声(常见)", 0) == []
 
@@ -1817,17 +1817,17 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
 
     raw_g, off_g, sp_g = "微光（稀有）", ("微光（稀有）", "Glimmer（Rare）"), "微光(稀有)"
     for text in ("微光(稀有)", "强化微光(稀有)道具", "é微光(稀有)", "微光(稀有)é"):
-        cand = select_term_spans(text, ((raw_g, off_g),), text, 0, nfkc_spelling_sources=frozenset({raw_g}))
+        cand = select_term_spans(text, ((raw_g, off_g),), text, 0, nfkc_spellings=frozenset({sp_g}))
         exact = select_term_spans(text, ((sp_g, off_g),), text, 0)
         assert [(s.start, s.end) for s in cand] == [(s.start, s.end) for s in exact] and all(s.source == raw_g for s in cand)
-    assert [(s.start, s.end) for s in select_term_spans("微光(稀有)", ((raw_g, off_g),), "微光(稀有)", 0, nfkc_spelling_sources=frozenset({raw_g}))] == [(0, 6)]
-    assert [(s.start, s.end) for s in select_term_spans("强化微光(稀有)道具", ((raw_g, off_g),), "强化微光(稀有)道具", 0, nfkc_spelling_sources=frozenset({raw_g}))] == [(2, 8)]
+    assert [(s.start, s.end) for s in select_term_spans("微光(稀有)", ((raw_g, off_g),), "微光(稀有)", 0, nfkc_spellings=frozenset({sp_g}))] == [(0, 6)]
+    assert [(s.start, s.end) for s in select_term_spans("强化微光(稀有)道具", ((raw_g, off_g),), "强化微光(稀有)道具", 0, nfkc_spellings=frozenset({sp_g}))] == [(2, 8)]
     for glued in ("x微光(稀有)", "é微光(稀有)", "微光(稀有)x", "微光(稀有)é"):
-        assert select_term_spans(glued, ((raw_g, off_g),), glued, 0, nfkc_spelling_sources=frozenset({raw_g})) == []
-    assert [(s.start, s.end) for s in select_term_spans("(株)店声骸", (("㈱店", ("㈱店", "Kaisha Store")),), "(株)店声骸", 0, nfkc_spelling_sources=frozenset({"㈱店"}))] == [(0, 4)]
+        assert select_term_spans(glued, ((raw_g, off_g),), glued, 0, nfkc_spellings=frozenset({sp_g})) == []
+    assert [(s.start, s.end) for s in select_term_spans("(株)店声骸", (("㈱店", ("㈱店", "Kaisha Store")),), "(株)店声骸", 0, nfkc_spellings=frozenset({"(株)店"}))] == [(0, 4)]
 
-    admitted = translator._nfkc_spelling_sources()
-    assert "Ｃａｒｔｅｔｈｙｉａ" not in admitted and "Ｚｚｚ" in admitted
+    admitted = translator._nfkc_spellings()
+    assert "Cartethyia" not in admitted and "Zzz" in admitted
     assert translator.lock_terms("zzz").locks == () and translator.lock_terms("ZZZ").locks == ()
     assert [(zh, en) for _, zh, en in translator.lock_terms("Zzz").locks] == [("赞赞赞", "Ｚｚｚ")]
     assert [(zh, en) for _, zh, en in translator.lock_terms("cartethyia").locks] == [("卡提希娅", "Cartethyia")]
