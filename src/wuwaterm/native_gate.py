@@ -180,7 +180,11 @@ def kernel_backend(*, prefer_native: bool = True) -> str:
     return "python"
 
 
-_LATIN_TABLE_UNICODE_VERSION = "15.0.0"
+_LATIN_TABLE_UNICODE_VERSION = (15, 0, 0)
+
+
+def _unicode_version() -> tuple[int, ...]:
+    return tuple(int(part) for part in unicodedata.unidata_version.split("."))
 
 
 def latin_word_ranges() -> list[tuple[int, int]]:
@@ -193,7 +197,7 @@ def latin_word_ranges() -> list[tuple[int, int]]:
     global _latin_word_ranges_cache
     if _latin_word_ranges_cache is not None:
         return _latin_word_ranges_cache
-    if unicodedata.unidata_version == _LATIN_TABLE_UNICODE_VERSION:
+    if _unicode_version() <= _LATIN_TABLE_UNICODE_VERSION:
         found = set()
         for lo, hi in _LATIN_WORD_RANGES:
             for cp in range(lo, hi + 1):

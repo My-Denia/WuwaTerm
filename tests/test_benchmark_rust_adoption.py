@@ -75,16 +75,18 @@ def _assert_schema_complete(data: dict[str, object]) -> None:
     assert "wasm_benchmarks" in data
 
 
-def test_benchmark_quick_json_without_native_kernel(tmp_path: Path) -> None:
+def test_benchmark_quick_outputs_without_native_kernel(tmp_path: Path) -> None:
     env = dict(os.environ)
     env["WUWATERM_DISABLE_NATIVE_KERNEL"] = "1"
     env["PYTHONPATH"] = str(ROOT / "src")
+    json_out = tmp_path / "report.json"
     proc = subprocess.run(
         [
             sys.executable,
             str(SCRIPT),
             "--quick",
-            "--json",
+            "--json-out",
+            str(json_out),
             "--data-dir",
             str(tmp_path / "missing-data"),
             "--wasm-path",
@@ -98,7 +100,11 @@ def test_benchmark_quick_json_without_native_kernel(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     _assert_no_local_home_paths(proc.stdout)
-    data = json.loads(proc.stdout)
+    # Stdout is the Markdown summary; --json-out carries the same report.
+    assert "# Rust / PyO3 / WASM Adoption Benchmark (quick)" in proc.stdout
+    assert "None ms" not in proc.stdout
+    assert "Nonex" not in proc.stdout
+    data = json.loads(json_out.read_text())
     _assert_schema_complete(data)
     assert data["mode"] == "quick"
     assert data["environment"]["native_kernel_available"] is False
@@ -106,34 +112,6 @@ def test_benchmark_quick_json_without_native_kernel(tmp_path: Path) -> None:
     assert data["wasm_benchmarks"]["available"] is False
     assert data["product_workflows"]["bulk_corpus_scan"]["source"] == "synthetic"
     assert data["product_workflows"]["bulk_corpus_scan"]["native_ac_scan_ms"] is None
-
-
-def test_benchmark_quick_markdown_formats_cleanly(tmp_path: Path) -> None:
-    env = dict(os.environ)
-    env["WUWATERM_DISABLE_NATIVE_KERNEL"] = "1"
-    env["PYTHONPATH"] = str(ROOT / "src")
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "--quick",
-            "--markdown",
-            "--data-dir",
-            str(tmp_path / "missing-data"),
-            "--wasm-path",
-            str(tmp_path / "missing.wasm"),
-        ],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    _assert_no_local_home_paths(proc.stdout)
-    assert "# Rust / PyO3 / WASM Adoption Benchmark (quick)" in proc.stdout
-    assert "None ms" not in proc.stdout
-    assert "Nonex" not in proc.stdout
 
 
 def test_benchmark_quick_with_stubbed_native_kernel(

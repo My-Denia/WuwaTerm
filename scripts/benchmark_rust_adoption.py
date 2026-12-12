@@ -32,7 +32,8 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,34 @@ def _percentile(ordered: list[float], pct: float) -> float:
         return 0.0
     idx = max(0, min(len(ordered) - 1, round(len(ordered) * pct) - 1))
     return ordered[idx]
+
+
+@contextmanager
+def _pure_python_lexicon() -> Iterator[None]:
+    """Keep the Python baseline pure while the Rust gate is loaded.
+
+    ``cjk_span`` delegates to the native gate whenever the extension exists, so
+    a Python-path measurement without this would silently include Rust work.
+    Native matcher calls are unaffected: their gates live inside Rust.
+    """
+    from wuwaterm import cjk_span
+
+    gate, tried = cjk_span._NATIVE_GATE, cjk_span._NATIVE_GATE_TRIED
+    cjk_span._NATIVE_GATE = None
+    cjk_span._NATIVE_GATE_TRIED = True
+    try:
+        yield
+    finally:
+        cjk_span._NATIVE_GATE = gate
+        cjk_span._NATIVE_GATE_TRIED = tried
+
+
+def _pure(fn: Callable[[], Any]) -> Callable[[], Any]:
+    def wrapped() -> Any:
+        with _pure_python_lexicon():
+            return fn()
+
+    return wrapped
 
 
 def _measure(
@@ -942,7 +971,7 @@ def run_benchmark(
             else None
         )
         sel_py = _measure(
-            lambda: select_term_spans(src, lockable, src, 0, matcher=py_matcher),
+            _pure(lambda: select_term_spans(src, lockable, src, 0, matcher=py_matcher)),
             warmup=w_iters,
             iterations=n_iters,
         )
@@ -970,9 +999,9 @@ def run_benchmark(
 
         prefix = new_placeholder_prefix(src)
         lock_py = _measure(
-            lambda: _lock_segment(
+            _pure(lambda: _lock_segment(
                 normalize_prose_text(src), prefix=prefix, matcher=py_matcher
-            ),
+            )),
             warmup=w_iters,
             iterations=n_iters,
         )
@@ -1005,7 +1034,7 @@ def run_benchmark(
             _lock_segment(norm, prefix=prefix, matcher=native_matcher)
             check_segment_structure(src, tgt)
 
-        req_py = _measure(_req_py, warmup=w_iters, iterations=n_iters)
+        req_py = _measure(_pure(_req_py), warmup=w_iters, iterations=n_iters)
         req_nat = (
             _measure(_req_nat, warmup=w_iters, iterations=n_iters)
             if native_matcher is not None and digit_parity
@@ -1104,10 +1133,11 @@ def run_benchmark(
     bulk_py_ac_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     t0 = time.perf_counter()
-    py_bulk_gated_hits = sum(
-        len(select_term_spans(line, lockable, line, 0, matcher=py_matcher))
-        for line in bulk_lines
-    )
+    with _pure_python_lexicon():
+        py_bulk_gated_hits = sum(
+            len(select_term_spans(line, lockable, line, 0, matcher=py_matcher))
+            for line in bulk_lines
+        )
     bulk_py_e2e_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     bulk_nat_ac_ms: float | None = None

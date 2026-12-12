@@ -15,7 +15,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Non-Breaking Python Adoption (`wuwaterm.native_kernel`)
 
-`src/wuwaterm/native_kernel.py` is an opt-in pure-matching adapter:
+`src/wuwaterm/native_kernel.py` is the optional pure-matching adapter (the runtime image installs it; `WUWATERM_DISABLE_NATIVE_KERNEL=1` turns it off):
 
 1. It probes for the optional `_wuwaterm_text_kernel` native extension lazily on first call.
 2. When the native extension is absent (the default for pure-Python installs) or `WUWATERM_DISABLE_NATIVE_KERNEL=1` is set, every function and `TermScanner` transparently delegates to the pure-Python implementation with identical return types and Unicode-scalar semantics. The `TermScanner` fallback is the shared [`term_matching.AhoCorasickAutomaton`](../src/wuwaterm/term_matching.py), not a second Aho-Corasick implementation.
