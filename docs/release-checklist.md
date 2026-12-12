@@ -541,9 +541,9 @@ The installer and Web checks from 0.7.x still apply to this release:
   resonator and speaker names, which take the plural only. Without alignments,
   a pair whose sentence counts differ but whose paragraph counts match is still
   judged paragraph by paragraph instead of being left unassessed. The canonical
-  matcher label is `wuwaterm-cjk-matcher-v8` with the v7 matcher functions and
-  lexicon slice, so resolution contexts carrying an older hash, `v7` included,
-  are stale by design, not by accident.
+  matcher label is `wuwaterm-cjk-matcher-v15` with the v12 matcher functions
+  and lexicon slice, so resolution contexts carrying an older hash, `v12`
+  included, are stale by design, not by accident.
 - `docs/self-hosting.md`'s backup and restore steps still match what
   `./deploy/setup.sh --with-web` writes under `state-web/`.
 - `docs/api/openapi.json` matches the generated document after the version and

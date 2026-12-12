@@ -60,6 +60,9 @@ TERMS = (
     TermRecord("item", "SyntheticItems.json", "item-tea-soup", "item-tea-soup", "茶汤", "Tea"),
     TermRecord("weapon", "SyntheticWeapons.json", "weapon-discord", "weapon-discord", "异响空灵", "Discord"),
     TermRecord("speaker", "SyntheticSpeakers.json", "speaker-adult", "speaker-adult", "大人", "Adult"),
+    TermRecord("speaker", "SyntheticSpeakers.json", "speaker-villager", "speaker-villager", "村民", "Villager"),
+    # A speaker-only name that is also an ordinary CJK word: not a generic label.
+    TermRecord("speaker", "SyntheticSpeakers.json", "speaker-scar", "speaker-scar", "伤痕", "Scar"),
     TermRecord("character", "SyntheticCharacters.json", "character-jinhsi", "character-jinhsi", "今汐", "Jinhsi"),
     TermRecord("item", "SyntheticItems.json", "item-echo", "item-echo", "声骸", "Echo"),
     # A longer surface whose text contains the excluded substring "Fish".
@@ -619,6 +622,31 @@ def test_coverage_formula_counts_gated_findings(excluded_service, source, target
     assert report.coverage.evaluated == evaluated
     assert report.coverage.not_evaluated == 1 + findings_not_evaluated
     assert report.coverage.rules == (RULE_TERM_PAIR, RULE_SENTENCE_MEANING)
+
+
+def test_generic_speaker_label_is_ordinary_without_census_metadata(plain_service):
+    # 村民 is in the curated generic-label set and every record is a speaker
+    # row, so the plain dictionary (no census metadata) already withholds it
+    # from automatic constraints. The second call is answered from the cache
+    # and still needs the generic labels: caching the census-only set would
+    # turn it back into an asserted term.
+    source, target = "村民说话。", "The Villager speaks."
+    for _ in range(2):
+        finding = _v2(plain_service, source, target, "en").findings[0]
+        assert finding.verdict == VERDICT_NOT_EVALUATED
+        assert finding.reason == REASON_ORDINARY_WORD
+        assert finding.target_span is None
+
+
+def test_named_speaker_label_still_asserts_its_constraint(plain_service):
+    # 伤痕 = Scar is a speaker row and also an ordinary CJK word, but it is
+    # a name, not a generic label: an ordinary use still asserts the official
+    # pair, here because the target does not carry Scar.
+    finding = _v2(
+        plain_service, "伤痕加入了残星会。", "The wounds joined the Fractsidus.", "en"
+    ).findings[0]
+    assert finding.rule_id == RULE_TERM_PAIR
+    assert finding.verdict == VERDICT_NEEDS_REVIEW
 
 
 def test_exclusion_metadata_is_read_through_the_bounded_snapshot(excluded_service, monkeypatch):
