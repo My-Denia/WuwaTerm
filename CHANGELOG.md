@@ -17,7 +17,12 @@ does not distribute generated game data or generated SQLite databases.
   protected HTML translation and review-v2's source side all read it; review
   also accepts `the Black Shores` for an official `The Black Shores`. The
   submitted text is never rewritten and exclusion and ambiguity rules are
-  unchanged.
+  unchanged. The matcher label moves to `wuwaterm-cjk-matcher-v14` with the
+  `v12` matcher inputs, because a request can now give a different prompt and
+  report: stored `v12` resolution contexts and saved manuscript results go
+  stale and are re-reviewed, and translation cache keys change with the
+  revision. `v13` stays with the parallel speaker-label change, so the two
+  candidates never share a cache identity.
 
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
   `paragraph_repair_enabled`: no production path ever set either to false, so

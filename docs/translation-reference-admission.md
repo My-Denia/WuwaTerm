@@ -191,7 +191,7 @@ exposure stays off by default. Because the same request can now yield a
 different report, stored `v10` resolution contexts and saved manuscript
 results go stale by the same freshness contract and are re-reviewed.
 
-The current matcher is `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher inputs are the `v11` ones; the label moves because `review-v2` without alignments now also pairs paragraphs whose counts differ only because the target moved blank lines over the same non-empty lines. The same request can now yield a different report, so stored `v11` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
+The current matcher is `wuwaterm-cjk-matcher-v14` (`01568712…`). Its matcher inputs are the `v12` ones; the label moves because dictionary-surface admission now reads the NFKC spelling channel on protected text and `review-v2`'s source side (a surface stored with `·` also mentions `・` and `･`), and `review-v2`'s target side accepts a lowercase leading `the` for an official form beginning with `The `. The same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
 ## Closed-class skill stem references (`zh->en` only)
 
