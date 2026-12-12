@@ -2,9 +2,10 @@
 # Build a local-source Core bundle: exact Git archive -> plain docker build
 # (no tag, --iidfile, daemon default builder) -> nameless image save -> seal.
 #
-# This never holds or inherits the deployment lock FD9, never creates a
-# container itself and never uses a BuildKit container driver. The result is a
-# sealed delivery attempt; nothing is registered or deployed here.
+# This never holds or inherits the deployment lock FD9 and never uses a
+# BuildKit container driver. The only container it creates is the scratch
+# kernel-wheel export, which is never started. The result is a sealed delivery
+# attempt; nothing is registered or deployed here.
 set -euo pipefail
 exec 9>&-
 if [ -e /proc/self/fd/9 ]; then

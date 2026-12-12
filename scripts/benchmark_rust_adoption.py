@@ -290,12 +290,14 @@ def _measure_isolated_ac_build(
         "dt = (time.perf_counter() - t0) * 1000.0; "
         f"rss_after = {_SUBPROCESS_RSS_EXPR}; "
         "print(json.dumps({'ms': dt, 'rss_before_mib': rss_before, "
-        "'rss_after_mib': rss_after, 'rss_delta_mib': max(0.0, rss_after - rss_before)}))"
+        "'rss_after_mib': rss_after, 'rss_delta_mib': max(0.0, rss_after - rss_before), "
+        "'surfaces': len(surfaces)}))"
     )
     times: list[float] = []
     before_vals: list[float] = []
     after_vals: list[float] = []
     delta_vals: list[float] = []
+    surface_vals: list[int] = []
     for _ in range(runs):
         proc = subprocess.run(
             [sys.executable, "-c", code],
@@ -309,9 +311,11 @@ def _measure_isolated_ac_build(
         before_vals.append(float(payload["rss_before_mib"]))
         after_vals.append(float(payload["rss_after_mib"]))
         delta_vals.append(float(payload["rss_delta_mib"]))
+        surface_vals.append(int(payload["surfaces"]))
     return {
         "available": True,
         "isolated_subprocess": True,
+        "surface_count": statistics.median(surface_vals),
         "build_ms": round(statistics.median(times), 3),
         "rss_before_mib": round(statistics.median(before_vals), 2),
         "rss_after_mib": round(statistics.median(after_vals), 2),
@@ -1393,7 +1397,7 @@ def format_markdown(report: dict[str, Any]) -> str:
         else ""
     )
     lines.append(
-        f"- AC build (`{env['dictionary_surfaces']}` surfaces, isolated): Python `{cold['ac_build_python_ms']} ms` (+{cold['ac_build_python_rss_delta_mib']} MiB), PyO3 `{_fmt_ms(cold['ac_build_native_ms'])}` (+{cold['ac_build_native_rss_delta_mib'] if cold['ac_build_native_rss_delta_mib'] is not None else '-'} MiB){coex_str}"
+        f"- AC build (`{cold['ac_build_isolated']['python_only'].get('surface_count', '-')}` surfaces, isolated raw TermScanner, not a full request): Python `{cold['ac_build_python_ms']} ms` (+{cold['ac_build_python_rss_delta_mib']} MiB), PyO3 `{_fmt_ms(cold['ac_build_native_ms'])}` (+{cold['ac_build_native_rss_delta_mib'] if cold['ac_build_native_rss_delta_mib'] is not None else '-'} MiB){coex_str}"
     )
 
     lines.extend(
