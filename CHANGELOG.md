@@ -33,13 +33,15 @@ does not distribute generated game data or generated SQLite databases.
   segment results go stale and are re-reviewed, and translation cache keys
   change with the revision.
 - Generic speaker labels leave translation references and review-v2
-  automatic constraints: a Chinese surface recorded only as `speaker` and
-  also an ordinary CJK word (`视界`, `主角`, `公告`) is no longer offered as
-  e.g. `视界 = The Eye (speaker)` (`generic_speaker_label_sources`). Exact
-  whole-input lookup and the plain-text speaker-prefix rewrite are
-  unchanged; the no-model path no longer substitutes these surfaces and an
-  HTML label line such as `视界：` loses its hint. The matcher label moves
-  to `wuwaterm-cjk-matcher-v13` (`MATCHER_REVISION = e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6`)
+  automatic constraints: a label from the curated `_GENERIC_SPEAKER_LABELS`
+  list (`视界`, `主角`, `公告`) is no longer offered as e.g.
+  `视界 = The Eye (speaker)` (`generic_speaker_label_sources`), and only
+  when every dictionary record for it is a `speaker` row. A speaker name
+  that is also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its
+  reference. Exact whole-input lookup and the plain-text speaker-prefix
+  rewrite are unchanged; the no-model path no longer substitutes these
+  labels and an HTML label line such as `视界：` loses its hint. The matcher
+  label moves to `wuwaterm-cjk-matcher-v13` (`MATCHER_REVISION = e12a375f643d87487c5a3da2ee6682b37b4a9bbf8886ca009487667134c3d5e6`)
   with the `v12` inputs, so cached translations, stored `v12` resolution
   contexts and saved manuscript results go stale.
 - Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData

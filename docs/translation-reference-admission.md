@@ -109,26 +109,30 @@ the selective admission this channel exists to avoid.
 Exact behavior is untouched. An exact `Echo`/`Echoes` keeps its existing
 decision and may still lock, `zh->en` never consults the index, and both
 free-text exclusion lists still apply: a surface the official-corpus census
-measured as an ordinary word, or a generic speaker label (next section),
-gains no spelling. A derived row's English surface
+measured as an ordinary word gains no spelling, and neither does a generic
+speaker label (next section). A derived row's English surface
 stays on the existing derived soft-casing path.
 
-## Generic speaker labels are not references
+## Generic speaker labels are not names
 
-A Chinese surface whose every dictionary record is a `speaker` label and
-which is also an ordinary CJK word (`term_classification.generic_speaker_label_sources`; e.g. `视界 = The Eye (speaker)`, `主角`, `公告`) is a generic label, not a name in use: offered as a
-reference it teaches the model the label's English, which ordinary prose
-then copies. Both admission paths exclude the same set through that one
-function, `lookup.build_lockable_snapshot` for translation references and
+A dialogue label that names a role, a relation, a group or an interface
+element is not a name the prose is using: offered as a reference
+`视界 = The Eye (speaker)` teaches the model `The Eye`, which ordinary prose
+then copies (`异常视界` is not *The Eye*). The twelve labels are listed in
+`term_classification._GENERIC_SPEAKER_LABELS`; both admission paths exclude
+the same set through `term_classification.generic_speaker_label_sources`,
+`lookup.build_lockable_snapshot` for translation references and
 `review._automatic_term_exclusions_for` for review-v2 automatic
 constraints, so a surface is withheld from the prompt and from review
-together. The measured size is in ADR 0017's 2026-12-11 amendment.
-A surface any other category also carries (`偃师`) and a
-speaker name outside the ordinary-word slice stay admitted. Exact
-whole-input lookup still returns the official pair, and the plain-text
-speaker-prefix rewrite is unaffected; the no-model path no longer
-substitutes these surfaces locally, and an HTML label line such as
-`视界：` loses its hint.
+together, and only when every dictionary record for it is a `speaker` row.
+The set is that explicit list, not a lexicon-wide ordinary-word test: that
+test also contains names and removed them from the prompt (`伤痕 = Scar`).
+A label the list does not carry (`调音师 = Tuner`), a surface any other
+category also carries (`偃师`) and every name stay admitted; ADR 0017's
+2026-12-12 amendment records the evidence. Exact whole-input lookup still
+returns the official pair, and the plain-text speaker-prefix rewrite is
+unaffected; the no-model path no longer substitutes these twelve labels
+locally, and an HTML label line such as `视界：` loses its hint.
 
 ## A one-character name does not name every compound containing it
 

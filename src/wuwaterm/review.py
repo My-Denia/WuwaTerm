@@ -641,12 +641,13 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
 
 
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
-    # Census exclusions plus generic speaker labels: the same set the
-    # lockable snapshot excludes (lookup.build_lockable_snapshot), so a
+    # Census exclusions plus the curated generic speaker labels: the same set
+    # the lockable snapshot excludes (lookup.build_lockable_snapshot), so a
     # surface is withheld from the model and from review together.
     cache = snapshot.derived_cache
     if cache is None:
-        return _automatic_term_exclusions(snapshot.metadata)[0] | generic_speaker_label_sources(snapshot.entries)
+        parsed = _automatic_term_exclusions(snapshot.metadata)[0]
+        return parsed | generic_speaker_label_sources(snapshot.entries)
     key = (
         snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
         snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),

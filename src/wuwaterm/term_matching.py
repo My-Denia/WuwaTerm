@@ -1013,9 +1013,9 @@ def soft_casing_reference_index(
 
     Only an established row's own English surface participates: a derived name
     already reaches the model through ``model_reference_candidates``, and a
-    surface in ``excluded`` is a free-text exclusion (an official-corpus census
-    ordinary word or a generic speaker label), so it stays out of every channel
-    as before.
+    surface in ``excluded`` is either an official-corpus census ordinary word
+    or a curated generic speaker label, so it stays out of every channel as
+    before.
     Each surface contributes itself and its bounded plural (``english_plural``
     is the single rule for that), so ``Waveplate`` covers ``waveplates``.
 

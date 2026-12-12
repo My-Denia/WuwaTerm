@@ -19,7 +19,6 @@ from .constants import (
     ITEM_TIER_BASE_SOURCE_PREFIX,
     REFERENCE_ONLY_BIN_SOURCE_FILES,
 )
-from .cjk_span import is_ordinary_cjk_word
 from .models import LookupCandidate, TermEntry
 from .normalize import normalize_text
 
@@ -139,28 +138,38 @@ def derived_context_gated_sources(
     return reference_only - ungated_surfaces
 
 
+# Speaker labels that name a role, a relation, a group or an interface
+# element instead of a particular person, so ordinary prose uses the Chinese
+# surface as a plain word and the label's English must not steer it (异常视界
+# is not *The Eye*). The list stays explicit and small: an ordinary-word test
+# over the pinned CJK lexicon also covers names (伤痕 = Scar, 白莲 = Baizhi)
+# and dropped them from references, and a label this list does not carry keeps
+# its reference until it is verified the same way.
+_GENERIC_SPEAKER_LABELS = frozenset({
+    # Roles, relations and groups a dialogue names as its speaker.
+    "主角", "众人", "父母", "村民", "战士", "铁匠", "女人", "女孩", "怪物",
+    # Interface and system labels a segment can treat as a speaker.
+    "公告", "终端", "视界",
+})
+
+
 def generic_speaker_label_sources(
     entries: Iterable[TermEntry],
 ) -> frozenset[str]:
-    """Return ordinary Chinese surfaces recorded only as speaker labels.
+    """Return generic speaker labels the dictionary records only as speakers.
 
-    A surface whose every record is a ``speaker`` label and which is also
-    an ordinary CJK word (``视界`` = *The Eye*, ``主角``, ``公告``) is a
-    generic label, not a name the prose is using. Translation references
-    and review-v2 automatic constraints both exclude this set; exact
-    whole-input lookup and the plain-text speaker-prefix rewrite are
-    unaffected. A surface another category also carries (``偃师``) and a
-    speaker name outside the ordinary-word slice stay admitted.
+    Only a listed label whose every record is a ``speaker`` row is excluded;
+    anything else, a name that is also an ordinary word included, stays
+    admitted.
     """
     categories: dict[str, set[str]] = {}
     for entry in entries:
-        if entry.zh:
+        if entry.zh in _GENERIC_SPEAKER_LABELS:
             categories.setdefault(entry.zh, set()).add(entry.category)
     return frozenset(
         surface
         for surface, surface_categories in categories.items()
         if surface_categories == {"speaker"}
-        and is_ordinary_cjk_word(surface)
     )
 
 

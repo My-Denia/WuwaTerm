@@ -147,12 +147,15 @@ freshness rule and are re-reviewed.
 
 wuwaterm-cjk-matcher-v13 changes no matcher input. Every matcher function, the
 lexicon slice and the single-character name sets are the v12 ones; what
-changed is admission: a Chinese surface recorded only as a speaker label and
-also an ordinary CJK word (``generic_speaker_label_sources``) is no longer
+changed is admission: a curated set of generic speaker labels
+(``term_classification._GENERIC_SPEAKER_LABELS``, e.g. ``视界`` = The Eye,
+``主角``, ``公告``) whose dictionary records are all speaker rows is no longer
 offered as a translation reference and no longer asserts a review-v2
 constraint, so the model stops copying labels such as ``视界 = The Eye
-(speaker)`` into ordinary prose. The dictionary identity in the translation
-cache key, the template digest and the request policy do not change with
+(speaker)`` into ordinary prose. A name that is also an ordinary word (``伤痕``
+= Scar, ``白莲`` = Baizhi) stays admitted: it is not a generic label. The
+dictionary identity in the translation cache key, the template digest and
+the request policy do not change with
 this admission rule, so without the label move cached translations built
 under the old prompt would keep hitting; the same input can now give a
 different prompt and a different report, and stored resolution contexts

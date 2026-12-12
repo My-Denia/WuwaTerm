@@ -466,7 +466,7 @@ Observed edges (static imports among shipped modules):
   `single_char_context` → `cjk_span` (request-local evidence for ambiguous
   one-character mentions; standard library otherwise); `term_matching` → `cjk_span`, `constants`,
   `english_plural`, `models`, `term_classification` (no `lookup` or `db`);
-  `term_classification` → `cjk_span`, `constants`, `models`, `normalize`;
+  `term_classification` → `constants`, `models`, `normalize`;
   `skill_references` → `cjk_span`, `models`;
   `builder` → `term_matching` for both free-text exclusion measurements.
 - `lookup` → `db` (read helpers), `models`, `normalize`, `constants`,
