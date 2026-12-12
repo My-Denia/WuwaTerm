@@ -18,13 +18,7 @@ does not distribute generated game data or generated SQLite databases.
   protected HTML translation and review-v2's source side all read those
   spellings, each admitted on its own. Review also accepts `the Black Shores`
   for an official `The Black Shores`. The submitted text is never rewritten
-  and exclusion and ambiguity rules are unchanged. The matcher label moves to
-  `wuwaterm-cjk-matcher-v14` with the
-  `v12` matcher inputs, because a request can now give a different prompt and
-  report: stored `v12` resolution contexts and saved manuscript results go
-  stale and are re-reviewed, and translation cache keys change with the
-  revision. `v13` stays with the parallel speaker-label change, so the two
-  candidates never share a cache identity.
+  and exclusion and ambiguity rules are unchanged.
 
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
   `paragraph_repair_enabled`: no production path ever set either to false, so
@@ -48,6 +42,22 @@ does not distribute generated game data or generated SQLite databases.
   different report: stored `v11` resolution contexts and saved manuscript
   segment results go stale and are re-reviewed, and translation cache keys
   change with the revision.
+- Generic speaker labels are split by use: review-v2 no longer asserts any
+  label from the curated `_GENERIC_SPEAKER_LABELS` list (`视界`, `主角`,
+  `公告`), while translation references withhold only its system/interface
+  subset (`公告`, `终端`, `视界`) through
+  `generic_speaker_system_label_sources`. A surface is withheld only when
+  every dictionary record for it is a `speaker` row; a speaker name that is
+  also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its reference
+  and a role label keeps its soft reference. Exact whole-input lookup and
+  the plain-text speaker-prefix rewrite are unchanged; the no-model path no
+  longer substitutes the three system/interface labels locally, and an HTML
+  label line such as `视界：` loses its hint. The matcher label moves to
+  `wuwaterm-cjk-matcher-v15`
+  (`MATCHER_REVISION = 0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca`)
+  with the `v12` inputs, together with the middle-dot spellings above, so
+  cached translations, stored `v12` resolution contexts and saved manuscript
+  results go stale.
 - Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
   specs do not register, so names come from the game rather than a model
   guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /

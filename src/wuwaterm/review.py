@@ -46,6 +46,7 @@ from .single_char_context import (
     evaluate_ambiguous_mention,
 )
 from .structural_checks import regrouped_answer_paragraph_ranges
+from .term_classification import generic_speaker_label_sources
 from .term_matching import (
     AhoCorasickAutomaton,
     admissible_nfkc_spellings,
@@ -677,9 +678,14 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
 
 
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
+    # Census exclusions plus every curated generic speaker label: review-v2
+    # withholds all twelve, while translation references withhold only the
+    # system/interface labels (lookup.build_lockable_snapshot), so a surface
+    # is withheld from the prompt and from review together where both agree.
     cache = snapshot.derived_cache
     if cache is None:
-        return _automatic_term_exclusions(snapshot.metadata)[0]
+        parsed = _automatic_term_exclusions(snapshot.metadata)[0]
+        return parsed | generic_speaker_label_sources(snapshot.entries)
     key = (
         snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
         snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),
@@ -688,10 +694,11 @@ def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
     if entry is not None and entry[0] == key:
         return entry[1]
     parsed, had_invalid = _automatic_term_exclusions(snapshot.metadata)
+    result = parsed | generic_speaker_label_sources(snapshot.entries)
     if not had_invalid:
         with cache.lock:
-            cache.auto_exclusions_entry = (key, parsed)
-    return parsed
+            cache.auto_exclusions_entry = (key, result)
+    return result
 
 
 def _surface_index(
@@ -713,12 +720,13 @@ def _automatic_term_exclusions(
 ) -> tuple[frozenset[str], bool]:
     """Return ``(surfaces, had_invalid)`` for ordinary-word exclusion metadata.
 
-    Both free-text exclusion metadata keys supply the same corpus evidence —
-    a surface locked at least ten times whose official parallel line carried
-    the official form in under one fifth of those lines — so automatic term
-    discovery treats such a surface as an ordinary word unless the user says
-    otherwise. Each key is read independently: a missing key is the normal
-    state of a database built without it and contributes nothing; an invalid
+    The two free-text exclusion metadata keys carry official-corpus census
+    evidence — a surface locked at least ten times whose official parallel
+    line carried the official form in under one fifth of those lines — so
+    automatic term discovery treats such a surface as an ordinary word
+    unless the user says otherwise. Each metadata key is read independently: a
+    missing key is the normal state of a database built without it and
+    contributes nothing; an invalid
     value is warned about and contributes nothing from that key while the
     other key still applies. It decides whether an unresolved mention asserts
     a terminology constraint, and it also keeps an excluded ordinary word out

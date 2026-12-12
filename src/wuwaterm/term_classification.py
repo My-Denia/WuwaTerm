@@ -138,6 +138,62 @@ def derived_context_gated_sources(
     return reference_only - ungated_surfaces
 
 
+# Speaker labels that name a role, a relation, a group or an interface
+# element instead of a particular person, so ordinary prose uses the Chinese
+# surface as a plain word and the label's English must not steer it (异常视界
+# is not *The Eye*). review-v2 withholds every one of them from its automatic
+# constraints, while translation references withhold only the system/interface
+# labels: a role label is still a useful soft reference. The list stays
+# explicit and small: an ordinary-word test over the pinned CJK lexicon also
+# covers names (伤痕 = Scar, 白莲 = Baizhi) and drops them from references, and
+# a label this list does not carry keeps its reference until it is verified
+# the same way.
+_GENERIC_SPEAKER_SYSTEM_LABELS = frozenset({"公告", "终端", "视界"})
+_GENERIC_SPEAKER_ROLE_LABELS = frozenset(
+    {"主角", "众人", "父母", "村民", "战士", "铁匠", "女人", "女孩", "怪物"}
+)
+_GENERIC_SPEAKER_LABELS = _GENERIC_SPEAKER_SYSTEM_LABELS | _GENERIC_SPEAKER_ROLE_LABELS
+
+
+def _speaker_only_surfaces(
+    entries: Iterable[TermEntry], labels: frozenset[str]
+) -> frozenset[str]:
+    """Return the labels this dictionary records only as speaker rows."""
+    categories: dict[str, set[str]] = {}
+    for entry in entries:
+        if entry.zh in labels:
+            categories.setdefault(entry.zh, set()).add(entry.category)
+    return frozenset(
+        surface
+        for surface, surface_categories in categories.items()
+        if surface_categories == {"speaker"}
+    )
+
+
+def generic_speaker_label_sources(
+    entries: Iterable[TermEntry],
+) -> frozenset[str]:
+    """Return generic speaker labels the dictionary records only as speakers.
+
+    review-v2 withholds every one of them from automatic term constraints; a
+    name that is also an ordinary word, and a listed label another category
+    also carries, stay admitted.
+    """
+    return _speaker_only_surfaces(entries, _GENERIC_SPEAKER_LABELS)
+
+
+def generic_speaker_system_label_sources(
+    entries: Iterable[TermEntry],
+) -> frozenset[str]:
+    """Return the system/interface labels among them, for translation references.
+
+    Only these are withheld from the prompt: ``公告``, ``终端`` and ``视界``
+    are interface text that ordinary prose uses as a plain noun, while a role
+    label still works as a soft reference.
+    """
+    return _speaker_only_surfaces(entries, _GENERIC_SPEAKER_SYSTEM_LABELS)
+
+
 def select_preferred_exact_entry(
     candidates: Iterable[LookupCandidate],
 ) -> TermEntry | None:

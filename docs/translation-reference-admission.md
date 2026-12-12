@@ -150,8 +150,41 @@ the selective admission this channel exists to avoid.
 Exact behavior is untouched. An exact `Echo`/`Echoes` keeps its existing
 decision and may still lock, `zh->en` never consults the index, and both
 free-text exclusion lists still apply: a surface the official-corpus census
-measured as an ordinary word gains no spelling. A derived row's English surface
-stays on the existing derived soft-casing path.
+measured as an ordinary word gains no spelling, and neither does a
+system/interface generic speaker label (next section). A derived row's
+English surface stays on the existing derived soft-casing path.
+
+## Generic speaker labels are not names
+
+A dialogue label that names a role, a relation, a group or an interface
+element is not a name the prose is using, and the two uses are separate
+questions. Review-v2 withholds all twelve labels in
+`term_classification._GENERIC_SPEAKER_LABELS` from its automatic
+constraints: a `needs_review` finding there would assert an official form
+for an ordinary word. Translation references withhold only the
+system/interface subset `_GENERIC_SPEAKER_SYSTEM_LABELS` (`公告`, `终端`,
+`视界`), because their label English is a different sense of the ordinary
+word: offered as a reference `视界 = The Eye (speaker)` teaches the model
+`The Eye` that ordinary prose then copies (`异常视界` is not *The Eye*). A
+role label such as `主角` or `众人` can still name a person, is still a
+useful soft reference, and stays in the prompt. The union `_GENERIC_SPEAKER_LABELS` is the one fact
+source for both subsets; `generic_speaker_label_sources` feeds
+`review._automatic_term_exclusions_for`, and
+`generic_speaker_system_label_sources` feeds
+`lookup.build_lockable_snapshot`. Both withhold a label only when every
+dictionary record for it is a `speaker` row, and the official-corpus census
+stays an independent source on both paths.
+
+The labels are an explicit list, not a lexicon-wide ordinary-word test: the
+lexicon such a test reads also contains names, so it dropped them from the
+prompt (`伤痕 = Scar`). A label the list does not carry (`调音师 = Tuner`), a
+listed label whose surface another category also carries and every name stay
+admitted; ADR 0017's 2026-12-12 amendment records the evidence. Exact
+whole-input lookup still returns the official pair, and the plain-text
+speaker-prefix rewrite is unaffected; the no-model path no longer
+substitutes the three system/interface labels locally, and an HTML label
+line such as `视界：` loses its hint. A role label keeps both its reference
+and its local substitution.
 
 ## A one-character name does not name every compound containing it
 
@@ -207,7 +240,9 @@ exposure stays off by default. Because the same request can now yield a
 different report, stored `v10` resolution contexts and saved manuscript
 results go stale by the same freshness contract and are re-reviewed.
 
-The current matcher is `wuwaterm-cjk-matcher-v14` (`01568712…`). Its matcher inputs are the `v12` ones; the label moves because dictionary-surface admission now reads the NFKC spelling channel on protected text and `review-v2`'s source side (a surface stored with `·` also mentions `・` and `･`), and `review-v2`'s target side accepts a lowercase leading `the` for an official form beginning with `The `. The same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
+The previous matcher was `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher inputs are the `v11` ones; the label moved because `review-v2` without alignments now also pairs paragraphs whose counts differ only because the target moved blank lines over the same non-empty lines. The same request can then yield a different report, so stored `v11` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
+
+`wuwaterm-cjk-matcher-v13` (`e12a375f…`, generic speaker labels) and `wuwaterm-cjk-matcher-v14` (`01568712…`, dictionary-surface spellings and the review-v2 article) were the labels of the two changes this branch carries together, and no release carried either. The current matcher is `wuwaterm-cjk-matcher-v15` (`0134022f…`). Its matcher inputs are the `v12` ones; the label moves because generic speaker labels (above) are no longer asserted by `review-v2` and their system/interface subset is no longer a translation reference, dictionary-surface admission reads the NFKC spelling channel on protected text and `review-v2`'s source side (a surface stored with `·` also mentions `・` and `･`), and `review-v2`'s target side accepts a lowercase leading `the` for an official form beginning with `The `. The dictionary identity in the translation cache key, the template digest and the request policy do not change with these admission rules, so without the label move cached translations built under the old prompt would keep hitting; the same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
 ## Closed-class skill stem references (`zh->en` only)
 

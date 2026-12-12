@@ -25,7 +25,7 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.db import connect, initialize, insert_records
-from wuwaterm.models import TermRecord
+from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE,
@@ -36,6 +36,10 @@ from wuwaterm.sentence import (
     _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION,
     _UNTRUSTED_SOURCE_INSTRUCTION,
     _call_llm_async_with_client,
+)
+from wuwaterm.term_classification import (
+    generic_speaker_label_sources,
+    generic_speaker_system_label_sources,
 )
 from wuwaterm.term_preparation import (
     TermOccurrence,
@@ -868,6 +872,81 @@ def test_restore_rejection_carries_its_detail_and_logs_no_source_text(
     assert "椿的红椿蕊很强" not in caplog.text
     assert "Camellya的红椿蕊很强" not in caplog.text
     assert placeholder not in caplog.text
+
+
+def test_generic_speaker_label_sources_require_a_listed_label_and_speaker_only_records():
+    def entry(category, zh, en):
+        return TermEntry(
+            id=0, category=category, source_file="x.json", source_id=zh,
+            text_key=zh, zh=zh, en=en, pinyin="", pinyin_abbrev="",
+        )
+
+    entries = (
+        entry("speaker", "视界", "The Eye"),
+        entry("speaker", "主角", "Protagonist"),
+        entry("speaker", "主角", "Main Character"),
+        entry("speaker", "调音师", "Tuner"),
+        entry("speaker", "公告", "Notice"),
+        entry("core_term", "公告", "Announcement"),
+        entry("speaker", "伤痕", "Scar"),
+    )
+    # 视界/主角 are generic labels whose every record is a speaker row.
+    # 调音师 is a speaker-only job title the curated set does not carry; 公告
+    # is on the list but shares its surface with a core_term row, so only the
+    # all-speaker condition keeps it out; 伤痕 is a speaker-only name that is
+    # also an ordinary word.
+    assert generic_speaker_label_sources(entries) == frozenset({"视界", "主角"})
+    # review-v2 withholds both halves, translation references only the
+    # system/interface label: 主角 is a role label and stays a soft reference.
+    assert generic_speaker_system_label_sources(entries) == frozenset({"视界"})
+
+
+def test_named_speaker_label_keeps_its_reference_beside_generic_labels(tmp_path):
+    translator = _service(
+        tmp_path,
+        (
+            _record("伤痕", "Scar", category="speaker", table="speaker"),
+            _record("白莲", "Baizhi", category="speaker", table="speaker"),
+            _record("视界", "The Eye", category="speaker", table="speaker"),
+            _record("主角", "Protagonist", category="speaker", table="speaker"),
+        ),
+    )
+
+    locked = _lock(
+        translator,
+        "漂泊者遇到了伤痕。伤痕加入了残星会。白莲在湖边。主角登场。异常视界变得模糊。",
+        to_chinese=False,
+    )
+    # A name and a role label stay references; the system/interface label is
+    # withheld from the translation prompt.
+    assert {(ref.zh, ref.en) for ref in locked.references} == {
+        ("伤痕", "Scar"),
+        ("白莲", "Baizhi"),
+        ("主角", "Protagonist"),
+    }
+
+
+def test_generic_speaker_label_is_not_a_reference_but_exact_hit_still_answers(
+    tmp_path, monkeypatch
+):
+    translator = _service(
+        tmp_path,
+        (
+            _record("视界", "The Eye", category="speaker", table="speaker"),
+            _record("声骸", "Echo", category="item"),
+        ),
+    )
+
+    locked = _lock(translator, "视界变得模糊，声骸散落。", to_chinese=False)
+    assert {(ref.zh, ref.en, ref.category) for ref in locked.references} == {
+        ("声骸", "Echo", "item")
+    }
+
+    def unexpected_model(*_args, **_kwargs):
+        pytest.fail("exact translations must not call the model")
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", unexpected_model)
+    assert asyncio.run(translator.translate_async("视界", to_chinese=False)) == "The Eye"
 
 
 def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
