@@ -2,9 +2,10 @@
 # Build a local-source Core bundle: exact Git archive -> plain docker build
 # (no tag, --iidfile, daemon default builder) -> nameless image save -> seal.
 #
-# This never holds or inherits the deployment lock FD9, never creates a
-# container itself and never uses a BuildKit container driver. The result is a
-# sealed delivery attempt; nothing is registered or deployed here.
+# This never holds or inherits the deployment lock FD9 and never uses a
+# BuildKit container driver. The only container it creates is the scratch
+# kernel-wheel export, which is never started. The result is a sealed delivery
+# attempt; nothing is registered or deployed here.
 set -euo pipefail
 exec 9>&-
 if [ -e /proc/self/fd/9 ]; then
@@ -86,6 +87,7 @@ stages=" "
 while read -r keyword ref as name _; do
     [ "${keyword^^}" = "FROM" ] || continue
     lower="${ref,,}"
+    [ "$lower" = "scratch" ] && continue
     if [[ "$stages" != *" $lower "* ]] && [[ " ${base_args[*]-} " != *"--base-image $ref="* ]]; then
         digest="$(docker image inspect --format '{{.Id}}' "$ref")"
         base_args+=(--base-image "$ref=$digest")
@@ -103,7 +105,36 @@ iid="$(cat "$attempt/state/iid")"
 
 docker image save -o "$attempt/bundle/image.oci.tar" "$iid"
 
+
+# Export the native kernel wheel from the same Docker stage the runtime image
+# installs, so the sealed wheel and the image bytes come from one build.
+# The scratch kernel-wheel stage holds only the wheel. Export it through a
+# temporary image and container, so the classic builder works too.
+mkdir -p "$attempt/inputs/wheels"
+kernel_iid_file="$attempt/state/kernel-iid"
+kernel_image=""
+kernel_container=""
+cleanup_kernel_export() {
+    if [ -n "$kernel_container" ]; then docker rm "$kernel_container" >/dev/null 2>&1 || true; fi
+    if [ -n "$kernel_image" ]; then docker rmi "$kernel_image" >/dev/null 2>&1 || true; fi
+}
+trap cleanup_kernel_export EXIT
+docker build "${attestation_args[@]}" --pull=false --force-rm --target kernel-wheel --platform linux/amd64 \
+    --build-arg "SOURCE_COMMIT=$commit" \
+    --iidfile "$kernel_iid_file" \
+    --file "$attempt/context/deploy/Dockerfile" "$attempt/context" </dev/null >&2
+kernel_image="$(cat "$kernel_iid_file")"
+# The scratch stage has no command of its own; this argument is never run.
+# The container is only created, never started.
+kernel_container="$(docker create "$kernel_image" kernel-wheel)"
+docker cp "$kernel_container:/wheels/." "$attempt/inputs/wheels/" >/dev/null
+kernel_wheel="$(ls "$attempt/inputs/wheels"/*.whl)"
+[ -f "$kernel_wheel" ] || { echo "build-delivery: exported wheel is missing" >&2; exit 2; }
+# Deterministic cleanup before sealing; the EXIT trap still covers failures.
+cleanup_kernel_export
+trap - EXIT
+
 exec "$python" -I -B "$tool" seal --delivery "$out" --id "$attempt_id" --product wuwaterm-api \
     --commit "$commit" --tree "$tree" "${tag_args[@]}" --iid "$iid" \
     --build-script-sha256 "$script_sha" "${base_args[@]}" \
-    --build-arg "SOURCE_COMMIT=$commit"
+    --build-arg "SOURCE_COMMIT=$commit" --wheel "$kernel_wheel"

@@ -179,7 +179,9 @@ and translation cache keys change with the revision.
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from . import native_gate
 
 if TYPE_CHECKING:
     _WORDS: frozenset[str]
@@ -232,17 +234,59 @@ _SINGLE_NAME_PARTICLES = frozenset(
     "的和与在是也会要能都有却只又还已曾将正就才更很不没把被对向给跟同比让说问看等们呢吗吧啊"
 )
 
+# Multi-character followers that read as grammar after a one-character name.
+_SINGLE_NAME_FOLLOWERS = (
+    "的", "和", "与", "在", "是", "也", "会", "要", "能",
+    "加入", "离开", "登场", "使用", "说",
+)
+
+_NATIVE_GATE: Any = None
+_NATIVE_GATE_TRIED = False
+
+
+_WORDS_TEXT: str | None = None
+
+
+def _load_words_text() -> str:
+    global _WORDS_TEXT
+    if _WORDS_TEXT is None:
+        import importlib.resources
+
+        package = __package__ or "wuwaterm"
+        _WORDS_TEXT = (
+            importlib.resources.files(package)
+            .joinpath("cjk_words.txt")
+            .read_text(encoding="utf-8")
+        )
+    return _WORDS_TEXT
+
 
 def _load_words() -> frozenset[str]:
-    import importlib.resources
+    return frozenset(_load_words_text().splitlines())
 
-    package = __package__ or "wuwaterm"
-    text = (
-        importlib.resources.files(package)
-        .joinpath("cjk_words.txt")
-        .read_text(encoding="utf-8")
-    )
-    return frozenset(text.splitlines())
+
+def native_lexicon_gate() -> Any:
+    """Return the shared Rust lexicon gate, or None without the extension."""
+    return _native_gate()
+
+
+def _native_gate() -> Any:
+    """Return the shared Rust lexicon gate, or None without the extension."""
+    global _NATIVE_GATE, _NATIVE_GATE_TRIED
+    if _NATIVE_GATE_TRIED:
+        return _NATIVE_GATE
+    with _WORDS_LOCK:
+        if not _NATIVE_GATE_TRIED:
+            _NATIVE_GATE = native_gate.build_lexicon_gate(
+                _load_words_text(),
+                single_name_compounds=_SINGLE_NAME_COMPOUNDS,
+                everyday_standalone=_EVERYDAY_STANDALONE_CHARS,
+                honorifics=_SINGLE_NAME_HONORIFICS,
+                particles=_SINGLE_NAME_PARTICLES,
+                name_followers=_SINGLE_NAME_FOLLOWERS,
+            )
+            _NATIVE_GATE_TRIED = True
+    return _NATIVE_GATE
 
 
 def _get_words() -> frozenset[str]:
@@ -275,6 +319,9 @@ def is_ordinary_cjk_word(word: str) -> bool:
     """Return True when ``word`` belongs to the pinned ordinary CJK word lexicon."""
     if not word:
         return False
+    gate = _native_gate()
+    if gate is not None:
+        return bool(gate.contains_word(word))
     return word in _get_words()
 
 
@@ -295,6 +342,9 @@ def single_character_name_context_ok(text: str, start: int, end: int) -> bool:
     branch would count it as a boundary and admit 红·椿, 心·蕾 or the 椿 of
     「椿·蕾」 as a standalone name.
     """
+    gate = _native_gate()
+    if gate is not None:
+        return bool(gate.single_character_name_context_ok(text, start, end))
     if (start > 0 and text[start - 1] == "·") or (
         end < len(text) and text[end] == "·"
     ):
@@ -306,8 +356,7 @@ def single_character_name_context_ok(text: str, start: int, end: int) -> bool:
         end == len(text)
         or not _is_cjk_character(text[end])
         or text.startswith(_SINGLE_NAME_HONORIFICS, end)
-        or text.startswith(("的", "和", "与", "在", "是", "也", "会", "要", "能",
-                            "加入", "离开", "登场", "使用", "说"), end)
+        or text.startswith(_SINGLE_NAME_FOLLOWERS, end)
     )
 
 
@@ -320,6 +369,9 @@ def single_character_compound_at(text: str, start: int, end: int) -> bool:
     character; 椿树, 椿木 and 椿皮 begin with it). It is not a general Chinese
     word segmenter or a sentence-meaning check.
     """
+    gate = _native_gate()
+    if gate is not None:
+        return bool(gate.single_character_compound_at(text, start, end))
     if not (0 <= start < end <= len(text) and end - start == 1):
         return False
     if not "\u3400" <= text[start] <= "\u9fff":
@@ -342,6 +394,9 @@ def span_inside_known_word(text: str, start: int, end: int) -> bool:
     """
     if not (0 <= start < end <= len(text)):
         return False
+    gate = _native_gate()
+    if gate is not None:
+        return bool(gate.span_inside_known_word(text, start, end))
     words = _get_words()
     for left in range(max(0, start - MAX_WORD_LEN + 1), start + 1):
         for right in range(end, min(len(text), left + MAX_WORD_LEN) + 1):
@@ -368,13 +423,18 @@ def classify_single_character_mention(
     returns ``ambiguous_mention`` (for everyday standalone characters outside
     explicit name grammar, or unrecognized CJK continuations).
     """
-    if (
-        end - start != 1
-        or start < 0
-        or end > len(text)
-        or not _is_cjk_character(text[start])
-    ):
+    if start < 0 or end - start != 1 or end > len(text) or not _is_cjk_character(text[start]):
         return SINGLE_CHAR_ORDINARY_WORD
+    gate = _native_gate()
+    if gate is not None:
+        kind = int(gate.classify_single_character_mention(text, start, end))
+        return (
+            SINGLE_CHAR_NAME_MENTION
+            if kind == 1
+            else SINGLE_CHAR_AMBIGUOUS_MENTION
+            if kind == 2
+            else SINGLE_CHAR_ORDINARY_WORD
+        )
     if (start > 0 and text[start - 1] == "·") or (
         end < len(text) and text[end] == "·"
     ):
@@ -430,6 +490,9 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     """Return whether ordinary words cross both edges of text[start:end]."""
     if start < 0 or end > len(text) or end - start < 2:
         return False
+    gate = _native_gate()
+    if gate is not None:
+        return bool(gate.crosses_cjk_word_boundary(text, start, end))
     for char in text[start:end]:
         if not "\u3400" <= char <= "\u9fff":
             return False

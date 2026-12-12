@@ -5,6 +5,22 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Restore and enable the shared Rust text kernel after #417 retired it with
+  the No-Go vector RAG stack: `crates/`, `wuwaterm.native_kernel`,
+  `scripts/benchmark_rust_adoption.py` and its tests, the `Rust Text Kernel`
+  workflow and its maintainer doc. Admission gates (word boundaries, plurals,
+  single-character names, the pinned CJK lexicon) run in Rust through
+  `wuwaterm.native_gate`; `lookup` builds the matcher from the runtime
+  snapshot, so translation locking and sentence preparation use it. Review
+  keeps its own Python Aho-Corasick for its term decisions; only the shared
+  CJK helper calls go native there.
+  The runtime image installs the wheel and `WUWATERM_DISABLE_NATIVE_KERNEL=1`
+  turns it off; environments without a wheel keep the pure-Python fallback.
+  The Rust digit predicate accepts the running Python's `str.isdigit()` delta
+  instead of disabling the native path on Python 3.11 (Unicode 14.0.0), and
+  the Python Aho-Corasick fallback is the shared
+  `term_matching.AhoCorasickAutomaton`.
+
 - Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
   re-export), plus the `TranslationPlan`/`TranslationRequestSpec` fields that
   only fed it: they only served the offline evaluation scripts retired in #415
