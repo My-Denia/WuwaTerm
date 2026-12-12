@@ -128,8 +128,8 @@ together, and only when every dictionary record for it is a `speaker` row.
 The set is that explicit list, not a lexicon-wide ordinary-word test: the
 lexicon such a test reads also contains names, so it dropped them from the
 prompt (`伤痕 = Scar`).
-A label the list does not carry (`调音师 = Tuner`), a surface any other
-category also carries (`偃师`) and every name stay admitted; ADR 0017's
+A label the list does not carry (`调音师 = Tuner`), a listed label whose
+surface another category also carries and every name stay admitted; ADR 0017's
 2026-12-12 amendment records the evidence. Exact whole-input lookup still
 returns the official pair, and the plain-text speaker-prefix rewrite is
 unaffected; the no-model path no longer substitutes these twelve labels

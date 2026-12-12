@@ -854,14 +854,15 @@ def test_generic_speaker_label_sources_require_a_listed_label_and_speaker_only_r
         entry("speaker", "主角", "Protagonist"),
         entry("speaker", "主角", "Main Character"),
         entry("speaker", "调音师", "Tuner"),
-        entry("speaker", "偃师", "Yanshi"),
-        entry("core_term", "偃师", "Engineer"),
+        entry("speaker", "公告", "Notice"),
+        entry("core_term", "公告", "Announcement"),
         entry("speaker", "伤痕", "Scar"),
     )
     # 视界/主角 are generic labels whose every record is a speaker row.
-    # 调音师 is a speaker-only job title the curated set does not carry, and
-    # 偃师 shares its surface with a core_term row; 伤痕 is a speaker-only
-    # name that is also an ordinary word, so all three stay admitted.
+    # 调音师 is a speaker-only job title the curated set does not carry; 公告
+    # is on the list but shares its surface with a core_term row, so only the
+    # all-speaker condition keeps it out; 伤痕 is a speaker-only name that is
+    # also an ordinary word.
     assert generic_speaker_label_sources(entries) == frozenset({"视界", "主角"})
 
 
@@ -875,7 +876,11 @@ def test_named_speaker_label_keeps_its_reference_beside_generic_labels(tmp_path)
         ),
     )
 
-    locked = _lock(translator, "漂泊者遇到了伤痕。伤痕加入了残星会。白莲在湖边。", to_chinese=False)
+    locked = _lock(
+        translator,
+        "漂泊者遇到了伤痕。伤痕加入了残星会。白莲在湖边。异常视界变得模糊。",
+        to_chinese=False,
+    )
     assert {(ref.zh, ref.en) for ref in locked.references} == {
         ("伤痕", "Scar"),
         ("白莲", "Baizhi"),
