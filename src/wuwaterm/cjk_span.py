@@ -144,6 +144,22 @@ pair structural_checks.check_paragraph_structure calls regroupable), so the
 same input can give a different report, and stored resolution contexts and
 saved manuscript segment results carrying v11 go stale by the existing
 freshness rule and are re-reviewed.
+
+wuwaterm-cjk-matcher-v14 changes no input to the CJK matcher itself: the
+lexicon slice, the single-character name sets and the boundary functions are
+the v12 ones. Dictionary-surface admission moves instead. A surface keeps its
+pure NFKC spelling, and a surface that stores ``·`` also adds that same string
+written with ``・`` or halfwidth ``･``, once for the raw surface and once for
+its NFKC spelling; each spelling is admitted on its own, so an excluded or
+differently-owned one adds nothing while the surface keeps the others. Plain
+translation, protected HTML translation and review-v2's source side all read
+that set. review-v2 also accepts a lowercase leading ``the`` for an official
+form beginning with ``The ``. The same request can now give a different
+prompt and a different report, so stored v12 resolution contexts and saved
+manuscript segment results go stale by the existing freshness rule and are
+re-reviewed, and translation cache keys change with the revision. ``v13`` is
+reserved by the parallel speaker-label admission change, so the two changes
+never share a cache identity.
 """
 
 from __future__ import annotations
@@ -424,4 +440,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return False
 
 
-MATCHER_REVISION = "475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3"
+MATCHER_REVISION = "01568712181c475b24ddb7de361f80bd20d243ac52f0ca02f3e0673e139bec45"

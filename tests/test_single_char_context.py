@@ -96,7 +96,7 @@ def _prepare(
         reference_only=reference_only,
         to_chinese=to_chinese,
         allow_plural_inflection=False,
-        nfkc_spelling_sources=frozenset(),
+        nfkc_spellings=frozenset(),
         placeholder_prefix=PREFIX,
         context_gated_reference_only=context_gated_reference_only,
     )
@@ -628,7 +628,7 @@ def test_admitted_ambiguous_mention_is_not_official_paragraph_evidence():
         categories=categories,
         reference_only=gated,
         allow_plural_inflection=False,
-        nfkc_spelling_sources=frozenset(),
+        nfkc_spellings=frozenset(),
     ) == frozenset({1})
 
 

@@ -46,6 +46,47 @@ collapses those rows per surface by `(zh, en)`, keeping the highest-priority
 than one per row. Only more than one distinct `(zh, en)` pair makes a surface
 ambiguous.
 
+## NFKC and middle-dot spellings, and a lowercase leading article
+
+The dictionary stores the name separator as `·` (U+00B7), while game text and
+channel posts may spell it `・` (U+30FB) or halfwidth `･` (U+FF65). NFKC folds
+`･` into `・` but leaves `・` and `·` alone, so exact matching never joined
+them; NFKC also folds other characters a surface may contain, such as
+fullwidth punctuation and compatibility ideographs.
+
+`spelling_candidates` describes the whole channel. A surface always keeps its
+pure NFKC spelling; a surface that contains a middle dot adds that same string
+written with the dot as `·`, `・` and `･` — once for the raw surface and once
+for its NFKC spelling. So `异相·巡霄枪卫` also matches `异相・巡霄枪卫` and
+`异相･巡霄枪卫`, and `梦魇·绿熔蜥（稚形）` matches the prepared
+`梦魇·绿熔蜥(稚形)` as well as the raw `梦魇・绿熔蜥（稚形）` and
+`梦魇･绿熔蜥（稚形）`. Each base string is rewritten uniformly, never
+combined, so one dot spelling yields at most five candidates beyond itself; a
+name whose dots are not all the same character keeps its pure NFKC spelling
+as a candidate of its own.
+
+`admissible_nfkc_spellings` admits a spelling on its own, never through the
+surface that produced it: an excluded surface or spelling is never matched,
+and a spelling that an exact surface, another candidate or a synthesized case
+variant already claims with a different official pair adds no candidate while
+the same surface keeps its other spellings. Plain translation, protected HTML
+translation and `review-v2`'s source side all read that set, so the long form
+is the same everywhere; prepared text never carries `･`, so the halfwidth
+writing is exercised by the raw protected and review paths.
+
+The submitted text is never rewritten. A matched reference keeps the
+dictionary surface as its `source`, and its occurrence coordinates cover the
+raw spelling in `locked_text`; range validation accepts the surface, or a
+spelling `spelling_candidates` derives from it that the occurrence actually
+matched, so a recorded `matched_text` alone never vouches for a range. The
+selector's exact default, used by the builder's corpus measurement, is
+untouched.
+
+On the target side, `review-v2` also accepts a lowercase leading article when
+the official English form begins with `The `: `the Black Shores` is an
+occurrence of `The Black Shores`. Only that leading article is relaxed; the
+rest of the form stays exact, so `the black shores` is still not a match.
+
 ## Casing and paragraph-level context for derived common nouns
 
 The prior hard-lock spelling set remains separate. Derived common-noun rows
@@ -166,7 +207,7 @@ exposure stays off by default. Because the same request can now yield a
 different report, stored `v10` resolution contexts and saved manuscript
 results go stale by the same freshness contract and are re-reviewed.
 
-The current matcher is `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher inputs are the `v11` ones; the label moves because `review-v2` without alignments now also pairs paragraphs whose counts differ only because the target moved blank lines over the same non-empty lines. The same request can now yield a different report, so stored `v11` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
+The current matcher is `wuwaterm-cjk-matcher-v14` (`01568712…`). Its matcher inputs are the `v12` ones; the label moves because dictionary-surface admission now reads the NFKC spelling channel on protected text and `review-v2`'s source side (a surface stored with `·` also mentions `・` and `･`), and `review-v2`'s target side accepts a lowercase leading `the` for an official form beginning with `The `. The same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
 ## Closed-class skill stem references (`zh->en` only)
 

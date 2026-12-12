@@ -40,8 +40,8 @@ from wuwaterm.term_matching import (  # noqa: E402
     _ascii_word_boundaries_ok,
     _case_variant_boundaries_ok,
     _matched_span_ok,
-    _nfkc_spelling,
     select_term_spans,
+    spelling_candidates,
 )
 
 
@@ -94,9 +94,11 @@ def _naive_select_term_spans(
     context_offset: int,
     *,
     allow_plural_inflection: bool = False,
-    nfkc_spelling_sources: frozenset[str] = frozenset(),
+    nfkc_spellings: frozenset[str] = frozenset(),
 ) -> list[TermSpan]:
     """Pre-AC per-surface text.find() baseline for direct A/B comparison."""
+    # Mirrors TermSpanMatcher.build: the set holds admissible spellings, and a
+    # surface contributes only the candidates that appear in it.
     spans: list[TermSpan] = []
     for order, (source, official) in enumerate(lockable):
         if not source:
@@ -118,30 +120,28 @@ def _naive_select_term_spans(
                 )
             start = text.find(source, start + 1)
 
-    if nfkc_spelling_sources:
+    if nfkc_spellings:
         exact_bounds = {(span.start, span.end) for span in spans}
         for order, (source, official) in enumerate(lockable):
-            if source not in nfkc_spelling_sources:
-                continue
-            spelling = _nfkc_spelling(source)
-            if not spelling or spelling == source:
-                continue
-            start = text.find(spelling)
-            while start != -1:
-                end = start + len(spelling)
-                if (start, end) not in exact_bounds and _matched_span_ok(
-                    context_text, context_offset, start, end, spelling, official
-                ):
-                    spans.append(
-                        TermSpan(
-                            start=start,
-                            end=end,
-                            source=source,
-                            official=official,
-                            order=order,
+            for spelling in spelling_candidates(source):
+                if spelling not in nfkc_spellings:
+                    continue
+                start = text.find(spelling)
+                while start != -1:
+                    end = start + len(spelling)
+                    if (start, end) not in exact_bounds and _matched_span_ok(
+                        context_text, context_offset, start, end, spelling, official
+                    ):
+                        spans.append(
+                            TermSpan(
+                                start=start,
+                                end=end,
+                                source=source,
+                                official=official,
+                                order=order,
+                            )
                         )
-                    )
-                start = text.find(spelling, start + 1)
+                    start = text.find(spelling, start + 1)
 
     if allow_plural_inflection:
         exact_bounds = {(span.start, span.end) for span in spans}
@@ -400,7 +400,7 @@ def _benchmark_scale(
     text_10k = _build_sample_texts(10000)
     batch_texts = [text_2k for _ in range(batch_size)]
     lockable = bundle.eligible_lockable
-    nfkc_sources = bundle.nfkc_spelling_sources
+    nfkc_spellings = bundle.nfkc_spellings
     matcher = bundle.matcher
 
     # Differential check on 2k before timing.
@@ -410,7 +410,7 @@ def _benchmark_scale(
         text_2k,
         0,
         allow_plural_inflection=True,
-        nfkc_spelling_sources=nfkc_sources,
+        nfkc_spellings=nfkc_spellings,
     )
     ac_2k_spans = select_term_spans(
         text_2k,
@@ -418,7 +418,7 @@ def _benchmark_scale(
         text_2k,
         0,
         allow_plural_inflection=True,
-        nfkc_spelling_sources=nfkc_sources,
+        nfkc_spellings=nfkc_spellings,
         matcher=matcher,
     )
     if ac_2k_spans != naive_2k_spans:
@@ -434,7 +434,7 @@ def _benchmark_scale(
             text_2k,
             0,
             allow_plural_inflection=True,
-            nfkc_spelling_sources=nfkc_sources,
+            nfkc_spellings=nfkc_spellings,
             matcher=matcher,
         ),
         warmup=warmup,
@@ -447,7 +447,7 @@ def _benchmark_scale(
             text_2k,
             0,
             allow_plural_inflection=True,
-            nfkc_spelling_sources=nfkc_sources,
+            nfkc_spellings=nfkc_spellings,
         ),
         warmup=0,
         iterations=naive_iterations,
@@ -459,7 +459,7 @@ def _benchmark_scale(
             text_10k,
             0,
             allow_plural_inflection=True,
-            nfkc_spelling_sources=nfkc_sources,
+            nfkc_spellings=nfkc_spellings,
             matcher=matcher,
         ),
         warmup=min(warmup, 2),
@@ -472,7 +472,7 @@ def _benchmark_scale(
             text_10k,
             0,
             allow_plural_inflection=True,
-            nfkc_spelling_sources=nfkc_sources,
+            nfkc_spellings=nfkc_spellings,
         ),
         warmup=0,
         iterations=1,
@@ -486,7 +486,7 @@ def _benchmark_scale(
                     t,
                     0,
                     allow_plural_inflection=True,
-                    nfkc_spelling_sources=nfkc_sources,
+                    nfkc_spellings=nfkc_spellings,
                     matcher=matcher,
                 )
             )

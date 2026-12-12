@@ -37,6 +37,7 @@ from .term_matching import (
     is_cjk_character,
     reference_span_admitted,
     select_term_spans,
+    spelling_candidates,
 )
 
 
@@ -351,13 +352,23 @@ def validated_reference_ranges(
         for occ in ref.occurrences:
             start = occ.model_start
             end = occ.model_end
+            # The exact surface always passes. A variant spelling passes only
+            # when the occurrence recorded it *and* the channel derives it
+            # from this surface, so a recorded matched_text cannot vouch for
+            # a range the matcher would never have located.
             if (
                 type(start) is not int
                 or type(end) is not int
                 or start < 0
                 or end <= start
                 or end > len(text)
-                or text[start:end] != ref.source
+                or not (
+                    text[start:end] == ref.source
+                    or (
+                        text[start:end] == occ.matched_text
+                        and text[start:end] in spelling_candidates(ref.source)
+                    )
+                )
             ):
                 raise ValueError("reference range does not match the model input")
             raw_spans.append((start, end, ref.source, target))
@@ -723,7 +734,7 @@ def _paragraphs_with_official_terms(
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
-    nfkc_spelling_sources: frozenset[str],
+    nfkc_spellings: frozenset[str],
     preselected: Sequence[TermSpan] | None = None,
     preselected_offset: int = 0,
     matcher: TermSpanMatcher | None = None,
@@ -745,7 +756,7 @@ def _paragraphs_with_official_terms(
                 context_text,
                 0,
                 allow_plural_inflection=allow_plural_inflection,
-                nfkc_spelling_sources=nfkc_spelling_sources,
+                nfkc_spellings=nfkc_spellings,
                 matcher=matcher,
             )
             if reference_span_admitted(span, context_text, 0)
@@ -787,7 +798,7 @@ def _context_entities(
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
-    nfkc_spelling_sources: frozenset[str],
+    nfkc_spellings: frozenset[str],
     preselected: Sequence[TermSpan] | None = None,
     matcher: TermSpanMatcher | None = None,
 ) -> tuple[ContextEntity, ...]:
@@ -810,7 +821,7 @@ def _context_entities(
                 context_text,
                 0,
                 allow_plural_inflection=allow_plural_inflection,
-                nfkc_spelling_sources=nfkc_spelling_sources,
+                nfkc_spellings=nfkc_spellings,
                 matcher=matcher,
             )
             if reference_span_admitted(span, context_text, 0)
@@ -881,7 +892,7 @@ def _ambiguous_context_index(
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
-    nfkc_spelling_sources: frozenset[str],
+    nfkc_spellings: frozenset[str],
     preselected: Sequence[TermSpan] | None = None,
     matcher: TermSpanMatcher | None = None,
 ) -> RequestContextIndex:
@@ -894,7 +905,7 @@ def _ambiguous_context_index(
             categories=categories,
             reference_only=reference_only,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=nfkc_spelling_sources,
+            nfkc_spellings=nfkc_spellings,
             preselected=preselected,
             matcher=matcher,
         ),
@@ -1406,7 +1417,7 @@ def prepare_term_segment(
     reference_only: frozenset[str],
     to_chinese: bool | None,
     allow_plural_inflection: bool,
-    nfkc_spelling_sources: frozenset[str],
+    nfkc_spellings: frozenset[str],
     placeholder_prefix: str,
     placeholder_offset: int = 0,
     segment_index: int = 0,
@@ -1446,7 +1457,7 @@ def prepare_term_segment(
         context_text,
         context_offset,
         allow_plural_inflection=allow_plural_inflection,
-        nfkc_spelling_sources=nfkc_spelling_sources,
+        nfkc_spellings=nfkc_spellings,
         matcher=matcher,
     )
     if to_chinese is not None:
@@ -1502,8 +1513,8 @@ def prepare_term_segment(
                 categories=categories,
                 reference_only=reference_only,
                 allow_plural_inflection=allow_plural_inflection,
-                nfkc_spelling_sources=(
-                    nfkc_spelling_sources if context_text == text else frozenset()
+                nfkc_spellings=(
+                    nfkc_spellings if context_text == text else frozenset()
                 ),
                 preselected=selected if context_text == text else None,
                 preselected_offset=context_offset,
@@ -1539,7 +1550,7 @@ def prepare_term_segment(
                 context_text,
                 context_offset,
                 allow_plural_inflection=allow_plural_inflection,
-                nfkc_spelling_sources=nfkc_spelling_sources,
+                nfkc_spellings=nfkc_spellings,
                 matcher=active_extended_matcher,
             )
             if reference_span_admitted(span, context_text, context_offset)
@@ -1697,8 +1708,8 @@ def prepare_term_segment(
                         categories=categories,
                         reference_only=reference_only,
                         allow_plural_inflection=allow_plural_inflection,
-                        nfkc_spelling_sources=(
-                            nfkc_spelling_sources if context_text == text else frozenset()
+                        nfkc_spellings=(
+                            nfkc_spellings if context_text == text else frozenset()
                         ),
                         preselected=(
                             primary_selected
@@ -1758,6 +1769,7 @@ def prepare_protected_terms(
     context_gated_reference_only: frozenset[str] = frozenset(),
     skill_refs: tuple[SkillReference, ...] = (),
     matcher: TermSpanMatcher | None = None,
+    nfkc_spellings: frozenset[str] = frozenset(),
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
@@ -1813,7 +1825,7 @@ def prepare_protected_terms(
                 categories=categories,
                 reference_only=reference_only,
                 allow_plural_inflection=allow_plural_inflection,
-                nfkc_spelling_sources=frozenset(),
+                nfkc_spellings=nfkc_spellings,
                 matcher=matcher,
             )
 
@@ -1828,7 +1840,7 @@ def prepare_protected_terms(
             categories=categories,
             reference_only=reference_only,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=frozenset(),
+            nfkc_spellings=nfkc_spellings,
             matcher=matcher,
         )
 
@@ -1850,7 +1862,7 @@ def prepare_protected_terms(
             reference_only=reference_only,
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=frozenset(),
+            nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix,
             placeholder_offset=len(locks),
             segment_index=segment_index,

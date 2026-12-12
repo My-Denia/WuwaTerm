@@ -10,6 +10,22 @@ does not distribute generated game data or generated SQLite databases.
   only fed it: they only served the offline evaluation scripts retired in #415
   and had no production caller; `RequestIdentity` and the translation cache key
   carry the production identity now.
+
+- Middle-dot spellings and a lowercase leading article no longer miss in term
+  matching. The pure NFKC spelling keeps matching, and a surface that stores
+  `·` also matches the same string written with `・` or halfwidth `･`, once
+  for the raw surface and once for its NFKC spelling; plain translation,
+  protected HTML translation and review-v2's source side all read those
+  spellings, each admitted on its own. Review also accepts `the Black Shores`
+  for an official `The Black Shores`. The submitted text is never rewritten
+  and exclusion and ambiguity rules are unchanged. The matcher label moves to
+  `wuwaterm-cjk-matcher-v14` with the
+  `v12` matcher inputs, because a request can now give a different prompt and
+  report: stored `v12` resolution contexts and saved manuscript results go
+  stale and are re-reviewed, and translation cache keys change with the
+  revision. `v13` stays with the parallel speaker-label change, so the two
+  candidates never share a cache identity.
+
 - Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
   `paragraph_repair_enabled`: no production path ever set either to false, so
   the regroup and repair paths now always run when their other conditions hold
