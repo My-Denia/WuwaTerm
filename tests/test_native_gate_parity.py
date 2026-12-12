@@ -87,21 +87,6 @@ def test_native_gate_matches_python_selection() -> None:
                     assert got == expected, (text, nfkc, include_plural, allow_plural)
 
 
-def test_native_batch_matches_python_per_item() -> None:
-    gate = _native_gate()
-    python_matcher = TermSpanMatcher.build(LOCKABLE)
-    native_matcher = TermSpanMatcher.build(
-        LOCKABLE,
-        native_factory=lambda patterns: build_gated_matcher(patterns, gate),
-    )
-    items = [(text, "前" + text + "后", 1) for text in TEXTS]
-    expected = [
-        python_matcher.select_spans(text, context, offset)
-        for text, context, offset in items
-    ]
-    assert native_matcher.select_spans_batch(items) == expected
-
-
 def test_native_lexicon_helpers_match_python() -> None:
     gate = _native_gate()
     for text in TEXTS:

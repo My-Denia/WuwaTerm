@@ -1113,7 +1113,6 @@ def run_benchmark(
     bulk_nat_ac_ms: float | None = None
     bulk_nat_direct_ms: float | None = None
     bulk_nat_e2e_ms: float | None = None
-    bulk_nat_batch_ms: float | None = None
     if native_scanner is not None:
         t0 = time.perf_counter()
         nat_bulk_raw_hits = sum(
@@ -1138,15 +1137,6 @@ def run_benchmark(
         )
         bulk_nat_e2e_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-        # One PyO3 call for the whole corpus: the batch entry point. The
-        # caller already holds the segments, so only the call is timed.
-        batch_items = [(line, line, 0) for line in bulk_lines]
-        t0 = time.perf_counter()
-        batch_rows = native_matcher.select_spans_batch(batch_items)
-        bulk_nat_batch_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        if sum(len(row) for row in batch_rows) != py_bulk_gated_hits:
-            raise AssertionError("Bulk batch hit mismatch")
-
         if nat_bulk_gated_hits != py_bulk_gated_hits:
             raise AssertionError(
                 f"Bulk gated hit mismatch: py={py_bulk_gated_hits} nat={nat_bulk_gated_hits}"
@@ -1163,7 +1153,6 @@ def run_benchmark(
         "native_ac_scan_ms": bulk_nat_ac_ms,
         "native_direct_ac_scan_ms": bulk_nat_direct_ms,
         "native_with_py_gates_ms": bulk_nat_e2e_ms,
-        "native_batch_e2e_ms": bulk_nat_batch_ms,
         "speedup_native_ac_vs_py_ac": (
             round(bulk_py_ac_ms / bulk_nat_ac_ms, 2)
             if bulk_nat_ac_ms is not None and bulk_nat_ac_ms > 0
@@ -1177,11 +1166,6 @@ def run_benchmark(
         "speedup_native_e2e_vs_py_e2e": (
             round(bulk_py_e2e_ms / bulk_nat_e2e_ms, 2)
             if bulk_nat_e2e_ms is not None and bulk_nat_e2e_ms > 0
-            else None
-        ),
-        "speedup_native_batch_vs_py_e2e": (
-            round(bulk_py_e2e_ms / bulk_nat_batch_ms, 2)
-            if bulk_nat_batch_ms is not None and bulk_nat_batch_ms > 0
             else None
         ),
     }
@@ -1317,11 +1301,6 @@ def _headline_rows(report: dict[str, Any]) -> list[tuple[str, float | None, floa
                 f"bulk gated E2E ({bk['line_count']} lines)",
                 bk["python_select_term_spans_ms"],
                 bk["native_with_py_gates_ms"],
-            ),
-            (
-                f"bulk gated E2E batch API ({bk['line_count']} lines)",
-                bk["python_select_term_spans_ms"],
-                bk["native_batch_e2e_ms"],
             ),
         ]
     )

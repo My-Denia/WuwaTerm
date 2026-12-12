@@ -197,13 +197,6 @@ pub struct SelectedSpan {
     pub source: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct BatchItem<'a> {
-    pub text: &'a str,
-    pub context_text: &'a str,
-    pub context_offset: usize,
-}
-
 fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
     ranges
         .binary_search_by(|&(lo, hi)| {
@@ -618,25 +611,5 @@ impl GatedMatcher {
         selected
     }
 
-    pub fn select_spans_batch(
-        &self,
-        items: &[BatchItem<'_>],
-        allow_plural_inflection: bool,
-        want_nfkc: bool,
-        nfkc_filter: Option<&HashSet<String>>,
-    ) -> Vec<Vec<SelectedSpan>> {
-        items
-            .iter()
-            .map(|item| {
-                self.select_spans(
-                    item.text,
-                    item.context_text,
-                    item.context_offset,
-                    allow_plural_inflection,
-                    want_nfkc,
-                    nfkc_filter,
-                )
-            })
-            .collect()
-    }
+
 }

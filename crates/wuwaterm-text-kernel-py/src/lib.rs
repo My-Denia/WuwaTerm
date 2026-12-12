@@ -5,11 +5,10 @@ use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString};
 use wuwaterm_text_kernel::KERNEL_VERSION;
 use wuwaterm_text_kernel::gating::{
-    BatchItem, GatePattern, GateResources, GatedMatcher, Lexicon, SelectedSpan,
+    GatePattern, GateResources, GatedMatcher, Lexicon, SelectedSpan,
 };
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
@@ -526,37 +525,7 @@ impl GatedTermMatcher {
         selected_rows(spans)
     }
 
-    #[pyo3(signature = (texts, allow_plural_inflection, want_nfkc, nfkc_filter = None))]
-    fn select_spans_batch(
-        &self,
-        py: Python<'_>,
-        texts: Vec<PyBackedStr>,
-        allow_plural_inflection: bool,
-        want_nfkc: bool,
-        nfkc_filter: Option<HashSet<String>>,
-    ) -> Vec<Vec<SelectedRow>> {
-        let batch: Vec<BatchItem<'_>> = texts
-            .iter()
-            .map(|text| {
-                let borrowed: &str = text;
-                BatchItem {
-                    text: borrowed,
-                    context_text: borrowed,
-                    context_offset: 0,
-                }
-            })
-            .collect();
-        let filter = nfkc_filter;
-        let rows = py.allow_threads(|| {
-            self.inner.select_spans_batch(
-                &batch,
-                allow_plural_inflection,
-                want_nfkc,
-                filter.as_ref(),
-            )
-        });
-        rows.into_iter().map(selected_rows).collect()
-    }
+
 }
 
 #[pymodule]
