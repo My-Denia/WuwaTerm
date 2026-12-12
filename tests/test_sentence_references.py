@@ -871,14 +871,21 @@ def test_restore_rejection_carries_its_detail_and_logs_no_source_text(
 
 
 def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
-    # Protected segments are not normalized, but they consult the same NFKC
-    # spelling channel as plain text, so the stored "·" surface still mentions
-    # where the submitted HTML carries "・".
+    # Protected segments are not normalized, but they consult the same spelling
+    # channel as plain text: the pure NFKC candidate stays, and a stored "·"
+    # surface also mentions U+30FB "・" or halfwidth U+FF65 "･" in both its
+    # raw and NFKC spellings. Plain text is NFKC-prepared, so only the raw
+    # paths can show the halfwidth dot.
     translator = _service(
         tmp_path,
         (
             _record("异相·巡霄枪卫", "Phantom: Skywatch Lancer", category="echo"),
             _record("巡霄枪卫", "Skywatch Lancer", category="echo"),
+            _record(
+                "梦魇·绿熔蜥（稚形）",
+                "Nightmare: Baby Viridblaze Saurian",
+                category="echo",
+            ),
         ),
     )
     protected = ProtectedText(
@@ -890,3 +897,25 @@ def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
     )
     assert [ref.source for ref in locked.references] == ["异相·巡霄枪卫"]
     assert locked.references[0].occurrences[0].matched_text == "异相・巡霄枪卫"
+
+    # Fullwidth parentheses fold under NFKC, so prepared text carries the
+    # ASCII form; adding the dot writings must not lose that pure candidate.
+    surface = "梦魇·绿熔蜥（稚形）"
+    plain = translator._lock_terms_with_references(
+        translator.prepare_text(f"击败{surface}。"),
+        to_chinese=False,
+        allow_nfkc_spelling=True,
+    )
+    assert [ref.source for ref in plain.references] == [surface]
+
+    for dot in ("\u30fb", "\uff65"):
+        raw = surface.replace("\u00b7", dot)
+        protected = ProtectedText(
+            ("", raw, ""),
+            (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+        )
+        locked = translator._lock_protected_terms_with_references(
+            protected, to_chinese=False
+        )
+        assert [ref.source for ref in locked.references] == [surface]
+        assert locked.references[0].occurrences[0].matched_text == raw

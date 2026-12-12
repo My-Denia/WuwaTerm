@@ -12,12 +12,14 @@ does not distribute generated game data or generated SQLite databases.
   carry the production identity now.
 
 - Middle-dot spellings and a lowercase leading article no longer miss in term
-  matching. The NFKC spelling channel maps the dictionary's `·` onto the
-  NFKC-stable `・` (covering `・` and halfwidth `･`), and plain translation,
-  protected HTML translation and review-v2's source side all read it; review
-  also accepts `the Black Shores` for an official `The Black Shores`. The
-  submitted text is never rewritten and exclusion and ambiguity rules are
-  unchanged. The matcher label moves to `wuwaterm-cjk-matcher-v14` with the
+  matching. The pure NFKC spelling keeps matching, and a surface that stores
+  `·` also matches the same string written with `・` or halfwidth `･`, once
+  for the raw surface and once for its NFKC spelling; plain translation,
+  protected HTML translation and review-v2's source side all read those
+  spellings, each admitted on its own. Review also accepts `the Black Shores`
+  for an official `The Black Shores`. The submitted text is never rewritten
+  and exclusion and ambiguity rules are unchanged. The matcher label moves to
+  `wuwaterm-cjk-matcher-v14` with the
   `v12` matcher inputs, because a request can now give a different prompt and
   report: stored `v12` resolution contexts and saved manuscript results go
   stale and are re-reviewed, and translation cache keys change with the

@@ -353,11 +353,11 @@ same inflected spellings instead of two drifting copies.
 `term_matching` owns dictionary-surface admission and non-overlapping span
 selection. The builder uses it directly with exact matching for both corpus
 measurements. Prepared plain and protected translation and `review-v2`'s
-source side can opt into the existing admissible NFKC spellings. The same
-module indexes the established rows' case-folded English spellings (plus the
-bounded plural from `english_plural`) for the `en->zh` reference channel, so a
-request looks up its own word sequences instead of the runtime doubling its
-Aho-Corasick matcher. `term_preparation` uses those spans and the supplied dictionary
+source side can opt into the existing admissible NFKC and middle-dot
+spellings. The same module indexes the established rows' case-folded English
+spellings (plus the bounded plural from `english_plural`) for the `en->zh`
+reference channel, so a request looks up its own word sequences instead of the
+runtime doubling its Aho-Corasick matcher. `term_preparation` uses those spans and the supplied dictionary
 snapshot to choose locks, contextual references or unchanged text, then merges
 visible segments in order with one placeholder namespace. `sentence` retains
 the database snapshots, model calls and restoration.

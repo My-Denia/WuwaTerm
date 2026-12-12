@@ -1,8 +1,8 @@
 """Pure dictionary-surface admission and term span selection.
 
 The builder and sentence translation use the same exact default. Prepared
-plain and protected translation and review-v2's source side may opt into its
-existing unambiguous NFKC spellings.
+plain and protected translation and review-v2's source side may opt into the
+admissible NFKC and middle-dot spellings of a dictionary surface.
 """
 
 from __future__ import annotations
@@ -107,82 +107,100 @@ def is_eligible_lockable(source: str, official: tuple[str, str, str]) -> bool:
     )
 
 
-_KATAKANA_MIDDLE_DOT = "\u30fb"
-_HALFWIDTH_MIDDLE_DOT = "\uff65"
+_MIDDLE_DOTS = ("\u00b7", "\u30fb", "\uff65")
 
 
 def _nfkc_spelling(source: str) -> str:
-    """Return the prepared-text spelling of a dictionary surface.
+    """Return the pure NFKC spelling of a dictionary surface.
 
-    That is its NFKC form with the stored ``·`` written as ``・``.
     ``normalize_text`` also removes every space and casefolds, which would
     compare different text. Prepared input keeps its spacing and case, so only
-    the NFKC step describes how a raw surface can occur there.
-
-    NFKC folds the halfwidth middle dot into ``・`` but leaves both ``・`` and
-    the dictionary's ``·`` alone, so a surface stored with ``·`` never occurs
-    in text that spells the same separator ``・``. Mapping the stored dot onto
-    the NFKC-stable form makes one spelling cover all three dots.
+    the NFKC step describes how a raw surface can occur there: fullwidth
+    punctuation, compatibility ideographs and other ``NFKC`` folds are the
+    original channel this spelling has always carried.
     """
-    spelling = unicodedata.normalize("NFKC", source)
-    return spelling.replace("\u00b7", _KATAKANA_MIDDLE_DOT)
+    return unicodedata.normalize("NFKC", source)
 
 
-def nfkc_spellings(source: str) -> tuple[str, ...]:
-    """Return the spellings the NFKC channel may additionally locate.
+def _written_with_dot(spelling: str, dot: str) -> str:
+    """Return ``spelling`` with every middle dot written as ``dot``."""
+    for existing in _MIDDLE_DOTS:
+        spelling = spelling.replace(existing, dot)
+    return spelling
 
-    NFKC-prepared text only ever carries ``・``, but review reads the raw
-    submitted source, where the halfwidth dot can survive; the halfwidth
-    variant keeps that path equivalent without touching either text.
+
+def spelling_candidates(source: str) -> tuple[str, ...]:
+    """Return the spellings beside the exact surface that the channel locates.
+
+    The pure NFKC spelling is the original prepared-text channel and stays
+    first. A surface that stores a middle dot also adds the same string
+    written with ``・`` and halfwidth ``･``, for both the raw surface and its
+    NFKC spelling: prepared text folds ``･`` into ``・``, while protected and
+    reviewed text stay raw and may carry any of the three. Each base string is rewritten once per dot, never combined, so a
+    surface yields at most five candidates.
     """
-    spelling = _nfkc_spelling(source)
-    if not spelling or spelling == source:
-        return ()
-    if _KATAKANA_MIDDLE_DOT in spelling:
-        return (spelling, spelling.replace(_KATAKANA_MIDDLE_DOT, _HALFWIDTH_MIDDLE_DOT))
-    return (spelling,)
+    prepared = _nfkc_spelling(source)
+    bases = (prepared,) if prepared == source else (prepared, source)
+    candidates: list[str] = []
+    for base in bases:
+        writings = (
+            [_written_with_dot(base, dot) for dot in _MIDDLE_DOTS]
+            if any(dot in base for dot in _MIDDLE_DOTS)
+            else [base]
+        )
+        for spelling in writings:
+            if spelling not in candidates:
+                candidates.append(spelling)
+    return tuple(spelling for spelling in candidates if spelling != source)
 
 
-def admissible_nfkc_sources(
+def admissible_nfkc_spellings(
     sources: dict[str, tuple[str, str, str]],
     variants: list[tuple[str, tuple[str, str, str]]],
     excluded: frozenset[str],
 ) -> frozenset[str]:
-    """Return raw surfaces whose prepared spelling is safe to compare too.
+    """Return every spelling the runtime may locate beside the exact surfaces.
 
-    Prepared text is NFKC while dictionary surfaces are stored raw, so
-    a surface such as ``镜锁妄世，心照红尘`` never occurs in prepared text. The
-    runtime may additionally locate its prepared spelling
-    (``_nfkc_spelling``), but only when that spelling is unambiguous and not
-    excluded:
+    Prepared text is NFKC while dictionary surfaces are stored raw, so a
+    surface such as ``镜锁妄世，心照红尘`` never occurs in prepared text, and a
+    surface stored with ``·`` never occurs where the text writes ``・`` or
+    ``･``. ``spelling_candidates`` closes both gaps. Each candidate is
+    admitted on its own spelling, never through the surface that produced it:
 
-    - neither the raw surface nor the spelling is excluded, so a spelling
-      change cannot bypass either exclusion metadata key;
-    - every surface that already owns the spelling (another raw surface or a
-      synthesized case variant) restores the same official pair. A
-      different-official collision keeps the original exact behavior and
-      adds no candidate instead of choosing a new winner by iteration order.
+    - neither the surface nor the spelling is excluded, so a spelling change
+      cannot bypass either exclusion metadata key;
+    - the spelling restores exactly one official pair: every surface that
+      offers it, any exact surface it spells and any synthesized case
+      variant it equals restore the same pair. A different-official
+      collision adds no candidate instead of choosing a new winner by
+      iteration order, and it blocks only the colliding spelling: the same
+      surface keeps its other spellings.
 
     The runtime's prepared plain-text and protected paths and review-v2's
     source side consult this set; the selector's default and the builder's
     corpus measurement keep exact matching.
     """
-    spellings = {source: _nfkc_spelling(source) for source in sources}
-    changed = {source for source, spelling in spellings.items() if spelling != source}
-    if not changed:
-        return frozenset()
+    # Only candidate spellings are indexed; an exact surface is looked up when
+    # a candidate spells it, so the map stays the size of the changed surfaces
+    # rather than the whole dictionary.
     owners: dict[str, set[tuple[str, str]]] = {}
+    offered: set[str] = set()
     for source, official in sources.items():
-        owners.setdefault(spellings[source], set()).add((official[0], official[1]))
+        pair = (official[0], official[1])
+        for spelling in spelling_candidates(source):
+            owners.setdefault(spelling, set()).add(pair)
+            if source not in excluded:
+                offered.add(spelling)
     for surface, official in variants:
         owners.setdefault(surface, set()).add((official[0], official[1]))
     admitted: set[str] = set()
-    for source in changed:
-        spelling = spellings[source]
-        if not spelling or source in excluded or spelling in excluded:
-            continue
-        if len(owners.get(spelling, ())) == 1:
-            admitted.add(source)
+    for spelling in offered:
+        pairs = owners[spelling]
+        exact = sources.get(spelling)
+        if exact is not None:
+            pairs = pairs | {(exact[0], exact[1])}
+        if len(pairs) == 1 and spelling not in excluded:
+            admitted.add(spelling)
     return frozenset(admitted)
 
 
@@ -297,8 +315,8 @@ def _matched_span_ok(
     bit-identical.
 
     ``spelling`` is the matched text: for an exact surface it equals the
-    dictionary surface; for the runtime's NFKC comparison candidate it is the
-    prepared spelling, so the span length, ASCII edges and single-character
+    dictionary surface; for a candidate it is the NFKC or middle-dot writing
+    actually present, so the span length, ASCII edges and single-character
     context all follow the text that is actually present.
     """
     return (
@@ -330,7 +348,7 @@ _EMPTY_CHILDREN: dict[str, int] = {}
 
 # (kind, order, match_len, span_source, official, gate_text)
 # - EXACT:  span_source == surface, gate_text == surface
-# - NFKC:   span_source == raw surface, gate_text == NFKC spelling
+# - NFKC:   span_source == raw surface, gate_text == candidate spelling
 # - PLURAL: span_source == inflected surface, gate_text == base surface
 _ACPattern = tuple[int, int, int, str, tuple[str, str], str]
 
@@ -471,7 +489,7 @@ class TermSpanMatcher:
     __slots__ = (
         "_automaton",
         "lockable",
-        "nfkc_spelling_sources",
+        "nfkc_spellings",
         "include_plural",
         "pattern_count",
         "state_count",
@@ -481,12 +499,12 @@ class TermSpanMatcher:
         self,
         *,
         lockable: tuple[tuple[str, tuple[str, str]], ...],
-        nfkc_spelling_sources: frozenset[str],
+        nfkc_spellings: frozenset[str],
         include_plural: bool,
         automaton: AhoCorasickAutomaton[_ACPattern],
     ) -> None:
         self.lockable = lockable
-        self.nfkc_spelling_sources = nfkc_spelling_sources
+        self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
         self._automaton = automaton
         self.pattern_count = automaton.pattern_count
@@ -497,7 +515,7 @@ class TermSpanMatcher:
         cls,
         lockable: tuple[tuple[str, tuple[str, str]], ...],
         *,
-        nfkc_spelling_sources: frozenset[str] = frozenset(),
+        nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
     ) -> TermSpanMatcher:
         patterns: list[tuple[str, _ACPattern]] = []
@@ -511,11 +529,11 @@ class TermSpanMatcher:
                     )
                 )
 
-        if nfkc_spelling_sources:
+        if nfkc_spellings:
             for order, (source, official) in enumerate(lockable):
-                if source not in nfkc_spelling_sources:
-                    continue
-                for spelling in nfkc_spellings(source):
+                for spelling in spelling_candidates(source):
+                    if spelling not in nfkc_spellings:
+                        continue
                     patterns.append(
                         (
                             spelling,
@@ -543,7 +561,7 @@ class TermSpanMatcher:
 
         return cls(
             lockable=lockable,
-            nfkc_spelling_sources=nfkc_spelling_sources,
+            nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
             automaton=AhoCorasickAutomaton.build(patterns),
         )
@@ -552,18 +570,18 @@ class TermSpanMatcher:
         self,
         *,
         allow_plural_inflection: bool,
-        nfkc_spelling_sources: frozenset[str],
+        nfkc_spellings: frozenset[str],
     ) -> bool:
         if allow_plural_inflection and not self.include_plural:
             return False
-        if not nfkc_spelling_sources:
+        if not nfkc_spellings:
             return True
         if (
-            nfkc_spelling_sources is self.nfkc_spelling_sources
-            or nfkc_spelling_sources == self.nfkc_spelling_sources
+            nfkc_spellings is self.nfkc_spellings
+            or nfkc_spellings == self.nfkc_spellings
         ):
             return True
-        return nfkc_spelling_sources <= self.nfkc_spelling_sources
+        return nfkc_spellings <= self.nfkc_spellings
 
     def select_spans(
         self,
@@ -572,15 +590,15 @@ class TermSpanMatcher:
         context_offset: int,
         *,
         allow_plural_inflection: bool = False,
-        nfkc_spelling_sources: frozenset[str] = frozenset(),
+        nfkc_spellings: frozenset[str] = frozenset(),
     ) -> list[TermSpan]:
         if not text or self.pattern_count == 0:
             return []
 
-        want_nfkc = bool(nfkc_spelling_sources)
+        want_nfkc = bool(nfkc_spellings)
         nfkc_filter = want_nfkc and (
-            nfkc_spelling_sources is not self.nfkc_spelling_sources
-            and nfkc_spelling_sources != self.nfkc_spelling_sources
+            nfkc_spellings is not self.nfkc_spellings
+            and nfkc_spellings != self.nfkc_spellings
         )
         want_plural = allow_plural_inflection
 
@@ -597,7 +615,7 @@ class TermSpanMatcher:
                 elif kind == _KIND_NFKC:
                     if want_nfkc and (
                         not nfkc_filter
-                        or span_source in nfkc_spelling_sources
+                        or gate_text in nfkc_spellings
                     ):
                         nfkc_hits.append(
                             (
@@ -734,10 +752,10 @@ def _get_or_build_matcher(
     lockable: tuple[tuple[str, tuple[str, str]], ...],
     *,
     allow_plural_inflection: bool,
-    nfkc_spelling_sources: frozenset[str],
+    nfkc_spellings: frozenset[str],
 ) -> TermSpanMatcher:
     lockable_id = id(lockable)
-    exact_key = (lockable_id, nfkc_spelling_sources, allow_plural_inflection)
+    exact_key = (lockable_id, nfkc_spellings, allow_plural_inflection)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(exact_key)
         if cached is not None and cached.lockable is lockable:
@@ -751,7 +769,7 @@ def _get_or_build_matcher(
                 and candidate.lockable is lockable
                 and candidate.can_serve(
                     allow_plural_inflection=allow_plural_inflection,
-                    nfkc_spelling_sources=nfkc_spelling_sources,
+                    nfkc_spellings=nfkc_spellings,
                 )
             ):
                 _MATCHER_CACHE.move_to_end(key)
@@ -759,7 +777,7 @@ def _get_or_build_matcher(
 
     built = TermSpanMatcher.build(
         lockable,
-        nfkc_spelling_sources=nfkc_spelling_sources,
+        nfkc_spellings=nfkc_spellings,
         include_plural=allow_plural_inflection,
     )
     with _MATCHER_CACHE_LOCK:
@@ -777,7 +795,7 @@ def select_term_spans(
     context_offset: int,
     *,
     allow_plural_inflection: bool = False,
-    nfkc_spelling_sources: frozenset[str] = frozenset(),
+    nfkc_spellings: frozenset[str] = frozenset(),
     matcher: TermSpanMatcher | None = None,
 ) -> list[TermSpan]:
     """Return the term spans ``text`` locks, ordered by start position.
@@ -794,13 +812,13 @@ def select_term_spans(
     is Chinese; every other caller (public ``lock_terms``, the builder's
     exclusion mining) keeps exact current behavior.
 
-    ``nfkc_spelling_sources`` is the runtime's explicit prepared-plain-text
-    opt-in, default empty: for each raw surface in the set, its pure NFKC
-    spelling is also located when that spelling differs, and the span covers
-    the actual matched text while keeping the raw dictionary surface. The
-    runtime supplies only surfaces whose spelling is unambiguous and not
-    excluded; the builder measurement, protected text and every other caller
-    stay exact.
+    ``nfkc_spellings`` is the runtime's explicit prepared-text opt-in,
+    default empty: it holds admissible spellings, not surfaces. Each lockable
+    surface contributes its :func:`spelling_candidates` that appear in the
+    set, so the span covers the actual matched text while keeping the raw
+    dictionary surface. The runtime supplies only spellings that are
+    unambiguous and not excluded, decided on the spelling itself;
+    the builder measurement and every other caller stay exact.
 
     ``matcher`` optionally supplies a pre-compiled :class:`TermSpanMatcher`
     owned by the caller's immutable dictionary snapshot, avoiding repeated
@@ -813,12 +831,12 @@ def select_term_spans(
         if matcher is not None
         and matcher.can_serve(
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=nfkc_spelling_sources,
+            nfkc_spellings=nfkc_spellings,
         )
         else _get_or_build_matcher(
             lockable,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spelling_sources=nfkc_spelling_sources,
+            nfkc_spellings=nfkc_spellings,
         )
     )
     return active.select_spans(
@@ -826,7 +844,7 @@ def select_term_spans(
         context_text,
         context_offset,
         allow_plural_inflection=allow_plural_inflection,
-        nfkc_spelling_sources=nfkc_spelling_sources,
+        nfkc_spellings=nfkc_spellings,
     )
 
 

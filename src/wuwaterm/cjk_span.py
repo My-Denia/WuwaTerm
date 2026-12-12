@@ -147,17 +147,19 @@ freshness rule and are re-reviewed.
 
 wuwaterm-cjk-matcher-v14 changes no input to the CJK matcher itself: the
 lexicon slice, the single-character name sets and the boundary functions are
-the v12 ones. Dictionary-surface admission moves instead. The prepared-text
-NFKC channel spells a stored ``·`` as ``・``, so a surface such as
-``异相·巡霄枪卫`` is referenced where the submitted text writes ``・`` or
-halfwidth ``･``; plain translation, protected HTML translation and review-v2's
-source side all read that channel. review-v2 also accepts a lowercase leading
-``the`` for an official form beginning with ``The ``. The same request can now
-give a different prompt and a different report, so stored v12 resolution
-contexts and saved manuscript segment results go stale by the existing
-freshness rule and are re-reviewed, and translation cache keys change with the
-revision. ``v13`` is reserved by the parallel speaker-label admission change,
-so the two changes never share a cache identity.
+the v12 ones. Dictionary-surface admission moves instead. A surface keeps its
+pure NFKC spelling, and a surface that stores ``·`` also adds that same string
+written with ``・`` or halfwidth ``･``, once for the raw surface and once for
+its NFKC spelling; each spelling is admitted on its own, so an excluded or
+differently-owned one adds nothing while the surface keeps the others. Plain
+translation, protected HTML translation and review-v2's source side all read
+that set. review-v2 also accepts a lowercase leading ``the`` for an official
+form beginning with ``The ``. The same request can now give a different
+prompt and a different report, so stored v12 resolution contexts and saved
+manuscript segment results go stale by the existing freshness rule and are
+re-reviewed, and translation cache keys change with the revision. ``v13`` is
+reserved by the parallel speaker-label admission change, so the two changes
+never share a cache identity.
 """
 
 from __future__ import annotations

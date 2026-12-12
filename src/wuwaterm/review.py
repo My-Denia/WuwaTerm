@@ -48,9 +48,9 @@ from .single_char_context import (
 from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_matching import (
     AhoCorasickAutomaton,
-    admissible_nfkc_sources,
+    admissible_nfkc_spellings,
     exact_lockable_source_records,
-    nfkc_spellings,
+    spelling_candidates,
 )
 from .text_spans import (
     WHITESPACE as WHITESPACE,
@@ -518,10 +518,10 @@ class _ReviewIndex:
         )
         patterns: list[tuple[str, _ReviewACPattern]] = []
         single_char: list[tuple[int, str, str]] = []
-        # The plain translation path's ambiguity rule over the same rows;
-        # review passes no case variants and applies its own per-request
-        # exclusions at collection.
-        nfkc_sources = admissible_nfkc_sources(
+        # Every candidate spelling is admitted on its own, by the same rule
+        # plain translation uses; review passes no case variants and applies
+        # its own per-request exclusions at collection.
+        nfkc_spellings = admissible_nfkc_spellings(
             exact_lockable_source_records(entries), [], frozenset()
         )
 
@@ -529,20 +529,21 @@ class _ReviewIndex:
             patterns.append(
                 (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
             )
-            if surface in nfkc_sources:
-                for spelling in nfkc_spellings(surface):
-                    patterns.append(
+            for spelling in spelling_candidates(surface):
+                if spelling not in nfkc_spellings:
+                    continue
+                patterns.append(
+                    (
+                        spelling,
                         (
+                            _REVIEW_AC_NFKC,
+                            order,
+                            len(spelling),
+                            surface,
                             spelling,
-                            (
-                                _REVIEW_AC_NFKC,
-                                order,
-                                len(spelling),
-                                surface,
-                                spelling,
-                            ),
-                        )
+                        ),
                     )
+                )
             if len(surface) == 1 and _is_cjk_character(surface):
                 winner = _winning_entry(surface_entries)
                 if surface == winner.zh and winner.category == "resonator":
@@ -596,7 +597,11 @@ class _ReviewIndex:
                 if kind == _REVIEW_AC_EXACT:
                     exact_hits.append((end - length, end, order, surface))
                 elif kind == _REVIEW_AC_NFKC:
-                    if allow_nfkc_spelling and matched not in excluded_sources:
+                    if (
+                        allow_nfkc_spelling
+                        and matched not in excluded_sources
+                        and surface not in excluded_sources
+                    ):
                         variant_hits.append(
                             (end - length, end, order, surface, matched)
                         )
