@@ -180,25 +180,39 @@ def kernel_backend(*, prefer_native: bool = True) -> str:
     return "python"
 
 
+_LATIN_TABLE_UNICODE_VERSION = "15.0.0"
+
+
 def latin_word_ranges() -> list[tuple[int, int]]:
-    """Return the runtime's ``_is_latin_word_char`` ranges as sorted intervals."""
+    """Return the runtime's ``_is_latin_word_char`` ranges as sorted intervals.
+
+    The table is pinned to Unicode 15.0. On that database (or an older one)
+    only the pinned ranges need checking, which is cheap. A newer database may
+    have added Latin letters outside them, so it gets one exact scan.
+    """
     global _latin_word_ranges_cache
     if _latin_word_ranges_cache is not None:
         return _latin_word_ranges_cache
-    ranges: list[list[int]] = []
-    for lo, hi in _LATIN_WORD_RANGES:
-        for cp in range(lo, hi + 1):
+    if unicodedata.unidata_version == _LATIN_TABLE_UNICODE_VERSION:
+        found = set()
+        for lo, hi in _LATIN_WORD_RANGES:
+            for cp in range(lo, hi + 1):
+                ch = chr(cp)
+                if unicodedata.category(ch) == "Cn":
+                    continue
+                if (ch.isascii() and ch.isalnum()) or (
+                    ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
+                ):
+                    found.add(cp)
+    else:
+        found = set()
+        for cp in range(0x110000):
             ch = chr(cp)
-            if unicodedata.category(ch) == "Cn":
-                continue
             if (ch.isascii() and ch.isalnum()) or (
                 ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
             ):
-                if ranges and cp == ranges[-1][1] + 1:
-                    ranges[-1][1] = cp
-                else:
-                    ranges.append([cp, cp])
-    _latin_word_ranges_cache = [(lo, hi) for lo, hi in ranges]
+                found.add(cp)
+    _latin_word_ranges_cache = compress_ranges(found)
     return _latin_word_ranges_cache
 
 
