@@ -157,6 +157,10 @@ install) and has its own CI job. On CI the entry point is what the
 `pytest (py3.x)` jobs run; the list is for reading, and for reproducing a red
 job.
 
+Additional CI gates outside `scripts/validate.py`:
+
+- **Rust text kernel (`.github/workflows/rust-text-kernel.yml`)**: the Cargo unit tests, the `wasm32-unknown-unknown` build with its Node.js contract tests, the PyO3 wheel build on Python 3.11 and 3.12, the Python differential parity run, and the Python-vs-Rust benchmark. It runs when `crates/**` or the Python files it mirrors change.
+
 ```bash
 .venv/bin/python scripts/verify_db.py data/terms.candidate.db --profile arikatsu --require-free-text-exclusions --require-free-text-zh-exclusions
 .venv/bin/python scripts/verify_seed_terms.py data/terms.candidate.db --discrepancies goal-runs/wuwaterm-v2-translator/seed-discrepancies.json

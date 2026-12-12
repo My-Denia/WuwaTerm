@@ -47,3 +47,6 @@ $RECYCLE.BIN/
 
 # Immutable Web checkout used by cross-repository contract CI.
 /web/
+
+# Native wheel build output.
+/dist/

@@ -11,9 +11,9 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict, deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
@@ -488,6 +488,7 @@ class TermSpanMatcher:
 
     __slots__ = (
         "_automaton",
+        "_native",
         "lockable",
         "nfkc_spellings",
         "include_plural",
@@ -502,13 +503,19 @@ class TermSpanMatcher:
         nfkc_spellings: frozenset[str],
         include_plural: bool,
         automaton: AhoCorasickAutomaton[_ACPattern],
+        native: Any = None,
     ) -> None:
         self.lockable = lockable
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
         self._automaton = automaton
-        self.pattern_count = automaton.pattern_count
-        self.state_count = automaton.state_count
+        self._native = native
+        self.pattern_count = (
+            int(native.pattern_count()) if native is not None else automaton.pattern_count
+        )
+        self.state_count = (
+            int(native.state_count()) if native is not None else automaton.state_count
+        )
 
     @classmethod
     def build(
@@ -517,6 +524,9 @@ class TermSpanMatcher:
         *,
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
+        native_factory: (
+            Callable[[list[tuple[str, _ACPattern]]], Any] | None
+        ) = None,
     ) -> TermSpanMatcher:
         patterns: list[tuple[str, _ACPattern]] = []
 
@@ -559,11 +569,21 @@ class TermSpanMatcher:
                         )
                     )
 
+        native = native_factory(patterns) if native_factory is not None else None
         return cls(
             lockable=lockable,
             nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
-            automaton=AhoCorasickAutomaton.build(patterns),
+            # The pure-Python automaton is only the fallback; building it
+            # beside a native matcher would pay twice for the same patterns.
+            automaton=(
+                AhoCorasickAutomaton.build(patterns)
+                if native is None
+                else AhoCorasickAutomaton(
+                    children=(), fail=(), outputs=(), pattern_count=0
+                )
+            ),
+            native=native,
         )
 
     def can_serve(
@@ -596,7 +616,33 @@ class TermSpanMatcher:
             return []
 
         want_nfkc = bool(nfkc_spellings)
-        nfkc_filter = want_nfkc and (
+        if self._native is not None:
+            nfkc_filter: set[str] | None = None
+            if (
+                want_nfkc
+                and nfkc_spellings is not self.nfkc_spellings
+                and nfkc_spellings != self.nfkc_spellings
+            ):
+                nfkc_filter = set(nfkc_spellings)
+            rows = self._native.select_spans(
+                text,
+                context_text,
+                context_offset,
+                allow_plural_inflection,
+                want_nfkc,
+                nfkc_filter,
+            )
+            return [
+                TermSpan(
+                    start=int(start),
+                    end=int(end),
+                    source=str(source),
+                    official=self.lockable[int(order)][1],
+                    order=int(order),
+                )
+                for start, end, order, source in rows
+            ]
+        filter_nfkc = want_nfkc and (
             nfkc_spellings is not self.nfkc_spellings
             and nfkc_spellings != self.nfkc_spellings
         )
@@ -614,7 +660,7 @@ class TermSpanMatcher:
                     )
                 elif kind == _KIND_NFKC:
                     if want_nfkc and (
-                        not nfkc_filter
+                        not filter_nfkc
                         or gate_text in nfkc_spellings
                     ):
                         nfkc_hits.append(
@@ -739,6 +785,7 @@ class TermSpanMatcher:
 
         selected.sort(key=lambda item: item.start)
         return selected
+
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()

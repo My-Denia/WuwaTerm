@@ -9,11 +9,13 @@ import os
 import sqlite3
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
+from .cjk_span import native_lexicon_gate
 from .constants import (
     CATEGORY_ORDER,
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
@@ -26,6 +28,7 @@ from .exclusion_metadata import (
 )
 from .fuzzy_index import FuzzyIndex, source_priority as _source_priority
 from .models import LookupCandidate, LookupResult, TermEntry
+from .native_gate import build_gated_matcher
 from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
@@ -48,6 +51,17 @@ from .term_matching import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _native_matcher_factory() -> (
+    Callable[[list[tuple[str, tuple[int, int, int, str, tuple[str, str], str]]]], Any]
+    | None
+):
+    """Return a factory that backs a TermSpanMatcher with the Rust gate, if available."""
+    gate = native_lexicon_gate()
+    if gate is None:
+        return None
+    return lambda patterns: build_gated_matcher(patterns, gate)
 
 
 def preferred_exact_entry(service: TermService, query: str) -> TermEntry | None:
@@ -226,6 +240,7 @@ class LockableSnapshot:
                         self.extended_lockable,
                         nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
+                        native_factory=_native_matcher_factory(),
                     )
                 )
             return self._extended_matcher_cache[0]
@@ -287,6 +302,7 @@ def build_lockable_snapshot(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,
         include_plural=True,
+        native_factory=_native_matcher_factory(),
     )
     eligible_keys = {source for source, _official in eligible_lockable}
     soft_sources = frozenset(candidates.keys() - eligible_keys) if candidates else frozenset()

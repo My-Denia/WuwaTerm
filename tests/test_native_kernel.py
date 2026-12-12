@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from wuwaterm import native_gate, native_kernel, segmentation, text_spans
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_PATH = ROOT / "contracts" / "segmentation-v1.json"
+
+
+def _load_fixture() -> dict[str, object]:
+    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+
+
+def test_python_fallback_matches_all_segmentation_v1_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+    native_kernel.reset_native_kernel_cache()
+
+    assert native_kernel.native_kernel_available() is False
+    assert native_kernel.kernel_backend() == "python"
+
+    fixture = _load_fixture()
+    limit = int(fixture["limit"])  # type: ignore[arg-type]
+
+    for case in fixture["segment_cases"]:  # type: ignore[attr-defined]
+        got = [s.to_dict() for s in native_kernel.segment_text(case["text"], limit)]
+        assert got == case["segments"], case["name"]
+
+    for case in fixture["pair_cases"]:  # type: ignore[attr-defined]
+        if "error" in case:
+            with pytest.raises(ValueError):
+                native_kernel.pair_segments(
+                    case["source"],
+                    case["target"],
+                    limit,
+                    alignments=case.get("alignments"),
+                )
+        else:
+            got = [
+                p.to_dict()
+                for p in native_kernel.pair_segments(
+                    case["source"],
+                    case["target"],
+                    limit,
+                    alignments=case.get("alignments"),
+                )
+            ]
+            assert got == case["pairs"], case["name"]
+
+
+def test_text_spans_and_utf16_coordinates_python_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+    native_kernel.reset_native_kernel_cache()
+
+    sample = "  1. First item. 3.7 和 3²．5。下一句。\n\n乙。  "
+    assert native_kernel.segment_core(sample, 0, len(sample)) == text_spans.segment_core(
+        sample, 0, len(sample)
+    )
+    assert native_kernel.paragraph_ranges(sample) == text_spans.paragraph_ranges(sample)
+    assert native_kernel.sentence_ranges(sample) == text_spans.sentence_ranges(sample)
+    assert native_kernel.sentence_ranges_v2(sample) == text_spans.sentence_ranges_v2(sample)
+    assert native_kernel.review_sentence_ranges_v2(
+        sample
+    ) == text_spans.review_sentence_ranges_v2(sample)
+
+    # Astral / surrogate UTF-16 roundtrip
+    astral = "🌊椿A🚀"
+    assert native_kernel.scalar_to_utf16(astral, 0) == 0
+    assert native_kernel.scalar_to_utf16(astral, 1) == 2
+    assert native_kernel.scalar_to_utf16(astral, 2) == 3
+    assert native_kernel.scalar_to_utf16(astral, 3) == 4
+    assert native_kernel.scalar_to_utf16(astral, 4) == 6
+    assert native_kernel.utf16_to_scalar(astral, 0) == 0
+    assert native_kernel.utf16_to_scalar(astral, 1) == 0
+    assert native_kernel.utf16_to_scalar(astral, 2) == 1
+    assert native_kernel.utf16_to_scalar(astral, 5) == 3
+    assert native_kernel.utf16_to_scalar(astral, 6) == 4
+
+    # ASCII fast path & bounds validation
+    assert native_kernel.scalar_to_utf16("hello", 3) == 3
+    assert native_kernel.utf16_to_scalar("hello", 99) == 5
+    with pytest.raises(ValueError):
+        native_kernel.scalar_to_utf16("hello", -1)
+    with pytest.raises(ValueError):
+        native_kernel.utf16_to_scalar("hello", -1)
+
+    for bad_limit in (0, -1, False):
+        with pytest.raises(ValueError, match="limit must be positive"):
+            native_kernel.segment_text("甲。", limit=bad_limit)
+        with pytest.raises(ValueError, match="limit must be positive"):
+            native_kernel.pair_segments("甲。", "A.", limit=bad_limit)
+
+
+def test_term_scanner_overlaps_priority_and_empty_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+    native_kernel.reset_native_kernel_cache()
+
+    surfaces = ["声骸", "声骸技能", "技能", "ab", "bab", ""]
+    scanner = native_kernel.TermScanner(surfaces)
+    assert scanner.backend == "python"
+    assert scanner.pattern_count == len([surface for surface in surfaces if surface])
+    assert scanner.state_count > 1
+
+    text = "🌊使用声骸技能ababa✨"
+    raw = sorted(scanner.find_all(text))
+    assert raw == [
+        (3, 5, 0),
+        (3, 7, 1),
+        (5, 7, 2),
+        (7, 9, 3),
+        (8, 11, 4),
+        (9, 11, 3),
+    ]
+    assert scanner.scan_and_select(text) == [(3, 7, 1), (8, 11, 4)]
+    assert scanner.find_all("") == []
+    assert native_kernel.TermScanner([]).find_all(text) == []
+
+
+def test_mismatched_native_digit_table_falls_back_to_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the native isdigit() table disagrees with the running runtime,
+    digit-dependent segmentation/spans must fall back to pure Python."""
+    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
+    native_kernel.reset_native_kernel_cache()
+
+    called_native: list[str] = []
+
+    def _boom(name: str):
+        def _fn(*_args, **_kwargs):
+            called_native.append(name)
+            raise AssertionError(f"native {name} should not run on mismatched Unicode runtime")
+
+        return _fn
+
+    def _disagreeing_isdigit(ch: str) -> bool:
+        # Claim the opposite of the running runtime for the Kawi probe, so the
+        # mismatch holds on Unicode 14, 15 and 16 runtimes alike.
+        if ch == "\U00011f50":
+            return not ch.isdigit()
+        return ch.isdigit()
+
+    fake_mod = SimpleNamespace(
+        is_py_isdigit=_disagreeing_isdigit,
+        sentence_ranges_v2=_boom("sentence_ranges_v2"),
+        review_sentence_ranges_v2=_boom("review_sentence_ranges_v2"),
+        segment_text=_boom("segment_text"),
+        pair_segments=_boom("pair_segments"),
+        scalar_to_utf16=lambda t, s: native_kernel.scalar_to_utf16(t, s, prefer_native=False),
+    )
+    monkeypatch.setattr(native_gate, "_native_module_cache", fake_mod)
+    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "14.0.0")
+    monkeypatch.setattr(native_gate, "_digit_parity_cache", None)
+
+    for sample in ("\U00011f50.1", "\U0001e4f0.1"):
+        assert len(sample) == 3
+        assert native_kernel.sentence_ranges_v2(sample) == text_spans.sentence_ranges_v2(sample)
+        assert native_kernel.review_sentence_ranges_v2(
+            sample
+        ) == text_spans.review_sentence_ranges_v2(sample)
+        assert native_kernel.segment_text(sample, limit=2) == segmentation.segment_text(
+            sample, limit=2
+        )
+        assert native_kernel.pair_segments(sample, sample, limit=2) == segmentation.pair_segments(
+            sample, sample, limit=2
+        )
+    assert called_native == []
+    # Non-isdigit operations still use native module normally.
+    assert native_kernel.scalar_to_utf16("🌊A", 1) == 2
+
+    native_kernel.reset_native_kernel_cache()
+
+
+def test_real_native_extension_parity_if_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When `_wuwaterm_text_kernel` is actually built & installed (e.g. in CI), verify 40/40 parity."""
+    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
+    native_kernel.reset_native_kernel_cache()
+    if not native_kernel.native_kernel_available():
+        pytest.skip("_wuwaterm_text_kernel native extension is not installed in this environment")
+
+    # The runtime Unicode delta (Python 3.11 is Unicode 14.0.0) is installed, so
+    # digit-dependent operations keep the native path instead of falling back.
+    assert native_kernel.kernel_backend() == "native"
+    assert native_kernel._load_digit_safe_native_module(prefer_native=True) is not None
+
+    fixture = _load_fixture()
+    limit = int(fixture["limit"])  # type: ignore[arg-type]
+
+    for case in fixture["segment_cases"]:  # type: ignore[attr-defined]
+        native_out = [s.to_dict() for s in native_kernel.segment_text(case["text"], limit)]
+        assert native_out == case["segments"], case["name"]
+
+    for case in fixture["pair_cases"]:  # type: ignore[attr-defined]
+        if "error" in case:
+            with pytest.raises(ValueError):
+                native_kernel.pair_segments(
+                    case["source"],
+                    case["target"],
+                    limit,
+                    alignments=case.get("alignments"),
+                )
+        else:
+            native_out = [
+                p.to_dict()
+                for p in native_kernel.pair_segments(
+                    case["source"],
+                    case["target"],
+                    limit,
+                    alignments=case.get("alignments"),
+                )
+            ]
+            assert native_out == case["pairs"], case["name"]
+
+    # Unicode 14.0 vs 15.0 regression: U+11F50 (Kawi) and U+1E4F0 (Nag Mundari) + ".1" at limit=2.
+    for sample in ("\U00011f50.1", "\U0001e4f0.1"):
+        assert len(sample) == 3
+        assert native_kernel.sentence_ranges_v2(sample) == text_spans.sentence_ranges_v2(sample)
+        assert native_kernel.review_sentence_ranges_v2(
+            sample
+        ) == text_spans.review_sentence_ranges_v2(sample)
+        assert native_kernel.segment_text(sample, limit=2) == segmentation.segment_text(
+            sample, limit=2
+        )
+        assert native_kernel.pair_segments(sample, sample, limit=2) == segmentation.pair_segments(
+            sample, sample, limit=2
+        )
+
+    surfaces = ["声骸", "声骸技能", "技能", "ab", "bab"]
+    native_scanner = native_kernel.TermScanner(surfaces, prefer_native=True)
+    py_scanner = native_kernel.TermScanner(surfaces, prefer_native=False)
+    assert native_scanner.backend == "native"
+    assert py_scanner.backend == "python"
+    sample = "🌊使用声骸技能ababa✨"
+    assert sorted(native_scanner.find_all(sample)) == sorted(py_scanner.find_all(sample))
+    assert native_scanner.scan_and_select(sample) == py_scanner.scan_and_select(sample)

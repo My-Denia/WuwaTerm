@@ -1226,7 +1226,7 @@ def _new_deployment() -> int:
             target = _image_binding(journal["target_image_ref"])
         else:
             _set_journal(journal, phase="image_build")
-            _compose("build", "wuwaterm-api", env=_runtime_env(journal["target_image_ref"]))
+            _compose("build", "wuwaterm-api", env=_runtime_env(journal["target_image_ref"]), timeout=1800.0)
             target = _image_binding(journal["target_image_ref"])
         target_id, target_digest, target_revision = target
         if target_revision != source_commit:
