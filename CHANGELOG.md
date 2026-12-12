@@ -5,6 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Restore the shared Rust text kernel after #417 retired it together with the
+  No-Go vector RAG stack: `crates/`, `wuwaterm.native_kernel`,
+  `scripts/benchmark_rust_adoption.py` and their tests, the `Rust Text Kernel`
+  workflow and its maintainer doc. The kernel stays an optional, default-off
+  adapter; no production module imports it. The Python fallback now uses the
+  shared `term_matching.AhoCorasickAutomaton`, and the Rust digit predicate
+  accepts the running Python's `str.isdigit()` delta instead of disabling the
+  native path on Python 3.11 (Unicode 14.0.0).
+
 - Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
   re-export), plus the `TranslationPlan`/`TranslationRequestSpec` fields that
   only fed it: they only served the offline evaluation scripts retired in #415
