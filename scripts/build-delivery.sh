@@ -49,6 +49,10 @@ if docker buildx version >/dev/null 2>&1; then
     fi
     buildkit=1
 fi
+if [ "$buildkit" -eq 0 ]; then
+    echo "build-delivery: exporting the kernel wheel needs BuildKit" >&2
+    exit 2
+fi
 
 # BuildKit adds provenance/SBOM attestations by default. The saved archive
 # would then be an image index with extra annotated manifests, which the
@@ -107,12 +111,8 @@ docker image save -o "$attempt/bundle/image.oci.tar" "$iid"
 
 # Export the native kernel wheel from the same Docker stage the runtime image
 # installs, so the sealed wheel and the image bytes come from one build.
-if [ "$buildkit" -eq 0 ]; then
-    echo "build-delivery: exporting the kernel wheel needs BuildKit" >&2
-    exit 2
-fi
 mkdir -p "$attempt/inputs/wheels"
-docker build "${attestation_args[@]}" --pull=false --force-rm --target kernel-build --platform linux/amd64 \
+docker build "${attestation_args[@]}" --pull=false --force-rm --target kernel-wheel --platform linux/amd64 \
     --build-arg "SOURCE_COMMIT=$commit" \
     --output "type=local,dest=$attempt/inputs/wheels" \
     --file "$attempt/context/deploy/Dockerfile" "$attempt/context" </dev/null >&2

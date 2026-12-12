@@ -28,7 +28,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 - `deploy/Dockerfile` builds the PyO3 wheel in its own `kernel-build` stage on the same `python:3.11-slim` base and installs it into the runtime image. No entry point stages a wheel, and the runtime image never carries a Rust toolchain.
 - The wheel embeds the Core source commit (`SOURCE_COMMIT`). The probe step requires the extension to import and its commit to equal the image's `SOURCE_COMMIT`; `WUWATERM_DISABLE_NATIVE_KERNEL=1` is the explicit run-time rollback.
 - `scripts/build-delivery.sh` exports that wheel from the same Docker stage and seals it with the image, so `scripts/component_artifact.py` verifies every installed extension file against it.
-- Compose builds must set `SOURCE_COMMIT` to the commit being built (`deploy/docker-compose.yml` refuses an empty value).
+- A plain source or compose build may leave `SOURCE_COMMIT` at `unknown`; the extension still has to import and its embedded value must equal the image label. The production delivery passes the real SHA, and `deploy/vps-update.sh` / `scripts/runtime_update.py` verify the image revision against it.
 
 ## Build & CI Verification
 

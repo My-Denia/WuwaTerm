@@ -363,7 +363,7 @@ The remaining steps are the product's own, and its README at that tag is
 authoritative if a flag moved: fetch the Core wheel its lock pins, download its
 release wheel and check it against that release's `SHA256SUMS`, prepare the
 Docker context with `scripts/prepare_docker_context.py`, then
-`SOURCE_COMMIT="$(git rev-parse HEAD)" docker compose -f deploy/docker-compose.yml up --build -d`. `--status` here
+`docker compose -f deploy/docker-compose.yml up --build -d`. `--status` here
 reports the standalone `telegram` container.
 
 **The legacy inline bot has been retired from Core.** `deploy/docker-compose.yml`
@@ -954,10 +954,7 @@ previous release's builder code, which is exactly what a release that moves the
 pin or the schema version breaks:
 
 ```bash
-# The runtime image embeds the commit it was built from; read it from this
-# checkout instead of typing it.
-SOURCE_COMMIT="$(git rev-parse HEAD)" \
-  docker compose -f deploy/docker-compose.yml build wuwaterm-api
+docker compose -f deploy/docker-compose.yml build wuwaterm-api
 docker compose -f deploy/docker-compose.yml --profile builder build wuwaterm-builder
 ```
 

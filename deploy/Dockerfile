@@ -22,9 +22,10 @@ COPY crates ./crates
 COPY scripts/build_native_wheel.py ./scripts/build_native_wheel.py
 
 # Same source and revision as the runtime image: the wheel embeds this commit.
-ARG SOURCE_COMMIT
-RUN [ -n "$SOURCE_COMMIT" ] && [ "$SOURCE_COMMIT" != "unknown" ] \
-    && python scripts/build_native_wheel.py --out /kernel/dist --commit "$SOURCE_COMMIT" --python python
+# A plain source build may say "unknown"; the production delivery always passes
+# the real SHA and verifies it in the image label.
+ARG SOURCE_COMMIT=unknown
+RUN python scripts/build_native_wheel.py --out /kernel/dist --commit "$SOURCE_COMMIT" --python python
 
 # Only the wheel leaves this stage: the delivery chain exports it with
 # `--output type=local` and seals it beside the image.
@@ -48,7 +49,7 @@ COPY scripts ./scripts
 
 FROM python-base AS runtime
 
-ARG SOURCE_COMMIT
+ARG SOURCE_COMMIT=unknown
 LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
 
 # The runtime image serves the Core HTTP API. The data-build toolchain stays out
@@ -77,7 +78,7 @@ RUN chmod +x /entrypoint.sh
 # filesystem offline and recomputes every value instead of trusting it.
 # The extension must import and carry the source commit being built: the
 # delivered image proves which Rust tree it loads.
-RUN python -c "import os, _wuwaterm_text_kernel as kernel; expected = os.environ.get('SOURCE_COMMIT', ''); assert expected and expected != 'unknown', 'SOURCE_COMMIT must name the built commit'; assert kernel.SOURCE_COMMIT == expected, (kernel.SOURCE_COMMIT, expected)" \
+RUN python -c "import os, _wuwaterm_text_kernel as kernel; expected = os.environ.get('SOURCE_COMMIT', ''); assert expected, 'SOURCE_COMMIT is required'; assert kernel.SOURCE_COMMIT == expected, (kernel.SOURCE_COMMIT, expected)" \
     && python -I -B /app/scripts/install_probe.py --product core --dist wuwaterm \
         --dist wuwaterm-text-kernel --extra-file /entrypoint.sh \
         --out /usr/local/share/wuwaterm/install-probe.json

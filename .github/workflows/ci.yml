@@ -433,8 +433,8 @@ jobs:
           cp .env.example .env
           docker compose -f deploy/docker-compose.yml config -q
           rm .env
-      - run: docker build -f deploy/Dockerfile --target runtime --build-arg "SOURCE_COMMIT=$(git rev-parse HEAD)" -t wuwaterm-runtime:ci .
-      - run: docker build -f deploy/Dockerfile --target builder --build-arg "SOURCE_COMMIT=$(git rev-parse HEAD)" -t wuwaterm-builder:ci .
+      - run: docker build -f deploy/Dockerfile --target runtime -t wuwaterm-runtime:ci .
+      - run: docker build -f deploy/Dockerfile --target builder -t wuwaterm-builder:ci .
       - name: Runtime image refuses data-build commands
         run: |
           for forbidden in build-db refresh-data verify-db; do
