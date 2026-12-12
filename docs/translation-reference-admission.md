@@ -60,8 +60,10 @@ written with the dot as `·`, `・` and `･` — once for the raw surface and o
 for its NFKC spelling. So `异相·巡霄枪卫` also matches `异相・巡霄枪卫` and
 `异相･巡霄枪卫`, and `梦魇·绿熔蜥（稚形）` matches the prepared
 `梦魇·绿熔蜥(稚形)` as well as the raw `梦魇・绿熔蜥（稚形）` and
-`梦魇･绿熔蜥（稚形）`. Each base string is rewritten once per dot, never
-combined, so a surface has at most five candidates beyond itself.
+`梦魇･绿熔蜥（稚形）`. Each base string is rewritten uniformly, never
+combined, so one dot spelling yields at most five candidates beyond itself; a
+name whose dots are not all the same character keeps its pure NFKC spelling
+as a candidate of its own.
 
 `admissible_nfkc_spellings` admits a spelling on its own, never through the
 surface that produced it: an excluded surface or spelling is never matched,
@@ -74,9 +76,11 @@ writing is exercised by the raw protected and review paths.
 
 The submitted text is never rewritten. A matched reference keeps the
 dictionary surface as its `source`, and its occurrence coordinates cover the
-raw spelling in `locked_text`; range validation accepts the surface or the
-spelling that occurrence actually matched. The selector's exact default, used
-by the builder's corpus measurement, is untouched.
+raw spelling in `locked_text`; range validation accepts the surface, or a
+spelling `spelling_candidates` derives from it that the occurrence actually
+matched, so a recorded `matched_text` alone never vouches for a range. The
+selector's exact default, used by the builder's corpus measurement, is
+untouched.
 
 On the target side, `review-v2` also accepts a lowercase leading article when
 the official English form begins with `The `: `the Black Shores` is an

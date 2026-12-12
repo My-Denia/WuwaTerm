@@ -132,26 +132,26 @@ def _written_with_dot(spelling: str, dot: str) -> str:
 def spelling_candidates(source: str) -> tuple[str, ...]:
     """Return the spellings beside the exact surface that the channel locates.
 
-    The pure NFKC spelling is the original prepared-text channel and stays
-    first. A surface that stores a middle dot also adds the same string
-    written with ``・`` and halfwidth ``･``, for both the raw surface and its
-    NFKC spelling: prepared text folds ``･`` into ``・``, while protected and
-    reviewed text stay raw and may carry any of the three. Each base string is rewritten once per dot, never combined, so a
-    surface yields at most five candidates.
+    The pure NFKC spelling is always a candidate of its own: fullwidth
+    punctuation, compatibility ideographs and other NFKC folds keep their
+    original channel, including a name whose dots are not all the same
+    character. A base string that contains a middle dot also yields the same
+    string written with each dot as ``·``, ``・`` or halfwidth ``･``, once for
+    the raw surface and once for its NFKC spelling; prepared text folds ``･``
+    into ``・`` while protected and reviewed text stay raw. The rewritings are
+    uniform and never combined.
     """
     prepared = _nfkc_spelling(source)
-    bases = (prepared,) if prepared == source else (prepared, source)
-    candidates: list[str] = []
+    candidates: list[str] = [] if prepared == source else [prepared]
+    bases = (source,) if prepared == source else (source, prepared)
     for base in bases:
-        writings = (
-            [_written_with_dot(base, dot) for dot in _MIDDLE_DOTS]
-            if any(dot in base for dot in _MIDDLE_DOTS)
-            else [base]
-        )
-        for spelling in writings:
-            if spelling not in candidates:
+        if not any(dot in base for dot in _MIDDLE_DOTS):
+            continue
+        for dot in _MIDDLE_DOTS:
+            spelling = _written_with_dot(base, dot)
+            if spelling != source and spelling not in candidates:
                 candidates.append(spelling)
-    return tuple(spelling for spelling in candidates if spelling != source)
+    return tuple(candidates)
 
 
 def admissible_nfkc_spellings(

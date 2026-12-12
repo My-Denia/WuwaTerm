@@ -37,6 +37,7 @@ from .term_matching import (
     is_cjk_character,
     reference_span_admitted,
     select_term_spans,
+    spelling_candidates,
 )
 
 
@@ -351,13 +352,23 @@ def validated_reference_ranges(
         for occ in ref.occurrences:
             start = occ.model_start
             end = occ.model_end
+            # The exact surface always passes. A variant spelling passes only
+            # when the occurrence recorded it *and* the channel derives it
+            # from this surface, so a recorded matched_text cannot vouch for
+            # a range the matcher would never have located.
             if (
                 type(start) is not int
                 or type(end) is not int
                 or start < 0
                 or end <= start
                 or end > len(text)
-                or text[start:end] not in (ref.source, occ.matched_text)
+                or not (
+                    text[start:end] == ref.source
+                    or (
+                        text[start:end] == occ.matched_text
+                        and text[start:end] in spelling_candidates(ref.source)
+                    )
+                )
             ):
                 raise ValueError("reference range does not match the model input")
             raw_spans.append((start, end, ref.source, target))
