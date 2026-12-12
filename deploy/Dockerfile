@@ -1,5 +1,38 @@
 FROM ghcr.io/astral-sh/uv:0.11.3 AS uv-bin
 
+# Fixed Rust toolchain for the optional native text kernel. Only the assembled
+# wheel crosses into the runtime image; the toolchain never does.
+FROM rust:1.98.1-bookworm AS kernel-toolchain
+
+
+FROM python:3.11-slim AS kernel-build
+
+COPY --from=kernel-toolchain /usr/local/cargo /usr/local/cargo
+COPY --from=kernel-toolchain /usr/local/rustup /usr/local/rustup
+ENV PATH="/usr/local/cargo/bin:${PATH}" \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /kernel
+COPY crates ./crates
+COPY scripts/build_native_wheel.py ./scripts/build_native_wheel.py
+
+# Same source and revision as the runtime image: the wheel embeds this commit.
+# A plain source build may say "unknown"; the production delivery always passes
+# the real SHA and verifies it in the image label.
+ARG SOURCE_COMMIT=unknown
+RUN python scripts/build_native_wheel.py --out /kernel/dist --commit "$SOURCE_COMMIT" --python python
+
+# Only the wheel leaves this stage: the delivery chain builds it as a
+# temporary image, copies the wheel out with `docker cp`, and seals it beside
+# the runtime image.
+FROM scratch AS kernel-wheel
+COPY --from=kernel-build /kernel/dist/*.whl /wheels/
+
 
 FROM python:3.11-slim AS python-base
 
@@ -22,7 +55,15 @@ LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
 
 # The runtime image serves the Core HTTP API. The data-build toolchain stays out
 # of it entirely.
+#
+# The native text kernel is bundled by default: the wheel comes from the
+# kernel-build stage above, so no entry point stages it and the runtime never
+# needs a Rust toolchain. WUWATERM_DISABLE_NATIVE_KERNEL=1 remains the
+# explicit rollback at run time.
+COPY --from=kernel-build /kernel/dist/*.whl /tmp/wheels/
 RUN uv sync --locked --no-dev --no-editable --extra api --no-cache \
+    && uv pip install --no-index --no-deps /tmp/wheels/*.whl \
+    && rm -rf /tmp/wheels \
     && python -c "from pathlib import Path; import shutil; [shutil.rmtree(p) for p in Path('/app/.venv').rglob('__pycache__') if p.is_dir()]" \
     && rm -f /usr/local/bin/uv /usr/local/bin/uvx
 
@@ -36,8 +77,12 @@ RUN chmod +x /entrypoint.sh
 # The installed-file probe must stay the last filesystem-changing step: its
 # layer may add only the report below. Acquisition rebuilds the image
 # filesystem offline and recomputes every value instead of trusting it.
-RUN python -I -B /app/scripts/install_probe.py --product core --dist wuwaterm \
-    --extra-file /entrypoint.sh --out /usr/local/share/wuwaterm/install-probe.json
+# The extension must import and carry the source commit being built: the
+# delivered image proves which Rust tree it loads.
+RUN python -c "import os, _wuwaterm_text_kernel as kernel; expected = os.environ.get('SOURCE_COMMIT', ''); assert expected, 'SOURCE_COMMIT is required'; assert kernel.SOURCE_COMMIT == expected, (kernel.SOURCE_COMMIT, expected)" \
+    && python -I -B /app/scripts/install_probe.py --product core --dist wuwaterm \
+        --dist wuwaterm-text-kernel --extra-file /entrypoint.sh \
+        --out /usr/local/share/wuwaterm/install-probe.json
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["api"]
