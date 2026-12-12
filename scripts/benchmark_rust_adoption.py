@@ -1413,7 +1413,7 @@ def format_markdown(report: dict[str, Any]) -> str:
             f"- Single request (`short_50`): Python `{pw['short_50']['single_request_e2e_python_p50_ms']} ms` vs PyO3 `{_fmt_ms(pw['short_50']['single_request_e2e_native_p50_ms'])}`",
             f"- Single request (`long_2000`): Python `{pw['long_2000']['single_request_e2e_python_p50_ms']} ms` vs PyO3 `{_fmt_ms(pw['long_2000']['single_request_e2e_native_p50_ms'])}`",
             f"- Manuscript batch (`{mb['segment_count']}` segments): total Python `{mb['total_python_ms']} ms` vs PyO3 `{_fmt_ms(mb['total_with_native_ms'])}` (speedup `{_fmt_ratio(mb['net_speedup'])}`)",
-            f"- Bulk scan (`{bk['line_count']}` lines, `{bk['source']}`): Py AC `{bk['python_ac_scan_ms']} ms` vs PyO3 AC `{_fmt_ms(bk['native_ac_scan_ms'])}` (direct `{_fmt_ms(bk['native_direct_ac_scan_ms'])}`); E2E w/ gates: Py `{bk['python_select_term_spans_ms']} ms` vs PyO3 `{_fmt_ms(bk['native_with_py_gates_ms'])}`; batch API `{_fmt_ms(bk['native_batch_e2e_ms'])}`",
+            f"- Bulk scan (`{bk['line_count']}` lines, `{bk['source']}`): Py AC `{bk['python_ac_scan_ms']} ms` vs PyO3 AC `{_fmt_ms(bk['native_ac_scan_ms'])}` (direct `{_fmt_ms(bk['native_direct_ac_scan_ms'])}`); E2E w/ gates: Py `{bk['python_select_term_spans_ms']} ms` vs PyO3 `{_fmt_ms(bk['native_with_py_gates_ms'])}`",
         ]
     )
 
