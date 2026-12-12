@@ -483,9 +483,9 @@ class _NativeReviewAutomaton:
     Mirrors ``AhoCorasickAutomaton.iter_matches``: one ``(end, outputs)`` item
     per matching end position, with that position's outputs in pattern order
     (direct matches first, then suffix matches). Payloads stay in the original
-    pattern order and are resolved through the ``pattern_idx`` the Rust
-    scanner reports, so duplicate surfaces, overlaps and every suffix match
-    survive without building a second trie in Python.
+    pattern order and are resolved through the ``order`` the Rust scanner
+    reports for each match, so duplicate surfaces, overlaps and every suffix
+    match survive without building a second trie in Python.
     """
 
     __slots__ = ("_native", "_payloads", "pattern_count", "state_count")
@@ -508,9 +508,7 @@ class _NativeReviewAutomaton:
         payloads = self._payloads
         end_position = -1
         bucket: list[_ReviewACPattern] = []
-        for _start, end, _order, pattern_idx in self._native.find_all_with_pattern_idx(
-            text
-        ):
+        for _start, end, pattern_idx in self._native.find_all(text):
             if end != end_position:
                 if bucket:
                     yield end_position, tuple(bucket)
@@ -525,9 +523,7 @@ def _review_automaton(
     patterns: Sequence[tuple[str, _ReviewACPattern]],
 ) -> AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton:
     """Build one mention scanner: Rust when available, Python otherwise."""
-    native = build_term_automaton(
-        [(surface, index) for index, (surface, _payload) in enumerate(patterns)]
-    )
+    native = build_term_automaton(surface for surface, _payload in patterns)
     if native is None:
         return AhoCorasickAutomaton.build(patterns)
     return _NativeReviewAutomaton(patterns, native)

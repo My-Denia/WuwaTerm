@@ -13,9 +13,10 @@ does not distribute generated game data or generated SQLite databases.
   `wuwaterm.native_gate`; `lookup` builds the matcher from the runtime
   snapshot, so translation locking and sentence preparation use it. Review
   scans mentions with the same Rust `TermAutomaton`, resolving its payloads
-  by pattern index instead of keeping a second Python Aho-Corasick trie; its
-  term decisions stay in Python, and the Python automaton remains the
-  fallback when the extension is absent or disabled.
+  by the pattern order the scanner reports instead of keeping a second
+  Python Aho-Corasick trie; its term decisions stay in Python, and the
+  Python automaton remains the fallback when the extension is absent or
+  disabled.
   The runtime image installs the wheel and `WUWATERM_DISABLE_NATIVE_KERNEL=1`
   turns it off; environments without a wheel keep the pure-Python fallback.
   The Rust digit predicate accepts the running Python's `str.isdigit()` delta

@@ -3,17 +3,18 @@
 Runs only where the optional ``_wuwaterm_text_kernel`` extension is installed
 (the ``Rust Text Kernel`` workflow); the rest of CI skips it. The production
 ``_ReviewIndex`` is built twice from the same entries: once with the Rust
-``TermAutomaton`` adapter and once with the native path disabled, so the
-comparison covers the real index, its surface order and every payload it
-emits. Cases are chosen for what can actually diverge: duplicate surfaces,
-overlaps, suffix matches, plurals, NFKC spellings, astral scalars and a dense
-input.
+``TermAutomaton`` and once with the native path disabled. The test compares the
+two automata's complete ordered ``iter_matches`` output, so a missing suffix
+match or a reordered emission fails before ``collect_mentions`` can hide it.
+The fixtures assert their own coverage: 香椿 and 椿 end at the same position,
+and "Echoes" is both an exact surface and the plural of "Echo".
 """
 
 from __future__ import annotations
 
 import pytest
 
+from wuwaterm.english_plural import plural_forms
 from wuwaterm.models import TermEntry
 from wuwaterm.review import _NativeReviewAutomaton, _ReviewIndex
 from wuwaterm.term_matching import AhoCorasickAutomaton
@@ -43,6 +44,7 @@ ENTRIES = (
     _entry(7, "resonator", "椿·蕾", "Camellya: Bud"),
     _entry(8, "resonator", "𠮷", "Yoshi"),
     _entry(9, "core_term", "共鸣者", "Resonator"),
+    _entry(10, "core_term", "回响叠加", "Echoes"),
 )
 
 TEXTS = (
@@ -57,19 +59,9 @@ TEXTS = (
     ("欢迎椿来到，香椿是树；声骸技能与共鸣者。" * 80),
 )
 
-VARIANTS = (
-    {},
-    {"allow_plural_inflection": True},
-    {"allow_nfkc_spelling": True},
-    {"allow_plural_inflection": True, "allow_nfkc_spelling": True},
-)
 
-
-def _mentions(index: _ReviewIndex, text: str, **kwargs: object) -> list[tuple]:
-    return [
-        (span.start, span.end, span.source, span.order)
-        for span in index.collect_mentions(text, **kwargs)
-    ]
+def _iter(automaton, text: str) -> list:
+    return list(automaton.iter_matches(text))
 
 
 def test_review_native_scan_matches_python(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,8 +74,22 @@ def test_review_native_scan_matches_python(monkeypatch: pytest.MonkeyPatch) -> N
     assert type(python_index._automaton) is AhoCorasickAutomaton
 
     assert native_index._automaton.pattern_count == python_index._automaton.pattern_count
+
+    # The fixtures must really contain the cases the raw comparison guards.
+    assert "Echoes" in plural_forms("Echo")
+    overlap = [outs for end, outs in python_index._automaton.iter_matches("香椿") if end == 2]
+    assert len(overlap) == 1
+    assert {payload[3] for payload in overlap[0]} >= {"香椿", "椿"}
+    same_match = [
+        payload
+        for end, outs in python_index._automaton.iter_matches("Echoes")
+        if end == 6
+        for payload in outs
+        if payload[4] == "Echoes"
+    ]
+    assert {payload[3] for payload in same_match} == {"Echo", "Echoes"}
+
     for text in TEXTS:
-        for kwargs in VARIANTS:
-            assert _mentions(native_index, text, **kwargs) == _mentions(
-                python_index, text, **kwargs
-            ), (text, kwargs)
+        assert _iter(native_index._automaton, text) == _iter(
+            python_index._automaton, text
+        ), text

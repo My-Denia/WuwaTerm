@@ -280,18 +280,16 @@ def build_gated_matcher(
     return matcher_class(rows, lexicon_gate)
 
 
-def build_term_automaton(
-    patterns: Sequence[tuple[str, int]],
-) -> Any | None:
+def build_term_automaton(surfaces: Iterable[str]) -> Any | None:
     """Build the native multi-pattern scanner, or None without the extension.
 
-    ``patterns`` pairs each surface with the caller's pattern index. The
-    returned scanner reports that index back from
-    ``find_all_with_pattern_idx``, so a caller resolves its own payloads by
-    index instead of building a second Aho-Corasick trie in Python.
+    ``TermAutomaton`` enumerates ``surfaces`` in order, so ``find_all`` reports
+    each match's input index as its ``order`` and a caller resolves its own
+    payloads by that index. ``surfaces`` is consumed only when the extension
+    is enabled, so a disabled runtime never materializes the list.
     """
     mod = load_native_module()
     automaton_class = getattr(mod, "TermAutomaton", None) if mod is not None else None
     if automaton_class is None:
         return None
-    return automaton_class.from_patterns(list(patterns))
+    return automaton_class(list(surfaces))
