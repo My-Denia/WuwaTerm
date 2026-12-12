@@ -356,8 +356,7 @@ def single_character_name_context_ok(text: str, start: int, end: int) -> bool:
         end == len(text)
         or not _is_cjk_character(text[end])
         or text.startswith(_SINGLE_NAME_HONORIFICS, end)
-        or text.startswith(("的", "和", "与", "在", "是", "也", "会", "要", "能",
-                            "加入", "离开", "登场", "使用", "说"), end)
+        or text.startswith(_SINGLE_NAME_FOLLOWERS, end)
     )
 
 

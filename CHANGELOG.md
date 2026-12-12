@@ -11,7 +11,9 @@ does not distribute generated game data or generated SQLite databases.
   workflow and its maintainer doc. Admission gates (word boundaries, plurals,
   single-character names, the pinned CJK lexicon) run in Rust through
   `wuwaterm.native_gate`; `lookup` builds the matcher from the runtime
-  snapshot, so translation locking, sentence preparation and review use it.
+  snapshot, so translation locking and sentence preparation use it. Review
+  keeps its own Python Aho-Corasick for its term decisions; only the shared
+  CJK helper calls go native there.
   The runtime image installs the wheel and `WUWATERM_DISABLE_NATIVE_KERNEL=1`
   turns it off; environments without a wheel keep the pure-Python fallback.
   The Rust digit predicate accepts the running Python's `str.isdigit()` delta

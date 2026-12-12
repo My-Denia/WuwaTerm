@@ -110,19 +110,28 @@ docker image save -o "$attempt/bundle/image.oci.tar" "$iid"
 # The scratch kernel-wheel stage holds only the wheel. Export it through a
 # temporary image and container, so the classic builder works too.
 mkdir -p "$attempt/inputs/wheels"
-kernel_tag="wuwaterm-kernel-wheel:$attempt_id"
+kernel_iid_file="$attempt/state/kernel-iid"
+kernel_image=""
 kernel_container=""
 cleanup_kernel_export() {
-    if [ -n "$kernel_container" ]; then docker rm -f "$kernel_container" >/dev/null 2>&1 || true; fi
-    docker rmi -f "$kernel_tag" >/dev/null 2>&1 || true
+    if [ -n "$kernel_container" ]; then docker rm "$kernel_container" >/dev/null 2>&1 || true; fi
+    if [ -n "$kernel_image" ]; then docker rmi "$kernel_image" >/dev/null 2>&1 || true; fi
 }
 trap cleanup_kernel_export EXIT
 docker build "${attestation_args[@]}" --pull=false --force-rm --target kernel-wheel --platform linux/amd64 \
     --build-arg "SOURCE_COMMIT=$commit" \
-    --file "$attempt/context/deploy/Dockerfile" --tag "$kernel_tag" "$attempt/context" </dev/null >&2
-kernel_container="$(docker create "$kernel_tag")"
-docker cp "$kernel_container:/" "$attempt/inputs/wheels/" >/dev/null
+    --iidfile "$kernel_iid_file" \
+    --file "$attempt/context/deploy/Dockerfile" "$attempt/context" </dev/null >&2
+kernel_image="$(cat "$kernel_iid_file")"
+# The scratch stage has no command of its own; this argument is never run.
+# The container is only created, never started.
+kernel_container="$(docker create "$kernel_image" kernel-wheel)"
+docker cp "$kernel_container:/wheels/." "$attempt/inputs/wheels/" >/dev/null
 kernel_wheel="$(ls "$attempt/inputs/wheels"/*.whl)"
+[ -f "$kernel_wheel" ] || { echo "build-delivery: exported wheel is missing" >&2; exit 2; }
+# Deterministic cleanup before sealing; the EXIT trap still covers failures.
+cleanup_kernel_export
+trap - EXIT
 
 exec "$python" -I -B "$tool" seal --delivery "$out" --id "$attempt_id" --product wuwaterm-api \
     --commit "$commit" --tree "$tree" "${tag_args[@]}" --iid "$iid" \

@@ -35,7 +35,7 @@ DIGIT_PARITY_PROBES = (
 
 # `_is_latin_word_char` ranges for Unicode 15.0. A runtime with an older
 # database drops the codepoints it has not assigned yet (Unicode 14 lacks
-# U+1DF25..U+1DF2A); a newer one is caught by the differential test.
+# U+1DF25..U+1DF2A); a newer one gets one exact scan.
 _LATIN_WORD_RANGES: tuple[tuple[int, int], ...] = (
     (0x0030, 0x0039),
     (0x0041, 0x005A),

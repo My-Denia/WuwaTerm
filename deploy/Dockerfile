@@ -27,10 +27,11 @@ COPY scripts/build_native_wheel.py ./scripts/build_native_wheel.py
 ARG SOURCE_COMMIT=unknown
 RUN python scripts/build_native_wheel.py --out /kernel/dist --commit "$SOURCE_COMMIT" --python python
 
-# Only the wheel leaves this stage: the delivery chain exports it with
-# `--output type=local` and seals it beside the image.
+# Only the wheel leaves this stage: the delivery chain builds it as a
+# temporary image, copies the wheel out with `docker cp`, and seals it beside
+# the runtime image.
 FROM scratch AS kernel-wheel
-COPY --from=kernel-build /kernel/dist/*.whl /
+COPY --from=kernel-build /kernel/dist/*.whl /wheels/
 
 
 FROM python:3.11-slim AS python-base

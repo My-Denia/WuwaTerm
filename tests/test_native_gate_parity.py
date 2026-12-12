@@ -181,12 +181,24 @@ def test_native_lexicon_helpers_match_python() -> None:
 
 def test_lookup_snapshot_wiring_builds_the_native_matcher() -> None:
     from wuwaterm import lookup
+    from wuwaterm.models import TermEntry
 
     _native_gate()
-    factory = lookup._native_matcher_factory()
-    assert factory is not None
-    matcher = TermSpanMatcher.build(LOCKABLE, native_factory=factory)
-    assert matcher._native is not None
+    entries = (
+        TermEntry(
+            id=1,
+            category="resonator",
+            source_file="parity",
+            source_id="1",
+            text_key="name",
+            zh="椿",
+            en="Camellya",
+            pinyin="",
+            pinyin_abbrev="",
+        ),
+    )
+    snapshot = lookup.build_lockable_snapshot({}, entries)
+    assert snapshot.matcher._native is not None
 
 
 def test_latin_word_ranges_cover_the_runtime_table() -> None:
