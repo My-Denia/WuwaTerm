@@ -702,10 +702,9 @@ def _select_non_overlapping_spans(spans: list[_TermSpan]) -> list[_TermSpan]:
         spans,
         key=lambda item: (-(item.end - item.start), item.order, item.start, item.source),
     ):
-        if occupied.conflicts(span.start, span.end):
+        if not occupied.claim(span.start, span.end):
             continue
         selected.append(span)
-        occupied.add(span.start, span.end)
     selected.sort(key=lambda item: (item.start, -item.end, item.source))
     return selected
 
@@ -1212,7 +1211,7 @@ def _target_occurrences(
     direction: str,
     forms: Sequence[str],
     *,
-    find: Callable[..., list[tuple[int, int]]] = _find_occurrences_v2,
+    find: Callable[..., Sequence[tuple[int, int]]] = _find_occurrences_v2,
 ) -> Callable[[str, str], list[tuple[int, int]]]:
     """Return the one qualified-occurrence finder review-v2 uses on a target.
 
@@ -1382,7 +1381,7 @@ class _OccurrenceModel:
         # by whether the one-character name rule applied. The three readers
         # below ask for the same spellings repeatedly, so one scan per spelling
         # serves them all.
-        self._located: dict[tuple[str, bool], list[tuple[int, int]]] = {}
+        self._located: dict[tuple[str, bool], tuple[tuple[int, int], ...]] = {}
         asserted: set[tuple[int, int]] = set()
         for candidates, forms in reserving:
             finder = _target_occurrences(
@@ -1399,18 +1398,20 @@ class _OccurrenceModel:
 
     def _find(
         self, text: str, needle: str, *, single_character_name: bool = False
-    ) -> list[tuple[int, int]]:
+    ) -> tuple[tuple[int, int], ...]:
         """Qualified occurrences of one spelling, located once per request."""
         if text is not self._target:
             raise ValueError("the occurrence model reads only its own target")
         key = (needle, single_character_name)
         found = self._located.get(key)
         if found is None:
-            found = _find_occurrences_v2(
-                text, needle, single_character_name=single_character_name
+            found = tuple(
+                _find_occurrences_v2(
+                    text, needle, single_character_name=single_character_name
+                )
             )
             self._located[key] = found
-        return list(found)
+        return found
 
     def claimed_by_mention(
         self,

@@ -295,12 +295,12 @@ def _is_strictly_enclosed(
 
 
 @dataclass(frozen=True)
-class _ReferencePartition:
+class ReferencePartition:
     """One prompt partition plus the scans it already paid for.
 
-    Prompt assembly partitions the same references again right after the
-    mixed-name pass, so the raw surface occurrences and the global span list
-    are handed back instead of being recomputed by every later reader.
+    Prompt assembly needs the same partition again for scoped rendering, so
+    the raw surface occurrences and the global span list are handed back
+    instead of being recomputed by every later reader.
     """
 
     global_refs: tuple[TermReference, ...]
@@ -309,10 +309,19 @@ class _ReferencePartition:
     raw_spans: Mapping[str, tuple[tuple[int, int], ...]]
 
 
-def _partition_references(
+def partition_references(
     locked_text: str,
     references: Sequence[TermReference],
-) -> _ReferencePartition:
+) -> ReferencePartition:
+    """Split references into global vs. occurrence-scoped prompt blocks.
+
+    Unconditionally occurrence-scoped references (single-char CJK names and
+    ``scoped_skill_stem``) always enter the scoped block. Paragraph-gated
+    derived references (``derived_soft_casing`` and ``reference_only``) are
+    promoted to the scoped block whenever ``locked_text`` contains at least
+    one unadmitted occurrence not strictly enclosed by a global reference;
+    when all occurrences in ``locked_text`` are admitted they remain global.
+    """
     scoped_indices: set[int] = {
         idx
         for idx, ref in enumerate(references)
@@ -361,7 +370,7 @@ def _partition_references(
                 scoped_indices.add(idx)
                 changed = True
 
-    return _ReferencePartition(
+    return ReferencePartition(
         global_refs=tuple(
             ref for idx, ref in enumerate(references) if idx not in scoped_indices
         ),
@@ -371,23 +380,6 @@ def _partition_references(
         global_spans=global_occ_spans,
         raw_spans=raw_spans,
     )
-
-
-def partition_references_for_prompt(
-    locked_text: str,
-    references: Sequence[TermReference],
-) -> tuple[tuple[TermReference, ...], tuple[TermReference, ...]]:
-    """Split references into global vs. occurrence-scoped prompt blocks.
-
-    Unconditionally occurrence-scoped references (single-char CJK names and
-    ``scoped_skill_stem``) always enter the scoped block. Paragraph-gated
-    derived references (``derived_soft_casing`` and ``reference_only``) are
-    promoted to the scoped block whenever ``locked_text`` contains at least
-    one unadmitted occurrence not strictly enclosed by a global reference;
-    when all occurrences in ``locked_text`` are admitted they remain global.
-    """
-    partition = _partition_references(locked_text, references)
-    return partition.global_refs, partition.scoped_refs
 
 
 def references_need_scope_instruction(references: Sequence[TermReference]) -> bool:
@@ -561,7 +553,6 @@ def _disambiguate_scoped_snippets(
             if not collisions:
                 break
 
-    para_spans: tuple[tuple[int, int], ...] | None = None
     if collisions:
         para_spans = _paragraph_spans(locked_text)
         for mapping in (only_map, not_map):
@@ -575,10 +566,6 @@ def _disambiguate_scoped_snippets(
                         window_bounds=para_spans[p_idx],
                     )
         collisions = set(only_map.values()) & set(not_map.values())
-
-    if collisions:
-        if para_spans is None:
-            para_spans = _paragraph_spans(locked_text)
         for text_val in list(collisions):
             only_matching = [s for s, v in only_map.items() if v == text_val]
             not_matching = [s for s, v in not_map.items() if v == text_val]
@@ -613,6 +600,7 @@ def format_scoped_reference_lines(
     to_chinese: bool,
     radius: int = SCOPED_SNIPPET_RADIUS,
     compress_threshold: int = SCOPED_ALL_OCCURRENCES_THRESHOLD,
+    partition: ReferencePartition | None = None,
 ) -> tuple[str, ...]:
     """Render occurrence-scoped references with local context snippets.
 
@@ -627,8 +615,13 @@ def format_scoped_reference_lines(
     terms). Whenever any other raw occurrence exists — even if covered by a
     longer global term — ``ONLY at:`` snippets are preserved without adding
     global-term spans into ``NOT at:``.
+
+    ``partition`` is the result a caller already computed for exactly this
+    ``locked_text`` and ``references`` (``build_translation_prompt`` does); it
+    is reused instead of partitioning the same references twice.
     """
-    partition = _partition_references(locked_text, references)
+    if partition is None:
+        partition = partition_references(locked_text, references)
     scoped_refs = partition.scoped_refs
     validated_reference_ranges(
         locked_text,
@@ -831,7 +824,7 @@ def _paragraphs_with_official_terms(
     para_spans: Sequence[tuple[int, int]],
     *,
     lockable: Lockable,
-    single_char_sources: Sequence[tuple[str, tuple[str, str]]],
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
@@ -868,7 +861,11 @@ def _paragraphs_with_official_terms(
         for span in primary_spans
         if span.source not in reference_only
     }
-    for source, _official in single_char_sources:
+    for source, _official in (
+        _single_char_sources(lockable)
+        if single_char_sources is None
+        else single_char_sources
+    ):
         if categories.get(source, "") not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
         start = context_text.find(source)
@@ -894,7 +891,7 @@ def _context_entities(
     context_text: str,
     *,
     lockable: Lockable,
-    single_char_sources: Sequence[tuple[str, tuple[str, str]]],
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
@@ -938,7 +935,11 @@ def _context_entities(
         for span in primary_spans
         if span.source not in reference_only
     ]
-    for source, official in single_char_sources:
+    for source, official in (
+        _single_char_sources(lockable)
+        if single_char_sources is None
+        else single_char_sources
+    ):
         category = categories.get(source, "")
         if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
@@ -987,7 +988,7 @@ def _ambiguous_context_index(
     para_spans: Sequence[tuple[int, int]],
     *,
     lockable: Lockable,
-    single_char_sources: Sequence[tuple[str, tuple[str, str]]],
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
@@ -1366,11 +1367,11 @@ def _lock_mixed_single_char_names_with_deltas(
     # one-character name in a document that never uses the character on its
     # own. Only a raw occurrence that a longer term the model actually reads as
     # a reference encloses counts: a longer surface that
-    # ``partition_references_for_prompt()`` routes into the scoped block (a
+    # ``partition_references()`` routes into the scoped block (a
     # paragraph-gated derived name, a bounded skill stem) is shown as a local
     # snippet keyed to its own admitted occurrences, so it does not make the
     # character behind it unambiguous and must not suppress this lock.
-    global_refs = _partition_references(locked_text, references).global_refs
+    global_refs = partition_references(locked_text, references).global_refs
     longer_reference_spans: list[tuple[int, int]] = [
         (occ.model_start, occ.model_end)
         for other in global_refs
@@ -1379,7 +1380,6 @@ def _lock_mixed_single_char_names_with_deltas(
         if type(occ.model_start) is int and type(occ.model_end) is int
     ]
 
-    raw_spans: dict[str, tuple[tuple[int, int], ...]] = {}
     spans_to_lock: list[tuple[int, int, str, str]] = []
     removed_indices: set[int] = set()
     for idx, ref in enumerate(references):
@@ -1401,13 +1401,9 @@ def _lock_mixed_single_char_names_with_deltas(
             }
         )
         admitted_set = set(admitted_spans)
-        raw = raw_spans.get(ref.source)
-        if raw is None:
-            raw = tuple(_raw_surface_spans(locked_text, ref.source))
-            raw_spans[ref.source] = raw
         raw_other_count = sum(
             1
-            for span in raw
+            for span in _raw_surface_spans(locked_text, ref.source)
             if span not in admitted_set
             and not _is_strictly_enclosed(span, longer_reference_spans)
         )

@@ -52,22 +52,22 @@ class OccupiedSpans:
     span is what made selection quadratic in the number of hits.
     """
 
-    __slots__ = ("_spans", "_starts")
+    __slots__ = ("_starts", "_ends")
 
     def __init__(self) -> None:
-        self._spans: list[tuple[int, int]] = []
         self._starts: list[int] = []
+        self._ends: list[int] = []
 
-    def conflicts(self, start: int, end: int) -> bool:
+    def claim(self, start: int, end: int) -> bool:
+        """Reserve ``[start, end)`` and report whether it was free."""
         position = bisect.bisect_left(self._starts, start)
-        if position and self._spans[position - 1][1] > start:
-            return True
-        return position < len(self._spans) and self._spans[position][0] < end
-
-    def add(self, start: int, end: int) -> None:
-        position = bisect.bisect_left(self._starts, start)
+        if position and self._ends[position - 1] > start:
+            return False
+        if position < len(self._starts) and self._starts[position] < end:
+            return False
         self._starts.insert(position, start)
-        self._spans.insert(position, (start, end))
+        self._ends.insert(position, end)
+        return True
 
 
 def is_cjk_character(char: str) -> bool:
@@ -806,10 +806,9 @@ class TermSpanMatcher:
                 item.source,
             ),
         ):
-            if occupied.conflicts(span.start, span.end):
+            if not occupied.claim(span.start, span.end):
                 continue
             selected.append(span)
-            occupied.add(span.start, span.end)
 
         selected.sort(key=lambda item: item.start)
         return selected
