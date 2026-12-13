@@ -324,3 +324,184 @@ def test_summarize_runtime_metrics_non_llm_and_sent_status_timeouts():
     assert summary["latency_ms"]["llm_post"]["p50"] == 490.0
     assert summary["llm"]["requests"] == 1
     assert summary["llm"]["calls_total"] == 1
+
+
+def _channel_line(stage: str, reason: str, *, pending: int = 0) -> str:
+    # Real channel_translation field shape: stage/reason/chat/
+    # incoming_message/edit/direction/text_len/mode/active/pending/high_water.
+    return (
+        f"2026-11-24T12:00:07Z INFO wuwaterm_telegram.channel channel_translation "
+        f"stage={stage} reason={reason} chat=c1 incoming_message=m1 edit=False "
+        f"direction=en->zh text_len=40 mode=HTML active=0 pending={pending} high_water=1"
+    )
+
+
+def test_channel_funnel_no_incoming():
+    summary = summarizer.summarize_lines(["unrelated noise line"])
+    funnel = summary["channel_funnel"]
+    assert funnel["status"] == "no_incoming"
+    assert funnel["incoming"] == 0
+    assert funnel["observed_events"] == 0
+    assert funnel["delivered"] == 0
+    assert funnel["delivered_rate"] is None
+    assert funnel["skipped_by_reason"] == {}
+    assert funnel["pending_max"] is None
+    assert funnel["samples"] == {
+        "provided": False,
+        "lines": 0,
+        "valid_records": 0,
+        "invalid_lines": 0,
+    }
+    assert "no_incoming" in summarizer.format_markdown(summary)
+
+
+def test_channel_funnel_mixed_skips_and_delivery():
+    lines = [
+        _channel_line("received", "update", pending=1),
+        _channel_line("received", "update", pending=3),
+        _channel_line("received", "update", pending=2),
+        _channel_line("skipped", "not_authorized"),
+        _channel_line("skipped", "llm_budget"),
+        _channel_line("skipped", "queue_full", pending=5),
+        _channel_line("skipped", "language_threshold"),
+        _channel_line("llm", "started"),
+        _channel_line("llm", "success"),
+        _channel_line("llm", "timeout"),
+        _channel_line("dictionary", "exact_hit"),
+        _channel_line("delivery", "success", pending=1),
+        _channel_line("delivery", "success"),
+        _channel_line("delivery", "delivery_persist_failed"),
+    ]
+    summary = summarizer.summarize_lines(lines)
+    funnel = summary["channel_funnel"]
+    assert funnel["incoming"] == 3
+    assert funnel["observed_events"] == 14
+    assert funnel["delivered"] == 2
+    assert funnel["delivered_rate"] == 0.6667
+    assert funnel["skipped"] == 4
+    assert funnel["skipped_rate"] == 1.3333
+    assert funnel["skipped_by_reason"] == {
+        "language_threshold": 1,
+        "llm_budget": 1,
+        "not_authorized": 1,
+        "queue_full": 1,
+    }
+    assert funnel["capacity_skipped_by_reason"] == {"llm_budget": 1, "queue_full": 1}
+    assert funnel["llm_budget_skipped"] == 1
+    assert funnel["queue_full_skipped"] == 1
+    assert funnel["not_authorized_skipped"] == 1
+    assert funnel["failed_delivery"] == 1
+    assert funnel["failed_llm"] == 1
+    assert funnel["pending_max"] == 5
+    # Delivered but no sample evidence supplied in this run.
+    assert funnel["status"] == "delivered_without_samples"
+    # The legacy stage:reason view is unchanged.
+    assert summary["channel_events"]["delivery:success"] == 2
+    assert summary["channel_events"]["skipped:llm_budget"] == 1
+
+
+def test_channel_funnel_with_samples_ok_and_no_delivery():
+    delivered_lines = [
+        _channel_line("received", "update"),
+        _channel_line("delivery", "success"),
+    ]
+    sample_lines = [
+        json.dumps({"schema": "channel-sample-v1", "source": "PRIVATE_SAMPLE_TEXT", "chat_id": "999"}),
+        json.dumps({"schema": "channel-sample-v1", "source": "other private text"}),
+        "not json at all",
+    ]
+    summary = summarizer.summarize_lines(
+        delivered_lines, channel_sample_lines=sample_lines
+    )
+    funnel = summary["channel_funnel"]
+    assert funnel["status"] == "ok"
+    assert funnel["delivered"] == 1
+    assert funnel["samples"] == {
+        "provided": True,
+        "lines": 3,
+        "valid_records": 2,
+        "invalid_lines": 1,
+    }
+    rendered = json.dumps(summary, ensure_ascii=False)
+    assert "PRIVATE_SAMPLE_TEXT" not in rendered
+    assert "other private text" not in rendered
+    assert "999" not in summarizer.format_markdown(summary)
+
+    undelivered = summarizer.summarize_lines(
+        [_channel_line("received", "update"), _channel_line("skipped", "queue_full")],
+        channel_sample_lines=[json.dumps({"schema": "channel-sample-v1"})],
+    )
+    assert undelivered["channel_funnel"]["status"] == "no_delivery"
+    assert undelivered["channel_funnel"]["delivered"] == 0
+
+
+def test_summarize_runtime_metrics_cli_channel_samples(tmp_path: Path):
+    log_file = tmp_path / "runtime.log"
+    log_file.write_text(
+        "\n".join(
+            [
+                _channel_line("received", "update"),
+                _channel_line("delivery", "success"),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    sample_file = tmp_path / "samples.jsonl"
+    sample_file.write_text(
+        json.dumps({"schema": "channel-sample-v1", "source": "PRIVATE_SAMPLE_TEXT"})
+        + "\nbroken line\n",
+        encoding="utf-8",
+    )
+    cli_json = subprocess.run(
+        [
+            sys.executable,
+            "scripts/summarize_runtime_metrics.py",
+            "--format",
+            "json",
+            "--channel-samples",
+            str(sample_file),
+            str(log_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    parsed = json.loads(cli_json.stdout)
+    assert parsed["channel_funnel"]["status"] == "ok"
+    assert parsed["channel_funnel"]["samples"] == {
+        "provided": True,
+        "lines": 2,
+        "valid_records": 1,
+        "invalid_lines": 1,
+    }
+    assert "PRIVATE_SAMPLE_TEXT" not in cli_json.stdout
+
+    cli_md = subprocess.run(
+        [
+            sys.executable,
+            "scripts/summarize_runtime_metrics.py",
+            "--channel-samples",
+            str(sample_file),
+            str(log_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "## Channel Funnel" in cli_md.stdout
+    assert "`ok`" in cli_md.stdout
+    assert "PRIVATE_SAMPLE_TEXT" not in cli_md.stdout
+
+    missing = subprocess.run(
+        [
+            sys.executable,
+            "scripts/summarize_runtime_metrics.py",
+            "--channel-samples",
+            str(tmp_path / "missing.jsonl"),
+            str(log_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode == 2
