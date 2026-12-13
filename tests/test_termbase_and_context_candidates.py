@@ -252,6 +252,15 @@ def test_established_renderings_speaker_quote_and_bracket_rules():
     # Line-count mismatch disables every per-line pattern.
     got = extract_established_renderings("《无冠者》出现了。", "\"Crownless\" appeared.\nThen nothing happened.")
     assert got == ()
+    # Clause fragments before a bracket are not names, and a bracketed line
+    # never also yields a whole-line title pair.
+    got = extract_established_renderings("我叫锁暝（Suoming）。", "My name is Lock (Suoming).")
+    assert all(source != "我叫锁暝" for source, _t in got)
+    got = extract_established_renderings("锁暝（Suoming）", "Lock (Suoming)")
+    assert got == (("锁暝", "Lock"),)
+    # Punctuation-free dialogue quotes are speech, not established names.
+    got = extract_established_renderings("“我们走”", "\"Let's go\"")
+    assert got == ()
     # Bracket bilingual name anchored by the retained side in the same slot.
     got = extract_established_renderings("心（Hsin）开口说话了。", "Heart (Hsin) began to speak.")
     assert ("心", "Heart") in got
@@ -311,6 +320,10 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert detect_register("主词条：暴击率\n副词条：暴击、爆伤\n配队：今汐+折枝") == "guide"
     # A numeric constellation-style mark alone is weak evidence; ordinary
     # arithmetic and years stay general, but mark + one guide marker is guide.
+    # Attribute-field lists are guides even with zero S-notation, and an
+    # S-notation glued to CJK text still counts (ASCII boundary, not \b).
+    assert detect_register("配队：今汐、折枝、维里奈\n武器：时和岁稔") == "guide"
+    assert detect_register("今汐S0R1\n武器：时和岁稔\n技能：共鸣技能") == "guide"
     assert detect_register("算式 1+1=2 与 10+20，还有 2025+1 年。") == "general"
     assert detect_register("0+1 椿姐出发了。") == "general"
     assert detect_register("0+1 声骸选择") == "guide"
@@ -404,6 +417,16 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
         to_chinese=True,
     )
     assert "[weapon_passive]" in cut_tag
+    # A sole over-long first tag is skipped whole, never cut mid-word; a
+    # later short tag can still render.
+    overlong = _format_selected_domain_knowledge_block(
+        (
+            cand("very_long_entity_type_name:1", "Wide", "宽", "Wide A", "a_very_long_entity_type_name"),
+            cand("term:2", "Wide", "广", "Wide B", "term"),
+        ),
+        to_chinese=True,
+    )
+    assert "Wide=宽 / 广 [term]" in overlong
 
 
 def test_byte_identity_without_opt_in_and_custom_templates():

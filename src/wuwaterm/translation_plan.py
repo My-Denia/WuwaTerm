@@ -432,7 +432,15 @@ _REGISTER_SPEAKER_RE = re.compile(
     r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$"
 )
 _LIST_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)、])[ \t]+")
-_GUIDE_S_RE = re.compile(r"\bS[0-6]\s*R[1-5]\b")
+_GUIDE_S_RE = re.compile(r"(?<![A-Za-z0-9])S[0-6]\s*R[1-5](?![A-Za-z0-9])")
+# Structured guide fields (``配队：``/``武器：``) look speaker-like but are
+# build-sheet labels, never dialogue speakers.
+_GUIDE_ATTRIBUTE_LABELS: frozenset[str] = frozenset(
+    {
+        "配队", "武器", "技能", "声骸", "词条", "主词条", "副词条",
+        "毕业", "面板", "命座", "专武", "养成",
+    }
+)
 _GUIDE_NUMERIC_RE = re.compile(r"(?<!\d)[0-6]\+[0-5](?!\d|[ \t]*=)")
 _GUIDE_MARKERS: tuple[str, ...] = (
     "合轴", "深塔", "声骸", "副词条", "主词条", "配队", "专武", "养成",
@@ -459,6 +467,7 @@ def detect_register(text: str) -> TranslationRegister:
         return "announcement"
     speaker_lines = 0
     quote_lines = 0
+    attribute_labels: set[str] = set()
     for line in lines:
         if any(mark in line for mark in "“「『") or '"' in line:
             quote_lines += 1
@@ -466,6 +475,9 @@ def detect_register(text: str) -> TranslationRegister:
         if match is None:
             continue
         label = match.group(1).strip()
+        if label in _GUIDE_ATTRIBUTE_LABELS:
+            attribute_labels.add(label)
+            continue
         if (
             label
             and label.casefold() not in tech_tokens
@@ -476,11 +488,17 @@ def detect_register(text: str) -> TranslationRegister:
     # Guide evidence before dialogue: colon-led stat/team lists are guides,
     # not conversations. A bare ``S0R1``-style notation is strong evidence
     # (+2); a numeric ``3+1``-style notation is weak (+1) and needs a guide
-    # marker beside it, so ordinary arithmetic stays ``general``.
+    # marker beside it. Distinct attribute-field labels count as markers
+    # without double-counting words already in the marker list.
     guide_score = (
         (2 if _GUIDE_S_RE.search(text) else 0)
         + (1 if _GUIDE_NUMERIC_RE.search(text) else 0)
-        + sum(1 for marker in _GUIDE_MARKERS if marker in text)
+        + sum(
+            1
+            for marker in _GUIDE_MARKERS
+            if marker in text and marker not in attribute_labels
+        )
+        + len(attribute_labels)
     )
     if guide_score >= 2:
         return "guide"
@@ -2005,17 +2023,14 @@ def _format_selected_domain_knowledge_block(
                 tag = candidate.entity_type.strip()
                 if tag and tag not in tags:
                     tags.append(tag)
-            # Append whole tags only within the 24-scalar budget; a tag is
-            # never cut mid-word unless it alone exceeds the budget.
+            # Append whole tags only within the 24-scalar budget. An
+            # over-long tag is skipped entirely (never cut mid-word) and
+            # later tags may still fit; if none fits, no tag is added.
             joined = ""
             for tag in tags:
                 candidate_tag = tag if not joined else f"{joined}/{tag}"
                 if len(candidate_tag) <= 24:
                     joined = candidate_tag
-                    continue
-                if not joined:
-                    joined = tag[:24]
-                break
             if joined:
                 line += f" [{joined}]"
         rendered_lines.append(line)

@@ -44,6 +44,9 @@ ANCHOR_SEGMENT_WINDOW = 8
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _QUOTED_SPAN_RE = re.compile(r"[《「『“]([^《》「」『』“”\n]{1,40})[》」』”]")
 _ASCII_QUOTED_SPAN_RE = re.compile(r'"([^"\n]{1,40})"')
+_BOOK_SPAN_RE = re.compile(r"[《「『]([^《》「」『』\n]{1,40})[》」』]")
+_CURLY_SPAN_RE = re.compile(r"“([^”\n]{1,40})”")
+_LATIN_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*")
 _SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$")
 _BRACKET_PAIR_RE = re.compile(
     r"([A-Z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3}|[^\s（(，。；：、,.!?！？「『“\"']{1,8})"
@@ -53,6 +56,9 @@ _BRACKET_PAIR_RE = re.compile(
 # fragment, not a name: ``门后的锁暝（Suoming）`` must never pair its left
 # side against an English preposition on the other side.
 _BRACKET_CJK_FUNCTION_CHARS = frozenset("的了在从向把被和与之后前中里上下之于对为将让给跟同")
+# Pronouns and naming verbs turn a bracket left side into a clause fragment
+# (``我叫锁暝（Suoming）``), never a standalone proper name.
+_BRACKET_CJK_NON_NAME_CHARS = frozenset("我你他她它这那此谁咱您叫唤称")
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
 # A capitalized English function word is capitalized because it starts a
@@ -470,20 +476,46 @@ def extract_established_renderings(
             harvest(label, _line_title_candidate(tgt_match.group(1)))
 
     # Quoted spans: exactly one per side on the line, so pairing is unique.
+    # A span counts only with proper-name evidence: book-title marks
+    # (《》/「」/『』), or an English Title Case name. Curly/ASCII-quoted
+    # dialogue (``“我们走”`` / "Let's go") is speech, never a name.
+    def _is_proper_latin_span(span: str) -> bool:
+        tokens = _LATIN_TOKEN_RE.findall(span)
+        if not tokens or len(tokens) > 4:
+            return False
+        for index, token in enumerate(tokens):
+            if "'" in token or "’" in token or not token[0].isupper():
+                return False
+            if token.casefold() in _ENGLISH_FUNCTION_WORDS and not (
+                index == 0 and token.casefold() == "the" and len(tokens) > 1
+            ):
+                return False
+        return True
+
+    def _span_evidence(span: str, kind: str) -> bool:
+        if not span or any(ch in span for ch in "。！？.!?"):
+            return False
+        if kind == "book":
+            return True
+        if any("\u4e00" <= ch <= "\u9fff" for ch in span):
+            return False
+        return _is_proper_latin_span(span)
+
     def _spans(line: str) -> list[str]:
         found = [
-            (m.start(), m.group(1).strip())
-            for m in _QUOTED_SPAN_RE.finditer(line)
+            (m.start(), m.group(1).strip(), "book")
+            for m in _BOOK_SPAN_RE.finditer(line)
         ] + [
-            (m.start(), m.group(1).strip())
+            (m.start(), m.group(1).strip(), "curly")
+            for m in _CURLY_SPAN_RE.finditer(line)
+        ] + [
+            (m.start(), m.group(1).strip(), "ascii")
             for m in _ASCII_QUOTED_SPAN_RE.finditer(line)
         ]
-        # Whole-sentence dialogue fragments (``站住！``) are speech, not
-        # names; pairing them would spend anchor slots on throwaway lines.
         return [
             span
-            for _pos, span in sorted(found)
-            if span and not any(ch in span for ch in "。！？.!?")
+            for _pos, span, kind in sorted(found)
+            if _span_evidence(span, kind)
         ]
 
     for src_line, tgt_line in aligned:
@@ -493,7 +525,8 @@ def extract_established_renderings(
             harvest(src_spans[0], tgt_spans[0])
 
     # Bracketed bilingual names: one side retained verbatim anchors the pair.
-    for src_line, tgt_line in aligned:
+    bracket_line_indexes: set[int] = set()
+    for line_index, (src_line, tgt_line) in enumerate(aligned):
         src_pairs = list(_BRACKET_PAIR_RE.finditer(src_line))
         tgt_pairs = list(_BRACKET_PAIR_RE.finditer(tgt_line))
         if len(src_pairs) != 1 or len(tgt_pairs) != 1:
@@ -507,6 +540,7 @@ def extract_established_renderings(
             if start > 0 and line[start - 1] not in " \t（(，。；：、,.!?！？「『“\"'>-:—·":
                 break
         else:
+            bracket_line_indexes.add(line_index)
             src_left, src_right = src_match.group(1).strip(), src_match.group(2).strip()
             tgt_left, tgt_right = tgt_match.group(1).strip(), tgt_match.group(2).strip()
 
@@ -519,7 +553,11 @@ def extract_established_renderings(
                         token[0].isupper()
                         and first.strip("'’").casefold() not in _ENGLISH_FUNCTION_WORDS
                     )
-                return not any(ch in _BRACKET_CJK_FUNCTION_CHARS for ch in token)
+                return not any(
+                    ch in _BRACKET_CJK_FUNCTION_CHARS
+                    or ch in _BRACKET_CJK_NON_NAME_CHARS
+                    for ch in token
+                )
 
             if not (_left_ok(src_left) and _left_ok(tgt_left)):
                 continue
@@ -528,8 +566,25 @@ def extract_established_renderings(
             elif src_right == tgt_right and src_left != tgt_left:
                 harvest(src_left, tgt_left)
 
-    # Whole-line short titles with sentence punctuation excluded.
-    for src_line, tgt_line in aligned:
+    # Whole-line short titles with sentence punctuation excluded. A line
+    # already paired by brackets never also falls back to a title pair, and
+    # dialogue-quoted lines (``“我们走”``) are speech, not titles.
+    def _title_evidence(title: str, line: str) -> bool:
+        stripped = line.strip()
+        if (
+            stripped.startswith(("“", '"'))
+            and stripped.endswith(("”", '"'))
+            and not stripped.startswith(("《", "「", "『"))
+        ):
+            return False
+        latin_tokens = _LATIN_TOKEN_RE.findall(title)
+        if latin_tokens and not _is_proper_latin_span(title):
+            return False
+        return True
+
+    for line_index, (src_line, tgt_line) in enumerate(aligned):
+        if line_index in bracket_line_indexes:
+            continue
         src_title = _line_title_candidate(src_line)
         tgt_title = _line_title_candidate(tgt_line)
         if (
@@ -540,6 +595,8 @@ def extract_established_renderings(
             and not any(ch in src_title for ch in "，。；！？,.!?;:")
             and not any(ch in tgt_title for ch in "，。；！？,.!?;:")
             and _SPEAKER_LINE_RE.match(src_line) is None
+            and _title_evidence(src_title, src_line)
+            and _title_evidence(tgt_title, tgt_line)
         ):
             harvest(src_title, tgt_title)
     return tuple(harvested)

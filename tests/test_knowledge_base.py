@@ -2078,25 +2078,49 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
         assert as_boss[0].entity_id == "monster:340000120", as_boss
 
 
-def test_curated_aliases_v38_resonator_and_sonata_short_forms_are_valid():
-    from wuwaterm.knowledge_builder import load_curated_aliases
+def test_curated_aliases_v38_resonator_abbrevs_reach_builder_and_sonata_shorts_are_derived(tmp_path: Path):
+    from wuwaterm.knowledge_builder import extract_knowledge_records, load_curated_aliases
 
     packaged = load_curated_aliases()
     pairs = {(e.entity_id, e.alias_surface) for e in packaged}
     assert len(pairs) == len(packaged)
+    # Only the five resonator abbreviations are curated; sonata ``套`` shorts
+    # are the builder's structural derivation, never a second curated copy.
     for entity_id, surface in (
         ("resonator:1109", "洛瑟"),
         ("resonator:1210", "爱弥"),
+        ("resonator:1211", "达妮"),
+        ("resonator:1308", "丽贝"),
         ("resonator:1412", "西格"),
-        ("sonata_fetter:352", "冥途套"),
-        ("sonata_fetter:382", "茜染套"),
-        ("sonata_fetter:233", "命理套"),
     ):
         assert (entity_id, surface) in pairs
-    assert all(e.provenance.endswith(":wutheringwaves-v3.8") for e in packaged if e.entity_id in {"resonator:1109", "sonata_fetter:352"})
+    assert not any(
+        e.entity_id.startswith("sonata_fetter:")
+        and e.provenance.endswith(":wutheringwaves-v3.8")
+        for e in packaged
+    )
     import re as _re
 
     assert all(_re.fullmatch(r"[a-z_]+:[0-9]+", e.entity_id) for e in packaged if e.entity_id.split(":")[0] in {"resonator", "sonata_fetter"})
+
+    # Actual build surface: curated resonator abbrevs land as
+    # community_curated, the sonata short lands via official derivation.
+    root = tmp_path / "wd_v38"
+    bin_root = root / "BinData"
+    _write_json(bin_root / "role" / "roleinfo.json", [
+        {"Id": 1109, "RoleType": 1, "Name": "Role_1109_Name", "NickName": "", "Introduction": "", "ElementId": 1, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+    ])
+    _write_json(bin_root / "phantom" / "phantomfetter.json", [
+        {"Id": 352, "Name": "PF_352_Name", "EffectDescription": "PF_352_Desc", "SimplyEffectDesc": ""},
+    ])
+    zh_entries = {"Role_1109_Name": "洛瑟菈", "PF_352_Name": "冥途夜行之灯", "PF_352_Desc": "冥途夜行之灯效果。"}
+    en_entries = {"Role_1109_Name": "Lucilla", "PF_352_Name": "Lamp of Nether Road", "PF_352_Desc": "Lamp of Nether Road effect."}
+    _write_json(root / "Textmaps" / "zh-Hans" / "multi_text" / "MultiText.json", [{"Id": k, "Content": v} for k, v in zh_entries.items()])
+    _write_json(root / "Textmaps" / "en" / "multi_text" / "MultiText.json", [{"Id": k, "Content": v} for k, v in en_entries.items()])
+    _entities, aliases, _contexts, _relations = extract_knowledge_records(root, curated_aliases=packaged)
+    by_pair = {(a.entity_id, a.alias_surface): a for a in aliases}
+    assert by_pair[("resonator:1109", "洛瑟")].trust_tier == "community_curated"
+    assert by_pair[("sonata_fetter:352", "冥途套")].trust_tier == "official_derived"
 
 
 def test_builder_drops_nickname_colliding_with_another_entity_canonical_name(tmp_path: Path):

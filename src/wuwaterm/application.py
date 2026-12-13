@@ -1050,7 +1050,7 @@ async def _translate_long_plain_text(
             except LLMTranslationError as exc:
                 return _llm_failure_outcome(exc, to_chinese)
             translated = _strip_separators(translated)
-            if derive_document_anchor:
+            if derive_document_anchor and index < len(segments) - 1:
                 official_pairs: tuple[tuple[str, str], ...] = ()
                 confirmed = getattr(
                     translator, "confirmed_official_renderings", None
