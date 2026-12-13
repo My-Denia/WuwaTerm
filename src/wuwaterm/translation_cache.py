@@ -269,6 +269,7 @@ def build_translation_cache_key(
     fallback_to_plain: bool = False,
     fallback_text: str | None = None,
     context: Any = None,
+    llm_config: Any = None,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -284,8 +285,11 @@ def build_translation_cache_key(
             kb_status.reason,
         ]
 
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": llm_config} if llm_config is not None else {}
+    )
     policy_identity = translator.request_policy(
-        to_chinese=to_chinese
+        to_chinese=to_chinese, **cfg_kwargs
     ).to_identity_dict(to_chinese=to_chinese)
     provider_identity = translator.provider_profile.to_identity_dict()
     prompt_templates_digest = sha256_bytes(
@@ -312,7 +316,7 @@ def build_translation_cache_key(
         "knowledge_db_identity": knowledge_identity,
         "matcher_revision": MATCHER_REVISION,
         "postprocess_version": POSTPROCESS_POLICY_VERSION,
-        "llm_endpoint_digest": translator.llm_endpoint_digest(),
+        "llm_endpoint_digest": translator.llm_endpoint_digest(**cfg_kwargs),
         "policy_identity": policy_identity,
         "provider_profile_identity": provider_identity,
         "prompt_templates_digest": prompt_templates_digest,

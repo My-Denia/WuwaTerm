@@ -25,16 +25,23 @@ What the model is told and what the server decides are kept apart:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from . import semantic_review_contract as contract
 from .attribution_candidates import AttributionCandidate, detect_attribution_candidates
 from .domain_knowledge import HOMOGRAPH_ENGLISH_WORDS, is_homograph_risk_surface
-from .llm_transport import LLMTranslationError
+from .llm_transport import (
+    LLMTranslationError,
+    LlmRuntimeConfig,
+    post_chat_completion,
+)
 from .normalize import CJK_RE
 from .review import (
     REASON_AMBIGUOUS_MENTION,
@@ -45,6 +52,8 @@ from .review import (
 )
 from .segmentation import WHITESPACE
 from .text_spans import CLAUSE_END_RE
+
+LOGGER = logging.getLogger(__name__)
 
 SEMANTIC_PURPOSE = "semantic_review"
 SEMANTIC_MODEL_ENV = "WUWATERM_SEMANTIC_REVIEW_MODEL"
@@ -922,13 +931,51 @@ async def _run_blocking(offload: Offload | None, func: Callable[..., Any], *args
     return await offload(func, *args)
 
 
+def resolve_semantic_review_request_options(
+    llm_config: LlmRuntimeConfig | None = None,
+    *,
+    logger: logging.Logger | None = None,
+) -> tuple[int, dict[str, Any], float, dict[str, str] | None]:
+    """Resolve ``(max_tokens, extra_body, timeout_seconds, response_format)``.
+
+    When ``llm_config`` is provided, all options come strictly from it without
+    reading ``os.environ``.
+    """
+    active_logger = LOGGER if logger is None else logger
+    if llm_config is not None:
+        raw_thinking = (llm_config.semantic_review_thinking or "").strip() or SEMANTIC_THINKING_DEFAULT
+        raw_timeout = (
+            str(llm_config.semantic_review_timeout_seconds)
+            if llm_config.semantic_review_timeout_seconds is not None
+            else None
+        )
+        json_mode = llm_config.semantic_review_json_mode
+    else:
+        raw_thinking = os.getenv(SEMANTIC_THINKING_ENV, "").strip() or SEMANTIC_THINKING_DEFAULT
+        raw_timeout = os.getenv(SEMANTIC_TIMEOUT_ENV)
+        json_mode = os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
+
+    try:
+        max_tokens, extra_body = thinking_request_options(raw_thinking)
+    except ValueError:
+        active_logger.warning(
+            "unknown %s; using %s", SEMANTIC_THINKING_ENV, SEMANTIC_THINKING_DEFAULT
+        )
+        max_tokens, extra_body = thinking_request_options(SEMANTIC_THINKING_DEFAULT)
+    timeout_seconds = semantic_timeout_seconds(raw_timeout)
+    response_format = SEMANTIC_RESPONSE_FORMAT if json_mode else None
+    return max_tokens, extra_body, timeout_seconds, response_format
+
+
 async def review_segment(
     job: SemanticReviewJob,
     *,
     request_id: str,
-    complete: ChatComplete,
+    complete: ChatComplete | None = None,
     term_reviewer: TermReviewer,
     offload: Offload | None = None,
+    llm_config: LlmRuntimeConfig | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> SemanticReviewResult:
     """Review one paired segment with at most one model call.
 
@@ -936,6 +983,45 @@ async def review_segment(
     failures; the caller maps them to its error codes. Blank or malformed
     model output is not an error here: it is a ``not_reviewed`` response.
     """
+    if complete is None:
+        if llm_config is None:
+            raise ValueError("review_segment requires either complete or llm_config")
+        max_tokens, extra_body, timeout_seconds, response_format = (
+            resolve_semantic_review_request_options(llm_config)
+        )
+
+        async def _complete_from_config(messages: list[dict[str, str]]) -> str:
+            if client is not None:
+                return await post_chat_completion(
+                    client,
+                    messages,
+                    purpose=SEMANTIC_PURPOSE,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                    model_env=SEMANTIC_MODEL_ENV,
+                    extra_body=extra_body,
+                    timeout_seconds=timeout_seconds,
+                    llm_config=llm_config,
+                )
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(timeout_seconds)
+            ) as scoped_client:
+                return await post_chat_completion(
+                    scoped_client,
+                    messages,
+                    purpose=SEMANTIC_PURPOSE,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                    model_env=SEMANTIC_MODEL_ENV,
+                    extra_body=extra_body,
+                    timeout_seconds=timeout_seconds,
+                    llm_config=llm_config,
+                )
+
+        active_complete: ChatComplete = _complete_from_config
+    else:
+        active_complete = complete
+
     # review-v2 refuses an empty side; a single space has no mentions and no
     # forms, so the facts for an empty side are what they should be: none on
     # the source side, "not found" on the translation side.
@@ -955,8 +1041,15 @@ async def review_segment(
 
     trigger_plan: TargetedTriggerPlan | None = None
     allowed_categories: tuple[str, ...] | None = None
-    attribution_override: bool | None = None
-    if targeted_triggers_enabled():
+    attribution_override: bool | None = (
+        llm_config.semantic_review_attribution_hints if llm_config is not None else None
+    )
+    use_targeted_triggers = (
+        llm_config.semantic_review_targeted_triggers
+        if llm_config is not None
+        else targeted_triggers_enabled()
+    )
+    if use_targeted_triggers:
         trigger_plan = evaluate_targeted_triggers(job, base)
         if not trigger_plan.allowed_categories:
             fitted = contract.build_response(
@@ -980,7 +1073,7 @@ async def review_segment(
         allowed_categories=allowed_categories,
     )
     try:
-        content = await complete(messages)
+        content = await active_complete(messages)
         parsed = parse_model_output(content)
     except InvalidModelOutput:
         parsed = None

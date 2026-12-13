@@ -1237,6 +1237,7 @@ def build_knowledge_database(
     terms_db_revision: str | None = None,
     profile_name: str | None = None,
     source_provenance: SourceProvenance | None = None,
+    source_commit: str | None = None,
 ) -> KnowledgeBuildStats:
     """Build ``knowledge.db`` atomically from a WutheringData directory."""
     _assert_distinct_terms_and_kb_paths(db_path, terms_db_path)
@@ -1253,10 +1254,15 @@ def build_knowledge_database(
     else:
         resolved_revision = terms_db_revision
 
+    inspect_kwargs: dict[str, Any] = (
+        {"source_commit": source_commit} if source_commit is not None else {}
+    )
     provenance = (
         source_provenance
         if source_provenance is not None
-        else inspect_data_source(root, _profile_for_data_dir(root, profile_name).name)
+        else inspect_data_source(
+            root, _profile_for_data_dir(root, profile_name).name, **inspect_kwargs
+        )
     )
     if terms_source_commit is not None:
         data_commit = validate_source_commit(
@@ -1293,6 +1299,7 @@ def build_knowledge_database_atomic(
     terms_db_revision: str | None = None,
     profile_name: str | None = None,
     source_provenance: SourceProvenance | None = None,
+    source_commit: str | None = None,
 ) -> KnowledgeBuildStats:
     """Atomic compatibility alias for :func:`build_knowledge_database`."""
     return build_knowledge_database(
@@ -1302,4 +1309,5 @@ def build_knowledge_database_atomic(
         terms_db_revision=terms_db_revision,
         profile_name=profile_name,
         source_provenance=source_provenance,
+        source_commit=source_commit,
     )

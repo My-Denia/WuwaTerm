@@ -7,7 +7,7 @@ Multi-target Rust workspace promoted from `research/rust-text-kernel/` so Core (
 | Crate | Purpose | Runtime Dependencies |
 | --- | --- | --- |
 | [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr` |
-| [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Optional PyO3 Python native extension (`_wuwaterm_text_kernel`); one `cp311-abi3` wheel covers Python 3.11-3.14 | `pyo3`, core crate |
+| [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Required PyO3 Python native extension (`_wuwaterm_text_kernel`); one `cp311-abi3` wheel covers Python 3.11-3.14 | `pyo3`, core crate |
 | [`wuwaterm-text-kernel-wasm`](wuwaterm-text-kernel-wasm/) | Optional `wasm32-unknown-unknown` `cdylib` + zero-bundler ESM wrapper (`js/index.mjs`) | `serde`, `serde_json`, core crate |
 
 ## Core Algorithms

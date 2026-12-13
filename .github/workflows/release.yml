@@ -1104,7 +1104,7 @@ jobs:
           lines += [f"- `{name}`" for name in assets]
           lines += [
               "",
-              "The native wheels (`wuwaterm_text_kernel-*`) install the optional Rust",
+              "The native wheels (`wuwaterm_text_kernel-*`) install the required Rust",
               "text kernel for Python; the wasm bundle carries the same kernel for",
               "web consumers with its ESM wrapper and a manifest JSON.",
               "",
