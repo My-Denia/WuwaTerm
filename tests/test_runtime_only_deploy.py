@@ -267,6 +267,52 @@ def test_runtime_only_success_has_no_data_commands_or_db_writes(runtime_harness)
     assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
 
 
+def test_runtime_only_prebuilt_image_skips_build_and_pulls_when_missing(runtime_harness):
+    root, env, old_hash, _new_hash = runtime_harness
+    env["RUNTIME_FAKE_PREBUILT_MISSING"] = "1"
+    before = _snapshot_database(root)
+    image_ref = f"ghcr.io/my-denia/wuwaterm:{NEW_COMMIT}"
+
+    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
+    assert _snapshot_database(root) == before
+    actions = (root / "actions.log").read_text(encoding="utf-8")
+    assert " build wuwaterm-api" not in actions
+    assert f"pull {image_ref}" in actions
+    assert f"image tag {NEW_RUNTIME_IMAGE_ID} wuwaterm-runtime:{NEW_COMMIT}" in actions
+    assert "_wuwaterm_text_kernel" in actions
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+    manifest = json.loads(
+        (root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8")
+    )
+    assert manifest["image"]["ref"] == f"wuwaterm-runtime:{NEW_COMMIT}"
+    assert manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
+
+
+def test_runtime_only_prebuilt_image_revision_mismatch_refused_before_activation(runtime_harness):
+    root, env, _old_hash, _new_hash = runtime_harness
+    before = _snapshot_database(root)
+    serving = {p: _snapshot_file(root / p) for p in ("api-image", "api-ref", "api-running")}
+    image_ref = f"ghcr.io/my-denia/wuwaterm:{ALT_COMMIT}"
+
+    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
+
+    assert result.returncode != 0
+    assert "image_revision_mismatch" in result.stderr
+    actions = (root / "actions.log").read_text(encoding="utf-8")
+    assert " build wuwaterm-api" not in actions
+    assert " stop wuwaterm-api" not in actions
+    assert " up -d " not in actions
+    assert {p: _snapshot_file(root / p) for p in serving} == serving
+    assert _snapshot_database(root) == before
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    journal = json.loads((root / ".deployments/.runtime-transaction.json").read_text())
+    assert journal["status"] == "rolled_back"
+
+
 def test_runtime_only_builds_cached_runtime_target_when_missing(runtime_harness):
     root, env, _old_hash, _new_hash = runtime_harness
     env["RUNTIME_FAKE_TARGET_IMAGE_MISSING"] = "1"

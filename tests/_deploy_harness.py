@@ -390,6 +390,15 @@ if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
         exit 1
       fi ;;
   esac
+  if [ "${RUNTIME_FAKE_PREBUILT_MISSING:-0}" = 1 ]; then
+    case "$ref" in
+      *ghcr.io*)
+        if ! grep -Fxq "$ref" "$root/prebuilt-pulled" 2>/dev/null; then
+          echo "Error response from daemon: No such object: $ref" >&2
+          exit 1
+        fi ;;
+    esac
+  fi
   if [ "${RUNTIME_FAKE_TARGET_IMAGE_MISSING:-0}" = 1 ] && [ ! -f "$root/target-image-created" ]; then
     case "$ref" in *__NEW_COMMIT__*) exit 46 ;; esac
   fi
@@ -423,6 +432,11 @@ if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
   exit 0
 fi
 
+if [ "${1:-}" = pull ]; then
+  printf '%s\n' "$2" >> "$root/prebuilt-pulled"
+  exit 0
+fi
+
 if [ "${1:-}" = image ] && [ "${2:-}" = tag ]; then
   if [ "${RUNTIME_FAKE_TAG_FAIL:-0}" = 1 ]; then exit 53; fi
   if [ "${RUNTIME_FAKE_BLOCK_PHASE:-}" = tag ]; then
@@ -432,6 +446,23 @@ if [ "${1:-}" = image ] && [ "${2:-}" = tag ]; then
   fi
   printf '%s\n' "$3" > "$root/tag-$4"
   printf done > "$root/rollback-tag-created"
+  exit 0
+fi
+
+if [ "${1:-}" = run ]; then
+  case "$*" in
+    *_wuwaterm_text_kernel*)
+      kernel_commit="${RUNTIME_FAKE_KERNEL_COMMIT:-}"
+      if [ -z "$kernel_commit" ]; then
+        case "${5:-}" in
+          *__ALT_COMMIT__*) kernel_commit='__ALT_COMMIT__' ;;
+          *__NEXT_COMMIT__*) kernel_commit='__NEXT_COMMIT__' ;;
+          *__OLD_COMMIT__*) kernel_commit='__OLD_COMMIT__' ;;
+          *) kernel_commit="$target_commit" ;;
+        esac
+      fi
+      printf '%s\n' "$kernel_commit" ;;
+  esac
   exit 0
 fi
 
