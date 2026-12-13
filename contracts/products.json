@@ -81,40 +81,40 @@
       "repository": "https://github.com/My-Denia/WuwaTerm",
       "responsibility": "Shared dictionary, translation and review logic, HTTP API, data builder and validation, and common deployment and recovery tools.",
       "main": {
-        "commit": "8f320d5a9dc5102175bb268a2b454a4431e54d02",
-        "tree": "61560cef026542232188d97f94b48c97423ff39b",
+        "commit": "f48597a0a96a96c578f169b853d1f7806d42bc6a",
+        "tree": "0dc710c705ab2d7eab81fcbf3afbdc570fe2acdb",
         "status": "success",
-        "status_note": "The v0.23.1 release source (#511, chore(release): prepare Core 0.23.1). This repository's main has since advanced past it with #512 and #513 (to ed0010e0 when this snapshot was recorded). ci.yml main push run 49120178542, Dependency audit run 49120178233 and CodeQL run 49120177339 passed on this commit; release.yml dry_run=false run 49120782772 succeeded to build v0.23.1 (no dry-run dispatch was made for this source), and after public release publication the release event triggered release.yml run 49121934133 (promote GHCR release tags) to tag the images as v0.23.1 and 0.23."
+        "status_note": "The v0.24.0 release source (#519, chore(release): prepare Core 0.24.0), which is also this repository's main when this snapshot was recorded. ci.yml main push run 49158837307 and Dependency audit run 49158837269 passed on this commit; release.yml run 49159396625 succeeded to build v0.24.0 with dry_run=false, and after public release publication the release event triggered release.yml run 49160081234 (promote GHCR release tags) to tag the images as v0.24.0 and 0.24."
       },
-      "source_version": "0.23.1",
+      "source_version": "0.24.0",
       "release": {
-        "version": "0.23.1",
-        "tag": "v0.23.1",
+        "version": "0.24.0",
+        "tag": "v0.24.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.23.1",
-        "published_at": "2026-12-13T14:31:20Z",
-        "source_commit": "8f320d5a9dc5102175bb268a2b454a4431e54d02",
-        "source_tree": "61560cef026542232188d97f94b48c97423ff39b",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.24.0",
+        "published_at": "2026-12-13T20:31:01Z",
+        "source_commit": "f48597a0a96a96c578f169b853d1f7806d42bc6a",
+        "source_tree": "0dc710c705ab2d7eab81fcbf3afbdc570fe2acdb",
         "assets": [
-          "wuwaterm-0.23.1-py3-none-any.whl",
-          "wuwaterm-0.23.1.tar.gz",
+          "wuwaterm-0.24.0-py3-none-any.whl",
+          "wuwaterm-0.24.0.tar.gz",
           "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl",
           "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl",
-          "wuwaterm-text-kernel-wasm-0.23.1.tar.gz",
+          "wuwaterm-text-kernel-wasm-0.24.0.tar.gz",
           "release-manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm-0.23.1-py3-none-any.whl": "19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa",
-          "wuwaterm-0.23.1.tar.gz": "bba3defd51a03e53bbe11f2d5fab26104a7012391c9bb18207e12bad8d2bf12e",
-          "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl": "ba4d0bea6fc1b5a5af04957916c52f1d7221f446bd0d033144cdc9cf7bc2f267",
-          "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "6838b2f706ff933f643ab6e67e005bb1d436ad7bc88008728a9ead2055fa2fe3",
-          "wuwaterm-text-kernel-wasm-0.23.1.tar.gz": "ce0483b371993109acfccb5a2076157bb78ee366b9d040a9f4366472ec409008",
-          "release-manifest.json": "0de8aba8bf51ac223e21d5d34c7379777c0dd80eb941b9625ba52cab86613175",
-          "SHA256SUMS": "d3d2efac4816430895859ce00028d31222afe465328713cb523c108bb1dd1c7e"
+          "wuwaterm-0.24.0-py3-none-any.whl": "5184586363b6ebf0906020284b5150fbc172726d5e6c925955f1f84e4744a6d8",
+          "wuwaterm-0.24.0.tar.gz": "10d2f5778306ba7b44e03e4674f5549863a87f0484b765acd69dda8d78e8c806",
+          "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl": "0c88a5c6e564a8852eb8f7d6710b17f4147a1566057cc3493815350475f51db9",
+          "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "1960c5b49e5fea293111ec8007eba5999eacf629c74c5d019d8a11e729414f71",
+          "wuwaterm-text-kernel-wasm-0.24.0.tar.gz": "607669ee00cced4805f08407b74dd54c8800ca662256787c277c73cd583983b7",
+          "release-manifest.json": "e0b5b6808a935af543f442efb2e874406f8fdd1ece606f09ea99e64078edc5f6",
+          "SHA256SUMS": "3910ad280221f4e589d9fa97501b574fb951443ba2553d682f29e42e0d110db8"
         },
-        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-13T14:20:39Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:ef2aacc98fe46afef69725f273954f31a25e607d288f734496e96ded4997e8b9 and builder sha256:a6bcdd8f870fff6512cdabc5607b8df7d4d9ed2309f1f8c81eaf0a8580868fe7. Both were first pushed under sha-8f320d5 and promoted to v0.23.1 and 0.23 after publication by release run 49121934133 (promote GHCR release tags).",
-        "note": "v0.23.1 restores locked terms before the protected-translation paragraph regroup check (the plain path already did) and counts internal lock/markup placeholders as one scalar in the line-length heuristic, so a short line carrying a token no longer refuses a regrouping the same visible lines accept, with ProtectedText structure validation unchanged and still failing closed after regrouping (#508); spends the protected segment's one corrective call on the same bounded lock-placeholder repair as the plain path (same segment budget, named offending tokens, guard, timeout and cancellation checks; the frozen /v1 attempt-kind enum is unchanged) and says so in one mandatory-syntax sentence naming both token kinds in HTML mode, while requests without locks keep their previous prompt bytes (#508); trims tests that re-ran a single architecture boundary already covered by the script's own CI run and scans the documentation-link tree once instead of twice (#508); records the published Core v0.23.0 release and its production adoption, including the Telegram v0.11.0 production deployment and the public Web Sites deployment, and refreshes the supported-release and release-checklist metadata (#509); converges the retired hybrid_rag_available switch by removing the always-off internal switch while keeping the hybrid-rag-v1 rejection unchanged, corrects the same-model ablation attribution, rewrites the API description for independent clients, and updates the ADR 0024 client status note (#510); and prepares Core 0.23.1 (#511). Upgrading from v0.23.0 needs only a runtime update (deploy/vps-update.sh --runtime-only, with or without --prebuilt-image): the pinned game data, term builder term set and database schema are unchanged by #508 through #511, so terms.db and knowledge.db carry over."
+        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-13T20:24:54Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:eb206e8d6601ca7c5313dcff2c0b7a97f4f2d2725f427884ed6260ef1563a9db and builder sha256:3084df040eab316ed5bb9e3613aa55f7cd767e5d4939daa5c46ff3cb8eaee5fd. Both were first pushed under sha-f48597a and promoted to v0.24.0 and 0.24 after publication by release run 49160081234 (promote GHCR release tags).",
+        "note": "v0.24.0 retires the research/rust-text-kernel/ prototype (kept in Git history) and the prefer_native parameter, so the shared crates/ workspace is the only text kernel, require_native_module() fails closed without the compiled extension and no caller can request a pure-Python fallback (#512); shares the lock-repair execution between the paragraph and placeholder repair paths in _execute_lock_repair (the cancellation check, corrective-call budget gate and consumption, remaining-time timeout, repair thinking mode, model call, non-blank check and lock restore stay owned there, while each repair keeps its own trigger, prompt constraint, frozen attempt_kind, restore step and acceptance check) and moves the knowledge-query result projection into wuwaterm.knowledge_runtime.project_knowledge_query_result, re-exported through wuwaterm.application, with /v1/knowledge/query responses and the OpenAPI schema unchanged (#513); records the published Core v0.23.1, Telegram v0.12.0 and Windows v0.15.0 releases and production adoption in contracts/products.json and the product docs (#514); adds the user-memory-context-v1 capability (TranslationContext accepts at most three bounded read-only memory references, 400 scalars per side, rendered as non-binding style examples that never enter terminology admission or locks and never trigger a model skip, with official game terms in strict precedence) and an on_progress callback for fetch_pinned_source_http() reporting completed files, total files and downloaded bytes (#515); retires the historical bundled-client CI compatibility layer (ci.yml no longer runs the product-owned Windows recipe or branches on a source epoch, contracts/ci-source-epochs.json keeps only the current Web and Windows consumer pins, scripts/ci_source_epoch.py / scripts/verify_ci_source.py admit only sources carrying those pins with the retired Telegram package shape, the schema-3 release receipt still binds the exact source, trusted control revision, config digest and every selected job, and the unused BackendName alias and TermScanner.backend property are removed) (#516); adopts the G4 translation policy as the production default (en->zh defaults to thinking disabled like zh->en, and build_translator enables all-soft en->zh term guidance plus the deterministic post-verify repair, with WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off and WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off as one-step rollback switches retired after one stable minor release and the single prompt-ratio veto of the earlier ablation withdrawn), stops the post-verify checker treating a finding whose candidates are all speaker rows as a missing body term, and restores one space where English words meet across an opaque structure in protected zh->en translation (#517); carries verified renderings from finished long-text segments into later document anchors, routes prompts by a zero-call text register (announcement, guide, dialogue, general), tags only ambiguous knowledge candidates with their KB senses, and fills the 3.8.0 curated abbreviations (five new aliases; the knowledge builder also drops RoleInfo nicknames that collide with another entity's canonical name, and the document anchor harvests bracketed and quoted renderings only on positive proper-name evidence) (#518); and prepares Core 0.24.0 (#519). Upgrading from v0.23.1 needs only a runtime update (deploy/vps-update.sh --runtime-only, with or without --prebuilt-image) for the translation logic and the new user-memory-context-v1 protocol; applying #518's five 3.8.0 abbreviations and the RoleInfo nickname collision cleanup needs a full update that rebuilds knowledge.db, while terms.db carries over. The production API was upgraded from the verified prebuilt GHCR runtime image with knowledge.db rebuilt for v0.24.0 and the production thinking setting synchronised to the G4 default (see adoption_note)."
       },
       "candidate_source": {
         "branch": "feat/product-delivery-and-contextual-terms",
@@ -134,13 +134,42 @@
         "note": "A CI artifact of an earlier candidate checkout, recorded before the release; it is not the published 0.7.0 wheel."
       },
       "adoption": "deployed",
-      "adoption_note": "On 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.23.1 (source commit 8f320d5a9dc5102175bb268a2b454a4431e54d02) from the verified prebuilt GHCR runtime image sha256:ef2aacc98fe46afef69725f273954f31a25e607d288f734496e96ded4997e8b9, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok, GET /v1/meta reports service_version=0.23.1, native_kernel_available() is True, the extension SOURCE_COMMIT names 8f320d5a9dc5102175bb268a2b454a4431e54d02, both database SHA-256 values are unchanged, .deploy_commit reads back identical, and RestartCount=0. Before that, on 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.23.0 (source commit 42c113a4a90bc3582a7a8d428fd315bf776b25e5) from the verified prebuilt GHCR runtime image sha256:3b6a9265e5d154c419cdc9535a16093ea4fadf9607a7552d20aab54310beb25a, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok, GET /v1/meta reports service_version=0.23.0, native_kernel_available() is True, the extension SOURCE_COMMIT names 42c113a4a90bc3582a7a8d428fd315bf776b25e5, both database SHA-256 values are unchanged, and RestartCount=0. Before that, on 2026-12-13, production VPS API wuwaterm-api was deployed to Core v0.22.0 (source commit ce6c97d2a0bfc1a0ab38373970025e939c6c6778) from the verified prebuilt GHCR runtime image sha256:b250cf3e4d093a42a0df1b66af6056014934e53e6c048dc616985e23805094b0, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok and native_kernel_available() is True. Before that, published Core v0.21.0 (aef81b41) had not been deployed as a tagged release. Since 2026-12-12 20:54:49 UTC, production VPS API wuwaterm-api ran main eb89b3991cecefdcbd6f671fb33fce690a3b373a (including #477, which restores the shared Rust text kernel; runtime-only update from 252d318d, the image built by GitHub-hosted CI run 49024382663 and only loaded in production, image revision label, .deploy_commit marker and extension SOURCE_COMMIT all matching the commit verbatim, native matcher and review results verified in a separate process using the production image and dictionaries): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200, both database hashes are identical to the previous deployment, and Telegram was not restarted. Before that, from 2026-12-12 10:47 UTC, it ran main 252d318da92b71df3e7535e3fbddb0ad60ff4572 (including #473 and #474; matcher v15 handles middle-dot variants, a lowercase leading article and generic speaker labels; runtime-only image wuwaterm-runtime:252d318d, image revision label and .deploy_commit matching verbatim; CI run 48964497254 passed): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200, both database hashes are identical to the previous deployment, and Telegram was not restarted. Before that, from 2026-12-11 18:01 UTC, it ran main 31734a94e6f98f68e486380093b06277b7b52ce8 (including #468, #470 and #471, with #469 docs-only; full update rebuilding both databases for the ten official CORE_TERM_KEYS entries #471 adds; .deploy_commit read back identical; image wuwaterm-runtime:31734a94 built on the host): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, data/terms.db sha256 is 2224d7efc7a0ba7eab24e610eb8cf2df60d4bf5354bae2eba4bbe2ad4b907421 (4,595,712 bytes) and companion data/knowledge.db sha256 is 8a87387c776102ad18c9a2f0e020180cd5749e5f768f0f7a48b903577f460662 (16,154,624 bytes), and all ten new terms (回音频段、轻波级、巨浪级、怒涛级、海啸级、共鸣效率、新联邦、寒尽觉春生、梦构狐像、衍世千瓣) are present in terms.db. Before that, since 2026-12-11 16:19 UTC, it ran main 6a38b056008e528f362a567fb3ddfaac991959ab (including #461 and #464; .deploy_commit read back identical; image wuwaterm-runtime:6a38b056 built on the host). Before that, from 2026-12-11 14:32 UTC it ran main 13813dd3e676bceb16f53543ee5bb5e969078973 (including #461; image wuwaterm-runtime:13813dd3 built on the host). Previously it was upgraded via full update and WutheringData 3.8.0 dual-DB rebuild to Core v0.20.0 (source commit 696efffd5fcf7e6a68bb92246e38311e02faf867; verified 2026-12-09; published Core v0.19.0 was not deployed): container wuwaterm-api reports healthy with RestartCount=0; /healthz answers HTTP 200, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, /metrics reports wuwaterm_up 1 and wuwaterm_ready 1, GET /v1/meta answers HTTP 200 with service_version=0.20.0, term_count=13073, source_game_version=3.8.0 and source_resource_version=3.8.9, and /v1/capabilities lists 11 capabilities (including targeted-review-v1 and targeted-repair-v1); data/terms.db sha256 is 0652e8879634643c2f878e430e30e19f0624a3a4d599fe2a19d939329ca804a4 (4,591,616 bytes, 13,073 deduplicated rows / 13,487 extracted rows, revision c3fa299be62ace42bddd669d2d5bbd6aed655384bdc026ff0edeffde81e30b59) and companion data/knowledge.db sha256 is 01172469a229503f820ab26cd188e4837caa3f1eadd7b99b65410e6585afbf7c (16,154,624 bytes, kb_builder_version=2, 3,111 entities, matching the new terms.db revision). Previously ran release slot r20 (Core v0.18.0, 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, local runtime image wuwaterm-runtime:83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, sha256:98c1ecdc7a5fdebed2716fbd0b5a32eea11e71e655ef71e97eb017f220a8ba30; verified 2026-12-07; data/terms.db c2f5b196... 11,832 entries and data/knowledge.db f3168da8... 3,076 entities / 2,013 aliases; remote backup ~/.agent-backups/2026-12-07-core-v0.18.0/, expires 2026-12-14) and earlier rollback slot r19 (ca8984c8, Core v0.17.0).",
+      "adoption_note": "On 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.24.0 (source commit f48597a0a96a96c578f169b853d1f7806d42bc6a) from the verified prebuilt GHCR runtime image sha256:eb206e8d6601ca7c5313dcff2c0b7a97f4f2d2725f427884ed6260ef1563a9db, with knowledge.db rebuilt and replaced for v0.24.0 (clearing the stale-or-drifted state, taking in the five 3.8.0 aliases #518 adds and removing 22 mis-attached nicknames) while preserving terms.db, and with the production WUWATERM_TRANSLATION_THINKING_EN_ZH synchronised to the G4 default disabled (both directions disabled, en_zh_soft_all=True, post_verify_repair=True). Before that, on 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.23.1 (source commit 8f320d5a9dc5102175bb268a2b454a4431e54d02) from the verified prebuilt GHCR runtime image sha256:ef2aacc98fe46afef69725f273954f31a25e607d288f734496e96ded4997e8b9, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok, GET /v1/meta reports service_version=0.23.1, native_kernel_available() is True, the extension SOURCE_COMMIT names 8f320d5a9dc5102175bb268a2b454a4431e54d02, both database SHA-256 values are unchanged, .deploy_commit reads back identical, and RestartCount=0. Before that, on 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.23.0 (source commit 42c113a4a90bc3582a7a8d428fd315bf776b25e5) from the verified prebuilt GHCR runtime image sha256:3b6a9265e5d154c419cdc9535a16093ea4fadf9607a7552d20aab54310beb25a, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok, GET /v1/meta reports service_version=0.23.0, native_kernel_available() is True, the extension SOURCE_COMMIT names 42c113a4a90bc3582a7a8d428fd315bf776b25e5, both database SHA-256 values are unchanged, and RestartCount=0. Before that, on 2026-12-13, production VPS API wuwaterm-api was deployed to Core v0.22.0 (source commit ce6c97d2a0bfc1a0ab38373970025e939c6c6778) from the verified prebuilt GHCR runtime image sha256:b250cf3e4d093a42a0df1b66af6056014934e53e6c048dc616985e23805094b0, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok and native_kernel_available() is True. Before that, published Core v0.21.0 (aef81b41) had not been deployed as a tagged release. Since 2026-12-12 20:54:49 UTC, production VPS API wuwaterm-api ran main eb89b3991cecefdcbd6f671fb33fce690a3b373a (including #477, which restores the shared Rust text kernel; runtime-only update from 252d318d, the image built by GitHub-hosted CI run 49024382663 and only loaded in production, image revision label, .deploy_commit marker and extension SOURCE_COMMIT all matching the commit verbatim, native matcher and review results verified in a separate process using the production image and dictionaries): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200, both database hashes are identical to the previous deployment, and Telegram was not restarted. Before that, from 2026-12-12 10:47 UTC, it ran main 252d318da92b71df3e7535e3fbddb0ad60ff4572 (including #473 and #474; matcher v15 handles middle-dot variants, a lowercase leading article and generic speaker labels; runtime-only image wuwaterm-runtime:252d318d, image revision label and .deploy_commit matching verbatim; CI run 48964497254 passed): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200, both database hashes are identical to the previous deployment, and Telegram was not restarted. Before that, from 2026-12-11 18:01 UTC, it ran main 31734a94e6f98f68e486380093b06277b7b52ce8 (including #468, #470 and #471, with #469 docs-only; full update rebuilding both databases for the ten official CORE_TERM_KEYS entries #471 adds; .deploy_commit read back identical; image wuwaterm-runtime:31734a94 built on the host): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, data/terms.db sha256 is 2224d7efc7a0ba7eab24e610eb8cf2df60d4bf5354bae2eba4bbe2ad4b907421 (4,595,712 bytes) and companion data/knowledge.db sha256 is 8a87387c776102ad18c9a2f0e020180cd5749e5f768f0f7a48b903577f460662 (16,154,624 bytes), and all ten new terms (回音频段、轻波级、巨浪级、怒涛级、海啸级、共鸣效率、新联邦、寒尽觉春生、梦构狐像、衍世千瓣) are present in terms.db. Before that, since 2026-12-11 16:19 UTC, it ran main 6a38b056008e528f362a567fb3ddfaac991959ab (including #461 and #464; .deploy_commit read back identical; image wuwaterm-runtime:6a38b056 built on the host). Before that, from 2026-12-11 14:32 UTC it ran main 13813dd3e676bceb16f53543ee5bb5e969078973 (including #461; image wuwaterm-runtime:13813dd3 built on the host). Previously it was upgraded via full update and WutheringData 3.8.0 dual-DB rebuild to Core v0.20.0 (source commit 696efffd5fcf7e6a68bb92246e38311e02faf867; verified 2026-12-09; published Core v0.19.0 was not deployed): container wuwaterm-api reports healthy with RestartCount=0; /healthz answers HTTP 200, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, /metrics reports wuwaterm_up 1 and wuwaterm_ready 1, GET /v1/meta answers HTTP 200 with service_version=0.20.0, term_count=13073, source_game_version=3.8.0 and source_resource_version=3.8.9, and /v1/capabilities lists 11 capabilities (including targeted-review-v1 and targeted-repair-v1); data/terms.db sha256 is 0652e8879634643c2f878e430e30e19f0624a3a4d599fe2a19d939329ca804a4 (4,591,616 bytes, 13,073 deduplicated rows / 13,487 extracted rows, revision c3fa299be62ace42bddd669d2d5bbd6aed655384bdc026ff0edeffde81e30b59) and companion data/knowledge.db sha256 is 01172469a229503f820ab26cd188e4837caa3f1eadd7b99b65410e6585afbf7c (16,154,624 bytes, kb_builder_version=2, 3,111 entities, matching the new terms.db revision). Previously ran release slot r20 (Core v0.18.0, 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, local runtime image wuwaterm-runtime:83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, sha256:98c1ecdc7a5fdebed2716fbd0b5a32eea11e71e655ef71e97eb017f220a8ba30; verified 2026-12-07; data/terms.db c2f5b196... 11,832 entries and data/knowledge.db f3168da8... 3,076 entities / 2,013 aliases; remote backup ~/.agent-backups/2026-12-07-core-v0.18.0/, expires 2026-12-14) and earlier rollback slot r19 (ca8984c8, Core v0.17.0).",
       "transition": "The legacy inline Telegram bot and in-process Python Web UI were retired in Core v0.17.0 (#365); standalone WuwaTerm-Telegram and WuwaTerm-Web are the supported successors (roll back to v0.16.0 if the retired adapters are still required).",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm/blob/8f320d5a9dc5102175bb268a2b454a4431e54d02/docs/self-hosting.md",
-        "https://github.com/My-Denia/WuwaTerm/blob/8f320d5a9dc5102175bb268a2b454a4431e54d02/docs/data-refresh.md"
+        "https://github.com/My-Denia/WuwaTerm/blob/f48597a0a96a96c578f169b853d1f7806d42bc6a/docs/self-hosting.md",
+        "https://github.com/My-Denia/WuwaTerm/blob/f48597a0a96a96c578f169b853d1f7806d42bc6a/docs/data-refresh.md"
       ],
       "archived_releases": [
+        {
+          "version": "0.23.0",
+          "tag": "v0.23.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.23.0",
+          "published_at": "2026-12-13T12:14:23Z",
+          "source_commit": "42c113a4a90bc3582a7a8d428fd315bf776b25e5",
+          "source_tree": "094b88f366d92d287e6b90bac2a6f7ea96a7e1d9",
+          "assets": [
+            "wuwaterm-0.23.0-py3-none-any.whl",
+            "wuwaterm-0.23.0.tar.gz",
+            "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl",
+            "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl",
+            "wuwaterm-text-kernel-wasm-0.23.0.tar.gz",
+            "release-manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm-0.23.0-py3-none-any.whl": "1d09f63e0236153c5d55b1675e83f2ad2f3ad8b4178aa3cda66a7b66461fa2ca",
+            "wuwaterm-0.23.0.tar.gz": "5cd4c4f451101b91a8499d2baf0df6232abf315953fad533618f5521ea2eb857",
+            "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl": "69b0f0b8a5ff22200b5a8d5e9bb307200760e371567b5da9e93c11617a0de6df",
+            "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "e156a4a913c3b35f769a91c0b2a79a04b14d73ae8b611adcb4496c67c2999083",
+            "wuwaterm-text-kernel-wasm-0.23.0.tar.gz": "2e327cef41883988cb84a47906dbc3fa4df8ea7355d15746fa22b1ae5c5c3691",
+            "release-manifest.json": "926f6b1ec8fbf3b75a46651a2e4c5649a45a21a7b95d087c85573daf0adc65c6",
+            "SHA256SUMS": "6e9716e6193ca50410ad989117120cece1f0badc95b404416437ea6f9cbd985b"
+          },
+          "manifest_note": "The release manifest records the source commit, built_utc 2026-12-13T12:08:27Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:3b6a9265e5d154c419cdc9535a16093ea4fadf9607a7552d20aab54310beb25a and builder sha256:332461fcff6d5db1e06e535bc63763e52bba992324ce76c90d4b8e24f7e029c7. Both were first pushed under sha-42c113a and promoted to v0.23.0 and 0.23 after publication.",
+          "note": "v0.23.0 makes the Rust text kernel the single implementation of the deterministic text paths: the duplicate pure-Python structure-check, segmentation, text-span, CJK-gating, term-matching and review-scan paths are retired and their facades delegate unconditionally through wuwaterm.native_kernel, native_gate and benchmark_rust_adoption.py are deleted, and a missing extension or prefer_native=False raises RuntimeError instead of falling back to Python, with the builder image now bundling the native kernel wheel (#496, #497); the WASM build remaps host build paths and the release workflow scans the built module for leftovers (#494); the stale docs/repo-audit.md snapshot is deleted and deploy/release tests that re-asserted contracts covered elsewhere are removed (#495); runtime-only updates can pass --prebuilt-image to deploy/vps-update.sh, which verifies the OCI revision label and native-kernel SOURCE_COMMIT on the resolved image id before tagging the canonical runtime ref, and Telegram bundles may report a sealed wuwaterm-text-kernel distribution (#499); a frozen LlmRuntimeConfig can be injected without mutating environment variables, and fetch_pinned_source_http downloads the 33-file ARIKATSU_REQUIRED_SOURCE_FILES over HTTPS with provenance hashing, while the Windows builder closes the target SQLite handle before os.replace (#502, #503); a lost or duplicated locked placeholder now spends the segment's one corrective call on a bounded retry naming the exact wrong tokens, keeping the original error when the budget is gone (#504); extract_document_anchor ignores capitalized English function words, long plain text derives a per-segment anchor, only the prompt-side termbase contract remains, and the zh->en auto thinking branch is retired (#504); pull-request CI is routed by changed paths with a routed-checks summary (#505); translation prompts are smaller and conditional and SentenceTranslator gains en_zh_soft_all and post_verify_repair, with the G1-G4 ablation record added (#506); the Web deployment policy is aligned with the shared owner rules and the stale locally-built-runtime statement is corrected (#498); and the same-model 48-sample paired evaluation is recorded (#500). Upgrading from v0.22.0 needs only a runtime update (deploy/vps-update.sh --runtime-only, with or without --prebuilt-image): the pinned game data, term set and database schema are unchanged, so terms.db and knowledge.db carry over, but the native kernel wheel is now required with no pure-Python fallback. Kept as history after v0.23.1; v0.23.0 and earlier remain published."
+        },
         {
           "version": "0.22.0",
           "tag": "v0.22.0",
@@ -356,33 +385,33 @@
         }
       ],
       "previous_release": {
-        "version": "0.23.0",
-        "tag": "v0.23.0",
+        "version": "0.23.1",
+        "tag": "v0.23.1",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.23.0",
-        "published_at": "2026-12-13T12:14:23Z",
-        "source_commit": "42c113a4a90bc3582a7a8d428fd315bf776b25e5",
-        "source_tree": "094b88f366d92d287e6b90bac2a6f7ea96a7e1d9",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.23.1",
+        "published_at": "2026-12-13T14:31:20Z",
+        "source_commit": "8f320d5a9dc5102175bb268a2b454a4431e54d02",
+        "source_tree": "61560cef026542232188d97f94b48c97423ff39b",
         "assets": [
-          "wuwaterm-0.23.0-py3-none-any.whl",
-          "wuwaterm-0.23.0.tar.gz",
+          "wuwaterm-0.23.1-py3-none-any.whl",
+          "wuwaterm-0.23.1.tar.gz",
           "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl",
           "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl",
-          "wuwaterm-text-kernel-wasm-0.23.0.tar.gz",
+          "wuwaterm-text-kernel-wasm-0.23.1.tar.gz",
           "release-manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm-0.23.0-py3-none-any.whl": "1d09f63e0236153c5d55b1675e83f2ad2f3ad8b4178aa3cda66a7b66461fa2ca",
-          "wuwaterm-0.23.0.tar.gz": "5cd4c4f451101b91a8499d2baf0df6232abf315953fad533618f5521ea2eb857",
-          "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl": "69b0f0b8a5ff22200b5a8d5e9bb307200760e371567b5da9e93c11617a0de6df",
-          "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "e156a4a913c3b35f769a91c0b2a79a04b14d73ae8b611adcb4496c67c2999083",
-          "wuwaterm-text-kernel-wasm-0.23.0.tar.gz": "2e327cef41883988cb84a47906dbc3fa4df8ea7355d15746fa22b1ae5c5c3691",
-          "release-manifest.json": "926f6b1ec8fbf3b75a46651a2e4c5649a45a21a7b95d087c85573daf0adc65c6",
-          "SHA256SUMS": "6e9716e6193ca50410ad989117120cece1f0badc95b404416437ea6f9cbd985b"
+          "wuwaterm-0.23.1-py3-none-any.whl": "19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa",
+          "wuwaterm-0.23.1.tar.gz": "bba3defd51a03e53bbe11f2d5fab26104a7012391c9bb18207e12bad8d2bf12e",
+          "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl": "ba4d0bea6fc1b5a5af04957916c52f1d7221f446bd0d033144cdc9cf7bc2f267",
+          "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "6838b2f706ff933f643ab6e67e005bb1d436ad7bc88008728a9ead2055fa2fe3",
+          "wuwaterm-text-kernel-wasm-0.23.1.tar.gz": "ce0483b371993109acfccb5a2076157bb78ee366b9d040a9f4366472ec409008",
+          "release-manifest.json": "0de8aba8bf51ac223e21d5d34c7379777c0dd80eb941b9625ba52cab86613175",
+          "SHA256SUMS": "d3d2efac4816430895859ce00028d31222afe465328713cb523c108bb1dd1c7e"
         },
-        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-13T12:08:27Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:3b6a9265e5d154c419cdc9535a16093ea4fadf9607a7552d20aab54310beb25a and builder sha256:332461fcff6d5db1e06e535bc63763e52bba992324ce76c90d4b8e24f7e029c7. Both were first pushed under sha-42c113a and promoted to v0.23.0 and 0.23 after publication.",
-        "note": "v0.23.0 makes the Rust text kernel the single implementation of the deterministic text paths: the duplicate pure-Python structure-check, segmentation, text-span, CJK-gating, term-matching and review-scan paths are retired and their facades delegate unconditionally through wuwaterm.native_kernel, native_gate and benchmark_rust_adoption.py are deleted, and a missing extension or prefer_native=False raises RuntimeError instead of falling back to Python, with the builder image now bundling the native kernel wheel (#496, #497); the WASM build remaps host build paths and the release workflow scans the built module for leftovers (#494); the stale docs/repo-audit.md snapshot is deleted and deploy/release tests that re-asserted contracts covered elsewhere are removed (#495); runtime-only updates can pass --prebuilt-image to deploy/vps-update.sh, which verifies the OCI revision label and native-kernel SOURCE_COMMIT on the resolved image id before tagging the canonical runtime ref, and Telegram bundles may report a sealed wuwaterm-text-kernel distribution (#499); a frozen LlmRuntimeConfig can be injected without mutating environment variables, and fetch_pinned_source_http downloads the 33-file ARIKATSU_REQUIRED_SOURCE_FILES over HTTPS with provenance hashing, while the Windows builder closes the target SQLite handle before os.replace (#502, #503); a lost or duplicated locked placeholder now spends the segment's one corrective call on a bounded retry naming the exact wrong tokens, keeping the original error when the budget is gone (#504); extract_document_anchor ignores capitalized English function words, long plain text derives a per-segment anchor, only the prompt-side termbase contract remains, and the zh->en auto thinking branch is retired (#504); pull-request CI is routed by changed paths with a routed-checks summary (#505); translation prompts are smaller and conditional and SentenceTranslator gains en_zh_soft_all and post_verify_repair, with the G1-G4 ablation record added (#506); the Web deployment policy is aligned with the shared owner rules and the stale locally-built-runtime statement is corrected (#498); and the same-model 48-sample paired evaluation is recorded (#500). Upgrading from v0.22.0 needs only a runtime update (deploy/vps-update.sh --runtime-only, with or without --prebuilt-image): the pinned game data, term set and database schema are unchanged, so terms.db and knowledge.db carry over, but the native kernel wheel is now required with no pure-Python fallback."
+        "manifest_note": "The release manifest records the source commit, built_utc 2026-12-13T14:20:39Z, the pinned upstream data revision (arikatsu, a96f6c6e, 3.8.0 / 3.8.9 / 9436312) and image digests: runtime sha256:ef2aacc98fe46afef69725f273954f31a25e607d288f734496e96ded4997e8b9 and builder sha256:a6bcdd8f870fff6512cdabc5607b8df7d4d9ed2309f1f8c81eaf0a8580868fe7. Both were first pushed under sha-8f320d5 and promoted to v0.23.1 and 0.23 after publication by release run 49121934133 (promote GHCR release tags).",
+        "note": "v0.23.1 restores locked terms before the protected-translation paragraph regroup check (the plain path already did) and counts internal lock/markup placeholders as one scalar in the line-length heuristic, so a short line carrying a token no longer refuses a regrouping the same visible lines accept, with ProtectedText structure validation unchanged and still failing closed after regrouping (#508); spends the protected segment's one corrective call on the same bounded lock-placeholder repair as the plain path (same segment budget, named offending tokens, guard, timeout and cancellation checks; the frozen /v1 attempt-kind enum is unchanged) and says so in one mandatory-syntax sentence naming both token kinds in HTML mode, while requests without locks keep their previous prompt bytes (#508); trims tests that re-ran a single architecture boundary already covered by the script's own CI run and scans the documentation-link tree once instead of twice (#508); records the published Core v0.23.0 release and its production adoption, including the Telegram v0.11.0 production deployment and the public Web Sites deployment, and refreshes the supported-release and release-checklist metadata (#509); converges the retired hybrid_rag_available switch by removing the always-off internal switch while keeping the hybrid-rag-v1 rejection unchanged, corrects the same-model ablation attribution, rewrites the API description for independent clients, and updates the ADR 0024 client status note (#510); and prepares Core 0.23.1 (#511). Upgrading from v0.23.0 needs only a runtime update (deploy/vps-update.sh --runtime-only, with or without --prebuilt-image): the pinned game data, term builder term set and database schema are unchanged by #508 through #511, so terms.db and knowledge.db carry over."
       }
     },
     {
@@ -390,23 +419,23 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Telegram",
       "responsibility": "Standalone Telegram bot and its installation, operation and state.",
       "main": {
-        "commit": "71557a9cf8d822710e86f2ffc8c58388465ec01b",
-        "tree": "84a603a34d08230cae795daa5413b39d5863bd12",
+        "commit": "798208bbc6e3b1b2e20910f9f3b9da21bef62e19",
+        "tree": "4c68e2f2090cae0cdcd5e14e06e32b19d45dc7f2",
         "status": "success",
-        "status_note": "The v0.12.0 release source (#80, chore(release): prepare Telegram 0.12.0 pinned to Core 0.23.1), which is also this repository's main when this snapshot was recorded. Telegram CI run 49123328181, Dependency audit run 49123328162 and Telegram release workflow run 49123386113 all passed on this commit."
+        "status_note": "The v0.13.0 release source (#82, chore(release): prepare Telegram 0.13.0 pinned to Core 0.24.0), which is also this repository's main when this snapshot was recorded. Telegram CI run 49161856416, Dependency audit run 49161856367 and Telegram release workflow run 49162211674 all passed on this commit."
       },
-      "source_version": "0.12.0",
+      "source_version": "0.13.0",
       "release": {
-        "version": "0.12.0",
-        "tag": "v0.12.0",
+        "version": "0.13.0",
+        "tag": "v0.13.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.12.0",
-        "published_at": "2026-12-13T14:48:39Z",
-        "source_commit": "71557a9cf8d822710e86f2ffc8c58388465ec01b",
-        "source_tree": "84a603a34d08230cae795daa5413b39d5863bd12",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.13.0",
+        "published_at": "2026-12-13T20:54:19Z",
+        "source_commit": "798208bbc6e3b1b2e20910f9f3b9da21bef62e19",
+        "source_tree": "4c68e2f2090cae0cdcd5e14e06e32b19d45dc7f2",
         "assets": [
-          "wuwaterm_telegram-0.12.0-py3-none-any.whl",
-          "wuwaterm_telegram-0.12.0.tar.gz",
+          "wuwaterm_telegram-0.13.0-py3-none-any.whl",
+          "wuwaterm_telegram-0.13.0.tar.gz",
           "bundle.json",
           "image.oci.tar",
           "install-probe.json",
@@ -414,31 +443,59 @@
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm_telegram-0.12.0-py3-none-any.whl": "f9d312480d8bfb1e2724943b7f23929b2762750c3b79d089edafea6f48de4dd4",
-          "wuwaterm_telegram-0.12.0.tar.gz": "8e17e2e6a9f761c96391072446a34d36f8cda7a1a048b20fb309b1e6831e0c64",
-          "bundle.json": "317f36c6f3748ec296e243b74a68b170cf740160f13b1f62a798cf4377b39c6c",
-          "image.oci.tar": "98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf",
-          "install-probe.json": "5e4c18ffec18aff5583e88a758d598c82726a26721932074106541aec161bd62",
-          "source.tar": "b553b67dde4116c640252b02d07a28f6e75919117eafbb7592c7ce3ecf811bbd",
-          "SHA256SUMS": "4cb8f1c7a7439d3102be173bf469516ff8d3a8a615344b2777818ae791649f22"
+          "wuwaterm_telegram-0.13.0-py3-none-any.whl": "454a5ff4e0b7f71b4bbdcf83eef6a51c7ee84c9dffb2ebc449f57666af46d02c",
+          "wuwaterm_telegram-0.13.0.tar.gz": "4b58d43656280c65c7c9ecc56e32c020c99410ea8313a14670705d3798cf7624",
+          "bundle.json": "f2aa934770d4a111d8ded6d3a8c75e2c0aac3f32e5cd7a91257feb7cfcf32095",
+          "image.oci.tar": "634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618",
+          "install-probe.json": "905fbb6da255e0b542561575bfdf345fead8990a89f5dddaf00da61e1a556aac",
+          "source.tar": "77e8d7cb2eb77ae8017b4f5510a07aa29059eb7b161ebc36e98089e8d336d2b4",
+          "SHA256SUMS": "9c565dcf802fca253ae12ce991c42747b226a2c4fcf3c8290b20f1d6a16cb7f2"
         },
-        "note": "v0.12.0 (annotated tag c4af8f9f7ba1eab4063f469def22dd4886b17b24) moves core-lock.json to published Core 0.23.1 (wheel SHA-256 19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa, core_source_commit 8f320d5a9dc5102175bb268a2b454a4431e54d02, declared compatibility exact; the Linux cp311-abi3 native kernel wheel ba4d0bea6fc1b5a5af04957916c52f1d7221f446bd0d033144cdc9cf7bc2f267 comes from the same release) and raises the Core floor to >=0.23.1 (#80); takes the auto-translation direction from Core's _resolve_to_chinese instead of deciding it in the Telegram adapter (#79); and routes pull requests by layer and binds the Core pin once (#78). bundle.json records the core binding as exact, OCI index digest sha256:876d3966b71a5e7156192aadd334d2164b893553079b2c69db8b587e03c0976f and config sha256:8892917569869e0a85c76d09c207cd5fde253417956a7a9021462b5497914251, built by Telegram release run 49123386113. Changes since v0.11.0 (#78, #79, #80). Asset sizes: wuwaterm_telegram-0.12.0-py3-none-any.whl 176,756 bytes, wuwaterm_telegram-0.12.0.tar.gz 429,920 bytes, bundle.json 21,792 bytes, image.oci.tar 54,306,816 bytes, install-probe.json 15,993 bytes, source.tar 2,037,760 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.12.0 on 2026-12-13 (see adoption_note)."
+        "note": "v0.13.0 (annotated tag 8c44596755c7b2ba1f3219c4eb42781005a495fd) consolidates duplicate test behavior and shared fixtures (#81) and moves core-lock.json to published Core 0.24.0 (wheel SHA-256 5184586363b6ebf0906020284b5150fbc172726d5e6c925955f1f84e4744a6d8, core_source_commit f48597a0a96a96c578f169b853d1f7806d42bc6a, declared compatibility exact; the Linux cp311-abi3 native kernel wheel 0c88a5c6e564a8852eb8f7d6710b17f4147a1566057cc3493815350475f51db9 comes from the same release), raises the Core floor to >=0.24.0, and syncs deploy/env.example to both translation directions defaulting to disabled (the G4 policy since Core 0.24.0) with the one-step rollback switches commented (#82). bundle.json records the core binding as exact, OCI index digest sha256:f3356a77c431543108636856edb8bf6e6f96978b41723e4553a8542791e5ea7c and config sha256:71c4f005f3053d3c7f9b155ece6e38107b06fd34ece07675ae2c80a4f269dd70, built by Telegram release run 49162211674. Changes since v0.12.0 (#81, #82). Asset sizes: wuwaterm_telegram-0.13.0-py3-none-any.whl 176,758 bytes, wuwaterm_telegram-0.13.0.tar.gz 429,689 bytes, bundle.json 21,791 bytes, image.oci.tar 54,374,912 bytes, install-probe.json 15,992 bytes, source.tar 2,027,520 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.13.0 on 2026-12-13 (see adoption_note)."
       },
       "adoption": "deployed",
       "compatibility": {
-        "core_package_version": "0.23.1",
-        "core_wheel_sha256": "19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa",
-        "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/71557a9cf8d822710e86f2ffc8c58388465ec01b/core-lock.json",
+        "core_package_version": "0.24.0",
+        "core_wheel_sha256": "5184586363b6ebf0906020284b5150fbc172726d5e6c925955f1f84e4744a6d8",
+        "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/798208bbc6e3b1b2e20910f9f3b9da21bef62e19/core-lock.json",
         "terms_database_schema_version": "2",
         "http_api_required": false,
-        "note": "core-lock.json pins the published Core v0.23.1 wheel and the Linux cp311-abi3 native kernel wheel from the same release; release-to-release dependency, not a CI artifact. v0.12.0 supports both local/in-process mode with schema-2 terms.db and pure HTTP Core mode (WUWATERM_CORE_MODE=http) orchestrated by deploy/setup.sh --with-telegram. The accepted Core version range (>=0.23.1,<1.0) is defined only in Telegram's pyproject.toml (#80); the image defaults WUWATERM_STATE_DIR=/app/state (#68)."
+        "note": "core-lock.json pins the published Core v0.24.0 wheel and the Linux cp311-abi3 native kernel wheel from the same release; release-to-release dependency, not a CI artifact. v0.13.0 supports both local/in-process mode with schema-2 terms.db and pure HTTP Core mode (WUWATERM_CORE_MODE=http) orchestrated by deploy/setup.sh --with-telegram. The accepted Core version range (>=0.24.0,<1.0) is defined only in Telegram's pyproject.toml (#82); the image defaults WUWATERM_STATE_DIR=/app/state (#68). Its deploy/env.example defaults both translation directions to disabled (the G4 policy since Core 0.24.0) with the one-step rollback switches still commented."
       },
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/71557a9cf8d822710e86f2ffc8c58388465ec01b/README.md",
-        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/71557a9cf8d822710e86f2ffc8c58388465ec01b/docs/artifact-verification.md"
+        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/798208bbc6e3b1b2e20910f9f3b9da21bef62e19/README.md",
+        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/798208bbc6e3b1b2e20910f9f3b9da21bef62e19/docs/artifact-verification.md"
       ],
-      "adoption_note": "On 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.11.0 image to the official v0.12.0 sealed image (image.oci.tar SHA-256 98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.1 with term_count=13083, and RestartCount=0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.10.0 image to the official v0.11.0 sealed image (image.oci.tar SHA-256 7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.0, and RestartCount=0. Before that, on 2026-12-11 14:47:34 UTC, the container ran the official v0.10.0 image.oci.tar (image.oci.tar SHA-256 6d5ed92136b462f94f0b8e18477ccaeb54d24a81f766044140fc8cbf89b308be; after docker load the image ID is sha256:58099583f07b55f9d3b8d5bc836f8819a739682e9a9a2b6bc87e7a0c0705e9d5, matching bundle.json iid, with revision label 8a6432c85b5bb7dab23268a55040ae962d7eb594): operations identity reported telegram_version=0.10.0, operations health reported status=ready and core_mode=http, RestartCount=0, the startup log showed allowed=2, and the post-deploy ERROR count was 0.",
+      "adoption_note": "On 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.12.0 image to the official v0.13.0 sealed image (image.oci.tar SHA-256 634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618): operations identity reports wuwaterm_telegram 0.13.0 and wuwaterm 0.24.0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.11.0 image to the official v0.12.0 sealed image (image.oci.tar SHA-256 98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.1 with term_count=13083, and RestartCount=0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.10.0 image to the official v0.11.0 sealed image (image.oci.tar SHA-256 7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.0, and RestartCount=0. Before that, on 2026-12-11 14:47:34 UTC, the container ran the official v0.10.0 image.oci.tar (image.oci.tar SHA-256 6d5ed92136b462f94f0b8e18477ccaeb54d24a81f766044140fc8cbf89b308be; after docker load the image ID is sha256:58099583f07b55f9d3b8d5bc836f8819a739682e9a9a2b6bc87e7a0c0705e9d5, matching bundle.json iid, with revision label 8a6432c85b5bb7dab23268a55040ae962d7eb594): operations identity reported telegram_version=0.10.0, operations health reported status=ready and core_mode=http, RestartCount=0, the startup log showed allowed=2, and the post-deploy ERROR count was 0.",
       "archived_releases": [
+        {
+          "version": "0.11.0",
+          "tag": "v0.11.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.11.0",
+          "published_at": "2026-12-13T07:08:14Z",
+          "source_commit": "decf26e34341c91b4024073c38819a138bcaa0c9",
+          "source_tree": "371c421132e7a911e7263fdcf1c3af3f172a1218",
+          "assets": [
+            "wuwaterm_telegram-0.11.0-py3-none-any.whl",
+            "wuwaterm_telegram-0.11.0.tar.gz",
+            "bundle.json",
+            "image.oci.tar",
+            "install-probe.json",
+            "source.tar",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm_telegram-0.11.0-py3-none-any.whl": "75bd07dddf11e186c87fd07b59b7ea9c8d8b28a4658e147c381721743f926fef",
+            "wuwaterm_telegram-0.11.0.tar.gz": "8b5d3250e03c22bee8f8756c6a756aec8e945097be8f048b5174fb7706a229ec",
+            "bundle.json": "4528025413a63782ca0a37ae11448a2e8b94d78a965f19ecb345c9fba41c4f62",
+            "image.oci.tar": "7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32",
+            "install-probe.json": "9d4d5bbdaa25ff7419f324455efa6150008d0ec0686da1bec95fb8170cd6f68f",
+            "source.tar": "ec68bb6ef70edeaea1d426268a312670ceea5453d2a9fb1a660c56e195113785",
+            "SHA256SUMS": "248d8bac24f8992275b18e0755fdbce1fe10b0f691cad12a27f935cbface8863"
+          },
+          "note": "v0.11.0 (annotated tag 24a675478fd604b2c31c744c52958e37777e7301) moves core-lock.json to published Core 0.22.0 (wheel SHA-256 555e0f381f56864dad6372ca0e4ae5717f88a2e8fe1e44cc85248572badf608e, core_source_commit ce6c97d2, declared compatibility exact; the Linux cp311-abi3 native kernel wheel 5aee099f5fc5e2330c64d9f0ce7eb566af11c05b783304c00c40eb361d32c534 comes from the same release) and raises the Core floor to >=0.22.0 (#77); it also sizes corpus chunks by the target-side review limit (#73), compares identity versions with installed metadata (#74), pins Core 0.21.0 (#75) and single-sources the Core version floor (#76). bundle.json records the core binding as exact, OCI manifest digest sha256:c5260f74170c8dae797de990422daa6be4aec60f6853580c9dd76996f47a6e63 and config sha256:b370003b3afed8887dd1f158d06f150de0a754c827172c5bc5b1919d266c9ad6, built by Telegram release run 49079959663. Changes since v0.10.0 (#73, #74, #75, #76, #77). Asset sizes: wuwaterm_telegram-0.11.0-py3-none-any.whl 175,800 bytes, wuwaterm_telegram-0.11.0.tar.gz 421,231 bytes, bundle.json 21,916 bytes, image.oci.tar 54,404,608 bytes, install-probe.json 16,117 bytes, source.tar 1,996,800 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.11.0 on 2026-12-13 (see adoption_note). Kept as history after v0.12.0; v0.11.0 and earlier remain published."
+        },
         {
           "version": "0.10.0",
           "tag": "v0.10.0",
@@ -609,16 +666,16 @@
         }
       ],
       "previous_release": {
-        "version": "0.11.0",
-        "tag": "v0.11.0",
+        "version": "0.12.0",
+        "tag": "v0.12.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.11.0",
-        "published_at": "2026-12-13T07:08:14Z",
-        "source_commit": "decf26e34341c91b4024073c38819a138bcaa0c9",
-        "source_tree": "371c421132e7a911e7263fdcf1c3af3f172a1218",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.12.0",
+        "published_at": "2026-12-13T14:48:39Z",
+        "source_commit": "71557a9cf8d822710e86f2ffc8c58388465ec01b",
+        "source_tree": "84a603a34d08230cae795daa5413b39d5863bd12",
         "assets": [
-          "wuwaterm_telegram-0.11.0-py3-none-any.whl",
-          "wuwaterm_telegram-0.11.0.tar.gz",
+          "wuwaterm_telegram-0.12.0-py3-none-any.whl",
+          "wuwaterm_telegram-0.12.0.tar.gz",
           "bundle.json",
           "image.oci.tar",
           "install-probe.json",
@@ -626,15 +683,15 @@
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm_telegram-0.11.0-py3-none-any.whl": "75bd07dddf11e186c87fd07b59b7ea9c8d8b28a4658e147c381721743f926fef",
-          "wuwaterm_telegram-0.11.0.tar.gz": "8b5d3250e03c22bee8f8756c6a756aec8e945097be8f048b5174fb7706a229ec",
-          "bundle.json": "4528025413a63782ca0a37ae11448a2e8b94d78a965f19ecb345c9fba41c4f62",
-          "image.oci.tar": "7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32",
-          "install-probe.json": "9d4d5bbdaa25ff7419f324455efa6150008d0ec0686da1bec95fb8170cd6f68f",
-          "source.tar": "ec68bb6ef70edeaea1d426268a312670ceea5453d2a9fb1a660c56e195113785",
-          "SHA256SUMS": "248d8bac24f8992275b18e0755fdbce1fe10b0f691cad12a27f935cbface8863"
+          "wuwaterm_telegram-0.12.0-py3-none-any.whl": "f9d312480d8bfb1e2724943b7f23929b2762750c3b79d089edafea6f48de4dd4",
+          "wuwaterm_telegram-0.12.0.tar.gz": "8e17e2e6a9f761c96391072446a34d36f8cda7a1a048b20fb309b1e6831e0c64",
+          "bundle.json": "317f36c6f3748ec296e243b74a68b170cf740160f13b1f62a798cf4377b39c6c",
+          "image.oci.tar": "98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf",
+          "install-probe.json": "5e4c18ffec18aff5583e88a758d598c82726a26721932074106541aec161bd62",
+          "source.tar": "b553b67dde4116c640252b02d07a28f6e75919117eafbb7592c7ce3ecf811bbd",
+          "SHA256SUMS": "4cb8f1c7a7439d3102be173bf469516ff8d3a8a615344b2777818ae791649f22"
         },
-        "note": "v0.11.0 (annotated tag 24a675478fd604b2c31c744c52958e37777e7301) moves core-lock.json to published Core 0.22.0 (wheel SHA-256 555e0f381f56864dad6372ca0e4ae5717f88a2e8fe1e44cc85248572badf608e, core_source_commit ce6c97d2, declared compatibility exact; the Linux cp311-abi3 native kernel wheel 5aee099f5fc5e2330c64d9f0ce7eb566af11c05b783304c00c40eb361d32c534 comes from the same release) and raises the Core floor to >=0.22.0 (#77); it also sizes corpus chunks by the target-side review limit (#73), compares identity versions with installed metadata (#74), pins Core 0.21.0 (#75) and single-sources the Core version floor (#76). bundle.json records the core binding as exact, OCI manifest digest sha256:c5260f74170c8dae797de990422daa6be4aec60f6853580c9dd76996f47a6e63 and config sha256:b370003b3afed8887dd1f158d06f150de0a754c827172c5bc5b1919d266c9ad6, built by Telegram release run 49079959663. Changes since v0.10.0 (#73, #74, #75, #76, #77). Asset sizes: wuwaterm_telegram-0.11.0-py3-none-any.whl 175,800 bytes, wuwaterm_telegram-0.11.0.tar.gz 421,231 bytes, bundle.json 21,916 bytes, image.oci.tar 54,404,608 bytes, install-probe.json 16,117 bytes, source.tar 1,996,800 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.11.0 on 2026-12-13 (see adoption_note)."
+        "note": "v0.12.0 (annotated tag c4af8f9f7ba1eab4063f469def22dd4886b17b24) moves core-lock.json to published Core 0.23.1 (wheel SHA-256 19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa, core_source_commit 8f320d5a9dc5102175bb268a2b454a4431e54d02, declared compatibility exact; the Linux cp311-abi3 native kernel wheel ba4d0bea6fc1b5a5af04957916c52f1d7221f446bd0d033144cdc9cf7bc2f267 comes from the same release) and raises the Core floor to >=0.23.1 (#80); takes the auto-translation direction from Core's _resolve_to_chinese instead of deciding it in the Telegram adapter (#79); and routes pull requests by layer and binds the Core pin once (#78). bundle.json records the core binding as exact, OCI index digest sha256:876d3966b71a5e7156192aadd334d2164b893553079b2c69db8b587e03c0976f and config sha256:8892917569869e0a85c76d09c207cd5fde253417956a7a9021462b5497914251, built by Telegram release run 49123386113. Changes since v0.11.0 (#78, #79, #80). Asset sizes: wuwaterm_telegram-0.12.0-py3-none-any.whl 176,756 bytes, wuwaterm_telegram-0.12.0.tar.gz 429,920 bytes, bundle.json 21,792 bytes, image.oci.tar 54,306,816 bytes, install-probe.json 15,993 bytes, source.tar 2,037,760 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.12.0 on 2026-12-13 (see adoption_note)."
       }
     },
     {
@@ -642,47 +699,69 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Windows",
       "responsibility": "Windows desktop client, local manuscript editing, packaging and independent release.",
       "main": {
-        "commit": "6d92b8cc58456d6eb63610f1eb263e3a7b3d281e",
-        "tree": "c3b8def6a8598eb52dea02c135d9d50ab568c48d",
+        "commit": "b2cfc636ecbd0395398405750e8c2773c5136539",
+        "tree": "8e9df717fcce731436e1542c8f362933e96e8a93",
         "status": "success",
-        "status_note": "The v0.15.0 release source (#100, chore(release): prepare Windows 0.15.0 and pin Core v0.23.1). This repository's main has since advanced past it with #101 when this snapshot was recorded. CI push run 49124190635, Dependency audit run 49124190684 and release run 49124847266 all passed on this commit."
+        "status_note": "The v0.16.0 release source (#104, feat(workbench): non-blocking one-click termbase promotion after TM confirmation, prepare 0.16.0), which is also this repository's main when this snapshot was recorded. CI push run 49169233648, Dependency audit run 49169233565 and release run 49169733583 all passed on this commit."
       },
       "release": {
-        "version": "0.15.0",
-        "tag": "v0.15.0",
+        "version": "0.16.0",
+        "tag": "v0.16.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.15.0",
-        "published_at": "2026-12-13T15:08:17Z",
-        "source_commit": "6d92b8cc58456d6eb63610f1eb263e3a7b3d281e",
-        "source_tree": "c3b8def6a8598eb52dea02c135d9d50ab568c48d",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.16.0",
+        "published_at": "2026-12-13T22:06:40Z",
+        "source_commit": "b2cfc636ecbd0395398405750e8c2773c5136539",
+        "source_tree": "8e9df717fcce731436e1542c8f362933e96e8a93",
         "assets": [
-          "WuwaTerm-0.15.0-windows-x64.zip",
+          "WuwaTerm-0.16.0-windows-x64.zip",
           "manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "WuwaTerm-0.15.0-windows-x64.zip": "2f82a7d5c18fc7d8f7e4606c79f3ed0e982db311a67cff6299eeb0b6e634b939",
-          "manifest.json": "230e040107cac63ea2a69eb14cb3ec4ff2e4f20de75ae4f0b61cd1e870824882",
-          "SHA256SUMS": "c00e5d8909c631fbe009821fe5a860d8044f1a123946e399b539cd6416606e84"
+          "WuwaTerm-0.16.0-windows-x64.zip": "59071a3a5d61cb64a81036c546dcc0e196511be60ba9907e708d90471a02f076",
+          "manifest.json": "8d00febc18252b2cbef414ffe9d2ec3329c5fbf7cc2533a8fc90bbe924fcddc2",
+          "SHA256SUMS": "393daea1e65f2f871da6ce118ef62c49ea4fc40e2a27243557db685f6df6cca7"
         },
-        "zip_sha256": "2f82a7d5c18fc7d8f7e4606c79f3ed0e982db311a67cff6299eeb0b6e634b939",
+        "zip_sha256": "59071a3a5d61cb64a81036c546dcc0e196511be60ba9907e708d90471a02f076",
         "signed": false,
-        "note": "v0.15.0 collects the four changes merged after v0.14.0 (#97-#100): pull requests are routed by behaviour layer with test shards balanced by cost (#97); the shared Core engine is embedded for single-machine mode (backend, #98); direct-mode onboarding, settings and cross-mode hot switching land on top, so the embedded Core is the default and needs no self-hosted server, with an atomic local terms database (#99); and release preparation pins Core v0.23.1 and moves the package to 0.15.0 (#100). contracts/sources.json moves the Core pin to 8f320d5a9dc5102175bb268a2b454a4431e54d02 (v0.23.1) and keeps Web v0.9.1 (0f220b3fcc64eabfecd97b1b42272213abfae3e7). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 59,685,991 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 6d92b8cc; release run 49124847266 succeeded."
+        "note": "v0.16.0 collects the four changes merged after v0.15.0 (#101-#104): native kernel loading is delegated to the embedded Core engine (#101); direct mode gains local-only onboarding, a mirror prefix and companion knowledge-base import (#102); release preparation pins Core v0.24.0 with user-memory-context-v1 behind a default-off authorisation, direct prompt-references-v1 and download progress (#103); and a confirmed TM match can be promoted into the termbase with one non-blocking click, with the package moved to 0.16.0 (#104). contracts/sources.json moves the Core pin to f48597a0a96a96c578f169b853d1f7806d42bc6a (v0.24.0) and keeps Web v0.9.1 (0f220b3fcc64eabfecd97b1b42272213abfae3e7). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 59,767,519 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from b2cfc636ecbd0395398405750e8c2773c5136539; release run 49169733583 succeeded."
       },
       "adoption": "unknown",
       "compatibility": {
         "api": "v1",
         "review": "review-v2",
         "manuscript": "wuwaterm-manuscript-v5",
-        "note": "The client reads wuwaterm-manuscript-v1 through v5 and writes the lowest format that holds the content: v5 only for a recorded review feature or gap-tolerant segment records. Windows 0.6.6 and earlier reject v5 files. 0.15.0 embeds the shared Core engine for single-machine direct mode (the default, no self-hosted server needed) with cross-mode hot switching and an atomic local terms database; 0.14.0 runs Layer 1 structure checks locally through the native kernel with zero HTTP, so only the HTTP fallback needs a service that lists structure-check-v1; the single-character list needs a service that lists ambiguous-mention-v1; reading the served dictionary identity directly needs dictionary-identity-v1; targeted review prioritization and repair preview require targeted-review-v1 and targeted-repair-v1 in GET /v1/capabilities. Local manuscript editing works offline, and online features require a configured API and device credential."
+        "note": "The client reads wuwaterm-manuscript-v1 through v5 and writes the lowest format that holds the content: v5 only for a recorded review feature or gap-tolerant segment records. Windows 0.6.6 and earlier reject v5 files. 0.16.0 embeds the shared Core v0.24.0 engine for single-machine direct mode (the default, no self-hosted server needed) with local-only onboarding, companion knowledge-base import, user-memory-context-v1 behind a default-off authorisation, direct prompt-references-v1 and download progress, plus cross-mode hot switching and an atomic local terms database; 0.15.0 embeds the shared Core engine for single-machine direct mode (the default, no self-hosted server needed) with cross-mode hot switching and an atomic local terms database; 0.14.0 runs Layer 1 structure checks locally through the native kernel with zero HTTP, so only the HTTP fallback needs a service that lists structure-check-v1; the single-character list needs a service that lists ambiguous-mention-v1; reading the served dictionary identity directly needs dictionary-identity-v1; targeted review prioritization and repair preview require targeted-review-v1 and targeted-repair-v1 in GET /v1/capabilities. Local manuscript editing works offline, and online features require a configured API and device credential."
       },
-      "validation": "0.15.0: main CI push run 49124190635 and Dependency audit run 49124190684 passed on 6d92b8cc, and release run 49124847266 passed on the same commit. GitHub Release metadata records WuwaTerm-0.15.0-windows-x64.zip (59,685,991 bytes, sha256 2f82a7d5c18fc7d8f7e4606c79f3ed0e982db311a67cff6299eeb0b6e634b939), manifest.json (285 bytes, sha256 230e040107cac63ea2a69eb14cb3ec4ff2e4f20de75ae4f0b61cd1e870824882) and SHA256SUMS (98 bytes, sha256 c00e5d8909c631fbe009821fe5a860d8044f1a123946e399b539cd6416606e84), matching the downloaded manifest.json (source_commit 6d92b8cc, validation_run_id 49124190635, signed false) and SHA256SUMS. No physical Windows desktop run is recorded for 0.15.0 yet.",
+      "validation": "0.16.0: main CI push run 49169233648 and Dependency audit run 49169233565 passed on b2cfc636ecbd0395398405750e8c2773c5136539, and release run 49169733583 passed on the same commit. GitHub Release metadata records WuwaTerm-0.16.0-windows-x64.zip (59,767,519 bytes, sha256 59071a3a5d61cb64a81036c546dcc0e196511be60ba9907e708d90471a02f076), manifest.json (285 bytes, sha256 8d00febc18252b2cbef414ffe9d2ec3329c5fbf7cc2533a8fc90bbe924fcddc2) and SHA256SUMS (98 bytes, sha256 393daea1e65f2f871da6ce118ef62c49ea4fc40e2a27243557db685f6df6cca7), matching the downloaded manifest.json (source_commit b2cfc636ecbd0395398405750e8c2773c5136539, validation_run_id 49169233648, signed false) and SHA256SUMS. No physical Windows desktop run is recorded for 0.16.0 yet.",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Windows/blob/6d92b8cc58456d6eb63610f1eb263e3a7b3d281e/README.md"
+        "https://github.com/My-Denia/WuwaTerm-Windows/blob/b2cfc636ecbd0395398405750e8c2773c5136539/README.md"
       ],
-      "source_version": "0.15.0",
-      "adoption_note": "0.15.0 is published. WuwaTerm-0.15.0-windows-x64.zip (59,685,991 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata after downloading the manifest, SHA256SUMS and the ZIP (SHA-256 2f82a7d5...); CI run 49124190635 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.15.0 yet, so adoption is unknown. Before that, 0.14.0 was published the same way (CI run 49078849548, ZIP SHA-256 cd2c507c...); no physical Windows run receipt was recorded for 0.14.0 either.",
+      "source_version": "0.16.0",
+      "adoption_note": "0.16.0 is published. WuwaTerm-0.16.0-windows-x64.zip (59,767,519 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit b2cfc636ecbd0395398405750e8c2773c5136539, validation_run_id 49169233648, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49169233648 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.16.0 yet, so adoption is unknown. Before that, 0.15.0 was published. WuwaTerm-0.15.0-windows-x64.zip (59,685,991 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata after downloading the manifest, SHA256SUMS and the ZIP (SHA-256 2f82a7d5...); CI run 49124190635 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.15.0 yet, so adoption is unknown. Before that, 0.14.0 was published the same way (CI run 49078849548, ZIP SHA-256 cd2c507c...); no physical Windows run receipt was recorded for 0.14.0 either.",
       "archived_releases": [
+        {
+          "version": "0.14.0",
+          "tag": "v0.14.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.14.0",
+          "published_at": "2026-12-13T07:01:23Z",
+          "source_commit": "ed14004bdf353cba75f8311310e06ecc8c3805c8",
+          "source_tree": "913f9ae8c8fbb4e1703eb17ec72be48f4b34666e",
+          "assets": [
+            "WuwaTerm-0.14.0-windows-x64.zip",
+            "manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "WuwaTerm-0.14.0-windows-x64.zip": "cd2c507c79ef15f2c4fbabf85ae662c8621d5425f454aa60e39a891e3f114f92",
+            "manifest.json": "f9ee7685919cff8d944409e6468341d1eee74694307c98e7cc967668db016226",
+            "SHA256SUMS": "279be74a32898ee7c98321f49f5a9d7975854f95e73f278a1d405f9047a0e020"
+          },
+          "zip_sha256": "cd2c507c79ef15f2c4fbabf85ae662c8621d5425f454aa60e39a891e3f114f92",
+          "signed": false,
+          "note": "v0.14.0 collects the four changes merged after v0.13.0 (#93-#96): an inline Core setup card and one-step pairing dialog on onboarding (#93); segmentation-v1 delegated to the Core Rust _wuwaterm_text_kernel (#94); Layer 1 structure checks run through the local native kernel (#95); and release preparation that pins the Core v0.22.0 kernel and moves the package to 0.14.0 (#96). contracts/sources.json keeps Core commit 696efffd5fcf7e6a68bb92246e38311e02faf867 (v0.20.0) and Web v0.9.1 (0f220b3fcc64eabfecd97b1b42272213abfae3e7). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 57,726,194 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from ed14004b; release run 49079211513 succeeded. Kept as history after v0.15.0; v0.14.0 and earlier remain published."
+        },
         {
           "version": "0.13.0",
           "tag": "v0.13.0",
@@ -839,26 +918,26 @@
         }
       ],
       "previous_release": {
-        "version": "0.14.0",
-        "tag": "v0.14.0",
+        "version": "0.15.0",
+        "tag": "v0.15.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.14.0",
-        "published_at": "2026-12-13T07:01:23Z",
-        "source_commit": "ed14004bdf353cba75f8311310e06ecc8c3805c8",
-        "source_tree": "913f9ae8c8fbb4e1703eb17ec72be48f4b34666e",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.15.0",
+        "published_at": "2026-12-13T15:08:17Z",
+        "source_commit": "6d92b8cc58456d6eb63610f1eb263e3a7b3d281e",
+        "source_tree": "c3b8def6a8598eb52dea02c135d9d50ab568c48d",
         "assets": [
-          "WuwaTerm-0.14.0-windows-x64.zip",
+          "WuwaTerm-0.15.0-windows-x64.zip",
           "manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "WuwaTerm-0.14.0-windows-x64.zip": "cd2c507c79ef15f2c4fbabf85ae662c8621d5425f454aa60e39a891e3f114f92",
-          "manifest.json": "f9ee7685919cff8d944409e6468341d1eee74694307c98e7cc967668db016226",
-          "SHA256SUMS": "279be74a32898ee7c98321f49f5a9d7975854f95e73f278a1d405f9047a0e020"
+          "WuwaTerm-0.15.0-windows-x64.zip": "2f82a7d5c18fc7d8f7e4606c79f3ed0e982db311a67cff6299eeb0b6e634b939",
+          "manifest.json": "230e040107cac63ea2a69eb14cb3ec4ff2e4f20de75ae4f0b61cd1e870824882",
+          "SHA256SUMS": "c00e5d8909c631fbe009821fe5a860d8044f1a123946e399b539cd6416606e84"
         },
-        "zip_sha256": "cd2c507c79ef15f2c4fbabf85ae662c8621d5425f454aa60e39a891e3f114f92",
+        "zip_sha256": "2f82a7d5c18fc7d8f7e4606c79f3ed0e982db311a67cff6299eeb0b6e634b939",
         "signed": false,
-        "note": "v0.14.0 collects the four changes merged after v0.13.0 (#93-#96): an inline Core setup card and one-step pairing dialog on onboarding (#93); segmentation-v1 delegated to the Core Rust _wuwaterm_text_kernel (#94); Layer 1 structure checks run through the local native kernel (#95); and release preparation that pins the Core v0.22.0 kernel and moves the package to 0.14.0 (#96). contracts/sources.json keeps Core commit 696efffd5fcf7e6a68bb92246e38311e02faf867 (v0.20.0) and Web v0.9.1 (0f220b3fcc64eabfecd97b1b42272213abfae3e7). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 57,726,194 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from ed14004b; release run 49079211513 succeeded."
+        "note": "v0.15.0 collects the four changes merged after v0.14.0 (#97-#100): pull requests are routed by behaviour layer with test shards balanced by cost (#97); the shared Core engine is embedded for single-machine mode (backend, #98); direct-mode onboarding, settings and cross-mode hot switching land on top, so the embedded Core is the default and needs no self-hosted server, with an atomic local terms database (#99); and release preparation pins Core v0.23.1 and moves the package to 0.15.0 (#100). contracts/sources.json moves the Core pin to 8f320d5a9dc5102175bb268a2b454a4431e54d02 (v0.23.1) and keeps Web v0.9.1 (0f220b3fcc64eabfecd97b1b42272213abfae3e7). Manuscript formats (v1-v5) and the /v1 HTTP API paths and api_version are unchanged. The release ZIP is 59,685,991 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 6d92b8cc; release run 49124847266 succeeded."
       }
     },
     {
@@ -866,52 +945,52 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Web",
       "responsibility": "One browser workbench and same-origin backend for public and self-hosted use; Sites is a hosting target.",
       "main": {
-        "commit": "2164dc57be1e6c117bd6a8ef19f91f1a4a811241",
-        "tree": "910da1ee4953c01424368268c300a05ac08726c5",
+        "commit": "d261dea5c1389927377dfbaccb06c71441e9da7a",
+        "tree": "f46c6ae3a56f3329511de373400ae8ca127d671b",
         "status": "success",
-        "status_note": "The v0.11.0 release source (65ecf3b5, after #112) is recorded in release below; main has since advanced past dc8259ad (#113) to 2164dc57 (#122, feat(web): wire user-memory-context-v1 glossary, document anchor, and TM few-shot loop). Earlier Web CI run 49086149129, Dependency audit run 49086149003 and CodeQL run 49086149004 passed on dc8259ad. On the v0.11.0 release source, Web CI run 49081218887, Dependency audit run 49081218931 and CodeQL run 49081218984 passed, and self-host candidate runs 49081468245 (root) and 49081479687 (prefix /private) plus publication runs 49081636795 and 49081707723 passed."
+        "status_note": "The v0.13.0 release source (#124, chore(release): prepare Web 0.13.0 and sync Core v0.24.0 pin), which is also this repository's main when this snapshot was recorded. Web CI run 49160943017, Dependency audit run 49160943164 and CodeQL run 49160943050 passed on this commit; self-host candidate runs 49161299260 (root) and 49161303365 (prefix /private) plus publication runs 49161532112 and 49161628227 passed."
       },
-      "source_version": "0.11.0",
+      "source_version": "0.13.0",
       "release": {
-        "version": "0.11.0",
-        "tag": "v0.11.0",
+        "version": "0.13.0",
+        "tag": "v0.13.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.11.0",
-        "published_at": "2026-12-13T07:26:20Z",
-        "source_commit": "65ecf3b505105e435beefe5ee75701f06aa16e23",
-        "source_tree": "afa46c0ba967402d8527ed38c4467291b661c6a0",
+        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.13.0",
+        "published_at": "2026-12-13T20:46:16Z",
+        "source_commit": "d261dea5c1389927377dfbaccb06c71441e9da7a",
+        "source_tree": "f46c6ae3a56f3329511de373400ae8ca127d671b",
         "builds": {
           "root": {
             "manifest": "manifest-root.json",
-            "archive": "wuwaterm-web-v0.11.0-linux-x64-root.tar.gz",
+            "archive": "wuwaterm-web-v0.13.0-linux-x64-root.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": ""
           },
           "prefix": {
             "manifest": "manifest-prefix.json",
-            "archive": "wuwaterm-web-v0.11.0-linux-x64-prefix-71708eb255bc.tar.gz",
+            "archive": "wuwaterm-web-v0.13.0-linux-x64-prefix-71708eb255bc.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": "/private"
           }
         },
         "assets": [
-          "wuwaterm-web-v0.11.0-linux-x64-root.tar.gz",
+          "wuwaterm-web-v0.13.0-linux-x64-root.tar.gz",
           "manifest-root.json",
           "SHA256SUMS-root",
-          "wuwaterm-web-v0.11.0-linux-x64-prefix-71708eb255bc.tar.gz",
+          "wuwaterm-web-v0.13.0-linux-x64-prefix-71708eb255bc.tar.gz",
           "manifest-prefix.json",
           "SHA256SUMS-prefix"
         ],
         "asset_sha256": {
-          "wuwaterm-web-v0.11.0-linux-x64-root.tar.gz": "1cb17d0d0b681b193c1662c7c7d9803025d60c3a0a8ae2bd490f8eeeb7b8f07b",
-          "manifest-root.json": "52f29e2ab58a649e5d93d1d15128b5a23ceb8f3e340e3b18d130ad5a693841bc",
-          "SHA256SUMS-root": "d2aba535feb7e4b4344754935e99f857e361ca4a1efcad1eef180e0bd642f2bf",
-          "wuwaterm-web-v0.11.0-linux-x64-prefix-71708eb255bc.tar.gz": "fd00cf535e033fa76569c8f268815bc83625071ebe8c51fecfa08b8b35c64f77",
-          "manifest-prefix.json": "e8be51d8e9018e26e7b571b4115142cc220a3e56524bbff18a973dca268e17f7",
-          "SHA256SUMS-prefix": "3e74c663be36c410363379fc6df8d25c6bad1adf0364ec7fe8f13b02b0384d9e"
+          "wuwaterm-web-v0.13.0-linux-x64-root.tar.gz": "071d59bbd8e67082e6991f75e3c790d4eaf87184b6da887e44f6cc39084f4876",
+          "manifest-root.json": "9cda2579b9246a856cf4eaaadf6cd4b02cf5b95eb3ccbf3deb7ba032b15e086b",
+          "SHA256SUMS-root": "0ab2eb5fa667c58a927413bc87917b05e4be8bfb23c66b9710b1f42176bcbaee",
+          "wuwaterm-web-v0.13.0-linux-x64-prefix-71708eb255bc.tar.gz": "c0c617b7b2317e8be96322eebd1f0fc9f76e02d49599bf46524453ce5be130f6",
+          "manifest-prefix.json": "4a5e0350957fb09e91478daf3ad8168e2b2aba9daa2fc9018d08369a5b72378d",
+          "SHA256SUMS-prefix": "6cd15e91b1900f1cdd47034ddb2b5704de728ccc0da464a11596ab4254ed71c8"
         },
-        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 49081468245 (artifact 16662138534) and 49081479687 (artifact 16662775813, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 49081218887 and carry tag_status proposed, so the release separately verifies that the v0.11.0 tag resolves to source_sha 65ecf3b5. The root archive is 34,377,703 bytes and the prefix archive 34,377,352 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
-        "note": "v0.11.0 collects the three changes merged after v0.10.0 (#110-#112): contracts/backend-ref.txt moves to Core v0.22.0 (ce6c97d2a0bfc1a0ab38373970025e939c6c6778) and the bundled Core WASM kernel moves to the v0.22.0 slim binary (#111), with the final v0.11.0 binary after #112 at 1,160,219 bytes and SHA-256 7ce207e4853a92e5e3aecf67465d88fcf0c3029b01067af279d43ac8cbed2368, and package.json moved to 0.11.0 (#111); Layer 1 structure checks run locally in a Web Worker through the Core WASM kernel with zero HTTP calls (#110); and the text kernel binary is updated without runner build paths (#112). contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 49081636795 and 49081707723 succeeded."
+        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 49161299260 (artifact 16695857622) and 49161303365 (artifact 16695733329, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 49160943017 and carry tag_status proposed, so the release separately verifies that the v0.13.0 tag resolves to source_sha d261dea5c1389927377dfbaccb06c71441e9da7a. The root archive is 34,422,354 bytes and the prefix archive 34,423,348 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
+        "note": "v0.13.0 collects the three changes merged after v0.12.0 (#122-#124): user-memory-context-v1 is wired into the glossary, the document anchor and the TM few-shot loop (#122); established_renderings propagate across finished segments and a confirmed TM match can be promoted into the lexical termbase with one click (#123); and release preparation moves contracts/backend-ref.txt to Core v0.24.0 (f48597a0a96a96c578f169b853d1f7806d42bc6a), syncs the bundled Core WASM kernel pin, and moves package.json to 0.13.0 (#124). contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 49161532112 and 49161628227 succeeded."
       },
       "candidate_source": {
         "commit": "c9dde012cf88b934a70aac18c12778e8057ffc63",
@@ -947,11 +1026,93 @@
         "note": "The Web BFF validates response shapes strictly; a matching API version alone does not prove compatibility. The client writes wuwaterm-manuscript-v5 only for a recorded review feature or gap-tolerant segment records and keeps the lowest earlier format otherwise; Web 0.4.5 and earlier and Windows 0.6.6 and earlier reject v5 files. The structure check and ambiguous single characters appear only when the Core API lists structure-check-v1 and ambiguous-mention-v1; targeted review prioritization and repair preview appear only when the Core API lists targeted-review-v1 and targeted-repair-v1."
       },
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Web/blob/65ecf3b505105e435beefe5ee75701f06aa16e23/README.md",
-        "https://github.com/My-Denia/WuwaTerm-Web/blob/65ecf3b505105e435beefe5ee75701f06aa16e23/docs/self-hosting.md"
+        "https://github.com/My-Denia/WuwaTerm-Web/blob/d261dea5c1389927377dfbaccb06c71441e9da7a/README.md",
+        "https://github.com/My-Denia/WuwaTerm-Web/blob/d261dea5c1389927377dfbaccb06c71441e9da7a/docs/self-hosting.md"
       ],
-      "adoption_note": "Web v0.11.0 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.11.0, from source commit 65ecf3b505105e435beefe5ee75701f06aa16e23 and tree afa46c0ba967402d8527ed38c4467291b661c6a0. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive 1cb17d0d..., /private archive fd00cf53...), and the root and prefix archives were downloaded and hash to those same values. v0.11.0 is also the Core v0.23.0 tag and this checkout's installer default, so deploy/setup.sh downloads it without an override (the Core v0.22.0 tag defaulted to v0.10.0). Public Sites was not deployed from v0.11.0 (this release publishes only the GitHub self-hosted bundles), but the public Site is deployed now: on 2026-12-13 17:19 SGT (09:19 UTC) it was successfully deployed as version 40, where a lookup of 今汐 returns Jinhsi, game data is 3.8.0 / 3.8.9 with 13,083 entries, and manuscript review plus import/export work. Its exact corresponding public Web tag is unknown because that source commit is not in the public WuwaTerm-Web repository. Public Sites previously published version 34 on 2026-11-22 and versions 35 and 36 on 2026-11-26 (version 36 at 2026-11-26 13:06 UTC; the earlier version 33 / v0.4.2 record is historical).",
+      "adoption_note": "Web v0.13.0 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.13.0, from source commit d261dea5c1389927377dfbaccb06c71441e9da7a and tree f46c6ae3a56f3329511de373400ae8ca127d671b. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive 071d59bb..., /private archive c0c617b7...), and the downloaded root and prefix manifests hash to those same values. v0.13.0 is also this checkout's installer default, so deploy/setup.sh downloads it without an override (the Core v0.24.0 and v0.23.1 tags defaulted to v0.11.0). Public Sites was not deployed from v0.13.0 (this release publishes only the GitHub self-hosted bundles); the public Site remains at version 40. Before that, Web v0.12.0 (source commit 54eea591605047143aa954f19478867c5971eacd, published 2026-12-13T17:16:30Z) was superseded by v0.13.0 the same day and likewise published only the GitHub self-hosted bundles without deploying the public Site. Before that, web v0.11.0 is published at https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.11.0, from source commit 65ecf3b505105e435beefe5ee75701f06aa16e23 and tree afa46c0ba967402d8527ed38c4467291b661c6a0. Both manifest-root.json and manifest-prefix.json and their SHA256SUMS match GitHub Release metadata (root archive 1cb17d0d..., /private archive fd00cf53...), and the root and prefix archives were downloaded and hash to those same values. v0.11.0 is also the Core v0.23.0 tag and this checkout's installer default, so deploy/setup.sh downloads it without an override (the Core v0.22.0 tag defaulted to v0.10.0). Public Sites was not deployed from v0.11.0 (this release publishes only the GitHub self-hosted bundles), but the public Site is deployed now: on 2026-12-13 17:19 SGT (09:19 UTC) it was successfully deployed as version 40, where a lookup of 今汐 returns Jinhsi, game data is 3.8.0 / 3.8.9 with 13,083 entries, and manuscript review plus import/export work. Its exact corresponding public Web tag is unknown because that source commit is not in the public WuwaTerm-Web repository. Public Sites previously published version 34 on 2026-11-22 and versions 35 and 36 on 2026-11-26 (version 36 at 2026-11-26 13:06 UTC; the earlier version 33 / v0.4.2 record is historical).",
       "archived_releases": [
+        {
+          "version": "0.11.0",
+          "tag": "v0.11.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.11.0",
+          "published_at": "2026-12-13T07:26:20Z",
+          "source_commit": "65ecf3b505105e435beefe5ee75701f06aa16e23",
+          "source_tree": "afa46c0ba967402d8527ed38c4467291b661c6a0",
+          "builds": {
+            "root": {
+              "manifest": "manifest-root.json",
+              "archive": "wuwaterm-web-v0.11.0-linux-x64-root.tar.gz",
+              "entry": "bundle/start.mjs",
+              "base_path": ""
+            },
+            "prefix": {
+              "manifest": "manifest-prefix.json",
+              "archive": "wuwaterm-web-v0.11.0-linux-x64-prefix-71708eb255bc.tar.gz",
+              "entry": "bundle/start.mjs",
+              "base_path": "/private"
+            }
+          },
+          "assets": [
+            "wuwaterm-web-v0.11.0-linux-x64-root.tar.gz",
+            "manifest-root.json",
+            "SHA256SUMS-root",
+            "wuwaterm-web-v0.11.0-linux-x64-prefix-71708eb255bc.tar.gz",
+            "manifest-prefix.json",
+            "SHA256SUMS-prefix"
+          ],
+          "asset_sha256": {
+            "wuwaterm-web-v0.11.0-linux-x64-root.tar.gz": "1cb17d0d0b681b193c1662c7c7d9803025d60c3a0a8ae2bd490f8eeeb7b8f07b",
+            "manifest-root.json": "52f29e2ab58a649e5d93d1d15128b5a23ceb8f3e340e3b18d130ad5a693841bc",
+            "SHA256SUMS-root": "d2aba535feb7e4b4344754935e99f857e361ca4a1efcad1eef180e0bd642f2bf",
+            "wuwaterm-web-v0.11.0-linux-x64-prefix-71708eb255bc.tar.gz": "fd00cf535e033fa76569c8f268815bc83625071ebe8c51fecfa08b8b35c64f77",
+            "manifest-prefix.json": "e8be51d8e9018e26e7b571b4115142cc220a3e56524bbff18a973dca268e17f7",
+            "SHA256SUMS-prefix": "3e74c663be36c410363379fc6df8d25c6bad1adf0364ec7fe8f13b02b0384d9e"
+          },
+          "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 49081468245 (artifact 16662138534) and 49081479687 (artifact 16662775813, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 49081218887 and carry tag_status proposed, so the release separately verifies that the v0.11.0 tag resolves to source_sha 65ecf3b5. The root archive is 34,377,703 bytes and the prefix archive 34,377,352 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
+          "note": "v0.11.0 collects the three changes merged after v0.10.0 (#110-#112): contracts/backend-ref.txt moves to Core v0.22.0 (ce6c97d2a0bfc1a0ab38373970025e939c6c6778) and the bundled Core WASM kernel moves to the v0.22.0 slim binary (#111), with the final v0.11.0 binary after #112 at 1,160,219 bytes and SHA-256 7ce207e4853a92e5e3aecf67465d88fcf0c3029b01067af279d43ac8cbed2368, and package.json moved to 0.11.0 (#111); Layer 1 structure checks run locally in a Web Worker through the Core WASM kernel with zero HTTP calls (#110); and the text kernel binary is updated without runner build paths (#112). contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 49081636795 and 49081707723 succeeded. Kept as history after v0.12.0; v0.11.0 and earlier remain published."
+        },
+        {
+          "version": "0.10.0",
+          "tag": "v0.10.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.10.0",
+          "published_at": "2026-12-08T20:08:01Z",
+          "source_commit": "ba9337e998ec8a78f32ba3911f88b832665c710b",
+          "source_tree": "148a0991ca018e24b9723a299b4a8b9dc4e1910c",
+          "builds": {
+            "root": {
+              "manifest": "manifest-root.json",
+              "archive": "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz",
+              "entry": "bundle/start.mjs",
+              "base_path": ""
+            },
+            "prefix": {
+              "manifest": "manifest-prefix.json",
+              "archive": "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz",
+              "entry": "bundle/start.mjs",
+              "base_path": "/private"
+            }
+          },
+          "assets": [
+            "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz",
+            "manifest-root.json",
+            "SHA256SUMS-root",
+            "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz",
+            "manifest-prefix.json",
+            "SHA256SUMS-prefix"
+          ],
+          "asset_sha256": {
+            "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz": "11dfe5af90949a2e31002296b6464cd6b3e9f987db11fc61de43a07b6bce53e4",
+            "manifest-root.json": "4ce375fbf8bfd46ce2743925b092a12af3f7727e3f8052d066e9d96ef90807d2",
+            "SHA256SUMS-root": "d557fb1f0f9f9e8794fb71e5c85f4e0ea7d49c4db7825fbf4bafb3bea1729b2c",
+            "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz": "f55e6f5b55ad2e7a4b27cb33d1474753b9c6a8cc35a212011a217a750d598e09",
+            "manifest-prefix.json": "38079b510af539651c1c548ea9f6257ff6377db1ddb84de252b65d2d1016831d",
+            "SHA256SUMS-prefix": "11f803727d7aee091f15d621c46830064deb9129faee7d215f43cb1f53a2356c"
+          },
+          "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 48149474543 (artifact 16209686945) and 48149479576 (artifact 16211590191, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 48148854028 and carry tag_status proposed, so the release separately verifies that the v0.10.0 tag resolves to source_sha ba9337e9. The root archive is 33,970,110 bytes and the prefix archive 33,968,568 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
+          "note": "v0.10.0 collects the four changes merged after v0.9.2 (#106-#109): contracts/backend-ref.txt moves to Core v0.20.0 (696efffd5fcf7e6a68bb92246e38311e02faf867) while contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2) (#106); wires Core targeted-review-v1 (POST /v1/reviews/targets) and targeted-repair-v1 (POST /v1/reviews/repair-preview) through strict BFF validators, proxy routes, capability-gated UI and live Core contract tests without auto-persistence (#107); parallelizes Web CI checks and 3-shard Playwright browser suite (#108); package.json moves to 0.10.0 (#109). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 48149868739 and 48150028484 succeeded. Kept as history after v0.11.0; v0.10.0 and earlier remain published."
+        },
         {
           "version": "0.9.2",
           "tag": "v0.9.2",
@@ -1241,52 +1402,52 @@
         }
       ],
       "previous_release": {
-        "version": "0.10.0",
-        "tag": "v0.10.0",
+        "version": "0.12.0",
+        "tag": "v0.12.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.10.0",
-        "published_at": "2026-12-08T20:08:01Z",
-        "source_commit": "ba9337e998ec8a78f32ba3911f88b832665c710b",
-        "source_tree": "148a0991ca018e24b9723a299b4a8b9dc4e1910c",
+        "url": "https://github.com/My-Denia/WuwaTerm-Web/releases/tag/v0.12.0",
+        "published_at": "2026-12-13T17:16:30Z",
+        "source_commit": "54eea591605047143aa954f19478867c5971eacd",
+        "source_tree": "a133c46609de6aea41d7127dec06185669d1e317",
         "builds": {
           "root": {
             "manifest": "manifest-root.json",
-            "archive": "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz",
+            "archive": "wuwaterm-web-v0.12.0-linux-x64-root.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": ""
           },
           "prefix": {
             "manifest": "manifest-prefix.json",
-            "archive": "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz",
+            "archive": "wuwaterm-web-v0.12.0-linux-x64-prefix-71708eb255bc.tar.gz",
             "entry": "bundle/start.mjs",
             "base_path": "/private"
           }
         },
         "assets": [
-          "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz",
+          "wuwaterm-web-v0.12.0-linux-x64-root.tar.gz",
           "manifest-root.json",
           "SHA256SUMS-root",
-          "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz",
+          "wuwaterm-web-v0.12.0-linux-x64-prefix-71708eb255bc.tar.gz",
           "manifest-prefix.json",
           "SHA256SUMS-prefix"
         ],
         "asset_sha256": {
-          "wuwaterm-web-v0.10.0-linux-x64-root.tar.gz": "11dfe5af90949a2e31002296b6464cd6b3e9f987db11fc61de43a07b6bce53e4",
-          "manifest-root.json": "4ce375fbf8bfd46ce2743925b092a12af3f7727e3f8052d066e9d96ef90807d2",
-          "SHA256SUMS-root": "d557fb1f0f9f9e8794fb71e5c85f4e0ea7d49c4db7825fbf4bafb3bea1729b2c",
-          "wuwaterm-web-v0.10.0-linux-x64-prefix-71708eb255bc.tar.gz": "f55e6f5b55ad2e7a4b27cb33d1474753b9c6a8cc35a212011a217a750d598e09",
-          "manifest-prefix.json": "38079b510af539651c1c548ea9f6257ff6377db1ddb84de252b65d2d1016831d",
-          "SHA256SUMS-prefix": "11f803727d7aee091f15d621c46830064deb9129faee7d215f43cb1f53a2356c"
+          "wuwaterm-web-v0.12.0-linux-x64-root.tar.gz": "385c31ae4ddac83f557ba0b26fcf9ba864966e56a7b7aaf99d9118dfb3bda20b",
+          "manifest-root.json": "bdab8213d043d1140cde4e33dc12e71bfdad578afce6d252646f7ec02dd2f7de",
+          "SHA256SUMS-root": "281d5171c81dbedbba084e0df7244e0080513a2e6e89df6035e2f204e6383f80",
+          "wuwaterm-web-v0.12.0-linux-x64-prefix-71708eb255bc.tar.gz": "5f2d48c935cc918a0dae32633cacf834de1869632e5c31406576e4ddd7e8927b",
+          "manifest-prefix.json": "0be5bff28ec26b70dc2c1fe445be6cdba49b30f8d7e7fd7eae9844ff884029ab",
+          "SHA256SUMS-prefix": "9c7cc6f3c3a1c65a898bdeaab0ec85a96c8845c75ae3395b710bb4e842a35ed0"
         },
-        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 48149474543 (artifact 16209686945) and 48149479576 (artifact 16211590191, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 48148854028 and carry tag_status proposed, so the release separately verifies that the v0.10.0 tag resolves to source_sha ba9337e9. The root archive is 33,970,110 bytes and the prefix archive 33,968,568 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
-        "note": "v0.10.0 collects the four changes merged after v0.9.2 (#106-#109): contracts/backend-ref.txt moves to Core v0.20.0 (696efffd5fcf7e6a68bb92246e38311e02faf867) while contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2) (#106); wires Core targeted-review-v1 (POST /v1/reviews/targets) and targeted-repair-v1 (POST /v1/reviews/repair-preview) through strict BFF validators, proxy routes, capability-gated UI and live Core contract tests without auto-persistence (#107); parallelizes Web CI checks and 3-shard Playwright browser suite (#108); package.json moves to 0.10.0 (#109). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 48149868739 and 48150028484 succeeded."
+        "manifest_note": "The published manifest records the archive under archive.name and the build prefix under base_path; the launcher, port and responses belong to the bundle (bundle/start.mjs, PORT defaults to 3000). The archives are the root and prefix candidates of workflow runs 49138973230 (artifact 16686886102) and 49138979749 (artifact 16686637768, base path /private), attempt 1 of each, promoted without rebuilding; both manifests name Web CI run 49138553232 and carry tag_status proposed, so the release separately verifies that the v0.12.0 tag resolves to source_sha 54eea591605047143aa954f19478867c5971eacd. The root archive is 34,395,041 bytes and the prefix archive 34,394,843 bytes (manifest-root.json 761 bytes, SHA256SUMS-root 194 bytes, manifest-prefix.json 784 bytes, SHA256SUMS-prefix 211 bytes); each SHA256SUMS carries its own archive and manifest.",
+        "note": "v0.12.0 collects the nine changes merged after v0.11.0 (#113-#121): deployment wording is aligned with the shared owner rules (#113); the public artifact is built once and jobs are routed by path (#114); TM lookups are indexed for batch reuse in the batch panel and the MyMemory panel, superseding the linear TM scan (#115, #116, #118); contracts/backend-ref.txt moves first to Core v0.23.0 (696efffd5fcf7e6a68bb92246e38311e02faf867, #115) and then to Core v0.23.1 (8f320d5a9dc5102175bb268a2b454a4431e54d02, with the bundled Core WASM kernel synced, #117); long-manuscript pairing becomes splice-aware and incremental (#119); inspector derivations are deferred, hidden tabs gated and snapshots compared directly (#120); and package.json moves to 0.12.0 (#121). contracts/windows-ref.txt stays on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). The release publishes the self-hosted bundles only and does not deploy the public Site. Publication runs 49139189740 and 49139287888 succeeded."
       }
     }
   ],
   "ci_pins": {
-    "core_tests_web": "2164dc57be1e6c117bd6a8ef19f91f1a4a811241",
-    "core_tests_windows": "6d92b8cc58456d6eb63610f1eb263e3a7b3d281e",
-    "web_tests_core": "ce6c97d2a0bfc1a0ab38373970025e939c6c6778",
-    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is Web main 2164dc57be1e6c117bd6a8ef19f91f1a4a811241 (#122, user-memory-context-v1, ahead of the published v0.11.0 tag 65ecf3b505105e435beefe5ee75701f06aa16e23), which carries manuscript v5 and the wuwaterm-workbench-state-cases-v1 cases; its published v0.11.0 release contracts/backend-ref.txt names Core v0.22.0 (ce6c97d2a0bfc1a0ab38373970025e939c6c6778). The Windows pin is the Windows v0.15.0 tag commit, which carries manuscript v5 and names Core commit 8f320d5a9dc5102175bb268a2b454a4431e54d02 (v0.23.1) and Web commit 0f220b3fcc64eabfecd97b1b42272213abfae3e7 (v0.9.1) in contracts/sources.json. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which Web keeps on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), and the Core v0.21.0 tag (aef81b41) and the Core v0.22.0 tag (ce6c97d2) pin Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528), while the Core v0.23.0 tag (42c113a4) and the Core v0.23.1 tag (8f320d5a) pinned Web v0.11.0 (65ecf3b5) and Windows v0.14.0 (ed14004b), and main pins Web main (2164dc57) and Windows v0.15.0 (6d92b8cc) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
+    "core_tests_web": "d261dea5c1389927377dfbaccb06c71441e9da7a",
+    "core_tests_windows": "b2cfc636ecbd0395398405750e8c2773c5136539",
+    "web_tests_core": "f48597a0a96a96c578f169b853d1f7806d42bc6a",
+    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is the Web v0.13.0 tag commit d261dea5c1389927377dfbaccb06c71441e9da7a (#124, chore(release): prepare Web 0.13.0 and sync Core v0.24.0 pin), which is also Web main when this snapshot was recorded and carries manuscript v5 and the wuwaterm-workbench-state-cases-v1 cases; its contracts/backend-ref.txt names Core v0.24.0 (f48597a0a96a96c578f169b853d1f7806d42bc6a). The Windows pin is the Windows v0.16.0 tag commit, which carries manuscript v5 and names Core commit f48597a0a96a96c578f169b853d1f7806d42bc6a (v0.24.0) and Web commit 0f220b3fcc64eabfecd97b1b42272213abfae3e7 (v0.9.1) in contracts/sources.json. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which Web keeps on Windows v0.11.0 (649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2). Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), and the Core v0.21.0 tag (aef81b41) and the Core v0.22.0 tag (ce6c97d2) pin Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528), while the Core v0.23.0 tag (42c113a4) and the Core v0.23.1 tag (8f320d5a) pinned Web v0.11.0 (65ecf3b5) and Windows v0.14.0 (ed14004b), the Core v0.24.0 tag (f48597a0) pinned Web v0.11.0 (65ecf3b5, with contracts/web-ref.txt on Web main 2164dc57) and Windows v0.15.0 (6d92b8cc), and main pins Web v0.13.0 (d261dea5) and Windows v0.16.0 (b2cfc636) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
   }
 }
