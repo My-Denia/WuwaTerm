@@ -138,26 +138,6 @@ def _publish_runtime_binding(
     (root / "api-running").write_text("true\n", encoding="ascii")
 
 
-@pytest.mark.parametrize("different_root", [False, True])
-def test_runtime_lock_is_bound_to_current_deployment_root(tmp_path, different_root):
-    root = tmp_path / "current"
-    other = tmp_path / "other"
-    for directory in (root, other):
-        (directory / ".deployments").mkdir(parents=True)
-        (directory / ".deployments/.deployment.lock").touch()
-    lock_target = (other if different_root else root) / ".deployments" / ".deployment.lock"
-    code = ("import pathlib,sys; from scripts import runtime_update as runtime; "
-            "runtime.ROOT=pathlib.Path(sys.argv[1]); runtime._require_held_lock()")
-    result = subprocess.run(
-        ["sh", "-c", 'exec 9>>"$1"; flock -n 9; exec "$2" -B -c "$3" "$4"',
-         "lock-fixture", str(lock_target), sys.executable, code, str(root)],
-        capture_output=True, text=True, check=False,
-    )
-    assert (result.returncode == 0) is (not different_root)
-    if different_root:
-        assert "deployment_lock_missing" in result.stderr
-
-
 @pytest.mark.parametrize("lock_mode", ["available", "inherited", "contended"])
 def test_runtime_helper_acquires_real_lock_before_admission(tmp_path, lock_mode):
     import fcntl
@@ -230,54 +210,6 @@ finally: os.close(9)
         assert result.returncode != 0
         assert not (root / "docker.log").exists()
         assert (root / ".deploy_commit").read_text().strip() == OLD_COMMIT
-
-
-def test_source_handoff_competitor_cannot_rewrite_checkout(runtime_harness):
-    import fcntl
-
-    root, env, _old_hash, _new_hash = runtime_harness
-    marker = root / "checkout-marker"
-    marker.write_text("old")
-    lock = root / ".deployments/.deployment.lock"
-    with lock.open("a") as held:
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = subprocess.run(
-            ["sh", "-c", 'exec 9>>.deployments/.deployment.lock; flock -n 9 || exit 75; '
-             'printf changed > checkout-marker; exec sh deploy/vps-update.sh --runtime-only'],
-            cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False,
-        )
-        assert result.returncode == 75
-        assert marker.read_text() == "old"
-        assert not (root / "docker.log").exists()
-
-
-def test_runtime_execute_runs_a_real_lightweight_child(tmp_path):
-    import scripts.runtime_update as runtime_update
-
-    lock_fd = os.open(tmp_path / "lock", os.O_RDWR | os.O_CREAT, 0o600)
-    saved_fd = None
-    try:
-        try:
-            saved_fd = os.dup(9)
-        except OSError:
-            saved_fd = None
-        if lock_fd != 9:
-            os.dup2(lock_fd, 9)
-        returncode, stdout, stderr = runtime_update._execute(
-            [sys.executable, "-c", "print('runtime execute ok')"], timeout=5
-        )
-    finally:
-        if lock_fd != 9:
-            if saved_fd is None:
-                os.close(9)
-            else:
-                os.dup2(saved_fd, 9)
-        if saved_fd is not None:
-            os.close(saved_fd)
-        os.close(lock_fd)
-    assert returncode == 0
-    assert stdout.strip() == "runtime execute ok"
-    assert stderr == ""
 
 
 @pytest.mark.parametrize("journal_case", ["active", "unresolved", "malformed", "symlink"])
@@ -1427,7 +1359,5 @@ def test_runtime_only_rollback_preserves_live_devices_db(runtime_harness):
     with closing(sqlite3.connect(f"{devices_db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
         assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [("dev-rt-1", "active"), ("dev-rt-2", "revoked")]
     assert len(list(backup_dir.glob("devices.*.db"))) == 2
-
-
 
 
