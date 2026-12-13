@@ -19,17 +19,26 @@ RUN apt-get update \
 
 WORKDIR /kernel
 COPY crates ./crates
-COPY scripts/build_native_wheel.py ./scripts/build_native_wheel.py
 
-# Same source and revision as the runtime image: the wheel embeds this commit.
-# A plain source build may say "unknown"; the production delivery always passes
-# the real SHA and verifies it in the image label.
+# maturin is the only wheel builder (the pyo3 crate's pyproject.toml already
+# declares it as build backend). Same source and revision as the runtime
+# image: the wheel embeds this commit via the compile-time env var the core
+# crate reads. A plain source build may say "unknown"; the production
+# delivery always passes the real SHA and verifies it in the image label.
 ARG SOURCE_COMMIT=unknown
-RUN python scripts/build_native_wheel.py --out /kernel/dist --commit "$SOURCE_COMMIT" --python python
+RUN pip install --no-cache-dir "maturin==1.16.0" \
+    && WUWATERM_KERNEL_SOURCE_COMMIT="$SOURCE_COMMIT" maturin build --locked --release \
+        --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
+        --interpreter python --out /kernel/dist
 
 # Only the wheel leaves this stage: the delivery chain builds it as a
 # temporary image, copies the wheel out with `docker cp`, and seals it beside
-# the runtime image.
+# the runtime image. The release workflow may override this stage with a
+# prebuilt wheel build context (`--build-context kernel-wheel=...`, the wheel
+# built once from this same stage by the native-wheels job and sha256
+# verified) so image builds do not compile Rust again; without the override
+# this stage always builds the wheel from source above, which is the default
+# for every plain source, compose and delivery build.
 FROM scratch AS kernel-wheel
 COPY --from=kernel-build /kernel/dist/*.whl /wheels/
 
@@ -57,10 +66,11 @@ LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
 # of it entirely.
 #
 # The native text kernel is bundled by default: the wheel comes from the
-# kernel-build stage above, so no entry point stages it and the runtime never
-# needs a Rust toolchain. WUWATERM_DISABLE_NATIVE_KERNEL=1 remains the
-# explicit rollback at run time.
-COPY --from=kernel-build /kernel/dist/*.whl /tmp/wheels/
+# kernel-wheel stage above (which the release workflow may satisfy with its
+# sha256-verified prebuilt wheel instead of recompiling), so no entry point
+# stages it and the runtime never needs a Rust toolchain.
+# WUWATERM_DISABLE_NATIVE_KERNEL=1 remains the explicit rollback at run time.
+COPY --from=kernel-wheel /wheels/*.whl /tmp/wheels/
 RUN uv sync --locked --no-dev --no-editable --extra api --no-cache \
     && uv pip install --no-index --no-deps /tmp/wheels/*.whl \
     && rm -rf /tmp/wheels \

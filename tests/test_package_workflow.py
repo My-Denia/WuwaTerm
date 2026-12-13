@@ -129,10 +129,19 @@ def test_package_callers_feed_their_real_consumers(tmp_path, caller_name, candid
         return
 
     assert {p.name for p in staging.iterdir()} == names
+    extra_payloads = {
+        "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl",
+        "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_39_x86_64.whl",
+        "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl",
+        f"wuwaterm-text-kernel-wasm-{version}.tar.gz",
+    }
+    for extra in extra_payloads:
+        (staging / extra).write_bytes(b"synthetic " + extra.encode())
+    names |= extra_payloads
     assemble = _workflow("release.yml")["jobs"]["assemble"]["steps"]
-    checksum = _step(assemble, "Checksums over the two downloadable build outputs")
+    checksum = _step(assemble, "Checksums over the six downloadable build outputs")
     manifest_step = _step(assemble, "Write release-manifest.json")
-    guard = _step(assemble, "The staged set is exactly the four release assets and verifies")
+    guard = _step(assemble, "The staged set is exactly the eight release assets and verifies")
     assert _run(checksum["run"], staging).returncode == 0
     release_env = {key: "fixture" for key in manifest_step["env"]}
     release_env.update(TAG="v0.7.0", VERSION=version, SOURCE_COMMIT=source_sha, DRY_RUN="true")
