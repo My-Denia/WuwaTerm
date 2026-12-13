@@ -177,3 +177,30 @@ def test_review_request_error_skips_term_review_without_failing(tmp_path, monkey
     monkeypatch.setattr(sentence_module, "_review_pair", refuse)
     assert _translate(translator, "Jinhsi appears.") == "今汐出现了。"
     assert len(calls) == 1
+
+
+def test_a_speaker_only_term_never_triggers_a_body_repair(tmp_path):
+    # "Jin" is recorded only as a speaker label, while the body names the
+    # resonator 瑾. The draft is correct, so the checker must stay quiet
+    # instead of reporting a missing official term and rewriting 瑾 -> 矜.
+    translator, calls = _translator(
+        tmp_path,
+        (_record("矜", "Jin", category="speaker"),),
+        ("瑾出现了。", "矜出现了。"),
+    )
+
+    assert _translate(translator, "Jin appears.") == "瑾出现了。"
+    assert len(calls) == 1
+
+
+def test_a_speaker_term_with_a_body_sense_still_reports_a_real_miss(tmp_path):
+    # The same surface is also a body term: only an all-speaker candidate set
+    # is exempt, so a genuinely missing official form still earns one repair.
+    translator, calls = _translator(
+        tmp_path,
+        (_record("矜", "Jin", category="speaker"), _record("瑾", "Jin")),
+        ("金出现了。", "瑾出现了。"),
+    )
+
+    assert _translate(translator, "Jin appears.") == "瑾出现了。"
+    assert len(calls) == 2

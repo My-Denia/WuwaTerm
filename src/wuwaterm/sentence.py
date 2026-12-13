@@ -12,6 +12,7 @@ import asyncio
 from contextlib import contextmanager
 import inspect
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -400,6 +401,47 @@ def _has_en_zh_game_context(source: str, surface: str) -> bool:
     return False
 
 
+# The 2026-12-14 G4 decision: all-soft en->zh term guidance and the
+# deterministic post-verify repair are the production policy. The constructor
+# keeps them as explicit capabilities; composition (``application.build_translator``
+# and the CLI) turns them on. These variables are the one-step rollback, not a
+# second configuration surface: they retire after one stable minor release with
+# no online missed-term rollback.
+TRANSLATION_EN_ZH_SOFT_ALL_ENV = "WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL"
+TRANSLATION_POST_VERIFY_REPAIR_ENV = "WUWATERM_TRANSLATION_POST_VERIFY_REPAIR"
+DEFAULT_EN_ZH_SOFT_ALL = True
+DEFAULT_POST_VERIFY_REPAIR = True
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _env_switch(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in _ON_VALUES:
+        return True
+    if raw in _OFF_VALUES:
+        return False
+    LOGGER.warning("unknown %s; using %s", name, "on" if default else "off")
+    return default
+
+
+def resolve_translation_repair_defaults() -> tuple[bool, bool]:
+    """``(en_zh_soft_all, post_verify_repair)`` for a production translator.
+
+    ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off`` restores the pre-G4 hard
+    en->zh locks and ``WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`` disables
+    the corrective call; both are rollback switches and are removed once a
+    stable minor release has run on the G4 policy without a missed-term
+    rollback.
+    """
+    return (
+        _env_switch(TRANSLATION_EN_ZH_SOFT_ALL_ENV, DEFAULT_EN_ZH_SOFT_ALL),
+        _env_switch(TRANSLATION_POST_VERIFY_REPAIR_ENV, DEFAULT_POST_VERIFY_REPAIR),
+    )
+
+
 class SentenceTranslator:
     def __init__(
         self,
@@ -412,6 +454,12 @@ class SentenceTranslator:
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         en_zh_soft_reference_categories: Sequence[str] = (),
+        # Capability switches, explicit here. The 2026-12-14 G4 decision makes
+        # both the production policy at the composition layer
+        # (``application.build_translator`` / the CLI), where
+        # ``resolve_translation_repair_defaults`` also keeps the environment
+        # rollback; flipping the constructor default would silently change
+        # every library caller and the hard-lock tests that pin it.
         en_zh_soft_all: bool = False,
         post_verify_repair: bool = False,
         provider_profile: ProviderProfile | None = None,
@@ -636,6 +684,8 @@ class SentenceTranslator:
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
+            en_zh_soft_all=self._en_zh_soft_all,
+            post_verify_repair=self._post_verify_repair,
             logger=LOGGER,
             **cfg_kwargs,
         )
@@ -988,14 +1038,20 @@ class SentenceTranslator:
 
     @staticmethod
     def _restore_protected_structure(
-        protected: ProtectedText, restored_terms: str
+        protected: ProtectedText,
+        restored_terms: str,
+        *,
+        to_english: bool = False,
     ) -> ProtectedText:
         try:
-            return protected.restore(restored_terms)
+            restored = protected.restore(restored_terms)
         except ProtectedTextIntegrityError as exc:
             raise LLMTranslationError(
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
             ) from exc
+        # Only the English target needs word separation: Chinese joins words
+        # without spaces and its restore path already collapses stray ones.
+        return restored.with_english_word_spacing() if to_english else restored
 
     @staticmethod
     def _restore_protected(
@@ -1007,7 +1063,7 @@ class SentenceTranslator:
     ) -> ProtectedText:
         restored_terms = locked.restore(translated, to_en=to_en)
         return SentenceTranslator._restore_protected_structure(
-            protected, restored_terms
+            protected, restored_terms, to_english=to_en
         )
 
     async def translate_async(
@@ -1353,6 +1409,19 @@ class SentenceTranslator:
         for finding in report.findings:
             if finding.verdict != "needs_review":
                 continue
+            if (
+                finding.candidates
+                and not finding.candidates_truncated
+                and all(
+                    candidate.category == "speaker"
+                    for candidate in finding.candidates
+                )
+            ):
+                # A speaker label is a dialogue attribution, not body prose.
+                # When every candidate for the surface is a speaker row there
+                # is no body term to be missing, and a body repair would only
+                # rewrite a correct name into the label (瑾 -> 矜).
+                continue
             span = finding.source_span
             surface = span.text.strip() if span is not None else ""
             if not surface:
@@ -1403,21 +1472,34 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         llm_config: LlmRuntimeConfig | None = None,
+        defect_source: str | None = None,
+        defect_target: str | None = None,
+        html_mode: bool = False,
+        render: Callable[[str], str | None] | None = None,
     ) -> str | None:
         """One minimal corrective call when a deterministic check found real defects.
 
         Only ``en->zh`` opts in: there the term-review matcher is reliable enough
         that a non-ordinary, genuinely missing official term is a real defect.
         The retry carries the source, the draft and the defect list only -- no
-        locks, references or knowledge base -- and it is accepted only when the
-        defect count strictly decreases without a new Layer-1 structure error.
+        references or knowledge base -- and it is accepted only when the defect
+        count strictly decreases without a new Layer-1 structure error.
         Every other outcome returns ``None`` and leaves the first answer in
         place, so a valid draft is never turned into a failure.
+
+        The protected path passes its own visible text for the defect check
+        (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
+        the answer reader that turns the raw model retry back into validated
+        visible text, or ``None`` when the retry broke the structure. The
+        returned string is the raw retry; the caller renders the accepted
+        answer again.
         """
         if not self._post_verify_repair or not to_chinese:
             return None
+        review_source = prepared if defect_source is None else defect_source
+        review_target = regrouped if defect_target is None else defect_target
         baseline = self._deterministic_translation_defects(
-            prepared, regrouped, to_chinese=to_chinese
+            review_source, review_target, to_chinese=to_chinese
         )
         if not baseline:
             return None
@@ -1452,6 +1534,7 @@ class SentenceTranslator:
             retried = await self._call_llm_async_limited(
                 prepared,
                 (),
+                html_mode=html_mode,
                 to_chinese=to_chinese,
                 before_llm_call=before_llm_call,
                 thinking_mode="disabled",
@@ -1467,8 +1550,12 @@ class SentenceTranslator:
                 raise
             request_trace.note_post_verify_repair(succeeded=False)
             return None
+        rendered = render(retried) if render is not None else retried
+        if rendered is None:
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
         after = self._deterministic_translation_defects(
-            prepared, retried, to_chinese=to_chinese
+            review_source, rendered, to_chinese=to_chinese
         )
         new_layer1 = {
             item for item in after if item in STRUCTURE_RULES
@@ -1478,6 +1565,57 @@ class SentenceTranslator:
             return None
         request_trace.note_post_verify_repair(succeeded=True)
         return retried
+
+    async def _post_verified_protected(
+        self,
+        protected: ProtectedText,
+        *,
+        draft: ProtectedText,
+        draft_model_text: str,
+        source_visible: str,
+        before_llm_call: LlmCallGuard | None,
+        policy: RequestPolicy,
+        budget: SegmentExecutionBudget,
+        execution_budget: OperationExecutionBudget | None,
+        llm_config: LlmRuntimeConfig | None,
+    ) -> ProtectedText | None:
+        """The en->zh post-verify repair for the protected (HTML) path.
+
+        The defect check reads visible text on both sides, exactly like the
+        plain path. The retry is the model's answer to the visible source, so it
+        carries no term placeholders: it is kept only when
+        ``ProtectedText.restore`` accepts the structure and the defect count
+        strictly decreases without a new Layer-1 rule. Anything else returns
+        ``None`` so the valid draft is never replaced by a broken answer.
+        """
+        accepted: list[ProtectedText] = []
+
+        def render(raw: str) -> str | None:
+            regrouped = self._regroup_answer(protected.for_model(), raw)
+            try:
+                restored = protected.restore(regrouped)
+            except ProtectedTextIntegrityError:
+                return None
+            accepted.append(restored)
+            return _protected_visible_query_text(restored)
+
+        # Same shape as the plain path: the source the model sees, no locks
+        # (they are already restored in the draft), and the answer reader.
+        raw = await self._post_verified_translation(
+            protected.for_model(),
+            draft_model_text,
+            to_chinese=True,
+            before_llm_call=before_llm_call,
+            policy=policy,
+            budget=budget,
+            execution_budget=execution_budget,
+            llm_config=llm_config,
+            defect_source=source_visible,
+            defect_target=_protected_visible_query_text(draft),
+            html_mode=True,
+            render=render,
+        )
+        return accepted[-1] if raw is not None and accepted else None
 
     async def _execute_lock_repair(
         self,
@@ -1856,7 +1994,24 @@ class SentenceTranslator:
         # but `line_scalar_counts` weighs each as one scalar, so neither
         # placeholder spelling enters the regroup decision.
         regrouped = self._regroup_answer(protected.for_model(), restored)
-        return self._restore_protected_structure(protected, regrouped)
+        final = self._restore_protected_structure(
+            protected, regrouped, to_english=not to_chinese
+        )
+        if to_chinese:
+            verified = await self._post_verified_protected(
+                protected,
+                draft=final,
+                draft_model_text=regrouped,
+                source_visible=visible_text,
+                before_llm_call=before_llm_call,
+                policy=policy,
+                budget=budget,
+                execution_budget=op_budget,
+                llm_config=llm_config,
+            )
+            if verified is not None:
+                final = verified
+        return final
 
     async def _call_llm_async_limited(
         self,

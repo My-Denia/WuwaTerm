@@ -459,11 +459,11 @@ plus the timeout and concurrency bounds beside them, optional provider profile
 settings (`WUWATERM_PROVIDER_PROFILE` / `WUWATERM_PROVIDER_CAPABILITIES_JSON`,
 defaulting to the DeepSeek OpenAI-compatible effort mapping), and
 `WUWATERM_TRANSLATION_THINKING_ZH_EN`, `WUWATERM_TRANSLATION_THINKING_EN_ZH`,
-and `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` (default `disabled` into
-English and `omit` into Chinese; `omit` sends no reasoning field, so the
-provider default applies, and any explicit `disabled`, `minimal`, `low`,
-`medium`, `high`, `xhigh`, `max`, or `ultra` names a semantic effort mode mapped
-by the active provider profile. `auto` is the opt-in that dynamically picks a
+and `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` (default `disabled` in
+both directions since the 2026-12-14 same-thinking evaluation; `omit` sends no
+reasoning field, so the provider default applies, and any explicit `disabled`,
+`minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra` names a semantic
+effort mode mapped by the active provider profile. `auto` is the opt-in that dynamically picks a
 mode from both timeout/shape guards — sending `disabled` when lock, paragraph,
 or Chinese-to-English scalar bounds are hit — and semantic complexity signals
 such as ambiguous/ordinary-word-overlapping candidates, multi-segment context,
@@ -473,6 +473,12 @@ with `disabled` into English: a character-mechanic name that contains a
 one-character resonator name may be rendered with the resonator name; set
 `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the previous behaviour.
 See [privacy-and-llm](privacy-and-llm.md#llm-configuration).
+
+All-soft `en->zh` term guidance and the deterministic post-verify repair are on
+by default (the `G4` policy). `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off` restores
+the pre-G4 hard `en->zh` locks and `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`
+disables the corrective call; both are rollback switches that are removed after
+one stable minor release with no online missed-term rollback.
 
 An OpenAI-compatible endpoint may reject provider-specific reasoning fields.
 An HTTP 400 with `error.code=unsupported_parameter` and `error.param` equal to
