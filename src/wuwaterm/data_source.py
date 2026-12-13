@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -547,6 +548,7 @@ def fetch_pinned_source_http(
     max_file_bytes: int = DEFAULT_HTTP_MAX_FILE_BYTES,
     transport: httpx.BaseTransport | None = None,
     client: httpx.Client | None = None,
+    on_progress: Callable[[int, int, int], None] | None = None,
 ) -> SourceProvenance:
     """Fetch pinned WutheringData manifest files over HTTPS without ``git``.
 
@@ -554,8 +556,16 @@ def fetch_pinned_source_http(
     redirect validation into a sibling staging directory, validates the staged
     tree via :func:`inspect_data_source`, and promotes into ``dest_dir`` only
     after full verification passes (fail-closed; never deletes unmanaged dirs).
+
+    When ``on_progress`` is provided, it is called serially under a lock with
+    ``(completed_files, total_files, downloaded_bytes)`` starting at
+    ``(0, total_files, 0)``, after each non-empty downloaded chunk, and after
+    each file finishes writing and validation.
     """
     import httpx
+
+    if on_progress is not None and not callable(on_progress):
+        raise DataSourceError("on_progress must be callable")
 
     profile = get_source_profile(profile_name)
     if profile.layout != "arikatsu_textmaps":
@@ -607,6 +617,23 @@ def fetch_pinned_source_http(
     )
     staging_root_resolved = staging_dir.resolve(strict=False)
     stop_event = threading.Event()
+    total_files = len(manifest)
+    progress_lock = threading.Lock()
+    completed_files = 0
+    downloaded_bytes = 0
+
+    def _report_progress(*, delta_bytes: int = 0, file_done: bool = False) -> None:
+        nonlocal completed_files, downloaded_bytes
+        if on_progress is None or stop_event.is_set():
+            return
+        with progress_lock:
+            if stop_event.is_set():
+                return
+            if delta_bytes:
+                downloaded_bytes += delta_bytes
+            if file_done:
+                completed_files += 1
+            on_progress(completed_files, total_files, downloaded_bytes)
 
     def _stream_to_staging(
         response: httpx.Response, rel_path: str
@@ -627,7 +654,8 @@ def fetch_pinned_source_http(
                 for chunk in response.iter_bytes():
                     if stop_event.is_set():
                         raise DataSourceError("fetch aborted due to earlier failure")
-                    received += len(chunk)
+                    chunk_len = len(chunk)
+                    received += chunk_len
                     if received > effective_max_file_bytes:
                         raise DataSourceError(
                             f"{rel_path} exceeds max file size "
@@ -635,10 +663,13 @@ def fetch_pinned_source_http(
                         )
                     handle.write(chunk)
                     digest.update(chunk)
+                    if chunk_len:
+                        _report_progress(delta_bytes=chunk_len)
                 handle.flush()
             if rel_path.endswith(".json"):
                 _validate_json_source_file(tmp_path, rel_path)
             os.replace(tmp_path, target_file)
+            _report_progress(file_done=True)
         except BaseException:
             tmp_path.unlink(missing_ok=True)
             raise
@@ -707,6 +738,7 @@ def fetch_pinned_source_http(
         assert active_client is not None
         file_hashes: dict[str, str] = {}
         try:
+            _report_progress()
             workers = min(effective_concurrency, len(manifest))
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futures = {

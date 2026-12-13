@@ -1,6 +1,6 @@
 # ADR 0023: Local sentence translation memory (`wuwaterm-tm-v1`) and incremental re-translation
 
-- Status: **Partially implemented (Windows SQLite TM, Public Web in-memory `wuwaterm-tm-v1` import/export, three-state freshness, trusted-reuse boundary, incremental skip, Core `GET /v1/dictionary`, and self-hosted Web SQLite TM (`state-web/data/tm.sqlite3`) merged on `main`; self-hosted Web SQLite TM awaits next self-hosted release)**
+- Status: **Partially implemented (Windows SQLite TM, Public Web in-memory `wuwaterm-tm-v1` import/export, three-state freshness, trusted-reuse boundary, incremental skip, Core `GET /v1/dictionary`, Core `/v1/translations` opt-in `memory_references` behind `user-memory-context-v1`, and self-hosted Web SQLite TM (`state-web/data/tm.sqlite3`) implemented; self-hosted Web SQLite TM awaits next self-hosted release)**
 - Date: 2026-11-26 (synced with shipped `wuwaterm-tm-v1` schema and three-state freshness on 2026-11-27)
 - Related: `MY-491`, `MY-490`,
   [ADR 0004](0004-sqlite-terminology-data.md),
@@ -379,3 +379,24 @@ Frozen before any measurement, on fixed documents rather than ad-hoc samples:
 - The service gains no shared knowledge from it. Whatever the memory learns
   stays on the machine (or current Web page session) that confirmed it, keeping
   the official dictionary and public Web stateless.
+
+## Implementation status (2026-12-14)
+
+Core `/v1/translations` now accepts bounded read-only `memory_references` inside
+`context` behind capability `user-memory-context-v1` (advertised when an LLM is
+configured), enabling clients to pass confirmed translation memory examples as
+few-shot style/phrasing context without weakening any ADR 0023 boundary:
+
+- `src/wuwaterm/translation_plan.py` & `src/wuwaterm_api/schemas.py` —
+  language-neutral `MemoryReference(source, target, match_kind)` where
+  `match_kind` is `"similar" | "normalized" | "masked"`, hard-capped at 3
+  references per request and <= 400 Unicode scalars per side, rejecting blank
+  values, isolated UTF-16 surrogates, and NUL bytes.
+- Read-only guardrails — `memory_references` render as JSON-serialized untrusted
+  style/phrasing references with explicit official-term precedence, never enter
+  `term_preparation` admission or `LockedSentence.locks`, never trigger model
+  skip, and keep prompts byte-identical when omitted or when `context=None`.
+- Observability & cache isolation — rendered items echo in `prompt_references`
+  with `kind: "memory_reference"` when `include_prompt_references` is true, and
+  `translation_cache` keys include normalized `memory_references` so distinct
+  users' memory examples never share a cached translation and never touch disk.
