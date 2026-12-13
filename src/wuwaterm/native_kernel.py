@@ -91,8 +91,9 @@ def require_native_module(*, prefer_native: bool = True) -> ModuleType:
     mod = load_native_module()
     if mod is None:
         raise RuntimeError(
-            "_wuwaterm_text_kernel native extension is required; install the "
-            "wuwaterm-text-kernel cp311-abi3 wheel or build it with "
+            "_wuwaterm_text_kernel native extension (wuwaterm-text-kernel) is required; "
+            "install both release wheels together (`pip install wuwaterm-*.whl "
+            "wuwaterm_text_kernel-*-cp311-abi3-*.whl`) or build from source with "
             "`maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`."
         )
     return mod

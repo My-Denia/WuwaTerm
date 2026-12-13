@@ -76,20 +76,15 @@ from .segmentation import WHITESPACE as _SEGMENT_WHITESPACE
 from .segmentation import segment_text as _segment_text
 from .semantic_review import (
     SEMANTIC_MODEL_ENV,
-    SEMANTIC_THINKING_DEFAULT,
-    SEMANTIC_THINKING_ENV,
-    SEMANTIC_TIMEOUT_ENV,
     SEMANTIC_PURPOSE,
-    SEMANTIC_RESPONSE_FORMAT,
     ContextBefore,
     Precedent,
     SemanticReviewJob,
     TermReviewer,
     evaluate_targeted_triggers as _evaluate_targeted_triggers,
+    resolve_semantic_review_request_options as _resolve_semantic_review_request_options,
     review_segment as _review_segment,
-    semantic_timeout_seconds as _semantic_timeout_seconds,
     term_effect as _term_effect,
-    thinking_request_options as _thinking_request_options,
 )
 from . import structural_checks as _structural_checks
 from .document_anchor import DocumentAnchor as DocumentAnchor
@@ -132,11 +127,13 @@ from .prompt_references import (
     current_prompt_reference_collector as current_prompt_reference_collector,
     project_prompt_references as project_prompt_references,
 )
+from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
-    DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError,
+    LlmRuntimeConfig as LlmRuntimeConfig,
     ProviderProfile,
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE as TRANSLATION_UNAVAILABLE_NOTICE,
@@ -833,6 +830,23 @@ async def _lookup_translation_cache(
     return cache_key, collector, _cache_replay(translation_cache, cache_key, collector)
 
 
+def _effective_llm_config(
+    translator: SentenceTranslator | None,
+    llm_config: LlmRuntimeConfig | None,
+) -> LlmRuntimeConfig | None:
+    if llm_config is not None:
+        return llm_config
+    if translator is None:
+        return None
+    return getattr(translator, "llm_config", None)
+
+
+def _is_llm_configured(llm_config: LlmRuntimeConfig | None = None) -> bool:
+    if llm_config is not None:
+        return llm_config.is_configured()
+    return llm_configured()
+
+
 def _finalize_plain_outcome(
     outcome: TranslationOutcome,
     *,
@@ -840,8 +854,13 @@ def _finalize_plain_outcome(
     translation_cache: TranslationCache | None,
     cache_key: str | None,
     collector: PromptReferenceCollector | None,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> TranslationOutcome:
-    if allow_dictionary_fallback and outcome.kind == KIND_LLM and not llm_configured():
+    if (
+        allow_dictionary_fallback
+        and outcome.kind == KIND_LLM
+        and not _is_llm_configured(llm_config)
+    ):
         return _dictionary_fallback_outcome(outcome)
     if outcome.kind == KIND_LLM:
         _cache_store(
@@ -886,6 +905,7 @@ async def _translate_long_plain_text(
     on_segment: Callable[[object, str], None] | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> TranslationOutcome:
     """Translate segment by segment, keeping every separator verbatim.
 
@@ -926,6 +946,9 @@ async def _translate_long_plain_text(
                     to_chinese,
                 )
             try:
+                cfg_kwargs: dict[str, Any] = (
+                    {"llm_config": llm_config} if llm_config is not None else {}
+                )
                 translated = await translator.translate_async(
                     core,
                     to_chinese=to_chinese,
@@ -940,6 +963,7 @@ async def _translate_long_plain_text(
                         retrieval_mode=effective_mode,
                     ),
                     execution_budget=op_budget,
+                    **cfg_kwargs,
                 )
             except LLMTranslationError as exc:
                 return _llm_failure_outcome(exc, to_chinese)
@@ -965,11 +989,14 @@ async def _translate_plain_async(
     source_text: str | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
     extra_kwargs: dict[str, Any] = {}
     if effective_mode != "auto":
         extra_kwargs["retrieval_mode"] = effective_mode
+    if llm_config is not None:
+        extra_kwargs["llm_config"] = llm_config
     input_text = prepared
     if context is not None:
         extra_kwargs["context"] = context
@@ -1010,8 +1037,13 @@ async def translate_request_async(
     allow_dictionary_fallback: bool = False,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     translation_cache: TranslationCache | None = None,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> TranslationOutcome:
     """Run the shared dictionary-first pipeline for one job."""
+    effective_llm_config = _effective_llm_config(translator, llm_config)
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": llm_config} if llm_config is not None else {}
+    )
     effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
     mode_error = await _retrieval_mode_failure(translator, effective_mode, offload)
     if mode_error is not None:
@@ -1033,13 +1065,14 @@ async def translate_request_async(
         translation_cache,
         translator,
         offload=offload,
-        enabled=markup_translator is None and llm_configured(),
+        enabled=markup_translator is None and _is_llm_configured(effective_llm_config),
         request_kind="long_plain" if is_long_plain else "plain",
         to_chinese=to_chinese,
         retrieval_mode=effective_mode,
         source_text=request.text,
         prepared_text=prepared,
         context=request.context,
+        **cfg_kwargs,
     )
     if cached is not None:
         return TranslationOutcome(
@@ -1061,6 +1094,7 @@ async def translate_request_async(
             before_llm_call=before_llm_call,
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
+            **cfg_kwargs,
         )
         return _finalize_plain_outcome(
             outcome,
@@ -1068,6 +1102,7 @@ async def translate_request_async(
             translation_cache=translation_cache,
             cache_key=cache_key,
             collector=collector,
+            llm_config=effective_llm_config,
         )
 
     op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
@@ -1119,6 +1154,7 @@ async def translate_request_async(
             source_text=request.text if request.context is not None else None,
             execution_budget=op_budget,
             retrieval_mode=effective_mode,
+            **cfg_kwargs,
         )
         return _finalize_plain_outcome(
             outcome,
@@ -1126,6 +1162,7 @@ async def translate_request_async(
             translation_cache=translation_cache,
             cache_key=cache_key,
             collector=collector,
+            llm_config=effective_llm_config,
         )
 
 
@@ -1157,8 +1194,13 @@ async def translate_protected_request_async(
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     translation_cache: TranslationCache | None = None,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> ProtectedTranslationOutcome:
     """Translate visible segments with opaque structural boundaries preserved."""
+    effective_llm_config = _effective_llm_config(translator, llm_config)
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": llm_config} if llm_config is not None else {}
+    )
     if len(request.visible_segments) != len(request.structures) + 1:
         raise ValueError("one more visible segment than structures is required")
     if len(request.structures) > PROTECTED_MAX_STRUCTURES:
@@ -1198,7 +1240,7 @@ async def translate_protected_request_async(
     to_chinese = _resolve_to_chinese(
         normalize_prose_text(combined_visible), request.forced_to_chinese
     )
-    if not llm_configured():
+    if not _is_llm_configured(effective_llm_config):
         return ProtectedTranslationOutcome(
             kind=KIND_ERROR,
             text=TRANSLATION_UNAVAILABLE_NOTICE,
@@ -1219,6 +1261,7 @@ async def translate_protected_request_async(
         fallback_to_plain=request.fallback_to_plain,
         fallback_text=request.fallback_text,
         context=request.context,
+        **cfg_kwargs,
     )
     if cached is not None:
         return ProtectedTranslationOutcome(
@@ -1243,6 +1286,7 @@ async def translate_protected_request_async(
                 before_llm_call=before_llm_call,
                 execution_budget=op_budget,
                 **mode_kwargs,
+                **cfg_kwargs,
             )
         except LLMTranslationError as exc:
             business_reason = _safe_business_reason(getattr(exc, "reason", None))
@@ -1268,6 +1312,7 @@ async def translate_protected_request_async(
                     offload=offload,
                     execution_budget=op_budget,
                     retrieval_mode=effective_mode,
+                    **cfg_kwargs,
                 )
                 # Do not store the degraded plain-text fallback in the TTL cache:
                 # structural boundaries were lost (protected_used=False) due to a
@@ -1324,24 +1369,26 @@ def build_translator(
     db_path: str | Path,
     *,
     service: TermService | None = None,
-    timeout: float = DEFAULT_LLM_TIMEOUT_SECONDS,
+    timeout: float | None = None,
     max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
     max_transient_retries: int = 0,
     en_zh_protocol: bool = False,
     provider_profile: ProviderProfile | None = None,
     knowledge_db_path: str | Path | None = None,
     knowledge_runtime: KnowledgeRuntime | None = None,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> SentenceTranslator:
     """Create a term-locking translator with adapter-owned LLM budgets.
 
     Each adapter builds its own translator, so the LLM concurrency limit is
     per process and per adapter — never a global budget.
     """
-    resolved_profile = (
-        resolve_provider_profile_from_env(logger=LOGGER)
-        if provider_profile is None
-        else provider_profile
-    )
+    if provider_profile is not None:
+        resolved_profile = provider_profile
+    elif llm_config is not None:
+        resolved_profile = DEFAULT_PROVIDER_PROFILE
+    else:
+        resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
     return SentenceTranslator(
         db_path,
         service=service,
@@ -1352,14 +1399,17 @@ def build_translator(
         provider_profile=resolved_profile,
         knowledge_db_path=knowledge_db_path,
         knowledge_runtime=knowledge_runtime,
+        llm_config=llm_config,
     )
 
 
 _fuzzy_dictionary_answer = fuzzy_dictionary_answer
 
 
-def llm_configured() -> bool:
-    """Whether LLM credentials are present in this process' environment."""
+def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
+    """Whether LLM credentials are present in explicit config or process env."""
+    if llm_config is not None:
+        return _llm_configured(llm_config=llm_config)
     return _llm_configured()
 
 
@@ -1760,6 +1810,7 @@ def service_capabilities(
     *,
     knowledge_retrieval_available: bool = False,
     hybrid_rag_available: bool = False,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> tuple[ServiceCapability, ...]:
     """Optional capabilities this process can serve right now, sorted by name.
 
@@ -1771,9 +1822,11 @@ def service_capabilities(
     availability, so they are always listed.
     ``long-text-translation-v1``, ``protected-translation-v1`` and
     ``translation-context-v1`` need a configured model; ``semantic-review-v1``
-    also needs ``WUWATERM_SEMANTIC_REVIEW_ENABLED``. ``knowledge-retrieval-v1``
-    is listed only when a revision-matched companion ``knowledge.db`` is ready
-    right now (zero-argument calls stay 100% backward compatible).
+    also needs ``WUWATERM_SEMANTIC_REVIEW_ENABLED`` (or an explicit
+    ``llm_config`` with ``semantic_review_enabled=True``).
+    ``knowledge-retrieval-v1`` is listed only when a revision-matched
+    companion ``knowledge.db`` is ready right now (zero-argument calls stay
+    100% backward compatible).
     """
     capabilities: list[ServiceCapability] = [
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
@@ -1788,7 +1841,7 @@ def service_capabilities(
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)
         if hybrid_rag_available:
             capabilities.append(CAPABILITY_HYBRID_RAG)
-    if llm_configured():
+    if _is_llm_configured(llm_config):
         capabilities.extend(
             (
                 CAPABILITY_LONG_TEXT_TRANSLATION,
@@ -1796,7 +1849,12 @@ def service_capabilities(
                 _semantic_contract.CAPABILITY_TRANSLATION_CONTEXT,
             )
         )
-        if semantic_review_enabled():
+        review_on = (
+            llm_config.semantic_review_enabled
+            if llm_config is not None
+            else semantic_review_enabled()
+        )
+        if review_on:
             capabilities.append(_semantic_contract.CAPABILITY_SEMANTIC_REVIEW)
     return tuple(sorted(capabilities))
 
@@ -2095,10 +2153,6 @@ def preview_targeted_repair(
     )
 
 
-def _semantic_json_mode() -> bool:
-    return os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
-
-
 async def semantic_review_async(
     service: TermService,
     translator: SentenceTranslator,
@@ -2108,6 +2162,7 @@ async def semantic_review_async(
     before_llm_call: LlmCallGuard | None = None,
     offload: Offload | None = None,
     execution_budget: OperationExecutionBudget | None = None,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> SemanticReviewOutcome:
     """Protocol-neutral semantic review of one paired segment (ADR 0018).
 
@@ -2115,7 +2170,13 @@ async def semantic_review_async(
     client and ``before_llm_call`` budget guard. No model configured is
     ``llm_unavailable`` without a call.
     """
-    if not semantic_review_enabled() or not llm_configured():
+    effective_llm_config = _effective_llm_config(translator, llm_config)
+    review_on = (
+        effective_llm_config.semantic_review_enabled
+        if effective_llm_config is not None
+        else semantic_review_enabled()
+    )
+    if not review_on or not _is_llm_configured(effective_llm_config):
         return SemanticReviewOutcome(error_code=ERROR_LLM_UNAVAILABLE)
     if max(len(job.source), len(job.target)) > _semantic_contract.MAX_SIDE_SCALARS:
         return SemanticReviewOutcome(error_code=ERROR_INPUT_TOO_LONG)
@@ -2134,15 +2195,14 @@ async def semantic_review_async(
     snapshot = _SnapshotOnce(service)
     term_reviewer = _review_v2_from_snapshot(snapshot)
 
-    response_format = SEMANTIC_RESPONSE_FORMAT if _semantic_json_mode() else None
-    try:
-        max_tokens, extra_body = _thinking_request_options(
-            os.getenv(SEMANTIC_THINKING_ENV, "").strip() or SEMANTIC_THINKING_DEFAULT
-        )
-    except ValueError:
-        LOGGER.warning("unknown %s; using %s", SEMANTIC_THINKING_ENV, SEMANTIC_THINKING_DEFAULT)
-        max_tokens, extra_body = _thinking_request_options(SEMANTIC_THINKING_DEFAULT)
-    timeout_seconds = _semantic_timeout_seconds(os.getenv(SEMANTIC_TIMEOUT_ENV))
+    max_tokens, extra_body, timeout_seconds, response_format = (
+        _resolve_semantic_review_request_options(effective_llm_config, logger=LOGGER)
+    )
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": effective_llm_config}
+        if effective_llm_config is not None
+        else {}
+    )
 
     async def complete(messages: list[dict[str, str]]) -> str:
         return await translator.complete_chat_async(
@@ -2155,6 +2215,7 @@ async def semantic_review_async(
             extra_body=extra_body,
             timeout_seconds=timeout_seconds,
             execution_budget=op_budget,
+            **cfg_kwargs,
         )
 
     calls_before = op_budget.calls_used
@@ -2166,6 +2227,7 @@ async def semantic_review_async(
                 complete=complete,
                 term_reviewer=term_reviewer,
                 offload=offload,
+                **cfg_kwargs,
             )
     except LLMTranslationError as exc:
         failure = _llm_failure_outcome(exc, job.direction == DIRECTION_TO_CHINESE)

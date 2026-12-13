@@ -76,6 +76,44 @@ ACTIVE_SOURCE_PROFILE = get_source_profile()
 PINNED_WUTHERINGDATA_COMMIT = ACTIVE_SOURCE_PROFILE.pinned_commit
 WUTHERINGDATA_REPO = ACTIVE_SOURCE_PROFILE.repo_url
 
+# Complete, single-source-of-truth file manifest read from Arikatsu
+# WutheringWaves_Data by data_source, builder, and knowledge_builder (33 files).
+ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
+    "README.md",
+    "Textmaps/zh-Hans/multi_text/MultiText.json",
+    "Textmaps/en/multi_text/MultiText.json",
+    "BinData/PhoneMsg/chatbg.json",
+    "BinData/PhoneMsg/chatcharm.json",
+    "BinData/PhoneMsg/chatdialog.json",
+    "BinData/PhoneMsg/chattheme.json",
+    "BinData/QuestTree/questtreechapter.json",
+    "BinData/Term/termconfig.json",
+    "BinData/achievement/achievementgroup.json",
+    "BinData/activity/activity.json",
+    "BinData/area/area.json",
+    "BinData/element_info/elementinfo.json",
+    "BinData/gacha/gachaviewtypeinfo.json",
+    "BinData/influence/country.json",
+    "BinData/influence/influence.json",
+    "BinData/item/iteminfo.json",
+    "BinData/monster_Info/monsterinfo.json",
+    "BinData/phantom/phantomfetter.json",
+    "BinData/phantom/phantomfettergroup.json",
+    "BinData/phantom/phantomitem.json",
+    "BinData/phantom/phantomskill.json",
+    "BinData/quest_chapter/questchapter.json",
+    "BinData/questtype/questmaintype.json",
+    "BinData/resonate_chain/resonantchain.json",
+    "BinData/role/roleinfo.json",
+    "BinData/role/roletag.json",
+    "BinData/skill/skill.json",
+    "BinData/skill/skilldescription.json",
+    "BinData/skill/skilltype.json",
+    "BinData/speaker/speaker.json",
+    "BinData/weapon/weaponconf.json",
+    "BinData/weapon/weaponreson.json",
+)
+
 CATEGORY_ORDER = {
     "core_term": 0,
     "resonator": 10,

@@ -731,7 +731,8 @@ def measure_free_text_exclusions(
     from .lookup import TermService
     from .term_matching import exact_lockable_sources, select_term_spans
 
-    entries = TermService(db_path).entries()
+    with closing(TermService(db_path)) as service:
+        entries = service.entries()
     lockable = exact_lockable_sources(entries)
     aligned_zh: dict[str, set[str]] = defaultdict(set)
     for entry in entries:
@@ -828,7 +829,8 @@ def measure_free_text_zh_exclusions(
     from .lookup import TermService
     from .term_matching import exact_lockable_sources, select_term_spans
 
-    entries = TermService(db_path).entries()
+    with closing(TermService(db_path)) as service:
+        entries = service.entries()
     lockable = exact_lockable_sources(entries)
     aligned_en: dict[str, set[str]] = defaultdict(set)
     for entry in entries:
@@ -914,12 +916,17 @@ def build_database(
     data_dir: str | Path,
     db_path: str | Path,
     profile_name: str | None = None,
+    *,
+    source_commit: str | None = None,
 ) -> int:
     profile = source_profile_for_data_dir(data_dir, profile_name)
-    provenance = inspect_data_source(data_dir, profile.name)
+    inspect_kwargs: dict[str, Any] = (
+        {"source_commit": source_commit} if source_commit is not None else {}
+    )
+    provenance = inspect_data_source(data_dir, profile.name, **inspect_kwargs)
     text_maps: list[TextMaps] = []
     records = iter_records(data_dir, profile.name, loaded_text_maps=text_maps)
-    if inspect_data_source(data_dir, profile.name) != provenance:
+    if inspect_data_source(data_dir, profile.name, **inspect_kwargs) != provenance:
         raise BuildError("source provenance changed during database extraction")
     create_database(
         db_path,
@@ -1025,7 +1032,7 @@ def _clear_sidecars_fail_closed(
 
 
 def _prepare_and_replace_target(tmp_path: Path, target: Path) -> None:
-    """Drain WAL, hold exclusive SQLite + publish locks across ``os.replace``, and fsync.
+    """Drain WAL and serialize publication. Hold the SQLite lock through replacement on POSIX and close the target connection first on Windows.
 
     Never opens ``target`` with raw ``open()`` / ``os.open()`` so closing a raw
     file descriptor can never drop POSIX ``fcntl`` locks held by another
@@ -1041,6 +1048,7 @@ def _prepare_and_replace_target(tmp_path: Path, target: Path) -> None:
             return
 
         resolved_uri = f"{target.resolve(strict=False).as_uri()}?mode=rw"
+        conn: sqlite3.Connection | None
         try:
             conn = sqlite3.connect(
                 resolved_uri,
@@ -1097,11 +1105,20 @@ def _prepare_and_replace_target(tmp_path: Path, target: Path) -> None:
                 # Non-SQLite placeholder file with no WAL/SHM sidecars: allow replace.
 
             _clear_sidecars_fail_closed(target, wal_path, shm_path)
-            if is_sqlite_target:
-                # Switch this connection's per-connection journal mode to MEMORY
-                # before os.replace (without altering the on-disk header or releasing
-                # locking_mode=EXCLUSIVE), so conn.close() after os.replace never
-                # unlinks a new <target>-journal created by a writer on the replaced DB.
+            if sys.platform == "win32":
+                # Windows MoveFileExW (os.replace) refuses to replace a file while
+                # any open handle (including this SQLite connection) points to it,
+                # raising PermissionError (WinError 32). Close conn before replacing
+                # once WAL drain and sidecar cleanup have succeeded.
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+                conn.close()
+                conn = None
+            elif is_sqlite_target:
+                # On POSIX, keep locking_mode=EXCLUSIVE held across os.replace to
+                # close the race window with concurrent writers, and switch this
+                # connection's journal mode to MEMORY so conn.close() after
+                # os.replace never unlinks a new <target>-journal on the replaced DB.
                 try:
                     conn.execute("PRAGMA journal_mode = MEMORY")
                 except sqlite3.Error as exc:
@@ -1111,18 +1128,21 @@ def _prepare_and_replace_target(tmp_path: Path, target: Path) -> None:
             os.replace(tmp_path, target)
             _fsync_dir(target.parent)
         finally:
-            if conn.in_transaction:
-                try:
-                    conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
-            conn.close()
+            if conn is not None:
+                if conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                conn.close()
 
 
 def build_database_atomic(
     data_dir: str | Path,
     db_path: str | Path,
     profile_name: str | None = None,
+    *,
+    source_commit: str | None = None,
 ) -> int:
     """Build a database in the target directory, then atomically replace it."""
     target = Path(db_path)
@@ -1133,7 +1153,12 @@ def build_database_atomic(
     os.close(fd)
     tmp_path = Path(tmp)
     try:
-        count = build_database(data_dir, tmp_path, profile_name=profile_name)
+        build_kwargs: dict[str, Any] = (
+            {"source_commit": source_commit} if source_commit is not None else {}
+        )
+        count = build_database(
+            data_dir, tmp_path, profile_name=profile_name, **build_kwargs
+        )
         _prepare_and_replace_target(tmp_path, target)
         return count
     except Exception:
