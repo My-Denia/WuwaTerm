@@ -60,6 +60,10 @@ from scripts.deployment_manifest import (  # noqa: E402
     write_manifest,
 )
 from scripts.full_update import full_journal_exists  # noqa: E402
+from wuwaterm.knowledge_db import (  # noqa: E402
+    KB_BUILDER_VERSION,
+    compute_kb_feature_fingerprint,
+)
 
 
 ROOT = deployment_admission.state_root(CODE_ROOT)
@@ -105,6 +109,26 @@ from wuwaterm.knowledge_db import (
 )
 
 expected_path_raw, expected_sha, expected_rev = sys.argv[1], sys.argv[2], sys.argv[3]
+# The caller passes the builder identity it admitted the artifact under, so
+# a rollback into an older container still verifies the artifact that was
+# bound, not the older container's own builder contract (which the runtime
+# only warns about). Only a standalone call without those arguments falls
+# back to this container's constants — imported lazily, because an older
+# rollback image predates KB_BUILDER_VERSION/compute_kb_feature_fingerprint
+# and must not fail this probe with ImportError before the caller-passed
+# identity is even compared.
+expected_builder = sys.argv[4] if len(sys.argv) > 4 else None
+expected_fingerprint = sys.argv[5] if len(sys.argv) > 5 else None
+if expected_builder is None or expected_fingerprint is None:
+    from wuwaterm.knowledge_db import (
+        KB_BUILDER_VERSION,
+        compute_kb_feature_fingerprint,
+    )
+
+    if expected_builder is None:
+        expected_builder = KB_BUILDER_VERSION
+    if expected_fingerprint is None:
+        expected_fingerprint = compute_kb_feature_fingerprint()
 env_raw = (os.environ.get("WUWATERM_API_KNOWLEDGE_DB_PATH") or "").strip()
 if not env_raw:
     raise SystemExit(2)
@@ -143,13 +167,18 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
     meta = {
         str(row[0]): str(row[1])
         for row in conn.execute(
-            "SELECT key, value FROM kb_metadata WHERE key IN ('kb_schema_version', 'terms_db_revision')"
+            "SELECT key, value FROM kb_metadata WHERE key IN "
+            "('kb_schema_version', 'terms_db_revision', 'kb_builder_version', 'kb_feature_fingerprint')"
         )
     }
     if meta.get("kb_schema_version") != KB_SCHEMA_VERSION:
         raise SystemExit(9)
     if meta.get("terms_db_revision") != expected_rev:
         raise SystemExit(10)
+    if meta.get("kb_builder_version") != expected_builder:
+        raise SystemExit(11)
+    if meta.get("kb_feature_fingerprint") != expected_fingerprint:
+        raise SystemExit(12)
 with KnowledgeBaseReader(expected_path, expected_terms_db_revision=expected_rev):
     pass
 """.strip()
@@ -413,6 +442,10 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
     try:
         identity = read_data_identity(ROOT, kb_relpath=kb_relpath)
     except ManifestError as exc:
+        if exc.code == "knowledge_database_builder_drift":
+            # The terse code is what the settle line carries; the operator
+            # still gets the old/new builder identity and the rebuild step.
+            _human(f"refusing --runtime-only: {exc}")
         raise RuntimeUpdateError(exc.code or "invalid_database") from None
     if before_stat != identity.terms_stat:
         raise RuntimeUpdateError("database_changed")
@@ -874,6 +907,7 @@ def _local_health(
             "exec", "-T", db_service, "python", "-c",
             _CONTAINER_KB_PROBE_SCRIPT, "/app/" + knowledge_db["path"],
             knowledge_db["sha256"], knowledge_db["terms_db_revision"],
+            KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
         )
 
 
@@ -1146,6 +1180,11 @@ def _idempotent_target(
         try:
             verify_snapshot = _database_snapshot(kb_relpath=recorded_rel)
         except RuntimeUpdateError as exc:
+            # Builder drift keeps its own code (and the printed old/new
+            # identity): it is the one drift a coordinated rebuild fixes,
+            # and collapsing it into generic drift hides that.
+            if exc.code == "knowledge_database_builder_drift":
+                raise
             if exc.code.startswith("knowledge_database_") or exc.code in ("invalid_kb_path", "invalid_knowledge_database"):
                 raise RuntimeUpdateError("knowledge_database_drift") from None
             raise

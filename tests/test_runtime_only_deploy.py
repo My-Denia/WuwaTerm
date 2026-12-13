@@ -1313,6 +1313,149 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
     assert _run_probe(kb_sha, "f" * 64).returncode != 0
     assert _run_probe(kb_sha, terms_rev, {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(tmp_path / "other.db")}).returncode != 0
 
+    # Builder identity: a tampered copy carrying its own (matching) file hash
+    # must still fail on the fingerprint, and the explicit caller-passed
+    # builder identity the health check sends must pass on the good copy.
+    from wuwaterm.knowledge_db import KB_BUILDER_VERSION, compute_kb_feature_fingerprint
+
+    tampered_db = tmp_path / "knowledge-tampered.db"
+    tampered_db.write_bytes(kb_db.read_bytes())
+    conn = sqlite3.connect(tampered_db)
+    try:
+        conn.execute(
+            "UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'",
+            ("0" * 64,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    tampered_sha = hashlib.sha256(tampered_db.read_bytes()).hexdigest()
+    tampered_env = {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(tampered_db)}
+    tampered = subprocess.run(
+        [sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(tampered_db), tampered_sha, terms_rev],
+        env=tampered_env, capture_output=True, text=True, check=False,
+    )
+    assert tampered.returncode != 0
+    explicit = subprocess.run(
+        [
+            sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(kb_db), kb_sha, terms_rev,
+            KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
+        ],
+        env=probe_env, capture_output=True, text=True, check=False,
+    )
+    assert explicit.returncode == 0
+
+    # Rollback into an older image whose knowledge_db module predates
+    # KB_BUILDER_VERSION/compute_kb_feature_fingerprint: with the host-passed
+    # identity the probe must not import those names at all, so it still
+    # verifies the bound artifact instead of dying with ImportError.
+    probe_argv = [
+        "-c", str(kb_db), kb_sha, terms_rev,
+        KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
+    ]
+    old_module_wrapper = (
+        "import sys\n"
+        "import wuwaterm.knowledge_db as kb_module\n"
+        "kb_module.__dict__.pop('KB_BUILDER_VERSION', None)\n"
+        "kb_module.__dict__.pop('compute_kb_feature_fingerprint', None)\n"
+        f"sys.argv = {probe_argv!r}\n"
+        f"exec(compile({_CONTAINER_KB_PROBE_SCRIPT!r}, '<probe>', 'exec'))\n"
+    )
+    old_module = subprocess.run(
+        [sys.executable, "-c", old_module_wrapper],
+        env=probe_env, capture_output=True, text=True, check=False,
+    )
+    assert old_module.returncode == 0, old_module.stderr
+
+
+@pytest.mark.parametrize(
+    ("defect", "value"),
+    [
+        ("fingerprint", "0" * 64),
+        ("builder", "999"),
+        ("fingerprint_missing", None),
+    ],
+)
+def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, defect: str, value: str | None):
+    import scripts.deployment_manifest as dm
+    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
+    from wuwaterm.knowledge_builder import build_knowledge_database
+    from wuwaterm.knowledge_db import (
+        KB_BUILDER_VERSION,
+        compute_kb_feature_fingerprint,
+        compute_terms_db_revision,
+    )
+
+    root = tmp_path / "host"
+    (root / "data").mkdir(parents=True)
+    terms_db = root / "data" / "terms.db"
+    deployment_db(terms_db, "id")
+    kb_db = root / "data" / "knowledge.db"
+    build_knowledge_database(
+        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
+        terms_db_path=terms_db, source_provenance=_provenance(),
+    )
+    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
+
+    # Same terms_db_revision + current builder identity: admitted, and the
+    # identity carries the builder fields the caller bound the artifact by.
+    identity = dm.read_knowledge_identity(root, "data/knowledge.db", expected_terms_revision=terms_rev)
+    assert identity.terms_db_revision == terms_rev
+    assert identity.kb_builder_version == KB_BUILDER_VERSION
+    assert identity.kb_feature_fingerprint == compute_kb_feature_fingerprint()
+
+    key = "kb_builder_version" if defect == "builder" else "kb_feature_fingerprint"
+    conn = sqlite3.connect(kb_db)
+    try:
+        if value is None:
+            conn.execute("DELETE FROM kb_metadata WHERE key = ?", (key,))
+        else:
+            conn.execute("UPDATE kb_metadata SET value = ? WHERE key = ?", (value, key))
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(dm.ManifestError) as excinfo:
+        dm.read_knowledge_identity(root, "data/knowledge.db", expected_terms_revision=terms_rev)
+    assert excinfo.value.code == "knowledge_database_builder_drift"
+    message = str(excinfo.value)
+    assert "rebuild knowledge.db" in message
+    assert compute_kb_feature_fingerprint() in message
+    if value is not None:
+        assert value in message
+
+
+def test_runtime_only_rejects_knowledge_db_with_stale_builder_fingerprint(runtime_harness, tmp_path: Path):
+    from wuwaterm.knowledge_db import compute_kb_feature_fingerprint
+
+    root, env, _old_hash, _new_hash = runtime_harness
+    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(
+        root, tmp_path,
+        env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db",
+        bind_old_manifest=True,
+    )
+    stale_fingerprint = "0" * 64
+    conn = sqlite3.connect(kb_path)
+    try:
+        conn.execute(
+            "UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'",
+            (stale_fingerprint,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = _run_runtime(root, env)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "knowledge_database_builder_drift" in combined
+    assert stale_fingerprint in combined
+    assert compute_kb_feature_fingerprint() in combined
+    assert "rebuild knowledge.db" in combined
+    # Refused at admission: no transaction was opened and nothing moved.
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    assert not (root / ".deployments" / ".runtime-transaction.json").exists()
+
 
 def test_runtime_only_host_kb_identity_does_not_require_host_fts5_integrity_check(runtime_harness, tmp_path: Path, monkeypatch):
     import scripts.deployment_manifest as dm
