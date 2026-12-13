@@ -29,6 +29,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+MAX_DOCUMENT_ANCHOR_BASE_SCALARS = 280
 MAX_DOCUMENT_ANCHOR_SCALARS = 420
 MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS = 120
 MAX_DOCUMENT_ANCHOR_HEADING_SCALARS = 120
@@ -167,6 +168,11 @@ class DocumentAnchor:
                 raise ValueError(
                     "document anchor established_renderings contains an isolated surrogate or NUL"
                 )
+        if self.base_scalar_count > MAX_DOCUMENT_ANCHOR_BASE_SCALARS:
+            raise ValueError(
+                "document anchor topic, section_heading, and active_entities exceed "
+                f"{MAX_DOCUMENT_ANCHOR_BASE_SCALARS} scalars in total"
+            )
         if self.scalar_count > MAX_DOCUMENT_ANCHOR_SCALARS:
             raise ValueError(
                 "document anchor exceeds "
@@ -174,12 +180,17 @@ class DocumentAnchor:
             )
 
     @property
-    def scalar_count(self) -> int:
+    def base_scalar_count(self) -> int:
         return (
             len(self.topic)
             + len(self.section_heading)
             + sum(len(entity) for entity in self.active_entities)
-            + sum(len(src) + len(tgt) for src, tgt in self.established_renderings)
+        )
+
+    @property
+    def scalar_count(self) -> int:
+        return self.base_scalar_count + sum(
+            len(src) + len(tgt) for src, tgt in self.established_renderings
         )
 
     @property
@@ -237,7 +248,7 @@ def bounded_anchor_parts(
             entity = _clip(_clean(item), MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS).strip()
             if not entity or entity in entities:
                 continue
-            if used + len(entity) > MAX_DOCUMENT_ANCHOR_SCALARS:
+            if used + len(entity) > MAX_DOCUMENT_ANCHOR_BASE_SCALARS:
                 break
             entities.append(entity)
             used += len(entity)

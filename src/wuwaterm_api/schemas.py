@@ -17,12 +17,13 @@ import these names directly, and a caller reaches them here rather than through
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wuwaterm.application import (
     KNOWLEDGE_RETRIEVAL_MODES,
+    MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES,
     MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
@@ -826,30 +827,48 @@ class DocumentAnchorRenderingBody(BaseModel):
 
 
 class DocumentAnchorBody(BaseModel):
-    """Bounded read-only document background for one request (ADR 0021)."""
+    """Bounded read-only document background for one request (ADR 0021).
+
+    Base budget: ``topic`` + ``section_heading`` + ``active_entities`` <= 280
+    Unicode scalars. Total budget including ``established_renderings`` <= 420
+    Unicode scalars.
+    """
 
     model_config = ConfigDict(extra="forbid")
     topic: str = Field(
         default="",
         max_length=MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
-        description="Document title or topic (0..120 Unicode scalars).",
+        description=(
+            "Document title or topic (0..120 Unicode scalars; shares the 280-scalar "
+            "base anchor budget with section_heading and active_entities)."
+        ),
     )
     section_heading: str = Field(
         default="",
         max_length=MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
-        description="Active Markdown section heading (0..120 Unicode scalars).",
+        description=(
+            "Active Markdown section heading (0..120 Unicode scalars; shares the "
+            "280-scalar base anchor budget with topic and active_entities)."
+        ),
     )
-    active_entities: list[str] = Field(
+    active_entities: list[
+        Annotated[str, Field(max_length=MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS)]
+    ] = Field(
         default_factory=list,
         max_length=MAX_DOCUMENT_ANCHOR_ENTITIES,
-        description="Recently active entity mentions (at most 8 items, each <= 60 scalars).",
+        description=(
+            "Recently active entity mentions (at most 8 items, each <= 60 scalars; "
+            "shares the 280-scalar base anchor budget with topic and section_heading, "
+            "within the 420-scalar total anchor budget)."
+        ),
     )
     established_renderings: list[DocumentAnchorRenderingBody] = Field(
         default_factory=list,
         max_length=MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
         description=(
             "Optional read-only established (source, target) renderings from earlier "
-            "segments (at most 6 pairs; never creates term locks)."
+            "segments (at most 6 pairs, each side <= 60 scalars; shares the 420-scalar "
+            "total anchor budget; never creates term locks)."
         ),
     )
 
@@ -865,14 +884,19 @@ class DocumentAnchorBody(BaseModel):
             raise ValueError(
                 f"document_anchor entity exceeds {MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS} scalars"
             )
-        total_scalars = (
+        base_scalars = (
             len(self.topic)
             + len(self.section_heading)
             + sum(len(entity) for entity in self.active_entities)
-            + sum(
-                len(pair.source) + len(pair.target)
-                for pair in self.established_renderings
+        )
+        if base_scalars > MAX_DOCUMENT_ANCHOR_BASE_SCALARS:
+            raise ValueError(
+                "document_anchor topic, section_heading, and active_entities exceed "
+                f"{MAX_DOCUMENT_ANCHOR_BASE_SCALARS} scalars in total"
             )
+        total_scalars = base_scalars + sum(
+            len(pair.source) + len(pair.target)
+            for pair in self.established_renderings
         )
         if total_scalars > MAX_DOCUMENT_ANCHOR_SCALARS:
             raise ValueError(

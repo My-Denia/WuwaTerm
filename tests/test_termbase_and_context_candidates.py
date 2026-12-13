@@ -162,7 +162,7 @@ def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Pat
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"topic": "x" * 120, "section_heading": "y" * 120, "active_entities": ("e" * 60, "f" * 60, "g" * 60, "h")}, "total"),
+        ({"topic": "x" * 120, "section_heading": "y" * 120, "active_entities": ("e" * 60,)}, "total"),
         ({"topic": "x" * 121}, "topic"),
         ({"section_heading": "y" * 121}, "section_heading"),
         ({"active_entities": tuple(f"e{i}" for i in range(MAX_DOCUMENT_ANCHOR_ENTITIES + 1))}, "entities"),

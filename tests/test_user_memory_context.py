@@ -16,16 +16,19 @@ from tests.test_api import bearer, build_settings, call, disable_llm, issue_devi
 from wuwaterm import data_source
 from wuwaterm.application import (
     CAPABILITY_USER_MEMORY_CONTEXT,
+    MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_SCALARS,
     MAX_MEMORY_REFERENCE_SIDE_SCALARS,
     MAX_MEMORY_REFERENCES,
     MAX_USER_GLOSSARY_REFERENCES,
+    ContextBefore,
     DocumentAnchor,
     MemoryReference,
     TranslationContext,
     UserGlossaryReference,
     build_translation_cache_key,
+    extract_document_anchor,
     service_capabilities,
 )
 from wuwaterm.constants import SOURCE_PROFILES
@@ -429,7 +432,9 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
     )
     assert "established_renderings" not in rendered_anchor
 
-    # Unit checks for select_memory_references & build_document_anchor clamping
+    # Unit checks for select_memory_references exact deduplication/order,
+    # TranslationContext positional arg compatibility, and DocumentAnchor 280-scalar
+    # base budget zero-drift regression.
     deduped = select_memory_references(
         [
             MemoryReference("a", "b", "similar"),
@@ -439,7 +444,39 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
             MemoryReference("g", "h", "similar"),
         ]
     )
-    assert len(deduped) == MAX_MEMORY_REFERENCES
+    assert deduped == (
+        MemoryReference("a", "b", "similar"),
+        MemoryReference("c", "d", "masked"),
+        MemoryReference("e", "f", "similar"),
+    )
+
+    positional_ctx = TranslationContext(
+        ContextBefore("prev", "Prev"),
+        (),
+        anchor_plain,
+        (),
+        (),
+        "off",
+    )
+    assert positional_ctx.retrieval_mode == "off"
+    assert positional_ctx.memory_references == ()
+
+    # 120-char heading + two 30-char quoted entities (each repeated twice):
+    # baseline keeps 120 topic + 120 heading + 30 entity = 270 scalars (1 entity),
+    # never drifting into the extra established_renderings budget.
+    long_title = "标" * 120
+    ent_a = "甲" * 30
+    ent_b = "乙" * 30
+    segments = [
+        f"# {long_title}\n\n提到《{ent_a}》和《{ent_b}》。",
+        f"再次提到《{ent_a}》和《{ent_b}》。",
+        "下一段正文。",
+    ]
+    extracted = extract_document_anchor(segments, 2)
+    assert extracted.base_scalar_count == 270
+    assert extracted.scalar_count == 270 <= MAX_DOCUMENT_ANCHOR_BASE_SCALARS
+    assert len(extracted.active_entities) == 1
+
     clamped = build_document_anchor(
         topic="t" * 50,
         established_renderings=tuple((f"s{i}", f"t{i}") for i in range(10)),
@@ -559,7 +596,20 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
                 "document_anchor": {
                     "topic": "a" * 120,
                     "section_heading": "b" * 120,
-                    "active_entities": ["c" * 60, "d" * 60, "e" * 60, "f"],
+                    "active_entities": ["c" * 60],
+                }
+            },
+            id="document-anchor-base-exceeds-280",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "topic": "a" * 120,
+                    "section_heading": "b" * 120,
+                    "established_renderings": [
+                        {"source": "s" * 50, "target": "t" * 50},
+                        {"source": "u" * 41, "target": "v" * 40},
+                    ],
                 }
             },
             id="document-anchor-total-exceeds-420",
@@ -627,6 +677,9 @@ def test_capabilities_advertises_user_memory_context_v1_when_llm_configured(
     ]["kind"]["enum"]
     assert "user_glossary" in pr_kind_enum
     assert "memory_reference" in pr_kind_enum
+    anchor_props = openapi["components"]["schemas"]["DocumentAnchorBody"]["properties"]
+    assert anchor_props["active_entities"]["items"]["maxLength"] == 60
+    assert "420" in anchor_props["active_entities"]["description"]
 
 
 # --------------------------------------------------------------------------

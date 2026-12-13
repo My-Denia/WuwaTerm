@@ -181,9 +181,10 @@ the `user-memory-context-v1` capability (advertised when an LLM is configured):
 
 - `src/wuwaterm_api/schemas.py` — `TranslationContextBody` accepts optional
   `user_glossary_references` (<= 16 entries, validated against the ADR 0021 §2
-  scalar bounds and surrogate/NUL rules) and `document_anchor` (including
-  optional language-neutral `established_renderings` pairs, <= 6 pairs, total
-  anchor budget raised to 420 scalars).
+  scalar bounds and surrogate/NUL rules) and `document_anchor` (preserving the
+  280-scalar base budget for `topic` + `section_heading` + `active_entities`,
+  plus optional language-neutral `established_renderings` pairs, <= 6 pairs,
+  within a 420-scalar total anchor budget).
 - `src/wuwaterm/translation_plan.py` & `src/wuwaterm/prompt_references.py` —
   rendered `user_glossary_references` (after official-term collision stripping)
   are echoed under `prompt_references.items` with `kind: "user_glossary"` when

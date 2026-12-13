@@ -88,6 +88,7 @@ from .semantic_review import (
 )
 from . import structural_checks as _structural_checks
 from .document_anchor import (
+    MAX_DOCUMENT_ANCHOR_BASE_SCALARS as MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES as MAX_DOCUMENT_ANCHOR_ENTITIES,
     MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS as MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS as MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
@@ -333,9 +334,9 @@ class TranslationContext:
     precedents: tuple[Precedent, ...] = ()
     document_anchor: DocumentAnchor | None = None
     user_glossary_references: tuple[UserGlossaryReference, ...] = ()
-    memory_references: tuple[MemoryReference, ...] = ()
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     retrieval_mode: KnowledgeRetrievalMode = "auto"
+    memory_references: tuple[MemoryReference, ...] = ()
 
 
 PROTECTED_MAX_STRUCTURES = 256
