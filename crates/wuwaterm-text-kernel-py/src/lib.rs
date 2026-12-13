@@ -22,6 +22,14 @@ use wuwaterm_text_kernel::segmentation::{
     STATUS_UNTRANSLATED, SegmentPair, pair_segments as core_pair,
     pair_segments_with_gaps as core_pair_with_gaps, segment_text as core_segment,
 };
+use wuwaterm_text_kernel::structure_check::{
+    STRUCTURE_CHECK_VERSION, STRUCTURE_UNICODE_VERSION, SegmentStructureReport, StructureFinding,
+    StructureSpan, check_segment_structure as core_check_segment_structure,
+    check_segments_batch as core_check_segments_batch,
+    set_structure_unicode_overrides as core_set_structure_unicode_overrides,
+    structure_category_flags as core_structure_category_flags,
+    structure_category_ranges as core_structure_category_ranges,
+};
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, is_py_isdigit as core_is_py_isdigit,
     is_py_isspace as core_is_py_isspace, is_spec_whitespace as core_is_spec_whitespace,
@@ -36,6 +44,20 @@ use wuwaterm_text_kernel::text_spans::{
 type SegmentTuple = (usize, usize, usize, usize, bool);
 type RegionTuple = (usize, usize, usize, usize);
 type SegmentPairTuple = (usize, &'static str, bool, RegionTuple, RegionTuple);
+type StructureSpanTuple = (usize, usize, String);
+type StructureFindingTuple = (
+    &'static str,
+    Option<StructureSpanTuple>,
+    Option<StructureSpanTuple>,
+);
+type StructureLayoutTuple = (usize, usize, usize, usize);
+type StructureReportTuple = (Vec<StructureFindingTuple>, StructureLayoutTuple);
+type StructureCategoryRangesTuple = (
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+);
 
 const DEFAULT_SEGMENT_LIMIT_ISIZE: isize = SEGMENT_LIMIT as isize;
 
@@ -714,12 +736,86 @@ impl ReviewScanner {
     }
 }
 
+fn format_structure_span(span: StructureSpan) -> StructureSpanTuple {
+    (span.start, span.end, span.text)
+}
+
+fn format_structure_finding(finding: StructureFinding) -> StructureFindingTuple {
+    (
+        finding.rule_id,
+        finding.source_span.map(format_structure_span),
+        finding.target_span.map(format_structure_span),
+    )
+}
+
+fn format_structure_report(report: SegmentStructureReport) -> StructureReportTuple {
+    let findings = report
+        .findings
+        .into_iter()
+        .map(format_structure_finding)
+        .collect();
+    let layout = (
+        report.layout.source_paragraphs,
+        report.layout.target_paragraphs,
+        report.layout.source_lines,
+        report.layout.target_lines,
+    );
+    (findings, layout)
+}
+
+#[pyfunction]
+fn check_segment_structure(
+    py: Python<'_>,
+    source: &str,
+    target: &str,
+) -> StructureReportTuple {
+    let report = py.allow_threads(|| core_check_segment_structure(source, target));
+    format_structure_report(report)
+}
+
+#[pyfunction]
+fn check_segments_batch(
+    py: Python<'_>,
+    segments: Vec<(PyBackedStr, PyBackedStr)>,
+) -> Vec<StructureReportTuple> {
+    let reports = py.allow_threads(|| {
+        let borrowed: Vec<(&str, &str)> = segments
+            .iter()
+            .map(|(source, target)| (&**source, &**target))
+            .collect();
+        core_check_segments_batch(&borrowed)
+    });
+    reports.into_iter().map(format_structure_report).collect()
+}
+
+#[pyfunction]
+fn structure_category_ranges(py: Python<'_>) -> StructureCategoryRangesTuple {
+    py.allow_threads(core_structure_category_ranges)
+}
+
+#[pyfunction]
+fn set_structure_unicode_overrides(
+    category_overrides: Vec<(u32, u8)>,
+    extra_nd_digits: Vec<(u32, u8)>,
+    numeric_overrides: Vec<(u32, Option<String>)>,
+) -> bool {
+    core_set_structure_unicode_overrides(category_overrides, extra_nd_digits, numeric_overrides)
+}
+
+#[pyfunction]
+fn structure_category_flags<'py>(py: Python<'py>, text: &str) -> Bound<'py, PyBytes> {
+    let flags = py.allow_threads(|| core_structure_category_flags(text));
+    PyBytes::new(py, &flags)
+}
+
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
     m.add("SOURCE_COMMIT", wuwaterm_text_kernel::SOURCE_COMMIT)?;
     m.add("SEGMENTATION_VERSION", SEGMENTATION_VERSION)?;
     m.add("GAP_SEGMENTATION_VERSION", GAP_SEGMENTATION_VERSION)?;
+    m.add("STRUCTURE_CHECK_VERSION", STRUCTURE_CHECK_VERSION)?;
+    m.add("STRUCTURE_UNICODE_VERSION", STRUCTURE_UNICODE_VERSION)?;
     m.add("REVIEW_KIND_EXACT", REVIEW_KIND_EXACT)?;
     m.add("REVIEW_KIND_PLURAL", REVIEW_KIND_PLURAL)?;
     m.add("REVIEW_KIND_NFKC", REVIEW_KIND_NFKC)?;
@@ -750,6 +846,11 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(segment_text, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
+    m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
+    m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(structure_category_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
+    m.add_function(wrap_pyfunction!(structure_category_flags, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;

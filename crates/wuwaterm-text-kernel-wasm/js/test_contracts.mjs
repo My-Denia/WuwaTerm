@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   GAP_SEGMENTATION_VERSION,
   SEGMENTATION_VERSION,
+  STRUCTURE_CHECK_VERSION,
   WuwaTermKernelError,
   loadKernel,
 } from "./index.mjs";
@@ -174,7 +175,76 @@ const coveredRes = kernel.pairSegmentsWithGaps("甲。", "A.", limit, null);
 assert.equal(coveredRes.version, SEGMENTATION_VERSION);
 assert.equal(coveredRes.pairs.length, 1);
 
-// 7. wasm32 32-bit overflow & raw ABI allocation boundary regression checks
+// 7. structure-check-v1 batch contract & fixture verification
+const numericFixturePath = path.join(repoRoot, "tests", "fixtures", "structure-numeric-facts.json");
+const numericFixture = JSON.parse(fs.readFileSync(numericFixturePath, "utf-8"));
+const negBuckets = new Set(numericFixture.negative_buckets);
+const outBuckets = new Set(numericFixture.out_of_scope_buckets);
+const batchRes = kernel.checkStructureBatch(
+  numericFixture.cases.map((c) => ({ segment_id: c.id, source: c.source, target: c.target })),
+  { includeUtf16: true },
+);
+assert.equal(batchRes.check_version, STRUCTURE_CHECK_VERSION);
+assert.equal(batchRes.segments.length, numericFixture.cases.length);
+for (let i = 0; i < numericFixture.cases.length; i += 1) {
+  const c = numericFixture.cases[i];
+  const res = batchRes.segments[i];
+  assert.equal(res.index, i);
+  assert.equal(res.segment_id, c.id);
+  for (const f of res.findings) {
+    if (f.source_span) {
+      assert.equal(
+        c.source.slice(f.source_span.utf16_start, f.source_span.utf16_end),
+        f.source_span.text,
+        `source utf16 slice mismatch on ${c.id}`,
+      );
+    }
+    if (f.target_span) {
+      assert.equal(
+        c.target.slice(f.target_span.utf16_start, f.target_span.utf16_end),
+        f.target_span.text,
+        `target utf16 slice mismatch on ${c.id}`,
+      );
+    }
+  }
+  if (negBuckets.has(c.bucket)) {
+    assert.deepEqual(res.findings, [], `unexpected findings on negative case ${c.id}`);
+  } else if (!outBuckets.has(c.bucket)) {
+    assert.ok(res.findings.length > 0, `expected finding on positive case ${c.id}`);
+  }
+}
+
+const edgeBatch = kernel.checkStructureBatch(
+  [
+    { segment_id: "astral", source: "🌊暴击率 +20%", target: "🌊CRIT Rate −20%" },
+    { segment_id: "trunc", source: "1 2 3", target: "none" },
+    { segment_id: "tags", source: "<b><i>x</i></b>", target: "<b><i>x</b></i>" },
+    { segment_id: "blank", source: "原文 5", target: " \u200b\u3000" },
+  ],
+  { maxFindings: 2, includeUtf16: true },
+);
+assert.equal(
+  "🌊暴击率 +20%".slice(
+    edgeBatch.segments[0].findings[0].source_span.utf16_start,
+    edgeBatch.segments[0].findings[0].source_span.utf16_end,
+  ),
+  "+20%",
+);
+assert.equal(edgeBatch.segments[1].findings.length, 2);
+assert.equal(edgeBatch.segments[1].omitted_findings, 1);
+assert.deepEqual(
+  edgeBatch.segments[2].findings.map((f) => [f.rule_id, f.target_span.text]),
+  [
+    ["tag_unbalanced", "<b>"],
+    ["tag_unbalanced", "</b>"],
+  ],
+);
+assert.deepEqual(
+  edgeBatch.segments[3].findings.map((f) => f.rule_id),
+  ["empty_target"],
+);
+
+// 8. wasm32 32-bit overflow & raw ABI allocation boundary regression checks
 assert.throws(
   () =>
     kernel.pairSegments("a", "b", limit, [
@@ -188,9 +258,11 @@ assert.throws(
 );
 assert.equal(kernel._exports.wasm_segment_text(0, 4), 1);
 assert.equal(kernel._exports.wasm_segment_text(16, 4), 1);
+assert.equal(kernel._exports.wasm_check_structure_batch(0, 4), 1);
 
 console.log(
   `WASM_CONTRACTS PASS: segment=${segPassed}/${fixture.segment_cases.length} ` +
     `pair=${pairPassed}/${fixture.pair_cases.length} ` +
+    `structure=${numericFixture.cases.length} ` +
     `wasm_bytes=${wasmBytes.length} version=${ver.version}`,
 );
