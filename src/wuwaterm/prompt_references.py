@@ -29,6 +29,8 @@ PromptReferenceKind = Literal[
     "locked_term",
     "dictionary_reference",
     "domain_knowledge",
+    "user_glossary",
+    "memory_reference",
 ]
 PromptCallAttemptKind = Literal[
     "initial",
@@ -46,6 +48,8 @@ PROMPT_REFERENCES_MAX_CALLS = 64
 PROMPT_REFERENCES_MAX_ITEMS = 128
 
 _TRIM_KIND_ORDER: tuple[PromptReferenceKind, ...] = (
+    "memory_reference",
+    "user_glossary",
     "domain_knowledge",
     "dictionary_reference",
     "locked_term",

@@ -29,11 +29,13 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-MAX_DOCUMENT_ANCHOR_SCALARS = 280
+MAX_DOCUMENT_ANCHOR_SCALARS = 420
 MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS = 120
 MAX_DOCUMENT_ANCHOR_HEADING_SCALARS = 120
 MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS = 60
 MAX_DOCUMENT_ANCHOR_ENTITIES = 8
+MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS = 6
+MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS = 60
 # How far back the extractor looks for a heading or an entity mention. A bound,
 # not a tuning knob: the anchor is background for one segment.
 ANCHOR_SEGMENT_WINDOW = 8
@@ -96,6 +98,7 @@ class DocumentAnchor:
     topic: str = ""
     section_heading: str = ""
     active_entities: tuple[str, ...] = ()
+    established_renderings: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.topic, str):
@@ -106,6 +109,16 @@ class DocumentAnchor:
             isinstance(entity, str) for entity in self.active_entities
         ):
             raise ValueError("document anchor active_entities must be a tuple of strings")
+        if not isinstance(self.established_renderings, tuple) or not all(
+            isinstance(pair, tuple)
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and isinstance(pair[1], str)
+            for pair in self.established_renderings
+        ):
+            raise ValueError(
+                "document anchor established_renderings must be a tuple of (source, target) string pairs"
+            )
         if len(self.topic) > MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS:
             raise ValueError(
                 "document anchor topic exceeds "
@@ -129,6 +142,31 @@ class DocumentAnchor:
                 "document anchor entity exceeds "
                 f"{MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS} scalars"
             )
+        if len(self.established_renderings) > MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS:
+            raise ValueError(
+                "document anchor carries more than "
+                f"{MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS} established_renderings"
+            )
+        for source, target in self.established_renderings:
+            if (
+                not source.strip()
+                or not target.strip()
+                or len(source) > MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS
+                or len(target) > MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS
+            ):
+                raise ValueError(
+                    "document anchor established_renderings sides must be non-empty "
+                    f"and at most {MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS} scalars"
+                )
+            if (
+                _has_isolated_surrogate(source)
+                or "\x00" in source
+                or _has_isolated_surrogate(target)
+                or "\x00" in target
+            ):
+                raise ValueError(
+                    "document anchor established_renderings contains an isolated surrogate or NUL"
+                )
         if self.scalar_count > MAX_DOCUMENT_ANCHOR_SCALARS:
             raise ValueError(
                 "document anchor exceeds "
@@ -141,27 +179,37 @@ class DocumentAnchor:
             len(self.topic)
             + len(self.section_heading)
             + sum(len(entity) for entity in self.active_entities)
+            + sum(len(src) + len(tgt) for src, tgt in self.established_renderings)
         )
 
     @property
     def is_empty(self) -> bool:
         return not (
-            self.topic.strip() or self.section_heading.strip() or self.active_entities
+            self.topic.strip()
+            or self.section_heading.strip()
+            or self.active_entities
+            or self.established_renderings
         )
 
     def as_prompt_dict(self) -> dict[str, object]:
         """The bounded shape the anchor contributes to a prompt."""
-        return {
+        payload: dict[str, object] = {
             "topic": self.topic,
             "section_heading": self.section_heading,
             "active_entities": list(self.active_entities),
         }
+        if self.established_renderings:
+            payload["established_renderings"] = [
+                {"source": source, "target": target}
+                for source, target in self.established_renderings
+            ]
+        return payload
 
 
-def bounded_anchor_fields(
+def bounded_anchor_parts(
     anchor: object,
-) -> tuple[str, str, tuple[str, ...]]:
-    """Clamp any anchor-like object to the bounds, never raising.
+) -> tuple[str, str, tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """Clamp any anchor-like object (including established_renderings), never raising.
 
     A context object is caller data, so the render path cannot assume it is a
     :class:`DocumentAnchor`. Fields outside the cap are cut here instead of
@@ -193,7 +241,50 @@ def bounded_anchor_fields(
                 break
             entities.append(entity)
             used += len(entity)
-    return topic, heading, tuple(entities)
+    raw_renderings = getattr(anchor, "established_renderings", ())
+    renderings: list[tuple[str, str]] = []
+    seen_renderings: set[tuple[str, str]] = set()
+    if isinstance(raw_renderings, Iterable) and not isinstance(
+        raw_renderings, (str, bytes)
+    ):
+        for item in raw_renderings:
+            if len(renderings) >= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS:
+                break
+            raw_src: object
+            raw_tgt: object
+            if isinstance(item, (tuple, list)) and len(item) == 2:
+                raw_src, raw_tgt = item[0], item[1]
+            elif isinstance(item, dict):
+                raw_src, raw_tgt = item.get("source"), item.get("target")
+            else:
+                raw_src = getattr(item, "source", None)
+                raw_tgt = getattr(item, "target", None)
+            source = _clip(
+                _clean(raw_src), MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS
+            ).strip()
+            target = _clip(
+                _clean(raw_tgt), MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS
+            ).strip()
+            if not source or not target:
+                continue
+            dedupe = (source.casefold(), target.casefold())
+            if dedupe in seen_renderings:
+                continue
+            pair_scalars = len(source) + len(target)
+            if used + pair_scalars > MAX_DOCUMENT_ANCHOR_SCALARS:
+                break
+            seen_renderings.add(dedupe)
+            renderings.append((source, target))
+            used += pair_scalars
+    return topic, heading, tuple(entities), tuple(renderings)
+
+
+def bounded_anchor_fields(
+    anchor: object,
+) -> tuple[str, str, tuple[str, ...]]:
+    """Clamp topic, section_heading, and active_entities, never raising."""
+    topic, heading, entities, _renderings = bounded_anchor_parts(anchor)
+    return topic, heading, entities
 
 
 def build_document_anchor(
@@ -201,6 +292,7 @@ def build_document_anchor(
     topic: str = "",
     section_heading: str = "",
     active_entities: Sequence[str] = (),
+    established_renderings: Sequence[tuple[str, str]] = (),
 ) -> DocumentAnchor:
     """Build a clamped anchor from arbitrary input.
 
@@ -208,13 +300,19 @@ def build_document_anchor(
     client, an evaluation script, :func:`extract_document_anchor`). It never
     raises on oversized input; it cuts to the bounds.
     """
-    topic_value, heading_value, entities = bounded_anchor_fields(
-        _AnchorInput(topic, section_heading, tuple(active_entities))
+    topic_value, heading_value, entities, renderings = bounded_anchor_parts(
+        _AnchorInput(
+            topic,
+            section_heading,
+            tuple(active_entities),
+            tuple(established_renderings),
+        )
     )
     return DocumentAnchor(
         topic=topic_value,
         section_heading=heading_value,
         active_entities=entities,
+        established_renderings=renderings,
     )
 
 
@@ -223,6 +321,7 @@ class _AnchorInput:
     topic: str
     section_heading: str
     active_entities: tuple[str, ...]
+    established_renderings: tuple[tuple[str, str], ...] = ()
 
 
 def _heading_of(line: str) -> str | None:

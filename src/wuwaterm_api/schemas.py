@@ -23,6 +23,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wuwaterm.application import (
     KNOWLEDGE_RETRIEVAL_MODES,
+    MAX_DOCUMENT_ANCHOR_ENTITIES,
+    MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
+    MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
+    MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
+    MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
+    MAX_DOCUMENT_ANCHOR_SCALARS,
+    MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
+    MAX_MEMORY_REFERENCE_SIDE_SCALARS,
+    MAX_MEMORY_REFERENCES,
+    MAX_TERMBASE_ID_SCALARS,
+    MAX_TERMBASE_NOTE_SCALARS,
+    MAX_TERMBASE_SOURCE_SCALARS,
+    MAX_TERMBASE_TARGET_SCALARS,
+    MAX_USER_GLOSSARY_REFERENCES,
+    MEMORY_REFERENCE_MATCH_KINDS,
     PROTECTED_MAX_STRUCTURES,
     PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
     SEMANTIC_CATEGORIES,
@@ -52,13 +67,18 @@ from wuwaterm.application import (
     TARGETED_REVIEW_MAX_SEGMENTS,
     TARGETED_REVIEW_MAX_SIDE_SCALARS,
     TARGETED_REVIEW_REASONS,
+    TERMBASE_DIRECTIONS,
+    TERMBASE_KINDS,
     ContextBefore,
+    DocumentAnchor,
     DomainKnowledgeQueryResult,
     project_knowledge_query_result,
     KnowledgeDecisionReason,
+    MemoryReference,
     Precedent,
     TranslationContext,
     StructureSpan,
+    UserGlossaryReference,
 )
 
 
@@ -278,7 +298,13 @@ class PromptReferenceCallBody(BaseModel):
 
 class PromptReferenceItemBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["locked_term", "dictionary_reference", "domain_knowledge"]
+    kind: Literal[
+        "locked_term",
+        "dictionary_reference",
+        "domain_knowledge",
+        "user_glossary",
+        "memory_reference",
+    ]
     source: str
     zh: str
     en: str
@@ -642,6 +668,7 @@ CapabilityName = Literal[
     "targeted-review-v1",
     "translation-context-v1",
     "unified-snapshot-v1",
+    "user-memory-context-v1",
 ]
 SemanticCategory = Literal[SEMANTIC_CATEGORIES]  # type: ignore[valid-type]
 SemanticConfidence = Literal[SEMANTIC_CONFIDENCES]  # type: ignore[valid-type]
@@ -652,6 +679,10 @@ _ISSUE_HEX_PATTERN = r"^[0-9a-f]{32}$"
 
 def _has_isolated_surrogate(text: str) -> bool:
     return any("\ud800" <= char <= "\udfff" for char in text)
+
+
+def _has_control_nul(text: str) -> bool:
+    return "\x00" in text
 
 
 class CapabilitiesResponseBody(BaseModel):
@@ -720,8 +751,172 @@ class SemanticPrecedentBody(BaseModel):
         return self
 
 
+class UserGlossaryReferenceBody(BaseModel):
+    """Non-binding local termbase entry (wuwaterm-termbase-v1, ADR 0021)."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(
+        min_length=1,
+        max_length=MAX_TERMBASE_ID_SCALARS,
+        description="Client-local entry identifier (1..64 Unicode scalars).",
+    )
+    source: str = Field(
+        min_length=1,
+        max_length=MAX_TERMBASE_SOURCE_SCALARS,
+        description="Source surface string (1..120 Unicode scalars).",
+    )
+    target: str = Field(
+        min_length=1,
+        max_length=MAX_TERMBASE_TARGET_SCALARS,
+        description="Preferred target rendering (1..160 Unicode scalars).",
+    )
+    direction: Literal[TERMBASE_DIRECTIONS] = Field(  # type: ignore[valid-type]
+        description="Target language direction (`en` or `zh`)."
+    )
+    kind: Literal[TERMBASE_KINDS] = Field(  # type: ignore[valid-type]
+        description=(
+            "Preference kind (`community_term`, `preferred_term`, or `do_not_translate`)."
+        )
+    )
+    note: str = Field(
+        default="",
+        max_length=MAX_TERMBASE_NOTE_SCALARS,
+        description="Optional short contextual note (0..160 Unicode scalars).",
+    )
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "UserGlossaryReferenceBody":
+        for field_name in ("id", "source", "target", "note"):
+            value = getattr(self, field_name)
+            if _has_isolated_surrogate(value) or _has_control_nul(value):
+                raise ValueError(
+                    f"user glossary {field_name} contains an isolated surrogate or NUL"
+                )
+        if not self.id.strip() or not self.source.strip() or not self.target.strip():
+            raise ValueError("user glossary id, source, and target must not be blank")
+        return self
+
+
+class DocumentAnchorRenderingBody(BaseModel):
+    """Read-only established (source, target) rendering pair for document consistency."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(
+        min_length=1,
+        max_length=MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
+        description="Source surface established earlier in the document.",
+    )
+    target: str = Field(
+        min_length=1,
+        max_length=MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
+        description="Established target rendering (read-only consistency hint).",
+    )
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "DocumentAnchorRenderingBody":
+        for field_name in ("source", "target"):
+            value = getattr(self, field_name)
+            if _has_isolated_surrogate(value) or _has_control_nul(value):
+                raise ValueError(
+                    f"established_renderings {field_name} contains an isolated surrogate or NUL"
+                )
+        if not self.source.strip() or not self.target.strip():
+            raise ValueError("established_renderings source and target must not be blank")
+        return self
+
+
+class DocumentAnchorBody(BaseModel):
+    """Bounded read-only document background for one request (ADR 0021)."""
+
+    model_config = ConfigDict(extra="forbid")
+    topic: str = Field(
+        default="",
+        max_length=MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
+        description="Document title or topic (0..120 Unicode scalars).",
+    )
+    section_heading: str = Field(
+        default="",
+        max_length=MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
+        description="Active Markdown section heading (0..120 Unicode scalars).",
+    )
+    active_entities: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_DOCUMENT_ANCHOR_ENTITIES,
+        description="Recently active entity mentions (at most 8 items, each <= 60 scalars).",
+    )
+    established_renderings: list[DocumentAnchorRenderingBody] = Field(
+        default_factory=list,
+        max_length=MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
+        description=(
+            "Optional read-only established (source, target) renderings from earlier "
+            "segments (at most 6 pairs; never creates term locks)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> "DocumentAnchorBody":
+        for value in (self.topic, self.section_heading, *self.active_entities):
+            if _has_isolated_surrogate(value) or _has_control_nul(value):
+                raise ValueError("document_anchor contains an isolated surrogate or NUL")
+        if any(
+            len(entity) > MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS
+            for entity in self.active_entities
+        ):
+            raise ValueError(
+                f"document_anchor entity exceeds {MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS} scalars"
+            )
+        total_scalars = (
+            len(self.topic)
+            + len(self.section_heading)
+            + sum(len(entity) for entity in self.active_entities)
+            + sum(
+                len(pair.source) + len(pair.target)
+                for pair in self.established_renderings
+            )
+        )
+        if total_scalars > MAX_DOCUMENT_ANCHOR_SCALARS:
+            raise ValueError(
+                f"document_anchor exceeds {MAX_DOCUMENT_ANCHOR_SCALARS} scalars in total"
+            )
+        return self
+
+
+class MemoryReferenceBody(BaseModel):
+    """Read-only confirmed translation-memory style reference (user-memory-context-v1)."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(
+        min_length=1,
+        max_length=MAX_MEMORY_REFERENCE_SIDE_SCALARS,
+        description="Confirmed source segment text (1..400 Unicode scalars).",
+    )
+    target: str = Field(
+        min_length=1,
+        max_length=MAX_MEMORY_REFERENCE_SIDE_SCALARS,
+        description="Confirmed target segment text (1..400 Unicode scalars).",
+    )
+    match_kind: Literal[MEMORY_REFERENCE_MATCH_KINDS] = Field(  # type: ignore[valid-type]
+        description=(
+            "How this confirmed memory pair matched the current segment "
+            "(`similar`, `normalized`, or `masked`). Read-only style reference only."
+        )
+    )
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "MemoryReferenceBody":
+        for field_name in ("source", "target"):
+            value = getattr(self, field_name)
+            if _has_isolated_surrogate(value) or _has_control_nul(value):
+                raise ValueError(
+                    f"memory reference {field_name} contains an isolated surrogate or NUL"
+                )
+        if not self.source.strip() or not self.target.strip():
+            raise ValueError("memory reference source and target must not be blank")
+        return self
+
+
 class TranslationContextBody(BaseModel):
-    """Read-only context and occurrence-scoped human precedents (ADR 0019)."""
+    """Read-only context, human precedents, and opt-in user memory/glossary references."""
 
     model_config = ConfigDict(extra="forbid")
     before: SemanticContextSideBody | None = Field(
@@ -735,6 +930,31 @@ class TranslationContextBody(BaseModel):
         default_factory=list,
         max_length=SEMANTIC_MAX_PRECEDENTS,
         description="Human choices made elsewhere in the same manuscript.",
+    )
+    user_glossary_references: list[UserGlossaryReferenceBody] = Field(
+        default_factory=list,
+        max_length=MAX_USER_GLOSSARY_REFERENCES,
+        description=(
+            "user-memory-context-v1, opt-in. Non-binding local termbase entries "
+            "(at most 16). Entries colliding with official dictionary terms are "
+            "dropped before prompt rendering; never persisted or logged."
+        ),
+    )
+    document_anchor: DocumentAnchorBody | None = Field(
+        default=None,
+        description=(
+            "user-memory-context-v1, opt-in. Bounded read-only document background "
+            "(topic, section heading, active entities, optional established renderings)."
+        ),
+    )
+    memory_references: list[MemoryReferenceBody] = Field(
+        default_factory=list,
+        max_length=MAX_MEMORY_REFERENCES,
+        description=(
+            "user-memory-context-v1, opt-in. Bounded read-only confirmed translation "
+            "memory examples (at most 3 items, <= 400 scalars/side). Style/phrasing "
+            "reference only; official game terms strictly win; never skips the model."
+        ),
     )
     retrieval_mode: Literal[KNOWLEDGE_RETRIEVAL_MODES] | None = Field(  # type: ignore[valid-type]
         default=None,
@@ -781,9 +1001,44 @@ def _translation_context(body: TranslationContextBody | None) -> TranslationCont
         if body.before is None
         else ContextBefore(source=body.before.source, target=body.before.target)
     )
+    document_anchor = (
+        None
+        if body.document_anchor is None
+        else DocumentAnchor(
+            topic=body.document_anchor.topic,
+            section_heading=body.document_anchor.section_heading,
+            active_entities=tuple(body.document_anchor.active_entities),
+            established_renderings=tuple(
+                (pair.source, pair.target)
+                for pair in body.document_anchor.established_renderings
+            ),
+        )
+    )
+    user_glossary = tuple(
+        UserGlossaryReference(
+            id=item.id,
+            source=item.source,
+            target=item.target,
+            direction=item.direction,
+            kind=item.kind,
+            note=item.note,
+        )
+        for item in body.user_glossary_references
+    )
+    memory_references = tuple(
+        MemoryReference(
+            source=item.source,
+            target=item.target,
+            match_kind=item.match_kind,
+        )
+        for item in body.memory_references
+    )
     return TranslationContext(
         before=before,
         precedents=_precedents(body.precedents),
+        document_anchor=document_anchor,
+        user_glossary_references=user_glossary,
+        memory_references=memory_references,
         retrieval_mode=body.retrieval_mode or "auto",
     )
 
