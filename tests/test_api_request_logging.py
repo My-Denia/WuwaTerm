@@ -56,7 +56,17 @@ TEST_SECRET = "unguessable-material-for-tests-0123456789abcdef"
 
 
 def build_app(tmp_path: Path, db_path: Path, **overrides):
-    return build_client_app(tmp_path, db_path, **overrides)
+    # These tests drive the hard-lock placeholder diagnostics; the G4
+    # production default supplies the same officials as soft references and
+    # leaves no placeholder to lose or duplicate.
+    from wuwaterm.application import build_translator
+
+    return build_client_app(
+        tmp_path,
+        db_path,
+        translator=build_translator(db_path, en_zh_soft_all=False),
+        **overrides,
+    )
 
 
 def issue_device(store, name: str = "owner desktop", scopes=None):

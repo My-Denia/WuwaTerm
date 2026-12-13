@@ -79,7 +79,12 @@ def main() -> None:
         os.environ["WUWATERM_OPENAI_API_KEY"] = "fixture"
         os.environ["WUWATERM_OPENAI_MODEL"] = "fixture"
         try:
-            translator = build_translator(db_path)
+            # The production policy (G4) hands en->zh officials to the model as
+            # soft references; this smoke test checks the deterministic lock
+            # restore with an echo model, so it pins the pre-G4 switches.
+            translator = build_translator(
+                db_path, en_zh_soft_all=False, post_verify_repair=False
+            )
             source = ProtectedText(
                 ("Use ", "Echo", " now."),
                 (ProtectedStructure("[open]"), ProtectedStructure("[close]")),

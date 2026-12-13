@@ -5,6 +5,23 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Adopt the `G4` translation policy as the production default after the
+  2026-12-14 same-thinking evaluation on real channel posts and long
+  manuscripts: `en->zh` now defaults to thinking `disabled` like `zh->en`,
+  and `build_translator` enables all-soft `en->zh` term guidance plus the
+  deterministic post-verify repair. `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off`
+  and `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off` remain one-step rollback
+  switches, retired after one stable minor release with no online missed-term
+  rollback. The evaluation record is
+  `docs/eval/same-model-g4-channel-and-long-20261214.md`; it also withdraws
+  the single prompt-ratio veto of the 2026-12-13 ablation.
+- The post-verify checker no longer treats a finding whose candidates are all
+  `speaker` rows as a missing body term, so a speaker label can no longer
+  rewrite a correct resonator name in the draft.
+- Protected `zh->en` translation restores one space where English words meet
+  across an opaque structure (`</b>The` -> `</b> The`), without adding spaces
+  before punctuation or after opening punctuation; structure bytes are still
+  never interpreted.
 - Retire the historical bundled-client CI compatibility layer. `ci.yml` no
   longer runs the product-owned Windows recipe or branches on a source epoch,
   `contracts/ci-source-epochs.json` keeps only the current Web and Windows

@@ -131,17 +131,19 @@ Optional LLM environment variables:
 - `WUWATERM_TRANSLATION_THINKING_ZH_EN` (requests translating Chinese into
   English), `WUWATERM_TRANSLATION_THINKING_EN_ZH` (English into Chinese), and
   `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` (upper bound for `auto`,
-  default `high`), defaulting to `disabled` into English and `omit` into
-  Chinese; `disabled`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
+  default `high`), defaulting to `disabled` in both directions;
+  `disabled`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
   `ultra`, `omit`, and `auto` are accepted in both directions. `omit` sends
   neither field, so the provider default applies, which on DeepSeek is
   high-effort thinking and can outlast `WUWATERM_LLM_TIMEOUT_SECONDS` on a long
   segment. `disabled` sends the active profile's disable payload (on DeepSeek,
   `thinking: {"type": "disabled"}`). Explicit reasoning levels turn thinking on
   at the active profile's mapped effort. Measured into English: `disabled`
-  removed the long-segment timeouts, which occur only into English, and it is
-  the default there. Into Chinese `omit` is the default and names nothing, so
-  an unconfigured deployment sends exactly the request it always sent. `auto`
+  removed the long-segment timeouts. Into
+  Chinese `omit` was the default until the 2026-12-14 same-thinking evaluation:
+  the provider default thought on long English manuscripts and 3 of 7 timed out
+  at the 45 s request timeout, while `disabled` finished them all with equal or
+  better quality, so `disabled` is now the default there too. `auto`
   is the opt-in that dynamically picks a mode per request from both shape/time
   guards and semantic complexity signals: into Chinese, 25 or more paragraphs
   or 4 or more locked official terms is sent `disabled`; into English (the
@@ -164,6 +166,12 @@ Optional LLM environment variables:
   Translation requests only; a blank value is that direction's default and an
   unknown value logs a warning naming the variable and uses that default. Read
   on every request.
+- `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL` and
+  `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR`, rollback switches for the
+  2026-12-14 G4 policy (all-soft `en->zh` term guidance and the deterministic
+  post-verify repair, both on by default). Set either to `off` to restore the
+  pre-G4 behaviour; they are removed after one stable minor release with no
+  online missed-term rollback.
 
 ### Provider Compatibility
 
@@ -189,8 +197,9 @@ user-facing unavailable notice and HTTP 503 `llm_unavailable` envelope stay the
 same; the specific detail is available in server diagnostics. Ordinary HTTP
 errors retain their existing classification.
 
-A strict endpoint is served by the directions' defaults: `disabled` into English
-and `omit` into Chinese both send only the fields the endpoint accepts. Into
+A strict endpoint that rejects the reasoning fields is served by naming
+`omit` for the affected direction: both directions default to `disabled`,
+which sends the active profile's thinking payload. Into
 Chinese `auto` is the opt-in that sends the reasoning fields (an ordinary short
 request as `low`, a semantically complex or ambiguous one up to the configured
 `auto` ceiling, and a long or lock-dense one as `disabled`), so a deployment
