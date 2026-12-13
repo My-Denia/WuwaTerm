@@ -41,7 +41,6 @@ from wuwaterm.translation_plan import OperationExecutionBudget  # noqa: E402
 
 ARMS = ("direct_baseline", "wuwaterm_default")
 VALID_DIRECTIONS = frozenset({"zh->en", "en->zh"})
-_LOCK_LINE_RE = re.compile(r"^(__WUWA_TERM_[0-9a-f]{16}_\d+__) = (.+)$", re.MULTILINE)
 _ACTIVE_CALL: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("eval_active_call", default=None)
 
 
@@ -71,7 +70,7 @@ class RequestTelemetry:
 
 
 class BudgetedTransport(httpx.AsyncBaseTransport):
-    """Async transport enforcing --max-requests and recording token/latency telemetry."""
+    """Async transport enforcing --max-requests across all attempts and recording telemetry."""
 
     def __init__(self, inner: httpx.AsyncBaseTransport, *, max_requests: int) -> None:
         self.inner, self.max_requests = inner, max_requests
@@ -87,18 +86,21 @@ class BudgetedTransport(httpx.AsyncBaseTransport):
         self.requests_made += 1
         arm, sample_id = _ACTIVE_CALL.get() or ("unknown", "unknown")
         started = time.perf_counter()
-        response = await self.inner.handle_async_request(request)
-        body = await response.aread()
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
         ptok = ctok = ttok = 0
         try:
-            usage = json.loads(body.decode("utf-8")).get("usage") or {}
-            ptok, ctok = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
-            ttok = int(usage.get("total_tokens") or (ptok + ctok))
-        except (ValueError, UnicodeDecodeError, TypeError):
-            pass
-        self.records.append(RequestTelemetry(arm, sample_id, elapsed_ms, ptok, ctok, ttok))
-        return httpx.Response(status_code=response.status_code, headers=response.headers, content=body, request=request)
+            response = await self.inner.handle_async_request(request)
+            await response.aread()
+            try:
+                usage = json.loads(response.content.decode("utf-8")).get("usage") or {}
+                ptok, ctok = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+                ttok = int(usage.get("total_tokens") or (ptok + ctok))
+            except (ValueError, UnicodeDecodeError, TypeError):
+                pass
+            # Return the read response directly so httpx does not re-decompress Content-Encoding.
+            return response
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            self.records.append(RequestTelemetry(arm, sample_id, elapsed_ms, ptok, ctok, ttok))
 
     async def aclose(self) -> None:
         await self.inner.aclose()
@@ -150,66 +152,6 @@ _DRY_RUN_TERMS: tuple[tuple[str, str, str], ...] = (
     ("熔山裂谷", "Molten Rift", "sonata_effect"), ("彻空冥雷", "Void Thunder", "sonata_effect"), ("隐世回光", "Rejuvenating Glow", "sonata_effect"),
     ("星声", "Astrite", "item"), ("贝币", "Shell Credit", "item"),
 )
-_DRY_RUN_DEFAULT_OUTPUTS: dict[str, str] = {
-    "zh-en-term-01": "Jinhsi and Changli met at the Jinzhou council hall to coordinate their Resonance Skill timing.",
-    "zh-en-term-02": "Shorekeeper reminded Rover to verify Echo resonance effects before casting Resonance Liberation in The Black Shores.",
-    "zh-en-term-03": "Jiyan equipped Autumntrace and cast Intro Skill, then swapped to Yinlin to trigger the Void Thunder set effect.",
-    "zh-en-term-04": "Verina paired Rejuvenating Glow Echoes with Variation to provide steady healing and Outro Skill buffs.",
-    "en-zh-term-01": "珂莱塔与菲比在黎那汐塔调查遗迹后施放了共鸣技能。",
-    "en-zh-term-02": "布兰特施放共鸣解放，同时赞妮准备接续变奏技能。",
-    "en-zh-term-03": "相里要与卡卡罗搭配彻空冥雷声骸组成双导电轮换。",
-    "en-zh-term-04": "折枝装备凝夜白霜并触发延奏技能，为队友提供增益。",
-    "zh-en-schar-01": "Camellya waited in the garden of The Black Shores for Rover and demonstrated her Resonance Skill.",
-    "zh-en-schar-02": "Fresh toona sprouts mixed with tofu taste crisp around Qingming; simply cook with attentive heat control.",
-    "zh-en-schar-03": "Resonator Hsin served as vanguard in this drill, and her Resonance Liberation boosts Electro DMG.",
-    "zh-en-schar-04": "No matter what difficulties arise, keeping a kind and calm heart matters most.",
-    "en-zh-schar-01": "椿在黑海岸的崖边等待与漂泊者切磋。",
-    "en-zh-schar-02": "雨后，老院子里的红色山茶花早早盛开了。",
-    "en-zh-schar-03": "心在进入模拟训练室前调整了声骸配置。",
-    "en-zh-schar-04": "解决复杂工程缺陷时，保持镇定与专注最为重要。",
-    "zh-en-lore-01": "Jinzhou Magistrate Jinhsi traveled with her mentor Changli to Mt. Firmament to investigate anomalies around Jué.",
-    "zh-en-lore-02": "The Shorekeeper in The Black Shores logged every Tune Break reading and synced it with Rover.",
-    "zh-en-lore-03": "Clear echoes rang through the empty cavern as the wandering traveler paused to listen.",
-    "zh-en-lore-04": "Cantarella shares deep family ties with Cartethyia across the secret histories of Rinascita.",
-    "en-zh-lore-01": "在瑝珑，忌炎负责协调防线，白芷则分析野外样本。",
-    "en-zh-lore-02": "守岸人将谐度破坏遥测记录归档至黑海岸数据库供漂泊者查阅。",
-    "en-zh-lore-03": "远处雷声隆隆响彻空旷峡谷，独行的旅人悄然走过。",
-    "en-zh-lore-04": "坎特蕾拉与莫特斐比对了在黎那汐塔各地收集的历史共鸣记录。",
-    "zh-en-num-01": "After Jinhsi casts her Resonance Skill, Spectro DMG increases by {0}% and ATK rises by +24.5% for 12s.",
-    "zh-en-num-02": "<color=#FFD700>Camellya</color> gains 35% Resonance Liberation scaling, uses {0} energy, and reduces cooldown by -2.5s.",
-    "zh-en-num-03": "Equipping 5-piece <color=#4FC3F7>Freezing Frost</color> increases Glacio DMG by 10% for 15s, stacking up to 3 times.",
-    "zh-en-num-04": "This update requires 1800 MB of storage and raises the Resonator level cap to 90 (+10 levels).",
-    "en-zh-num-01": "长离施放变奏技能后，热熔伤害提升{0}%，暴击率提高+18.5%，持续14秒。",
-    "en-zh-num-02": "<color=#9C27B0>吟霖</color>使延奏技能倍率提升42%，消耗{0}点能量，并将延迟缩短-1.5秒。",
-    "en-zh-num-03": "装备2件<color=#FF7043>熔山裂谷</color>套装可在20秒内提供+10%热熔伤害加成，覆盖4波攻击。",
-    "en-zh-num-04": "服务器维护持续420分钟，补偿300星声与60000贝币。",
-    "zh-en-dlg-01": "Yangyang: Rover, the Jinzhou watchtower is ahead; let us check our Echoes first.\n\nRover: Understood. Jiyan also sent word that Jinhsi is waiting in the council hall.",
-    "zh-en-dlg-02": "Shorekeeper: The array in The Black Shores detected a new frequency anomaly.\n\nCamellya: Sounds fun—let us see how Rover handles it this time.",
-    "zh-en-dlg-03": "Changli: Zhezhi, these scroll patterns match ancient Huanglong records.\n\nZhezhi: Yes, I will bring them back for Verina and Baizhi to inspect.",
-    "zh-en-dlg-04": "Carlotta: Watch for Phoebe's clues while operating in Rinascita.\n\nZani: Relax, Brant is already waiting at the harbor.",
-    "en-zh-dlg-01": "炽霞：漂泊者，补给车队已提前抵达今州。\n\n漂泊者：太好了，天黑前请秋水和桃祈一起清点货箱。",
-    "en-zh-dlg-02": "散华：今汐大人，外面的暴雪已经封住了北侧隘口。\n\n今汐：明白了，通知丹瑾和凌阳改去内门巡逻。",
-    "en-zh-dlg-03": "安可：卡卡罗说今天先锋幼岩声骸格外躁动。\n\n维里奈：趁渊武还没到，我们先测一下它们的频率读数。",
-    "en-zh-dlg-04": "洛可可：夏空在黎那汐塔的舞台旁留下了一张新曲谱。\n\n露帕：先保管好，等坎特蕾拉核对完宾客名单再说。",
-    "zh-en-gen-01": "A light rain fell this morning, leaving the plane trees along the street bright green.",
-    "zh-en-gen-02": "Please verify third-quarter travel invoices and tax rate details before submitting the financial report.",
-    "zh-en-gen-03": "The third-floor library study room closes at 9 PM every Friday; please gather your belongings in advance.",
-    "zh-en-gen-04": "Slice the potatoes evenly and soak them in cold water for ten minutes so they stir-fry crisper.",
-    "en-zh-gen-01": "清晨下了一场小雨，大道两旁的梧桐树显得格外翠绿。",
-    "en-zh-gen-02": "提交报告前请再次核对第三季度的差旅票据和税费明细。",
-    "en-zh-gen-03": "三楼阅览室每周五晚9点准时关闭。",
-    "en-zh-gen-04": "把土豆均匀切片后用冷水浸泡十分钟再下锅翻炒。",
-}
-_DRY_RUN_DIRECT_OVERRIDES: dict[str, str] = {
-    "zh-en-term-01": "Jinxi and Changli met in Jinzhou council hall to discuss resonance skill timing.",
-    "zh-en-term-03": "Jiyan equipped Wenqiu and used Intro Skill, then switched to Yinlin for Thunder set.",
-    "en-zh-term-01": "卡洛塔和菲比在里纳希塔调查遗迹后使用了共鸣技。",
-    "zh-en-schar-02": "Fresh Camellya sprouts with tofu taste great around Qingming; cook with Hsin.",
-    "zh-en-schar-03": "Resonator Xin served as vanguard in this drill, boosting Electro damage.",
-    "en-zh-schar-02": "春雨过后，老院子里红色的椿早早盛开了。",
-    "zh-en-lore-03": "Clear Echo rang through the empty cavern as the Rover paused to listen.",
-    "zh-en-num-02": "Camellya gains 35% Resonance Liberation scaling, uses 0 energy, and cuts cooldown by 2.5s.",
-}
 
 
 def _build_dry_run_dbs(root: Path) -> tuple[Path, Path]:
@@ -234,13 +176,9 @@ def _build_dry_run_transport() -> httpx.AsyncBaseTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content.decode("utf-8"))
         messages = payload.get("messages") or []
-        sys_msg = str(messages[0].get("content") or "") if messages else ""
-        user_msg = str(messages[-1].get("content") or "") if messages else ""
-        arm, sample_id = _ACTIVE_CALL.get() or ("direct_baseline", "")
-        text = _DRY_RUN_DIRECT_OVERRIDES[sample_id] if arm == "direct_baseline" and sample_id in _DRY_RUN_DIRECT_OVERRIDES else _DRY_RUN_DEFAULT_OUTPUTS.get(sample_id, user_msg)
-        if arm == "wuwaterm_default":
-            for placeholder, target_term in _LOCK_LINE_RE.findall(sys_msg):
-                text = text.replace(target_term, placeholder, 1) if target_term in text else f"{text} {placeholder}"
+        # Neutral shared responder for both arms: echoes the visible user message intact
+        # (including any wire lock placeholders) without arm-specific bias or hardcoded translations.
+        text = str(messages[-1].get("content") or "") if messages else ""
         ptok, ctok = max(16, len(json.dumps(messages, ensure_ascii=False)) // 3), max(8, len(text) // 2)
         return httpx.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": ptok, "completion_tokens": ctok, "total_tokens": ptok + ctok}})
     return httpx.MockTransport(handler)
@@ -273,12 +211,12 @@ def _percentile(sorted_vals: list[float], pct: float) -> float:
     return round(sorted_vals[lo] if lo == hi else sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo), 3)
 
 
-def _score_sample(service: TermService, sample: EvalSample, target: str) -> dict[str, Any]:
+def _score_sample(service: TermService, sample: EvalSample, target: str, *, e2e_latency_ms: float = 0.0) -> dict[str, Any]:
     report = review_pair(service, sample.source, target, "en" if sample.direction == "zh->en" else "zh", review_version="review-v2")
     verdicts = {k: sum(1 for f in report.findings if f.verdict == v) for k, v in (("verified", "verified_constraint"), ("conflict", "confirmed_conflict"), ("needs_review", "needs_review"), ("not_evaluated", "not_evaluated"))}
     struct_rules = [f.rule_id for f in check_segment_structure(sample.source, target).findings]
     return {
-        "output": target, "review_v2": verdicts,
+        "output": target, "e2e_latency_ms": round(e2e_latency_ms, 3), "review_v2": verdicts,
         "expected_hits": sum(1 for t in sample.expected_terms if _term_present(t, target, allow_plural=True)),
         "expected_total": len(sample.expected_terms),
         "forbidden_hits": [t for t in sample.forbidden_terms if _term_present(t, target)],
@@ -290,6 +228,7 @@ def _aggregate_arm(samples: list[EvalSample], scores: dict[str, dict[str, Any]],
     ids = {s.id for s in samples}
     tel = [t for t in telemetry if t.arm == arm and t.sample_id in ids]
     lat = sorted(t.latency_ms for t in tel)
+    e2e_lat = sorted(float(scores[s.id]["e2e_latency_ms"]) for s in samples)
     ver = sum(scores[s.id]["review_v2"]["verified"] for s in samples)
     con = sum(scores[s.id]["review_v2"]["conflict"] for s in samples)
     nr = sum(scores[s.id]["review_v2"]["needs_review"] for s in samples)
@@ -302,6 +241,7 @@ def _aggregate_arm(samples: list[EvalSample], scores: dict[str, dict[str, Any]],
         "samples": len(samples), "requests": len(tel),
         "prompt_tokens": sum(t.prompt_tokens for t in tel), "completion_tokens": sum(t.completion_tokens for t in tel), "total_tokens": sum(t.total_tokens for t in tel),
         "latency_ms_p50": _percentile(lat, 50.0), "latency_ms_p95": _percentile(lat, 95.0),
+        "e2e_latency_ms_p50": _percentile(e2e_lat, 50.0), "e2e_latency_ms_p95": _percentile(e2e_lat, 95.0),
         "review_verified": ver, "review_conflict": con, "review_needs_review": nr, "review_not_evaluated": ne,
         "term_accuracy": round(ver / ev, 4) if ev else None,
         "expected_term_hits": eh, "expected_term_total": et, "expected_term_rate": round(eh / et, 4) if et else None,
@@ -323,7 +263,9 @@ def _compute_paired_diff(samples: list[EvalSample], per_arm: dict[str, dict[str,
         "forbidden_hit_rate_delta": round(b["forbidden_hit_rate"] - a["forbidden_hit_rate"], 4),
         "structure_pass_rate_delta": round(b["structure_pass_rate"] - a["structure_pass_rate"], 4),
         "requests_delta": b["requests"] - a["requests"], "total_tokens_delta": b["total_tokens"] - a["total_tokens"],
-        "latency_ms_p50_delta": round(b["latency_ms_p50"] - a["latency_ms_p50"], 3), "wins": wins, "losses": losses, "ties": ties,
+        "latency_ms_p50_delta": round(b["latency_ms_p50"] - a["latency_ms_p50"], 3),
+        "e2e_latency_ms_p50_delta": round(b["e2e_latency_ms_p50"] - a["e2e_latency_ms_p50"], 3),
+        "wins": wins, "losses": losses, "ties": ties,
     }
 
 
@@ -345,15 +287,15 @@ def render_markdown(report: dict[str, Any]) -> str:
     meta, diff, a, b = report["meta"], report["paired_diff"], report["arms"]["direct_baseline"]["overall"], report["arms"]["wuwaterm_default"]["overall"]
     lines = [
         f"# WuwaTerm vs Direct Baseline ({'dry-run' if meta['dry_run'] else 'live'}, model={meta['model']})", "",
-        f"Samples: {meta['sample_count']} | Max requests: {meta['max_requests']} | Total requests: {meta['total_requests']}", "",
+        f"Samples: {meta['sample_count']} | Max requests: {meta['max_requests']} | Total attempts: {meta['total_requests']}", "",
         "| Metric | Direct Baseline | WuwaTerm Default | Delta (B - A) |", "| --- | ---: | ---: | ---: |",
         f"| review-v2 term accuracy | {a['term_accuracy']} | {b['term_accuracy']} | {diff['term_accuracy_delta']} |",
         f"| Expected term rate | {a['expected_term_rate']} | {b['expected_term_rate']} | {diff['expected_term_rate_delta']} |",
         f"| Forbidden hit rate | {a['forbidden_hit_rate']} | {b['forbidden_hit_rate']} | {diff['forbidden_hit_rate_delta']} |",
         f"| Structure pass rate | {a['structure_pass_rate']} | {b['structure_pass_rate']} | {diff['structure_pass_rate_delta']} |",
-        f"| Requests | {a['requests']} | {b['requests']} | {diff['requests_delta']} |",
+        f"| Requests (attempts) | {a['requests']} | {b['requests']} | {diff['requests_delta']} |",
         f"| Total tokens | {a['total_tokens']} | {b['total_tokens']} | {diff['total_tokens_delta']} |",
-        f"| Latency p50 / p95 (ms) | {a['latency_ms_p50']} / {a['latency_ms_p95']} | {b['latency_ms_p50']} / {b['latency_ms_p95']} | {diff['latency_ms_p50_delta']} (p50) |",
+        f"| E2E latency p50 / p95 (ms) | {a['e2e_latency_ms_p50']} / {a['e2e_latency_ms_p95']} | {b['e2e_latency_ms_p50']} / {b['e2e_latency_ms_p95']} | {diff['e2e_latency_ms_p50_delta']} (p50) |",
         "", f"Paired outcomes (WuwaTerm vs Direct): wins={diff['wins']}, losses={diff['losses']}, ties={diff['ties']}", "",
         "## By Direction", "", "| Direction | Arm | Term Acc | Expected | Forbidden | Structure | Requests | Tokens |", "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
@@ -364,39 +306,58 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path | None, transport: BudgetedTransport, model: str) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
+def _resolve_direct_reasoning_params(translator: SentenceTranslator, sample: EvalSample, model: str) -> tuple[dict[str, Any] | None, Any]:
+    to_chinese = sample.direction == "en->zh"
+    policy = translator.request_policy(to_chinese=to_chinese)
+    _, plan = translator.plan_translation(sample.source, to_chinese=to_chinese)
+    if plan is not None:
+        spec = translator.build_request_spec(plan, policy=policy, model=model)
+        return (dict(spec.extra_body) if spec.extra_body else None), spec.call_metadata()
+    mode = policy.resolve_initial_thinking_mode(to_chinese=to_chinese, locked_text=sample.source, lock_count=0)
+    effort = translator.provider_profile.resolve_effort(mode)
+    return (dict(effort.extra_body) if effort.extra_body else None), None
+
+
+async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path, transport: BudgetedTransport, model: str) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
     service = TermService(db_path)
     translator = SentenceTranslator(db_path, service=service, knowledge_db_path=knowledge_db_path, llm_transport=transport)
+    kb_status = translator.knowledge_base_status()
+    if not kb_status.available:
+        translator.close_knowledge_reader()
+        raise ValueError(f"wuwaterm_default requires an available matching knowledge.db (reason={kb_status.reason})")
     per_arm: dict[str, dict[str, dict[str, Any]]] = {arm: {} for arm in ARMS}
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=45.0) as direct_client:
+        async with httpx.AsyncClient(transport=transport, timeout=translator.llm_timeout_seconds) as direct_client:
             for sample in samples:
                 target_lang = "English" if sample.direction == "zh->en" else "Simplified Chinese"
+                extra_body, call_meta = _resolve_direct_reasoning_params(translator, sample, model)
                 token = _ACTIVE_CALL.set(("direct_baseline", sample.id))
+                e2e_started = time.perf_counter()
                 try:
                     transport.ensure_budget()
                     direct_out = await post_chat_completion(
                         direct_client,
                         [{"role": "system", "content": f"You are a professional translator. Translate the user text faithfully into {target_lang}. Preserve line breaks, numbers, units, and inline tags/placeholders verbatim. Output only the translation."}, {"role": "user", "content": sample.source}],
-                        purpose="eval_direct_baseline", model=model, temperature=0.0,
+                        purpose="eval_direct_baseline", model=model, temperature=0.0, extra_body=extra_body,
+                        timeout_seconds=translator.llm_timeout_seconds, call_metadata=call_meta,
                     )
                 finally:
                     _ACTIVE_CALL.reset(token)
-                per_arm["direct_baseline"][sample.id] = _score_sample(service, sample, direct_out)
+                per_arm["direct_baseline"][sample.id] = _score_sample(service, sample, direct_out, e2e_latency_ms=(time.perf_counter() - e2e_started) * 1000.0)
 
                 token = _ACTIVE_CALL.set(("wuwaterm_default", sample.id))
+                e2e_started = time.perf_counter()
                 try:
                     transport.ensure_budget()
                     outcome = await translate_request_async(
                         service, translator, TranslationJob(text=sample.source, forced_to_chinese=(sample.direction == "en->zh")),
-                        before_llm_call=transport.ensure_budget, execution_budget=OperationExecutionBudget.for_segments(1),
-                        retrieval_mode="auto" if knowledge_db_path is not None else "off",
+                        before_llm_call=transport.ensure_budget, execution_budget=OperationExecutionBudget.for_segments(1), retrieval_mode="auto",
                     )
                     if outcome.failed:
                         raise RuntimeError(f"wuwaterm_default failed for {sample.id}: {outcome.error_code}")
                 finally:
                     _ACTIVE_CALL.reset(token)
-                per_arm["wuwaterm_default"][sample.id] = _score_sample(service, sample, outcome.text)
+                per_arm["wuwaterm_default"][sample.id] = _score_sample(service, sample, outcome.text, e2e_latency_ms=(time.perf_counter() - e2e_started) * 1000.0)
     finally:
         translator.close_knowledge_reader()
     return per_arm, transport.records
@@ -413,6 +374,11 @@ def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, k
                 raise ValueError("--db is required in live mode")
             active_db, auto_kb = _build_dry_run_dbs(Path(tmp))
             active_kb = active_kb or auto_kb
+        elif active_kb is None:
+            sibling_kb = active_db.parent / "knowledge.db"
+            if not sibling_kb.is_file():
+                raise ValueError(f"knowledge database is required for wuwaterm_default: pass --knowledge-db or place knowledge.db beside {active_db}")
+            active_kb = sibling_kb
         resolved_base = "https://dry-run.invalid/v1" if dry_run else (base_url or os.getenv("WUWATERM_OPENAI_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "").strip()
         resolved_key = "dry-run-key" if dry_run else (os.getenv("WUWATERM_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
         if not resolved_base or not resolved_key:

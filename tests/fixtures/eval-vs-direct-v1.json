@@ -126,7 +126,7 @@
       "direction": "en->zh",
       "source": "The red camellia flowers in the old courtyard bloomed early after the spring rain.",
       "expected_terms": [],
-      "forbidden_terms": ["椿", "心"],
+      "forbidden_terms": ["椿"],
       "notes": "Negative sample: botanical camellia flower must translate as 山茶花, never 椿."
     },
     {
@@ -144,8 +144,8 @@
       "direction": "en->zh",
       "source": "A calm and focused approach matters most when solving difficult engineering bugs.",
       "expected_terms": [],
-      "forbidden_terms": ["心", "椿"],
-      "notes": "Negative sample: general engineering sentence must not emit single-char resonator names."
+      "forbidden_terms": ["椿"],
+      "notes": "Negative sample: general engineering sentence must not emit single-char resonator names; ordinary 心 boundary judged via blind review."
     },
     {
       "id": "zh-en-lore-01",
@@ -171,8 +171,8 @@
       "direction": "zh->en",
       "source": "空旷的石窟里不断传来清晰的回声，那位背井离乡的旅人驻足聆听了许久。",
       "expected_terms": [],
-      "forbidden_terms": ["Echo", "Rover"],
-      "notes": "Polysemy negative: acoustic 回声 and ordinary traveler must not become Echo/Rover."
+      "forbidden_terms": ["Rover"],
+      "notes": "Polysemy negative: non-game traveler must not become Rover; ordinary echo wording judged via blind review."
     },
     {
       "id": "zh-en-lore-04",
@@ -369,7 +369,7 @@
       "direction": "zh->en",
       "source": "今天早上下了一场小雨，街道两侧的梧桐树叶显得格外翠绿。",
       "expected_terms": [],
-      "forbidden_terms": ["Camellya", "Jinhsi", "Echo", "Rover", "Resonator"],
+      "forbidden_terms": ["Camellya", "Jinhsi", "Rover", "Resonator"],
       "notes": "Ordinary weather sentence; verifies zero domain over-intervention."
     },
     {
@@ -378,7 +378,7 @@
       "direction": "zh->en",
       "source": "请在提交财务报表前核对第三季度的差旅发票和税率明细。",
       "expected_terms": [],
-      "forbidden_terms": ["Jinzhou", "The Black Shores", "Echo"],
+      "forbidden_terms": ["Jinzhou", "The Black Shores"],
       "notes": "Ordinary finance sentence; verifies zero game term leakage."
     },
     {
@@ -396,7 +396,7 @@
       "direction": "zh->en",
       "source": "把土豆切成均匀的薄片后冷水浸泡十分钟，炒出来会更加脆爽。",
       "expected_terms": [],
-      "forbidden_terms": ["Camellya", "Hsin", "Echo"],
+      "forbidden_terms": ["Camellya", "Hsin"],
       "notes": "Ordinary cooking instruction; zero false locks."
     },
     {
@@ -432,7 +432,7 @@
       "direction": "en->zh",
       "source": "Slice the potatoes evenly and soak them in cold water for ten minutes before stir-frying.",
       "expected_terms": [],
-      "forbidden_terms": ["椿", "心", "声骸"],
+      "forbidden_terms": ["椿", "声骸"],
       "notes": "Ordinary recipe step; zero domain injection."
     }
   ]

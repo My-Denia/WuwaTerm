@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import gzip
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from scripts import eval_vs_direct as ev
 from wuwaterm.constants import get_source_profile
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import create_database
+from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 
@@ -41,12 +45,28 @@ def test_frozen_dataset_schema_balance_and_uniqueness(tmp_path: Path) -> None:
         ev.load_dataset(bad_file)
 
 
-def test_dry_run_cli_produces_valid_reports_and_blind_export(tmp_path: Path) -> None:
+def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    captured_payloads: list[tuple[str, dict[str, object]]] = []
+    orig_factory = ev._build_dry_run_transport
+
+    def recording_factory() -> httpx.AsyncBaseTransport:
+        inner = orig_factory()
+        orig_handle = inner.handle_async_request
+
+        async def handle(request: httpx.Request) -> httpx.Response:
+            arm, sample_id = ev._ACTIVE_CALL.get() or ("unknown", "unknown")
+            captured_payloads.append((f"{arm}:{sample_id}", json.loads(request.content.decode("utf-8"))))
+            return await orig_handle(request)
+
+        inner.handle_async_request = handle  # type: ignore[method-assign]
+        return inner
+
+    monkeypatch.setattr(ev, "_build_dry_run_transport", recording_factory)
+
     json_out = tmp_path / "report.json"
     md_out = tmp_path / "report.md"
     blind_out = tmp_path / "blind.json"
     blind_key_out = tmp_path / "blind-key.json"
-
     rc = ev.main([
         "--dataset", str(DATASET_PATH),
         "--dry-run",
@@ -71,11 +91,17 @@ def test_dry_run_cli_produces_valid_reports_and_blind_export(tmp_path: Path) -> 
         assert overall["requests"] == 48
         assert overall["total_tokens"] > 0
         assert overall["latency_ms_p95"] >= overall["latency_ms_p50"] >= 0.0
-    assert report["arms"]["wuwaterm_default"]["overall"]["term_accuracy"] == 1.0
-    assert report["arms"]["wuwaterm_default"]["overall"]["forbidden_hit_rate"] == 0.0
-    assert report["arms"]["wuwaterm_default"]["overall"]["structure_pass_rate"] == 1.0
-    assert report["paired_diff"]["wins"] > 0
-    assert report["paired_diff"]["losses"] == 0
+        assert overall["e2e_latency_ms_p95"] >= overall["e2e_latency_ms_p50"] >= 0.0
+    diff = report["paired_diff"]
+    assert diff["wins"] + diff["losses"] + diff["ties"] == 48
+
+    by_call = dict(captured_payloads)
+    for sample in ev.load_dataset(DATASET_PATH):
+        pa = by_call[f"direct_baseline:{sample.id}"]
+        pb = by_call[f"wuwaterm_default:{sample.id}"]
+        assert pa.get("thinking") == pb.get("thinking")
+        assert pa.get("reasoning_effort") == pb.get("reasoning_effort")
+        assert pa.get("temperature") == pb.get("temperature") == 0
 
     md_text = md_out.read_text(encoding="utf-8")
     assert "| Metric | Direct Baseline | WuwaTerm Default | Delta (B - A) |" in md_text
@@ -84,8 +110,7 @@ def test_dry_run_cli_produces_valid_reports_and_blind_export(tmp_path: Path) -> 
 
     blind_items = json.loads(blind_out.read_text(encoding="utf-8"))
     blind_keys = json.loads(blind_key_out.read_text(encoding="utf-8"))
-    assert len(blind_items) == 48
-    assert len(blind_keys) == 48
+    assert len(blind_items) == len(blind_keys) == 48
     assert all("direct_baseline" not in json.dumps(item) and "wuwaterm_default" not in json.dumps(item) for item in blind_items)
     by_id = {s["id"]: s for s in report["samples"]}
     for item, key in zip(blind_items, blind_keys, strict=True):
@@ -118,8 +143,11 @@ def test_deterministic_scorer_catches_term_conflict_false_lock_and_number_break(
     assert miss_score["expected_hits"] == 1
 
     neg_sample = ev.EvalSample("n1", "single_char_disambiguation", "zh->en", "清明采摘的香椿嫩芽拌豆腐很好吃。", (), ("Camellya",), "")
-    false_lock_score = ev._score_sample(service, neg_sample, "Fresh Camellya sprouts with tofu taste great.")
-    assert false_lock_score["forbidden_hits"] == ["Camellya"]
+    assert ev._score_sample(service, neg_sample, "Fresh Camellya sprouts with tofu taste great.")["forbidden_hits"] == ["Camellya"]
+
+    by_id = {s.id: s for s in ev.load_dataset(DATASET_PATH)}
+    assert ev._score_sample(service, by_id["en-zh-schar-04"], "解决复杂工程缺陷时保持专心和冷静最为重要。")["forbidden_hits"] == []
+    assert ev._score_sample(service, by_id["zh-en-lore-03"], "A clear echo rang through the cavern as the traveler paused.")["forbidden_hits"] == []
 
     num_sample = ev.EvalSample(
         "m1", "numbers_and_tags", "zh->en",
@@ -135,19 +163,15 @@ def test_deterministic_scorer_catches_term_conflict_false_lock_and_number_break(
     assert clean_num["review_v2"]["verified"] >= 2
 
 
-def test_max_requests_hard_budget_fuse_aborts_fail_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_budget_fuse_gzip_handling_attempt_counting_and_kb_fail_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     inner_calls = 0
     orig_factory = ev._build_dry_run_transport
 
-    def counting_factory():
+    def counting_factory() -> httpx.AsyncBaseTransport:
         inner = orig_factory()
-
-        class CountingTransport(type(inner)):  # type: ignore[misc]
-            pass
-
         orig_handle = inner.handle_async_request
 
-        async def counted_handle(request):
+        async def counted_handle(request: httpx.Request) -> httpx.Response:
             nonlocal inner_calls
             inner_calls += 1
             return await orig_handle(request)
@@ -160,10 +184,53 @@ def test_max_requests_hard_budget_fuse_aborts_fail_closed(monkeypatch: pytest.Mo
     assert inner_calls == 5
     assert not (tmp_path / "never.json").exists()
 
-    inner_calls = 0
-    with pytest.raises(ev.BudgetExceededError):
+    # Verify gzip responses are not double-decompressed and failed attempts are still counted.
+    attempt_idx = 0
+
+    def gzip_and_retry_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempt_idx
+        attempt_idx += 1
+        if attempt_idx == 1:
+            raise httpx.ConnectError("simulated transient failure", request=request)
+        raw = json.dumps({"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}}).encode("utf-8")
+        return httpx.Response(200, headers={"Content-Encoding": "gzip", "Content-Type": "application/json"}, content=gzip.compress(raw))
+
+    transport = ev.BudgetedTransport(httpx.MockTransport(gzip_and_retry_handler), max_requests=3)
+
+    async def probe_transport() -> dict[str, object]:
+        async with httpx.AsyncClient(transport=transport) as client:
+            with pytest.raises(httpx.ConnectError):
+                await client.post("https://example.invalid/v1/chat/completions", json={})
+            resp = await client.post("https://example.invalid/v1/chat/completions", json={})
+            return resp.json()
+
+    assert asyncio.run(probe_transport())["choices"][0]["message"]["content"] == "ok"
+    assert transport.requests_made == 2
+    assert len(transport.records) == 2
+
+    # Live mode requires an available, revision-matched knowledge.db (never silently off).
+    db_path = tmp_path / "terms.db"
+    prov = SourceProvenance("arikatsu", "https://example.invalid", "0" * 40, "3.7", "1", "1")
+    create_database(
+        db_path,
+        [TermRecord(zh="今汐", en="Jinhsi", category="resonator", source_file="role.json", source_id="1304", text_key="R1")],
+        source_profile=get_source_profile("arikatsu"),
+        source_provenance=prov,
+    )
+    with pytest.raises(ValueError, match="knowledge"):
         ev.run_evaluation(
-            dataset_path=DATASET_PATH, dry_run=True, db_path=None, knowledge_db_path=None,
-            base_url=None, model="deepseek-chat", max_requests=0,
+            dataset_path=DATASET_PATH, dry_run=False, db_path=db_path, knowledge_db_path=None,
+            base_url="https://example.invalid/v1", model="deepseek-chat", max_requests=10,
         )
-    assert inner_calls == 0
+    bad_kb = tmp_path / "knowledge.db"
+    create_knowledge_database(
+        bad_kb, terms_db_revision="wrong-revision", source_provenance=prov,
+        entities=[EntitySpec("resonator:1304", "resonator", "role.json", "1304", "今汐", "Jinhsi")],
+        aliases=[], contexts=[], relations=[],
+    )
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
+    with pytest.raises(ValueError, match="available matching knowledge.db"):
+        ev.run_evaluation(
+            dataset_path=DATASET_PATH, dry_run=False, db_path=db_path, knowledge_db_path=None,
+            base_url="https://example.invalid/v1", model="deepseek-chat", max_requests=10,
+        )
