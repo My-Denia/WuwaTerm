@@ -131,7 +131,7 @@ _KNOWN_REQUESTED_EFFORTS = frozenset(
     }
 )
 _KNOWN_ATTEMPT_KINDS = frozenset(
-    {"initial", "timeout_fallback", "paragraph_repair"}
+    {"initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"}
 )
 CONTROLLED_CANCEL_REASONS = frozenset(
     {

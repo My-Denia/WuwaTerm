@@ -115,7 +115,7 @@ def test_protocol_candidate_is_explicit_and_plain_en_zh_only(
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
-def test_protocol_candidate_still_fails_closed_without_retry(monkeypatch, sample_db, duplicate):
+def test_protocol_candidate_retries_once_then_fails_closed(monkeypatch, sample_db, duplicate):
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-only")
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-only")
@@ -139,7 +139,8 @@ def test_protocol_candidate_still_fails_closed_without_retry(monkeypatch, sample
     with pytest.raises(LLMTranslationError) as failure:
         asyncio.run(run())
     assert failure.value.diagnostic.detail == ("duplicate_placeholder" if duplicate else "missing_placeholder")
-    assert len(calls) == 1
+    # One bounded repair call, its answer rejected by the same fail-closed restore.
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("to_chinese,html_mode", [(True, False), (False, False), (True, True), (False, True)])

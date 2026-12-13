@@ -98,6 +98,7 @@ from .translation_plan import (
     HTML_MODE_INSTRUCTION,
     HTML_MODE_INSTRUCTION_ZH,
     PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
+    PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
     SCOPED_REFERENCE_HEADER,
     SCOPED_REFERENCE_INSTRUCTION,
@@ -145,7 +146,6 @@ from .translation_plan import (
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
-    select_zh_en_auto_thinking as select_zh_en_auto_thinking,
     sha256_bytes,
 )
 
@@ -236,6 +236,17 @@ class LockedSentence:
                     )
             result = result.replace(placeholder, en if to_en else zh)
         return result
+
+
+def _offending_lock_placeholders(
+    locked: LockedSentence, translated: str
+) -> tuple[str, ...]:
+    """The lock tokens the answer did not carry exactly once, in lock order."""
+    offending: list[str] = []
+    for placeholder, _zh, _en in locked.locks:
+        if placeholder not in offending and translated.count(placeholder) != 1:
+            offending.append(placeholder)
+    return tuple(offending)
 
 
 def _protected_visible_query_text(protected: ProtectedText) -> str:
@@ -967,8 +978,8 @@ class SentenceTranslator:
                         ),
                     )
                 )
-                # The one failure ``auto`` in either direction may retry: it
-                # picked thinking on for a segment that then ran out of time.
+                # The one failure ``en->zh`` ``auto`` may retry: it picked
+                # thinking on for a segment that then ran out of time.
                 translated = await self._retry_without_thinking(
                     exc,
                     locked,
@@ -1000,7 +1011,27 @@ class SentenceTranslator:
                 )
             )
             translated = _require_nonblank_llm_output(translated)
-            restored = locked.restore(translated, to_en=not to_chinese)
+            try:
+                restored = locked.restore(translated, to_en=not to_chinese)
+            except LLMTranslationError as exc:
+                repaired = await self._retried_placeholder_translation(
+                    exc,
+                    locked,
+                    translated=translated,
+                    to_chinese=to_chinese,
+                    context=context,
+                    before_llm_call=before_llm_call,
+                    thinking_mode=thinking_mode,
+                    policy=policy,
+                    budget=budget,
+                    execution_budget=op_budget,
+                    domain_knowledge_candidates=kb_candidates,
+                    knowledge_revision=kb_revision,
+                    **request_cfg_kwargs,
+                )
+                if repaired is None:
+                    raise
+                restored = repaired
             regrouped = self._regroup_answer(prepared, restored)
             if context is None:
                 return regrouped
@@ -1049,7 +1080,7 @@ class SentenceTranslator:
         The case this answers: a request whose mode came from ``auto`` in that
         request's direction, which chose to think, and which then ran out of the
         model timeout. Thinking is the part that overran (see
-        ``EN_ZH_AUTO_LOCK_LIMIT`` and ``ZH_EN_AUTO_SCALAR_LIMIT``), so the retry
+        ``EN_ZH_AUTO_LOCK_LIMIT``), so the retry
         keeps the prompt, the references and the locks byte-for-byte and changes
         two things only — thinking off, and a bound short enough that the request
         still has time to answer with the result. Measured into Chinese: the two
@@ -1210,7 +1241,6 @@ class SentenceTranslator:
                 initial_thinking_mode=thinking_mode,
                 lock_count=len(locked.locks),
                 provider_profile=self._provider_profile,
-                prepared_scalars=len(locked.locked_text),
                 remaining_budget_seconds=effective_window,
             )
 
@@ -1247,6 +1277,116 @@ class SentenceTranslator:
             return None
         request_trace.note_paragraph_repair(succeeded=True)
         return retry_regrouped
+
+    async def _retried_placeholder_translation(
+        self,
+        failure: LLMTranslationError,
+        locked: LockedSentence,
+        *,
+        translated: str,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+        before_llm_call: LlmCallGuard | None,
+        thinking_mode: ConcreteThinkingMode,
+        policy: RequestPolicy | None = None,
+        budget: SegmentExecutionBudget | None = None,
+        execution_budget: OperationExecutionBudget | None = None,
+        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
+        knowledge_revision: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
+    ) -> str | None:
+        """One bounded retry when the answer lost or doubled a lock placeholder.
+
+        ``LockedSentence.restore`` fails closed on any placeholder that is not
+        present exactly once, and that contract is not relaxed here: the retry
+        is a new answer to the same prompt, judged by the same restore. What it
+        adds is one sentence naming the exact opaque tokens the rejected answer
+        got wrong, because a model that translated or dropped a placeholder
+        cannot otherwise know which one. The tokens are lock nonces, never
+        source text.
+
+        Returns the restored translation when the retry answers with every
+        placeholder intact, and ``None`` in every other case, which leaves the
+        original failure in place: a different failure detail, no corrective
+        budget left, too little time, a guard that refuses the call, or a retry
+        that fails or restores badly itself. Only cancellation is re-raised.
+        """
+        op_budget = _resolve_operation_budget(execution_budget)
+        if op_budget is not None and op_budget.is_cancelled:
+            request_trace.note_cancelled()
+            op_budget.check_can_continue()
+        detail = getattr(getattr(failure, "diagnostic", None), "detail", None)
+        if failure.reason != "invalid_response" or detail not in (
+            "missing_placeholder",
+            "duplicate_placeholder",
+        ):
+            return None
+        offending = _offending_lock_placeholders(locked, translated)
+        if not offending:
+            return None
+        request_cfg_kwargs: dict[str, Any] = (
+            {"llm_config": llm_config} if llm_config is not None else {}
+        )
+        active_policy = (
+            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
+            if policy is None
+            else policy
+        )
+        if budget is not None and not budget.can_use_corrective_call:
+            request_trace.note_budget_exhausted()
+            return None
+        remaining = (
+            budget.remaining_seconds()
+            if budget is not None
+            else request_trace.remaining_budget_seconds()
+        )
+        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
+            remaining
+        )
+        if not allowed:
+            return None
+        constraint = current_prompt_templates().format_placeholder_repair_instruction(
+            offending
+        )
+
+        def _resolve_repair_mode(effective_window: float) -> ConcreteThinkingMode:
+            return active_policy.paragraph_repair_thinking_mode(
+                to_chinese=to_chinese,
+                initial_thinking_mode=thinking_mode,
+                lock_count=len(locked.locks),
+                provider_profile=self._provider_profile,
+                remaining_budget_seconds=effective_window,
+            )
+
+        if budget is not None:
+            budget.consume_corrective_call()
+        try:
+            retried = await self._call_llm_async_limited(
+                locked.locked_text,
+                locked.locks,
+                to_chinese=to_chinese,
+                references=locked.references,
+                before_llm_call=before_llm_call,
+                context=context,
+                thinking_mode=None,
+                prompt_suffix=constraint,
+                timeout_seconds=timeout_seconds,
+                attempt_kind="placeholder_repair",
+                execution_budget=op_budget,
+                thinking_mode_resolver=_resolve_repair_mode,
+                domain_knowledge_candidates=domain_knowledge_candidates,
+                knowledge_revision=knowledge_revision,
+                **request_cfg_kwargs,
+            )
+            retried = _require_nonblank_llm_output(retried)
+            restored = locked.restore(retried, to_en=not to_chinese)
+        except LLMTranslationError as exc:
+            if exc.reason == "cancelled":
+                raise
+            request_trace.note_placeholder_repair(succeeded=False)
+            return None
+        request_trace.note_placeholder_repair(succeeded=True)
+        return restored
 
     async def translate_protected_async(
         self,
@@ -1757,6 +1897,7 @@ _CONTEXT_RULES_INSTRUCTION = CONTEXT_RULES_INSTRUCTION
 _ZH_EN_FIDELITY_INSTRUCTION = ZH_EN_FIDELITY_INSTRUCTION
 _EN_ZH_NATURALNESS_INSTRUCTION = EN_ZH_NATURALNESS_INSTRUCTION
 _PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
+_PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
 
 # ADR 0021 opt-in context blocks: a bounded document anchor and bounded
 # `user_glossary` preference references. Both render only when the request
@@ -1784,6 +1925,7 @@ def current_prompt_templates() -> PromptTemplates:
         en_zh_naturalness=_EN_ZH_NATURALNESS_INSTRUCTION,
         precedent_wording=PRECEDENT_WORDING,
         paragraph_repair_template=_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
+        placeholder_repair_template=_PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
         document_background=_DOCUMENT_ANCHOR_INSTRUCTION,
         user_glossary=_USER_GLOSSARY_INSTRUCTION,
         user_glossary_header=_USER_GLOSSARY_HEADER,
@@ -1986,9 +2128,19 @@ async def _call_llm_async_with_client(
         **cfg_kwargs,
     )
     collector = prompt_references.current_collector()
+    # ``prompt-references-v1`` is a public wire contract whose attempt kinds are
+    # frozen at three values (clients validate them strictly). A placeholder
+    # repair is still a corrective retry of an answer, so it reports the
+    # paragraph-repair kind on the wire while the internal trace keeps its own
+    # ``placeholder_repair`` counter.
+    wire_attempt_kind: prompt_references.PromptCallAttemptKind = (
+        "paragraph_repair"
+        if spec.attempt_kind == "placeholder_repair"
+        else spec.attempt_kind
+    )
     call_handle = (
         collector.begin_call(
-            attempt_kind=spec.attempt_kind,
+            attempt_kind=wire_attempt_kind,
             rendered=spec.rendered_prompt_references,
         )
         if collector is not None

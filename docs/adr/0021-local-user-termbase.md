@@ -137,26 +137,40 @@ A minimal, portable UTF-8 JSON format shared across `WuwaTerm-Windows`,
 - `WuwaTerm-Windows`, `WuwaTerm-Web`, and Core `/v1` can adopt `wuwaterm-termbase-v1` incrementally behind explicit capability/schema checks without breaking existing `.wuwaterm` manuscripts or `/v1/translations` callers.
 - Any Core engine adoption of `zh->en` adaptive thinking, `user_glossary` prompt injection, or read-only section/entity anchors remains blocked until evaluated under frozen `H3` (`Arm C` vs `wuwaterm_prod` and `raw_baseline`) after `MY-229` merges.
 
-## Implementation status (2026-11-26)
+## Implementation status (2026-12-13)
 
-Core now carries the format and the three candidates as code that is off until a
-caller asks for it:
+Core carries the prompt-side half of the format and the two context members
+(with `document_anchor` active on multi-segment long-plain requests and
+`user_glossary_references` off until a caller asks for it):
 
-- `src/wuwaterm/termbase.py` — `parse_termbase` (the §2 schema, every bound and
-  every rejection) and `select_prompt_references`, the gate that drops an
-  entry whose surface the segment's own official locks or references already
-  own (`match_user_glossary` removed after this date: no production caller; Arm C
-  must restore a matcher).
+- `src/wuwaterm/termbase.py` — `UserGlossaryReference` and
+  `select_prompt_references`, the gate that drops an entry whose surface the
+  segment's own official locks or references already own. The §2 file parser
+  (`parse_termbase`, `TermbaseEntry`, `TermbaseError`) was removed on
+  2026-12-13: every client parses and validates its own local file, and Core
+  keeps only the prompt-injection contract (the entry bounds are re-checked at
+  render time, because a caller object is untrusted).
 - `src/wuwaterm/document_anchor.py` — `DocumentAnchor`, `bounded_anchor_fields`
   and `extract_document_anchor`, with the 280-scalar total bound and a
-  deterministic, dictionary-free extraction.
-- `src/wuwaterm/translation_plan.py` — `select_zh_en_auto_thinking` and
-  `WUWATERM_TRANSLATION_THINKING_ZH_EN=auto`, mirroring the `en->zh` selector and
-  its one shared corrective call.
+  deterministic, dictionary-free extraction. Capitalized English function words
+  are not entity candidates, so ordinary prose does not rank `The` above its
+  names. `_translate_long_plain_text` derives one anchor per segment of a
+  multi-segment document; a single-segment request still carries none.
+- `src/wuwaterm/translation_plan.py` — `WUWATERM_TRANSLATION_THINKING_EN_ZH=auto`
+  stays the only `auto` routing. The `zh->en` `auto` candidate
+  (`select_zh_en_auto_thinking`, `RequestPolicy.zh_en_auto_thinking`) was
+  retired on 2026-12-13; `WUWATERM_TRANSLATION_THINKING_ZH_EN` keeps its
+  explicit modes and `auto` now falls back to `disabled` with a warning.
 
-Production defaults are unchanged: `TRANSLATION_THINKING_ZH_EN_DEFAULT` is still
-`disabled`, no `/v1` request field was added (§4 leaves the wire extension to a
-later opt-in), and a request that carries none of the two new context members
-keeps its prompt and operation identity byte for byte. The `H3` gate above still
-decides adoption: `Arm C` against `wuwaterm_prod` and `raw_baseline` has not been
-run, so none of this is switched on for a real request.
+Adoption differs between the two context members:
+
+- `document_anchor` is now used: `_translate_long_plain_text` derives one bounded
+  anchor per segment of a multi-segment document when the caller supplied none.
+  A single-segment request injects nothing, so its prompt and operation identity
+  stay byte-for-byte what they were, and no `/v1` request field was added (§4
+  leaves the wire extension to a later opt-in).
+- `user_glossary_references` stays off by default: a caller must set it
+  explicitly. The `H3` gate above still decides its adoption: `Arm C` against
+  `wuwaterm_prod` and `raw_baseline` has not been run.
+
+`TRANSLATION_THINKING_ZH_EN_DEFAULT` is still `disabled`.
