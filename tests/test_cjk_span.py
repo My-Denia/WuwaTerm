@@ -113,6 +113,8 @@ def test_both_edges_are_required(text, term, veto):
 
 
 def test_words_longer_than_the_window_do_not_veto(monkeypatch):
+    monkeypatch.setattr("wuwaterm.cjk_span._NATIVE_GATE", None)
+    monkeypatch.setattr("wuwaterm.cjk_span._NATIVE_GATE_TRIED", True)
     long_text = "甲乙丙丁戊己庚辛壬癸"
     assert len(long_text) > MAX_WORD_LEN
     monkeypatch.setattr("wuwaterm.cjk_span._WORDS", frozenset({long_text}))
@@ -332,6 +334,7 @@ assert "_WORDS" in cjk_span.__dict__
 assert len(cjk_span._WORDS) == cjk_span.LEXICON_COUNT
 """
     env = os.environ.copy()
+    env["WUWATERM_DISABLE_NATIVE_KERNEL"] = "1"
     env["PYTHONPATH"] = f"{ROOT / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
     result = subprocess.run(
         [sys.executable, "-c", script],

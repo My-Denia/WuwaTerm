@@ -107,9 +107,44 @@ jobs:
     outputs:
       present: ${{ steps.check.outputs.present }}
     steps:
+      # Toolchain setup and installs run BEFORE any source checkout:
+      # a poisonable (cache-writing) step must never follow the
+      # checkout of candidate source (same shape as release.yml's
+      # native-wheels job). Setup is unconditional because whether
+      # the source carries the kernel is only known after checkout.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install maturin
+        run: python -m pip install --upgrade pip "maturin==1.16.0"
+      # Trusted control checkout first (only the workflow sha), then
+      # the shell step verifies the resolved source commit and
+      # detaches to it. On the default branch (main push, or a
+      # dispatch from main) the source must be an ancestor of
+      # origin/main; on a pull request the source is the event merge
+      # commit, fetched by SHA when it is not already local.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified source
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+          CONTROL_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - name: Check for the abi3 native kernel source
         id: check
         run: |
@@ -120,13 +155,6 @@ jobs:
             echo "source predates the abi3 native kernel; skipping wheel build"
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-python@v7
-        if: steps.check.outputs.present == 'true'
-        with:
-          python-version: "3.11"
-      - name: Install maturin
-        if: steps.check.outputs.present == 'true'
-        run: python -m pip install --upgrade pip "maturin==1.16.0"
       - name: Build and smoke-test the cp311-abi3 wheel
         if: steps.check.outputs.present == 'true'
         env:
@@ -179,14 +207,23 @@ jobs:
       # check instead of a second baseline. One install step, as before: a step
       # is a cache consumer to the code-scanning query, and a second one in this
       # job would be a new alert rather than the same step doing one more thing.
+      # The abi3 wheel install and its load assertion ride in this same step
+      # for the same reason; the download above it only fetches the artifact.
       # The `--suite` probe is the era check: a `workflow_dispatch` on an
       # admitted historical commit checks out THAT tree, whose `validate.py` may
       # predate both these flags and the locked install, so it keeps the install
       # it shipped with.
+      - uses: actions/download-artifact@v8
+        if: needs.native-wheel.outputs.present == 'true'
+        with:
+          name: native-wheel-cp311-abi3
+          path: native-wheel
       - name: Install source dependencies
         env:
           TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
           PYTHON_VERSION: ${{ matrix.python-version }}
+          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           python -m pip install -U pip
           if [ "$PYTHON_VERSION" = 3.11 ] && grep -q -- '--suite' scripts/validate.py; then
@@ -199,38 +236,30 @@ jobs:
           else
             python -m pip install -e ".[dev]"
           fi
-      - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true'
-        with:
-          name: native-wheel-cp311-abi3
-          path: native-wheel
-      # The 3.11 leg runs the suite from the uv-managed .venv; the other
-      # legs run the setup-python interpreter itself. Either way the
-      # one abi3 wheel has to load on this interpreter (3.14 included)
-      # before the suite runs, so a broken abi3 build fails here.
-      - name: Install and verify the native abi3 wheel
-        if: needs.native-wheel.outputs.present == 'true'
-        env:
-          PYTHON_VERSION: ${{ matrix.python-version }}
-          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
-        run: |
-          set -euo pipefail
-          wheels=(native-wheel/*.whl)
-          test "${#wheels[@]}" -eq 1
-          if [ "$PYTHON_VERSION" = 3.11 ] && [ -x .venv/bin/python ]; then
-            py=.venv/bin/python
-            uv pip install --python "$py" --force-reinstall "${wheels[0]}"
-          else
-            py=python
-            python -m pip install --force-reinstall "${wheels[0]}"
+          # The 3.11 leg runs the suite from the uv-managed .venv; the other
+          # legs run the setup-python interpreter itself. Either way the one
+          # abi3 wheel has to load on this interpreter (3.14 included) before
+          # the suite runs, so a broken abi3 build fails here.
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            wheels=(native-wheel/*.whl)
+            test "${#wheels[@]}" -eq 1
+            if [ "$PYTHON_VERSION" = 3.11 ] && [ -x .venv/bin/python ]; then
+              py=.venv/bin/python
+              uv pip install --python "$py" --force-reinstall "${wheels[0]}"
+            else
+              py=python
+              python -m pip install --force-reinstall "${wheels[0]}"
+            fi
           fi
-          "$py" - <<'PY'
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            "$py" - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
+          fi
       # The same entry point a contributor is told to run, with the two
       # arguments CI needs and a contributor's own run does not: `--parallel`
       # spreads the suite across processes, and `--suite fast` leaves the
@@ -384,36 +413,36 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
+      - uses: actions/download-artifact@v8
+        if: needs.native-wheel.outputs.present == 'true'
+        with:
+          name: native-wheel-cp311-abi3
+          path: native-wheel
       - name: Install source dependencies
         env:
           TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
+          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           if [ "$TELEGRAM_MODE" = optional ]; then
             python -m pip install -e ".[dev,telegram]"
           else
             python -m pip install -e ".[dev]"
           fi
-      - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true'
-        with:
-          name: native-wheel-cp311-abi3
-          path: native-wheel
-      - name: Install and verify the native abi3 wheel
-        if: needs.native-wheel.outputs.present == 'true'
-        env:
-          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
-        run: |
-          set -euo pipefail
-          wheels=(native-wheel/*.whl)
-          test "${#wheels[@]}" -eq 1
-          python -m pip install --force-reinstall "${wheels[0]}"
-          python - <<'PY'
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            wheels=(native-wheel/*.whl)
+            test "${#wheels[@]}" -eq 1
+            python -m pip install --force-reinstall "${wheels[0]}"
+          fi
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            python - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
+          fi
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         env:
           WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
@@ -467,28 +496,32 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: python -m pip install -e ".[dev]"
       - uses: actions/download-artifact@v8
         if: needs.native-wheel.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
-      - name: Install and verify the native abi3 wheel
-        if: needs.native-wheel.outputs.present == 'true'
+      - name: Install source dependencies and verify the native abi3 wheel
         env:
+          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           set -euo pipefail
-          wheels=(native-wheel/*.whl)
-          test "${#wheels[@]}" -eq 1
-          python -m pip install --force-reinstall "${wheels[0]}"
-          python - <<'PY'
+          python -m pip install -e ".[dev]"
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            wheels=(native-wheel/*.whl)
+            test "${#wheels[@]}" -eq 1
+            python -m pip install --force-reinstall "${wheels[0]}"
+          fi
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            python - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
+          fi
       - run: python -m pytest -m cross_component tests/test_windows_contract.py
         env:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
@@ -539,8 +572,16 @@ jobs:
       # the version the adapter's semver range is asked about. The Telegram
       # client library is the version the pinned adapter locks itself to rather
       # than a second copy of that number here.
+      - uses: actions/download-artifact@v8
+        if: needs.native-wheel.outputs.present == 'true' && steps.telegram.outputs.present == 'true'
+        with:
+          name: native-wheel-cp311-abi3
+          path: native-wheel
       - name: Install source and the adapter's locked Telegram client
         if: steps.telegram.outputs.present == 'true'
+        env:
+          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           set -euo pipefail
           python -m pip install -e ".[dev]"
@@ -548,27 +589,20 @@ jobs:
           [[ "$telegram_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           python -m pip install "python-telegram-bot==$telegram_version"
           python -m pip install --no-deps -e telegram
-      - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true' && steps.telegram.outputs.present == 'true'
-        with:
-          name: native-wheel-cp311-abi3
-          path: native-wheel
-      - name: Install and verify the native abi3 wheel
-        if: needs.native-wheel.outputs.present == 'true' && steps.telegram.outputs.present == 'true'
-        env:
-          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
-        run: |
-          set -euo pipefail
-          wheels=(native-wheel/*.whl)
-          test "${#wheels[@]}" -eq 1
-          python -m pip install --force-reinstall "${wheels[0]}"
-          python - <<'PY'
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            wheels=(native-wheel/*.whl)
+            test "${#wheels[@]}" -eq 1
+            python -m pip install --force-reinstall "${wheels[0]}"
+          fi
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            python - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
+          fi
       - if: steps.telegram.outputs.present == 'true'
         run: python -m pytest -m cross_component tests/test_telegram_contract.py
         env:
