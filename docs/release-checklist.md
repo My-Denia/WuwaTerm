@@ -12,9 +12,15 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.22.0` (changes and
-  upgrade guidance in the `## 0.22.0` section of `CHANGELOG.md`). Its
-  predecessor is `v0.21.0`, which extends paragraph regrouping to plain
+  published tag. The latest published Core release is `v0.23.0` (changes and
+  upgrade guidance in the `## 0.23.0` section of `CHANGELOG.md`). Its
+  predecessor is `v0.22.0`, which maps review-v2 term mentions across
+  blank-line-only paragraph differences, pins ten official TextMap labels,
+  restores the shared Rust text kernel, enables the knowledge database by
+  default and ships one abi3 native wheel per platform (#468, #470, #471,
+  #473–#491); upgrading from `v0.21.0` needs a full update unless both
+  databases already carry #471. Its predecessor is
+  `v0.21.0`, which extends paragraph regrouping to plain
   translation without a context and to the protected (HTML) path, keeps
   paragraph blank lines in plain translation, removes the dead synchronous
   translation path, records Telegram `0.10.0`, moves the installer defaults
@@ -279,7 +285,7 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.22.0` and its published asset hashes are recorded
+  target-version file. Core `0.23.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
@@ -293,7 +299,7 @@ release. That boundary has not moved.
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` records and uses `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core
+  `docs/self-hosting.md` name the same published release: `main` and the `v0.23.0` tag record and use `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core
   mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
@@ -320,7 +326,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` records and installs Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
@@ -504,21 +510,27 @@ The 0.8.0 capability checks still apply to this release:
   Web `v0.9.2` (`43293e58898f60687ad5b416cc492423960c70a3`) and Windows
   `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`), and the
   `v0.21.0` (`aef81b41d9a4a7cedfd597f9eaa2c508619898c5`) and `v0.22.0`
-  (`ce6c97d2a0bfc1a0ab38373970025e939c6c6778`) tags and `main` pin
+  (`ce6c97d2a0bfc1a0ab38373970025e939c6c6778`) tags pin
   Web `v0.10.0` (`ba9337e998ec8a78f32ba3911f88b832665c710b`) and Windows
-  `v0.13.0` (`d1e0f52825d24cd3f97c495b08d4a3e44ac27010`); the `v0.14.0`
+  `v0.13.0` (`d1e0f52825d24cd3f97c495b08d4a3e44ac27010`), and the
+  `v0.23.0` (`42c113a4a90bc3582a7a8d428fd315bf776b25e5`) tag and `main` pin
+  Web `v0.11.0` (`65ecf3b505105e435beefe5ee75701f06aa16e23`) and Windows
+  `v0.14.0` (`ed14004bdf353cba75f8311310e06ecc8c3805c8`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
   `contracts/products.json` names the same revisions as the pins `main`
   carries.
 - Telegram pins an exact Core wheel for in-process mode; do not claim a new Core
   release reaches that in-process wheel until its own lock is moved and
-  released. Telegram `0.10.0` pins the published Core `v0.20.0` wheel (`0.9.0`
-  also pinned Core `v0.20.0`; `0.8.0` and `0.7.0` pinned Core `v0.16.0`) and
-  also supports pure HTTP Core mode (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs `wuwaterm-telegram` `v0.10.0` against the production Core recorded in `contracts/products.json` (`products.core.adoption_note`).
-  Core releases after `v0.20.0` reach
-  Telegram users' pinned in-process wheel only after WuwaTerm-Telegram moves its
-  lock to the new tag and releases, which this checklist does not assume.
+  released. Telegram `0.11.0` pins the published Core `v0.22.0` wheel
+  (`0.10.0` and `0.9.0` pinned Core `v0.20.0`; `0.8.0` and `0.7.0` pinned Core
+  `v0.16.0`) and also supports pure HTTP Core mode
+  (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs
+  `wuwaterm-telegram` `v0.11.0` against the production Core recorded in
+  `contracts/products.json` (`products.core.adoption_note`). Core releases after
+  `v0.22.0` (that is, `v0.23.0` and later) reach Telegram users' pinned
+  in-process wheel only after WuwaTerm-Telegram moves `core-lock.json` to the
+  new tag and releases, which this checklist does not assume.
 
 The installer and Web checks from 0.7.x still apply to this release:
 
