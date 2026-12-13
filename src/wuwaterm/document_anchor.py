@@ -56,8 +56,17 @@ _SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,
 _WHOLE_LINE_BRACKET_PARTS_RE = re.compile(
     r"^(?P<left>[^（(，。；：、,.!?！？「『“”\"']{1,30}?)[ \t]*[（(](?P<right>[^（）()，。；：、,.!?！？「『“”\"']{1,30})[）)]$"
 )
+# The only lowercase words a strict Title Case name may contain, as middle
+# words. One set feeds both the annotated-bracket regex below and
+# ``_is_strict_latin_name`` so the two can never drift apart.
+_STRICT_TITLE_CONNECTORS = frozenset({"of", "the", "in", "on", "to", "for", "and"})
+# The Latin side keeps those connectors as lowercase middle words, so
+# ``City of Echoes（回音城）`` annotates the full name, never just its tail
+# word; ``_is_strict_latin_name`` re-validates the captured shape (at most
+# six tokens, hence ``{0,5}`` after the first word).
 _ANNOTATED_LATIN_BRACKET_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?P<latin>[A-Z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3})"
+    r"(?<![A-Za-z0-9])(?P<latin>[A-Z][A-Za-z0-9'’\-]*"
+    r"(?:[ \t]+(?:[A-Z][A-Za-z0-9'’\-]*|" + "|".join(sorted(_STRICT_TITLE_CONNECTORS)) + r")){0,5})"
     r"[ \t]*[（(](?P<cjk>[\u4e00-\u9fff]{1,12})[）)]"
 )
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
@@ -493,8 +502,6 @@ def extract_established_renderings(
                 return False
         return True
 
-    _STRICT_TITLE_CONNECTORS = frozenset({"of", "the", "in", "on", "to", "for", "and"})
-
     def _is_strict_latin_name(span: str, *, min_tokens: int = 1) -> bool:
         """Strict Title Case proper-name shape for a Latin span.
 
@@ -601,11 +608,28 @@ def extract_established_renderings(
         return (left, right) if left and right else None
 
     def _annotated_brackets(line: str) -> list[tuple[str, str]]:
-        return [
-            (m.group("latin"), m.group("cjk"))
-            for m in _ANNOTATED_LATIN_BRACKET_RE.finditer(line)
-            if _is_strict_latin_name(m.group("latin"))
-        ]
+        found: list[tuple[str, str]] = []
+        for match in _ANNOTATED_LATIN_BRACKET_RE.finditer(line):
+            latin = match.group("latin")
+            # A sentence-initial capitalized function word (``In the Black
+            # Shores（黑海岸）`` / ``The City of Echoes（回音城）``) is bridged
+            # into the capture by the lowercase connector and would make
+            # strict validation reject the whole name, skipping past the
+            # bracket entirely. Strip leading function-word tokens by
+            # offset (preserving the captured spacing) and validate the
+            # remainder; possessive tokens are never stripped.
+            start = 0
+            for token in _LATIN_TOKEN_RE.finditer(latin):
+                text = token.group(0)
+                if "'" in text or "’" in text:
+                    break
+                if text.casefold() not in _ENGLISH_FUNCTION_WORDS:
+                    break
+                start = token.end()
+            candidate = latin[start:].strip(" \t")
+            if _is_strict_latin_name(candidate):
+                found.append((candidate, match.group("cjk")))
+        return found
 
     def _matches_whole_line_bracket(line: str) -> bool:
         candidate = _LIST_MARKER_RE.sub("", line.strip())
