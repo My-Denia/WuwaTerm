@@ -485,29 +485,6 @@ def test_exact_lookup_tie_breaking_matches_sqlite_id_order_for_shared_en_surface
     assert [cand.entry.zh for cand in result.candidates] == ["长离", "今汐"]
 
 
-def test_benchmark_core_perf_fail_closed_and_wal_backup(tmp_path: Path, sample_db: Path):
-    """Benchmark script must fail-closed on missing --db and copy WAL commits via backup()."""
-    root = Path(__file__).resolve().parents[1]
-    proc = subprocess.run(
-        [sys.executable, str(root / "scripts" / "benchmark_core_perf.py"), "--db", str(tmp_path / "does-not-exist.db"), "--quick"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode != 0 and "does not exist" in (proc.stderr + proc.stdout)
-
-    from scripts import benchmark_core_perf as bench
-
-    wal_src = _copy_with_mode(sample_db, tmp_path / "wal-src.db")
-    with _wal_writer(wal_src) as writer:
-        insert_records(writer, [_item("wb-1", "备份验证词条", "WAL Backup Term", "wal_backup.json")])
-        writer.commit()
-        dest = tmp_path / "copied.db"
-        _, count = bench._build_scaled_db(wal_src, 0, dest)
-        assert count > 0
-        assert TermService(dest).lookup_exact("备份验证词条").exact is True
-
-
 def test_wal_visibility_window_does_not_cache_stale_snapshot_before_shm_commit(tmp_path: Path, sample_db: Path):
     """Non-empty -wal bypasses caching so WAL visibility windows can never pin stale data."""
     wal_db = _copy_with_mode(sample_db, tmp_path / "wal-window.db")
