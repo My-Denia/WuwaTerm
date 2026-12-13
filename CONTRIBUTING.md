@@ -327,8 +327,8 @@ and hosts, service deployment -- Core, and the public Web (Sites) when a valid
 deployment channel and credentials exist -- follows the owner's default
 workflow in [AGENTS.md](AGENTS.md) and the pre-deploy / post-deploy verification
 checks in [docs/deployment.md](docs/deployment.md) (deployment is not a PR
-merge condition); deleting production data, credential changes, spending,
-force-push, and history rewrite remain owner-only.
+merge condition); deleting production data, credentials, spending, force-push,
+and history rewrite remain owner-only.
 
 ## Reporting Instead Of Fixing
 

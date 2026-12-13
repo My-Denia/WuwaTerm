@@ -7,9 +7,8 @@ deploying the owner's own services is part of the default workflow: Core
 services to the owner's hosts, and the public Web (Sites) when a valid
 deployment channel and credentials exist. This project addendum does not add a
 separate approval gate on top of those shared rules, and deployment is not a
-merge condition for PRs. Deleting production data, credential changes,
-spending, force-push, and history rewrite remain governed by the owner's shared
-rules. A fast-forward push on the same PR branch that only fixes a confirmed
+merge condition for PRs. Deleting production data, credentials, spending,
+force-push, and history rewrite remain governed by the owner's shared rules. A fast-forward push on the same PR branch that only fixes a confirmed
 in-scope review finding is already authorized; that never covers force-push,
 history rewrite, or a wider scope. Any VPS deployment must still
 satisfy all pre-deploy and post-deploy verification checks in
