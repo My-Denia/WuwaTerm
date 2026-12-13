@@ -7,6 +7,7 @@ may use its admissible NFKC spellings.
 
 from __future__ import annotations
 
+import bisect
 import re
 import secrets
 from collections.abc import Callable, Mapping, Sequence
@@ -37,6 +38,7 @@ from .term_matching import (
     is_cjk_character,
     reference_span_admitted,
     select_term_spans,
+    select_term_spans_batch,
     spelling_candidates,
 )
 
@@ -64,6 +66,39 @@ _PARAGRAPH_SPLIT_RE = re.compile(r"\n[^\S\n]*\n")
 _OPAQUE_PLACEHOLDER_RE = re.compile(r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__")
 SCOPED_SNIPPET_RADIUS = 6
 SCOPED_ALL_OCCURRENCES_THRESHOLD = 4
+
+
+class _ShiftMap:
+    """Prefix sums of placeholder replacements for O(log n) coordinate shifts.
+
+    A replacement pairs the source end offset of a locked span with the length
+    delta the placeholder added at that offset. Selected spans are ordered and
+    disjoint, so the offsets rise and a coordinate's model position is the sum
+    of the deltas at or before it. Keeping the running total once answers every
+    later lookup with one binary search instead of another linear sum.
+    """
+
+    __slots__ = ("_edges", "_cumulative")
+
+    def __init__(self, replacements: Sequence[tuple[int, int]]) -> None:
+        edges: list[int] = []
+        cumulative: list[int] = []
+        total = 0
+        for edge, delta in replacements:
+            total += delta
+            edges.append(edge)
+            cumulative.append(total)
+        self._edges = edges
+        self._cumulative = cumulative
+
+    def at(self, position: int) -> int:
+        """Total delta applied at or before ``position``."""
+        index = bisect.bisect_right(self._edges, position) - 1
+        return self._cumulative[index] if index >= 0 else 0
+
+    def shifted(self, position: int) -> int:
+        """Model-text coordinate of a source coordinate."""
+        return position + self.at(position)
 
 
 @dataclass(frozen=True)
@@ -208,6 +243,27 @@ def _has_valid_model_occurrences(ref: TermReference) -> bool:
     )
 
 
+def _single_char_sources(
+    lockable: Lockable,
+) -> Sequence[tuple[str, tuple[str, str]]]:
+    """The single-character CJK lockable surfaces, without rescanning the dictionary.
+
+    ``LockableSnapshot.eligible_lockable`` carries this request-invariant
+    subset, so the hot path reads it instead of walking ~20k surfaces in each
+    of the five preparation passes that only care about one-character names.
+    A plain lockable tuple (a public ``lock_terms`` caller, a test) is filtered
+    once per call, which is still one scan instead of five.
+    """
+    indexed = getattr(lockable, "single_char_sources", None)
+    if indexed is not None:
+        return indexed
+    return tuple(
+        (source, official)
+        for source, official in lockable
+        if len(source) == 1 and is_cjk_character(source)
+    )
+
+
 def _raw_surface_spans(text: str, surface: str) -> list[tuple[int, int]]:
     """Find every raw occurrence of ``surface`` in ``text``.
 
@@ -239,10 +295,25 @@ def _is_strictly_enclosed(
     )
 
 
-def partition_references_for_prompt(
+@dataclass(frozen=True)
+class ReferencePartition:
+    """One prompt partition plus the scans it already paid for.
+
+    Prompt assembly needs the same partition again for scoped rendering, so
+    the raw surface occurrences and the global span list are handed back
+    instead of being recomputed by every later reader.
+    """
+
+    global_refs: tuple[TermReference, ...]
+    scoped_refs: tuple[TermReference, ...]
+    global_spans: tuple[tuple[int, int], ...]
+    raw_spans: Mapping[str, tuple[tuple[int, int], ...]]
+
+
+def partition_references(
     locked_text: str,
     references: Sequence[TermReference],
-) -> tuple[tuple[TermReference, ...], tuple[TermReference, ...]]:
+) -> ReferencePartition:
     """Split references into global vs. occurrence-scoped prompt blocks.
 
     Unconditionally occurrence-scoped references (single-char CJK names and
@@ -257,17 +328,26 @@ def partition_references_for_prompt(
         for idx, ref in enumerate(references)
         if is_occurrence_scoped_reference(ref)
     }
+    raw_spans: dict[str, tuple[tuple[int, int], ...]] = {}
 
+    def raw(surface: str) -> tuple[tuple[int, int], ...]:
+        spans = raw_spans.get(surface)
+        if spans is None:
+            spans = tuple(_raw_surface_spans(locked_text, surface))
+            raw_spans[surface] = spans
+        return spans
+
+    global_occ_spans: tuple[tuple[int, int], ...] = ()
     changed = True
     while changed:
         changed = False
-        global_occ_spans: list[tuple[int, int]] = []
-        for idx, ref in enumerate(references):
-            if idx in scoped_indices:
-                continue
-            for occ in ref.occurrences:
-                if type(occ.model_start) is int and type(occ.model_end) is int:
-                    global_occ_spans.append((occ.model_start, occ.model_end))
+        global_occ_spans = tuple(
+            (occ.model_start, occ.model_end)
+            for idx, ref in enumerate(references)
+            if idx not in scoped_indices
+            for occ in ref.occurrences
+            if type(occ.model_start) is int and type(occ.model_end) is int
+        )
 
         for idx, ref in enumerate(references):
             if idx in scoped_indices:
@@ -285,19 +365,22 @@ def partition_references_for_prompt(
             has_unadmitted = any(
                 span not in admitted_set
                 and not _is_strictly_enclosed(span, global_occ_spans)
-                for span in _raw_surface_spans(locked_text, ref.source)
+                for span in raw(ref.source)
             )
             if has_unadmitted:
                 scoped_indices.add(idx)
                 changed = True
 
-    global_refs = tuple(
-        ref for idx, ref in enumerate(references) if idx not in scoped_indices
+    return ReferencePartition(
+        global_refs=tuple(
+            ref for idx, ref in enumerate(references) if idx not in scoped_indices
+        ),
+        scoped_refs=tuple(
+            ref for idx, ref in enumerate(references) if idx in scoped_indices
+        ),
+        global_spans=global_occ_spans,
+        raw_spans=raw_spans,
     )
-    scoped_refs = tuple(
-        ref for idx, ref in enumerate(references) if idx in scoped_indices
-    )
-    return global_refs, scoped_refs
 
 
 def references_need_scope_instruction(references: Sequence[TermReference]) -> bool:
@@ -484,9 +567,6 @@ def _disambiguate_scoped_snippets(
                         window_bounds=para_spans[p_idx],
                     )
         collisions = set(only_map.values()) & set(not_map.values())
-
-    if collisions:
-        para_spans = _paragraph_spans(locked_text)
         for text_val in list(collisions):
             only_matching = [s for s, v in only_map.items() if v == text_val]
             not_matching = [s for s, v in not_map.items() if v == text_val]
@@ -521,6 +601,7 @@ def format_scoped_reference_lines(
     to_chinese: bool,
     radius: int = SCOPED_SNIPPET_RADIUS,
     compress_threshold: int = SCOPED_ALL_OCCURRENCES_THRESHOLD,
+    partition: ReferencePartition | None = None,
 ) -> tuple[str, ...]:
     """Render occurrence-scoped references with local context snippets.
 
@@ -535,8 +616,14 @@ def format_scoped_reference_lines(
     terms). Whenever any other raw occurrence exists — even if covered by a
     longer global term — ``ONLY at:`` snippets are preserved without adding
     global-term spans into ``NOT at:``.
+
+    ``partition`` is the result a caller already computed for exactly this
+    ``locked_text`` and ``references`` (``build_translation_prompt`` does); it
+    is reused instead of partitioning the same references twice.
     """
-    global_refs, scoped_refs = partition_references_for_prompt(locked_text, references)
+    if partition is None:
+        partition = partition_references(locked_text, references)
+    scoped_refs = partition.scoped_refs
     validated_reference_ranges(
         locked_text,
         references,
@@ -544,11 +631,7 @@ def format_scoped_reference_lines(
         extra_scoped=scoped_refs,
     )
 
-    global_occ_spans: list[tuple[int, int]] = []
-    for ref in global_refs:
-        for occ in ref.occurrences:
-            if type(occ.model_start) is int and type(occ.model_end) is int:
-                global_occ_spans.append((occ.model_start, occ.model_end))
+    global_occ_spans = partition.global_spans
 
     lines: list[str] = []
     for ref in scoped_refs:
@@ -563,7 +646,10 @@ def format_scoped_reference_lines(
         admitted_set = set(admitted_spans)
         raw_other_count = 0
         not_at_spans: list[tuple[int, int]] = []
-        for span in _raw_surface_spans(locked_text, ref.source):
+        raw_spans = partition.raw_spans.get(ref.source)
+        if raw_spans is None:
+            raw_spans = tuple(_raw_surface_spans(locked_text, ref.source))
+        for span in raw_spans:
             if span in admitted_set:
                 continue
             raw_other_count += 1
@@ -626,10 +712,20 @@ def _paragraph_spans(
 
 
 def _paragraph_index(spans: Sequence[tuple[int, int]], offset: int) -> int:
-    for idx, (start, end) in enumerate(spans):
-        if start <= offset <= end:
-            return idx
-    return max(0, len(spans) - 1)
+    """Return the paragraph holding ``offset``, or the last one when none does.
+
+    ``spans`` is the ordered, disjoint output of :func:`_paragraph_spans`, so
+    the only paragraph that can hold the offset is the last one starting at or
+    before it. One binary search replaces the linear scan every caller used to
+    pay; the inclusive end and the last-paragraph fallback keep the exact
+    behavior at paragraph boundaries and in the gaps between them.
+    """
+    if not spans:
+        return 0
+    index = bisect.bisect_right(spans, offset, key=lambda span: span[0]) - 1
+    if index >= 0 and spans[index][0] <= offset <= spans[index][1]:
+        return index
+    return len(spans) - 1
 
 
 def _soft_casing_evidence_paragraphs(
@@ -677,7 +773,7 @@ def _collect_soft_casing_references(
     para_spans: Sequence[tuple[int, int]],
     context_offset: int,
     selected: Sequence[TermSpan],
-    replacements: Sequence[tuple[int, int]],
+    shifts: _ShiftMap,
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
     categories: Mapping[str, str],
@@ -701,9 +797,7 @@ def _collect_soft_casing_references(
         if any(match.start < end and start < match.end for start, end in accepted):
             continue
         accepted.append((match.start, match.end))
-        model_start = match.start + sum(
-            delta for edge, delta in replacements if edge <= match.start
-        )
+        model_start = shifts.shifted(match.start)
         occurrence = TermOccurrence(
             start=match.start,
             end=match.end,
@@ -731,6 +825,7 @@ def _paragraphs_with_official_terms(
     para_spans: Sequence[tuple[int, int]],
     *,
     lockable: Lockable,
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
@@ -767,9 +862,11 @@ def _paragraphs_with_official_terms(
         for span in primary_spans
         if span.source not in reference_only
     }
-    for source, _official in lockable:
-        if len(source) != 1 or not is_cjk_character(source):
-            continue
+    for source, _official in (
+        _single_char_sources(lockable)
+        if single_char_sources is None
+        else single_char_sources
+    ):
         if categories.get(source, "") not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
         start = context_text.find(source)
@@ -795,6 +892,7 @@ def _context_entities(
     context_text: str,
     *,
     lockable: Lockable,
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
@@ -838,9 +936,11 @@ def _context_entities(
         for span in primary_spans
         if span.source not in reference_only
     ]
-    for source, official in lockable:
-        if len(source) != 1 or not is_cjk_character(source):
-            continue
+    for source, official in (
+        _single_char_sources(lockable)
+        if single_char_sources is None
+        else single_char_sources
+    ):
         category = categories.get(source, "")
         if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
@@ -866,11 +966,11 @@ def _context_entities(
 
 
 def _has_ambiguous_single_char_candidate(
-    context_text: str, lockable: Lockable, categories: Mapping[str, str]
+    context_text: str,
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]],
+    categories: Mapping[str, str],
 ) -> bool:
-    for source, _official in lockable:
-        if len(source) != 1 or not is_cjk_character(source):
-            continue
+    for source, _official in single_char_sources:
         if categories.get(source, "") not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
         start = context_text.find(source)
@@ -889,6 +989,7 @@ def _ambiguous_context_index(
     para_spans: Sequence[tuple[int, int]],
     *,
     lockable: Lockable,
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
     categories: Mapping[str, str],
     reference_only: frozenset[str],
     allow_plural_inflection: bool,
@@ -902,6 +1003,7 @@ def _ambiguous_context_index(
         entities=_context_entities(
             context_text,
             lockable=lockable,
+            single_char_sources=single_char_sources,
             categories=categories,
             reference_only=reference_only,
             allow_plural_inflection=allow_plural_inflection,
@@ -995,87 +1097,31 @@ def _append_reference_occurrence(
     )
 
 
-def _collect_additional_name_references(
+def _collect_single_char_mentions(
     text: str,
     context_text: str,
     context_offset: int,
-    lockable: Lockable,
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]],
     categories: Mapping[str, str],
-    selected: list[TermSpan],
-    replacements: list[tuple[int, int]],
+    selected: Sequence[TermSpan],
+    shifts: _ShiftMap,
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
-    *,
-    segment_index: int = 0,
-) -> None:
-    """Find single-character name mentions too loosely situated to lock.
-
-    For example, 椿 can reach the model as a name in 欢迎椿, but not when it is
-    covered by an ordinary word such as 香椿 or an unrecognized compound such
-    as 红椿蕊 or 红椿·蕾. A mention is guidance, not a forced substitution, and
-    the selected spans keep their precedence.
-    """
-    for source, official in lockable:
-        if len(source) != 1 or not is_cjk_character(source):
-            continue
-        category = categories.get(source, "")
-        if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
-            continue
-        start = text.find(source)
-        while start != -1:
-            end = start + 1
-            if not any(span.start <= start < span.end for span in selected) and (
-                classify_single_character_mention(
-                    context_text, context_offset + start, context_offset + end
-                )
-                == SINGLE_CHAR_NAME_MENTION
-            ):
-                model_pos = start + sum(
-                    delta for edge, delta in replacements if edge <= start
-                )
-                _append_reference_occurrence(
-                    references,
-                    index_by_key,
-                    source=source,
-                    zh=official[0],
-                    en=official[1],
-                    category=category,
-                    occurrence=TermOccurrence(
-                        start=start,
-                        end=end,
-                        matched_text=text[start:end],
-                        segment_index=segment_index,
-                        model_start=model_pos,
-                        model_end=model_pos + 1,
-                    ),
-                    origin="dictionary",
-                    reason="single_char_name_mention",
-                )
-            start = text.find(source, start + 1)
-
-
-def _collect_ambiguous_mentions(
-    text: str,
-    context_text: str,
-    context_offset: int,
-    lockable: Lockable,
-    categories: Mapping[str, str],
-    selected: list[TermSpan],
-    replacements: list[tuple[int, int]],
     context_index: Callable[[], RequestContextIndex],
     *,
     segment_index: int = 0,
 ) -> tuple[AmbiguousMention, ...]:
-    """Record one-character name surfaces whose occurrence is ambiguous.
+    """Reference admitted one-character names and record the ambiguous ones.
 
-    The positions are exactly the ones ``_collect_additional_name_references``
-    rejects as ``ambiguous_mention`` (红椿蕊, 椿姐, 心很重要). Each gets a
-    request-local evaluation; none becomes a lock or a reference.
+    One pass per candidate surface answers both questions the classifier can
+    give. A ``name_mention`` too loosely situated to lock (椿 in 欢迎椿, unlike
+    the 椿 of 香椿 or 红椿蕊) becomes guidance, never a forced substitution, and
+    the selected spans keep their precedence. An ``ambiguous_mention`` (红椿蕊,
+    椿姐, 心很重要) is only recorded with its request-local evaluation: it is
+    never a lock, a reference, or evidence for another mention.
     """
-    found: list[AmbiguousMention] = []
-    for source, official in lockable:
-        if len(source) != 1 or not is_cjk_character(source):
-            continue
+    ambiguous: list[AmbiguousMention] = []
+    for source, official in single_char_sources:
         category = categories.get(source, "")
         if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
             continue
@@ -1083,17 +1129,15 @@ def _collect_ambiguous_mentions(
         while start != -1:
             end = start + 1
             context_start = context_offset + start
-            if not any(span.start <= start < span.end for span in selected) and (
-                classify_single_character_mention(
+            if not any(span.start <= start < span.end for span in selected):
+                kind = classify_single_character_mention(
                     context_text, context_start, context_start + 1
                 )
-                == SINGLE_CHAR_AMBIGUOUS_MENTION
-            ):
-                model_pos = start + sum(
-                    delta for edge, delta in replacements if edge <= start
-                )
-                found.append(
-                    AmbiguousMention(
+                if kind == SINGLE_CHAR_NAME_MENTION:
+                    model_pos = shifts.shifted(start)
+                    _append_reference_occurrence(
+                        references,
+                        index_by_key,
                         source=source,
                         zh=official[0],
                         en=official[1],
@@ -1106,18 +1150,37 @@ def _collect_ambiguous_mentions(
                             model_start=model_pos,
                             model_end=model_pos + 1,
                         ),
-                        evaluation=evaluate_ambiguous_mention(
-                            context_index(),
-                            context_start,
-                            context_start + 1,
-                            source=source,
-                            en=official[1],
-                        ),
+                        origin="dictionary",
+                        reason="single_char_name_mention",
                     )
-                )
+                elif kind == SINGLE_CHAR_AMBIGUOUS_MENTION:
+                    model_pos = shifts.shifted(start)
+                    ambiguous.append(
+                        AmbiguousMention(
+                            source=source,
+                            zh=official[0],
+                            en=official[1],
+                            category=category,
+                            occurrence=TermOccurrence(
+                                start=start,
+                                end=end,
+                                matched_text=text[start:end],
+                                segment_index=segment_index,
+                                model_start=model_pos,
+                                model_end=model_pos + 1,
+                            ),
+                            evaluation=evaluate_ambiguous_mention(
+                                context_index(),
+                                context_start,
+                                context_start + 1,
+                                source=source,
+                                en=official[1],
+                            ),
+                        )
+                    )
             start = text.find(source, start + 1)
-    found.sort(key=lambda item: (item.occurrence.start, item.source))
-    return tuple(found)
+    ambiguous.sort(key=lambda item: (item.occurrence.start, item.source))
+    return tuple(ambiguous)
 
 
 def _shift_ambiguous_after_locks(
@@ -1126,14 +1189,14 @@ def _shift_ambiguous_after_locks(
     """Move ambiguous model coordinates past placeholders added by selective locking."""
     if not deltas:
         return tuple(ambiguous)
+    shifts = _ShiftMap(deltas)
     shifted: list[AmbiguousMention] = []
     for mention in ambiguous:
         model_start = mention.occurrence.model_start
         if type(model_start) is not int:
             shifted.append(mention)
             continue
-        shift = sum(delta for edge, delta in deltas if edge <= model_start)
-        shifted.append(mention.shifted_model(shift))
+        shifted.append(mention.shifted_model(shifts.at(model_start)))
     return tuple(shifted)
 
 
@@ -1190,7 +1253,7 @@ def _collect_scoped_skill_references(
     context_offset: int,
     selected: list[TermSpan],
     categories: Mapping[str, str],
-    replacements: list[tuple[int, int]],
+    shifts: _ShiftMap,
     skill_refs: tuple[SkillReference, ...],
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
@@ -1216,9 +1279,7 @@ def _collect_scoped_skill_references(
         ):
             continue
         candidate = occurrence.reference
-        model_pos = occurrence.start + sum(
-            delta for edge, delta in replacements if edge <= occurrence.start
-        )
+        model_pos = shifts.shifted(occurrence.start)
         _append_reference_occurrence(
             references,
             index_by_key,
@@ -1307,11 +1368,11 @@ def _lock_mixed_single_char_names_with_deltas(
     # one-character name in a document that never uses the character on its
     # own. Only a raw occurrence that a longer term the model actually reads as
     # a reference encloses counts: a longer surface that
-    # ``partition_references_for_prompt()`` routes into the scoped block (a
+    # ``partition_references()`` routes into the scoped block (a
     # paragraph-gated derived name, a bounded skill stem) is shown as a local
     # snippet keyed to its own admitted occurrences, so it does not make the
     # character behind it unambiguous and must not suppress this lock.
-    global_refs, _scoped_refs = partition_references_for_prompt(locked_text, references)
+    global_refs = partition_references(locked_text, references).global_refs
     longer_reference_spans: list[tuple[int, int]] = [
         (occ.model_start, occ.model_end)
         for other in global_refs
@@ -1372,6 +1433,7 @@ def _lock_mixed_single_char_names_with_deltas(
         cursor = end
     new_parts.append(locked_text[cursor:])
     updated_text = "".join(new_parts)
+    shifts = _ShiftMap(deltas)
 
     updated_refs: list[TermReference] = []
     for idx, ref in enumerate(references):
@@ -1380,7 +1442,7 @@ def _lock_mixed_single_char_names_with_deltas(
         shifted_occs: list[TermOccurrence] = []
         for occ in ref.occurrences:
             if type(occ.model_start) is int and type(occ.model_end) is int:
-                shift = sum(delta for edge, delta in deltas if edge <= occ.model_start)
+                shift = shifts.at(occ.model_start)
                 shifted_occs.append(
                     TermOccurrence(
                         start=occ.start,
@@ -1405,6 +1467,21 @@ def _lock_mixed_single_char_names_with_deltas(
             )
         )
     return updated_text, tuple(new_locks), tuple(updated_refs), tuple(deltas)
+
+
+def _resolve_extended_lockable(
+    lockable: Lockable,
+    candidates: ReferenceCandidates,
+    soft_sources: frozenset[str],
+    extended_lockable: Lockable | None,
+) -> Lockable:
+    if extended_lockable is not None:
+        return extended_lockable
+    return lockable + tuple(
+        (source, (choices[0][0], choices[0][1]))
+        for source, choices in candidates.items()
+        if source in soft_sources and choices
+    )
 
 
 def prepare_term_segment(
@@ -1434,6 +1511,8 @@ def prepare_term_segment(
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
+    preselected_spans: Sequence[TermSpan] | None = None,
+    preselected_extended_spans: Sequence[TermSpan] | None = None,
 ) -> PreparedTerms:
     """Prepare one visible segment; offsets refer to its full visible context.
 
@@ -1451,14 +1530,18 @@ def prepare_term_segment(
         else:
             soft_sources = frozenset()
 
-    selected = select_term_spans(
-        text,
-        lockable,
-        context_text,
-        context_offset,
-        allow_plural_inflection=allow_plural_inflection,
-        nfkc_spellings=nfkc_spellings,
-        matcher=matcher,
+    selected = (
+        list(preselected_spans)
+        if preselected_spans is not None
+        else select_term_spans(
+            text,
+            lockable,
+            context_text,
+            context_offset,
+            allow_plural_inflection=allow_plural_inflection,
+            nfkc_spellings=nfkc_spellings,
+            matcher=matcher,
+        )
     )
     if to_chinese is not None:
         selected = [
@@ -1467,6 +1550,9 @@ def prepare_term_segment(
             if reference_span_admitted(span, context_text, context_offset)
         ]
     primary_selected = selected
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
+        _single_char_sources(lockable) if to_chinese is not None else ()
+    )
 
     # Case-relaxed spellings of official English surfaces (``echoes``,
     # ``waveplates``, a lowercase ``tacet field``) are located against this
@@ -1510,6 +1596,7 @@ def prepare_term_segment(
                 context_text,
                 para_spans,
                 lockable=lockable,
+                single_char_sources=single_char_sources,
                 categories=categories,
                 reference_only=reference_only,
                 allow_plural_inflection=allow_plural_inflection,
@@ -1527,24 +1614,18 @@ def prepare_term_segment(
         and official_paragraphs
         and any(source in text for source in soft_sources)
     ):
-        active_extended_lockable = (
-            extended_lockable
-            if extended_lockable is not None
-            else lockable
-            + tuple(
-                (source, (choices[0][0], choices[0][1]))
-                for source, choices in candidates.items()
-                if source in soft_sources and choices
+        if preselected_extended_spans is not None:
+            raw_extended: Sequence[TermSpan] = preselected_extended_spans
+        else:
+            active_extended_lockable = _resolve_extended_lockable(
+                lockable, candidates, soft_sources, extended_lockable
             )
-        )
-        active_extended_matcher = (
-            extended_matcher_factory()
-            if extended_matcher_factory is not None
-            else None
-        )
-        selected = [
-            span
-            for span in select_term_spans(
+            active_extended_matcher = (
+                extended_matcher_factory()
+                if extended_matcher_factory is not None
+                else None
+            )
+            raw_extended = select_term_spans(
                 text,
                 active_extended_lockable,
                 context_text,
@@ -1553,6 +1634,9 @@ def prepare_term_segment(
                 nfkc_spellings=nfkc_spellings,
                 matcher=active_extended_matcher,
             )
+        selected = [
+            span
+            for span in raw_extended
             if reference_span_admitted(span, context_text, context_offset)
             and (
                 span.source not in soft_sources
@@ -1639,52 +1723,7 @@ def prepare_term_segment(
             output_length += span.end - span.start
         index = span.end
 
-    if to_chinese is not None:
-        _collect_additional_name_references(
-            text,
-            context_text,
-            context_offset,
-            lockable,
-            categories,
-            selected,
-            replacements,
-            references,
-            index_by_key,
-            segment_index=segment_index,
-        )
-    if soft_matches and para_spans:
-        _collect_soft_casing_references(
-            text,
-            soft_matches,
-            evidence=_soft_casing_evidence_paragraphs(
-                context_text,
-                para_spans,
-                official_paragraphs,
-                soft_matches,
-                context_offset,
-            ),
-            para_spans=para_spans,
-            context_offset=context_offset,
-            selected=selected,
-            replacements=replacements,
-            references=references,
-            index_by_key=index_by_key,
-            categories=categories,
-            segment_index=segment_index,
-        )
-    if to_chinese is False and skill_refs:
-        _collect_scoped_skill_references(
-            text,
-            context_text,
-            context_offset,
-            selected,
-            categories,
-            replacements,
-            skill_refs,
-            references,
-            index_by_key,
-            segment_index=segment_index,
-        )
+    shifts = _ShiftMap(replacements)
     ambiguous_mentions: tuple[AmbiguousMention, ...] = ()
     if to_chinese is not None:
         index_cache: list[RequestContextIndex] = (
@@ -1693,18 +1732,21 @@ def prepare_term_segment(
 
         def context_index() -> RequestContextIndex:
             if not index_cache:
+                if para_spans:
+                    paragraphs = para_spans
+                elif paragraph_spans is not None:
+                    paragraphs = paragraph_spans
+                else:
+                    paragraphs = _paragraph_spans(
+                        context_text,
+                        single_newline_paragraphs=single_newline_paragraphs,
+                    )
                 index_cache.append(
                     _ambiguous_context_index(
                         context_text,
-                        (
-                            paragraph_spans
-                            if paragraph_spans is not None
-                            else _paragraph_spans(
-                                context_text,
-                                single_newline_paragraphs=single_newline_paragraphs,
-                            )
-                        ),
+                        paragraphs,
                         lockable=lockable,
+                        single_char_sources=single_char_sources,
                         categories=categories,
                         reference_only=reference_only,
                         allow_plural_inflection=allow_plural_inflection,
@@ -1721,15 +1763,50 @@ def prepare_term_segment(
                 )
             return index_cache[0]
 
-        ambiguous_mentions = _collect_ambiguous_mentions(
+        ambiguous_mentions = _collect_single_char_mentions(
             text,
             context_text,
             context_offset,
-            lockable,
+            single_char_sources,
             categories,
             selected,
-            replacements,
+            shifts,
+            references,
+            index_by_key,
             context_index,
+            segment_index=segment_index,
+        )
+    if soft_matches and para_spans:
+        _collect_soft_casing_references(
+            text,
+            soft_matches,
+            evidence=_soft_casing_evidence_paragraphs(
+                context_text,
+                para_spans,
+                official_paragraphs,
+                soft_matches,
+                context_offset,
+            ),
+            para_spans=para_spans,
+            context_offset=context_offset,
+            selected=selected,
+            shifts=shifts,
+            references=references,
+            index_by_key=index_by_key,
+            categories=categories,
+            segment_index=segment_index,
+        )
+    if to_chinese is False and skill_refs:
+        _collect_scoped_skill_references(
+            text,
+            context_text,
+            context_offset,
+            selected,
+            categories,
+            shifts,
+            skill_refs,
+            references,
+            index_by_key,
             segment_index=segment_index,
         )
     parts.append(text[index:])
@@ -1790,6 +1867,9 @@ def prepare_protected_terms(
     context_text = "".join(context_parts)
 
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
+    single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
+        _single_char_sources(lockable) if to_chinese is not None else ()
+    )
     resolved_soft_sources: frozenset[str] = frozenset()
     para_spans: tuple[tuple[int, int], ...] | None = None
     official_paragraphs: frozenset[int] | None = None
@@ -1801,6 +1881,7 @@ def prepare_protected_terms(
         and soft_casing_index
         and soft_casing_index.matches(context_text)
     )
+    need_official_paragraphs = False
     if (
         to_chinese is not None and (candidates or context_gated_reference_only)
     ) or soft_casing_hits:
@@ -1817,32 +1898,100 @@ def prepare_protected_terms(
             )
             or soft_casing_hits
         ):
-            para_spans = _paragraph_spans(context_text)
-            official_paragraphs = _paragraphs_with_official_terms(
-                context_text,
-                para_spans,
-                lockable=lockable,
-                categories=categories,
-                reference_only=reference_only,
-                allow_plural_inflection=allow_plural_inflection,
-                nfkc_spellings=nfkc_spellings,
-                matcher=matcher,
-            )
+            need_official_paragraphs = True
 
-    ambiguous_index: RequestContextIndex | None = None
-    if to_chinese is not None and _has_ambiguous_single_char_candidate(
-        context_text, lockable, categories
-    ):
-        ambiguous_index = _ambiguous_context_index(
+    need_ambiguous_index = (
+        to_chinese is not None
+        and _has_ambiguous_single_char_candidate(
+            context_text, single_char_sources, categories
+        )
+    )
+
+    segment_pairs = list(zip(segments, offsets, strict=True))
+    need_context_spans = need_official_paragraphs or need_ambiguous_index
+    batch_inputs = (
+        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs
+    )
+    batch_results = select_term_spans_batch(
+        context_text,
+        batch_inputs,
+        lockable,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+        matcher=matcher,
+    )
+    context_primary: list[TermSpan] | None = None
+    if need_context_spans:
+        context_primary = [
+            span
+            for span in batch_results[0]
+            if reference_span_admitted(span, context_text, 0)
+        ]
+        segment_primary_spans = batch_results[1:]
+    else:
+        segment_primary_spans = batch_results
+
+    if need_official_paragraphs:
+        para_spans = _paragraph_spans(context_text)
+        official_paragraphs = _paragraphs_with_official_terms(
             context_text,
-            para_spans if para_spans is not None else _paragraph_spans(context_text),
+            para_spans,
             lockable=lockable,
+            single_char_sources=single_char_sources,
             categories=categories,
             reference_only=reference_only,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
+            preselected=context_primary,
+            preselected_offset=0,
             matcher=matcher,
         )
+
+    ambiguous_index: RequestContextIndex | None = None
+    if need_ambiguous_index:
+        ambiguous_index = _ambiguous_context_index(
+            context_text,
+            para_spans if para_spans is not None else _paragraph_spans(context_text),
+            lockable=lockable,
+            single_char_sources=single_char_sources,
+            categories=categories,
+            reference_only=reference_only,
+            allow_plural_inflection=allow_plural_inflection,
+            nfkc_spellings=nfkc_spellings,
+            preselected=context_primary,
+            matcher=matcher,
+        )
+
+    segment_extended_spans: list[list[TermSpan] | None] = [None] * len(segments)
+    if (
+        to_chinese is not None
+        and resolved_soft_sources
+        and official_paragraphs
+    ):
+        soft_indices = [
+            idx
+            for idx, segment in enumerate(segments)
+            if any(source in segment for source in resolved_soft_sources)
+        ]
+        if soft_indices:
+            active_extended_lockable = _resolve_extended_lockable(
+                lockable, candidates, resolved_soft_sources, extended_lockable
+            )
+            active_extended_matcher = (
+                extended_matcher_factory()
+                if extended_matcher_factory is not None
+                else None
+            )
+            extended_batch = select_term_spans_batch(
+                context_text,
+                [(segments[idx], offsets[idx]) for idx in soft_indices],
+                active_extended_lockable,
+                allow_plural_inflection=allow_plural_inflection,
+                nfkc_spellings=nfkc_spellings,
+                matcher=active_extended_matcher,
+            )
+            for idx, spans in zip(soft_indices, extended_batch, strict=True):
+                segment_extended_spans[idx] = spans
 
     locked_segments: list[str] = []
     locks: list[Lock] = []
@@ -1851,7 +2000,7 @@ def prepare_protected_terms(
     index_by_key: dict[tuple[str, str, str, str], int] = {}
     model_offset = 0
     placeholder_lengths = protected.placeholder_lengths
-    for segment_index, (segment, offset) in enumerate(zip(segments, offsets, strict=True)):
+    for segment_index, (segment, offset) in enumerate(segment_pairs):
         # Protected segments are not normalized like prepared plain text.
         prepared = prepare_term_segment(
             segment,
@@ -1878,6 +2027,8 @@ def prepare_protected_terms(
             extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
             soft_casing_index=soft_casing_index,
+            preselected_spans=segment_primary_spans[segment_index],
+            preselected_extended_spans=segment_extended_spans[segment_index],
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)

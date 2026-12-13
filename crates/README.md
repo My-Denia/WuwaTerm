@@ -37,7 +37,7 @@ node wuwaterm-text-kernel-wasm/js/test_contracts.mjs
 ### 3. Delivery PyO3 wheel build & full Python/Rust parity
 
 ```bash
-python scripts/build_native_wheel.py --out crates/target/wheels --commit "$(git rev-parse HEAD)" --python python
+WUWATERM_KERNEL_SOURCE_COMMIT="$(git rev-parse HEAD)" maturin build --locked --release --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml --interpreter python --out crates/target/wheels
 python -m pip install --force-reinstall crates/target/wheels/*.whl
 PYTHONPATH=src python -m pytest tests/test_native_kernel.py tests/test_native_parity.py
 ```

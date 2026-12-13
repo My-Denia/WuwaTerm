@@ -25,6 +25,7 @@ from typing import Literal, cast
 
 from . import native_gate as _native_gate
 from . import segmentation as _py_segmentation
+from . import structural_checks as _structural_checks
 from . import text_spans as _py_text_spans
 from .segmentation import (
     GAP_SEGMENTATION_VERSION as GAP_SEGMENTATION_VERSION,
@@ -33,6 +34,13 @@ from .segmentation import (
     SEGMENT_LIMIT,
     Segment,
     SegmentPair,
+)
+from .structural_checks import (
+    STRUCTURE_CHECK_VERSION as STRUCTURE_CHECK_VERSION,
+    SegmentStructureReport,
+    StructureFinding as StructureFinding,
+    StructureLayout as StructureLayout,
+    StructureSpan as StructureSpan,
 )
 from .term_matching import AhoCorasickAutomaton
 
@@ -197,6 +205,22 @@ def pair_segments_with_gaps(
         rows, version = native_fn(source, target, limit, alignments)
         return _materialize_pairs(rows), str(version)
     return _py_segmentation.pair_segments_with_gaps(source, target, limit, alignments)
+
+
+def check_segment_structure(
+    source: str, target: str, *, prefer_native: bool = True
+) -> SegmentStructureReport:
+    """Layer 1 structure checks for one paired segment (``structure-check-v1``)."""
+    return _structural_checks.check_segment_structure(
+        source, target, prefer_native=prefer_native
+    )
+
+
+def check_segments_batch(
+    segments: Sequence[tuple[str, str]], *, prefer_native: bool = True
+) -> list[SegmentStructureReport]:
+    """Batch Layer 1 structure checks across segments in a single FFI call."""
+    return _structural_checks.check_segments_batch(segments, prefer_native=prefer_native)
 
 
 # ---------------------------------------------------------------------------

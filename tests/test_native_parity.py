@@ -17,6 +17,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -25,7 +26,15 @@ import unicodedata
 
 import pytest
 
-from wuwaterm import cjk_span, lookup, native_kernel, segmentation, text_spans
+from wuwaterm import (
+    application,
+    cjk_span,
+    lookup,
+    native_kernel,
+    segmentation,
+    structural_checks,
+    text_spans,
+)
 from wuwaterm.english_plural import plural_forms
 from wuwaterm.models import TermEntry
 from wuwaterm.native_gate import (
@@ -240,17 +249,63 @@ def _build_unicode_stress_cases(seed: int = 20261124, count: int = 200) -> list[
     return cases[:count]
 
 
+_UNICODE_PARITY_RANGES: tuple[tuple[int, int], ...] = (
+    (0x0000, 0x0250),    # ASCII, Latin-1, Turkish İ/ı, superscripts, vulgar fractions
+    (0x0660, 0x06FA),    # Arabic-Indic & Extended Arabic-Indic digits
+    (0x2000, 0x2190),    # Spaces, Cf (ZWSP/Bidi), superscripts/subscripts, Roman Nl
+    (0x2460, 0x24FF),    # Circled/enclosed No numbers
+    (0x3000, 0x3300),    # Ideographic space, CJK numerals, compat symbols (㋀)
+    (0xFF00, 0xFF60),    # Fullwidth digits/punctuation/letters
+    (0x105B0, 0x105FF),  # Todhri letters (Unicode 16.0 word-char delta)
+    (0x10D30, 0x10D50),  # Hanifi Rohingya (14.0) & Garay (16.0) Nd
+    (0x116C0, 0x116E0),  # Takri (14.0) & Myanmar Extended-C (16.0) Nd
+    (0x11F50, 0x11F60),  # Kawi Nd (15.0 delta over 14.0)
+    (0x13430, 0x13445),  # Egyptian Hieroglyph Format Controls Cf (15.0 delta)
+    (0x1CCE0, 0x1CD00),  # Outlined Digits (Unicode 16.0 NFKC delta)
+    (0x1D2C0, 0x1D2D8),  # Kaktovik Numerals No (15.0 delta)
+    (0x1D7CE, 0x1D800),  # Mathematical Bold/Double-Struck Nd
+    (0x1E4F0, 0x1E500),  # Nag Mundari Nd (15.0 delta over 14.0)
+    (0x1F100, 0x1F110),  # Enclosed Alphanumeric Supplement
+    (0xE0000, 0xE0080),  # Tags Cf block
+)
+
+_STRUCTURE_CAT_CODE = {"Cf": 1, "Nd": 2, "No": 3, "Nl": 4}
+
+
 def test_all_1112064_unicode_scalars_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every non-surrogate Unicode scalar agrees on isspace() and runtime isdigit()."""
+    """Every non-surrogate Unicode scalar agrees on isspace() and runtime isdigit(),
+    plus structure-check Cf/Nd/No/Nl category parity on boundary/delta ranges
+    (or all 1,112,064 scalars when ``WUWATERM_FULL_UNICODE_PARITY=1``).
+    """
     mod = _require_native_module(monkeypatch)
     assert native_kernel._load_digit_safe_native_module(prefer_native=True) is not None
+    # Trigger one-time structure Unicode delta configuration on the active runtime.
+    native_kernel.check_segment_structure("", "", prefer_native=True)
 
     scalars = [chr(cp) for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
-    flags = mod.unicode_predicate_flags("".join(scalars))
+    joined_all = "".join(scalars)
+    flags = mod.unicode_predicate_flags(joined_all)
     assert len(flags) == len(scalars) == 1_112_064
     for ch, flag in zip(scalars, flags, strict=True):
         assert bool(flag & 1) == ch.isspace(), f"isspace U+{ord(ch):04X}"
         assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
+
+    if hasattr(mod, "structure_category_flags"):
+        if os.environ.get("WUWATERM_FULL_UNICODE_PARITY") == "1":
+            struct_scalars = scalars
+            struct_text = joined_all
+        else:
+            struct_scalars = [
+                chr(cp)
+                for lo, hi in _UNICODE_PARITY_RANGES
+                for cp in range(lo, hi + 1)
+            ]
+            struct_text = "".join(struct_scalars)
+        cat_flags = mod.structure_category_flags(struct_text)
+        assert len(cat_flags) == len(struct_scalars)
+        for ch, code in zip(struct_scalars, cat_flags, strict=True):
+            expected = _STRUCTURE_CAT_CODE.get(unicodedata.category(ch), 0)
+            assert code == expected, f"structure cat U+{ord(ch):04X}: {code} != {expected}"
 
 
 def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -661,3 +716,77 @@ def test_review_automaton_and_batch_review_scanner_parity(
                             allow_nfkc,
                             excluded,
                         )
+
+
+_STRUCTURE_EDGE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("", "Anything 5"),
+    (" \u200b\u3000", "non-empty"),
+    ("原文 5 {0}", " \u200b\u3000"),
+    ("第一段\n\n第二段", "One paragraph only."),
+    ("一行\n两行", "One line."),
+    ("a\r\nb\r\n\r\nc", "A\nB\n\nC"),
+    ("第一段 {0}\n\n第二段 5", "Only {1} paragraph 6"),
+    ("{Male=他;Female=她}来了", "{Male=He;Female=She} is here"),
+    ("{{a}} %1$s %d __WUWA_TERM_0123456789abcdef_0001__", "{{a}} %1$s __WUWA_TERM_0123456789abcdef_0001__"),
+    ("<b><i>x</i></b>", "<b><i>x</b></i>"),
+    ("<a>x</a><a name='n'/>", "</a>x<a><a name='n'/>"),
+    ("每2秒可触发1次", "triggered <SapTag=1>{1}</SapTag> {Cus:Sap,S=time P=times SapTag=1} every {0}s"),
+    ("获得１,０００星声", "Obtain 1000 Astrite"),
+    ("获得1.5万星声", "Obtain 15,000 Astrite"),
+    ("1.5 million", "150万"),
+    ("二〇二四年 百分之五十", "in 2024 50%"),
+    ("Get twenty-one items and two hundred and five", "获得21个和205个"),
+    ("1. 第一项\n2. 第二项\n(3) 第三项", "• First\n• Second\nThird"),
+    ("①攻击 ②防御 ½ Ⅳ 面积10m² ㋀", "Attack 1 2 0.5 4 Area of 10 square meters 1"),
+    ("100,200,3000", "100、200"),
+    ("１００,２００．５", "100、200.5"),
+    ("70<数量：A。30<数量<=70：B。", "More than 70: A. 30 to 70: B."),
+    ("+20% 和 +20%", "20% and −20%"),
+    ("🌊暴击率 +20%", "🌊CRIT Rate −20%"),
+    ("S0 R1a 6链1精接", "S0 6链"),
+    ("挑战39 挑战2 挑战4", "Challenge XXXIX LVIV_A_II"),
+    ("我有1个苹果", "I’ve got an apple"),
+    ("9" * 2000, "9" * 2000),
+    ("9" * 2000, "亿" * 2000),
+    ("持续10分钟", "Lasts 10 mİns"),
+    ("1 million\U000105C0", "1000000"),
+    ("\U0001CCF1", "1"),
+    ("获得1个", "Get \U0001CCF1 item"),
+    ("一点" + "一" * 28, "1." + "1" * 28),
+    ("一点" + "九" * 28, "2"),
+)
+
+
+def test_structure_check_native_vs_python_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Field-by-field Rust vs Python parity across all numeric-facts fixtures & edge rules."""
+    mod = _require_native_module(monkeypatch)
+    assert hasattr(mod, "check_segment_structure")
+    assert hasattr(mod, "check_segments_batch")
+
+    fixture_path = ROOT / "tests" / "fixtures" / "structure-numeric-facts.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    pairs: list[tuple[str, str]] = []
+    for case in fixture["cases"]:
+        pairs.append((case["source"], case["target"]))
+        pairs.append((case["target"], case["source"]))
+    pairs.extend(_STRUCTURE_EDGE_PAIRS)
+
+    for src, tgt in pairs:
+        nat = native_kernel.check_segment_structure(src, tgt, prefer_native=True)
+        py = structural_checks.check_segment_structure_python(src, tgt)
+        assert nat == py, (src[:60], tgt[:60])
+
+    batch_nat = native_kernel.check_segments_batch(pairs, prefer_native=True)
+    batch_py = native_kernel.check_segments_batch(pairs, prefer_native=False)
+    assert batch_nat == batch_py
+
+    # Verify application.check_structure batch delegation matches pure-Python results.
+    app_segments = [
+        application.StructureCheckSegment(segment_id=f"seg-{i}", source=src, target=tgt)
+        for i, (src, tgt) in enumerate(pairs[:32])
+    ]
+    app_nat = application.check_structure(app_segments)
+    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+    native_kernel.reset_native_kernel_cache()
+    app_py = application.check_structure(app_segments)
+    assert app_nat == app_py

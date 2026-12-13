@@ -223,3 +223,40 @@ def test_legacy_wheel_adapter_compatibility(monkeypatch: pytest.MonkeyPatch) -> 
     assert seen["rows"] == [("声骸", 0, 0, 2, "声骸", "声骸", "Echo", "声骸")]
 
     native_kernel.reset_native_kernel_cache()
+
+
+def test_native_review_scanner_wires_review_v2_without_dual_automaton(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from wuwaterm import cjk_span, lookup, review
+    from wuwaterm.models import TermEntry
+
+    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
+    native_kernel.reset_native_kernel_cache()
+    if not native_kernel.native_kernel_available():
+        pytest.skip("_wuwaterm_text_kernel extension not installed")
+    monkeypatch.setattr(cjk_span, "_NATIVE_GATE", None)
+    monkeypatch.setattr(cjk_span, "_NATIVE_GATE_TRIED", False)
+    entries = (
+        TermEntry(1, "resonator", "SyntheticCharacters.json", "c1", "c1", "今汐", "Jinhsi", "", ""),
+        TermEntry(2, "resonator", "SyntheticCharacters.json", "c2", "c2", "椿", "Camellya", "", ""),
+        TermEntry(3, "item", "SyntheticItems.json", "i1", "i1", "声骸", "Echo", "", ""),
+    )
+    source, target = "欢迎椿，今汐使用声骸，红椿蕊在声骸中。" * 4, "Welcome Camellya, Jinhsi uses Echo, Camellia bud in Echo." * 4
+    nat_snap = lookup.ReviewSnapshot({}, entries, derived_cache=lookup.ReviewSnapshotCache())
+    index = review._review_index_for(nat_snap)
+    assert index._scanner is not None and index._automaton_cache is None
+    real_scanner, scanner_calls = index._scanner, []
+    monkeypatch.setattr(index, "_scanner", SimpleNamespace(collect_mentions=lambda t, v2, pl, nf, ex: (scanner_calls.append(v2), real_scanner.collect_mentions(t, v2, pl, nf, ex))[1]))
+    orig_boundary, boundary_calls = review.crosses_cjk_word_boundary, [0]
+    monkeypatch.setattr(review, "crosses_cjk_word_boundary", lambda t, s, e: (boundary_calls.__setitem__(0, boundary_calls[0] + int(t == source)), orig_boundary(t, s, e))[1])
+    actual = review.review_pair(SimpleNamespace(review_snapshot=lambda: nat_snap), source, target, "en", review_version=review.RULE_VERSION_V2)  # type: ignore[arg-type]
+    assert scanner_calls == [True] and boundary_calls[0] == 0
+
+    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+    native_kernel.reset_native_kernel_cache()
+    monkeypatch.setattr(cjk_span, "_NATIVE_GATE", None)
+    monkeypatch.setattr(cjk_span, "_NATIVE_GATE_TRIED", True)
+    py_snap = lookup.ReviewSnapshot({}, entries, derived_cache=lookup.ReviewSnapshotCache())
+    assert actual == review.review_pair(SimpleNamespace(review_snapshot=lambda: py_snap), source, target, "en", review_version=review.RULE_VERSION_V2)  # type: ignore[arg-type]
+    native_kernel.reset_native_kernel_cache()

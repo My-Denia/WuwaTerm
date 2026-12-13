@@ -12,7 +12,7 @@ import bisect
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +22,7 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
+    native_lexicon_gate,
     single_character_compound_at,
 )
 from .constants import (
@@ -41,7 +42,7 @@ from .lookup import (
     dictionary_revision,
 )
 from .models import TermEntry
-from .native_gate import build_term_automaton
+from .native_gate import build_review_scanner, build_term_automaton
 from .single_char_context import (
     ContextEntity,
     RequestContextIndex,
@@ -51,6 +52,7 @@ from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_classification import generic_speaker_label_sources
 from .term_matching import (
     AhoCorasickAutomaton,
+    OccupiedSpans,
     admissible_nfkc_spellings,
     exact_lockable_source_records,
     spelling_candidates,
@@ -529,6 +531,81 @@ def _review_automaton(
     return _NativeReviewAutomaton(patterns, native)
 
 
+def _build_review_patterns(
+    surfaces: Mapping[str, Sequence[TermEntry]],
+    nfkc_spellings: frozenset[str],
+) -> tuple[
+    list[tuple[str, _ReviewACPattern]],
+    list[int],
+    list[tuple[int, str, str]],
+]:
+    patterns: list[tuple[str, _ReviewACPattern]] = []
+    one_char_modes: list[int] = []
+    single_char: list[tuple[int, str, str]] = []
+    for order, (surface, surface_entries) in enumerate(surfaces.items()):
+        patterns.append(
+            (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
+        )
+        for spelling in spelling_candidates(surface):
+            if spelling not in nfkc_spellings:
+                continue
+            patterns.append(
+                (
+                    spelling,
+                    (
+                        _REVIEW_AC_NFKC,
+                        order,
+                        len(spelling),
+                        surface,
+                        spelling,
+                    ),
+                )
+            )
+        if len(surface) != 1:
+            one_char_modes.append(0)
+        else:
+            winner = _winning_entry(surface_entries)
+            is_single_char_resonator = (
+                surface == winner.zh
+                and winner.category == "resonator"
+                and _is_cjk_character(surface)
+            )
+            one_char_modes.append(1 if is_single_char_resonator else 2)
+            if is_single_char_resonator:
+                single_char.append((order, surface, winner.en))
+        if any(entry.en == surface for entry in surface_entries):
+            for inflected in plural_forms(surface):
+                patterns.append(
+                    (
+                        inflected,
+                        (
+                            _REVIEW_AC_PLURAL,
+                            order,
+                            len(inflected),
+                            surface,
+                            inflected,
+                        ),
+                    )
+                )
+    return patterns, one_char_modes, single_char
+
+
+def _build_native_review_scanner(
+    patterns: Sequence[tuple[str, _ReviewACPattern]],
+    one_char_modes: Sequence[int],
+) -> Any | None:
+    gate = native_lexicon_gate()
+    if gate is None:
+        return None
+    return build_review_scanner(
+        [
+            (matched_surface, kind, order, surface, one_char_modes[order])
+            for matched_surface, (kind, order, _length, surface, _matched) in patterns
+        ],
+        gate,
+    )
+
+
 class _ReviewIndex:
     """Immutable cached review surface index and Aho-Corasick mention matcher."""
 
@@ -538,7 +615,10 @@ class _ReviewIndex:
         "single_char_resonators",
         "target_lookup_en",
         "target_lookup_zh",
-        "_automaton",
+        "_scanner",
+        "_automaton_cache",
+        "_nfkc_spellings",
+        "_has_patterns",
     )
 
     def __init__(
@@ -549,14 +629,39 @@ class _ReviewIndex:
         single_char_resonators: tuple[tuple[int, str, str], ...],
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
-        automaton: AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton,
+        automaton: (
+            AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton | None
+        ) = None,
+        scanner: Any = None,
+        nfkc_spellings: frozenset[str] = frozenset(),
+        has_patterns: bool | None = None,
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
         self.single_char_resonators = single_char_resonators
         self.target_lookup_en = target_lookup_en
         self.target_lookup_zh = target_lookup_zh
-        self._automaton = automaton
+        self._scanner = scanner
+        self._automaton_cache = automaton
+        self._nfkc_spellings = nfkc_spellings
+        self._has_patterns = (
+            bool(automaton.pattern_count)
+            if has_patterns is None and automaton is not None
+            else bool(has_patterns)
+        )
+
+    @property
+    def _automaton(
+        self,
+    ) -> AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton:
+        # Built eagerly only when ReviewScanner is absent; lazily materialized
+        # on direct inspection (e.g. parity tests) so production keeps 1 AC.
+        if self._automaton_cache is None:
+            patterns, _one_char_modes, _single_char = _build_review_patterns(
+                self.surfaces, self._nfkc_spellings
+            )
+            self._automaton_cache = _review_automaton(patterns)
+        return self._automaton_cache
 
     @classmethod
     def build(
@@ -571,52 +676,17 @@ class _ReviewIndex:
             if reference_only_sources is not None
             else derived_reference_only_sources(entries)
         )
-        patterns: list[tuple[str, _ReviewACPattern]] = []
-        single_char: list[tuple[int, str, str]] = []
         # Every candidate spelling is admitted on its own, by the same rule
         # plain translation uses; review passes no case variants and applies
         # its own per-request exclusions at collection.
         nfkc_spellings = admissible_nfkc_spellings(
             exact_lockable_source_records(entries), [], frozenset()
         )
-
-        for order, (surface, surface_entries) in enumerate(surfaces.items()):
-            patterns.append(
-                (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
-            )
-            for spelling in spelling_candidates(surface):
-                if spelling not in nfkc_spellings:
-                    continue
-                patterns.append(
-                    (
-                        spelling,
-                        (
-                            _REVIEW_AC_NFKC,
-                            order,
-                            len(spelling),
-                            surface,
-                            spelling,
-                        ),
-                    )
-                )
-            if len(surface) == 1 and _is_cjk_character(surface):
-                winner = _winning_entry(surface_entries)
-                if surface == winner.zh and winner.category == "resonator":
-                    single_char.append((order, surface, winner.en))
-            if any(entry.en == surface for entry in surface_entries):
-                for inflected in plural_forms(surface):
-                    patterns.append(
-                        (
-                            inflected,
-                            (
-                                _REVIEW_AC_PLURAL,
-                                order,
-                                len(inflected),
-                                surface,
-                                inflected,
-                            ),
-                        )
-                    )
+        patterns, one_char_modes, single_char = _build_review_patterns(
+            surfaces, nfkc_spellings
+        )
+        scanner = _build_native_review_scanner(patterns, one_char_modes)
+        automaton = None if scanner is not None else _review_automaton(patterns)
 
         return cls(
             surfaces=surfaces,
@@ -628,7 +698,10 @@ class _ReviewIndex:
             target_lookup_zh=_TargetSurfaceLookup.build(
                 entry.zh for entry in entries if entry.zh
             ),
-            automaton=_review_automaton(patterns),
+            automaton=automaton,
+            scanner=scanner,
+            nfkc_spellings=nfkc_spellings if automaton is None else frozenset(),
+            has_patterns=bool(patterns),
         )
 
     def collect_mentions(
@@ -636,12 +709,45 @@ class _ReviewIndex:
         source: str,
         *,
         eligible: Callable[[int, int, str, Sequence[TermEntry]], bool] | None = None,
+        apply_v2_gates: bool = False,
         allow_plural_inflection: bool = False,
         allow_nfkc_spelling: bool = False,
         excluded_sources: frozenset[str] = frozenset(),
     ) -> list[_TermSpan]:
-        if not source or self._automaton.pattern_count == 0:
+        if not source or not self._has_patterns:
             return []
+
+        if self._scanner is not None and eligible is None:
+            rows = self._scanner.collect_mentions(
+                source,
+                apply_v2_gates,
+                allow_plural_inflection,
+                allow_nfkc_spelling,
+                set(excluded_sources) if excluded_sources else None,
+            )
+            return [
+                _TermSpan(
+                    start=int(start),
+                    end=int(end),
+                    source=str(surface),
+                    order=int(order),
+                )
+                for start, end, order, surface in rows
+            ]
+
+        active_eligible = eligible
+        if active_eligible is None and apply_v2_gates:
+            def _v2_eligible(
+                start: int,
+                end: int,
+                surface: str,
+                entries: Sequence[TermEntry],
+            ) -> bool:
+                return _v2_one_character_eligible(
+                    source, start, end, surface, entries
+                ) and not crosses_cjk_word_boundary(source, start, end)
+
+            active_eligible = _v2_eligible
 
         surfaces = self.surfaces
         exact_hits: list[tuple[int, int, int, str]] = []
@@ -666,8 +772,8 @@ class _ReviewIndex:
         spans: list[_TermSpan] = []
         for start, end, order, surface in exact_hits:
             allowed = _ascii_word_boundaries_ok(source, start, end, surface)
-            if allowed and eligible is not None:
-                allowed = eligible(start, end, surface, surfaces[surface])
+            if allowed and active_eligible is not None:
+                allowed = active_eligible(start, end, surface, surfaces[surface])
             if allowed:
                 spans.append(
                     _TermSpan(start=start, end=end, source=surface, order=order)
@@ -680,8 +786,8 @@ class _ReviewIndex:
                 or surface in excluded_sources
                 or not _ascii_word_boundaries_ok(source, start, end, matched)
                 or (
-                    eligible is not None
-                    and not eligible(start, end, surface, surfaces[surface])
+                    active_eligible is not None
+                    and not active_eligible(start, end, surface, surfaces[surface])
                 )
             ):
                 continue
@@ -696,15 +802,14 @@ def _select_non_overlapping_spans(spans: list[_TermSpan]) -> list[_TermSpan]:
     if not spans:
         return []
     selected: list[_TermSpan] = []
-    occupied: list[tuple[int, int]] = []
+    occupied = OccupiedSpans()
     for span in sorted(
         spans,
         key=lambda item: (-(item.end - item.start), item.order, item.start, item.source),
     ):
-        if any(span.start < end and start < span.end for start, end in occupied):
+        if not occupied.claim(span.start, span.end):
             continue
         selected.append(span)
-        occupied.append((span.start, span.end))
     selected.sort(key=lambda item: (item.start, -item.end, item.source))
     return selected
 
@@ -1055,12 +1160,20 @@ def _mapped_alignment(
     mention: _TermSpan,
     alignments: Sequence[ReviewAlignment],
 ) -> ReviewAlignment | None:
-    for alignment in alignments:
-        if (
-            alignment.source.start <= mention.start
-            and mention.end <= alignment.source.end
-        ):
-            return alignment
+    """The alignment whose source span holds the whole mention, if any.
+
+    Alignments are validated to be ordered and non-overlapping, so only the
+    last one starting at or before the mention can contain it; one binary
+    search replaces walking every alignment for every mention.
+    """
+    position = bisect.bisect_right(
+        alignments, mention.start, key=lambda alignment: alignment.source.start
+    ) - 1
+    if position < 0:
+        return None
+    alignment = alignments[position]
+    if alignment.source.start <= mention.start and mention.end <= alignment.source.end:
+        return alignment
     return None
 
 
@@ -1130,10 +1243,20 @@ def _paragraph_pairing(source: str, target: str) -> tuple[ReviewAlignment, ...]:
 
 
 def _sentence_index(ranges: Sequence[tuple[int, int]], start: int) -> int | None:
-    for index, (lo, hi) in enumerate(ranges):
+    """Index of the range holding ``start``; ``ranges`` is ordered and disjoint.
+
+    A start exactly at the end of the last range still belongs to it, which is
+    why the binary search falls back to that boundary instead of answering
+    ``None``.
+    """
+    if not ranges:
+        return None
+    position = bisect.bisect_right(ranges, start, key=lambda item: item[0]) - 1
+    if position >= 0:
+        lo, hi = ranges[position]
         if lo <= start < hi:
-            return index
-    if ranges and start == ranges[-1][1]:
+            return position
+    if start == ranges[-1][1]:
         return len(ranges) - 1
     return None
 
@@ -1192,13 +1315,17 @@ def _target_occurrences(
     candidates: Sequence[ReviewCandidate],
     direction: str,
     forms: Sequence[str],
+    *,
+    find: Callable[..., Sequence[tuple[int, int]]] = _find_occurrences_v2,
 ) -> Callable[[str, str], list[tuple[int, int]]]:
     """Return the one qualified-occurrence finder review-v2 uses on a target.
 
     The judge and the repeat guard both read targets through this, so a form
     that counts as an occurrence for one counts for the other. ``forms`` are
     the forms being searched for: a bounded English plural or singular variant
-    that is itself one of them stays exact.
+    that is itself one of them stays exact. ``find`` is the raw occurrence
+    scanner; the occurrence model passes its memoized one so a spelling is
+    located once per request.
     """
     # Restrict compound qualification to actual one-character resonator
     # candidate forms, both automatic and selected and in elsewhere search.
@@ -1249,17 +1376,19 @@ def _target_occurrences(
     }
 
     def occurrences(text: str, form: str) -> list[tuple[int, int]]:
-        found = _find_occurrences_v2(
-            text, form, single_character_name=form in single_character_names
+        # The first hit list is copied because inflections extend it; the
+        # memoized scanner may hand back the same list for the same spelling.
+        found = list(
+            find(text, form, single_character_name=form in single_character_names)
         )
         variants = plural_variants.get(form, ())
         for variant in variants:
-            found.extend(_find_occurrences_v2(text, variant))
+            found.extend(find(text, variant))
         # Running prose keeps an official leading "The" lowercase; only that article is relaxed.
         if direction == "en":
             for spelled in (form, *variants):
                 if spelled.startswith("The "):
-                    found.extend(_find_occurrences_v2(text, "t" + spelled[1:]))
+                    found.extend(find(text, "t" + spelled[1:]))
         return sorted(found)
 
     return occurrences
@@ -1353,9 +1482,16 @@ class _OccurrenceModel:
     ) -> None:
         self._target = target
         self._direction = direction
+        # Every qualified occurrence located for this request, by spelling and
+        # by whether the one-character name rule applied. The three readers
+        # below ask for the same spellings repeatedly, so one scan per spelling
+        # serves them all.
+        self._located: dict[tuple[str, bool], tuple[tuple[int, int], ...]] = {}
         asserted: set[tuple[int, int]] = set()
         for candidates, forms in reserving:
-            finder = _target_occurrences(candidates, direction, forms)
+            finder = _target_occurrences(
+                candidates, direction, forms, find=self._find
+            )
             for form in forms:
                 asserted.update(finder(target, form))
         self._asserted = _ContainmentIndex(asserted)
@@ -1364,6 +1500,23 @@ class _OccurrenceModel:
         self._cache: dict[
             tuple[str, tuple[str, ...], str], list[tuple[int, int]]
         ] = {}
+
+    def _find(
+        self, text: str, needle: str, *, single_character_name: bool = False
+    ) -> tuple[tuple[int, int], ...]:
+        """Qualified occurrences of one spelling, located once per request."""
+        if text is not self._target:
+            raise ValueError("the occurrence model reads only its own target")
+        key = (needle, single_character_name)
+        found = self._located.get(key)
+        if found is None:
+            found = tuple(
+                _find_occurrences_v2(
+                    text, needle, single_character_name=single_character_name
+                )
+            )
+            self._located[key] = found
+        return found
 
     def claimed_by_mention(
         self,
@@ -1392,12 +1545,26 @@ class _OccurrenceModel:
         index = self._own.get(surface)
         if index is None:
             forms = _candidate_forms(candidates, self._direction)
-            finder = _target_occurrences(candidates, self._direction, forms)
+            finder = _target_occurrences(
+                candidates, self._direction, forms, find=self._find
+            )
             index = _ContainmentIndex(
                 span for form in forms for span in finder(self._target, form)
             )
             self._own[surface] = index
         return index
+
+    def qualified(
+        self,
+        candidates: Sequence[ReviewCandidate],
+        forms: Sequence[str],
+        form: str,
+    ) -> list[tuple[int, int]]:
+        """Qualified occurrences of ``form`` under a mention's candidates."""
+        finder = _target_occurrences(
+            candidates, self._direction, forms, find=self._find
+        )
+        return finder(self._target, form)
 
     def occurrences(
         self,
@@ -1406,7 +1573,9 @@ class _OccurrenceModel:
         forms: tuple[str, ...],
     ) -> Callable[[str, str], list[tuple[int, int]]]:
         """Available occurrences of one of ``forms`` for a mention of surface."""
-        qualified = _target_occurrences(candidates, self._direction, forms)
+        qualified = _target_occurrences(
+            candidates, self._direction, forms, find=self._find
+        )
 
         def available(text: str, form: str) -> list[tuple[int, int]]:
             if text is not self._target:
@@ -1932,7 +2101,7 @@ def _judge_mention_v2(
             return finding(VERDICT_NEEDS_REVIEW)
         qualified_spans = [
             span
-            for span in _target_occurrences(candidates, direction, forms)(target, chosen_form)
+            for span in occurrence_model.qualified(candidates, forms, chosen_form)
             if lo <= span[0] and span[1] <= hi
         ]
         if qualified_spans:
@@ -2165,10 +2334,7 @@ def _review_pair_v2(
     )
     mentions = review_index.collect_mentions(
         source,
-        eligible=lambda start, end, surface, entries: (
-            _v2_one_character_eligible(source, start, end, surface, entries)
-            and not crosses_cjk_word_boundary(source, start, end)
-        ),
+        apply_v2_gates=True,
         # The English side of an en->zh review is the source, so that is where
         # a plural English term must still be recognized. The zh->en source is
         # Chinese and its plural gap is on the target side instead.

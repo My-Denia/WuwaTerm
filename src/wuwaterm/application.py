@@ -1650,9 +1650,11 @@ def check_structure(
     Stateless and deterministic: nothing is stored, nothing is sent anywhere.
     Adapters enforce the request limits above before calling this.
     """
+    reports = _structural_checks.check_segments_batch(
+        [(segment.source, segment.target) for segment in segments]
+    )
     results: list[StructureCheckResult] = []
-    for index, segment in enumerate(segments):
-        report = _structural_checks.check_segment_structure(segment.source, segment.target)
+    for index, (segment, report) in enumerate(zip(segments, reports, strict=True)):
         kept = report.findings[:STRUCTURE_CHECK_MAX_FINDINGS]
         results.append(
             StructureCheckResult(
@@ -1977,9 +1979,11 @@ def select_review_targets(
     the terms once no matter how many segments it is given.
     """
     reviewer = _review_v2_from_snapshot(_SnapshotOnce(service))
+    reports = _structural_checks.check_segments_batch(
+        [(segment.source, segment.target) for segment in segments]
+    )
     targets: list[ReviewTarget] = []
-    for index, segment in enumerate(segments):
-        report = _structural_checks.check_segment_structure(segment.source, segment.target)
+    for index, (segment, report) in enumerate(zip(segments, reports, strict=True)):
         base = reviewer(segment.source, segment.target, direction)
         plan = _evaluate_targeted_triggers(
             SemanticReviewJob(

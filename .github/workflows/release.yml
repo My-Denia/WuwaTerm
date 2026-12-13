@@ -276,11 +276,239 @@ jobs:
       source_commit: ${{ needs.preflight.outputs.source_commit }}
       upload_package: true
 
+  # Native wheels, built only by maturin on the official hosted runners.
+  # The linux cp311 wheel is built through deploy/Dockerfile's kernel-wheel
+  # stage so its glibc matches the runtime image exactly; the image jobs
+  # below reuse that one verified wheel instead of compiling Rust again.
+  # The cp312 linux and windows wheels are release assets only.
+  native-wheels:
+    name: native wheels (${{ matrix.label }})
+    if: github.event_name != 'release'
+    needs: preflight
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-cp311
+            os: ubuntu-latest
+            python-version: "3.11"
+            builder: docker
+            artifact: native-wheel-linux-cp311
+          - label: linux-cp312
+            os: ubuntu-latest
+            python-version: "3.12"
+            builder: maturin
+            artifact: native-wheel-linux-cp312
+          - label: windows-cp312
+            os: windows-latest
+            python-version: "3.12"
+            builder: maturin
+            artifact: native-wheel-windows-cp312
+    steps:
+      # Toolchain setup and installs run BEFORE the candidate checkout:
+      # a poisonable (cache-writing) step must never follow the privileged
+      # checkout of the release source on a default-branch context
+      # (CodeQL actions/cache-poisoning). No step here enables a shared
+      # cache (`cache:` inputs stay unset; there is no cargo/pip cache).
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install maturin
+        if: matrix.builder == 'maturin'
+        run: python -m pip install --upgrade pip "maturin==1.16.0"
+      - name: Set up Rust (Windows)
+        if: matrix.builder == 'maturin' && matrix.os == 'windows-latest'
+        uses: dtolnay/rust-toolchain@1.98.1
+      - uses: docker/setup-buildx-action@v4
+        if: matrix.builder == 'docker'
+      # Trusted control checkout first (never the tainted release source:
+      # that is CodeQL's cache-poisoning source), then the shell step below
+      # verifies and detaches to the exact release source, as preflight does.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Build wheel in the runtime image environment
+        if: matrix.builder == 'docker'
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --file deploy/Dockerfile \
+            --target kernel-wheel \
+            --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
+            --output "type=local,dest=dist-native" \
+            .
+          ls -l dist-native/wheels
+      - name: Build wheel with maturin
+        if: matrix.builder == 'maturin'
+        shell: bash
+        env:
+          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          maturin build --locked --release \
+            --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter python --out dist-native
+          ls -l dist-native
+      - name: Install, verify, and checksum the wheel
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          # The docker leg's wheel lands in dist-native/wheels/; flatten it
+          # into dist-native/ so every leg uploads a flat artifact root
+          # (wheel + .sha256 sidecar) that downstream jobs download as-is.
+          if [ -d dist-native/wheels ]; then
+            mv dist-native/wheels/*.whl dist-native/
+            rmdir dist-native/wheels
+          fi
+          wheels=(dist-native/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install --force-reinstall "${wheels[0]}"
+          python - <<'PY'
+          import os
+          import _wuwaterm_text_kernel as kernel
+          assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          print("native wheel imports, SOURCE_COMMIT ok")
+          PY
+          wheel_name="$(basename "${wheels[0]}")"
+          (cd dist-native && sha256sum "$wheel_name" > "$wheel_name.sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist-native/*.whl
+            dist-native/*.sha256
+          if-no-files-found: error
+
+  wasm-bundle:
+    name: wasm bundle
+    if: github.event_name != 'release'
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # As in native-wheels: setup installs before the candidate checkout,
+      # and no shared cache is enabled anywhere in this job.
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Add wasm32-unknown-unknown target
+        run: rustup target add wasm32-unknown-unknown
+      # Trusted control checkout first, then verify + detach to the exact
+      # release source (same shape as native-wheels and preflight).
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Build WASM release module
+        working-directory: crates
+        run: cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
+      - name: Verify WASM contracts in Node.js
+        run: node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs
+      - name: Package the versioned wasm bundle
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          bundle="wuwaterm-text-kernel-wasm-$VERSION"
+          mkdir -p "dist-wasm/$bundle"
+          cp crates/target/wasm32-unknown-unknown/release/wuwaterm_text_kernel_wasm.wasm \
+            crates/wuwaterm-text-kernel-wasm/js/index.mjs \
+            crates/wuwaterm-text-kernel-wasm/js/index.d.mts \
+            "dist-wasm/$bundle/"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import tomllib
+          from pathlib import Path
+
+          bundle = Path("dist-wasm") / f"wuwaterm-text-kernel-wasm-{os.environ['VERSION']}"
+          with open("crates/Cargo.toml", "rb") as handle:
+              kernel_version = tomllib.load(handle)["workspace"]["package"]["version"]
+          files = []
+          for path in sorted(bundle.iterdir()):
+              data = path.read_bytes()
+              files.append({
+                  "name": path.name,
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "size": len(data),
+              })
+          manifest = {
+              "name": "wuwaterm-text-kernel-wasm",
+              "version": os.environ["VERSION"],
+              "kernel_version": kernel_version,
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "target": "wasm32-unknown-unknown",
+              "files": files,
+          }
+          (bundle / "manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2, sort_keys=True))
+          PY
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime='1970-01-01 00:00:00 UTC' -I 'gzip -n' \
+            -cf "dist-wasm/$bundle.tar.gz" -C dist-wasm "$bundle"
+          (cd dist-wasm && sha256sum "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
+          tar -tzf "dist-wasm/$bundle.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasm-bundle
+          path: |
+            dist-wasm/*.tar.gz
+            dist-wasm/*.sha256
+          if-no-files-found: error
+
   # Build locally first; write permission belongs only to push-images.
   images:
     name: container images (runtime + builder)
     if: github.event_name != 'release'
-    needs: preflight
+    needs: [preflight, native-wheels]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -292,6 +520,18 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.source_commit }}
       - uses: docker/setup-buildx-action@v4
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-linux-cp311
+          path: prebuilt-wheel
+      - name: Verify the prebuilt kernel wheel
+        run: |
+          set -euo pipefail
+          cd prebuilt-wheel
+          ls -l
+          sha256sum -c *.sha256
+          mkdir -p "$RUNNER_TEMP/prebuilt/wheels"
+          cp ./*.whl "$RUNNER_TEMP/prebuilt/wheels/"
       - name: Build both image targets
         id: build
         env:
@@ -310,17 +550,25 @@ jobs:
           output_flag=--load
 
           # The build labels and Dockerfile revision use the same source commit.
+          # The runtime target reuses the sha256-verified cp311 wheel from
+          # native-wheels by overriding the kernel-wheel stage; a plain build
+          # without that context still compiles the wheel from source.
           build_one() {
             target="$1"
             image="$2"
             metafile="$3"
             tag_args=()
+            context_args=()
+            if [ "$target" = "runtime" ]; then
+              context_args+=(--build-context "kernel-wheel=${RUNNER_TEMP}/prebuilt")
+            fi
             for t in "${tag_values[@]}"; do
               tag_args+=(--tag "$image:$t")
             done
             docker buildx build \
               --file deploy/Dockerfile \
               --target "$target" \
+              "${context_args[@]}" \
               --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
               --label "org.opencontainers.image.source=https://github.com/My-Denia/wuwa-translate-bot" \
               --label "org.opencontainers.image.version=$VERSION" \
@@ -357,7 +605,7 @@ jobs:
   # leave release-looking tags on the registry.
   push-images:
     name: push the container images
-    needs: [preflight, python-package, images]
+    needs: [preflight, python-package, native-wheels, images]
     if: github.event_name == 'workflow_dispatch' && needs.preflight.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:
@@ -371,6 +619,18 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.source_commit }}
       - uses: docker/setup-buildx-action@v4
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-linux-cp311
+          path: prebuilt-wheel
+      - name: Verify the prebuilt kernel wheel
+        run: |
+          set -euo pipefail
+          cd prebuilt-wheel
+          ls -l
+          sha256sum -c *.sha256
+          mkdir -p "$RUNNER_TEMP/prebuilt/wheels"
+          cp ./*.whl "$RUNNER_TEMP/prebuilt/wheels/"
       - name: The tag must still be absent, checked here and not only in preflight
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -409,18 +669,25 @@ jobs:
           tag_values=("sha-$short")
           tag_list="$(IFS=,; echo "${tag_values[*]}")"
 
-          # Same labels, same build arg, same commit as the build job above.
+          # Same labels, same build arg, same commit as the build job above,
+          # and for the runtime target the same sha256-verified prebuilt
+          # kernel wheel, so Rust is compiled once per release run.
           push_one() {
             target="$1"
             image="$2"
             metafile="$3"
             tag_args=()
+            context_args=()
+            if [ "$target" = "runtime" ]; then
+              context_args+=(--build-context "kernel-wheel=${RUNNER_TEMP}/prebuilt")
+            fi
             for t in "${tag_values[@]}"; do
               tag_args+=(--tag "$image:$t")
             done
             docker buildx build \
               --file deploy/Dockerfile \
               --target "$target" \
+              "${context_args[@]}" \
               --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
               --label "org.opencontainers.image.source=https://github.com/My-Denia/wuwa-translate-bot" \
               --label "org.opencontainers.image.version=$VERSION" \
@@ -459,7 +726,7 @@ jobs:
 
   assemble:
     name: checksums and release manifest
-    needs: [preflight, python-package, images, push-images]
+    needs: [preflight, python-package, native-wheels, wasm-bundle, images, push-images]
     # push-images is SKIPPED in every dry run, and a skipped need would
     # otherwise skip this job too. Success of everything that did run is still
     # required: failure() covers any failed ancestor.
@@ -475,13 +742,41 @@ jobs:
         with:
           name: python-package
           path: staging
-      - name: Checksums over the two downloadable build outputs
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-linux-cp311
+          path: native/linux-cp311
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-linux-cp312
+          path: native/linux-cp312
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-windows-cp312
+          path: native/windows-cp312
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasm-bundle
+          path: native/wasm
+      - name: Verify native wheels and wasm bundle, stage release assets
+        run: |
+          set -euo pipefail
+          for d in native/linux-cp311 native/linux-cp312 native/windows-cp312 native/wasm; do
+            echo "== $d"
+            ls -l "$d"
+            (cd "$d" && sha256sum -c *.sha256)
+          done
+          cp native/linux-cp311/*.whl native/linux-cp312/*.whl native/windows-cp312/*.whl staging/
+          cp native/wasm/*.tar.gz staging/
+          ls -l staging
+      - name: Checksums over the six downloadable build outputs
         working-directory: staging
         run: |
           set -euo pipefail
           ls -l
           # Bare filenames only, so `sha256sum -c SHA256SUMS` works from the
-          # directory the assets are downloaded into.
+          # directory the assets are downloaded into. The globs cover the
+          # python package, the three native wheels and the wasm bundle.
           sha256sum *.whl *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -523,6 +818,18 @@ jobs:
               return [t for t in (value or "").split(",") if t]
 
 
+          payload = {}
+          sums_path = Path("staging/SHA256SUMS")
+          if sums_path.is_file():
+              for line in sums_path.read_text(encoding="utf-8").splitlines():
+                  parts = line.split()
+                  if len(parts) == 2:
+                      payload[parts[1].lstrip("*")] = parts[0]
+          wasm = sorted(
+              name
+              for name in payload
+              if name.startswith("wuwaterm-text-kernel-wasm-") and name.endswith(".tar.gz")
+          )
           manifest = {
               "tag": os.environ["TAG"],
               "version": os.environ["VERSION"],
@@ -541,6 +848,15 @@ jobs:
                       "digest": digest(os.environ.get("BUILDER_DIGEST")),
                   },
               },
+              "assets": [
+                  {"name": name, "sha256": payload[name]} for name in sorted(payload)
+              ],
+              "native_wheels": sorted(
+                  name for name in payload if name.startswith("wuwaterm_text_kernel-")
+              ),
+              "wasm_bundle": (
+                  wasm[0] if len(wasm) == 1 else None
+              ),
               "data": {
                   "profile": os.environ["DATA_PROFILE"],
                   "repo": os.environ["DATA_REPO"],
@@ -554,16 +870,29 @@ jobs:
           Path("staging/release-manifest.json").write_text(text, encoding="utf-8")
           print(text)
           PY
-      - name: The staged set is exactly the four release assets and verifies
+      - name: The staged set is exactly the eight release assets and verifies
         working-directory: staging
         run: |
           set -euo pipefail
-          count="$(ls -1 | wc -l)"
           ls -1
-          if [ "$count" -ne 4 ]; then
-            echo "expected exactly 4 staged assets, found $count" >&2
-            exit 1
-          fi
+          # Exactly the SHA256SUMS payloads plus SHA256SUMS and the manifest:
+          # the python package outputs, the native wheels and the wasm bundle.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          files = {p.name for p in Path(".").iterdir() if p.is_file()}
+          payload = set()
+          for line in Path("SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              parts = line.split()
+              if len(parts) != 2:
+                  raise SystemExit(f"bad SHA256SUMS line: {line!r}")
+              payload.add(parts[1].lstrip("*"))
+          expected = payload | {"SHA256SUMS", "release-manifest.json"}
+          if files != expected:
+              raise SystemExit(f"staged set {sorted(files)} != expected {sorted(expected)}")
+          if len(payload) != 6:
+              raise SystemExit(f"expected 6 payloads in SHA256SUMS, found {len(payload)}")
+          PY
           sha256sum -c SHA256SUMS
       - name: Publish the manifest and checksums to the run summary
         working-directory: staging
@@ -617,6 +946,8 @@ jobs:
           test "$(jq -r .dry_run staging/release-manifest.json)" = "false"
           test "$(jq -r .images.runtime.digest staging/release-manifest.json)" != "null"
           test "$(jq -r .images.builder.digest staging/release-manifest.json)" != "null"
+          test "$(jq -r '.native_wheels | length' staging/release-manifest.json)" = "3"
+          test "$(jq -r .wasm_bundle staging/release-manifest.json)" != "null"
           (cd staging && sha256sum -c SHA256SUMS)
       - name: Generate the release notes
         env:
@@ -655,8 +986,25 @@ jobs:
               raise SystemExit(f"the '## {version}' section of CHANGELOG.md is empty; stop")
 
           assets = sorted(p.name for p in staging.iterdir() if p.is_file())
-          if len(assets) != 4:
-              raise SystemExit(f"expected 4 release assets, found {len(assets)}: {assets}")
+          payload = {}
+          for line in (staging / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              digest, name = line.split()
+              payload[name.lstrip("*")] = digest
+          expected_assets = sorted(set(payload) | {"SHA256SUMS", "release-manifest.json"})
+          if assets != expected_assets:
+              raise SystemExit(f"staged assets {assets} != SHA256SUMS payloads plus checksums and manifest")
+          native_wheels = [
+              a for a in assets if a.startswith("wuwaterm_text_kernel-") and a.endswith(".whl")
+          ]
+          wasm_bundles = [
+              a
+              for a in assets
+              if a.startswith("wuwaterm-text-kernel-wasm-") and a.endswith(".tar.gz")
+          ]
+          if len(native_wheels) != 3 or len(wasm_bundles) != 1:
+              raise SystemExit(
+                  f"expected 3 native wheels and 1 wasm bundle, found {native_wheels} {wasm_bundles}"
+              )
 
           def image_line(key):
               image = images[key]
@@ -686,6 +1034,8 @@ jobs:
               "- `python -m build`, `python -m twine check --strict dist/*`",
               "- `python scripts/check_package_artifacts.py dist/*.whl dist/*.tar.gz`",
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
+              "- maturin-built native wheels for Linux (cp311/cp312) and Windows (cp312), each import-checked with its embedded SOURCE_COMMIT",
+              "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
               "### Privacy And LLM",
@@ -698,11 +1048,15 @@ jobs:
               "",
               "### Assets",
               "",
-              "This release attaches four files:",
+              f"This release attaches {len(assets)} files:",
               "",
           ]
           lines += [f"- `{name}`" for name in assets]
           lines += [
+              "",
+              "The native wheels (`wuwaterm_text_kernel-*`) install the optional Rust",
+              "text kernel for Python; the wasm bundle carries the same kernel for",
+              "web consumers with its ESM wrapper and a manifest JSON.",
               "",
               "Verify the downloads with `sha256sum -c SHA256SUMS`.",
               "`release-manifest.json` records the source commit, the server version,",
@@ -722,8 +1076,9 @@ jobs:
               "",
               "### Distribution Boundary",
               "",
-              "This release distributes source code, Python package artifacts and",
-              "container images. It does not distribute",
+              "This release distributes source code, Python package artifacts",
+              "(including maturin-built native kernel wheels), the wasm text-kernel",
+              "bundle and container images. It does not distribute",
               "generated SQLite databases, generated TextMap files, or Wuthering Waves",
               "game data. The MIT license covers this project's source code only, not",
               "Wuthering Waves game data or in-game terminology.",
@@ -774,8 +1129,8 @@ jobs:
           set -euo pipefail
           count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
           gh release view "$TAG" --json isDraft,tagName,targetCommitish,assets
-          if [ "$count" -ne 4 ]; then
-            echo "the draft carries $count assets, expected 4" >&2
+          if [ "$count" -ne 8 ]; then
+            echo "the draft carries $count assets, expected 8" >&2
             exit 1
           fi
           {
