@@ -208,11 +208,13 @@ def _scoped_llm_env(*, base_url: str, api_key: str, model: str):
 
 @contextmanager
 def _scoped_env(name: str, value: str | None):
-    prev = os.environ.get(name)
+    # No value means "keep whatever the caller already set" (for example a
+    # thinking mode exported before the run), never "unset it".
     if value is None:
-        os.environ.pop(name, None)
-    else:
-        os.environ[name] = value
+        yield
+        return
+    prev = os.environ.get(name)
+    os.environ[name] = value
     try:
         yield
     finally:

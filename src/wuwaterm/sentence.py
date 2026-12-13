@@ -63,7 +63,7 @@ from .lookup import (
 from .models import TermEntry
 from .normalize import normalize_prose_text, normalize_text
 from .protected_text import ProtectedText, ProtectedTextIntegrityError
-from .review import review_pair as _review_pair
+from .review import ReviewRequestError, review_pair as _review_pair
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     STRUCTURE_RULES,
@@ -1173,6 +1173,27 @@ class SentenceTranslator:
                     raise
                 restored = repaired
             regrouped = self._regroup_answer(prepared, restored)
+            # Paragraph repair runs first: it has the exact source layout and
+            # would otherwise lose the segment's only corrective call to a
+            # retry that cannot see the paragraph count.
+            if context is not None:
+                repaired = await self._repaired_paragraph_translation(
+                    locked,
+                    prepared,
+                    regrouped,
+                    to_chinese=to_chinese,
+                    context=context,
+                    before_llm_call=before_llm_call,
+                    thinking_mode=thinking_mode,
+                    policy=policy,
+                    budget=budget,
+                    execution_budget=op_budget,
+                    domain_knowledge_candidates=kb_candidates,
+                    knowledge_revision=kb_revision,
+                    **request_cfg_kwargs,
+                )
+                if repaired is not None:
+                    regrouped = repaired
             verified = await self._post_verified_translation(
                 prepared,
                 regrouped,
@@ -1183,26 +1204,7 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 **request_cfg_kwargs,
             )
-            if verified is not None:
-                regrouped = verified
-            if context is None:
-                return regrouped
-            repaired = await self._repaired_paragraph_translation(
-                locked,
-                prepared,
-                regrouped,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=op_budget,
-                domain_knowledge_candidates=kb_candidates,
-                knowledge_revision=kb_revision,
-                **request_cfg_kwargs,
-            )
-            return regrouped if repaired is None else repaired
+            return regrouped if verified is None else verified
         except LLMTranslationError as exc:
             if propagate_errors:
                 raise
@@ -1324,13 +1326,19 @@ class SentenceTranslator:
             finding.rule_id
             for finding in check_segment_structure(source, target).findings
         ]
-        report = _review_pair(
-            self.service,
-            source,
-            target,
-            "zh" if to_chinese else "en",
-            review_version="review-v2",
-        )
+        try:
+            report = _review_pair(
+                self.service,
+                source,
+                target,
+                "zh" if to_chinese else "en",
+                review_version="review-v2",
+            )
+        except ReviewRequestError:
+            # A pair the reviewer refuses (too many scalars, a lone surrogate)
+            # is not a translation defect: keep the structure findings and skip
+            # term review rather than fail an otherwise valid answer.
+            return tuple(dict.fromkeys(defects))
         for finding in report.findings:
             if finding.verdict != "needs_review":
                 continue
@@ -1340,6 +1348,18 @@ class SentenceTranslator:
                 continue
             key = surface.casefold()
             stem = _surface_stem(surface)
+            official_targets = tuple(
+                dict.fromkeys(
+                    value
+                    for candidate in finding.candidates
+                    if (value := (candidate.zh if to_chinese else candidate.en))
+                )
+            )
+            official_note = (
+                f" (official: {', '.join(official_targets)})"
+                if official_targets
+                else ""
+            )
             if to_chinese and (
                 key in _POST_VERIFY_MULTI_SENSE_WORDS
                 or stem in _POST_VERIFY_MULTI_SENSE_WORDS
@@ -1347,21 +1367,18 @@ class SentenceTranslator:
                 if _has_en_zh_game_context(source, surface) and _contains_latin_word(
                     target, surface
                 ):
-                    defects.append(f"untranslated game term {surface}")
+                    defects.append(
+                        f"untranslated game term {surface}{official_note}"
+                    )
                 continue
             if (
                 key in _POST_VERIFY_ORDINARY_SURFACES
                 or stem in _POST_VERIFY_ORDINARY_SURFACES
             ):
                 continue
-            if any(
-                _contains_term(
-                    candidate.zh if to_chinese else candidate.en, target
-                )
-                for candidate in finding.candidates
-            ):
+            if any(_contains_term(value, target) for value in official_targets):
                 continue
-            defects.append(f"missing official term {surface}")
+            defects.append(f"missing official term {surface}{official_note}")
         return tuple(dict.fromkeys(defects))
 
     async def _post_verified_translation(

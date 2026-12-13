@@ -57,8 +57,8 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
     assert len(payloads) == 2
     before, after = payloads
     if to_chinese and not html_mode:
-        assert "Placeholder tokens are mandatory protocol syntax" in after["messages"][0]["content"]
-        assert "Placeholder tokens are mandatory protocol syntax" not in before["messages"][0]["content"]
+        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" in after["messages"][0]["content"]
+        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" not in before["messages"][0]["content"]
         assert after["messages"][1:] == before["messages"][1:]
     else:
         assert after == before
@@ -98,11 +98,9 @@ def test_protocol_candidate_is_explicit_and_plain_en_zh_only(
     if opt_in and to_chinese and not html_mode:
         expected = before["messages"][0]["content"].replace(
             "Keep all placeholders exactly unchanged. ",
-            "Placeholder tokens are mandatory protocol syntax, not natural-language output. "
-            "Copy every placeholder byte-for-byte exactly once even though all other output "
-            "must be Simplified Chinese. Never replace a placeholder with the official term "
-            "shown under Locked terms; the server validates and restores official terms after "
-            "your response.\n",
+            "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax: copy each "
+            "exactly once, byte-for-byte, even inside parentheses or formulas; never "
+            "replace one with the term listed below.\n",
         )
         assert after["messages"][0]["content"] == expected
         assert after["messages"][1:] == before["messages"][1:]
@@ -184,8 +182,8 @@ def test_public_translation_entries_preserve_default_payloads(
     assert len(payloads) == 2
     before, after = payloads
     if to_chinese and not html_mode:
-        assert "Placeholder tokens are mandatory protocol syntax" in after["messages"][0]["content"]
-        assert "Placeholder tokens are mandatory protocol syntax" not in before["messages"][0]["content"]
+        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" in after["messages"][0]["content"]
+        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" not in before["messages"][0]["content"]
         assert after["messages"][1:] == before["messages"][1:]
     else:
         assert after == before

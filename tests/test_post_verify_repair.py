@@ -110,17 +110,29 @@ def test_real_defect_triggers_one_repair_and_keeps_the_improved_answer(tmp_path)
 
 
 def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
-    # The draft has two defects (a lost number, a missing official term); the
-    # retry fixes the term but invents a number, so it is a new Layer-1 error
-    # even though the count went down. The draft stays.
+    # The draft loses a number and an official term; the retry fixes both but
+    # invents a template field. The defect count strictly drops, so only the
+    # new Layer-1 error can reject it. The draft stays.
+    source = "Jinhsi dealt 350 damage to Ciaccona."
+    draft = "今汐造成了伤害。"
+    retry = "今汐对夏空造成了 350 点伤害{0}。"
     translator, calls = _translator(
         tmp_path,
         (_record("今汐", "Jinhsi"), _record("夏空", "Ciaccona")),
-        ("今汐造成了伤害。", "今汐造成了 999 点伤害。"),
+        (draft, retry),
     )
 
-    assert _translate(translator, "Jinhsi dealt 350 damage to Ciaccona.") == "今汐造成了伤害。"
+    baseline = translator._deterministic_translation_defects(source, draft, to_chinese=True)
+    after = translator._deterministic_translation_defects(source, retry, to_chinese=True)
+    assert len(after) < len(baseline)
+    assert set(after) - set(baseline)
+
+    assert _translate(translator, source) == draft
     assert len(calls) == 2
+    # The corrective call carries no reference table, so the defect line has to
+    # name the official target itself.
+    repair_system = calls[1]["messages"][0]["content"]
+    assert "official: 夏空" in repair_system
 
 
 def test_segment_spends_at_most_two_llm_calls(tmp_path):
@@ -146,4 +158,22 @@ def test_disabled_flag_keeps_the_single_call_path(tmp_path):
     )
 
     assert _translate(translator, "The Resonator Jinhsi appears.") == "共鸣者出现了。"
+    assert len(calls) == 1
+
+
+def test_review_request_error_skips_term_review_without_failing(tmp_path, monkeypatch):
+    # A pair the reviewer refuses (too many scalars, a lone surrogate) must not
+    # turn a valid answer into an exception: structure findings still count,
+    # term review is simply skipped.
+    import wuwaterm.sentence as sentence_module
+
+    translator, calls = _translator(
+        tmp_path, (_record("今汐", "Jinhsi"),), ("今汐出现了。",)
+    )
+
+    def refuse(*_args, **_kwargs):
+        raise sentence_module.ReviewRequestError("too_many_scalars")
+
+    monkeypatch.setattr(sentence_module, "_review_pair", refuse)
+    assert _translate(translator, "Jinhsi appears.") == "今汐出现了。"
     assert len(calls) == 1

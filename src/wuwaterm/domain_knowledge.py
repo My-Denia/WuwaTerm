@@ -1425,6 +1425,10 @@ def prepare_prompt_domain_knowledge_candidates(
             continue
         if is_rejected_lowercase_single_latin_candidate("", candidate):
             continue
+        # Same exact-only rule as the text path: a soft prompt candidate that is
+        # not an exact surface/alias hit is noise even without segment text.
+        if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
+            continue
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
         en_norm = normalize_text(candidate.en)

@@ -479,7 +479,9 @@ def validated_reference_ranges(
     return payload
 
 
-def _snap_out_of_markup(text: str, pos: int, *, forward: bool, bound: int) -> int:
+def _snap_out_of_markup(
+    text: str, pos: int, *, forward: bool, lower_bound: int, upper_bound: int
+) -> int:
     """Move a snippet edge out of an inline tag or template field.
 
     A radius cut that lands inside ``<color=#FFD700>`` or ``{0}`` hands the
@@ -487,14 +489,11 @@ def _snap_out_of_markup(text: str, pos: int, *, forward: bool, bound: int) -> in
     from its answer. Snapping to the token edge on the same side keeps the
     snippet markup-balanced.
     """
-    for match in _INLINE_MARKUP_RE.finditer(text):
-        if match.start() >= pos and not forward:
+    for match in _INLINE_MARKUP_RE.finditer(text, lower_bound, upper_bound):
+        if match.start() >= pos:
             break
         if match.start() < pos < match.end():
-            snapped = match.end() if forward else match.start()
-            if forward:
-                return min(snapped, bound)
-            return max(snapped, bound)
+            return match.end() if forward else match.start()
     return pos
 
 
@@ -530,8 +529,12 @@ def _local_context_snippet(
 
     lo = left_bound if radius is None else max(left_bound, start - radius)
     hi = right_bound if radius is None else min(right_bound, end + radius)
-    lo = _snap_out_of_markup(text, lo, forward=False, bound=left_bound)
-    hi = _snap_out_of_markup(text, hi, forward=True, bound=right_bound)
+    lo = _snap_out_of_markup(
+        text, lo, forward=False, lower_bound=left_bound, upper_bound=right_bound
+    )
+    hi = _snap_out_of_markup(
+        text, hi, forward=True, lower_bound=left_bound, upper_bound=right_bound
+    )
     left = text[lo:start].replace("\n", " ")
     right = text[end:hi].replace("\n", " ")
     return f"{left}「{text[start:end]}」{right}".strip()

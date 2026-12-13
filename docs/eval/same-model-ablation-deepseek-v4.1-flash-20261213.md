@@ -20,7 +20,7 @@ WuwaTerm request, not in the model.
 | Model | `deepseek-v4.1-flash` (OpenAI-compatible `/chat/completions`, `temperature=0`) |
 | Native kernel | `wuwaterm_text_kernel 0.1.0` (`cp311-abi3` manylinux wheel from the `v0.22.0` release) |
 | Request budget & seed | `--max-requests 110 --seed 20261213`; each group made exactly `48` HTTP requests, `48/48` HTTP `200`, no retries |
-| Direct baseline | Reused from `G0` ([#500](same-model-deepseek-v4.1-flash-20261213.md)): no Direct arm was re-run, so the reference prompt is `3,790` and the reference completion is `13,263` |
+| Direct baseline | Reused from `G0` ([#500](same-model-deepseek-v4.1-flash-20261213.md)): no Direct arm was re-run. The reference prompt is Direct (`3,790`); the reference completion is the `G0` WuwaTerm default (`13,263`). Direct completion was `6,983` (total `10,773`, against `G4`'s `11,905` = `1.11x`) |
 
 Each group is a full 48-sample pass of the WuwaTerm arm:
 
@@ -52,7 +52,7 @@ attempted, 46 succeeded). `G1`–`G4` are complete 48/48 passes.
 
 | Config | Prompt | Completion (reasoning) | Total | E2E p50/p95 (ms) | `en->zh` p95 | `zh->en` p95 | Expected terms | Structure | Forbidden | Failed | `review-v2` accuracy |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `G0` (PR #500) | `19,312` | `13,263` (`11,430`) | `32,575` | `1,951.9 / 10,869.9` | `21,360.5` | `1,986.6` | `115/120` (`95.83%`) | `46/48` | `0/14` | `2` | `96.15%` |
+| `G0` (PR #500) | `19,312` | `13,263` (`11,430`) | `32,575` | `1,951.9 / 10,869.9` | `21,360.5` | `1,970.4` | `115/120` (`95.83%`) | `46/48` | `0/14` | `2` | `96.15%` |
 | `G1` | `12,796` | `13,895` (`12,014`) | `26,691` | `2,463.1 / 10,917.6` | `13,928.2` | `1,879.8` | `120/120` (`100.00%`) | `48/48` | `0/14` | `0` | `96.30%` |
 | `G2` | `11,175` | `9,884` (`8,528`) | `21,059` | `2,695.1 / 6,336.5` | `7,280.7` | `2,366.0` | `120/120` (`100.00%`) | `48/48` | `0/14` | `0` | `96.30%` |
 | `G3` | `11,175` | `7,920` (`6,573`) | `19,095` | `2,002.5 / 5,758.7` | `7,136.8` | `1,855.3` | `120/120` (`100.00%`) | `48/48` | `0/14` | `0` | `96.30%` |

@@ -1744,6 +1744,19 @@ def coerce_term_reference(
     return TermReference(*ref)
 
 
+def _renderable_kb_candidates(
+    selected: Sequence[DomainKnowledgeCandidate], *, to_chinese: bool
+) -> tuple[DomainKnowledgeCandidate, ...]:
+    """Keep only candidates the compact KB block can actually render."""
+    return tuple(
+        candidate
+        for candidate in selected
+        if candidate.source_surface
+        and (candidate.zh if to_chinese else candidate.en)
+        and candidate.source_surface != (candidate.zh if to_chinese else candidate.en)
+    )
+
+
 def _format_selected_domain_knowledge_block(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
@@ -1756,15 +1769,10 @@ def _format_selected_domain_knowledge_block(
     entities share a surface. The full candidate shape still reaches the wire
     through ``PromptReferenceRecord``; only the prompt text is compact.
     """
-    if not selected:
-        return ""
     targets: dict[str, list[str]] = {}
-    for candidate in selected:
+    for candidate in _renderable_kb_candidates(selected, to_chinese=to_chinese):
         target = candidate.zh if to_chinese else candidate.en
-        source = candidate.source_surface
-        if not source or not target or source == target:
-            continue
-        bucket = targets.setdefault(source, [])
+        bucket = targets.setdefault(candidate.source_surface, [])
         if target not in bucket:
             bucket.append(target)
     if not targets:
@@ -2184,6 +2192,11 @@ def build_translation_prompt(
         if merged_kb
         else ()
     )
+    # One source of truth for what actually renders: a candidate with no
+    # target, or whose target is its own source, is dropped here and therefore
+    # from the prompt, from ``prompt_references.items`` and from the recorded
+    # knowledge revision alike.
+    renderable_kb = _renderable_kb_candidates(selected_kb, to_chinese=plan.to_chinese)
     if plan.context is not None:
         system_content += render_context_instruction(
             plan.context,
@@ -2192,11 +2205,11 @@ def build_translation_prompt(
             official_surfaces=official_surfaces,
             source_text=plan.prepared_text,
             locked_surfaces=locked_source_surfaces,
-            preselected_domain_knowledge_candidates=selected_kb,
+            preselected_domain_knowledge_candidates=renderable_kb,
         )
-    elif selected_kb:
+    elif renderable_kb:
         kb_block = _format_selected_domain_knowledge_block(
-            selected_kb,
+            renderable_kb,
             to_chinese=plan.to_chinese,
             templates=templates,
         )
@@ -2227,14 +2240,14 @@ def build_translation_prompt(
                 trust_tier=cand.trust_tier, retrieval_channel=cand.retrieval_channel,
                 gloss=cand.context_gloss or None,
             )
-            for cand in selected_kb
+            for cand in renderable_kb
         ),
     ]
 
     effective_kb_revision: str | None = None
     if (
         plan.knowledge_revision is not None
-        and selected_kb
+        and renderable_kb
         and plan.domain_knowledge_candidates
     ):
         retrieved_keys = {
@@ -2243,7 +2256,7 @@ def build_translation_prompt(
         }
         if any(
             _kb_candidate_identity(candidate) in retrieved_keys
-            for candidate in selected_kb
+            for candidate in renderable_kb
         ):
             effective_kb_revision = plan.knowledge_revision
 

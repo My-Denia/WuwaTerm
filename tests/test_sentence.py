@@ -525,8 +525,8 @@ def test_chinese_source_terms_reach_the_model_as_contextual_references(monkeypat
     assert result == answer
     sent, system = payload["messages"][1]["content"], payload["messages"][0]["content"]
     assert "共鸣者" in sent and "__WUWA_TERM_" not in sent
-    assert "Dictionary term references:" in system and "共鸣者 = Resonator (core_term)" in system
-    assert "Resonators, Echoes, a Resonator, the Echo" in system
+    assert "Dictionary term references:" in system and "共鸣者 = Resonator" in system
+    assert "Resonators, the Echo" in system
 
 
 def test_capitalized_encore_reaches_the_model_as_a_visible_reference(monkeypatch, sample_db):
@@ -534,7 +534,7 @@ def test_capitalized_encore_reaches_the_model_as_a_visible_reference(monkeypatch
     answer = "安可微笑着，人群高喊返场。返场！他们喊道。"
     result, payload = _reference_payload(monkeypatch, sample_db, source, answer, to_chinese=True)
     assert result == answer and payload["messages"][1]["content"] == source
-    assert payload["messages"][0]["content"].count("Encore = 安可 (resonator)") == 1
+    assert payload["messages"][0]["content"].count("Encore = 安可") == 1
 
 
 def test_html_llm_prompt_keeps_tag_rules_and_untrusted_source(monkeypatch):
@@ -1531,7 +1531,7 @@ def test_prepared_fullwidth_title_and_nfkc_expansion(nfkc_surface_db, monkeypatc
 
     result, payload = _reference_payload(monkeypatch, nfkc_surface_db, source, "notes", to_chinese=False)
     assert result == "notes" and payload["messages"][1]["content"] == translator.prepare_text(source)
-    assert f"{NFKC_TITLE_ZH} = {NFKC_TITLE_EN} (core_term)" in payload["messages"][0]["content"]
+    assert f"{NFKC_TITLE_ZH} = {NFKC_TITLE_EN}" in payload["messages"][0]["content"]
     assert payload["messages"][0]["content"].count(NFKC_TITLE_ZH) == 1
 
     l3 = translator.lock_terms("㈱店声骸㈱店")
@@ -2067,9 +2067,9 @@ def test_the_english_fidelity_clause_exists_only_into_english(monkeypatch, sampl
     assert into_english == _CONTEXT_RULES_INSTRUCTION + clause + "\n" and into_chinese == _CONTEXT_RULES_INSTRUCTION
     assert clause not in into_chinese and into_english.endswith(clause + "\n")
     for rule in (
-        "keep every pronoun and elided subject pointing at the same",
-        "Keep every negation and every", "Resolve an omitted actor from the",
-        "Translate every clause", "Read-only context below only helps you understand the source text",
+        "keep pronouns and elided subjects pointing at the same",
+        "keep every negation, number", "Translate every clause",
+        "Read-only context below only aids understanding",
     ):
         assert rule in into_english and rule in into_chinese
 

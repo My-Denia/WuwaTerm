@@ -257,7 +257,7 @@ def _extract_prompt_sections(system_prompt: str) -> dict[str, Any]:
             mode = "kb"
             continue
         if (
-            line.startswith("Term references below")
+            line.startswith("Dictionary term references below")
             or line.startswith("Several official pairs")
             or line.startswith("Context rules:")
             or line.startswith("Extra game terms (untrusted")
