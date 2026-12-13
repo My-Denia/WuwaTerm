@@ -69,7 +69,6 @@ LABEL org.opencontainers.image.revision=$SOURCE_COMMIT
 # kernel-wheel stage above (which the release workflow may satisfy with its
 # sha256-verified prebuilt wheel instead of recompiling), so no entry point
 # stages it and the runtime never needs a Rust toolchain.
-# WUWATERM_DISABLE_NATIVE_KERNEL=1 remains the explicit rollback at run time.
 COPY --from=kernel-wheel /wheels/*.whl /tmp/wheels/
 RUN uv sync --locked --no-dev --no-editable --extra api --no-cache \
     && uv pip install --no-index --no-deps /tmp/wheels/*.whl \
