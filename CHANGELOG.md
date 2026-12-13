@@ -51,7 +51,7 @@ does not distribute generated game data or generated SQLite databases.
   label line such as `视界：` loses its hint. The matcher label moves to
   `wuwaterm-cjk-matcher-v15`
   (`MATCHER_REVISION = 0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca`)
-  with the `v12` inputs, together with the middle-dot spellings above, so
+  with the `v12` inputs, together with the middle-dot spellings below, so
   cached translations, stored `v12` resolution contexts and saved manuscript
   results go stale (#473).
 
@@ -120,12 +120,11 @@ does not distribute generated game data or generated SQLite databases.
   term matching share one sorted occupancy structure. Every selection key,
   boundary rule, fallback and containment decision is preserved (#482).
 
-- Build the release native wheels and the versioned WASM bundle with
-  maturin, cover every payload with `SHA256SUMS` and
-  `release-manifest.json`, and reuse the sha256-verified Linux cp311 wheel
-  in the image jobs so Rust compiles once per release run; the full
-  Unicode parity traversal runs only on the 3.12 CI leg and the benchmark
-  only on workflow dispatch (#483).
+- Build native wheels with maturin and the WASM bundle with Cargo. Reuse
+  the verified Linux wheel in image jobs to avoid recompiling the native
+  extension. Every payload is covered by `SHA256SUMS` and
+  `release-manifest.json`; the full Unicode parity traversal runs only on
+  the 3.12 CI leg and the benchmark only on workflow dispatch (#483).
 
 - Wire the batch `ReviewScanner` and `select_spans_batch` FFI paths into
   Core and stop `ReviewIndex` from building a second Aho-Corasick
@@ -157,7 +156,7 @@ does not distribute generated game data or generated SQLite databases.
   release: an optimized `[profile.release]` (opt-level `s`, LTO, one
   codegen unit, strip), regex without unused Unicode property tables, one
   linear-time markup parser and shared cursor, boundary and rounding
-  helpers, with 100% behaviour parity (#489).
+  helpers (#489).
 
 - Ship one cp311-abi3 native wheel per platform (PyO3 `abi3-py311`)
   covering Python 3.11-3.14 instead of three wheels, so release assets go
@@ -179,7 +178,8 @@ does not distribute generated game data or generated SQLite databases.
 - Upgrading from `v0.21.0` needs a full update that rebuilds `terms.db` and
   `knowledge.db` (`deploy/vps-update.sh` without `--runtime-only`): the term
   builder pins ten more official TextMap labels (#471), which an existing
-  database does not contain, and no schema change accompanies it.
+  database does not contain, and no schema change accompanies it. Deployments
+  whose databases already include #471 can use `--runtime-only`.
 - Bump the package to `0.22.0` in `pyproject.toml`, `uv.lock` and
   `docs/api/openapi.json`; the regenerated OpenAPI document differs from the
   `0.21.0` one only in `info.version`. `contracts/products.json` keeps
