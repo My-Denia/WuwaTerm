@@ -5,18 +5,21 @@ use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString};
 use wuwaterm_text_kernel::KERNEL_VERSION;
-use wuwaterm_text_kernel::gating::{
-    GatePattern, GateResources, GatedMatcher, Lexicon, SelectedSpan,
-};
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
+use wuwaterm_text_kernel::gating::{
+    GatePattern, GateResources, GatedMatcher, Gates, Lexicon, ReviewMatcher, ReviewPattern,
+    SelectedSpan,
+};
 use wuwaterm_text_kernel::segmentation::{
-    AlignmentItem, AlignmentSpan, HARD_CUT_WINDOW, SEGMENT_LIMIT, STATUS_NEEDS_MANUAL_SPLIT,
-    STATUS_READY, STATUS_UNPAIRED_TARGET, STATUS_UNTRANSLATED, pair_segments as core_pair,
-    segment_text as core_segment,
+    AlignmentItem, AlignmentSpan, GAP_SEGMENTATION_VERSION, HARD_CUT_WINDOW, SEGMENT_LIMIT,
+    SEGMENTATION_VERSION, STATUS_NEEDS_MANUAL_SPLIT, STATUS_READY, STATUS_UNPAIRED_TARGET,
+    STATUS_UNTRANSLATED, SegmentPair, pair_segments as core_pair,
+    pair_segments_with_gaps as core_pair_with_gaps, segment_text as core_segment,
 };
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, is_py_isdigit as core_is_py_isdigit,
@@ -173,6 +176,20 @@ fn set_digit_overrides(extra: Vec<(u32, u32)>, removed: Vec<(u32, u32)>) -> bool
 }
 
 #[pyfunction]
+fn unicode_predicate_flags<'py>(py: Python<'py>, text: &str) -> Bound<'py, PyBytes> {
+    let flags = py.allow_threads(|| {
+        let mut out = Vec::with_capacity(text.len());
+        for ch in text.chars() {
+            let bit0 = u8::from(core_is_py_isspace(ch));
+            let bit1 = u8::from(core_is_py_isdigit(ch)) << 1;
+            out.push(bit0 | bit1);
+        }
+        out
+    });
+    PyBytes::new(py, &flags)
+}
+
+#[pyfunction]
 fn scalar_to_utf16(text: &str, scalar: usize) -> usize {
     core_s2u16(text, scalar)
 }
@@ -241,24 +258,8 @@ fn segment_text(py: Python<'_>, text: &str, limit: isize) -> PyResult<Vec<Segmen
         .collect())
 }
 
-#[pyfunction]
-#[pyo3(signature = (source, target, limit = DEFAULT_SEGMENT_LIMIT_ISIZE, alignments = None))]
-fn pair_segments(
-    py: Python<'_>,
-    source: &str,
-    target: &str,
-    limit: isize,
-    alignments: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Vec<SegmentPairTuple>> {
-    if limit <= 0 {
-        return Err(PyValueError::new_err("limit must be positive"));
-    }
-    let parsed_alignments = parse_alignments(py, alignments)?;
-    let lim = limit as usize;
-    let pairs = py
-        .allow_threads(|| core_pair(source, target, lim, parsed_alignments.as_deref()))
-        .map_err(|err| PyValueError::new_err(err.0))?;
-    Ok(pairs
+fn format_segment_pairs(pairs: Vec<SegmentPair>) -> Vec<SegmentPairTuple> {
+    pairs
         .into_iter()
         .map(|p| {
             (
@@ -279,7 +280,47 @@ fn pair_segments(
                 ),
             )
         })
-        .collect())
+        .collect()
+}
+
+#[pyfunction]
+#[pyo3(signature = (source, target, limit = DEFAULT_SEGMENT_LIMIT_ISIZE, alignments = None))]
+fn pair_segments(
+    py: Python<'_>,
+    source: &str,
+    target: &str,
+    limit: isize,
+    alignments: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<SegmentPairTuple>> {
+    if limit <= 0 {
+        return Err(PyValueError::new_err("limit must be positive"));
+    }
+    let parsed_alignments = parse_alignments(py, alignments)?;
+    let lim = limit as usize;
+    let pairs = py
+        .allow_threads(|| core_pair(source, target, lim, parsed_alignments.as_deref()))
+        .map_err(|err| PyValueError::new_err(err.0))?;
+    Ok(format_segment_pairs(pairs))
+}
+
+#[pyfunction]
+#[pyo3(signature = (source, target, limit = DEFAULT_SEGMENT_LIMIT_ISIZE, alignments = None))]
+fn pair_segments_with_gaps(
+    py: Python<'_>,
+    source: &str,
+    target: &str,
+    limit: isize,
+    alignments: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(Vec<SegmentPairTuple>, &'static str)> {
+    if limit <= 0 {
+        return Err(PyValueError::new_err("limit must be positive"));
+    }
+    let parsed_alignments = parse_alignments(py, alignments)?;
+    let lim = limit as usize;
+    let (pairs, version) = py
+        .allow_threads(|| core_pair_with_gaps(source, target, lim, parsed_alignments.as_deref()))
+        .map_err(|err| PyValueError::new_err(err.0))?;
+    Ok((format_segment_pairs(pairs), version))
 }
 
 #[pyfunction]
@@ -391,29 +432,51 @@ impl LexiconGate {
     #[new]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        words: Vec<String>,
+        py: Python<'_>,
+        words: &Bound<'_, PyAny>,
         single_name_compounds: Vec<String>,
         everyday_standalone: Vec<String>,
         honorifics: Vec<String>,
         particles: Vec<String>,
         name_followers: Vec<String>,
         latin_word_ranges: Vec<(u32, u32)>,
-    ) -> Self {
-        let lexicon = Lexicon::new(
-            words,
-            single_name_compounds,
-            everyday_standalone,
-            honorifics,
-            particles,
-            name_followers,
-        );
-        Self {
+    ) -> PyResult<Self> {
+        let lexicon = if let Ok(words_text) = words.downcast::<PyString>() {
+            let text_ref = words_text.to_str()?;
+            py.allow_threads(|| {
+                Lexicon::from_words_text(
+                    text_ref,
+                    single_name_compounds,
+                    everyday_standalone,
+                    honorifics,
+                    particles,
+                    name_followers,
+                )
+            })
+        } else {
+            let word_list: Vec<String> = words.extract()?;
+            py.allow_threads(|| {
+                Lexicon::new(
+                    word_list,
+                    single_name_compounds,
+                    everyday_standalone,
+                    honorifics,
+                    particles,
+                    name_followers,
+                )
+            })
+        };
+        Ok(Self {
             resources: Arc::new(GateResources::new(lexicon, latin_word_ranges)),
-        }
+        })
     }
 
     fn word_count(&self) -> usize {
         self.resources.lexicon.word_count()
+    }
+
+    fn fst_bytes(&self) -> usize {
+        self.resources.lexicon.fst_bytes()
     }
 
     fn contains_word(&self, word: &str) -> bool {
@@ -421,38 +484,67 @@ impl LexiconGate {
     }
 
     fn classify_single_character_mention(&self, text: &str, start: usize, end: usize) -> u8 {
-        let chars: Vec<char> = text.chars().collect();
-        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
-            .classify_single_character_mention(&chars, start, end)
+        Gates::new(&self.resources).classify_single_character_mention_str(text, start, end)
     }
 
     fn single_character_name_context_ok(&self, text: &str, start: usize, end: usize) -> bool {
-        let chars: Vec<char> = text.chars().collect();
-        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
-            .single_character_name_context_ok(&chars, start, end)
+        Gates::new(&self.resources).single_character_name_context_ok_str(text, start, end)
     }
 
     fn single_character_compound_at(&self, text: &str, start: usize, end: usize) -> bool {
-        let chars: Vec<char> = text.chars().collect();
-        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
-            .single_character_compound_at(&chars, start, end)
+        Gates::new(&self.resources).single_character_compound_at_str(text, start, end)
     }
 
     fn span_inside_known_word(&self, text: &str, start: usize, end: usize) -> bool {
-        let chars: Vec<char> = text.chars().collect();
-        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
-            .span_inside_known_word(&chars, start, end)
+        Gates::new(&self.resources).span_inside_known_word_str(text, start, end)
     }
 
     fn crosses_cjk_word_boundary(&self, text: &str, start: usize, end: usize) -> bool {
-        let chars: Vec<char> = text.chars().collect();
-        wuwaterm_text_kernel::gating::Gates::new(&self.resources)
-            .crosses_cjk_word_boundary(&chars, start, end)
+        Gates::new(&self.resources).crosses_cjk_word_boundary_str(text, start, end)
     }
 }
 
-type GatePatternRow = (String, u8, usize, usize, String, String, String, String);
+#[derive(FromPyObject)]
+enum GatePatternInput {
+    Nested(
+        String,
+        (u8, usize, usize, String, (String, String), String),
+    ),
+    Flat(String, u8, usize, usize, String, String, String, String),
+}
+
+impl From<GatePatternInput> for GatePattern {
+    fn from(input: GatePatternInput) -> Self {
+        match input {
+            GatePatternInput::Nested(
+                surface,
+                (kind, order, match_len, span_source, (official_zh, official_en), gate_text),
+            )
+            | GatePatternInput::Flat(
+                surface,
+                kind,
+                order,
+                match_len,
+                span_source,
+                official_zh,
+                official_en,
+                gate_text,
+            ) => GatePattern {
+                surface,
+                order,
+                kind,
+                match_len,
+                span_source,
+                official_zh,
+                official_en,
+                gate_text,
+            },
+        }
+    }
+}
+
 type SelectedRow = (usize, usize, usize, String);
+type ReviewPatternRow = (String, u8, usize, String, u8);
 
 fn selected_rows(spans: Vec<SelectedSpan>) -> Vec<SelectedRow> {
     spans
@@ -469,27 +561,13 @@ struct GatedTermMatcher {
 #[pymethods]
 impl GatedTermMatcher {
     #[new]
-    fn new(patterns: Vec<GatePatternRow>, lexicon: &LexiconGate) -> Self {
-        let patterns = patterns
-            .into_iter()
-            .map(
-                |(surface, kind, order, match_len, span_source, official_zh, official_en, gate_text)| {
-                    GatePattern {
-                        surface,
-                        order,
-                        kind,
-                        match_len,
-                        span_source,
-                        official_zh,
-                        official_en,
-                        gate_text,
-                    }
-                },
-            )
-            .collect();
-        Self {
-            inner: GatedMatcher::build(patterns, Arc::clone(&lexicon.resources)),
-        }
+    fn new(py: Python<'_>, patterns: Vec<GatePatternInput>, lexicon: &LexiconGate) -> Self {
+        let resources = Arc::clone(&lexicon.resources);
+        let inner = py.allow_threads(|| {
+            let built: Vec<GatePattern> = patterns.into_iter().map(GatePattern::from).collect();
+            GatedMatcher::build(built, resources)
+        });
+        Self { inner }
     }
 
     fn pattern_count(&self) -> usize {
@@ -511,7 +589,6 @@ impl GatedTermMatcher {
         want_nfkc: bool,
         nfkc_filter: Option<HashSet<String>>,
     ) -> Vec<SelectedRow> {
-        let filter = nfkc_filter;
         let spans = py.allow_threads(|| {
             self.inner.select_spans(
                 text,
@@ -519,19 +596,106 @@ impl GatedTermMatcher {
                 context_offset,
                 allow_plural_inflection,
                 want_nfkc,
-                filter.as_ref(),
+                nfkc_filter.as_ref(),
             )
         });
         selected_rows(spans)
     }
 
+    #[pyo3(signature = (context_text, segments, allow_plural_inflection, want_nfkc, nfkc_filter = None))]
+    fn select_spans_batch(
+        &self,
+        py: Python<'_>,
+        context_text: &str,
+        segments: Vec<(PyBackedStr, usize)>,
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<HashSet<String>>,
+    ) -> Vec<Vec<SelectedRow>> {
+        let batch = py.allow_threads(|| {
+            let borrowed: Vec<(&str, usize)> = segments
+                .iter()
+                .map(|(seg, offset)| (&**seg, *offset))
+                .collect();
+            self.inner.select_spans_batch(
+                context_text,
+                &borrowed,
+                allow_plural_inflection,
+                want_nfkc,
+                nfkc_filter.as_ref(),
+            )
+        });
+        batch.into_iter().map(selected_rows).collect()
+    }
+}
 
+#[pyclass(frozen)]
+struct ReviewScanner {
+    inner: ReviewMatcher,
+}
+
+#[pymethods]
+impl ReviewScanner {
+    #[new]
+    fn new(py: Python<'_>, patterns: Vec<ReviewPatternRow>, lexicon: &LexiconGate) -> Self {
+        let resources = Arc::clone(&lexicon.resources);
+        let inner = py.allow_threads(|| {
+            let built: Vec<ReviewPattern> = patterns
+                .into_iter()
+                .map(
+                    |(matched_surface, kind, order, canonical_surface, one_char_mode)| {
+                        ReviewPattern {
+                            matched_surface,
+                            kind,
+                            order,
+                            canonical_surface,
+                            one_char_mode,
+                        }
+                    },
+                )
+                .collect();
+            ReviewMatcher::build(built, resources)
+        });
+        Self { inner }
+    }
+
+    fn pattern_count(&self) -> usize {
+        self.inner.pattern_count()
+    }
+
+    fn state_count(&self) -> usize {
+        self.inner.state_count()
+    }
+
+    #[pyo3(signature = (source, apply_v2_gates = true, allow_plural_inflection = false, allow_nfkc_spelling = false, excluded_sources = None))]
+    fn collect_mentions(
+        &self,
+        py: Python<'_>,
+        source: &str,
+        apply_v2_gates: bool,
+        allow_plural_inflection: bool,
+        allow_nfkc_spelling: bool,
+        excluded_sources: Option<HashSet<String>>,
+    ) -> Vec<SelectedRow> {
+        let spans = py.allow_threads(|| {
+            self.inner.collect_mentions(
+                source,
+                apply_v2_gates,
+                allow_plural_inflection,
+                allow_nfkc_spelling,
+                excluded_sources.as_ref(),
+            )
+        });
+        selected_rows(spans)
+    }
 }
 
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
     m.add("SOURCE_COMMIT", wuwaterm_text_kernel::SOURCE_COMMIT)?;
+    m.add("SEGMENTATION_VERSION", SEGMENTATION_VERSION)?;
+    m.add("GAP_SEGMENTATION_VERSION", GAP_SEGMENTATION_VERSION)?;
     m.add("SEGMENT_LIMIT", SEGMENT_LIMIT)?;
     m.add("HARD_CUT_WINDOW", HARD_CUT_WINDOW)?;
     m.add("STATUS_READY", STATUS_READY)?;
@@ -544,6 +708,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_py_isdigit, m)?)?;
     m.add_function(wrap_pyfunction!(digit_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(set_digit_overrides, m)?)?;
+    m.add_function(wrap_pyfunction!(unicode_predicate_flags, m)?)?;
     m.add_function(wrap_pyfunction!(scalar_to_utf16, m)?)?;
     m.add_function(wrap_pyfunction!(utf16_to_scalar, m)?)?;
     m.add_function(wrap_pyfunction!(scalar_to_utf8, m)?)?;
@@ -557,9 +722,11 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(review_sentence_ranges_v2, m)?)?;
     m.add_function(wrap_pyfunction!(segment_text, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments, m)?)?;
+    m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;
     m.add_class::<GatedTermMatcher>()?;
+    m.add_class::<ReviewScanner>()?;
     Ok(())
 }

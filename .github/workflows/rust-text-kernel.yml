@@ -12,14 +12,14 @@ on:
       - "src/wuwaterm/term_matching.py"
       - "src/wuwaterm/text_spans.py"
       - "src/wuwaterm/segmentation.py"
+      - "src/wuwaterm/review.py"
+      - "scripts/build_native_wheel.py"
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
-      - "tests/test_native_gate_parity.py"
+      - "tests/test_native_parity.py"
       - "tests/test_benchmark_rust_adoption.py"
       - "contracts/segmentation-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
-      - "src/wuwaterm/review.py"
-      - "tests/test_review_native_scan.py"
   pull_request:
     paths:
       - "crates/**"
@@ -30,14 +30,14 @@ on:
       - "src/wuwaterm/term_matching.py"
       - "src/wuwaterm/text_spans.py"
       - "src/wuwaterm/segmentation.py"
+      - "src/wuwaterm/review.py"
+      - "scripts/build_native_wheel.py"
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
-      - "tests/test_native_gate_parity.py"
+      - "tests/test_native_parity.py"
       - "tests/test_benchmark_rust_adoption.py"
       - "contracts/segmentation-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
-      - "src/wuwaterm/review.py"
-      - "tests/test_review_native_scan.py"
   workflow_dispatch:
     inputs:
       benchmark_mode:
@@ -54,26 +54,19 @@ permissions:
   contents: read
 
 jobs:
-  core-and-differential:
-    name: Core Rust tests & Python differential parity
+  core-rust-tests:
+    name: Core Rust & WASM-host unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
       - name: Run pure-Rust core and WASM-host unit tests
         working-directory: crates
         run: |
-          cargo test -p wuwaterm-text-kernel
-          cargo test -p wuwaterm-text-kernel-wasm
-      - name: Run Rust vs Python differential parity (40/40 contracts + 1.1M Unicode scalars + fuzz)
-        run: |
-          python -B crates/scripts/run_differential_and_bench.py --skip-bench
+          cargo test --locked -p wuwaterm-text-kernel
+          cargo test --locked -p wuwaterm-text-kernel-wasm
 
   wasm-contracts:
-    name: WASM build & Node.js 40/40 contract tests
+    name: WASM build & Node.js contract tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -85,12 +78,12 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
       - name: Build WASM release module
         working-directory: crates
-        run: cargo build -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
-      - name: Verify contracts/segmentation-v1.json (40/40), scanTerms, and UTF-16 parity in Node.js
+        run: cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
+      - name: Verify contracts/segmentation-v1.json (40/40), gap pairing, scanTerms, and UTF-16 parity in Node.js
         run: node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs
 
   pyo3-extension:
-    name: PyO3 native extension build & Python ${{ matrix.python-version }} parity
+    name: PyO3 wheel build & Python ${{ matrix.python-version }} parity
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -102,25 +95,21 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install build and test tools
-        run: python -m pip install --upgrade pip "maturin>=1.7,<2.0" pytest httpx
-      - name: Build and install PyO3 wheel
+      - name: Install test tools
+        run: python -m pip install --upgrade pip pytest httpx
+      - name: Build and install delivery PyO3 wheel once
+        id: build_wheel
         run: |
-          maturin build --release -m crates/wuwaterm-text-kernel-py/Cargo.toml -o crates/target/wheels
-          python -m pip install --force-reinstall crates/target/wheels/*.whl
-      - name: Verify native extension loading and parity
+          wheel=$(python scripts/build_native_wheel.py --out crates/target/wheels \
+            --commit "$GITHUB_SHA" --python python)
+          echo "wheel=$wheel" >> "$GITHUB_OUTPUT"
+          python -m pip install --force-reinstall "$wheel"
+      - name: Verify native extension, source commit, and full Python/Rust parity
         env:
           PYTHONPATH: src
         run: |
-          python -c "from wuwaterm import native_kernel; assert native_kernel.native_kernel_available(), 'native extension not loaded'"
-          python -m pytest tests/test_native_kernel.py tests/test_native_gate_parity.py tests/test_review_native_scan.py
-          python -B crates/scripts/run_differential_and_bench.py --skip-bench --verify-pyo3
-      - name: Build the delivery wheel and prove its source commit
-        run: |
-          python scripts/build_native_wheel.py --out crates/target/bench-wheels \
-            --commit "$GITHUB_SHA" --python python
-          python -m pip install --force-reinstall crates/target/bench-wheels/*.whl
-          python -c "import _wuwaterm_text_kernel as k; assert k.SOURCE_COMMIT == '$GITHUB_SHA', k.SOURCE_COMMIT"
+          python -c "import _wuwaterm_text_kernel as k; from wuwaterm import native_kernel; assert native_kernel.native_kernel_available(), 'native extension not loaded'; assert k.SOURCE_COMMIT == '$GITHUB_SHA', k.SOURCE_COMMIT"
+          python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py
       - name: Benchmark the current Python path against the Rust kernel
         if: matrix.python-version == '3.12'
         env:
@@ -129,7 +118,10 @@ jobs:
         run: |
           mkdir -p crates/target/bench
           set -o pipefail
-          bench_args=(--json-out crates/target/bench/rust-adoption-bench.json)
+          bench_args=(
+            --json-out crates/target/bench/rust-adoption-bench.json
+            --wheel-path "${{ steps.build_wheel.outputs.wheel }}"
+          )
           if [ "$BENCH_MODE" = quick ]; then bench_args+=(--quick); fi
           python -B scripts/benchmark_rust_adoption.py "${bench_args[@]}" \
             | tee crates/target/bench/rust-adoption-bench.md

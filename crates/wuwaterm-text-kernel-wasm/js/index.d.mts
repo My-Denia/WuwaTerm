@@ -1,4 +1,8 @@
+export const SEGMENTATION_VERSION: "segmentation-v1";
+export const GAP_SEGMENTATION_VERSION: "segmentation-v1-gaps";
 export const SEGMENT_LIMIT: number;
+
+export type SegmentationVersion = "segmentation-v1" | "segmentation-v1-gaps";
 
 export class WuwaTermKernelError extends Error {}
 
@@ -37,6 +41,11 @@ export interface SegmentPair {
   hard_cut: boolean;
   source: Region;
   target: Region;
+}
+
+export interface PairSegmentsWithGapsResult {
+  pairs: SegmentPair[];
+  version: SegmentationVersion;
 }
 
 export interface AlignmentSpan {
@@ -103,6 +112,13 @@ export class WuwaTermTextKernel {
     alignments?: AlignmentItem[] | null,
     options?: CoordinateOptions,
   ): SegmentPair[];
+  pairSegmentsWithGaps(
+    source: string,
+    target: string,
+    limit?: number,
+    alignments?: AlignmentItem[] | null,
+    options?: CoordinateOptions,
+  ): PairSegmentsWithGapsResult;
   scanTerms(surfaces: PatternSpec[], text: string, options?: ScanOptions): TermMatch[];
   createTermAutomaton(surfaces: PatternSpec[]): TermAutomatonHandle;
   scalarToUtf16(text: string, scalar: number): number;

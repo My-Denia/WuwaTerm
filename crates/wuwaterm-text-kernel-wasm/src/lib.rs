@@ -15,7 +15,8 @@ use serde_json::Value;
 use wuwaterm_text_kernel::KERNEL_VERSION;
 use wuwaterm_text_kernel::aho_corasick::{AhoCorasick, RawMatch, TermPattern};
 use wuwaterm_text_kernel::segmentation::{
-    AlignmentItem, AlignmentSpan, SEGMENT_LIMIT, pair_segments, segment_text,
+    AlignmentItem, AlignmentSpan, SEGMENT_LIMIT, SegmentPair, pair_segments,
+    pair_segments_with_gaps, segment_text,
 };
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, paragraph_ranges,
@@ -334,8 +335,21 @@ struct SegmentPairDto {
     target: RegionDto,
 }
 
-pub fn handle_pair_segments_json(input: &str) -> Result<String, String> {
-    let val: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+#[derive(Serialize)]
+struct PairSegmentsWithGapsResp {
+    pairs: Vec<SegmentPairDto>,
+    version: &'static str,
+}
+
+struct ParsedPairRequest<'a> {
+    source: &'a str,
+    target: &'a str,
+    limit: usize,
+    include_utf16: bool,
+    alignments: Option<Vec<AlignmentItem>>,
+}
+
+fn parse_pair_request<'a>(val: &'a Value) -> Result<ParsedPairRequest<'a>, String> {
     let Some(obj) = val.as_object() else {
         return Err("request must be a JSON object".to_string());
     };
@@ -365,13 +379,24 @@ pub fn handle_pair_segments_json(input: &str) -> Result<String, String> {
         None => None,
         Some(v) => parse_json_alignments(v)?,
     };
+    Ok(ParsedPairRequest {
+        source,
+        target,
+        limit,
+        include_utf16,
+        alignments,
+    })
+}
 
-    let pairs =
-        pair_segments(source, target, limit, alignments.as_deref()).map_err(|err| err.0)?;
+fn format_pair_dtos(
+    pairs: Vec<SegmentPair>,
+    source: &str,
+    target: &str,
+    include_utf16: bool,
+) -> Vec<SegmentPairDto> {
     let src_u16 = include_utf16.then(|| build_scalar_to_utf16_map(source));
     let tgt_u16 = include_utf16.then(|| build_scalar_to_utf16_map(target));
-
-    let out: Vec<SegmentPairDto> = pairs
+    pairs
         .into_iter()
         .map(|p| {
             let map_reg = |r: wuwaterm_text_kernel::segmentation::Region,
@@ -393,7 +418,28 @@ pub fn handle_pair_segments_json(input: &str) -> Result<String, String> {
                 target: map_reg(p.target, &tgt_u16),
             }
         })
-        .collect();
+        .collect()
+}
+
+pub fn handle_pair_segments_json(input: &str) -> Result<String, String> {
+    let val: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let req = parse_pair_request(&val)?;
+    let pairs = pair_segments(req.source, req.target, req.limit, req.alignments.as_deref())
+        .map_err(|err| err.0)?;
+    let out = format_pair_dtos(pairs, req.source, req.target, req.include_utf16);
+    serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
+pub fn handle_pair_segments_with_gaps_json(input: &str) -> Result<String, String> {
+    let val: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let req = parse_pair_request(&val)?;
+    let (pairs, version) =
+        pair_segments_with_gaps(req.source, req.target, req.limit, req.alignments.as_deref())
+            .map_err(|err| err.0)?;
+    let out = PairSegmentsWithGapsResp {
+        pairs: format_pair_dtos(pairs, req.source, req.target, req.include_utf16),
+        version,
+    };
     serde_json::to_string(&out).map_err(|e| e.to_string())
 }
 
@@ -575,6 +621,11 @@ pub unsafe extern "C" fn wasm_segment_text(ptr: *const u8, len: usize) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_pair_segments(ptr: *const u8, len: usize) -> u32 {
     unsafe { dispatch_json(ptr, len, handle_pair_segments_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_pair_segments_with_gaps(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_pair_segments_with_gaps_json) }
 }
 
 #[unsafe(no_mangle)]
@@ -803,5 +854,20 @@ mod tests {
         assert!(read_result_string().contains("live WASM allocation"));
         assert_eq!(unsafe { wasm_ac_create(ptr, payload.len()) }, 0);
         assert!(read_result_string().contains("live WASM allocation"));
+    }
+
+    #[test]
+    fn json_pair_segments_with_gaps_returns_version_and_utf16() {
+        let out = handle_pair_segments_with_gaps_json(
+            r#"{"source":"🌊甲。\n\n乙。","target":"A.","include_utf16":true,"alignments":[{"source":{"start":0,"end":3,"text":"🌊甲。"},"target":{"start":0,"end":2,"text":"A."}}]}"#,
+        )
+        .expect("gap pair ok");
+        let parsed: Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["version"], "segmentation-v1-gaps");
+        let pairs = parsed["pairs"].as_array().expect("pairs array");
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0]["status"], "ready");
+        assert_eq!(pairs[0]["source"]["utf16_core_end"], 4);
+        assert_eq!(pairs[1]["status"], "untranslated");
     }
 }

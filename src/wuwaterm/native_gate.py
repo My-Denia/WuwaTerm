@@ -234,9 +234,8 @@ def build_lexicon_gate(
     gate_class = getattr(mod, "LexiconGate", None) if mod is not None else None
     if gate_class is None:
         return None
-    words = [line for line in words_text.splitlines() if line]
     return gate_class(
-        words,
+        words_text,
         list(single_name_compounds),
         list(everyday_standalone),
         list(honorifics),
@@ -257,27 +256,19 @@ def build_gated_matcher(
     matcher_class = getattr(mod, "GatedTermMatcher", None) if mod is not None else None
     if matcher_class is None or lexicon_gate is None:
         return None
-    rows = [
-        (
-            surface,
-            kind,
-            order,
-            match_len,
-            span_source,
-            official[0],
-            official[1],
-            gate_text,
-        )
-        for surface, (
-            kind,
-            order,
-            match_len,
-            span_source,
-            official,
-            gate_text,
-        ) in patterns
-    ]
-    return matcher_class(rows, lexicon_gate)
+    return matcher_class(patterns, lexicon_gate)
+
+
+def build_review_scanner(
+    patterns: Sequence[tuple[str, int, int, str, int]],
+    lexicon_gate: Any | None,
+) -> Any | None:
+    """Build the native batch review scanner, or None without the extension."""
+    mod = load_native_module()
+    scanner_class = getattr(mod, "ReviewScanner", None) if mod is not None else None
+    if scanner_class is None or lexicon_gate is None:
+        return None
+    return scanner_class(patterns, lexicon_gate)
 
 
 def build_term_automaton(surfaces: Iterable[str]) -> Any | None:

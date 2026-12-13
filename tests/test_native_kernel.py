@@ -93,6 +93,23 @@ def test_text_spans_and_utf16_coordinates_python_fallback(monkeypatch: pytest.Mo
             native_kernel.segment_text("甲。", limit=bad_limit)
         with pytest.raises(ValueError, match="limit must be positive"):
             native_kernel.pair_segments("甲。", "A.", limit=bad_limit)
+        with pytest.raises(ValueError, match="limit must be positive"):
+            native_kernel.pair_segments_with_gaps("甲。", "A.", limit=bad_limit)
+
+    gap_pairs, gap_version = native_kernel.pair_segments_with_gaps(
+        "甲。\n\n乙。\n\n丙。",
+        "A.\n\nC.",
+        1800,
+        [
+            {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
+            {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
+        ],
+    )
+    assert gap_version == native_kernel.GAP_SEGMENTATION_VERSION
+    assert [p.status for p in gap_pairs] == ["ready", "untranslated", "ready"]
+    plain_pairs, plain_version = native_kernel.pair_segments_with_gaps("甲。", "A.")
+    assert plain_version == native_kernel.SEGMENTATION_VERSION
+    assert len(plain_pairs) == 1
 
 
 def test_term_scanner_overlaps_priority_and_empty_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,67 +190,3 @@ def test_mismatched_native_digit_table_falls_back_to_python(
     assert native_kernel.scalar_to_utf16("🌊A", 1) == 2
 
     native_kernel.reset_native_kernel_cache()
-
-
-def test_real_native_extension_parity_if_installed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When `_wuwaterm_text_kernel` is actually built & installed (e.g. in CI), verify 40/40 parity."""
-    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
-    native_kernel.reset_native_kernel_cache()
-    if not native_kernel.native_kernel_available():
-        pytest.skip("_wuwaterm_text_kernel native extension is not installed in this environment")
-
-    # The runtime Unicode delta (Python 3.11 is Unicode 14.0.0) is installed, so
-    # digit-dependent operations keep the native path instead of falling back.
-    assert native_kernel.kernel_backend() == "native"
-    assert native_kernel._load_digit_safe_native_module(prefer_native=True) is not None
-
-    fixture = _load_fixture()
-    limit = int(fixture["limit"])  # type: ignore[arg-type]
-
-    for case in fixture["segment_cases"]:  # type: ignore[attr-defined]
-        native_out = [s.to_dict() for s in native_kernel.segment_text(case["text"], limit)]
-        assert native_out == case["segments"], case["name"]
-
-    for case in fixture["pair_cases"]:  # type: ignore[attr-defined]
-        if "error" in case:
-            with pytest.raises(ValueError):
-                native_kernel.pair_segments(
-                    case["source"],
-                    case["target"],
-                    limit,
-                    alignments=case.get("alignments"),
-                )
-        else:
-            native_out = [
-                p.to_dict()
-                for p in native_kernel.pair_segments(
-                    case["source"],
-                    case["target"],
-                    limit,
-                    alignments=case.get("alignments"),
-                )
-            ]
-            assert native_out == case["pairs"], case["name"]
-
-    # Unicode 14.0 vs 15.0 regression: U+11F50 (Kawi) and U+1E4F0 (Nag Mundari) + ".1" at limit=2.
-    for sample in ("\U00011f50.1", "\U0001e4f0.1"):
-        assert len(sample) == 3
-        assert native_kernel.sentence_ranges_v2(sample) == text_spans.sentence_ranges_v2(sample)
-        assert native_kernel.review_sentence_ranges_v2(
-            sample
-        ) == text_spans.review_sentence_ranges_v2(sample)
-        assert native_kernel.segment_text(sample, limit=2) == segmentation.segment_text(
-            sample, limit=2
-        )
-        assert native_kernel.pair_segments(sample, sample, limit=2) == segmentation.pair_segments(
-            sample, sample, limit=2
-        )
-
-    surfaces = ["声骸", "声骸技能", "技能", "ab", "bab"]
-    native_scanner = native_kernel.TermScanner(surfaces, prefer_native=True)
-    py_scanner = native_kernel.TermScanner(surfaces, prefer_native=False)
-    assert native_scanner.backend == "native"
-    assert py_scanner.backend == "python"
-    sample = "🌊使用声骸技能ababa✨"
-    assert sorted(native_scanner.find_all(sample)) == sorted(py_scanner.find_all(sample))
-    assert native_scanner.scan_and_select(sample) == py_scanner.scan_and_select(sample)

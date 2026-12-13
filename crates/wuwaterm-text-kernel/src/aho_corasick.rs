@@ -1,14 +1,22 @@
-//! Pure `std`-only Aho–Corasick multi-pattern term scanner and longest
-//! non-overlapping interval selector.
+//! Aho–Corasick multi-pattern term scanner (`aho-corasick` ContiguousNFA) and
+//! shared longest non-overlapping interval selector.
 //!
-//! Operates in one linear pass over UTF-8 bytes and projects byte spans back to
-//! exact Unicode scalar `[start, end)` half-open intervals matching
-//! `wuwaterm.term_matching`.
+//! Operates in one linear pass over UTF-8 bytes with streaming UTF-8 scalar
+//! tracking (zero heap allocation on miss, zero full-text byte-to-scalar table)
+//! and projects byte spans back to exact Unicode scalar `[start, end)` half-open
+//! intervals matching `wuwaterm.term_matching`.
 
-use std::cmp::Reverse;
-use std::collections::VecDeque;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, HashMap};
 
-use crate::text_spans::build_byte_to_scalar_map;
+use aho_corasick::{AhoCorasick as AcEngine, AhoCorasickBuilder, AhoCorasickKind, MatchKind};
+
+use crate::text_spans::{build_byte_to_scalar_map, count_utf8_scalars};
+
+/// Maximum end scalar offset served by the zero-allocation stack bitmap
+/// (`64 * 64 = 4096` bits = 512 bytes on stack). Larger texts use `BTreeMap`.
+const BITMAP_WORDS: usize = 64;
+const BITMAP_MAX_END: usize = BITMAP_WORDS * 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermPattern {
@@ -21,7 +29,7 @@ pub struct TermPattern {
 impl TermPattern {
     pub fn new(surface: String, order: usize) -> Self {
         let byte_len = surface.len();
-        let scalar_len = surface.chars().count();
+        let scalar_len = count_utf8_scalars(surface.as_bytes());
         Self {
             surface,
             order,
@@ -39,95 +47,176 @@ pub struct RawMatch {
     pub pattern_idx: usize,
 }
 
-#[derive(Debug, Clone, Default)]
-struct TrieNode {
-    children: Vec<(u8, u32)>,
-    outputs: Vec<usize>,
-    fail: u32,
-    dict_link: u32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ByteScalarMatch {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub start_scalar: usize,
+    pub end_scalar: usize,
+    pub pattern_idx: usize,
 }
 
-#[inline]
-fn find_child(children: &[(u8, u32)], b: u8) -> Option<u32> {
-    children
-        .binary_search_by_key(&b, |&(ch, _)| ch)
-        .ok()
-        .map(|idx| children[idx].1)
+/// Compact deduplicated `aho-corasick` ContiguousNFA wrapper with a flat CSR
+/// payload table mapping each unique surface back to all original pattern
+/// indices in insertion order.
+#[derive(Debug, Clone)]
+pub(crate) struct CompactAhoCorasick {
+    engine: Option<AcEngine>,
+    surface_scalar_lens: Vec<u32>,
+    payload_offsets: Vec<u32>,
+    payload_indices: Vec<u32>,
+    non_empty_count: usize,
+}
+
+impl CompactAhoCorasick {
+    pub(crate) fn build_from_iter<'a, I>(surfaces: I) -> Self
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut unique_surfaces: Vec<&'a str> = Vec::new();
+        let mut unique_map: HashMap<&'a str, usize> = HashMap::new();
+        let mut buckets: Vec<Vec<u32>> = Vec::new();
+        let mut non_empty_count = 0usize;
+
+        for (pat_idx, surface) in surfaces.into_iter().enumerate() {
+            if surface.is_empty() {
+                continue;
+            }
+            non_empty_count += 1;
+            if let Some(&uid) = unique_map.get(surface) {
+                buckets[uid].push(pat_idx as u32);
+            } else {
+                let uid = unique_surfaces.len();
+                unique_surfaces.push(surface);
+                unique_map.insert(surface, uid);
+                buckets.push(vec![pat_idx as u32]);
+            }
+        }
+
+        if unique_surfaces.is_empty() {
+            return Self {
+                engine: None,
+                surface_scalar_lens: Vec::new(),
+                payload_offsets: Vec::new(),
+                payload_indices: Vec::new(),
+                non_empty_count: 0,
+            };
+        }
+
+        let surface_scalar_lens: Vec<u32> = unique_surfaces
+            .iter()
+            .map(|s| count_utf8_scalars(s.as_bytes()) as u32)
+            .collect();
+
+        let mut payload_offsets = Vec::with_capacity(unique_surfaces.len() + 1);
+        let mut payload_indices = Vec::with_capacity(non_empty_count);
+        payload_offsets.push(0u32);
+        for bucket in buckets {
+            payload_indices.extend(bucket);
+            payload_offsets.push(payload_indices.len() as u32);
+        }
+
+        // MatchKind::Standard + ContiguousNFA preserves exact overlapping and
+        // suffix emission order (direct match then failure-chain suffixes).
+        // Fall back to default Standard NFA only if a huge pattern table
+        // exceeds ContiguousNFA state-ID capacity.
+        let engine = AhoCorasickBuilder::new()
+            .match_kind(MatchKind::Standard)
+            .kind(Some(AhoCorasickKind::ContiguousNFA))
+            .build(&unique_surfaces)
+            .or_else(|_| {
+                AhoCorasickBuilder::new()
+                    .match_kind(MatchKind::Standard)
+                    .build(&unique_surfaces)
+            })
+            .expect("aho-corasick Standard NFA build failed");
+
+        Self {
+            engine: Some(engine),
+            surface_scalar_lens,
+            payload_offsets,
+            payload_indices,
+            non_empty_count,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.engine.is_none()
+    }
+
+    #[inline]
+    pub(crate) fn non_empty_count(&self) -> usize {
+        self.non_empty_count
+    }
+
+    #[inline]
+    pub(crate) fn state_count(&self) -> usize {
+        self.engine
+            .as_ref()
+            .map_or(1, |ac| (ac.memory_usage() / 4).max(2))
+    }
+
+    #[inline]
+    pub(crate) fn memory_usage(&self) -> usize {
+        self.engine.as_ref().map_or(0, AcEngine::memory_usage)
+    }
+
+    /// Stream every overlapping occurrence in `text` with exact UTF-8 byte and
+    /// Unicode scalar coordinates, allocating nothing on the heap.
+    pub(crate) fn for_each_match<F>(&self, text: &str, mut on_match: F)
+    where
+        F: FnMut(ByteScalarMatch),
+    {
+        let Some(engine) = &self.engine else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let bytes = text.as_bytes();
+        let mut cursor_byte = 0usize;
+        let mut cursor_scalar = 0usize;
+
+        for mat in engine.find_overlapping_iter(text) {
+            let end_byte = mat.end();
+            let start_byte = mat.start();
+            if end_byte > cursor_byte {
+                cursor_scalar += count_utf8_scalars(&bytes[cursor_byte..end_byte]);
+                cursor_byte = end_byte;
+            } else if end_byte < cursor_byte {
+                cursor_scalar = count_utf8_scalars(&bytes[..end_byte]);
+                cursor_byte = end_byte;
+            }
+            let uid = mat.pattern().as_usize();
+            let end_scalar = cursor_scalar;
+            let start_scalar = end_scalar - self.surface_scalar_lens[uid] as usize;
+            let lo = self.payload_offsets[uid] as usize;
+            let hi = self.payload_offsets[uid + 1] as usize;
+            for &pat_idx in &self.payload_indices[lo..hi] {
+                on_match(ByteScalarMatch {
+                    start_byte,
+                    end_byte,
+                    start_scalar,
+                    end_scalar,
+                    pattern_idx: pat_idx as usize,
+                });
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct AhoCorasick {
     patterns: Vec<TermPattern>,
-    nodes: Vec<TrieNode>,
-    root_next: [u32; 256],
+    inner: CompactAhoCorasick,
 }
 
 impl AhoCorasick {
     pub fn build(patterns: Vec<TermPattern>) -> Self {
-        let mut nodes = vec![TrieNode::default()];
-        for (pat_idx, pat) in patterns.iter().enumerate() {
-            if pat.surface.is_empty() {
-                continue;
-            }
-            let mut cur = 0usize;
-            for &b in pat.surface.as_bytes() {
-                let next = match nodes[cur].children.iter().find(|&&(ch, _)| ch == b) {
-                    Some(&(_, child)) => child,
-                    None => {
-                        let idx = nodes.len() as u32;
-                        nodes[cur].children.push((b, idx));
-                        nodes.push(TrieNode::default());
-                        idx
-                    }
-                };
-                cur = next as usize;
-            }
-            nodes[cur].outputs.push(pat_idx);
-        }
-
-        for node in &mut nodes {
-            node.children.sort_unstable_by_key(|&(b, _)| b);
-        }
-
-        let mut root_next = [0u32; 256];
-        let mut queue = VecDeque::new();
-        for idx in 0..nodes[0].children.len() {
-            let (b, child) = nodes[0].children[idx];
-            root_next[b as usize] = child;
-            nodes[child as usize].fail = 0;
-            queue.push_back(child);
-        }
-
-        while let Some(state) = queue.pop_front() {
-            let children_len = nodes[state as usize].children.len();
-            for i in 0..children_len {
-                let (b, child) = nodes[state as usize].children[i];
-                let mut f = nodes[state as usize].fail;
-                let mut found_next = None;
-                while f != 0 {
-                    if let Some(nxt) = find_child(&nodes[f as usize].children, b) {
-                        found_next = Some(nxt);
-                        break;
-                    }
-                    f = nodes[f as usize].fail;
-                }
-                let target = found_next.unwrap_or_else(|| root_next[b as usize]);
-                nodes[child as usize].fail = target;
-                let dict_link = if !nodes[target as usize].outputs.is_empty() {
-                    target
-                } else {
-                    nodes[target as usize].dict_link
-                };
-                nodes[child as usize].dict_link = dict_link;
-                queue.push_back(child);
-            }
-        }
-
-        Self {
-            patterns,
-            nodes,
-            root_next,
-        }
+        let inner =
+            CompactAhoCorasick::build_from_iter(patterns.iter().map(|p| p.surface.as_str()));
+        Self { patterns, inner }
     }
 
     pub fn from_surfaces<I, S>(surfaces: I) -> Self
@@ -148,86 +237,28 @@ impl AhoCorasick {
     }
 
     pub fn state_count(&self) -> usize {
-        self.nodes.len()
+        self.inner.state_count()
+    }
+
+    pub fn memory_usage(&self) -> usize {
+        self.inner.memory_usage()
     }
 
     /// Find every exact occurrence in `text` (including all overlaps and suffixes),
     /// returning Unicode scalar `[start, end)` spans.
     pub fn find_all_matches(&self, text: &str) -> Vec<RawMatch> {
-        if text.is_empty() || self.patterns.is_empty() {
+        if text.is_empty() || self.inner.is_empty() {
             return Vec::new();
         }
-        let is_ascii = text.is_ascii();
-        let byte_to_scalar = if is_ascii {
-            Vec::new()
-        } else {
-            build_byte_to_scalar_map(text)
-        };
         let mut matches = Vec::new();
-        let mut state = 0u32;
-
-        for (byte_pos, &b) in text.as_bytes().iter().enumerate() {
-            while state != 0 {
-                if let Some(nxt) = find_child(&self.nodes[state as usize].children, b) {
-                    state = nxt;
-                    break;
-                }
-                state = self.nodes[state as usize].fail;
-            }
-            if state == 0 {
-                state = self.root_next[b as usize];
-            }
-
-            let end_byte = byte_pos + 1;
-            let node = &self.nodes[state as usize];
-            if !node.outputs.is_empty() {
-                let end_scalar = if is_ascii {
-                    end_byte
-                } else {
-                    byte_to_scalar[end_byte]
-                };
-                for &pat_idx in &node.outputs {
-                    let pat = &self.patterns[pat_idx];
-                    let start_byte = end_byte - pat.byte_len;
-                    let start_scalar = if is_ascii {
-                        start_byte
-                    } else {
-                        byte_to_scalar[start_byte]
-                    };
-                    matches.push(RawMatch {
-                        start: start_scalar,
-                        end: end_scalar,
-                        order: pat.order,
-                        pattern_idx: pat_idx,
-                    });
-                }
-            }
-            let mut d = node.dict_link;
-            while d != 0 {
-                let dnode = &self.nodes[d as usize];
-                let end_scalar = if is_ascii {
-                    end_byte
-                } else {
-                    byte_to_scalar[end_byte]
-                };
-                for &pat_idx in &dnode.outputs {
-                    let pat = &self.patterns[pat_idx];
-                    let start_byte = end_byte - pat.byte_len;
-                    let start_scalar = if is_ascii {
-                        start_byte
-                    } else {
-                        byte_to_scalar[start_byte]
-                    };
-                    matches.push(RawMatch {
-                        start: start_scalar,
-                        end: end_scalar,
-                        order: pat.order,
-                        pattern_idx: pat_idx,
-                    });
-                }
-                d = dnode.dict_link;
-            }
-        }
+        self.inner.for_each_match(text, |m| {
+            matches.push(RawMatch {
+                start: m.start_scalar,
+                end: m.end_scalar,
+                order: self.patterns[m.pattern_idx].order,
+                pattern_idx: m.pattern_idx,
+            });
+        });
         matches
     }
 
@@ -238,7 +269,7 @@ impl AhoCorasick {
     }
 }
 
-/// Direct `str::find` per-pattern scan equivalent to `term_matching.py:321-337`.
+/// Direct `str::find` per-pattern scan equivalent to `term_matching.py`'s naive baseline.
 pub fn find_all_naive(patterns: &[TermPattern], text: &str) -> Vec<RawMatch> {
     let byte_to_scalar = build_byte_to_scalar_map(text);
     let mut matches = Vec::new();
@@ -265,34 +296,162 @@ pub fn find_all_naive(patterns: &[TermPattern], text: &str) -> Vec<RawMatch> {
     matches
 }
 
-/// Global longest non-overlapping interval selection matching `term_matching.py:435-452`.
+struct StackBitmap {
+    words: [u64; BITMAP_WORDS],
+}
+
+impl StackBitmap {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            words: [0u64; BITMAP_WORDS],
+        }
+    }
+
+    #[inline]
+    fn overlaps(&self, start: usize, end: usize) -> bool {
+        debug_assert!(start < end && end <= BITMAP_MAX_END);
+        let first_word = start >> 6;
+        let last_word = (end - 1) >> 6;
+        let first_mask = !0u64 << (start & 63);
+        let last_mask = !0u64 >> ((64 - (end & 63)) & 63);
+        if first_word == last_word {
+            return (self.words[first_word] & first_mask & last_mask) != 0;
+        }
+        if (self.words[first_word] & first_mask) != 0 {
+            return true;
+        }
+        for w in (first_word + 1)..last_word {
+            if self.words[w] != 0 {
+                return true;
+            }
+        }
+        (self.words[last_word] & last_mask) != 0
+    }
+
+    #[inline]
+    fn mark(&mut self, start: usize, end: usize) {
+        debug_assert!(start < end && end <= BITMAP_MAX_END);
+        let first_word = start >> 6;
+        let last_word = (end - 1) >> 6;
+        let first_mask = !0u64 << (start & 63);
+        let last_mask = !0u64 >> ((64 - (end & 63)) & 63);
+        if first_word == last_word {
+            self.words[first_word] |= first_mask & last_mask;
+            return;
+        }
+        self.words[first_word] |= first_mask;
+        for w in (first_word + 1)..last_word {
+            self.words[w] = !0u64;
+        }
+        self.words[last_word] |= last_mask;
+    }
+}
+
+/// Shared O(h log h) / stack-bitmap greedy non-overlapping interval selector.
+///
+/// Sorts candidates with `cmp` (preserving WuwaTerm's global priority: length
+/// descending -> dictionary order -> start -> surface), accepts each candidate
+/// disjoint from previously accepted intervals, and returns selected items
+/// ordered by `start`.
+pub(crate) fn select_non_overlapping<T, FBounds, FCmp>(
+    mut items: Vec<T>,
+    bounds: FBounds,
+    cmp: FCmp,
+) -> Vec<T>
+where
+    FBounds: Fn(&T) -> (usize, usize),
+    FCmp: FnMut(&T, &T) -> Ordering,
+{
+    if items.is_empty() {
+        return items;
+    }
+    items.sort_by(cmp);
+    if items.len() == 1 {
+        return items;
+    }
+
+    let mut max_end = 0usize;
+    let mut has_degenerate = false;
+    for item in &items {
+        let (start, end) = bounds(item);
+        if start >= end {
+            has_degenerate = true;
+            break;
+        }
+        if end > max_end {
+            max_end = end;
+        }
+    }
+
+    let mut selected: Vec<T> = Vec::new();
+    if !has_degenerate && max_end <= BITMAP_MAX_END {
+        let mut bitmap = StackBitmap::new();
+        for item in items {
+            let (start, end) = bounds(&item);
+            if bitmap.overlaps(start, end) {
+                continue;
+            }
+            bitmap.mark(start, end);
+            selected.push(item);
+        }
+    } else if !has_degenerate {
+        let mut occupied: BTreeMap<usize, usize> = BTreeMap::new();
+        for item in items {
+            let (start, end) = bounds(&item);
+            let overlaps_prev = occupied
+                .range(..=start)
+                .next_back()
+                .is_some_and(|(_, &oe)| oe > start);
+            if overlaps_prev {
+                continue;
+            }
+            let overlaps_next = occupied
+                .range(start..)
+                .next()
+                .is_some_and(|(&os, _)| os < end);
+            if overlaps_next {
+                continue;
+            }
+            occupied.insert(start, end);
+            selected.push(item);
+        }
+    } else {
+        let mut occupied: Vec<(usize, usize)> = Vec::new();
+        for item in items {
+            let (start, end) = bounds(&item);
+            if occupied.iter().any(|&(os, oe)| start < oe && os < end) {
+                continue;
+            }
+            occupied.push((start, end));
+            selected.push(item);
+        }
+    }
+
+    selected.sort_by_key(|item| bounds(item).0);
+    selected
+}
+
+/// Global longest non-overlapping interval selection matching `term_matching.py`.
 pub fn select_longest_non_overlapping(
-    mut matches: Vec<RawMatch>,
+    matches: Vec<RawMatch>,
     patterns: &[TermPattern],
 ) -> Vec<RawMatch> {
-    matches.sort_by(|a, b| {
-        let len_a = a.end - a.start;
-        let len_b = b.end - b.start;
-        Reverse(len_a)
-            .cmp(&Reverse(len_b))
-            .then_with(|| a.order.cmp(&b.order))
-            .then_with(|| a.start.cmp(&b.start))
-            .then_with(|| {
-                patterns[a.pattern_idx]
-                    .surface
-                    .cmp(&patterns[b.pattern_idx].surface)
-            })
-    });
-
-    let mut selected: Vec<RawMatch> = Vec::new();
-    let mut occupied: Vec<(usize, usize)> = Vec::new();
-    for m in matches {
-        if occupied.iter().any(|&(os, oe)| m.start < oe && os < m.end) {
-            continue;
-        }
-        occupied.push((m.start, m.end));
-        selected.push(m);
-    }
-    selected.sort_by_key(|m| m.start);
-    selected
+    select_non_overlapping(
+        matches,
+        |m| (m.start, m.end),
+        |a, b| {
+            let len_a = a.end.saturating_sub(a.start);
+            let len_b = b.end.saturating_sub(b.start);
+            Reverse(len_a)
+                .cmp(&Reverse(len_b))
+                .then_with(|| a.order.cmp(&b.order))
+                .then_with(|| a.start.cmp(&b.start))
+                .then_with(|| {
+                    patterns[a.pattern_idx]
+                        .surface
+                        .cmp(&patterns[b.pattern_idx].surface)
+                })
+        },
+    )
 }
