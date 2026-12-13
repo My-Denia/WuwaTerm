@@ -32,7 +32,7 @@ from wuwaterm.db import create_database  # noqa: E402
 from wuwaterm.english_plural import plural_forms  # noqa: E402
 from wuwaterm.knowledge_builder import AliasSpec, EntitySpec, RelationSpec, create_knowledge_database  # noqa: E402
 from wuwaterm.knowledge_db import compute_terms_db_revision  # noqa: E402
-from wuwaterm.llm_transport import post_chat_completion  # noqa: E402
+from wuwaterm.llm_transport import LLMTranslationError, post_chat_completion  # noqa: E402
 from wuwaterm.lookup import TermService  # noqa: E402
 from wuwaterm.models import TermRecord  # noqa: E402
 from wuwaterm.sentence import SentenceTranslator  # noqa: E402
@@ -216,6 +216,7 @@ def _score_sample(service: TermService, sample: EvalSample, target: str, *, e2e_
     verdicts = {k: sum(1 for f in report.findings if f.verdict == v) for k, v in (("verified", "verified_constraint"), ("conflict", "confirmed_conflict"), ("needs_review", "needs_review"), ("not_evaluated", "not_evaluated"))}
     struct_rules = [f.rule_id for f in check_segment_structure(sample.source, target).findings]
     return {
+        "failed": False, "error_code": None,
         "output": target, "e2e_latency_ms": round(e2e_latency_ms, 3), "review_v2": verdicts,
         "expected_hits": sum(1 for t in sample.expected_terms if _term_present(t, target, allow_plural=True)),
         "expected_total": len(sample.expected_terms),
@@ -224,11 +225,23 @@ def _score_sample(service: TermService, sample: EvalSample, target: str, *, e2e_
     }
 
 
+def _score_failed_sample(sample: EvalSample, error_code: str, *, e2e_latency_ms: float = 0.0) -> dict[str, Any]:
+    return {
+        "failed": True, "error_code": error_code,
+        "output": "", "e2e_latency_ms": round(e2e_latency_ms, 3),
+        "review_v2": {"verified": 0, "conflict": 0, "needs_review": 0, "not_evaluated": 0},
+        "expected_hits": 0, "expected_total": len(sample.expected_terms),
+        "forbidden_hits": [], "structure_pass": False, "structure_findings": ["translation_failed"],
+    }
+
+
 def _aggregate_arm(samples: list[EvalSample], scores: dict[str, dict[str, Any]], telemetry: list[RequestTelemetry], arm: str) -> dict[str, Any]:
     ids = {s.id for s in samples}
     tel = [t for t in telemetry if t.arm == arm and t.sample_id in ids]
     lat = sorted(t.latency_ms for t in tel)
     e2e_lat = sorted(float(scores[s.id]["e2e_latency_ms"]) for s in samples)
+    failed = sum(1 for s in samples if scores[s.id].get("failed"))
+    succeeded = len(samples) - failed
     ver = sum(scores[s.id]["review_v2"]["verified"] for s in samples)
     con = sum(scores[s.id]["review_v2"]["conflict"] for s in samples)
     nr = sum(scores[s.id]["review_v2"]["needs_review"] for s in samples)
@@ -238,7 +251,8 @@ def _aggregate_arm(samples: list[EvalSample], scores: dict[str, dict[str, Any]],
     fh = sum(1 for s in fs if scores[s.id]["forbidden_hits"])
     sp = sum(1 for s in samples if scores[s.id]["structure_pass"])
     return {
-        "samples": len(samples), "requests": len(tel),
+        "samples": len(samples), "succeeded_samples": succeeded, "failed_samples": failed,
+        "failure_rate": round(failed / len(samples), 4) if samples else 0.0, "requests": len(tel),
         "prompt_tokens": sum(t.prompt_tokens for t in tel), "completion_tokens": sum(t.completion_tokens for t in tel), "total_tokens": sum(t.total_tokens for t in tel),
         "latency_ms_p50": _percentile(lat, 50.0), "latency_ms_p95": _percentile(lat, 95.0),
         "e2e_latency_ms_p50": _percentile(e2e_lat, 50.0), "e2e_latency_ms_p95": _percentile(e2e_lat, 95.0),
@@ -252,7 +266,7 @@ def _aggregate_arm(samples: list[EvalSample], scores: dict[str, dict[str, Any]],
 
 def _compute_paired_diff(samples: list[EvalSample], per_arm: dict[str, dict[str, dict[str, Any]]], summaries: dict[str, dict[str, Any]]) -> dict[str, Any]:
     a, b = summaries["direct_baseline"]["overall"], summaries["wuwaterm_default"]["overall"]
-    rank = lambda sc: (1 if sc["structure_pass"] else 0, 1 if not sc["forbidden_hits"] else 0, sc["expected_hits"] - sc["review_v2"]["conflict"] - sc["review_v2"]["needs_review"], sc["review_v2"]["verified"])  # noqa: E731
+    rank = lambda sc: (0 if sc.get("failed") else 1, 1 if sc["structure_pass"] else 0, 1 if not sc["forbidden_hits"] else 0, sc["expected_hits"] - sc["review_v2"]["conflict"] - sc["review_v2"]["needs_review"], sc["review_v2"]["verified"])  # noqa: E731
     wins = losses = ties = 0
     for s in samples:
         ra, rb = rank(per_arm["direct_baseline"][s.id]), rank(per_arm["wuwaterm_default"][s.id])
@@ -262,6 +276,7 @@ def _compute_paired_diff(samples: list[EvalSample], per_arm: dict[str, dict[str,
         "term_accuracy_delta": delta("term_accuracy"), "expected_term_rate_delta": delta("expected_term_rate"),
         "forbidden_hit_rate_delta": round(b["forbidden_hit_rate"] - a["forbidden_hit_rate"], 4),
         "structure_pass_rate_delta": round(b["structure_pass_rate"] - a["structure_pass_rate"], 4),
+        "failed_samples_delta": b["failed_samples"] - a["failed_samples"],
         "requests_delta": b["requests"] - a["requests"], "total_tokens_delta": b["total_tokens"] - a["total_tokens"],
         "latency_ms_p50_delta": round(b["latency_ms_p50"] - a["latency_ms_p50"], 3),
         "e2e_latency_ms_p50_delta": round(b["e2e_latency_ms_p50"] - a["e2e_latency_ms_p50"], 3),
@@ -293,6 +308,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| Expected term rate | {a['expected_term_rate']} | {b['expected_term_rate']} | {diff['expected_term_rate_delta']} |",
         f"| Forbidden hit rate | {a['forbidden_hit_rate']} | {b['forbidden_hit_rate']} | {diff['forbidden_hit_rate_delta']} |",
         f"| Structure pass rate | {a['structure_pass_rate']} | {b['structure_pass_rate']} | {diff['structure_pass_rate_delta']} |",
+        f"| Failed samples | {a['failed_samples']} | {b['failed_samples']} | {diff['failed_samples_delta']} |",
         f"| Requests (attempts) | {a['requests']} | {b['requests']} | {diff['requests_delta']} |",
         f"| Total tokens | {a['total_tokens']} | {b['total_tokens']} | {diff['total_tokens_delta']} |",
         f"| E2E latency p50 / p95 (ms) | {a['e2e_latency_ms_p50']} / {a['e2e_latency_ms_p95']} | {b['e2e_latency_ms_p50']} / {b['e2e_latency_ms_p95']} | {diff['e2e_latency_ms_p50_delta']} (p50) |",
@@ -320,7 +336,8 @@ def _resolve_direct_reasoning_params(translator: SentenceTranslator, sample: Eva
 
 async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path, transport: BudgetedTransport, model: str) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
     service = TermService(db_path)
-    translator = SentenceTranslator(db_path, service=service, knowledge_db_path=knowledge_db_path, llm_transport=transport)
+    # Match production wuwaterm_api (`en_zh_protocol=True`) so en->zh locked placeholders carry explicit protocol rules.
+    translator = SentenceTranslator(db_path, service=service, knowledge_db_path=knowledge_db_path, en_zh_protocol=True, llm_transport=transport)
     kb_status = translator.knowledge_base_status()
     if not kb_status.available:
         translator.close_knowledge_reader()
@@ -333,6 +350,8 @@ async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge
                 extra_body, call_meta = _resolve_direct_reasoning_params(translator, sample, model)
                 token = _ACTIVE_CALL.set(("direct_baseline", sample.id))
                 e2e_started = time.perf_counter()
+                direct_out: str | None = None
+                direct_err: str | None = None
                 try:
                     transport.ensure_budget()
                     direct_out = await post_chat_completion(
@@ -341,9 +360,16 @@ async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge
                         purpose="eval_direct_baseline", model=model, temperature=0.0, extra_body=extra_body,
                         timeout_seconds=translator.llm_timeout_seconds, call_metadata=call_meta,
                     )
+                except LLMTranslationError as exc:
+                    direct_err = exc.diagnostic.detail if exc.diagnostic.detail != "unspecified" else exc.diagnostic.reason
                 finally:
                     _ACTIVE_CALL.reset(token)
-                per_arm["direct_baseline"][sample.id] = _score_sample(service, sample, direct_out, e2e_latency_ms=(time.perf_counter() - e2e_started) * 1000.0)
+                direct_ms = (time.perf_counter() - e2e_started) * 1000.0
+                per_arm["direct_baseline"][sample.id] = (
+                    _score_failed_sample(sample, direct_err or "llm_unavailable", e2e_latency_ms=direct_ms)
+                    if direct_out is None
+                    else _score_sample(service, sample, direct_out, e2e_latency_ms=direct_ms)
+                )
 
                 token = _ACTIVE_CALL.set(("wuwaterm_default", sample.id))
                 e2e_started = time.perf_counter()
@@ -353,11 +379,14 @@ async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge
                         service, translator, TranslationJob(text=sample.source, forced_to_chinese=(sample.direction == "en->zh")),
                         before_llm_call=transport.ensure_budget, execution_budget=OperationExecutionBudget.for_segments(1), retrieval_mode="auto",
                     )
-                    if outcome.failed:
-                        raise RuntimeError(f"wuwaterm_default failed for {sample.id}: {outcome.error_code}")
                 finally:
                     _ACTIVE_CALL.reset(token)
-                per_arm["wuwaterm_default"][sample.id] = _score_sample(service, sample, outcome.text, e2e_latency_ms=(time.perf_counter() - e2e_started) * 1000.0)
+                wuwa_ms = (time.perf_counter() - e2e_started) * 1000.0
+                per_arm["wuwaterm_default"][sample.id] = (
+                    _score_failed_sample(sample, outcome.error_code or "llm_unavailable", e2e_latency_ms=wuwa_ms)
+                    if outcome.failed
+                    else _score_sample(service, sample, outcome.text, e2e_latency_ms=wuwa_ms)
+                )
     finally:
         translator.close_knowledge_reader()
     return per_arm, transport.records

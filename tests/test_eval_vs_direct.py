@@ -96,6 +96,8 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
     for arm in ev.ARMS:
         overall = report["arms"][arm]["overall"]
         assert overall["samples"] == 4
+        assert overall["succeeded_samples"] == 4
+        assert overall["failed_samples"] == 0
         assert overall["requests"] == 4
         assert overall["total_tokens"] > 0
         assert overall["latency_ms_p95"] >= overall["latency_ms_p50"] >= 0.0
@@ -110,6 +112,8 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
         assert pa.get("thinking") == pb.get("thinking")
         assert pa.get("reasoning_effort") == pb.get("reasoning_effort")
         assert pa.get("temperature") == pb.get("temperature") == 0
+        if sample.direction == "en->zh":
+            assert "mandatory protocol syntax" in pb["messages"][0]["content"]
 
     md_text = md_out.read_text(encoding="utf-8")
     assert "| Metric | Direct Baseline | WuwaTerm Default | Delta (B - A) |" in md_text
@@ -215,6 +219,30 @@ def test_budget_fuse_gzip_handling_attempt_counting_and_kb_fail_closed(monkeypat
     assert asyncio.run(probe_transport())["choices"][0]["message"]["content"] == "ok"
     assert transport.requests_made == 2
     assert len(transport.records) == 2
+
+    # Per-sample failures (e.g. missing_placeholder) are recorded without aborting the run.
+    def drop_placeholder_factory() -> httpx.AsyncBaseTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content.decode("utf-8"))
+            text = str((payload.get("messages") or [{}])[-1].get("content") or "")
+            arm, _ = ev._ACTIVE_CALL.get() or ("", "")
+            content = "placeholder dropped" if arm == "wuwaterm_default" and "__WUWA_TERM_" in text else text
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+        return httpx.MockTransport(handler)
+
+    monkeypatch.setattr(ev, "_build_dry_run_transport", drop_placeholder_factory)
+    en_zh_sample = next(s for s in ev.load_dataset(DATASET_PATH) if s.id == "en-zh-term-01")
+    one_ds = tmp_path / "one.json"
+    one_ds.write_text(json.dumps([asdict(en_zh_sample)], ensure_ascii=False), encoding="utf-8")
+    fail_report, _, _ = ev.run_evaluation(
+        dataset_path=one_ds, dry_run=True, db_path=None, knowledge_db_path=None,
+        base_url=None, model="deepseek-chat", max_requests=10,
+    )
+    assert fail_report["arms"]["direct_baseline"]["overall"]["failed_samples"] == 0
+    assert fail_report["arms"]["wuwaterm_default"]["overall"]["failed_samples"] == 1
+    assert fail_report["samples"][0]["wuwaterm_default"]["failed"] is True
+    assert fail_report["samples"][0]["wuwaterm_default"]["error_code"] == "llm_unavailable"
+    assert fail_report["paired_diff"]["losses"] == 1
 
     # Live mode requires an available, revision-matched knowledge.db (never silently off).
     db_path = tmp_path / "terms.db"
