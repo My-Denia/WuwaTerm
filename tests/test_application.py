@@ -309,9 +309,9 @@ def test_long_text_carries_established_renderings_across_segments():
 
     text = "\n\n".join(
         [
-            "心0链开启了旅程，心出现在队伍前方。" * 40,
-            "心再次开口说话，心站在队伍前方。" * 40,
-            "第三段继续讲述旅程，队伍继续向前进发。" * 40,
+            "心0链开启了旅程，心出现在队伍前方。" * 80,
+            "心再次开口说话，心站在队伍前方。" * 80,
+            "第三段继续讲述旅程，队伍继续向前进发。" * 80,
         ]
     )
     outcome = asyncio.run(
