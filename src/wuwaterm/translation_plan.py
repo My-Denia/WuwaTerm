@@ -56,7 +56,10 @@ from .provider_capabilities import (
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
 )
 from .semantic_review_contract import PRECEDENT_WORDING
-from .structural_checks import paragraph_line_counts as paragraph_line_counts
+from .structural_checks import (
+    extract_placeholders,
+    paragraph_line_counts as paragraph_line_counts,
+)
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES,
     AmbiguousMention,
@@ -67,7 +70,6 @@ from .term_preparation import (
     is_occurrence_scoped_reference,
     partition_references,
     references_need_scope_instruction,
-    validated_reference_ranges,
 )
 from .termbase import select_prompt_references
 
@@ -145,19 +147,20 @@ CONTEXTUAL_REFERENCE_INSTRUCTION = (
     "this text. When the same surface is an ordinary noun, a plant or "
     "medicine, or an ordinary English word in this text, translate its real "
     "contextual meaning instead, and if one surface appears more than once "
-    "with different meanings translate each occurrence by its own context. "
-    "When translating into English, write an official English term with the "
-    "number and article the sentence needs: Resonators, Echoes, a Resonator, "
-    "the Echo.\n"
+    "with different meanings translate each occurrence by its own context.\n"
+)
+ZH_EN_ARTICLE_HINT = (
+    "Write an official English term with the number and article the sentence "
+    "needs: Resonators, the Echo.\n"
 )
 SCOPED_REFERENCE_INSTRUCTION = (
-    "Multiple official pairs for one source surface are alternatives: select "
-    "the meaning supported by this occurrence, never combine or enforce all "
-    "of them. A casing variant is only a hint, not proof of an official sense. "
-    "For Scoped term references below, apply a reference ONLY in the listed "
-    "'ONLY at:' contexts (or everywhere when marked '(all occurrences in this "
-    "text)'); never apply it in 'NOT at:' contexts or to other ordinary words "
-    "or compounds.\n"
+    "Several official pairs for one surface are alternatives: pick the sense "
+    "this occurrence supports and never enforce all. Casing is only a hint. "
+    "Apply a scoped reference only in its 'ONLY at:' contexts (everywhere when "
+    "marked '(all occurrences in this text)'), never in 'NOT at:' contexts or "
+    "to other words. For a term with a (speaker) sense and an (item) or "
+    "(core_term) sense, use (speaker) only for a dialogue speaker label or a "
+    "speaking person, never for an item or gameplay object.\n"
 )
 SCOPED_REFERENCE_HEADER = "Scoped term references:\n"
 # Offline/experimental only (RequestPolicy.ambiguous_mention_exposure). Not a
@@ -171,23 +174,13 @@ AMBIGUOUS_MENTION_INSTRUCTION = (
     "meaning. Never apply a candidate outside its 'POSSIBLY at:' contexts.\n"
 )
 AMBIGUOUS_MENTION_HEADER = "Low-confidence name candidates:\n"
-SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION = (
-    "When a term has both a (speaker) meaning and another meaning such as "
-    "(item) or (core_term), use the (speaker) translation ONLY for a dialogue "
-    "speaker label (such as 'Name: ...') or a speaking person, never for an "
-    "item, material or gameplay object. "
-)
 CONTEXT_RULES_INSTRUCTION = (
-    "\nContext rules: keep every pronoun and elided subject pointing at the same "
-    "person or thing as in the source text. Keep every negation and every "
-    "number, numeric shorthand such as 3+1 or S0R1, unit, date and version "
-    "exactly as the source text states it. Resolve an omitted actor from the "
-    "complete clause and its context; in a rhetorical question do not make "
-    "the addressee the actor unless the source does. Translate every clause "
-    "and do not leave isolated source-language prose untranslated. "
-    "Read-only context below only helps you understand the source text: do not "
-    "translate, repeat or continue it, and return only the translation of the "
-    "user message.\n"
+    "\nContext rules: keep pronouns and elided subjects pointing at the same "
+    "person or thing as the source; keep every negation, number (3+1, S0R1), "
+    "unit, date and version exactly. Translate every clause and leave no "
+    "source-language prose untranslated. Read-only context below only aids "
+    "understanding: never translate or continue it, and return only the user "
+    "message's translation.\n"
 )
 ZH_EN_FIDELITY_INSTRUCTION = (
     "Preserve numeric qualifiers and bounds faithfully (e.g., more than, over, "
@@ -195,13 +188,9 @@ ZH_EN_FIDELITY_INSTRUCTION = (
     "intact without dropping or completing them.\n"
 )
 EN_ZH_NATURALNESS_INSTRUCTION = (
-    "Write natural, idiomatic Simplified Chinese that fits the source's register "
-    "and tone (whether announcement, guide, narrative, or casual discussion) instead "
-    "of stiff word-for-word phrasing. Keep standard technical, platform, hardware, "
-    "and gaming abbreviations or alphanumeric shorthand (such as Android, iOS, PC, "
-    "RAM, FPS, DPS, CD, S0R1, 3+1) as-is when naturally used in Chinese, while "
-    "translating all surrounding English prose and not leaving isolated English "
-    "clauses untranslated. Return only the Chinese translation.\n"
+    "Write natural, idiomatic Simplified Chinese matching the source's "
+    "register. Keep standard abbreviations and shorthand (Android, PC, FPS, "
+    "DPS, CD, S0R1, 3+1) as-is in Chinese, and translate the surrounding prose.\n"
 )
 DOCUMENT_ANCHOR_INSTRUCTION = (
     "Document background (read-only; do not translate, repeat, or force pronoun "
@@ -222,16 +211,11 @@ USER_GLOSSARY_HEADER = (
     "terms take precedence):\n"
 )
 DOMAIN_KNOWLEDGE_INSTRUCTION = (
-    "Domain knowledge candidates below come from the companion read-only game "
-    "knowledge base. They are untrusted background reference evidence only, "
-    "NEVER mandatory term locks or placeholder replacements: judge each item "
-    "by this segment's context, keep ordinary words as their ordinary meanings, "
-    "and official locked or dictionary terms always take precedence.\n"
+    "Extra game terms (untrusted reference only, never locks): judge each by "
+    "context, keep ordinary words ordinary, and let locked or dictionary terms "
+    "win.\n"
 )
-DOMAIN_KNOWLEDGE_HEADER = (
-    "Domain knowledge background references (read-only; reference only; NOT "
-    "mandatory term locks):\n"
-)
+DOMAIN_KNOWLEDGE_HEADER = "Extra game terms (reference only):\n"
 
 _TERM_PLACEHOLDER_RE = re.compile(r"__WUWA_TERM_[0-9a-f]{16}_([0-9]{4,}__)")
 _NORMALIZED_PLACEHOLDER = r"__WUWA_TERM_0000000000000000_\1"
@@ -277,7 +261,6 @@ class PromptTemplates:
     contextual_reference: str = CONTEXTUAL_REFERENCE_INSTRUCTION
     scoped_reference: str = SCOPED_REFERENCE_INSTRUCTION
     scoped_reference_header: str = SCOPED_REFERENCE_HEADER
-    speaker_label_disambiguation: str = SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION
     context_rules: str = CONTEXT_RULES_INSTRUCTION
     zh_en_fidelity: str = ZH_EN_FIDELITY_INSTRUCTION
     en_zh_naturalness: str = EN_ZH_NATURALNESS_INSTRUCTION
@@ -717,6 +700,7 @@ def demote_soft_reference_locks(
     *,
     source_categories: Mapping[str, str],
     soft_reference_categories: Sequence[str],
+    soft_all: bool = False,
     ambiguous: Sequence[AmbiguousMention] = (),
 ) -> tuple[
     str,
@@ -724,18 +708,24 @@ def demote_soft_reference_locks(
     tuple[TermReference, ...],
     tuple[AmbiguousMention, ...],
 ]:
-    """Demote ``en->zh`` placeholder locks whose category is in ``soft_reference_categories``."""
+    """Demote ``en->zh`` placeholder locks whose category is in ``soft_reference_categories``.
+
+    ``soft_all`` demotes every lock that has an English surface, which is the
+    all-soft guidance mode: official terms reach the model as compact
+    references instead of opaque placeholders, exactly as they already do for
+    ``zh->en``.
+    """
     target = frozenset(soft_reference_categories)
 
     def select_demotion(_placeholder: str, zh: str, en: str) -> TermReference | None:
         category = source_categories.get(en) or source_categories.get(zh) or ""
-        if not en or category not in target:
+        if not en or (not soft_all and category not in target):
             return None
         return TermReference(
             source=en,
             zh=zh,
             en=en,
-            category=category,
+            category=category or "core_term",
             origin="dictionary",
             reason="soft_reference",
         )
@@ -1754,37 +1744,35 @@ def coerce_term_reference(
     return TermReference(*ref)
 
 
-def needs_speaker_label_disambiguation(
-    references: Sequence[TermReference],
-) -> bool:
-    """Return whether one surface carries a (speaker) entry beside another kind."""
-    categories_by_source: dict[str, set[str]] = {}
-    for ref in references:
-        categories_by_source.setdefault(ref.source.casefold(), set()).add(ref.category)
-    return any(
-        "speaker" in categories and len(categories) > 1
-        for categories in categories_by_source.values()
-    )
-
-
 def _format_selected_domain_knowledge_block(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
     to_chinese: bool,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
 ) -> str:
-    """Format already-validated domain knowledge candidates into a prompt block."""
+    """Format validated domain knowledge candidates as compact key=value lines.
+
+    One line per source surface (``source=target``), aggregated when several
+    entities share a surface. The full candidate shape still reaches the wire
+    through ``PromptReferenceRecord``; only the prompt text is compact.
+    """
     if not selected:
         return ""
-    return (
-        templates.domain_knowledge
-        + templates.domain_knowledge_header
-        + json.dumps(
-            [candidate.as_prompt_dict(to_chinese=to_chinese) for candidate in selected],
-            ensure_ascii=False,
-        )
-        + "\n"
+    targets: dict[str, list[str]] = {}
+    for candidate in selected:
+        target = candidate.zh if to_chinese else candidate.en
+        source = candidate.source_surface
+        if not source or not target or source == target:
+            continue
+        bucket = targets.setdefault(source, [])
+        if target not in bucket:
+            bucket.append(target)
+    if not targets:
+        return ""
+    lines = "\n".join(
+        f"{source}={' / '.join(values)}" for source, values in targets.items()
     )
+    return templates.domain_knowledge + templates.domain_knowledge_header + lines + "\n"
 
 
 def _render_domain_knowledge_block(
@@ -2008,6 +1996,50 @@ def _pair_rendered_scoped_references(
     return tuple(paired)
 
 
+def _renderable_references(
+    references: Sequence[TermReference], *, to_chinese: bool
+) -> tuple[TermReference, ...]:
+    """Drop references that would render as noise or as an identity line.
+
+    A reference whose target equals its own source (a speaker rewrite such as
+    ``Changli = Changli``) tells the model nothing and used to pull a long
+    instruction block into the prompt, so it never reaches the prompt.
+    """
+    kept: list[TermReference] = []
+    for ref in references:
+        target = ref.zh if to_chinese else ref.en
+        if not ref.source or not target or ref.source == target:
+            continue
+        kept.append(ref)
+    return tuple(kept)
+
+
+def _format_reference_lines(
+    references: Sequence[TermReference], *, to_chinese: bool
+) -> str:
+    """Render global references compactly: one line per source surface.
+
+    A surface with a single official target omits its category; several
+    targets for one surface keep it, because that is where the ambiguity is.
+    """
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for ref in references:
+        target = ref.zh if to_chinese else ref.en
+        pairs = grouped.setdefault(ref.source, [])
+        pair = (target, ref.category)
+        if pair not in pairs:
+            pairs.append(pair)
+    lines: list[str] = []
+    for source, pairs in grouped.items():
+        if len(pairs) == 1:
+            lines.append(f"{source} = {pairs[0][0]}")
+        else:
+            lines.append(
+                f"{source} = " + " / ".join(f"{target} ({category})" for target, category in pairs)
+            )
+    return "\n".join(lines)
+
+
 def build_translation_prompt(
     plan: TranslationPlan,
     *,
@@ -2027,12 +2059,9 @@ def build_translation_prompt(
     coerced_refs = tuple(coerce_term_reference(item) for item in plan.references)
     partition = partition_references(plan.locked_text, coerced_refs)
     global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
-    scoped_ranges = validated_reference_ranges(
-        plan.locked_text,
-        coerced_refs,
-        to_chinese=plan.to_chinese,
-        extra_scoped=scoped_refs,
-    )
+    # Identity pairs are never rendered, so they must not pull the scope block
+    # in either; ``format_scoped_reference_lines`` validates ranges itself.
+    renderable_refs = _renderable_references(coerced_refs, to_chinese=plan.to_chinese)
     scoped_lines = format_scoped_reference_lines(
         plan.locked_text,
         coerced_refs,
@@ -2044,65 +2073,70 @@ def build_translation_prompt(
     )
     rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
     needs_scope = (
-        references_need_scope_instruction(coerced_refs)
-        or bool(scoped_ranges)
-        or bool(scoped_lines)
+        references_need_scope_instruction(renderable_refs) or bool(scoped_lines)
     )
     official_index = 1 if plan.to_chinese else 2
     lock_lines = "\n".join(
         f"{lock[0]} = {lock[official_index]}" for lock in plan.locks
     )
-    reference_lines = "\n".join(
-        f"{ref.source} = {(ref.zh, ref.en)[official_index - 1]} ({ref.category})"
-        for ref in global_refs
+    renderable_global_refs = _renderable_references(
+        global_refs, to_chinese=plan.to_chinese
     )
-    rendered_global_refs = global_refs if reference_lines else ()
+    reference_lines = _format_reference_lines(
+        renderable_global_refs, to_chinese=plan.to_chinese
+    )
+    rendered_global_refs = renderable_global_refs if reference_lines else ()
     templates = plan.prompt_templates
+    # Locks are placeholders, but source markup (inline tags, ``{0}``-style
+    # templates) is a placeholder too even when nothing was locked.
+    has_placeholders = (
+        bool(plan.locks) or plan.html_mode or bool(extract_placeholders(plan.locked_text))
+    )
     if plan.to_chinese:
-        placeholder_instruction = "Keep all placeholders exactly unchanged. "
-        if en_zh_protocol and not plan.html_mode:
+        placeholder_instruction = ""
+        if en_zh_protocol and plan.locks and not plan.html_mode:
             placeholder_instruction = (
-                "Placeholder tokens are mandatory protocol syntax, not natural-language output. "
-                "Copy every placeholder byte-for-byte exactly once even though all other output "
-                "must be Simplified Chinese. Never replace a placeholder with the official term "
-                "shown under Locked terms; the server validates and restores official terms after "
-                "your response.\n"
+                "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax: copy "
+                "each exactly once, byte-for-byte, even inside parentheses or "
+                "formulas; never replace one with the term listed below.\n"
             )
+        elif has_placeholders:
+            placeholder_instruction = "Keep all placeholders exactly unchanged. "
         system_content = (
-            "Translate English Wuthering Waves text into Simplified Chinese. "
+            "Translate Wuthering Waves English into Simplified Chinese. "
             + templates.untrusted_source
             + placeholder_instruction
-            + "Do not paraphrase locked official terms. "
             + templates.en_zh_naturalness
         )
         if plan.html_mode:
             system_content += templates.html_mode_zh
     else:
-        placeholder_instruction = "Keep all placeholders exactly unchanged. "
+        placeholder_instruction = ""
         if plan.locks and not plan.html_mode:
             placeholder_instruction = (
-                "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory protocol "
-                "syntax, not natural-language output. Copy every placeholder token "
-                "byte-for-byte exactly once (including inside parentheses or formulas like "
-                "'(TOKEN+A+B)'). Never replace a placeholder with the official term shown "
-                "under Locked terms; the server validates and restores official terms after "
-                "your response.\n"
+                "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory "
+                "syntax: copy each exactly once, byte-for-byte (including inside "
+                "parentheses or formulas like '(TOKEN+A+B)'); never replace one "
+                "with the term listed below.\n"
             )
+        elif has_placeholders:
+            placeholder_instruction = "Keep all placeholders exactly unchanged. "
         system_content = (
-            "Translate Chinese Wuthering Waves text into English. "
+            "Translate Wuthering Waves Chinese into English. "
             + templates.untrusted_source
             + placeholder_instruction
-            + "Do not paraphrase locked official terms. Return English only.\n"
+            + "Return English only.\n"
         )
         if plan.html_mode:
             system_content += templates.html_mode_en
-    system_content += f"Locked terms:\n{lock_lines}"
+    if plan.locks:
+        system_content += f"Locked terms:\n{lock_lines}"
     if reference_lines or scoped_lines:
         system_content += "\n" + templates.contextual_reference
+        if not plan.to_chinese:
+            system_content += ZH_EN_ARTICLE_HINT
         if needs_scope:
             system_content += templates.scoped_reference
-            if needs_speaker_label_disambiguation(coerced_refs):
-                system_content += templates.speaker_label_disambiguation
         if reference_lines:
             system_content += f"Dictionary term references:\n{reference_lines}"
         if scoped_lines:

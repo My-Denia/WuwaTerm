@@ -33,8 +33,8 @@ from wuwaterm.sentence import (
     _CONTEXTUAL_REFERENCE_INSTRUCTION,
     _SCOPED_REFERENCE_HEADER,
     _SCOPED_REFERENCE_INSTRUCTION,
-    _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION,
     _UNTRUSTED_SOURCE_INSTRUCTION,
+    _ZH_EN_ARTICLE_HINT,
     _call_llm_async_with_client,
 )
 from wuwaterm.term_classification import (
@@ -171,13 +171,13 @@ def _system_prompt(**kwargs) -> str:
 # The pre-admission prompt, byte for byte: the four blocks every model request
 # already carried, with no scope explanation and no occurrence ranges.
 _PLAIN_PROMPT_ZH_EN = (
-    "Translate Chinese Wuthering Waves text into English. "
+    "Translate Wuthering Waves Chinese into English. "
     + _UNTRUSTED_SOURCE_INSTRUCTION
-    + "Keep all placeholders exactly unchanged. "
-    "Do not paraphrase locked official terms. Return English only.\n"
-    "Locked terms:\n\n"
+    + "Return English only.\n"
+    + "\n"
     + _CONTEXTUAL_REFERENCE_INSTRUCTION
-    + "Dictionary term references:\n今汐 = Jinhsi (resonator)"
+    + _ZH_EN_ARTICLE_HINT
+    + "Dictionary term references:\n今汐 = Jinhsi"
 )
 
 
@@ -423,7 +423,7 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
         "\nScoped term references:\n", 1
     )[0]
     scoped_block = zh_prompt.split("\nScoped term references:\n", 1)[1]
-    assert "共鸣者 = Resonator (core_term)" in global_block
+    assert "共鸣者 = Resonator" in global_block
     assert "教学楼" not in global_block
     assert (
         "教学楼 = Academia Hall (location) — ONLY at: 共鸣者前往「教学楼」。 | NOT at: 我们学校的「教学楼」很旧。"
@@ -435,7 +435,7 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
     zh_all_locked = _lock_paragraphs(translator, zh_all_admitted)
     zh_all_prompt = _prompt(zh_all_locked)
     assert "Scoped term references:\n" not in zh_all_prompt
-    assert "教学楼 = Academia Hall (location)" in zh_all_prompt
+    assert "教学楼 = Academia Hall" in zh_all_prompt
 
     # Same rule for derived_soft_casing in en->zh.
     en_mixed = "The energy core of a star.\n\nA Resonator upgrades the energy core."
@@ -582,7 +582,8 @@ def test_competing_official_pairs_are_alternatives_not_a_lock(tmp_path):
     assert references_need_scope_instruction(locked.references) is True
     prompt = _prompt(locked, to_chinese=True)
     assert _SCOPED_REFERENCE_INSTRUCTION in prompt
-    assert _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION in prompt
+    # The speaker-label exception is part of the scoped instruction now.
+    assert "use (speaker) only for a dialogue speaker label" in prompt
     assert "Reference occurrence ranges" not in prompt
 
 
@@ -602,14 +603,11 @@ def test_competing_speaker_pair_gets_the_speaker_label_rule(tmp_path):
     locked = _lock(translator, "Use a Tuner first, then the Tuner.", to_chinese=True)
     prompt = _prompt(locked, to_chinese=True)
 
-    assert "Tuner = 调音师 (speaker)" in prompt
-    assert "Tuner = 调谐器 (item)" in prompt
-    assert _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION in prompt
-    # The rule rides immediately after the competing-pairs instruction, so a
-    # reader of the prompt sees the exception in the same block.
-    assert (
-        _SCOPED_REFERENCE_INSTRUCTION + _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION
-    ) in prompt
+    assert "Tuner = 调音师 (speaker) / 调谐器 (item)" in prompt
+    # The label exception rides inside the competing-pairs instruction, so a
+    # reader of the prompt sees it in the same block.
+    assert _SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert "use (speaker) only for a dialogue speaker label" in prompt
 
 
 def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_path):
@@ -626,18 +624,17 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
     locked = _lock(translator, "今汐登场，调音师到场。", to_chinese=False)
     prompt = _prompt(locked)
 
-    assert _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION not in prompt
     assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
     assert prompt == (
-        "Translate Chinese Wuthering Waves text into English. "
+        "Translate Wuthering Waves Chinese into English. "
         + _UNTRUSTED_SOURCE_INSTRUCTION
-        + "Keep all placeholders exactly unchanged. "
-        "Do not paraphrase locked official terms. Return English only.\n"
-        "Locked terms:\n\n"
+        + "Return English only.\n"
+        + "\n"
         + _CONTEXTUAL_REFERENCE_INSTRUCTION
+        + _ZH_EN_ARTICLE_HINT
         + "Dictionary term references:\n"
-        "今汐 = Jinhsi (resonator)\n"
-        "调音师 = Tuner (speaker)"
+        "今汐 = Jinhsi\n"
+        "调音师 = Tuner"
     )
 
 
@@ -659,7 +656,8 @@ def test_competing_pairs_without_a_speaker_keep_the_prompt_without_the_rule(tmp_
 
     assert references_need_scope_instruction(locked.references) is True
     assert _SCOPED_REFERENCE_INSTRUCTION in prompt
-    assert _SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION not in prompt
+    assert "守岸人 = Shorekeeper (resonator) / The Shorekeeper (resonator)" in prompt
+    assert "speaker)" not in prompt.split("Dictionary term references:")[-1]
 
 
 @pytest.mark.parametrize("derived_count", [1, 6])
@@ -759,7 +757,7 @@ def test_context_request_without_reference_scope_omits_the_scope_block(tmp_path)
     assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
     assert "Reference occurrence ranges" not in prompt
     assert "Context rules" in prompt
-    assert "3+1 or S0R1" in prompt
+    assert "3+1, S0R1" in prompt
 
 
 class _Context:
@@ -776,12 +774,10 @@ def _context():
 # "keep all placeholders exactly unchanged" sat next to a `Locked terms:` line
 # that spells out the same term's English.
 _ZH_EN_PLACEHOLDER_PROTOCOL = (
-    "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory protocol "
-    "syntax, not natural-language output. Copy every placeholder token "
-    "byte-for-byte exactly once (including inside parentheses or formulas like "
-    "'(TOKEN+A+B)'). Never replace a placeholder with the official term shown "
-    "under Locked terms; the server validates and restores official terms after "
-    "your response.\n"
+    "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory syntax: "
+    "copy each exactly once, byte-for-byte (including inside parentheses or "
+    "formulas like '(TOKEN+A+B)'); never replace one with the term listed "
+    "below.\n"
 )
 _PLAIN_PLACEHOLDER_SENTENCE = "Keep all placeholders exactly unchanged. "
 _PLACEHOLDER_TOKEN_RE = re.compile(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__")
@@ -801,10 +797,11 @@ def test_zh_en_locked_spans_carry_the_placeholder_protocol(tmp_path):
     assert _ZH_EN_PLACEHOLDER_PROTOCOL in prompt
     assert _PLAIN_PLACEHOLDER_SENTENCE not in prompt
     assert prompt.startswith(
-        "Translate Chinese Wuthering Waves text into English. "
+        "Translate Wuthering Waves Chinese into English. "
         + _UNTRUSTED_SOURCE_INSTRUCTION
         + _ZH_EN_PLACEHOLDER_PROTOCOL
-        + "Do not paraphrase locked official terms. Return English only.\n"
+        + "Return English only.\n"
+        "Locked terms:\n"
     )
 
 
@@ -820,7 +817,7 @@ def test_zh_en_without_locked_spans_keeps_the_plain_prompt(tmp_path):
 
     assert prompt == _PLAIN_PROMPT_ZH_EN
     assert _ZH_EN_PLACEHOLDER_PROTOCOL not in prompt
-    assert _PLAIN_PLACEHOLDER_SENTENCE in prompt
+    assert _PLAIN_PLACEHOLDER_SENTENCE not in prompt
 
 
 def test_zh_en_html_mode_keeps_its_structural_placeholder_instruction(tmp_path):

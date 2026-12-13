@@ -533,8 +533,13 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert "Camellya" not in sys_prompt
     assert "data-tag" not in sys_prompt
     assert "data-tag" not in user_prompt
-    # Soft KB never creates term placeholders in Locked terms.
-    locked_section = sys_prompt.split("Locked terms:\n", 1)[1].split("\n", 1)[0]
+    # Soft KB never creates term placeholders in Locked terms. A request with
+    # no hard locks renders no ``Locked terms:`` block at all.
+    locked_section = (
+        sys_prompt.split("Locked terms:\n", 1)[1].split("\n", 1)[0]
+        if "Locked terms:\n" in sys_prompt
+        else ""
+    )
     assert "Glacio" not in locked_section
     assert "Midnight Rangers" not in locked_section
 

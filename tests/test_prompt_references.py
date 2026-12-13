@@ -253,14 +253,14 @@ def _extract_prompt_sections(system_prompt: str) -> dict[str, Any]:
         if line == "Scoped term references:" or line.endswith("Scoped term references:"):
             mode = "scoped"
             continue
-        if line.startswith("Domain knowledge background references"):
+        if line.startswith("Extra game terms (reference only):"):
             mode = "kb"
             continue
         if (
-            line.startswith("Dictionary term references below")
-            or line.startswith("Multiple official pairs")
+            line.startswith("Term references below")
+            or line.startswith("Several official pairs")
             or line.startswith("Context rules:")
-            or line.startswith("Domain knowledge candidates below")
+            or line.startswith("Extra game terms (untrusted")
             or line.startswith("The source has exactly")
         ):
             mode = None
@@ -271,16 +271,16 @@ def _extract_prompt_sections(system_prompt: str) -> dict[str, Any]:
             lhs, rhs = line.split(" = ", 1)
             locks.append((lhs, rhs))
         elif mode == "global":
-            m = re.fullmatch(r"(.+?) = (.+?) \(([^()]*)\)", line)
+            m = re.fullmatch(r"(.+?) = (.+?)(?: \(([^()]*)\))?", line)
             if m:
-                global_refs.append((m.group(1), m.group(2), m.group(3)))
+                global_refs.append((m.group(1), m.group(2), m.group(3) or ""))
         elif mode == "scoped":
             m = re.match(r"^(.+?) = (.+?) \(([^()]*)\) — ", line)
             if m:
                 scoped_refs.append((m.group(1), m.group(2), m.group(3)))
-        elif mode == "kb" and line.startswith("["):
-            kb_items = json.loads(line)
-            mode = None
+        elif mode == "kb" and "=" in line:
+            source, target = line.split("=", 1)
+            kb_items.append({"source": source, "target": target})
     return {
         "locks": locks,
         "global_refs": global_refs,
@@ -361,13 +361,12 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
 
     kb_records = items_by_kind["domain_knowledge"]
     assert len(kb_records) == len(parsed["kb_items"])
-    for rec, rendered_dict in zip(kb_records, parsed["kb_items"], strict=True):
-        assert rec.source == rendered_dict["source"]
-        assert rec.zh == rendered_dict["zh"]
-        assert rec.en == rendered_dict["en"]
-        assert rec.entity_type == rendered_dict["entity_type"]
-        assert rec.trust_tier == rendered_dict["trust_tier"]
-        assert rec.gloss == rendered_dict.get("gloss")
+    for rec, rendered in zip(kb_records, parsed["kb_items"], strict=True):
+        # The prompt now renders ``source=target`` only; the recorded item keeps
+        # the full ADR 0025 shape, which is the contract this test protects.
+        assert rec.source == rendered["source"]
+        assert rendered["target"] in (rec.zh, rec.en)
+        assert rec.entity_type and rec.trust_tier and rec.entity_id
     assert built.rendered_references.knowledge_revision == "a" * 64
 
     # RequestIdentity stays unchanged with or without knowledge_revision
@@ -837,9 +836,10 @@ def test_scoped_competing_senses_unrendered_ambiguous_and_zero_kb_revision():
     assert built.rendered_references.knowledge_revision is None
     assert not any(item.kind == "domain_knowledge" for item in built.rendered_references.items)
     dict_items = [item for item in built.rendered_references.items if item.kind == "dictionary_reference"]
+    # The two Tuner entries render as ``Tuner = Tuner`` in this direction, so
+    # the identity filter keeps them out of the prompt and out of the record.
+    assert "Tuner = Tuner" not in sys_prompt
     assert [(i.source, i.zh, i.en, i.category) for i in dict_items] == [
-        ("Tuner", "调音师", "Tuner", "speaker"),
-        ("Tuner", "调谐器", "Tuner", "item"),
         ("椿", "椿", "Camellya", "resonator"),
         ("延奏", "延奏技能", "Outro Skill", "skill"),
     ]
