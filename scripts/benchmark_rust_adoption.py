@@ -304,7 +304,7 @@ def run_benchmark(
             finally:
                 service.close()
         else:
-            snap = ReviewSnapshot({}, _review_entries(lockable), derived_cache=ReviewSnapshotCache())
+            snap = ReviewSnapshot({}, _review_entries(lockable), revision="synthetic-bench", derived_cache=ReviewSnapshotCache())
             yield SimpleNamespace(review_snapshot=lambda: snap)
 
     def _review(prefer_native: bool) -> dict[str, float]:
