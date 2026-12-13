@@ -13,6 +13,9 @@ on:
       - "src/wuwaterm/text_spans.py"
       - "src/wuwaterm/segmentation.py"
       - "src/wuwaterm/review.py"
+      - "src/wuwaterm/structural_checks.py"
+      - "src/wuwaterm/term_preparation.py"
+      - "src/wuwaterm/application.py"
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
@@ -29,6 +32,9 @@ on:
       - "src/wuwaterm/text_spans.py"
       - "src/wuwaterm/segmentation.py"
       - "src/wuwaterm/review.py"
+      - "src/wuwaterm/structural_checks.py"
+      - "src/wuwaterm/term_preparation.py"
+      - "src/wuwaterm/application.py"
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
@@ -109,18 +115,14 @@ jobs:
       - name: Verify native extension, source commit, and full Python/Rust parity
         env:
           PYTHONPATH: src
-          PYTHON_VERSION: ${{ matrix.python-version }}
+          # Full 1,112,064-scalar sweeps run once per workflow run, on the
+          # 3.12 leg only (WUWATERM_FULL_UNICODE_SWEEP); the 3.11 leg runs
+          # the same tests over representative boundary ranges instead.
+          WUWATERM_FULL_UNICODE_SWEEP: ${{ matrix.python-version == '3.12' && '1' || '0' }}
         run: |
           set -euo pipefail
           python -c "import _wuwaterm_text_kernel as k; from wuwaterm import native_kernel; assert native_kernel.native_kernel_available(), 'native extension not loaded'; assert k.SOURCE_COMMIT == '$GITHUB_SHA', k.SOURCE_COMMIT"
-          # The full 1,112,064-scalar traversal runs once per workflow run, on
-          # the 3.12 leg; the 3.11 leg keeps every other parity test.
-          if [ "$PYTHON_VERSION" = "3.12" ]; then
-            python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py
-          else
-            python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py \
-              -k "not test_all_1112064_unicode_scalars_match_runtime"
-          fi
+          python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py
       - name: Benchmark the current Python path against the Rust kernel
         if: github.event_name == 'workflow_dispatch' && matrix.python-version == '3.12'
         env:

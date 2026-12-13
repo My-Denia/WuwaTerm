@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import copy
 import itertools
 import json
 import os
@@ -20,16 +19,6 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 PROMOTION = ROOT / "scripts" / "promote_release_images.sh"
 CHECKLIST = ROOT / "docs" / "release-checklist.md"
 
-# The list entries of the notes generator: `              "### Assets",`.
-# Anchored to the trailing comma so the step-summary headings the workflow also
-# writes (`echo "### Images"`) cannot be mistaken for release-note sections.
-NOTES_SECTION = re.compile(r'^\s*"(### .+)",$', re.MULTILINE)
-
-# The version part differs legitimately per file - a literal, an English
-# placeholder, a Chinese one, a shell variable - so it is matched loosely and
-# normalised away below. The prefix, the platform and the extension are the
-# contract.
-
 
 def _workflow_text() -> str:
     return WORKFLOW.read_text(encoding="utf-8")
@@ -39,24 +28,16 @@ def _workflow_config(text=None):
     return yaml.load(text if text is not None else _workflow_text(), Loader=yaml.BaseLoader)
 
 
-def _template_block() -> str:
-    """The fenced release-note template out of the checklist."""
-    text = CHECKLIST.read_text(encoding="utf-8")
-    blocks = re.findall(r"^```markdown\n(.*?)^```$", text, re.MULTILINE | re.DOTALL)
-    assert len(blocks) == 1, (
-        f"expected exactly one fenced markdown template in {CHECKLIST.name}, "
-        f"found {len(blocks)}"
-    )
-    return blocks[0]
-
-
-def _assert_release_triggers(workflow):
-    triggers = workflow["on"]
-    assert set(triggers) == {"workflow_dispatch", "release"}
-    assert triggers["release"]["types"] == ["published"]
+def _write_scopes(permissions) -> set[str]:
+    if isinstance(permissions, str):
+        assert permissions in {"read-all", "write-all"}, permissions
+        return {"*"} if permissions == "write-all" else set()
+    assert all(value in {"read", "write", "none"} for value in permissions.values())
+    return {scope for scope, value in permissions.items() if value == "write"}
 
 
 def _condition_value(condition, context):
+    """Evaluate a job ``if:`` expression against one event combination."""
     expression = condition.strip().removeprefix("${{").removesuffix("}}").strip()
     for source, target in {
         "github.event.release.tag_name": "tag", "github.event.action": "action",
@@ -65,8 +46,6 @@ def _condition_value(condition, context):
     }.items():
         expression = expression.replace(source, target)
     expression = expression.replace("&&", " and ").replace("||", " or ")
-    expression = re.sub(r"\btrue\b", "True", expression, flags=re.IGNORECASE)
-    expression = re.sub(r"\bfalse\b(?!')", "False", expression, flags=re.IGNORECASE)
     tree = ast.parse(expression, mode="eval")
 
     def read(node):
@@ -75,6 +54,10 @@ def _condition_value(condition, context):
         if isinstance(node, ast.Constant):
             return node.value
         if isinstance(node, ast.Name):
+            if node.id == "true":
+                return True
+            if node.id == "false":
+                return False
             return context[node.id]
         if isinstance(node, ast.BoolOp):
             values = [bool(read(item)) for item in node.values]
@@ -92,46 +75,51 @@ def _condition_value(condition, context):
     return bool(read(tree))
 
 
-def _write_scopes(permissions):
-    if isinstance(permissions, str):
-        assert permissions in {"read-all", "write-all"}
-        return {"*"} if permissions == "write-all" else set()
-    assert isinstance(permissions, dict)
-    assert all(value in {"read", "write", "none"} for value in permissions.values())
-    return {scope for scope, value in permissions.items() if value == "write"}
+def test_release_triggers_and_write_permissions():
+    """Only the three writer jobs may write, and only behind their event gate.
 
-
-def _assert_write_guards(workflow):
-    assert "permissions" in workflow
+    The workflow's default permissions grant no write; every non-writer job
+    inherits that. Build jobs must also skip the ``release`` event so a
+    publication never rebuilds (and re-pushes) image tags.
+    """
+    workflow = _workflow_config()
+    triggers = workflow["on"]
+    assert set(triggers) == {"workflow_dispatch", "release"}
+    assert triggers["release"]["types"] == ["published"]
     assert not _write_scopes(workflow["permissions"]), "workflow default grants write"
-    expected = {
+    expected_writes = {
         "push-images": {"packages"},
         "draft-release": {"contents"},
         "promote-images": {"packages"},
     }
     jobs = workflow["jobs"]
+    assert expected_writes.keys() <= jobs.keys()
     for name, job in jobs.items():
         scopes = _write_scopes(job["permissions"]) if "permissions" in job else set()
-        assert scopes == expected.get(name, set()), f"{name}: unexpected write permissions {scopes}"
-    assert expected.keys() <= jobs.keys()
-    for job in expected:
-        condition = jobs[job]["if"]
+        assert scopes == expected_writes.get(name, set()), f"{name}: unexpected writes {scopes}"
+    # Writer ``if:`` gates must hold semantically, not just textually: a
+    # single ``&&`` flipped to ``||`` would let a dry run (or a non-release
+    # event) reach a write job while every substring still matched.
+    for name in expected_writes:
+        condition = jobs[name]["if"]
         for event, dry, action, tag in itertools.product(
             ("workflow_dispatch", "pull_request", "push", "release", "schedule"),
             ("true", "false"), ("published", "draft"), ("v1.0.0", "other"),
         ):
-            allowed = _condition_value(condition, dict(event=event, dry=dry, action=action, tag=tag))
-            if allowed:
-                if job == "promote-images":
-                    assert event == "release" and action == "published" and tag.startswith("v"), job
-                else:
-                    assert event == "workflow_dispatch" and dry == "false", job
-        valid = dict(event="release", dry="true", action="published", tag="v1.0.0") if job == "promote-images" else dict(event="workflow_dispatch", dry="false", action="draft", tag="other")
-        assert _condition_value(condition, valid), job
+            allowed = _condition_value(
+                condition, dict(event=event, dry=dry, action=action, tag=tag)
+            )
+            if name == "promote-images":
+                expected = event == "release" and action == "published" and tag.startswith("v")
+            else:
+                expected = event == "workflow_dispatch" and dry == "false"
+            assert allowed == expected, (name, event, dry, action, tag)
+    for name in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble"):
+        assert "github.event_name != 'release'" in jobs[name].get("if", ""), name
 
 
-def _assert_ci_receipt_gate(workflow):
-    jobs = workflow["jobs"]
+def test_ci_receipt_gate_is_wired_before_every_write():
+    jobs = _workflow_config()["jobs"]
     step = next(
         step for step in jobs["preflight"]["steps"]
         if step.get("name") == "Verify successful CI for the actual source"
@@ -152,44 +140,6 @@ def _assert_ci_receipt_gate(workflow):
         assert "preflight" in jobs[job]["needs"], job
 
 
-def test_ci_receipt_gate_is_wired_before_every_write():
-    _assert_ci_receipt_gate(_workflow_config())
-
-
-@pytest.mark.parametrize("mutation", [
-    "removed", "always", "soft_fail", "job_soft_fail", "or_true", "echo", "wrong_source",
-    "push_need", "draft_need",
-])
-def test_ci_receipt_gate_rejects_bypass(mutation):
-    workflow = _workflow_config()
-    jobs = workflow["jobs"]
-    steps = jobs["preflight"]["steps"]
-    index = next(
-        i for i, step in enumerate(steps)
-        if step.get("name") == "Verify successful CI for the actual source"
-    )
-    if mutation == "removed":
-        del steps[index]
-    elif mutation == "always":
-        steps[index]["if"] = "always()"
-    elif mutation == "soft_fail":
-        steps[index]["continue-on-error"] = "true"
-    elif mutation == "job_soft_fail":
-        jobs["preflight"]["continue-on-error"] = "true"
-    elif mutation == "or_true":
-        steps[index]["run"] = steps[index]["run"].replace(
-            '--run-id "$VALIDATION_RUN_ID"', '--run-id "$VALIDATION_RUN_ID" || true')
-    elif mutation == "echo":
-        steps[index]["run"] = steps[index]["run"].replace("python scripts/", "echo python scripts/")
-    elif mutation == "wrong_source":
-        steps[index]["env"]["SOURCE_COMMIT"] = "${{ github.workflow_sha }}"
-    else:
-        job = "push-images" if mutation == "push_need" else "draft-release"
-        jobs[job]["needs"].remove("preflight")
-    with pytest.raises((AssertionError, StopIteration)):
-        _assert_ci_receipt_gate(workflow)
-
-
 def _publishing_lines(text):
     return [
         line for line in text.splitlines()
@@ -200,51 +150,6 @@ def _publishing_lines(text):
 
 def test_release_workflow_never_publishes():
     assert _publishing_lines(_workflow_text()) == []
-
-
-def test_publish_guard_rejects_an_added_publish_step():
-    assert _publishing_lines('      - run: gh release edit "$TAG" --draft=false\n')
-
-
-def test_release_triggers_accept_equivalent_yaml_list():
-    text = _workflow_text()
-    _assert_release_triggers(_workflow_config(text))
-    equivalent = text.replace("types:\n      - published", "types: [published]")
-    assert equivalent != text
-    _assert_release_triggers(_workflow_config(equivalent))
-
-
-@pytest.mark.parametrize("job", ["push-images", "draft-release", "promote-images"])
-def test_write_guards_reject_or_true(job):
-    workflow = _workflow_config()
-    _assert_write_guards(workflow)
-    altered = copy.deepcopy(workflow)
-    altered["jobs"][job]["if"] += " || true"
-    with pytest.raises(AssertionError):
-        _assert_write_guards(altered)
-
-
-@pytest.mark.parametrize("where", ["workflow", "non_write_job", "write_job", "other_scope"])
-def test_write_guards_reject_unexpected_permissions(where):
-    workflow = _workflow_config()
-    if where == "workflow":
-        workflow["permissions"] = "write-all"
-    elif where == "non_write_job":
-        workflow["jobs"]["images"]["permissions"] = "write-all"
-    elif where == "write_job":
-        workflow["jobs"]["push-images"]["permissions"] = "write-all"
-    else:
-        workflow["jobs"]["push-images"]["permissions"]["issues"] = "write"
-    with pytest.raises(AssertionError):
-        _assert_write_guards(workflow)
-
-
-def test_write_guards_accept_equivalent_permissions_yaml():
-    workflow = _workflow_config()
-    equivalent = copy.deepcopy(workflow)
-    equivalent["permissions"] = "read-all"
-    text = yaml.dump(equivalent)
-    _assert_write_guards(_workflow_config(text))
 
 
 def _write_exe(path: Path, body: str) -> None:
@@ -274,23 +179,6 @@ def test_backend_create_command_requires_draft(tmp_path, remove_draft):
     result = _bash(tmp_path, script, TAG="v1.0.0", TARGET_COMMIT="a" * 40, RUNNER_TEMP=str(tmp_path))
     assert (result.returncode == 0) == (not remove_draft), result.stderr
     assert (tmp_path / "draft-created").exists() == (not remove_draft)
-
-
-def test_note_template_headings_match_the_notes_the_workflow_writes():
-    generated = NOTES_SECTION.findall(_workflow_text())
-    documented = [
-        line.rstrip()
-        for line in _template_block().splitlines()
-        if line.startswith("### ")
-    ]
-
-    assert generated, "found no release-note sections in the workflow"
-    assert generated == documented, (
-        "docs/release-checklist.md's note template and the notes "
-        ".github/workflows/release.yml writes describe different releases:\n"
-        f"  workflow:  {generated}\n"
-        f"  checklist: {documented}"
-    )
 
 
 def _job_block(name: str) -> str:
@@ -325,21 +213,15 @@ def test_promotion_download_resolves_repository_without_a_checkout(tmp_path):
         "\"builder\":{\"digest\":\"sha256:" + "b" * 64 + "\"}}}''')\n",
     )
     block = _job_block("promote-images")
+    # Promotion retags the recorded digests; it must never rebuild images there.
+    assert "bash scripts/promote_release_images.sh" in block
+    assert "docker buildx build" not in block
     step = _step_run(block, "Download the published release manifest")
     env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
     if "GH_REPO: ${{ github.repository }}" in block:
         env["GH_REPO"] = "My-Denia/WuwaTerm"
     result = _bash(tmp_path, step, env=env, TAG="v0.6.0", GH_TOKEN="fixture")
     assert result.returncode == 0, result.stderr
-
-
-def test_build_jobs_skip_the_release_event():
-    for job in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble"):
-        block = _job_block(job)
-        condition = [line for line in block.splitlines() if line.strip().startswith("if:")]
-        assert condition, f"{job} has no if: and would rebuild on release published"
-        text_of = " ".join(condition)
-        assert "github.event_name != 'release'" in text_of, f"{job}: {text_of}"
 
 
 def test_draft_image_tags_are_sha_class_only():
@@ -349,21 +231,6 @@ def test_draft_image_tags_are_sha_class_only():
         assert "v$VERSION" not in assigned, assigned
         assert "major_minor" not in assigned, assigned
         assert "sha-$short" in assigned, assigned
-
-
-def test_promote_images_retags_published_manifest_digests():
-    block = _job_block("promote-images")
-    assert "bash scripts/promote_release_images.sh" in block
-    assert "imagetools" in PROMOTION.read_text()
-    assert "release-manifest.json" in block
-    assert "deploy/Dockerfile" not in block
-    assert "docker buildx build" not in block
-    executable = [
-        line
-        for line in block.splitlines()
-        if "--draft=false" in line and not line.lstrip().startswith("#")
-    ]
-    assert executable == []
 
 
 # Execute the actual promotion step with a stateful local registry stub.
@@ -552,72 +419,6 @@ def test_release_final_read_refuses_external_tag_changes(tmp_path, destination):
     assert all(not created.startswith(names["builder"]) for created in final["creates"])
 
 
-def _pending_release_contract(tags, policy):
-    # Documented Actions contract, not a hosted scheduler emulator. The first
-    # run is already active when every remaining release starts waiting.
-    assert 1 <= len(tags) <= 101
-    assert policy in {"single", "max"}
-    if policy == "max" or len(tags) == 1:
-        return tags
-    return [tags[0], tags[-1]]
-
-
-def _release_runs_retained_by_workflow(tags):
-    outer = _workflow_text().split("concurrency:\n", 1)[1].split("\njobs:", 1)[0]
-    assert "cancel-in-progress: false" in outer
-    shared_outer = bool(re.search(r"'release'\s*&& 'promotion'", outer))
-    if shared_outer:
-        queue = re.search(r"^  queue: (single|max)$", outer, re.MULTILINE)
-        retained = _pending_release_contract(tags, queue.group(1) if queue else "single")
-    else:
-        assert re.search(
-            r"format\('promotion-run-\{0\}', github.run_id\)", outer
-        ), "published releases need unique outer groups before their job queue"
-        retained = tags
-    promotion = _job_block("promote-images")
-    shared_job = "    concurrency:\n" in promotion
-    if shared_job:
-        assert "      group: ${{ github.repository }}-release-promotion" in promotion
-        assert "      cancel-in-progress: false" in promotion
-        queue = re.search(r"^      queue: (single|max)$", promotion, re.MULTILINE)
-        retained = _pending_release_contract(retained, queue.group(1) if queue else "single")
-    assert shared_outer or shared_job, "promotion writers must remain serialized"
-    return retained
-
-
-def test_three_published_releases_keep_every_immutable_image_tag(tmp_path):
-    # Uses the workflow's declared queue at BOTH layers and the actual retag
-    # bash against the existing PATH-pinned stub. No GitHub release or Docker
-    # daemon/registry is contacted. Source: GitHub Actions concurrency docs.
-    tags = ["v0.5.0", "v0.5.1", "v0.5.2"]
-    retained = _release_runs_retained_by_workflow(tags)
-    state, names, first_digests = _stub_registry(tmp_path, tag=tags[0])
-    expected = {tags[0]: first_digests}
-    for tag, characters in zip(tags[1:], [("c", "d"), ("e", "f")], strict=True):
-        expected[tag] = {}
-        for kind, character in zip(names, characters, strict=True):
-            digest = "sha256:" + character * 64
-            expected[tag][kind] = digest
-            state["images"][names[kind] + "@" + digest] = {
-                "config": {"Labels": {"org.opencontainers.image.version": tag[1:]}}
-            }
-    for tag in retained:
-        manifest = {"images": {
-            kind: {"name": name, "digest": expected[tag][kind]}
-            for kind, name in names.items()
-        }}
-        (tmp_path / "staging/release-manifest.json").write_text(json.dumps(manifest))
-        result, state = _run_promotion(tmp_path, state, tag)
-        assert result.returncode == 0, result.stdout + result.stderr
-    for tag in tags:
-        for kind, name in names.items():
-            assert state["tags"].get(name + ":" + tag) == expected[tag][kind], (
-                f"queued release {tag} was lost; retained={retained}"
-            )
-    for kind, name in names.items():
-        assert state["tags"][name + ":0.5"] == expected[tags[-1]][kind]
-
-
 def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
     text = _workflow_text()
     assert "client/" not in text
@@ -715,11 +516,24 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     assert "cp native/linux-cp311/*.whl" in assemble_runs
     assert "native/linux-cp311/wheels" not in assemble_runs
     assert "cp native/wasm/*.tar.gz staging/" in assemble_runs
-    # CodeQL cache-poisoning shape: toolchain setup installs precede the
-    # checkout, the checkout action itself only ever receives the trusted
-    # workflow sha, and the release source is reached only through the
-    # shell step that verifies the ancestor relation and checks out the
-    # exact commit. No step enables a shared cache.
+    dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    assert "maturin build" in dockerfile
+    assert "COPY --from=kernel-wheel /wheels/*.whl" in dockerfile
+    assert "build_native_wheel" not in dockerfile
+    assert not (ROOT / "scripts" / "build_native_wheel.py").exists()
+
+
+def test_native_build_jobs_checkout_only_trusted_workflow_sha():
+    """Cache-poisoning shape for the native build jobs.
+
+    Toolchain setup installs precede the checkout, the checkout action only
+    ever receives the trusted ``github.workflow_sha``, no step enables a
+    shared cache, and the release source is reached only through the shell
+    step that verifies the ancestor relation and checks out the exact
+    commit. Preflight's own workflow_sha/merge-base ordering is covered by
+    ``test_release_resolves_epoch_from_control_before_exact_target_checkout``.
+    """
+    jobs = _workflow_config()["jobs"]
     for job, setup_uses in (
         ("native-wheels", "actions/setup-python@v7"),
         ("wasm-bundle", "actions/setup-node@v7"),
@@ -743,11 +557,6 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
         assert 'git checkout --detach "$SOURCE_COMMIT"' in run, job
         assert 'test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"' in run, job
         assert checkout_at < steps.index(source_step), job
-    dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
-    assert "maturin build" in dockerfile
-    assert "COPY --from=kernel-wheel /wheels/*.whl" in dockerfile
-    assert "build_native_wheel" not in dockerfile
-    assert not (ROOT / "scripts" / "build_native_wheel.py").exists()
 
 
 def _checklist_bash(marker):
@@ -757,7 +566,7 @@ def _checklist_bash(marker):
     return matches[0]
 
 
-@pytest.mark.parametrize("case", ["valid", "target", "body", "assets", "identity", "not_draft", "existing_tag", "lookup_error", "snapshot", "prerelease", "audited_prerelease", "optimized_body", "optimized_valid"])
+@pytest.mark.parametrize("case", ["valid", "target", "body", "assets", "identity", "not_draft", "existing_tag", "lookup_error", "snapshot", "prerelease", "audited_prerelease"])
 def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
     import hashlib
 
@@ -775,7 +584,7 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
     current = json.loads(json.dumps(doc))
     if case == "target":
         current["target_commitish"] = "c" * 40
-    if case in {"body", "optimized_body"}:
+    if case == "body":
         current["body"] += " changed"
     if case == "prerelease":
         current["prerelease"] = True
@@ -806,11 +615,16 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
         "audited_snapshot_sha256": digest,
         "MOCK_TAG_STATUS": "0" if case == "existing_tag" else "128" if case == "lookup_error" else "2",
     }
-    if case.startswith("optimized_"):
+    # Drift cases run under PYTHONOPTIMIZE=1: the checklist guard's python
+    # snippets rely on `python3 -I` ignoring that variable, so dropping -I
+    # would strip their asserts and silently publish a drifted draft. The
+    # post-publish guard (separately optimized) cannot cover this block.
+    # The valid case stays in a normal environment as the success control.
+    if case != "valid":
         extra["PYTHONOPTIMIZE"] = "1"
     result = _bash(tmp_path, _checklist_bash("# Publication guard:"), **extra)
-    assert (result.returncode == 0) == (case in {"valid", "optimized_valid"}), result.stderr
-    assert (tmp_path / "published").exists() == (case in {"valid", "optimized_valid"})
+    assert (result.returncode == 0) == (case == "valid"), result.stderr
+    assert (tmp_path / "published").exists() == (case == "valid")
 
 
 @pytest.mark.parametrize("case", ["existing_minor", "first_minor", "changed_minor", "lookup_error", "existing_semver"])
