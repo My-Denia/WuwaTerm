@@ -172,7 +172,11 @@ section records the behavioral invariants that the schema alone cannot enforce.
 When `include_prompt_references` is `true`, the response includes:
 
 - `calls[]`: `{index, attempt_kind, outcome, knowledge_revision}`
-  - `attempt_kind` is `"initial" | "timeout_fallback" | "paragraph_repair"`.
+  - `attempt_kind` is `"initial" | "timeout_fallback" | "paragraph_repair" |
+    "placeholder_repair"`. The last one is the bounded retry after
+    `LockedSentence.restore` rejected an answer whose `__WUWA_TERM_...__`
+    token was missing or duplicated; it is a new answer judged by the same
+    fail-closed restore, never a relaxed one.
   - `outcome` is `"response_received"` (the transport returned content; this
     does **not** claim post-validation passed or that the output was adopted) or
     `"failed"` (transport raised an exception, timed out, or was cancelled,

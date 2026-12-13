@@ -848,7 +848,8 @@
             "enum": [
               "initial",
               "timeout_fallback",
-              "paragraph_repair"
+              "paragraph_repair",
+              "placeholder_repair"
             ],
             "title": "Attempt Kind",
             "type": "string"

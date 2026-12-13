@@ -74,7 +74,9 @@ from .termbase import select_prompt_references
 LOGGER = logging.getLogger(__name__)
 
 Direction = Literal["zh->en", "en->zh"]
-AttemptKind = Literal["initial", "timeout_fallback", "paragraph_repair"]
+AttemptKind = Literal[
+    "initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"
+]
 AmbiguousMentionExposure = Literal["off", "scoped_alternative"]
 AMBIGUOUS_MENTION_EXPOSURES: tuple[AmbiguousMentionExposure, ...] = ("off", "scoped_alternative")
 
@@ -88,8 +90,9 @@ TRANSLATION_THINKING_AUTO: Literal["auto"] = "auto"
 TRANSLATION_THINKING_EN_ZH_MODES: tuple[ConfiguredThinkingMode, ...] = (
     CONFIGURED_THINKING_MODES
 )
-TRANSLATION_THINKING_ZH_EN_MODES: tuple[ConfiguredThinkingMode, ...] = (
-    CONFIGURED_THINKING_MODES
+# Chinese-to-English has no ``auto``: only the explicit modes route there.
+TRANSLATION_THINKING_ZH_EN_MODES: tuple[ConfiguredThinkingMode, ...] = tuple(
+    mode for mode in CONFIGURED_THINKING_MODES if mode != TRANSLATION_THINKING_AUTO
 )
 TRANSLATION_THINKING_ZH_EN_DEFAULT: ConcreteThinkingMode = "disabled"
 TRANSLATION_THINKING_EN_ZH_DEFAULT: ConcreteThinkingMode = "omit"
@@ -99,16 +102,6 @@ TRANSLATION_THINKING_REASONING_MODES: tuple[ConcreteThinkingMode, ...] = (
 )
 EN_ZH_AUTO_LOCK_LIMIT = 4
 EN_ZH_AUTO_PARAGRAPH_LIMIT = 25
-# `zh->en` `auto` (ADR 0021 Companion Design 1) routes a request by its own
-# shape: a short or term-dense segment gains from `low`, while a long or
-# lock-dense one would spend the 45 s model timeout on thinking. The lock and
-# paragraph bounds mirror the measured `en->zh` split; the scalar bound is the
-# length at which a Chinese segment's English answer stops being short, set to
-# half of `segmentation.SEGMENT_LIMIT` because a segment can never exceed it.
-# These are pre-H3 heuristics: `disabled` stays the default and H3 owns adoption.
-ZH_EN_AUTO_LOCK_LIMIT = 4
-ZH_EN_AUTO_SCALAR_LIMIT = 900
-ZH_EN_AUTO_PARAGRAPH_LIMIT = 25
 
 STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
 TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS = 10.0
@@ -119,6 +112,16 @@ PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
     "blank lines. Translate every title, heading, and paragraph and "
     "return exactly {paragraphs} paragraphs separated by blank lines."
+)
+# A placeholder-repair retry lists the exact opaque tokens the rejected answer
+# lost or doubled. Tokens are lock nonces, never source text, so the line can
+# name them without echoing anything the model was not already given. Bounded:
+# more than a handful of offenders means the answer is not a near miss.
+MAX_PLACEHOLDER_REPAIR_TOKENS = 8
+PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = (
+    "\nKeep every opaque term placeholder exactly once: copy each of these "
+    "tokens verbatim, unchanged, and do not translate, remove, split or "
+    "duplicate them: {tokens}."
 )
 
 HTML_MODE_INSTRUCTION = (
@@ -280,6 +283,7 @@ class PromptTemplates:
     en_zh_naturalness: str = EN_ZH_NATURALNESS_INSTRUCTION
     precedent_wording: str = PRECEDENT_WORDING
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
+    placeholder_repair_template: str = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
     # ADR 0021 opt-in context blocks. Both render only when a request carries
     # the corresponding field, so a context without them keeps its bytes.
     document_background: str = DOCUMENT_ANCHOR_INSTRUCTION
@@ -290,6 +294,10 @@ class PromptTemplates:
 
     def format_paragraph_repair_instruction(self, paragraphs: int) -> str:
         return self.paragraph_repair_template.format(paragraphs=paragraphs)
+
+    def format_placeholder_repair_instruction(self, tokens: Sequence[str]) -> str:
+        bounded = tuple(tokens[:MAX_PLACEHOLDER_REPAIR_TOKENS])
+        return self.placeholder_repair_template.format(tokens=", ".join(bounded))
 
 
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
@@ -918,7 +926,6 @@ def select_auto_thinking_decision(
     lock_count: int,
     lock_limit: int = EN_ZH_AUTO_LOCK_LIMIT,
     paragraph_limit: int = EN_ZH_AUTO_PARAGRAPH_LIMIT,
-    zh_en_scalar_limit: int = ZH_EN_AUTO_SCALAR_LIMIT,
     references: Sequence[TermReference] = (),
     ambiguous: Sequence[AmbiguousMention] = (),
     context: TranslationContextProtocol | None = None,
@@ -945,11 +952,7 @@ def select_auto_thinking_decision(
         else (
             "paragraph_limit_guard"
             if signals.paragraph_count >= paragraph_limit
-            else (
-                "scalar_limit_guard"
-                if not to_chinese and signals.char_count > zh_en_scalar_limit
-                else None
-            )
+            else None
         )
     )
     if guard_reason is not None:
@@ -1011,37 +1014,6 @@ def select_en_zh_auto_thinking(
         lock_count=lock_count,
         lock_limit=lock_limit,
         paragraph_limit=paragraph_limit,
-        references=references,
-        ambiguous=ambiguous,
-        context=context,
-        ceiling=ceiling,
-        timeout_seconds=timeout_seconds,
-        remaining_budget_seconds=remaining_budget_seconds,
-    ).requested_effort
-
-
-def select_zh_en_auto_thinking(
-    prepared_text: str,
-    *,
-    lock_count: int,
-    lock_limit: int = ZH_EN_AUTO_LOCK_LIMIT,
-    scalar_limit: int = ZH_EN_AUTO_SCALAR_LIMIT,
-    paragraph_limit: int = ZH_EN_AUTO_PARAGRAPH_LIMIT,
-    references: Sequence[TermReference] = (),
-    ambiguous: Sequence[AmbiguousMention] = (),
-    context: TranslationContextProtocol | None = None,
-    ceiling: ConcreteThinkingMode = TRANSLATION_THINKING_AUTO_CEILING_DEFAULT,
-    timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
-    remaining_budget_seconds: float | None = None,
-) -> ConcreteThinkingMode:
-    """The concrete thinking mode an ``auto`` Chinese-to-English request runs under."""
-    return select_auto_thinking_decision(
-        prepared_text,
-        to_chinese=False,
-        lock_count=lock_count,
-        lock_limit=lock_limit,
-        paragraph_limit=paragraph_limit,
-        zh_en_scalar_limit=scalar_limit,
         references=references,
         ambiguous=ambiguous,
         context=context,
@@ -1118,14 +1090,6 @@ class RequestPolicy:
     configured_thinking_zh_en: ConcreteThinkingMode = (
         TRANSLATION_THINKING_ZH_EN_DEFAULT
     )
-    # ADR 0021 Companion Design 1: `WUWATERM_TRANSLATION_THINKING_ZH_EN=auto`.
-    # The concrete field above stays the mode an operator names explicitly; with
-    # this flag set, Chinese-to-English selection happens per request instead
-    # (``select_zh_en_auto_thinking``), and the concrete field is the
-    # unconfigured default the flag was introduced beside. ``configured_mode``
-    # is the single reading of both: every identity and log path asks it, so
-    # "auto" can never be reported as "disabled".
-    zh_en_auto_thinking: bool = False
     configured_thinking_en_zh: ConfiguredThinkingMode = (
         TRANSLATION_THINKING_EN_ZH_DEFAULT
     )
@@ -1134,7 +1098,6 @@ class RequestPolicy:
     max_corrective_calls: int = 1
     auto_lock_limit: int = EN_ZH_AUTO_LOCK_LIMIT
     auto_paragraph_limit: int = EN_ZH_AUTO_PARAGRAPH_LIMIT
-    zh_en_auto_scalar_limit: int = ZH_EN_AUTO_SCALAR_LIMIT
     structural_retry_min_remaining_seconds: float = (
         STRUCTURAL_RETRY_MIN_REMAINING_SECONDS
     )
@@ -1177,20 +1140,15 @@ class RequestPolicy:
                 "auto_reasoning_ceiling must be a concrete non-omit effort level, "
                 f"got {self.auto_reasoning_ceiling!r}"
             )
-        if self.zh_en_auto_thinking and (
-            self.configured_thinking_zh_en != TRANSLATION_THINKING_ZH_EN_DEFAULT
-        ):
-            # One value means one mode: the flag selects per request, so a second
-            # explicit mode beside it would have to be ignored half the time.
+        if self.configured_thinking_zh_en == TRANSLATION_THINKING_AUTO:
             raise ValueError(
-                "zh_en_auto_thinking replaces an explicit Chinese-to-English mode"
+                "Chinese-to-English does not support auto; "
+                "choose an explicit thinking mode"
             )
 
     def configured_mode(self, *, to_chinese: bool) -> ConfiguredThinkingMode:
         if to_chinese:
             return self.configured_thinking_en_zh
-        if self.zh_en_auto_thinking:
-            return TRANSLATION_THINKING_AUTO
         return self.configured_thinking_zh_en
 
     def plan_reasoning(
@@ -1228,7 +1186,6 @@ class RequestPolicy:
             lock_count=lock_count,
             lock_limit=self.auto_lock_limit,
             paragraph_limit=self.auto_paragraph_limit,
-            zh_en_scalar_limit=self.zh_en_auto_scalar_limit,
             references=references,
             ambiguous=ambiguous,
             context=context,
@@ -1298,7 +1255,6 @@ class RequestPolicy:
         initial_thinking_mode: ConcreteThinkingMode,
         lock_count: int,
         provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-        prepared_scalars: int | None = None,
         remaining_budget_seconds: float | None = None,
     ) -> ConcreteThinkingMode:
         if (
@@ -1312,9 +1268,7 @@ class RequestPolicy:
             and target_mode != "disabled"
             and lock_count < self.auto_lock_limit
             and provider_profile.distinguishes_thinking_modes("disabled", target_mode)
-            and self._repair_may_step_up(
-                to_chinese=to_chinese, prepared_scalars=prepared_scalars
-            )
+            and self._repair_may_step_up(to_chinese=to_chinese)
         ):
             return target_mode
         bounded_mode, _ = clamp_effort_to_ceiling(
@@ -1328,24 +1282,15 @@ class RequestPolicy:
             bounded_mode, _ = clamp_effort_to_ceiling("low", self.auto_reasoning_ceiling)
         return bounded_mode
 
-    def _repair_may_step_up(
-        self, *, to_chinese: bool, prepared_scalars: int | None
-    ) -> bool:
+    def _repair_may_step_up(self, *, to_chinese: bool) -> bool:
         """Whether repairing an already-``disabled`` segment may turn thinking on.
 
         Into Chinese the initial ``disabled`` came from paragraph or lock
         density, and the repair fixes the paragraph count, so it may step up.
-        Into English ``auto`` also sends a long segment ``disabled``, and a
-        repair appends a sentence to that same segment: stepping back into
-        ``low`` would walk into the timeout the scalar bound exists to avoid.
-        An unknown length therefore stays ``disabled`` too.
+        Chinese-to-English has no ``auto`` policy, so a repair there keeps the
+        mode it was given.
         """
-        if to_chinese:
-            return True
-        return (
-            prepared_scalars is not None
-            and prepared_scalars <= self.zh_en_auto_scalar_limit
-        )
+        return to_chinese
 
     def paragraph_repair_timeout_seconds(
         self, remaining_budget_seconds: float | None
@@ -1377,9 +1322,8 @@ class RequestPolicy:
                 self.en_zh_soft_reference_categories
             )
         auto_active = (
-            (to_chinese is None and (self.zh_en_auto_thinking or self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO))
-            or (to_chinese is True and self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO)
-            or (to_chinese is False and self.zh_en_auto_thinking)
+            to_chinese is not False
+            and self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO
         )
         if auto_active and self.auto_reasoning_ceiling != TRANSLATION_THINKING_AUTO_CEILING_DEFAULT:
             payload["auto_reasoning_ceiling"] = self.auto_reasoning_ceiling
@@ -1417,8 +1361,6 @@ class RequestPolicy:
                 en_zh_protocol=self.en_zh_protocol,
                 **self._auto_bound_identity_fields(),
             )
-            if self.zh_en_auto_thinking:
-                payload["zh_en_auto_scalar_limit"] = self.zh_en_auto_scalar_limit
         elif to_chinese:
             payload.update(
                 direction="en->zh",
@@ -1431,11 +1373,6 @@ class RequestPolicy:
                 direction="zh->en",
                 configured_thinking=self.configured_mode(to_chinese=False),
             )
-            if self.zh_en_auto_thinking:
-                payload.update(
-                    zh_en_auto_scalar_limit=self.zh_en_auto_scalar_limit,
-                    **self._auto_bound_identity_fields(),
-                )
         return payload
 
 
@@ -1448,9 +1385,14 @@ def resolve_request_policy_from_env(
     logger: logging.Logger | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> RequestPolicy:
-    """Resolve a ``RequestPolicy`` using explicit ``llm_config`` or environment."""
+    """Resolve a ``RequestPolicy`` using explicit ``llm_config`` or environment.
+
+    ``WUWATERM_TRANSLATION_THINKING_ZH_EN`` accepts the explicit modes only
+    (``disabled``/``minimal``/``low``/``medium``/``high``/``xhigh``/``max``/
+    ``ultra``/``omit``); ``auto`` was retired for Chinese-to-English and falls
+    back to the default with a warning, while ``en->zh`` keeps ``auto``.
+    """
     zh_en_mode: ConcreteThinkingMode = TRANSLATION_THINKING_ZH_EN_DEFAULT
-    zh_en_auto = False
     en_zh_mode: ConfiguredThinkingMode = TRANSLATION_THINKING_EN_ZH_DEFAULT
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
@@ -1460,7 +1402,11 @@ def resolve_request_policy_from_env(
             to_chinese=False, logger=logger, **cfg_kwargs
         )
         if configured_zh_en == TRANSLATION_THINKING_AUTO:
-            zh_en_auto = True
+            (logger or LOGGER).warning(
+                "%s=auto is not supported for Chinese-to-English; using %s",
+                TRANSLATION_THINKING_ZH_EN_ENV,
+                TRANSLATION_THINKING_ZH_EN_DEFAULT,
+            )
         else:
             zh_en_mode = configured_zh_en
     if to_chinese is None or to_chinese:
@@ -1470,7 +1416,6 @@ def resolve_request_policy_from_env(
     ceiling = resolve_auto_thinking_ceiling(logger=logger, **cfg_kwargs)
     return RequestPolicy(
         configured_thinking_zh_en=zh_en_mode,
-        zh_en_auto_thinking=zh_en_auto,
         configured_thinking_en_zh=en_zh_mode,
         timeout_seconds=max(0.1, float(timeout_seconds)),
         en_zh_protocol=en_zh_protocol,
@@ -2614,7 +2559,6 @@ def build_paragraph_repair_request_spec(
         initial_thinking_mode=initial_thinking_mode,
         lock_count=len(plan.locks),
         provider_profile=provider_profile,
-        prepared_scalars=len(plan.locked_text),
         remaining_budget_seconds=timeout_override,
     )
     prompt_suffix = plan.prompt_templates.format_paragraph_repair_instruction(

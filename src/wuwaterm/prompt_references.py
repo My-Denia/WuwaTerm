@@ -34,6 +34,7 @@ PromptCallAttemptKind = Literal[
     "initial",
     "timeout_fallback",
     "paragraph_repair",
+    "placeholder_repair",
 ]
 PromptCallOutcome = Literal[
     "response_received",
