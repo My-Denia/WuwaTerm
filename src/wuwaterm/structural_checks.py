@@ -402,25 +402,21 @@ def _materialize_structure_report(
     return SegmentStructureReport(findings=findings, layout=StructureLayout(*raw_layout))
 
 
-def check_segment_structure(
-    source: str, target: str, *, prefer_native: bool = True
-) -> SegmentStructureReport:
+def check_segment_structure(source: str, target: str) -> SegmentStructureReport:
     """Layer 1 deterministic checks for one paired segment (structure-check-v1).
 
     A blank source has nothing to compare and yields no finding. A blank
     target for a non-blank source yields only ``empty_target``: every other
     check would restate it. Delegates directly to ``_wuwaterm_text_kernel``.
     """
-    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module()
     return _materialize_structure_report(mod.check_segment_structure(source, target))
 
 
 def check_segments_batch(
-    segments: Sequence[tuple[str, str]], *, prefer_native: bool = True
+    segments: Sequence[tuple[str, str]]
 ) -> list[SegmentStructureReport]:
     """Batch Layer 1 structure checks across segments in a single FFI call."""
-    if not prefer_native:
-        _native_kernel.require_native_module(prefer_native=False)
     if not segments:
         return []
     mod = _native_kernel.require_native_module()
