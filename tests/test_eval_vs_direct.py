@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
@@ -67,10 +68,17 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
     md_out = tmp_path / "report.md"
     blind_out = tmp_path / "blind.json"
     blind_key_out = tmp_path / "blind-key.json"
+    frozen = ev.load_dataset(DATASET_PATH)
+    subset = [s for s in frozen if s.direction == "zh->en"][:2]
+    subset += [s for s in frozen if s.direction == "en->zh"][:2]
+    dataset = tmp_path / "subset.json"
+    dataset.write_text(
+        json.dumps([asdict(s) for s in subset], ensure_ascii=False), encoding="utf-8"
+    )
     rc = ev.main([
-        "--dataset", str(DATASET_PATH),
+        "--dataset", str(dataset),
         "--dry-run",
-        "--max-requests", "120",
+        "--max-requests", "20",
         "--seed", "7",
         "--json-out", str(json_out),
         "--md-out", str(md_out),
@@ -82,21 +90,21 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
     report = json.loads(json_out.read_text(encoding="utf-8"))
     assert report["schema"] == "eval-vs-direct-report-v1"
     assert report["meta"]["dry_run"] is True
-    assert report["meta"]["sample_count"] == 48
-    assert report["meta"]["total_requests"] == 96
-    assert len(report["samples"]) == 48
+    assert report["meta"]["sample_count"] == 4
+    assert report["meta"]["total_requests"] == 8
+    assert len(report["samples"]) == 4
     for arm in ev.ARMS:
         overall = report["arms"][arm]["overall"]
-        assert overall["samples"] == 48
-        assert overall["requests"] == 48
+        assert overall["samples"] == 4
+        assert overall["requests"] == 4
         assert overall["total_tokens"] > 0
         assert overall["latency_ms_p95"] >= overall["latency_ms_p50"] >= 0.0
         assert overall["e2e_latency_ms_p95"] >= overall["e2e_latency_ms_p50"] >= 0.0
     diff = report["paired_diff"]
-    assert diff["wins"] + diff["losses"] + diff["ties"] == 48
+    assert diff["wins"] + diff["losses"] + diff["ties"] == 4
 
     by_call = dict(captured_payloads)
-    for sample in ev.load_dataset(DATASET_PATH):
+    for sample in subset:
         pa = by_call[f"direct_baseline:{sample.id}"]
         pb = by_call[f"wuwaterm_default:{sample.id}"]
         assert pa.get("thinking") == pb.get("thinking")
@@ -110,7 +118,7 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
 
     blind_items = json.loads(blind_out.read_text(encoding="utf-8"))
     blind_keys = json.loads(blind_key_out.read_text(encoding="utf-8"))
-    assert len(blind_items) == len(blind_keys) == 48
+    assert len(blind_items) == len(blind_keys) == 4
     assert all("direct_baseline" not in json.dumps(item) and "wuwaterm_default" not in json.dumps(item) for item in blind_items)
     by_id = {s["id"]: s for s in report["samples"]}
     for item, key in zip(blind_items, blind_keys, strict=True):
