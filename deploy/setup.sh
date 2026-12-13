@@ -30,7 +30,6 @@ code_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$code_root"
 
 with_telegram=0
-telegram_dir=
 telegram_package=
 with_web=0
 web_prefix=
@@ -96,11 +95,6 @@ add any combination of client surfaces.
                         or a directory containing image.oci.tar and optional
                         SHA256SUMS) instead of downloading the release asset.
                         Implies --with-telegram.
-  --telegram-dir PATH   Legacy checkout-prep mode (implies --with-telegram):
-                        writes a WuwaTerm-Telegram checkout's .env at mode 0600
-                        from this .env, copies data/terms.db into it and prints
-                        its wheel-build steps instead of starting a container.
-                        Requires TELEGRAM_BOT_TOKEN in .env.
   --with-all            Idempotent combination of Core + Web + Telegram +
                         Windows (equivalent to --with-web --with-telegram
                         --with-windows). Each client gets its own device token
@@ -161,9 +155,8 @@ while [ "$#" -gt 0 ]; do
         --with-telegram) with_telegram=1 ;;
         --with-legacy-bot)
             usage_error "--with-legacy-bot has been removed: the legacy inline bot has been retired from Core; use --with-telegram (or roll back to v0.16.0)" ;;
-        --telegram-dir)
-            need_value "$@"; telegram_dir=$2; shift ;;
-        --telegram-dir=*) telegram_dir=${1#--telegram-dir=} ;;
+        --telegram-dir|--telegram-dir=*)
+            usage_error "--telegram-dir has been removed: --with-telegram now orchestrates standalone WuwaTerm-Telegram, or install it from its own repository" ;;
         --telegram-package)
             need_value "$@"; telegram_package=$2; shift ;;
         --telegram-package=*) telegram_package=${1#--telegram-package=} ;;
@@ -204,12 +197,9 @@ esac
 if [ -n "$web_package" ] || [ -n "$web_prefix" ]; then
     with_web=1
 fi
-# Preparing a Telegram checkout or passing a local OCI package asks for Telegram.
-if [ -n "$telegram_dir" ] || [ -n "$telegram_package" ]; then
+# Passing a local OCI package asks for Telegram.
+if [ -n "$telegram_package" ]; then
     with_telegram=1
-fi
-if [ -n "$telegram_dir" ] && [ -n "$telegram_package" ]; then
-    usage_error "--telegram-dir and --telegram-package are alternatives"
 fi
 
 # The Compose files bind-mount ../data, ../state, ../state-api, so the root is
@@ -239,53 +229,14 @@ require_docker() {
     command -v curl >/dev/null 2>&1 || fail "curl is required to check service readiness"
 }
 
-# Read one var from a private env file without evaluating it.
-file_value() {
+# Read one KEY from an env file as plain data (no shell evaluation): an
+# optional leading `export `, one pair of matching outer quotes and an
+# unquoted trailing `#` comment are handled the way Docker Compose reads the
+# file (scripts/deployment_manifest.py::_parse_env_var does the same). The
+# last assignment wins. Returns 1 when the file or the key is absent.
+env_file_value() {
     [ -f "$1" ] || return 1
-    sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tail -n 1 | tr -d '\r'
-}
-
-env_value() {
-    file_value "$code_root/.env" "$1"
-}
-
-require_env() {
-    name=$1
-    value=$(env_value "$name" || true)
-    [ -n "$value" ] || fail "$name is empty in .env. Edit $code_root/.env before running setup."
-}
-
-warn_if_empty() {
-    name=$1
-    value=$(env_value "$name" || true)
-    [ -n "$value" ] || printf 'setup: warning: %s is empty in .env; the bot will refuse that path.\n' "$name" >&2
-}
-
-ensure_layout() {
-    mkdir -p "$code_root/data" "$code_root/state" "$code_root/state-api"
-    chmod 700 "$code_root/state" "$code_root/state-api"
-    if [ "$with_web" = 1 ]; then
-        mkdir -p "$code_root/state-web"
-        chmod 700 "$code_root/state-web"
-    fi
-    if [ "$with_telegram" = 1 ] && [ -z "$telegram_dir" ]; then
-        mkdir -p "$code_root/state-telegram" "$code_root/state-telegram/state"
-        chmod 700 "$code_root/state-telegram" "$code_root/state-telegram/state"
-    fi
-    if [ ! -f "$code_root/.env" ]; then
-        [ -f "$code_root/deploy/env.example" ] || fail "deploy/env.example is missing"
-        cp "$code_root/deploy/env.example" "$code_root/.env"
-        printf 'setup: created .env from deploy/env.example; review the model settings.\n'
-    fi
-    chmod 600 "$code_root/.env"
-}
-
-# Read WUWATERM_API_KNOWLEDGE_DB_PATH from .env as plain data (without shell
-# evaluation), stripping optional quotes, leading `export `, and unquoted
-# trailing `#` comments (aligned with scripts/deployment_manifest.py::_parse_env_var).
-env_kb_raw_value() {
-    [ -f "$code_root/.env" ] || return 1
-    awk '
+    awk -v key="$2" '
         {
             line = $0
             sub(/\r$/, "", line)
@@ -300,7 +251,7 @@ env_kb_raw_value() {
             if (eq == 0) next
             name = substr(line, 1, eq - 1)
             sub(/[ \t]+$/, "", name)
-            if (name != "WUWATERM_API_KNOWLEDGE_DB_PATH") next
+            if (name != key) next
             val = substr(line, eq + 1)
             sub(/^[ \t]+/, "", val)
             sub(/[ \t]+$/, "", val)
@@ -332,7 +283,79 @@ env_kb_raw_value() {
             if (found) printf "%s", result
             else exit 1
         }
-    ' "$code_root/.env"
+    ' "$1"
+}
+
+file_value() {
+    env_file_value "$1" "$2"
+}
+
+# Print VALUE as the right-hand side of a .env assignment that Docker Compose
+# and env_file_value both read back as the same literal. Compose expands
+# $VAR in unquoted and double-quoted values and strips one pair of outer
+# quotes, so values that start with a quote or carry $ or # are single-quoted
+# (Compose takes single quotes literally); a shape that cannot be represented
+# safely fails closed instead of being written corrupted.
+env_file_rhs() {
+    case "$1" in
+        \'*)
+            fail "cannot store a value starting with a single quote in .env safely; remove the leading quote or write the value by hand" ;;
+        \"*)
+            case "$1" in
+                *\'*)
+                    fail "cannot store a value starting with a double quote and containing a single quote in .env safely; remove one quote or write the value by hand" ;;
+            esac
+            printf "'%s'" "$1" ;;
+        *'$'*|*'#'*)
+            case "$1" in
+                *\'*)
+                    fail "cannot store a value containing both a single quote and a dollar sign or hash in .env safely; remove one character or write the value by hand" ;;
+            esac
+            printf "'%s'" "$1" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+env_value() {
+    file_value "$code_root/.env" "$1"
+}
+
+require_env() {
+    name=$1
+    value=$(env_value "$name" || true)
+    [ -n "$value" ] || fail "$name is empty in .env. Edit $code_root/.env before running setup."
+}
+
+warn_if_empty() {
+    name=$1
+    value=$(env_value "$name" || true)
+    [ -n "$value" ] || printf 'setup: warning: %s is empty in .env; the bot will refuse that path.\n' "$name" >&2
+}
+
+ensure_layout() {
+    mkdir -p "$code_root/data" "$code_root/state" "$code_root/state-api"
+    chmod 700 "$code_root/state" "$code_root/state-api"
+    if [ "$with_web" = 1 ]; then
+        mkdir -p "$code_root/state-web"
+        chmod 700 "$code_root/state-web"
+    fi
+    if [ "$with_telegram" = 1 ]; then
+        mkdir -p "$code_root/state-telegram" "$code_root/state-telegram/state"
+        chmod 700 "$code_root/state-telegram" "$code_root/state-telegram/state"
+    fi
+    if [ ! -f "$code_root/.env" ]; then
+        [ -f "$code_root/deploy/env.example" ] || fail "deploy/env.example is missing"
+        cp "$code_root/deploy/env.example" "$code_root/.env"
+        printf 'setup: created .env from deploy/env.example; review the model settings.\n'
+    fi
+    chmod 600 "$code_root/.env"
+}
+
+# Read WUWATERM_API_KNOWLEDGE_DB_PATH through the same .env parser as every
+# other setting: optional `export `, paired outer quotes and unquoted trailing
+# comments all behave alike.
+env_kb_raw_value() {
+    env_file_value "$code_root/.env" WUWATERM_API_KNOWLEDGE_DB_PATH
 }
 
 # Resolve and validate WUWATERM_API_KNOWLEDGE_DB_PATH from .env.
@@ -463,50 +486,138 @@ wizard_read_line() {
     IFS= read -r wizard_line || fail "model setup was interrupted; edit $code_root/.env yourself and re-run setup (nothing was written)"
 }
 
+# Replace the given model assignments in .env in one atomic mktemp + mv. An
+# empty right-hand side leaves that key alone; a non-empty one is already a
+# .env-safe value (see env_file_rhs). Duplicate lines for a written key
+# collapse to one, and an `export ` prefix is preserved.
+write_model_env() {
+    wme_tmp=$(mktemp "$code_root/.env.wizard.XXXXXX") \
+        || fail "could not create a temporary file beside $code_root/.env; nothing was written"
+    if ! (umask 077
+        WUWATERM_WIZARD_URL="$1" WUWATERM_WIZARD_KEY="$2" WUWATERM_WIZARD_MODEL="$3" awk '
+            BEGIN {
+                replaced_url = replaced_key = replaced_model = 0
+                url_key = "WUWATERM_OPENAI_BASE_URL"; url_val = ENVIRON["WUWATERM_WIZARD_URL"]
+                api_key = "WUWATERM_OPENAI_API_KEY"; api_val = ENVIRON["WUWATERM_WIZARD_KEY"]
+                model_key = "WUWATERM_OPENAI_MODEL"; model_val = ENVIRON["WUWATERM_WIZARD_MODEL"]
+                url_pat = "^[[:space:]]*(export[[:space:]]+)?" url_key "[[:space:]]*="
+                key_pat = "^[[:space:]]*(export[[:space:]]+)?" api_key "[[:space:]]*="
+                model_pat = "^[[:space:]]*(export[[:space:]]+)?" model_key "[[:space:]]*="
+            }
+            url_val != "" && $0 ~ url_pat {
+                if (!replaced_url) {
+                    prefix = ""
+                    if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
+                    print prefix url_key "=" url_val
+                    replaced_url = 1
+                }
+                next
+            }
+            api_val != "" && $0 ~ key_pat {
+                if (!replaced_key) {
+                    prefix = ""
+                    if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
+                    print prefix api_key "=" api_val
+                    replaced_key = 1
+                }
+                next
+            }
+            model_val != "" && $0 ~ model_pat {
+                if (!replaced_model) {
+                    prefix = ""
+                    if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
+                    print prefix model_key "=" model_val
+                    replaced_model = 1
+                }
+                next
+            }
+            { print }
+            END {
+                if (url_val != "" && !replaced_url) print url_key "=" url_val
+                if (api_val != "" && !replaced_key) print api_key "=" api_val
+                if (model_val != "" && !replaced_model) print model_key "=" model_val
+            }
+        ' "$code_root/.env" >"$wme_tmp"); then
+        rm -f "$wme_tmp"
+        fail "could not prepare updated $code_root/.env; nothing was written"
+    fi
+    chmod 600 "$wme_tmp"
+    mv -f "$wme_tmp" "$code_root/.env" || { rm -f "$wme_tmp"; fail "could not write $code_root/.env"; }
+    chmod 600 "$code_root/.env"
+}
+
 # First-run wizard for the three model settings. Only ever called from an
-# interactive terminal; the key is written into the mode-0600 .env in a
-# single atomic mktemp replace, and never printed. A symlinked .env is
-# refused up front so that replace can never follow or swap through a link.
+# interactive terminal; values are written into the mode-0600 .env in a
+# single atomic mktemp replace, and the key is never printed. A symlinked
+# .env is refused up front so that replace can never follow or swap through
+# a link. A setting that is already present is never overwritten: with an
+# endpoint and a model configured, the wizard asks only for the missing key.
 prompt_llm_wizard() {
     if [ -L "$code_root/.env" ]; then
         fail ".env must not be a symlink while the wizard writes model settings into it; use a regular .env file (mode 0600) instead"
     fi
-    printf 'setup: model settings are empty in .env; sentence translation needs an OpenAI-compatible model.\n'
-    printf 'setup:   1) DeepSeek (recommended) - https://api.deepseek.com/v1, model deepseek-chat\n'
-    printf 'setup:   2) OpenAI - https://api.openai.com/v1\n'
-    printf 'setup:   3) Custom OpenAI-compatible endpoint\n'
-    printf 'setup:   4) No model yet - dictionary lookup and review only\n'
-    wizard_choice=
-    while :; do
-        printf 'setup: choice [1]: '
-        IFS= read -r wizard_choice || fail "model setup was interrupted; edit $code_root/.env yourself and re-run setup (nothing was written)"
-        [ -n "$wizard_choice" ] || wizard_choice=1
-        case "$wizard_choice" in
-            1|2|3|4) break ;;
-            *)
-                printf 'setup: please enter 1, 2, 3 or 4.\n' >&2
-                wizard_choice= ;;
-        esac
-    done
-    if [ "$wizard_choice" = 4 ]; then
-        llm_skipped=1
-        printf 'setup: continuing without a model; exact lookup and review work, sentence translation will report llm_unavailable.\n'
-        return 0
-    fi
-    case "$wizard_choice" in
-        1)
-            wizard_url='https://api.deepseek.com/v1'
-            wizard_model='deepseek-chat' ;;
-        2)
-            wizard_url='https://api.openai.com/v1'
-            wizard_read_line 'OpenAI model [gpt-4o-mini]: '
-            wizard_model=${wizard_line:-gpt-4o-mini} ;;
-        3)
+    wizard_url=$(env_value WUWATERM_OPENAI_BASE_URL || true)
+    wizard_key=$(env_value WUWATERM_OPENAI_API_KEY || true)
+    wizard_model=$(env_value WUWATERM_OPENAI_MODEL || true)
+    wizard_write_url=0
+    wizard_write_key=0
+    wizard_write_model=0
+    if [ -n "$wizard_url" ] || [ -n "$wizard_model" ]; then
+        printf 'setup: keeping the configured model settings; filling only the empty ones.\n'
+        if [ -n "$wizard_url" ]; then
+            printf 'setup: base URL %s\n' "$wizard_url"
+        else
             wizard_read_line 'Base URL (for example https://provider.example/v1): '
             wizard_url=$wizard_line
+            wizard_write_url=1
+        fi
+        if [ -n "$wizard_model" ]; then
+            printf 'setup: model %s\n' "$wizard_model"
+        else
             wizard_read_line 'Model name: '
-            wizard_model=$wizard_line ;;
-    esac
+            wizard_model=$wizard_line
+            wizard_write_model=1
+        fi
+    else
+        printf 'setup: model settings are empty in .env; sentence translation needs an OpenAI-compatible model.\n'
+        printf 'setup:   1) DeepSeek (recommended) - https://api.deepseek.com/v1, model deepseek-chat\n'
+        printf 'setup:   2) OpenAI - https://api.openai.com/v1\n'
+        printf 'setup:   3) Custom OpenAI-compatible endpoint\n'
+        printf 'setup:   4) No model yet - dictionary lookup and review only\n'
+        wizard_choice=
+        while :; do
+            printf 'setup: choice [1]: '
+            IFS= read -r wizard_choice || fail "model setup was interrupted; edit $code_root/.env yourself and re-run setup (nothing was written)"
+            [ -n "$wizard_choice" ] || wizard_choice=1
+            case "$wizard_choice" in
+                1|2|3|4) break ;;
+                *)
+                    printf 'setup: please enter 1, 2, 3 or 4.\n' >&2
+                    wizard_choice= ;;
+            esac
+        done
+        if [ "$wizard_choice" = 4 ]; then
+            llm_skipped=1
+            printf 'setup: continuing without a model; exact lookup and review work, sentence translation will report llm_unavailable.\n'
+            return 0
+        fi
+        case "$wizard_choice" in
+            1)
+                wizard_url='https://api.deepseek.com/v1'
+                wizard_model='deepseek-chat' ;;
+            2)
+                wizard_url='https://api.openai.com/v1'
+                wizard_read_line 'OpenAI model [gpt-4o-mini]: '
+                wizard_model=${wizard_line:-gpt-4o-mini} ;;
+            3)
+                wizard_read_line 'Base URL (for example https://provider.example/v1): '
+                wizard_url=$wizard_line
+                wizard_read_line 'Model name: '
+                wizard_model=$wizard_line ;;
+        esac
+        wizard_write_url=1
+        wizard_write_model=1
+    fi
     case "$wizard_url" in
         ''|*[[:space:]]*|*[[:cntrl:]]*)
             fail "the base URL is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
@@ -515,40 +626,21 @@ prompt_llm_wizard() {
         ''|*[[:space:]]*|*[[:cntrl:]]*)
             fail "the model name is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
     esac
-    read_secret_key
-    case "$wizard_key" in
-        ''|*[[:space:]]*|*[[:cntrl:]]*)
-            fail "the API key is empty or contains whitespace or control characters; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
-    esac
-    wizard_tmp=$(mktemp "$code_root/.env.wizard.XXXXXX") \
-        || fail "could not create a temporary file beside $code_root/.env; nothing was written"
-    if ! (umask 077
-        WUWATERM_WIZARD_URL="$wizard_url" WUWATERM_WIZARD_KEY="$wizard_key" WUWATERM_WIZARD_MODEL="$wizard_model" awk '
-            BEGIN {
-                replaced_url = replaced_key = replaced_model = 0
-                url_key = "WUWATERM_OPENAI_BASE_URL"; url_val = ENVIRON["WUWATERM_WIZARD_URL"]
-                api_key = "WUWATERM_OPENAI_API_KEY"; api_val = ENVIRON["WUWATERM_WIZARD_KEY"]
-                model_key = "WUWATERM_OPENAI_MODEL"; model_val = ENVIRON["WUWATERM_WIZARD_MODEL"]
-                url_pat = "^[[:space:]]*" url_key "[[:space:]]*="
-                key_pat = "^[[:space:]]*" api_key "[[:space:]]*="
-                model_pat = "^[[:space:]]*" model_key "[[:space:]]*="
-            }
-            $0 ~ url_pat { if (!replaced_url) { print url_key "=" url_val; replaced_url = 1 } next }
-            $0 ~ key_pat { if (!replaced_key) { print api_key "=" api_val; replaced_key = 1 } next }
-            $0 ~ model_pat { if (!replaced_model) { print model_key "=" model_val; replaced_model = 1 } next }
-            { print }
-            END {
-                if (!replaced_url) print url_key "=" url_val
-                if (!replaced_key) print api_key "=" api_val
-                if (!replaced_model) print model_key "=" model_val
-            }
-        ' "$code_root/.env" >"$wizard_tmp"); then
-        rm -f "$wizard_tmp"
-        fail "could not prepare updated $code_root/.env; nothing was written"
+    if [ -z "$wizard_key" ]; then
+        read_secret_key
+        wizard_write_key=1
+        case "$wizard_key" in
+            ''|*[[:space:]]*|*[[:cntrl:]]*)
+                fail "the API key is empty or contains whitespace or control characters; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
+        esac
     fi
-    chmod 600 "$wizard_tmp"
-    mv -f "$wizard_tmp" "$code_root/.env" || { rm -f "$wizard_tmp"; fail "could not write $code_root/.env"; }
-    chmod 600 "$code_root/.env"
+    wizard_rhs_url=
+    wizard_rhs_key=
+    wizard_rhs_model=
+    if [ "$wizard_write_url" = 1 ]; then wizard_rhs_url=$(env_file_rhs "$wizard_url"); fi
+    if [ "$wizard_write_key" = 1 ]; then wizard_rhs_key=$(env_file_rhs "$wizard_key"); fi
+    if [ "$wizard_write_model" = 1 ]; then wizard_rhs_model=$(env_file_rhs "$wizard_model"); fi
+    write_model_env "$wizard_rhs_url" "$wizard_rhs_key" "$wizard_rhs_model"
     printf 'setup: model settings written to .env (mode 0600); the API key was not printed.\n'
 }
 
@@ -574,10 +666,7 @@ validate_config() {
         require_env WUWATERM_OPENAI_MODEL
     fi
     resolve_knowledge_db_path || fail "$kb_path_error"
-    if [ -n "$telegram_dir" ]; then
-        require_env TELEGRAM_BOT_TOKEN
-        warn_if_empty OWNER_USER_ID
-    elif [ "$with_telegram" = 1 ]; then
+    if [ "$with_telegram" = 1 ]; then
         existing_tg_token=$(file_value "$code_root/state-telegram/telegram.env" TELEGRAM_BOT_TOKEN || true)
         if [ -z "$existing_tg_token" ]; then
             require_env TELEGRAM_BOT_TOKEN
@@ -945,26 +1034,6 @@ telegram_oci_archive=
 telegram_image=
 telegram_image_version=
 
-# Only the bot's own settings travel to the product .env. The Web and API
-# secrets in this .env belong to other processes; the product's Compose file
-# blanks them, and copying them would hand a bot a surface it does not have.
-# WUWATERM_SEMANTIC_REVIEW_ENABLED is deliberately absent: the product keeps its
-# model review track off for production and public bots, so turning it on is a
-# decision for that checkout, not a copy of whatever this one does.
-telegram_env_keys() {
-    cat <<'EOF'
-TELEGRAM_BOT_TOKEN
-WUWATERM_OPENAI_BASE_URL
-WUWATERM_OPENAI_API_KEY
-WUWATERM_OPENAI_MODEL
-WUWATERM_LLM_TIMEOUT_SECONDS
-WUWATERM_LLM_MAX_CONCURRENCY
-WUWATERM_TRANSLATION_THINKING_ZH_EN
-WUWATERM_TRANSLATION_THINKING_EN_ZH
-EOF
-    telegram_http_optional_env_keys
-}
-
 # Copy the values this installation already has, and only those: a key that is
 # empty or absent here stays out of the file, so the product's own defaults
 # apply instead of an empty string that reads as unset anyway.
@@ -987,104 +1056,6 @@ write_env_atomic() {
     fi
     mv "$scratch" "$target" || { rm -f "$scratch"; fail "cannot write $target"; }
     chmod 600 "$target"
-}
-
-write_telegram_env_body() {
-    printf '# Written by deploy/setup.sh from the Core .env. The Compose file\n'
-    printf '# under deploy/ mounts data/ read-only and state/ read-write.\n'
-    telegram_env_keys | write_env_from_keys
-}
-
-write_telegram_env() {
-    write_env_atomic "$1" write_telegram_env_body
-}
-
-# Resolved before the data build for the same reason the Web package is: a
-# wrong path is a typo, and it should stop the install instead of surfacing
-# after a gigabyte of upstream data was fetched.
-resolve_telegram_dir() {
-    [ -n "$telegram_dir" ] || return 0
-    [ -d "$telegram_dir" ] \
-        || fail "--telegram-dir does not exist: $telegram_dir. Clone the product first: git clone --branch $telegram_product_release --depth 1 $telegram_product_repo <dir>"
-    telegram_checkout=$(CDPATH= cd -- "$telegram_dir" && pwd -P)
-    [ "$telegram_checkout" != "$code_root" ] \
-        || fail "--telegram-dir must be the WuwaTerm-Telegram checkout, not this Core checkout: the two products never share a directory"
-    [ -f "$telegram_checkout/deploy/docker-compose.yml" ] \
-        || fail "$telegram_checkout is not a WuwaTerm-Telegram checkout: deploy/docker-compose.yml is missing"
-    [ -f "$telegram_checkout/core-lock.json" ] \
-        || fail "$telegram_checkout is not a WuwaTerm-Telegram checkout: core-lock.json is missing"
-}
-
-# The product mounts ../data and ../state relative to its own deploy/, so the
-# database and the state directory have to be inside that checkout. Both are
-# this installation's to give: the database is built here and the bot only
-# reads it, and the state directory is the product's own.
-prepare_telegram_checkout() {
-    [ -f "$code_root/data/terms.db" ] \
-        || fail "$code_root/data/terms.db is missing; run setup without --telegram-dir first so the database is built"
-    mkdir -p "$telegram_checkout/data" "$telegram_checkout/state"
-    chmod 700 "$telegram_checkout/state"
-    if [ -e "$telegram_checkout/data/terms.db" ]; then
-        printf 'setup: %s/data/terms.db already present; keeping it.\n' "$telegram_checkout"
-    else
-        cp "$code_root/data/terms.db" "$telegram_checkout/data/terms.db" \
-            || fail "cannot copy the database into $telegram_checkout/data"
-        printf 'setup: copied the database to %s/data/terms.db.\n' "$telegram_checkout"
-    fi
-    if [ -e "$telegram_checkout/.env" ]; then
-        printf 'setup: %s/.env already present; keeping it.\n' "$telegram_checkout"
-        return 0
-    fi
-    write_telegram_env "$telegram_checkout/.env"
-    printf 'setup: wrote %s/.env (mode 0600) from this installation.\n' "$telegram_checkout"
-}
-
-# The commands below are the product's own documented path, printed with this
-# installation's paths filled in. Its README at that tag stays authoritative:
-# if a flag moved, follow the README instead of this printout.
-print_telegram_steps() {
-    wheel=$1
-    where=$2
-    prepared=$3
-    download="$telegram_product_repo/releases/download/$telegram_product_release"
-    step=1
-    if [ "$prepared" = 0 ]; then
-        printf 'setup: %s. fetch the product at its release tag, in its own directory:\n' "$step"
-        printf 'setup:      git clone --branch %s --depth 1 %s %s\n' \
-            "$telegram_product_release" "$telegram_product_repo" "$where"
-        step=$((step + 1))
-        printf 'setup: %s. give it a schema-2 database; this installation built one:\n' "$step"
-        printf 'setup:      mkdir -p %s/data && cp %s/data/terms.db %s/data/terms.db\n' \
-            "$where" "$code_root" "$where"
-        step=$((step + 1))
-        printf 'setup: %s. write %s/.env at mode 0600 with TELEGRAM_BOT_TOKEN,\n' "$step" "$where"
-        printf 'setup:    OWNER_USER_ID and the model settings, and keep it out of git.\n'
-        printf 'setup:      cp %s/deploy/env.example %s/.env\n' "$where" "$where"
-        step=$((step + 1))
-    fi
-    printf 'setup: %s. verify the Telegram wheel against the release checksums:\n' "$step"
-    printf 'setup:      cd %s && mkdir -p artifacts\n' "$where"
-    printf 'setup:      curl -fsSLo artifacts/%s %s/%s\n' "$wheel" "$download" "$wheel"
-    printf 'setup:      curl -fsSLo artifacts/SHA256SUMS %s/SHA256SUMS\n' "$download"
-    printf 'setup:      (cd artifacts && grep " %s$" SHA256SUMS | sha256sum -c -)\n' "$wheel"
-    printf "setup:      telegram_sha=\$(awk '\$2 == \"%s\" {print \$1}' artifacts/SHA256SUMS)\n" "$wheel"
-    step=$((step + 1))
-    printf 'setup: %s. fetch the pinned Core wheel and build the verified context:\n' "$step"
-    printf 'setup:      python3 scripts/fetch_core.py --lock core-lock.json --output-dir artifacts\n'
-    printf 'setup:      python3 scripts/prepare_docker_context.py --lock core-lock.json \\\n'
-    printf 'setup:          --core artifacts/wuwaterm-*.whl --telegram artifacts/%s \\\n' "$wheel"
-    printf "setup:          --telegram-sha256 \"\$telegram_sha\" --output-dir artifacts/docker-context\n"
-    step=$((step + 1))
-    printf 'setup: %s. start it with the product Compose file. Poll health is opt-in\n' "$step"
-    printf 'setup:    and read from the environment when the container starts. `-p\n'
-    printf 'setup:    wuwaterm-telegram` pins the Compose project name so it stays\n'
-    printf 'setup:    separate from this checkout\047s `deploy` project; releases\n'
-    printf 'setup:    without an explicit container_name name the container\n'
-    printf 'setup:    `<project>-<service>-1` (until one sets `wuwaterm-telegram`):\n'
-    printf 'setup:      WUWATERM_POLL_HEALTH=1 docker compose -p wuwaterm-telegram -f deploy/docker-compose.yml up --build -d\n'
-    printf 'setup:    then check the running container:\n'
-    printf 'setup:      docker compose -p wuwaterm-telegram -f deploy/docker-compose.yml exec -T wuwaterm-telegram \\\n'
-    printf 'setup:          python -B -m wuwaterm_telegram.operations health\n'
 }
 
 telegram_http_optional_env_keys() {
@@ -1197,7 +1168,6 @@ write_telegram_http_env() {
 # two pollers never race on one token.
 preflight_telegram_containers() {
     [ "$with_telegram" = 1 ] || return 0
-    [ -z "$telegram_dir" ] || return 0
     if ! tg_compose_ids=$(docker ps -aq --filter label=com.docker.compose.service=wuwaterm-telegram 2>&1); then
         fail "could not inspect existing Compose-managed wuwaterm-telegram containers via docker ps: $tg_compose_ids"
     fi
@@ -1221,7 +1191,6 @@ preflight_telegram_containers() {
 
 resolve_telegram_package() {
     [ "$with_telegram" = 1 ] || return 0
-    [ -z "$telegram_dir" ] || return 0
     case "$telegram_product_release" in
         v[0-9]*) ;;
         *) fail "WUWATERM_TELEGRAM_VERSION must look like $DEFAULT_TELEGRAM_VERSION, not: $telegram_product_release" ;;
@@ -1238,7 +1207,7 @@ resolve_telegram_package() {
     if [ -n "$telegram_package" ]; then
         if [ -n "${WUWATERM_TELEGRAM_VERSION:-}" ] \
             && ! telegram_version_supports_http "$telegram_product_release"; then
-            fail "WuwaTerm-Telegram $telegram_product_release does not include the HTTP Core backend (WUWATERM_CORE_API_URL / WUWATERM_CORE_API_TOKEN). HTTP Core orchestration requires >= v0.7.0 (default $DEFAULT_TELEGRAM_VERSION); unset WUWATERM_TELEGRAM_VERSION or pass a release >= v0.7.0, or use --telegram-dir <checkout> with WuwaTerm-Telegram's own deploy/docker-compose.yml for older releases"
+            fail "WuwaTerm-Telegram $telegram_product_release does not include the HTTP Core backend (WUWATERM_CORE_API_URL / WUWATERM_CORE_API_TOKEN). HTTP Core orchestration requires >= v0.7.0 (default $DEFAULT_TELEGRAM_VERSION); unset WUWATERM_TELEGRAM_VERSION or pass a release >= v0.7.0"
         fi
     elif [ -z "${WUWATERM_TELEGRAM_VERSION:-}" ] \
         && [ "$tg_cached_ver" = "local-package" ] \
@@ -1251,7 +1220,7 @@ resolve_telegram_package() {
         return 0
     else
         if ! telegram_version_supports_http "$telegram_product_release"; then
-            fail "WuwaTerm-Telegram $telegram_product_release does not include the HTTP Core backend (WUWATERM_CORE_API_URL / WUWATERM_CORE_API_TOKEN). HTTP Core orchestration requires >= v0.7.0 (default $DEFAULT_TELEGRAM_VERSION); unset WUWATERM_TELEGRAM_VERSION or pass a release >= v0.7.0, pass --telegram-package <path> with a compatible OCI archive, or use --telegram-dir <checkout> with WuwaTerm-Telegram's own deploy/docker-compose.yml for older releases"
+            fail "WuwaTerm-Telegram $telegram_product_release does not include the HTTP Core backend (WUWATERM_CORE_API_URL / WUWATERM_CORE_API_TOKEN). HTTP Core orchestration requires >= v0.7.0 (default $DEFAULT_TELEGRAM_VERSION); unset WUWATERM_TELEGRAM_VERSION or pass a release >= v0.7.0, or pass --telegram-package <path> with a compatible OCI archive"
         fi
     fi
     mkdir -p "$tg_state" "$tg_state/state"
@@ -1330,16 +1299,6 @@ install_telegram() {
         v[0-9]*) ;;
         *) fail "WUWATERM_TELEGRAM_VERSION must look like $DEFAULT_TELEGRAM_VERSION, not: $telegram_product_release" ;;
     esac
-    if [ -n "$telegram_dir" ]; then
-        wheel="wuwaterm_telegram-${telegram_product_release#v}-py3-none-any.whl"
-        prepare_telegram_checkout
-        where=$telegram_checkout
-        prepared=1
-        printf '\nsetup: the Telegram bot is the standalone product %s,\n' "$telegram_product_repo"
-        printf 'setup: release %s. This checkout starts no bot in --telegram-dir mode.\n' "$telegram_product_release"
-        print_telegram_steps "$wheel" "$where" "$prepared"
-        return 0
-    fi
     preflight_telegram_containers
     [ -f "$code_root/data/terms.db" ] \
         || fail "$code_root/data/terms.db is missing; cannot start wuwaterm-telegram without the dictionary database"
@@ -1930,11 +1889,10 @@ esac
 
 ensure_layout
 validate_config
-# Resolve the Telegram checkout/containers/package and the Web package before
-# the data build: an incompatible version, conflicting container, missing
-# package, or wrong path should stop the install instead of surfacing after a
-# gigabyte of upstream data was fetched.
-resolve_telegram_dir
+# Resolve the Telegram containers/package and the Web package before the data
+# build: an incompatible version, conflicting container, missing package, or
+# wrong path should stop the install instead of surfacing after a gigabyte of
+# upstream data was fetched.
 preflight_telegram_containers
 resolve_telegram_package
 if [ "$with_web" = 1 ]; then
