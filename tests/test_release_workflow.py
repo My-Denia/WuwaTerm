@@ -430,7 +430,7 @@ def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
         (tmp_path / name).write_bytes(b"synthetic artifact")
     result = subprocess.run(
         ["bash", "-c", _step_run(_job_block("assemble"),
-         "Checksums over the six downloadable build outputs")],
+         "Checksums over the five downloadable build outputs")],
         cwd=tmp_path, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
@@ -438,15 +438,15 @@ def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
     assert "startsWith(github.event.release.tag_name, 'v')" in _job_block("promote-images")
 
 
-def test_native_wheels_matrix_covers_linux_and_windows_cp312():
+def test_native_wheels_matrix_covers_linux_and_windows_abi3():
     workflow = _workflow_config()
     legs = workflow["jobs"]["native-wheels"]["strategy"]["matrix"]["include"]
     found = {(leg["os"], leg["python-version"], leg["builder"]) for leg in legs}
     assert found == {
         ("ubuntu-latest", "3.11", "docker"),
-        ("ubuntu-latest", "3.12", "maturin"),
-        ("windows-latest", "3.12", "maturin"),
+        ("windows-latest", "3.11", "maturin"),
     }
+    assert {leg["label"] for leg in legs} == {"linux-abi3", "windows-abi3"}
     assert "self-hosted" not in _workflow_text()
     needs = workflow["jobs"]["assemble"]["needs"]
     assert "native-wheels" in needs and "wasm-bundle" in needs
@@ -460,9 +460,8 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
     payloads = {
         "wuwaterm-0.6.1-py3-none-any.whl": b"python wheel",
         "wuwaterm-0.6.1.tar.gz": b"sdist",
-        "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl": b"linux cp311",
-        "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_36_x86_64.whl": b"linux cp312",
-        "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl": b"windows cp312",
+        "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl": b"linux abi3",
+        "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": b"windows abi3",
         "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": b"wasm bundle",
     }
     for name, body in payloads.items():
@@ -471,7 +470,7 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
         f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in payloads.items()
     ))
     (staging / "release-manifest.json").write_text("{}")
-    guard = _step_run(_job_block("assemble"), "The staged set is exactly the eight release assets and verifies")
+    guard = _step_run(_job_block("assemble"), "The staged set is exactly the seven release assets and verifies")
     result = _bash(staging, guard)
     assert result.returncode == 0, result.stderr
     (staging / "wuwaterm-text-kernel-wasm-0.6.1.tar.gz").write_bytes(b"tampered")
@@ -497,15 +496,15 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     )
     # The artifact name consumers download is the matrix leg's artifact.
     legs = jobs["native-wheels"]["strategy"]["matrix"]["include"]
-    cp311_artifact = next(leg["artifact"] for leg in legs if leg["label"] == "linux-cp311")
-    assert cp311_artifact == "native-wheel-linux-cp311"
+    abi3_artifact = next(leg["artifact"] for leg in legs if leg["label"] == "linux-abi3")
+    assert abi3_artifact == "native-wheel-linux-abi3"
     for job in ("images", "push-images"):
         downloads = [
             (step.get("with", {}).get("name"), step.get("with", {}).get("path"))
             for step in jobs[job]["steps"]
             if step.get("uses", "").startswith("actions/download-artifact@")
         ]
-        assert (cp311_artifact, "prebuilt-wheel") in downloads, job
+        assert (abi3_artifact, "prebuilt-wheel") in downloads, job
         runs = "\n".join(step.get("run", "") for step in jobs[job]["steps"])
         # Flat download dir: sidecar and wheel sit beside each other there.
         assert "cd prebuilt-wheel" in runs
@@ -513,8 +512,8 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
         assert 'cp ./*.whl "$RUNNER_TEMP/prebuilt/wheels/"' in runs
         assert "--build-context" in runs and "kernel-wheel=${RUNNER_TEMP}/prebuilt" in runs
     assemble_runs = "\n".join(step.get("run", "") for step in jobs["assemble"]["steps"])
-    assert "cp native/linux-cp311/*.whl" in assemble_runs
-    assert "native/linux-cp311/wheels" not in assemble_runs
+    assert "cp native/linux-abi3/*.whl" in assemble_runs
+    assert "native/linux-abi3/wheels" not in assemble_runs
     assert "cp native/wasm/*.tar.gz staging/" in assemble_runs
     dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "maturin build" in dockerfile
@@ -576,7 +575,7 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
            "id": 123, "name": tag, "tag_name": tag, "draft": True,
            "prerelease": case == "audited_prerelease",
            "target_commitish": source, "body": "Reviewed release notes", "assets": []}
-    for index, name in enumerate(["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz", "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_39_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl", "wuwaterm-text-kernel-wasm-0.6.1.tar.gz", "SHA256SUMS", "release-manifest.json"], 1):
+    for index, name in enumerate(["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz", "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl", "wuwaterm-text-kernel-wasm-0.6.1.tar.gz", "SHA256SUMS", "release-manifest.json"], 1):
         doc["assets"].append({"id": index, "name": name, "size": 10, "state": "uploaded", "digest": "sha256:" + "b" * 64})
     audited = tmp_path / "audited-release.json"
     audited.write_text(json.dumps(doc))
@@ -667,9 +666,8 @@ def test_published_readback_downloads_fresh_bytes_and_preserves_draft(tmp_path, 
     source = "a" * 40
     data = {
         "wuwaterm-0.6.1-py3-none-any.whl": "wheel bytes", "wuwaterm-0.6.1.tar.gz": "sdist bytes",
-        "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl": "linux cp311 wheel bytes",
-        "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_39_x86_64.whl": "linux cp312 wheel bytes",
-        "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl": "windows cp312 wheel bytes",
+        "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl": "linux abi3 wheel bytes",
+        "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "windows abi3 wheel bytes",
         "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": "wasm bundle bytes",
         "release-manifest.json": json.dumps({"tag": "v0.6.1", "source_commit": source, "dry_run": False}),
     }

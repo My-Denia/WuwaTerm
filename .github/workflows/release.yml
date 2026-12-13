@@ -276,11 +276,13 @@ jobs:
       source_commit: ${{ needs.preflight.outputs.source_commit }}
       upload_package: true
 
-  # Native wheels, built only by maturin on the official hosted runners.
-  # The linux cp311 wheel is built through deploy/Dockerfile's kernel-wheel
-  # stage so its glibc matches the runtime image exactly; the image jobs
-  # below reuse that one verified wheel instead of compiling Rust again.
-  # The cp312 linux and windows wheels are release assets only.
+  # Native abi3 wheels, built only by maturin on the official hosted runners.
+  # One cp311-abi3 wheel per platform covers Python 3.11-3.14. The linux
+  # wheel is built through deploy/Dockerfile's kernel-wheel stage so its
+  # glibc matches the runtime image exactly (a wheel built bare on the
+  # Ubuntu 24.04 runner binds glibc 2.39 and does not install into the
+  # Debian Bookworm slim images); the image jobs below reuse that one
+  # verified wheel instead of compiling Rust again.
   native-wheels:
     name: native wheels (${{ matrix.label }})
     if: github.event_name != 'release'
@@ -292,21 +294,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: linux-cp311
+          - label: linux-abi3
             os: ubuntu-latest
             python-version: "3.11"
             builder: docker
-            artifact: native-wheel-linux-cp311
-          - label: linux-cp312
-            os: ubuntu-latest
-            python-version: "3.12"
-            builder: maturin
-            artifact: native-wheel-linux-cp312
-          - label: windows-cp312
+            artifact: native-wheel-linux-abi3
+          - label: windows-abi3
             os: windows-latest
-            python-version: "3.12"
+            python-version: "3.11"
             builder: maturin
-            artifact: native-wheel-windows-cp312
+            artifact: native-wheel-windows-abi3
     steps:
       # Toolchain setup and installs run BEFORE the candidate checkout:
       # a poisonable (cache-writing) step must never follow the privileged
@@ -396,6 +393,31 @@ jobs:
           PY
           wheel_name="$(basename "${wheels[0]}")"
           (cd dist-native && sha256sum "$wheel_name" > "$wheel_name.sha256")
+      # The linux abi3 wheel must also load on a newer interpreter: prove
+      # it in the Python 3.12 slim image (the same Debian Bookworm base
+      # the bare-runner cp312 wheel used to miss) instead of trusting
+      # the abi3 tag alone.
+      - name: Verify the linux abi3 wheel under Python 3.12
+        if: matrix.builder == 'docker'
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/verify_abi3.py" <<'PY'
+          import os
+          import sys
+
+          import _wuwaterm_text_kernel as kernel
+
+          assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          print("abi3 wheel imports under", sys.version.split()[0])
+          PY
+          docker run --rm \
+            -v "$PWD/dist-native:/wheel:ro" \
+            -v "$RUNNER_TEMP/verify_abi3.py:/verify.py:ro" \
+            -e "SOURCE_COMMIT=$SOURCE_COMMIT" \
+            python:3.12-slim \
+            sh -c 'pip install --no-cache-dir /wheel/*.whl && python /verify.py'
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
@@ -522,7 +544,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - uses: actions/download-artifact@v8
         with:
-          name: native-wheel-linux-cp311
+          name: native-wheel-linux-abi3
           path: prebuilt-wheel
       - name: Verify the prebuilt kernel wheel
         run: |
@@ -550,7 +572,7 @@ jobs:
           output_flag=--load
 
           # The build labels and Dockerfile revision use the same source commit.
-          # The runtime target reuses the sha256-verified cp311 wheel from
+          # The runtime target reuses the sha256-verified abi3 wheel from
           # native-wheels by overriding the kernel-wheel stage; a plain build
           # without that context still compiles the wheel from source.
           build_one() {
@@ -570,7 +592,7 @@ jobs:
               --target "$target" \
               "${context_args[@]}" \
               --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
-              --label "org.opencontainers.image.source=https://github.com/My-Denia/wuwa-translate-bot" \
+              --label "org.opencontainers.image.source=https://github.com/My-Denia/WuwaTerm" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.revision=$SOURCE_COMMIT" \
               --label "org.opencontainers.image.created=$BUILT_UTC" \
@@ -621,7 +643,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - uses: actions/download-artifact@v8
         with:
-          name: native-wheel-linux-cp311
+          name: native-wheel-linux-abi3
           path: prebuilt-wheel
       - name: Verify the prebuilt kernel wheel
         run: |
@@ -689,7 +711,7 @@ jobs:
               --target "$target" \
               "${context_args[@]}" \
               --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
-              --label "org.opencontainers.image.source=https://github.com/My-Denia/wuwa-translate-bot" \
+              --label "org.opencontainers.image.source=https://github.com/My-Denia/WuwaTerm" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.revision=$SOURCE_COMMIT" \
               --label "org.opencontainers.image.created=$BUILT_UTC" \
@@ -744,16 +766,12 @@ jobs:
           path: staging
       - uses: actions/download-artifact@v8
         with:
-          name: native-wheel-linux-cp311
-          path: native/linux-cp311
+          name: native-wheel-linux-abi3
+          path: native/linux-abi3
       - uses: actions/download-artifact@v8
         with:
-          name: native-wheel-linux-cp312
-          path: native/linux-cp312
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-wheel-windows-cp312
-          path: native/windows-cp312
+          name: native-wheel-windows-abi3
+          path: native/windows-abi3
       - uses: actions/download-artifact@v8
         with:
           name: wasm-bundle
@@ -761,22 +779,22 @@ jobs:
       - name: Verify native wheels and wasm bundle, stage release assets
         run: |
           set -euo pipefail
-          for d in native/linux-cp311 native/linux-cp312 native/windows-cp312 native/wasm; do
+          for d in native/linux-abi3 native/windows-abi3 native/wasm; do
             echo "== $d"
             ls -l "$d"
             (cd "$d" && sha256sum -c *.sha256)
           done
-          cp native/linux-cp311/*.whl native/linux-cp312/*.whl native/windows-cp312/*.whl staging/
+          cp native/linux-abi3/*.whl native/windows-abi3/*.whl staging/
           cp native/wasm/*.tar.gz staging/
           ls -l staging
-      - name: Checksums over the six downloadable build outputs
+      - name: Checksums over the five downloadable build outputs
         working-directory: staging
         run: |
           set -euo pipefail
           ls -l
           # Bare filenames only, so `sha256sum -c SHA256SUMS` works from the
           # directory the assets are downloaded into. The globs cover the
-          # python package, the three native wheels and the wasm bundle.
+          # python package, the two native wheels and the wasm bundle.
           sha256sum *.whl *.tar.gz > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -870,7 +888,7 @@ jobs:
           Path("staging/release-manifest.json").write_text(text, encoding="utf-8")
           print(text)
           PY
-      - name: The staged set is exactly the eight release assets and verifies
+      - name: The staged set is exactly the seven release assets and verifies
         working-directory: staging
         run: |
           set -euo pipefail
@@ -890,8 +908,8 @@ jobs:
           expected = payload | {"SHA256SUMS", "release-manifest.json"}
           if files != expected:
               raise SystemExit(f"staged set {sorted(files)} != expected {sorted(expected)}")
-          if len(payload) != 6:
-              raise SystemExit(f"expected 6 payloads in SHA256SUMS, found {len(payload)}")
+          if len(payload) != 5:
+              raise SystemExit(f"expected 5 payloads in SHA256SUMS, found {len(payload)}")
           PY
           sha256sum -c SHA256SUMS
       - name: Publish the manifest and checksums to the run summary
@@ -946,7 +964,7 @@ jobs:
           test "$(jq -r .dry_run staging/release-manifest.json)" = "false"
           test "$(jq -r .images.runtime.digest staging/release-manifest.json)" != "null"
           test "$(jq -r .images.builder.digest staging/release-manifest.json)" != "null"
-          test "$(jq -r '.native_wheels | length' staging/release-manifest.json)" = "3"
+          test "$(jq -r '.native_wheels | length' staging/release-manifest.json)" = "2"
           test "$(jq -r .wasm_bundle staging/release-manifest.json)" != "null"
           (cd staging && sha256sum -c SHA256SUMS)
       - name: Generate the release notes
@@ -1001,9 +1019,9 @@ jobs:
               for a in assets
               if a.startswith("wuwaterm-text-kernel-wasm-") and a.endswith(".tar.gz")
           ]
-          if len(native_wheels) != 3 or len(wasm_bundles) != 1:
+          if len(native_wheels) != 2 or len(wasm_bundles) != 1:
               raise SystemExit(
-                  f"expected 3 native wheels and 1 wasm bundle, found {native_wheels} {wasm_bundles}"
+                  f"expected 2 native wheels and 1 wasm bundle, found {native_wheels} {wasm_bundles}"
               )
 
           def image_line(key):
@@ -1034,7 +1052,7 @@ jobs:
               "- `python -m build`, `python -m twine check --strict dist/*`",
               "- `python scripts/check_package_artifacts.py dist/*.whl dist/*.tar.gz`",
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
-              "- maturin-built native wheels for Linux (cp311/cp312) and Windows (cp312), each import-checked with its embedded SOURCE_COMMIT",
+              "- maturin-built abi3 native wheels for Linux and Windows (cp311-abi3, covering Python 3.11-3.14), each import-checked with its embedded SOURCE_COMMIT",
               "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
@@ -1129,8 +1147,8 @@ jobs:
           set -euo pipefail
           count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
           gh release view "$TAG" --json isDraft,tagName,targetCommitish,assets
-          if [ "$count" -ne 8 ]; then
-            echo "the draft carries $count assets, expected 8" >&2
+          if [ "$count" -ne 7 ]; then
+            echo "the draft carries $count assets, expected 7" >&2
             exit 1
           fi
           {

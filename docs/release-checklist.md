@@ -353,17 +353,16 @@ Releases up to and including v0.3.0 carried only the wheel, the sdist and
 `SHA256SUMS`: no client binary and no container image. Versions v0.4.0 through v0.6.0 also bundled the client. Future backend releases
 use the independent workflows described here.
 
-**Eight backend assets, and no others:**
+**Seven backend assets, and no others:**
 
 | asset | built by | audited by |
 | --- | --- | --- |
 | `wuwaterm-<version>-py3-none-any.whl` | `python -m build` on `ubuntu-latest` | `twine check --strict`, `scripts/check_package_artifacts.py`, clean-venv install + import + CLI smoke |
 | `wuwaterm-<version>.tar.gz` | the same build | the same three |
-| `wuwaterm_text_kernel-<kernel-version>-cp311-cp311-*_x86_64.whl` | maturin via the Dockerfile `kernel-wheel` stage on `ubuntu-latest` | install + import on the runner, embedded `SOURCE_COMMIT` assertion, sha256 sidecar verified before staging |
-| `wuwaterm_text_kernel-<kernel-version>-cp312-cp312-*_x86_64.whl` | maturin on `ubuntu-latest` | the same three |
-| `wuwaterm_text_kernel-<kernel-version>-cp312-cp312-win_amd64.whl` | maturin on `windows-latest` | the same three, on Windows |
+| `wuwaterm_text_kernel-<kernel-version>-cp311-abi3-*_x86_64.whl` | maturin via the Dockerfile `kernel-wheel` stage on `ubuntu-latest` | install + import on the runner under Python 3.11 and 3.12, embedded `SOURCE_COMMIT` assertion, sha256 sidecar verified before staging |
+| `wuwaterm_text_kernel-<kernel-version>-cp311-abi3-win_amd64.whl` | maturin on `windows-latest` | the same three, on Windows |
 | `wuwaterm-text-kernel-wasm-<version>.tar.gz` | `cargo build --target wasm32-unknown-unknown --release` on `ubuntu-latest`, packed with `index.mjs`, `index.d.mts` and `manifest.json` | `node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs`, sha256 sidecar verified before staging |
-| `SHA256SUMS` | the workflow, over the six payload files above | verified by re-download while the release is still a draft |
+| `SHA256SUMS` | the workflow, over the five payload files above | verified by re-download while the release is still a draft |
 | `release-manifest.json` | the workflow | read back against the reviewed commit while the release is still a draft |
 
 `release-manifest.json` records the tag, the server version, the source commit, the build time, whether the run was a dry run, the
@@ -721,8 +720,8 @@ NEXT_VERSION=vX.Y.Z
 reviewed_main_commit=<reviewed-main-commit-sha>
 set -euo pipefail
 
-# 1. Exactly the eight authorized assets, and no more.
-test "$(gh release view "$NEXT_VERSION" --json assets --jq '.assets | length')" -eq 8
+# 1. Exactly the seven authorized assets, and no more.
+test "$(gh release view "$NEXT_VERSION" --json assets --jq '.assets | length')" -eq 7
 gh release view "$NEXT_VERSION" --json assets --jq '.assets[].name' | sort
 
 # 2. The bytes on the release page are the bytes the checksums describe.
@@ -835,7 +834,7 @@ def fingerprint(doc):
     assert isinstance(doc['id'], int) and doc['id'] > 0
     assert isinstance(doc['body'], str) and doc['body'].strip()
     assets = doc['assets']
-    assert len(assets) == 8, 'wrong asset count'
+    assert len(assets) == 7, 'wrong asset count'
     version = tag[1:]
     names = {a['name'] for a in assets}
     expected = {
@@ -843,9 +842,9 @@ def fingerprint(doc):
         f'wuwaterm-text-kernel-wasm-{version}.tar.gz',
         'SHA256SUMS', 'release-manifest.json'}
     native = {n for n in names if re.fullmatch(
-        r'wuwaterm_text_kernel-[0-9]+\.[0-9]+\.[0-9]+-cp(311|312)-cp(311|312)-[A-Za-z0-9_]+\.whl', n)}
+        r'wuwaterm_text_kernel-[0-9]+\.[0-9]+\.[0-9]+-cp311-abi3-[A-Za-z0-9_]+\.whl', n)}
     assert expected <= names, 'missing expected asset names'
-    assert len(native) == 3, 'wrong native wheel count'
+    assert len(native) == 2, 'wrong native wheel count'
     assert any(n.endswith('-win_amd64.whl') for n in native), 'no windows native wheel'
     assert names == expected | native, 'wrong asset names'
     for asset in assets:
@@ -910,7 +909,7 @@ compared against the tag ref itself; this repository's tags have been
 lightweight, and the block does not depend on that staying true.
 
 Re-download into a fresh directory so the draft assets and audited snapshot
-remain intact. Verify the published checksums and compare all eight downloaded
+remain intact. Verify the published checksums and compare all seven downloaded
 files to the digests accepted in the draft audit. Verifying the draft is not
 verifying the release.
 
@@ -929,7 +928,7 @@ from pathlib import Path
 snapshot = json.loads(Path(sys.argv[1]).read_text())
 root = Path(sys.argv[2])
 assets = snapshot['assets']
-assert len(assets) == 8
+assert len(assets) == 7
 assert {p.name for p in root.iterdir()} == {a['name'] for a in assets}
 for asset in assets:
     actual = 'sha256:' + hashlib.sha256((root / asset['name']).read_bytes()).hexdigest()
@@ -1019,9 +1018,10 @@ in release materials.
 
 ### Assets
 
-This backend release attaches eight files from the exact release commit:
-a wheel, an sdist, three maturin native wheels (Linux cp311/cp312 and
-Windows cp312), the wasm text-kernel bundle, `SHA256SUMS` covering those six
+This backend release attaches seven files from the exact release commit:
+a wheel, an sdist, two maturin abi3 native wheels (Linux and Windows,
+cp311-abi3 covering Python 3.11-3.14), the wasm text-kernel bundle,
+`SHA256SUMS` covering those five
 payloads, and `release-manifest.json` recording the source commit, version,
 image digests and game-data pin. Verify downloads with
 `sha256sum -c SHA256SUMS`. Windows packages are released separately.
