@@ -78,9 +78,6 @@ def load_config(raw: bytes) -> dict[str, Any]:
     _require(jobs.get("common") == list(COMMON_JOBS), "missing or incorrect common jobs")
     _require(jobs.get("windows") == "API to Windows contract", "invalid Windows contract job")
     _require(jobs.get("telegram") == "API to Telegram contract", "invalid Telegram contract job")
-    _require(jobs["windows"] != jobs["telegram"]
-             and not {jobs["windows"], jobs["telegram"]} & set(COMMON_JOBS),
-             "contract jobs must be distinct from each other and the common set")
     return config
 
 

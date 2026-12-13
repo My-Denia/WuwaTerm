@@ -123,7 +123,7 @@ def test_bundled_telegram_metadata_is_rejected(config, temporary_git_objects):
 
 
 @pytest.mark.parametrize("change", ["schema", "missing_web", "missing_windows", "wrong_repo",
-                                    "common", "windows_job", "telegram_job", "same_jobs"])
+                                    "common", "windows_job", "telegram_job"])
 def test_invalid_control_config_is_rejected(config, change):
     broken = copy.deepcopy(config)
     if change == "schema":
@@ -140,8 +140,6 @@ def test_invalid_control_config_is_rejected(config, change):
         broken["jobs"]["windows"] = "API to Web contract"
     elif change == "telegram_job":
         broken["jobs"]["telegram"] = "other check"
-    else:
-        broken["jobs"]["telegram"] = broken["jobs"]["windows"]
     with pytest.raises(ValueError):
         epoch.load_config(json.dumps(broken).encode())
     with pytest.raises(ValueError):

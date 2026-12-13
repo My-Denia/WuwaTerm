@@ -7,8 +7,10 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -18,6 +20,15 @@ SCRIPT = ROOT / "scripts/verify_ci_source.py"
 spec = importlib.util.spec_from_file_location("verify_ci_source", SCRIPT)
 ci_source = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_source)
+
+_epoch_spec = importlib.util.spec_from_file_location(
+    "ci_source_epoch_fixture", ROOT / "scripts/ci_source_epoch.py"
+)
+epoch = importlib.util.module_from_spec(_epoch_spec)
+_epoch_spec.loader.exec_module(epoch)
+# Every object the real control policy reads, so the fixture repository can
+# answer the resolver exactly as this checkout does.
+SOURCE_FILES = (*epoch.COMMON_FILES, "contracts/ci-source-epochs.json", "scripts/ci_source_epoch.py")
 
 SOURCE = "a" * 40
 CONTROL = "b" * 40
@@ -159,64 +170,94 @@ def test_selected_contract_jobs_are_a_closed_set(selected, accepted):
             verify()
 
 
-# Only the Git object transport is simulated: the returned resolver is the real
-# script and it resolves the actual source tree against the local Git graph.
-CURRENT = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+# The control graph is isolated in a temporary repository: this checkout's
+# origin/main lags the pull request under test, so using it would reject every
+# source a real dispatch admits and would break again on each pin move.
+def _git(repo, *args, input=None):
+    return subprocess.run(
+        ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+        cwd=repo, input=input, check=True, capture_output=True, text=True,
+    ).stdout.strip()
 
 
-def _object_fixture(monkeypatch, mutate=None, missing=None, raw_override=None):
-    monkeypatch.chdir(ROOT)
+@pytest.fixture
+def contract_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "base.txt").write_text("base\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    parent = _git(repo, "rev-parse", "HEAD")
+    for name in SOURCE_FILES:
+        target = repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "source")
+    source = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "control")
+    control = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", control)
+    # An equal-tree commit outside main's history: ancestry, not tree equality,
+    # decides admission.
+    side = _git(repo, "commit-tree", _git(repo, "rev-parse", f"{control}^{{tree}}"),
+                "-p", parent, input="fixture\n")
+    monkeypatch.chdir(repo)
+    return SimpleNamespace(repo=repo, parent=parent, source=source, control=control, side=side)
+
+
+def _override_control_config(monkeypatch, mutate=None, raw_override=None):
     config = json.loads((ROOT / "contracts/ci-source-epochs.json").read_bytes())
     if mutate:
         mutate(config)
     raw = raw_override if raw_override is not None else (json.dumps(config, sort_keys=True) + "\n").encode()
     original = subprocess.check_output
-    calls = []
 
     def from_control(args, *a, **kw):
-        if args == ["git", "show", f"{CURRENT}:{ci_source.CONFIG_PATH}"]:
-            calls.append("config")
-            if missing == "config":
-                raise subprocess.CalledProcessError(128, args)
+        if args[:2] == ["git", "show"] and args[2].endswith(":" + ci_source.CONFIG_PATH):
             return raw
-        if args == ["git", "show", f"{CURRENT}:{ci_source.RESOLVER_PATH}"]:
-            calls.append("resolver")
-            if missing == "resolver":
-                raise subprocess.CalledProcessError(128, args)
-            return (ROOT / ci_source.RESOLVER_PATH).read_bytes()
         return original(args, *a, **kw)
 
     monkeypatch.setattr(subprocess, "check_output", from_control)
-    return raw, calls
 
 
-def test_control_object_policy_resolves_current_source(monkeypatch):
-    raw, calls = _object_fixture(monkeypatch)
-    digest, policy = ci_source.trusted_policy(CURRENT, CURRENT)
-    assert calls == ["config", "resolver"]
-    assert digest == hashlib.sha256(raw).hexdigest()
-    assert policy["web_revision"] == (ROOT / "contracts" / "web-ref.txt").read_text().strip()
-    assert policy["windows_revision"] == (ROOT / "contracts" / "windows-ref.txt").read_text().strip()
-    assert policy["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
+def test_control_object_policy_resolves_current_source(contract_repo):
+    raw = (contract_repo.repo / "contracts" / "ci-source-epochs.json").read_bytes()
+    for source in (contract_repo.control, contract_repo.source):
+        digest, policy = ci_source.trusted_policy(contract_repo.control, source)
+        assert digest == hashlib.sha256(raw).hexdigest()
+        assert policy["web_revision"] == (ROOT / "contracts" / "web-ref.txt").read_text().strip()
+        assert policy["windows_revision"] == (ROOT / "contracts" / "windows-ref.txt").read_text().strip()
+        assert policy["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
 
 
 @pytest.mark.parametrize("missing", ["config", "resolver"])
-def test_unavailable_control_objects_fail_closed(monkeypatch, missing):
-    _object_fixture(monkeypatch, missing=missing)
+def test_unavailable_control_objects_fail_closed(contract_repo, monkeypatch, missing):
+    original = subprocess.check_output
+    path = ci_source.CONFIG_PATH if missing == "config" else ci_source.RESOLVER_PATH
+
+    def from_control(args, *a, **kw):
+        if args[:2] == ["git", "show"] and args[2].endswith(":" + path):
+            raise subprocess.CalledProcessError(128, args)
+        return original(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "check_output", from_control)
     with pytest.raises(subprocess.CalledProcessError):
-        ci_source.trusted_policy(CURRENT, CURRENT)
+        ci_source.trusted_policy(contract_repo.control, contract_repo.source)
 
 
 @pytest.mark.parametrize("bad_config", ["malformed", "missing_job", "wrong_web_pin"])
-def test_invalid_or_mismatched_control_config_fails_closed(monkeypatch, bad_config):
+def test_invalid_or_mismatched_control_config_fails_closed(contract_repo, monkeypatch, bad_config):
     if bad_config == "malformed":
-        _object_fixture(monkeypatch, raw_override=b"not json")
+        _override_control_config(monkeypatch, raw_override=b"not json")
     elif bad_config == "missing_job":
-        _object_fixture(monkeypatch, mutate=lambda c: c["jobs"].pop("telegram"))
+        _override_control_config(monkeypatch, mutate=lambda c: c["jobs"].pop("telegram"))
     else:
-        _object_fixture(monkeypatch, mutate=lambda c: c["consumers"].update(web_revision="f" * 40))
+        _override_control_config(monkeypatch, mutate=lambda c: c["consumers"].update(web_revision="f" * 40))
     with pytest.raises(subprocess.CalledProcessError):
-        ci_source.trusted_policy(CURRENT, CURRENT)
+        ci_source.trusted_policy(contract_repo.control, contract_repo.source)
 
 
 def _assert_not_main_ancestor(control, source, rejected):
@@ -225,36 +266,22 @@ def _assert_not_main_ancestor(control, source, rejected):
     assert error.value.cmd == ["git", "merge-base", "--is-ancestor", rejected, "origin/main"]
 
 
-def test_unconnected_same_tree_is_rejected_in_both_positions(tmp_path, monkeypatch):
-    monkeypatch.chdir(ROOT)
-    common = Path(subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip())
-    if not common.is_absolute():
-        common = (ROOT / common).resolve()
-    objects = tmp_path / "objects"
-    objects.mkdir()
-    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(objects))
-    monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(common / "objects"))
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.invalid")
-    tree = subprocess.check_output(["git", "rev-parse", f"{CURRENT}^{{tree}}"], text=True).strip()
-    parent = subprocess.check_output(["git", "rev-parse", "HEAD~1"], text=True).strip()
-    sibling = subprocess.check_output(["git", "commit-tree", tree, "-p", parent],
-                                      input="fixture\n", text=True).strip()
-    assert subprocess.check_output(["git", "rev-parse", f"{sibling}^{{tree}}"], text=True).strip() == tree
-    _assert_not_main_ancestor(CURRENT, sibling, sibling)
-    _assert_not_main_ancestor(sibling, CURRENT, sibling)
+def test_unconnected_same_tree_is_rejected_in_both_positions(contract_repo):
+    tree = _git(contract_repo.repo, "rev-parse", f"{contract_repo.side}^{{tree}}")
+    assert tree == _git(contract_repo.repo, "rev-parse", f"{contract_repo.control}^{{tree}}")
+    _assert_not_main_ancestor(contract_repo.control, contract_repo.side, contract_repo.side)
+    _assert_not_main_ancestor(contract_repo.side, contract_repo.control, contract_repo.side)
 
 
 @pytest.mark.parametrize("case", ["valid", "bad_digest", "job_skipped", "missing_receipt", "run_incomplete"])
-def test_entire_verifier_queries_the_exact_attempt_and_receipt(monkeypatch, case):
-    raw, _ = _object_fixture(monkeypatch)
-    digest, policy = ci_source.trusted_policy(CURRENT, CURRENT)
+def test_entire_verifier_queries_the_exact_attempt_and_receipt(contract_repo, monkeypatch, case):
+    raw = (contract_repo.repo / "contracts" / "ci-source-epochs.json").read_bytes()
+    digest, policy = ci_source.trusted_policy(contract_repo.control, contract_repo.source)
     assert digest == hashlib.sha256(raw).hexdigest()
     run, receipt, _, _ = _fixture()
-    run.update(head_sha=CURRENT, run_attempt=2)
-    receipt.update(policy, source_commit=CURRENT, control_commit=CURRENT,
+    run.update(head_sha=contract_repo.control, run_attempt=2)
+    receipt.update(policy, source_commit=contract_repo.source,
+                   control_commit=contract_repo.control,
                    control_config_sha256=digest, run_attempt=2)
     jobs = [{"name": name, "status": "completed", "conclusion": "success"}
             for name in policy["required_jobs"]]
@@ -291,10 +318,10 @@ def test_entire_verifier_queries_the_exact_attempt_and_receipt(monkeypatch, case
     monkeypatch.setattr(ci_source, "gh_json", gh_json)
     monkeypatch.setattr(subprocess, "run", command)
     if case == "valid":
-        ci_source.verify_source(CURRENT, "42")
+        ci_source.verify_source(contract_repo.source, "42")
     else:
         with pytest.raises(ValueError, match="Dispatch current CI on main"):
-            ci_source.verify_source(CURRENT, "42")
+            ci_source.verify_source(contract_repo.source, "42")
     if case == "run_incomplete":
         assert not any("/attempts/" in request for request in requests)
     else:

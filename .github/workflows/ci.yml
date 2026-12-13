@@ -496,9 +496,34 @@ jobs:
     name: API to Telegram contract
     runs-on: ubuntu-latest
     steps:
+      # Same trusted-checkout shape as windows-contract: setup before any
+      # checkout, the control checkout receives only the workflow sha, and a
+      # shell step verifies the resolved source before detaching to it.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified source
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+          CONTROL_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - name: Read immutable Telegram revision
         id: telegram
         run: |
@@ -514,9 +539,6 @@ jobs:
           path: telegram
       - name: Verify Telegram source
         run: test "$(git -C telegram rev-parse HEAD)" = "${{ steps.telegram.outputs.revision }}"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
       # Core is installed from this source tree, so `importlib.metadata` reports
       # the version the adapter's semver range is asked about. The Telegram
       # client library is the version the pinned adapter locks itself to rather
