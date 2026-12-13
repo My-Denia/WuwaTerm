@@ -507,6 +507,44 @@ def _image_binding(reference: str) -> tuple[str, str, str]:
     return image_id, digest or image_id, revision
 
 
+def _prepare_prebuilt_image(
+    reference: str, *, source_commit: str, target_ref: str, expected_image_id: str | None = None
+) -> tuple[str, str, str]:
+    """Pull (when absent or stale), verify and re-tag a prebuilt runtime image.
+
+    The OCI revision label and the native kernel's SOURCE_COMMIT must both
+    name the target commit exactly. A mutable tag already cached at another
+    revision is pulled afresh; only a local image already at the target
+    revision skips the pull. The kernel probe runs on the resolved immutable
+    image id, and the expected-id check happens before any tagging, so a
+    refusal never touches the canonical target ref.
+    """
+    image_id = ""
+    revision = ""
+    try:
+        image_id, _digest, revision = _image_binding(reference)
+    except RuntimeUpdateError as exc:
+        if exc.code == "interrupted":
+            raise
+    if revision != source_commit:
+        _run(["docker", "pull", reference], timeout=1800.0)
+        image_id, _digest, revision = _image_binding(reference)
+        if revision != source_commit:
+            raise RuntimeUpdateError("image_revision_mismatch")
+    if expected_image_id is not None and image_id != expected_image_id:
+        raise RuntimeUpdateError("manifest_binding_mismatch")
+    kernel_commit = _run_output(
+        [
+            "docker", "run", "--rm", "--entrypoint", "python", image_id, "-c",
+            "import _wuwaterm_text_kernel; print(_wuwaterm_text_kernel.SOURCE_COMMIT)",
+        ]
+    )
+    if kernel_commit != source_commit:
+        raise RuntimeUpdateError("native_kernel_mismatch")
+    _run(["docker", "image", "tag", image_id, target_ref])
+    return _image_binding(target_ref)
+
+
 def _surface_state(container: str) -> tuple[bool, str, str] | None:
     return docker_surface_state(
         container,
@@ -1140,7 +1178,7 @@ def _check_runtime_journal() -> int:
     return 0
 
 
-def _new_deployment() -> int:
+def _new_deployment(prebuilt_image: str | None = None) -> int:
     source_commit = _git_preflight()
     _assert_directories()
     db_path = ROOT / "data" / "terms.db"
@@ -1228,7 +1266,17 @@ def _new_deployment() -> int:
     try:
         _set_journal(journal, phase="rollback_tag")
         _ensure_rollback_alias(journal, phase="rollback_tag")
-        if target_manifest is not None:
+        if prebuilt_image is not None:
+            # A prebuilt image stands in for the local build: pull, verify and
+            # tag it under the same canonical ref, then continue through the
+            # identical activation transaction. The image_build phase name is
+            # kept: it means only "target image not ready yet".
+            _set_journal(journal, phase="image_build")
+            target = _prepare_prebuilt_image(
+                prebuilt_image, source_commit=source_commit, target_ref=journal["target_image_ref"],
+                expected_image_id=target_manifest["image"]["id"] if target_manifest is not None else None,
+            )
+        elif target_manifest is not None:
             target = _image_binding(journal["target_image_ref"])
         else:
             _set_journal(journal, phase="image_build")
@@ -1387,7 +1435,16 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--recover-runtime", action="store_true")
     group.add_argument("--check-runtime-journal", action="store_true")
     parser.add_argument("--settle-result", action="store_true")
+    parser.add_argument(
+        "--prebuilt-image", metavar="IMAGE_REF", default=None,
+        help="use an already-built runtime image instead of building locally "
+        "(runtime-only only)",
+    )
     args = parser.parse_args(argv)
+    if args.prebuilt_image is not None and (
+        not args.runtime_only or not args.prebuilt_image.strip() or args.prebuilt_image.startswith("-")
+    ):
+        parser.error("--prebuilt-image requires --runtime-only and an image reference")
     global _settle_result
     _settle_result = bool(args.settle_result)
     try:
@@ -1409,6 +1466,8 @@ def main(argv: list[str] | None = None) -> int:
         if full_journal_exists():
             raise RuntimeUpdateError("full_recovery_required")
         if args.runtime_only:
+            if args.prebuilt_image is not None:
+                return _new_deployment(prebuilt_image=args.prebuilt_image)
             return _new_deployment()
         kind = _recovery()
         if _settle_result:

@@ -3,29 +3,71 @@ set -eu
 
 mode="full"
 mode_arg=""
-case "${1:-}" in
-  "")
-    ;;
-  --runtime-only)
-    mode="runtime-only"
-    mode_arg="--runtime-only"
-    shift
-    ;;
-  --recover-runtime)
-    mode="recover-runtime"
-    shift
-    ;;
-  --recover-full)
-    mode="recover-full"
-    shift
-    ;;
-  *)
-    echo "unknown deployment option" >&2
-    exit 64
-    ;;
-esac
-if [ "$#" -ne 0 ]; then
-  echo "deployment option does not accept extra arguments" >&2
+prebuilt_image=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --runtime-only)
+      if [ "$mode" != "full" ]; then
+        echo "unknown deployment option" >&2
+        exit 64
+      fi
+      mode="runtime-only"
+      mode_arg="--runtime-only"
+      shift
+      ;;
+    --recover-runtime)
+      if [ "$mode" != "full" ]; then
+        echo "unknown deployment option" >&2
+        exit 64
+      fi
+      mode="recover-runtime"
+      shift
+      ;;
+    --recover-full)
+      if [ "$mode" != "full" ]; then
+        echo "unknown deployment option" >&2
+        exit 64
+      fi
+      mode="recover-full"
+      shift
+      ;;
+    --prebuilt-image=*)
+      if [ -n "$prebuilt_image" ]; then
+        echo "--prebuilt-image requires exactly one image reference" >&2
+        exit 64
+      fi
+      prebuilt_value="${1#--prebuilt-image=}"
+      case "$prebuilt_value" in
+        ''|-*)
+          echo "--prebuilt-image requires exactly one image reference" >&2
+          exit 64
+          ;;
+      esac
+      prebuilt_image="$prebuilt_value"
+      shift
+      ;;
+    --prebuilt-image)
+      if [ -n "$prebuilt_image" ] || [ "$#" -lt 2 ]; then
+        echo "--prebuilt-image requires exactly one image reference" >&2
+        exit 64
+      fi
+      case "$2" in
+        ''|-*)
+          echo "--prebuilt-image requires exactly one image reference" >&2
+          exit 64
+          ;;
+      esac
+      prebuilt_image="$2"
+      shift 2
+      ;;
+    *)
+      echo "unknown deployment option" >&2
+      exit 64
+      ;;
+  esac
+done
+if [ -n "$prebuilt_image" ] && [ "$mode" != "runtime-only" ]; then
+  echo "--prebuilt-image requires --runtime-only" >&2
   exit 64
 fi
 
@@ -238,7 +280,13 @@ python3 -B scripts/deployment_admission.py legacy
 # must run from the release that wrote the journal, so it never does.
 if [ -n "$release_name" ]; then
   case "$mode" in
-    full|runtime-only) release_handoff "$code_root" ${mode_arg:+"$mode_arg"} ;;
+    full|runtime-only)
+      if [ -n "$prebuilt_image" ]; then
+        release_handoff "$code_root" --runtime-only --prebuilt-image "$prebuilt_image"
+      else
+        release_handoff "$code_root" ${mode_arg:+"$mode_arg"}
+      fi
+      ;;
   esac
 fi
 
@@ -521,9 +569,16 @@ case "$mode" in
     if [ -n "$release_name" ]; then
       # Not exec'd: the release is switched and pruned only after this succeeds.
       cd "$code_root"
-      "$deploy_python" scripts/runtime_update.py --runtime-only
+      if [ -n "$prebuilt_image" ]; then
+        "$deploy_python" scripts/runtime_update.py --runtime-only --prebuilt-image "$prebuilt_image"
+      else
+        "$deploy_python" scripts/runtime_update.py --runtime-only
+      fi
       release_finish "$state_root" "$release_name"
       exit 0
+    fi
+    if [ -n "$prebuilt_image" ]; then
+      exec "$deploy_python" scripts/runtime_update.py --runtime-only --prebuilt-image "$prebuilt_image"
     fi
     exec "$deploy_python" scripts/runtime_update.py --runtime-only
     ;;

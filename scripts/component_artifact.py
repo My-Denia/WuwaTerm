@@ -128,6 +128,10 @@ _PRODUCTS: dict[str, dict[str, Any]] = {
     },
 }
 _BUILD_ARGS = {"SOURCE_COMMIT", "WUWATERM_SOURCE_REVISION", "PIP_NO_INDEX", "PIP_FIND_LINKS"}
+# The native text-kernel distribution. A Telegram bundle may seal it as a
+# dependency wheel; whether it is also an installed, probed distribution is
+# decided by the probe report (see _verify_installed).
+_NATIVE_KERNEL_PACKAGE = "wuwaterm-text-kernel"
 # Files an installer writes itself; they are not wheel or source content.
 _INSTALLER_FILES = {"RECORD", "INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json", "uv_build.json"}
 
@@ -1210,6 +1214,15 @@ def _verify_installed(image: OciImage, report: dict[str, Any], product: dict[str
     if names != sorted(set(names)):
         _fail("probe packages must be unique and sorted")
     expected_packages = set(wheels) | set(product["source_packages"])
+    if product.get("probe") == "telegram":
+        # The native kernel is an optional installed distribution for the
+        # Telegram product: a bundle sealed with a two-package probe carries
+        # it as a dependency wheel only, while a probe that lists it must
+        # verify it like any other installed wheel. A probe listing it
+        # without the sealed wheel still fails the equality below.
+        kernel_packages = {n for n in expected_packages if _normalize(n) == _NATIVE_KERNEL_PACKAGE}
+        if not kernel_packages & set(names):
+            expected_packages -= kernel_packages
     if set(names) != expected_packages:
         _fail("probed packages differ from expected product distributions")
     for package in report["packages"]:
@@ -1672,9 +1685,16 @@ def verify_bundle(bundle_path: Path, *, source_archive: Path | None = None,
             path = folder / wheel["filename"]
             if _hash_file(path)[0] != wheel["sha256"]:
                 _fail("wheel bytes differ from the bundle: " + wheel["filename"])
-            if wheel["role"] in ("core", "telegram") or bundle["product"] == "wuwaterm-api":
-                # The Core image installs every wheel it carries; the Telegram
-                # image installs only its Core and Telegram wheels.
+            native_kernel = (
+                bundle["product"] == "wuwaterm-telegram"
+                and wheel["role"] == "dependency"
+                and _normalize(wheel["package"]) == _NATIVE_KERNEL_PACKAGE
+            )
+            if wheel["role"] in ("core", "telegram") or bundle["product"] == "wuwaterm-api" or native_kernel:
+                # The Core image installs every wheel it carries. The Telegram
+                # image installs its Core and Telegram wheels, and the native
+                # kernel when the probe reports it; a kernel a two-package
+                # probe omits stays a sealed dependency wheel only.
                 wheels[wheel["package"]] = _wheel_contents(path, wheel["package"], wheel["version"])
                 wheel_hashes[wheel["package"]] = wheel["sha256"]
                 wheel_versions[wheel["package"]] = wheel["version"]

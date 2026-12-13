@@ -1119,6 +1119,79 @@ def test_wheel_uniqueness_and_dependency_wheel_validation(tmp_path: Path) -> Non
         art.verify_bundle(verified.path)
 
 
+KERNEL_PKG = {
+    "_wuwaterm_text_kernel.cpython-311-x86_64-linux-gnu.so": b"\x7fELF kernel-bytes",
+    "_wuwaterm_text_kernel.pyi": b"SOURCE_COMMIT: str\n",
+}
+KERNEL_SO = "_wuwaterm_text_kernel.cpython-311-x86_64-linux-gnu.so"
+
+
+def _write_kernel_wheel(attempt: Path, files: dict[str, bytes]) -> dict:
+    folder = attempt / "inputs" / "wheels"
+    folder.mkdir(exist_ok=True)
+    info = "wuwaterm_text_kernel-0.1.0.dist-info/"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as wheel:
+        for path, data in sorted(files.items()):
+            wheel.writestr(path, data)
+        wheel.writestr(info + "METADATA",
+                       b"Metadata-Version: 2.1\nName: wuwaterm-text-kernel\nVersion: 0.1.0\n")
+        wheel.writestr(info + "RECORD", "")
+    filename = "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl"
+    (folder / filename).write_bytes(buffer.getvalue())
+    return {"filename": filename, "package": "wuwaterm-text-kernel", "version": "0.1.0",
+            "sha256": sha(buffer.getvalue()), "role": "dependency"}
+
+
+def _telegram_kernel_attempt(tmp_path: Path, kernel_files: dict[str, bytes], *, probe_kernel: bool):
+    fx = Fixture(tmp_path, "wuwaterm-telegram")
+    site = {
+        **dist("wuwaterm", "0.7.0", fx.pkg),
+        **dist("wuwaterm-telegram", "0.1.0", fx.tg_pkg),
+    }
+    pkgs = [("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")]
+    if probe_kernel:
+        site.update(dist("wuwaterm-text-kernel", "0.1.0", kernel_files))
+        pkgs.append(("wuwaterm-text-kernel", "0.1.0"))
+    attempt = fx.build(fx.custom_tg_layers(site=site, pkgs=pkgs))
+    wheels = fx.write_wheels(attempt)
+    wheels.append(_write_kernel_wheel(attempt, KERNEL_PKG))
+    return fx, attempt, wheels
+
+
+def test_telegram_bundle_with_native_kernel_probe_verifies(tmp_path: Path) -> None:
+    fx, attempt, wheels = _telegram_kernel_attempt(tmp_path, KERNEL_PKG, probe_kernel=True)
+    verified = fx.seal_attempt(attempt, wheels=wheels)
+    assert ("wuwaterm-text-kernel", "dependency") in {
+        (w["package"], w["role"]) for w in verified.bundle["wheels"]
+    }
+    assert [p["name"] for p in verified.bundle["install_probe"]["packages"]] == [
+        "wuwaterm", "wuwaterm-telegram", "wuwaterm-text-kernel",
+    ]
+    assert art.verify_bundle(verified.path).sha256 == verified.sha256
+
+
+def test_telegram_bundle_kernel_dependency_without_probe_stays_two_package(tmp_path: Path) -> None:
+    # The sealed v0.11.0 shape: the kernel wheel rides as a dependency wheel
+    # while the probe lists only the Core and Telegram distributions.
+    fx, attempt, wheels = _telegram_kernel_attempt(tmp_path, KERNEL_PKG, probe_kernel=False)
+    verified = fx.seal_attempt(attempt, wheels=wheels)
+    assert [p["name"] for p in verified.bundle["install_probe"]["packages"]] == [
+        "wuwaterm", "wuwaterm-telegram",
+    ]
+    assert art.verify_bundle(verified.path).sha256 == verified.sha256
+
+
+def test_telegram_bundle_native_kernel_so_tamper_is_rejected(tmp_path: Path) -> None:
+    tampered = {KERNEL_SO: b"tampered kernel bytes", "_wuwaterm_text_kernel.pyi": KERNEL_PKG["_wuwaterm_text_kernel.pyi"]}
+    fx, attempt, wheels = _telegram_kernel_attempt(tmp_path, tampered, probe_kernel=True)
+    with pytest.raises(art.ArtifactError, match="installed file differs from verified wheel"):
+        fx.seal_attempt(attempt, wheels=wheels)
+    assert_unsealed(fx)
+    with pytest.raises(art.ArtifactError, match="installed file differs from verified wheel"):
+        art.verify_bundle(attempt_dir(fx) / "bundle" / art.BUNDLE_FILE)
+
+
 @pytest.mark.parametrize(("product", "filename", "body", "authority", "expected"), [
     ("wuwaterm-api", "pyproject.toml", b'[project]\nname = "wrong-api"\nversion = "0.7.0.dev1"\n',
      "local-source", "source pyproject.toml project name differs"),
