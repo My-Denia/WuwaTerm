@@ -31,6 +31,11 @@ _RATIO_RE = re.compile(r"^(\d+)/(\d+)$")
 # Log lines whose stage/reason are not failures: an LLM call starting, and a
 # translation that went on to the delivery stage.
 _LLM_NON_FAILURE_REASONS = frozenset({"started", "success"})
+# Delivery outcomes the Telegram channel counts as delivered: a clean send
+# ("success") and an edit that retained stale chunks it could not delete
+# ("stale_chunks_retained"). Both are logged as delivery-stage events and
+# both write a channel sample; neither is a delivery failure.
+_DELIVERY_SUCCESS_REASONS = frozenset({"success", "stale_chunks_retained"})
 # Admission rejections the Telegram channel logs as ``skipped`` stage events
 # (its runtime reserve returns exactly these two reason strings).
 _CAPACITY_SKIP_REASONS = ("llm_budget", "queue_full")
@@ -310,23 +315,30 @@ def summarize_lines(
             stage = _safe_token(fields.get("stage", "-"))
             reason = _safe_token(fields.get("reason", "-"))
             channel_events[f"{stage}:{reason}"] += 1
-            channel_observed += 1
-            if stage == "received" and reason == "update":
-                channel_incoming += 1
-            elif stage == "skipped":
-                channel_skipped_by_reason[reason] += 1
-            elif stage == "delivery":
-                if reason == "success":
-                    channel_delivered += 1
-                else:
-                    channel_failed_delivery += 1
-            elif stage == "llm" and reason not in _LLM_NON_FAILURE_REASONS:
-                channel_failed_llm += 1
-            pending = _parse_int(fields.get("pending"))
-            if pending is not None and (
-                channel_pending_max is None or pending > channel_pending_max
-            ):
-                channel_pending_max = pending
+            # The funnel counts only lines with both a real stage and a real
+            # reason. A missing or unsafe token arrives here as "-": such a
+            # line stays in the legacy channel_events view above but must not
+            # inflate any funnel bucket, denominator, or the pending peak.
+            if stage != "-" and reason != "-":
+                channel_observed += 1
+                if stage == "received" and reason == "update":
+                    channel_incoming += 1
+                elif stage == "skipped":
+                    channel_skipped_by_reason[reason] += 1
+                elif stage == "delivery":
+                    if reason in _DELIVERY_SUCCESS_REASONS:
+                        channel_delivered += 1
+                    else:
+                        channel_failed_delivery += 1
+                elif stage == "llm" and reason not in _LLM_NON_FAILURE_REASONS:
+                    channel_failed_llm += 1
+                pending = _parse_int(fields.get("pending"))
+                if (
+                    pending is not None
+                    and pending >= 0
+                    and (channel_pending_max is None or pending > channel_pending_max)
+                ):
+                    channel_pending_max = pending
 
     if channel_sample_lines is None:
         channel_samples: dict[str, Any] = {
@@ -337,7 +349,9 @@ def summarize_lines(
         }
     else:
         channel_samples = summarize_channel_sample_lines(channel_sample_lines)
-    if channel_observed == 0:
+    if channel_incoming == 0:
+        # No denominator in this window, whatever else was observed: rates
+        # stay empty and the delivered/sample counts remain visible as-is.
         channel_status = "no_incoming"
     elif channel_delivered > 0 and channel_samples["valid_records"] == 0:
         channel_status = "delivered_without_samples"
@@ -549,7 +563,7 @@ def format_markdown(summary: dict[str, Any]) -> str:
                 f"| Status | `{funnel['status']}` |",
                 f"| Incoming (received:update) | {funnel['incoming']} |",
                 f"| Observed channel events | {funnel['observed_events']} |",
-                f"| Delivered (delivery:success) | {funnel['delivered']} "
+                f"| Delivered (delivery:success/stale_chunks_retained) | {funnel['delivered']} "
                 f"({_fmt_pct(funnel['delivered_rate'])} of incoming) |",
                 f"| Skipped | {funnel['skipped']} "
                 f"({_fmt_pct(funnel['skipped_rate'])} of incoming) |",
@@ -608,17 +622,23 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
-    channel_sample_lines: list[str] | None = None
-    if args.channel_samples is not None:
-        try:
-            channel_sample_lines = args.channel_samples.read_text(
+    # Stream the sample file line by line: reading it whole and splitting
+    # would break valid JSON records whose strings contain literal U+2028 /
+    # U+2029 characters (str.splitlines treats those as line breaks, file
+    # iteration does not).
+    try:
+        if args.channel_samples is None:
+            summary = summarize_lines(_iter_input_lines(args.logs))
+        else:
+            with args.channel_samples.open(
                 encoding="utf-8", errors="replace"
-            ).splitlines()
-        except OSError:
-            parser.error(f"cannot read channel samples file: {args.channel_samples}")
-    summary = summarize_lines(
-        _iter_input_lines(args.logs), channel_sample_lines=channel_sample_lines
-    )
+            ) as sample_handle:
+                summary = summarize_lines(
+                    _iter_input_lines(args.logs),
+                    channel_sample_lines=sample_handle,
+                )
+    except OSError:
+        parser.error(f"cannot read channel samples file: {args.channel_samples}")
     if args.format == "json":
         print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False))
     else:
