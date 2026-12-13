@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+
+import httpx
 from types import SimpleNamespace
 
 import pytest
@@ -17,9 +20,10 @@ from wuwaterm.document_anchor import (
     bounded_anchor_fields,
     build_document_anchor,
     extract_document_anchor,
+    extract_established_renderings,
 )
 from wuwaterm.models import TermRecord
-from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.sentence import SentenceTranslator, _call_llm_async_with_client
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.termbase import (
     MAX_USER_GLOSSARY_REFERENCES,
@@ -33,8 +37,10 @@ from wuwaterm.translation_plan import (
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
+    _format_selected_domain_knowledge_block,
     build_translation_request_spec,
     canonical_json,
+    detect_register,
     official_source_surfaces,
     render_context_instruction,
     resolve_request_policy_from_env,
@@ -208,6 +214,247 @@ def test_document_anchor_clamping_rendering_and_extraction():
     ]
     prose_anchor = extract_document_anchor(prose, 2)
     assert prose_anchor.active_entities == ("Jinhsi",)
+
+
+def test_established_renderings_official_first_and_never_cross_line():
+    # Official pair verified on both sides; first rendering per source wins.
+    got = extract_established_renderings(
+        "心：你好吗？他点点头说了一句很长很长的话语。",
+        "Heart: how are you? Hsin nodded and spoke at length in reply.",
+        official_pairs=(("心", "Hsin"),),
+    )
+    assert got[0] == ("心", "Hsin")
+    assert ("心", "Heart") not in got
+    # Official pair whose target never appears in the translation is dropped.
+    assert extract_established_renderings("今汐出现了。", "She appeared.", official_pairs=(("今汐", "Jinhsi"),)) == ()
+    # Already-established sources are not re-emitted with a new rendering.
+    got = extract_established_renderings(
+        "心：你好吗？", "Heart: how are you?",
+        already_established=(("心", "Hsin"),),
+    )
+    assert got == ()
+
+
+def test_established_renderings_speaker_quote_and_bracket_rules():
+    # Speaker labels pair line-by-line; quoted spans need a unique same-line pair.
+    got = extract_established_renderings(
+        "巡游者：站住，前面就是深塔入口了，请大家小心行事。\n他提到了《无冠者》这个名字，然后转身离开。",
+        "Rover: Stop, the Deep Tower entrance is ahead, stay alert.\nHe mentioned \"Crownless\" by name and turned away.",
+    )
+    assert ("巡游者", "Rover") in got
+    assert ("无冠者", "Crownless") in got
+    # Quote on line 1 of the source but line 2 of the target: no cross-line pairing.
+    got = extract_established_renderings(
+        "他提到了《无冠者》这个名字，然后转身离开了这里。\n随后走进了雨里。",
+        "He turned and walked into the rain.\nHe mentioned \"Crownless\" by name.",
+    )
+    assert all(source != "无冠者" for source, _t in got)
+    # Line-count mismatch disables every per-line pattern.
+    got = extract_established_renderings("《无冠者》出现了。", "\"Crownless\" appeared.\nThen nothing happened.")
+    assert got == ()
+    # Clause fragments before a bracket are not names, and a bracketed line
+    # never also yields a whole-line title pair.
+    got = extract_established_renderings("我叫锁暝（Suoming）。", "My name is Lock (Suoming).")
+    assert all(source != "我叫锁暝" for source, _t in got)
+    got = extract_established_renderings("锁暝（Suoming）", "Lock (Suoming)")
+    assert got == (("锁暝", "Lock"),)
+    # Single-character standalone bracket names harvest normally, never via
+    # the whole-line title fallback.
+    got = extract_established_renderings("心（Hsin）", "Heart (Hsin)")
+    assert got == (("心", "Heart"),)
+    # Punctuation-free dialogue quotes are speech, not established names.
+    got = extract_established_renderings("“我们走”", "\"Let's go\"")
+    assert got == ()
+    # Mid-sentence CJK brackets have no reliable word boundary and are
+    # never harvested, however the clause is phrased.
+    got = extract_established_renderings("心（Hsin）开口说话了。", "Heart (Hsin) began to speak.")
+    assert got == ()
+    got = extract_established_renderings("欢迎锁暝（Suoming）！", "Welcome Suoming! (Lock)")
+    assert got == ()
+    got = extract_established_renderings("请找锁暝（Suoming）。", "Please find Lock (Suoming).")
+    assert got == ()
+    # Standalone dialogue quotes are speech even in book-style marks, while
+    # a name mentioned inside narrative prose keeps its rendering.
+    assert extract_established_renderings("「站住」", '"Stop"') == ()
+    assert extract_established_renderings("「快跑」", '"Run"') == ()
+    got = extract_established_renderings("他提到“心之幻影”。", 'He mentioned "Simulacrum of the Heart".')
+    assert ("心之幻影", "Simulacrum of the Heart") in got
+    # Single-word ordinary quotes are dialogue, never established names.
+    assert extract_established_renderings("他喊“快跑”。", 'He shouted "Run".') == ()
+    # A sentence-shaped Latin side kills the whole-line bracket form.
+    assert extract_established_renderings("我叫锁暝（Suoming）", "My name is Lock (Suoming)") == ()
+    # Latin-annotated bilingual names pair by the retained Latin side.
+    got = extract_established_renderings(
+        "we left Black Shores（黑海岸） at dawn.",
+        "we left Black Shores（海岸） at dawn.",
+    )
+    assert ("黑海岸", "海岸") in got
+    # Sentence-fragment quotes are speech, not names, and never harvested.
+    got = extract_established_renderings(
+        "巡游者：“站住！”他转身离开了这里。", 'Rover: "Stop!" He turned and left this place.'
+    )
+    assert ("巡游者", "Rover") in got
+    assert all("！" not in source and "!" not in source for source, _t in got)
+    # Preposition-led brackets must not pair a clause fragment with "behind".
+    got = extract_established_renderings(
+        "门后的锁暝（Suoming）出现了。", "The door behind (Suoming) appeared."
+    )
+    assert got == ()
+    # No left boundary: a long CJK clause before the bracket is never swallowed.
+    got = extract_established_renderings(
+        "他缓缓地抬起头看向远处那扇紧闭着的房门后面的锁暝（Suoming），然后轻轻地推开了门走了进去。",
+        "He slowly raised his head toward the far closed door behind (Suoming), then gently pushed it open and walked in.",
+    )
+    assert got == ()
+
+
+def test_extract_document_anchor_carries_established_renderings():
+    segments = ["# 声骸指南\n\n开场提到心。", "心再次出现，心行动。", "第三段内容在这里。"]
+    carried = extract_document_anchor(segments, 2, established_renderings=(("心", "Hsin"),))
+    assert carried.established_renderings == (("心", "Hsin"),)
+    assert carried.as_prompt_dict()["established_renderings"] == [{"source": "心", "target": "Hsin"}]
+    assert extract_document_anchor(segments, 2).established_renderings == ()
+
+
+def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
+    db = make_terms_db(
+        tmp_path / "single_char.db",
+        [
+            TermRecord("resonator", "fixture", "1", "1", "心", "Hsin"),
+            TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
+        ],
+    )
+    translator = SentenceTranslator(db)
+    got = translator.confirmed_official_renderings(
+        "心大人来了。\n\n心加入了队伍，今汐也在。",
+        "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
+        to_chinese=False,
+    )
+    assert ("心", "Hsin") in got
+    # Routine multi-character terms are re-locked by the dictionary in every
+    # segment; they must not occupy the six-slot anchor budget.
+    assert ("今汐", "Jinhsi") not in got
+    assert translator.confirmed_official_renderings("心大人来了。", "She has come.", to_chinese=False) == ()
+
+
+def test_detect_register_four_classes_and_general_byte_identity():
+    assert detect_register("版本更新公告：维护时间五月一日。\n- Android：系统要求 RAM 8GB 以上\n- PC：DLSS 与 FPS 设置") == "announcement"
+    assert detect_register("巡游者：站住。\n守岸人：退后，这里很危险。") == "dialogue"
+    assert detect_register("S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。") == "guide"
+    # Colon-led stat/team lists are guides, not dialogue.
+    assert detect_register("主词条：暴击率\n副词条：暴击、爆伤\n配队：今汐+折枝") == "guide"
+    # A numeric constellation-style mark alone is weak evidence; ordinary
+    # arithmetic and years stay general, but mark + one guide marker is guide.
+    # Attribute-field lists are guides even with zero S-notation, and an
+    # S-notation glued to CJK text still counts (ASCII boundary, not \b).
+    assert detect_register("配队：今汐、折枝、维里奈\n武器：时和岁稔") == "guide"
+    assert detect_register("今汐S0R1\n武器：时和岁稔\n技能：共鸣技能") == "guide"
+    assert detect_register("算式 1+1=2 与 10+20，还有 2025+1 年。") == "general"
+    assert detect_register("0+1 椿姐出发了。") == "general"
+    assert detect_register("0+1 声骸选择") == "guide"
+    assert detect_register("他慢慢地走进了房间，看了一眼窗外的天空。") == "general"
+    assert detect_register("") == "general"
+    general_prompt = _prompt(_plan("他慢慢地走进了房间，看了一眼窗外的天空。"))
+    assert "Text register:" not in general_prompt
+    announcement_prompt = _prompt(_plan("版本更新公告：维护时间五月一日。\n- Android：系统要求"))
+    assert announcement_prompt.count("Text register: announcement") == 1
+    # Explicit register overrides derivation; explicit general appends nothing.
+    forced = _prompt(_plan("他慢慢地走进了房间。", context=TranslationContext(register="dialogue")))
+    assert "Text register: dialogue" in forced
+    suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
+    assert "Text register:" not in suppressed
+
+
+def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):
+    # Without KB candidates the model path used to feed lock placeholders to
+    # the plan source text, hiding locked guide terms from detect_register.
+    # Direction matters: zh->en locks restore the Chinese surfaces, which
+    # are the guide markers.
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured["system"] = body["messages"][0]["content"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    ph_echo = "__WUWA_TERM_0123456789abcdef_0000__"
+    ph_chain = "__WUWA_TERM_0123456789abcdef_0001__"
+
+    async def run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _call_llm_async_with_client(
+                client,
+                f"{ph_echo} farming and {ph_chain} farming guide.",
+                ((ph_echo, "声骸", "Echo"), (ph_chain, "共鸣链", "Resonance Chain")),
+                to_chinese=False,
+            )
+
+    assert asyncio.run(run()) == "ok"
+    assert "Text register: guide" in captured["system"]
+
+
+def test_domain_knowledge_block_tags_only_ambiguous_candidates():
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+
+    def cand(entity_id, surface, zh, en, entity_type, **kw):
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id, source_surface=surface, zh=zh, en=en,
+            entity_type=entity_type, trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias", score=0.9, **kw,
+        )
+
+    plain = _format_selected_domain_knowledge_block(
+        (cand("resonator:1304", "今汐", "今汐", "Jinhsi", "resonator"),), to_chinese=False
+    )
+    assert "今汐=Jinhsi\n" in plain and "[" not in plain.split("今汐=Jinhsi", 1)[1].splitlines()[0]
+    ambiguous = _format_selected_domain_knowledge_block(
+        (
+            cand("skill:1", "Forte", "共鸣能力", "Forte", "skill"),
+            cand("term:2", "Forte", "旋律", "Forte", "lore"),
+        ),
+        to_chinese=True,
+    )
+    assert "Forte=共鸣能力 / 旋律 [skill/lore]" in ambiguous
+    contested = _format_selected_domain_knowledge_block(
+        (cand("element:1", "冷凝", "冷凝", "Glacio", "element", requires_domain_context=True),),
+        to_chinese=False,
+    )
+    assert "冷凝=Glacio [element]" in contested
+    long_tag = _format_selected_domain_knowledge_block(
+        (
+            cand("sonata_fetter:1", "Wide", "宽", "Wide A", "sonata_fetter"),
+            cand("resonator:1", "Wide", "广", "Wide B", "resonator"),
+        ),
+        to_chinese=True,
+    )
+    tag = long_tag.split("[", 1)[1].split("]", 1)[0]
+    assert len(tag) <= 24
+    # Tags join whole-or-not at all: no mid-word truncation like sonata_fe.
+    cut_tag = _format_selected_domain_knowledge_block(
+        (
+            cand("weapon_passive:1", "Wide", "宽", "Wide A", "weapon_passive"),
+            cand("sonata_fetter:1", "Wide", "广", "Wide B", "sonata_fetter"),
+            cand("resonator:1", "Wide", "阔", "Wide C", "resonator"),
+        ),
+        to_chinese=True,
+    )
+    # sonata_fetter is skipped whole (it would overflow), and the next
+    # complete tag joins instead: weapon_passive/resonator is exactly 24.
+    assert "[weapon_passive/resonator]" in cut_tag
+    assert "sonata_fetter" not in cut_tag.split("[", 1)[1]
+    # A sole over-long first tag is skipped whole, never cut mid-word; a
+    # later short tag can still render.
+    overlong = _format_selected_domain_knowledge_block(
+        (
+            cand("very_long_entity_type_name:1", "Wide", "宽", "Wide A", "a_very_long_entity_type_name"),
+            cand("term:2", "Wide", "广", "Wide B", "term"),
+        ),
+        to_chinese=True,
+    )
+    assert "Wide=宽 / 广 [term]" in overlong
 
 
 def test_byte_identity_without_opt_in_and_custom_templates():

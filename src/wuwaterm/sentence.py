@@ -818,6 +818,65 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
         )
 
+    def confirmed_official_renderings(
+        self, text: str, translated: str, *, to_chinese: bool
+    ) -> tuple[tuple[str, str], ...]:
+        """Official (source, target) pairs this segment's locking actually used.
+
+        Locks and references are recomputed with the same preparation and
+        locking options as the model path, then kept only when the source
+        surface occurs in the prepared source and the target surface occurs
+        in the finished translation. Only context-sensitive official pairs
+        are returned -- single-character sources and single-character name
+        mentions -- because routine multi-character terms are re-locked or
+        re-referenced by the dictionary in every later segment anyway and
+        must not crowd the six-slot anchor budget ahead of a fragile pair
+        like ``心 -> Hsin``. First pair per source wins.
+        """
+        prepared = self.prepare_text(text)
+        if not prepared or not translated:
+            return ()
+        locked = self._lock_terms_with_references(
+            prepared,
+            to_chinese=to_chinese,
+            allow_plural_inflection=to_chinese,
+            allow_nfkc_spelling=True,
+        )
+        pairs: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        def keep(source: str, target: str, *, sensitive: bool) -> None:
+            if (
+                sensitive
+                and source
+                and target
+                and source != target
+                and source in prepared
+                and target in translated
+            ):
+                key = source.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    pairs.append((source, target))
+
+        for _placeholder, zh, en in locked.locks:
+            if to_chinese:
+                keep(en, zh, sensitive=len(en) == 1)
+            else:
+                keep(zh, en, sensitive=len(zh) == 1)
+        for reference in locked.references:
+            target = reference.zh if to_chinese else reference.en
+            sensitive = (
+                len(reference.source) == 1
+                or reference.reason == "single_char_name_mention"
+            )
+            keep(reference.source, target, sensitive=sensitive)
+            if to_chinese:
+                keep(reference.en, reference.zh, sensitive=len(reference.en) == 1)
+            else:
+                keep(reference.zh, reference.en, sensitive=len(reference.zh) == 1)
+        return tuple(pairs)
+
     def _lock_terms(
         self,
         text: str,
@@ -1917,9 +1976,6 @@ class SentenceTranslator:
             else DomainKnowledgeCandidatesResult()
         )
         kb_candidates = kb_result.candidates
-        has_kb = bool(kb_candidates) or bool(
-            context is not None and getattr(context, "domain_knowledge_candidates", ())
-        )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         budget = (
             op_budget.segment_budget(
@@ -1944,7 +2000,7 @@ class SentenceTranslator:
             policy=policy,
             on_thinking_resolved=resolved_initial_modes.append,
             domain_knowledge_candidates=kb_candidates,
-            kb_source_text=visible_text if has_kb else None,
+            kb_source_text=visible_text,
             knowledge_revision=kb_result.knowledge_revision,
             **request_cfg_kwargs,
         )
@@ -1980,7 +2036,7 @@ class SentenceTranslator:
                 budget=budget,
                 execution_budget=op_budget,
                 domain_knowledge_candidates=kb_candidates,
-                kb_source_text=visible_text if has_kb else None,
+                kb_source_text=visible_text,
                 knowledge_revision=kb_result.knowledge_revision,
                 html_mode=True,
                 **request_cfg_kwargs,
@@ -2615,14 +2671,15 @@ async def _call_llm_async_with_client(
     """
     coerced_refs = tuple(_coerce_term_reference(item) for item in references)
     kb_tuple = tuple(domain_knowledge_candidates)
-    has_kb = bool(kb_tuple) or bool(
-        context is not None and getattr(context, "domain_knowledge_candidates", ())
-    )
-    if has_kb and kb_source_text is not None:
+    # The plan's source text must carry the real surfaces, never lock
+    # placeholders: prompt register detection and KB gating both read it.
+    # A caller-supplied source text (prepared or visible text) wins as-is;
+    # otherwise restore locked surfaces into the locked text.
+    if kb_source_text is not None:
         prepared_for_plan = kb_source_text
     else:
         prepared_for_plan = locked_text
-        if has_kb and locks:
+        if locks:
             source_idx = 2 if to_chinese else 1
             for placeholder, zh, en in locks:
                 prepared_for_plan = prepared_for_plan.replace(

@@ -285,6 +285,59 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
     assert anchors[2] is not None
 
 
+def test_long_text_carries_established_renderings_across_segments():
+    import wuwaterm.application as app_mod
+
+    seen_anchors: list[object] = []
+    replies = iter(
+        [
+            "Hsin, Jinhsi, Shorekeeper, Changli, Echo, Resonance Chain and Camellya opened the journey.",
+            "Then Hsin spoke again at length by the gate.",
+            "Hsin waited as the road continued beyond the gate at dawn.",
+        ]
+    )
+    # Deliberately unfiltered confirmed output: six routine multi-character
+    # official pairs ahead of the fragile single-character pair. The anchor
+    # ordering must still keep （心， Hsin) inside the six-slot budget.
+    unfiltered_pairs = (
+        ("今汐", "Jinhsi"),
+        ("守岸人", "Shorekeeper"),
+        ("长离", "Changli"),
+        ("声骸", "Echo"),
+        ("共鸣链", "Resonance Chain"),
+        ("椿", "Camellya"),
+        ("心", "Hsin"),
+    )
+
+    class FakeTranslator:
+        async def translate_async(self, text, **_kwargs):
+            seen_anchors.append(_kwargs.get("context").document_anchor)
+            return next(replies)
+
+        def confirmed_official_renderings(self, text, translated, *, to_chinese):
+            if "心" in text and "Hsin" in translated:
+                return unfiltered_pairs
+            return ()
+
+    text = "\n\n".join(
+        [
+            "心0链开启旅程，今汐守岸人长离声骸共鸣链椿居前方。" * 50,
+            "心再次开口说话，心站在队伍前方。" * 80,
+            "第三段继续，心仍在队伍前方等待。" * 80,
+        ]
+    )
+    outcome = asyncio.run(
+        app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False)  # type: ignore[arg-type]
+    )
+    assert outcome.kind == KIND_LLM
+    assert len(seen_anchors) == 3
+    assert seen_anchors[0] is None
+    for anchor in seen_anchors[1:]:
+        renderings = anchor.established_renderings  # type: ignore[attr-defined]
+        assert renderings[0] == ("心", "Hsin")
+        assert len(renderings) <= 6
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------

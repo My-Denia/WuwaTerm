@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "source_commit": "9218d612ad815e398e064e577e42aaf878899968",
+  "source_commit": "a96f6c6e87717d528a340de37374d9fc5a5ba563",
   "entries": [
     {
       "entity_id": "area:1301",
@@ -3727,6 +3727,51 @@
       "requires_domain_context": false,
       "provenance": "community_curated:wutheringwaves-v3.7",
       "note": "幽冥的忘忧章中文简称"
+    },
+    {
+      "entity_id": "resonator:1109",
+      "alias_surface": "洛瑟",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "洛瑟菈中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1210",
+      "alias_surface": "爱弥",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "爱弥斯中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1211",
+      "alias_surface": "达妮",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "达妮娅中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1308",
+      "alias_surface": "丽贝",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "丽贝卡中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1412",
+      "alias_surface": "西格",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "西格莉卡中文简称（3.8.0补齐）"
     }
   ]
 }
