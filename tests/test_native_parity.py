@@ -277,11 +277,7 @@ _STRUCTURE_CAT_CODE = {"Cf": 1, "Nd": 2, "No": 3, "Nl": 4}
 def _full_unicode_sweep() -> bool:
     # One gate for every full-plane traversal in this file. CI sets it only
     # on the Python 3.12 leg; other legs sample the boundary ranges instead.
-    # WUWATERM_FULL_UNICODE_PARITY is the pre-unification spelling.
-    return (
-        os.environ.get("WUWATERM_FULL_UNICODE_SWEEP") == "1"
-        or os.environ.get("WUWATERM_FULL_UNICODE_PARITY") == "1"
-    )
+    return os.environ.get("WUWATERM_FULL_UNICODE_SWEEP") == "1"
 
 
 def _sampled_codepoints() -> list[int]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import itertools
 import json
 import os
 import re
@@ -34,6 +36,45 @@ def _write_scopes(permissions) -> set[str]:
     return {scope for scope, value in permissions.items() if value == "write"}
 
 
+def _condition_value(condition, context):
+    """Evaluate a job ``if:`` expression against one event combination."""
+    expression = condition.strip().removeprefix("${{").removesuffix("}}").strip()
+    for source, target in {
+        "github.event.release.tag_name": "tag", "github.event.action": "action",
+        "github.event_name": "event", "needs.preflight.outputs.dry_run": "dry",
+        "startsWith": "starts_with",
+    }.items():
+        expression = expression.replace(source, target)
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    tree = ast.parse(expression, mode="eval")
+
+    def read(node):
+        if isinstance(node, ast.Expression):
+            return read(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id == "true":
+                return True
+            if node.id == "false":
+                return False
+            return context[node.id]
+        if isinstance(node, ast.BoolOp):
+            values = [bool(read(item)) for item in node.values]
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left, right = read(node.left), read(node.comparators[0])
+            if isinstance(node.ops[0], ast.Eq):
+                return left == right
+            if isinstance(node.ops[0], ast.NotEq):
+                return left != right
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "starts_with":
+            return str(read(node.args[0])).startswith(read(node.args[1]))
+        raise AssertionError(f"Unsupported condition: {condition}")
+
+    return bool(read(tree))
+
+
 def test_release_triggers_and_write_permissions():
     """Only the three writer jobs may write, and only behind their event gate.
 
@@ -56,14 +97,23 @@ def test_release_triggers_and_write_permissions():
     for name, job in jobs.items():
         scopes = _write_scopes(job["permissions"]) if "permissions" in job else set()
         assert scopes == expected_writes.get(name, set()), f"{name}: unexpected writes {scopes}"
-    for name in ("push-images", "draft-release"):
+    # Writer ``if:`` gates must hold semantically, not just textually: a
+    # single ``&&`` flipped to ``||`` would let a dry run (or a non-release
+    # event) reach a write job while every substring still matched.
+    for name in expected_writes:
         condition = jobs[name]["if"]
-        assert "github.event_name == 'workflow_dispatch'" in condition, name
-        assert "needs.preflight.outputs.dry_run == 'false'" in condition, name
-    promote = jobs["promote-images"]["if"]
-    assert "github.event_name == 'release'" in promote
-    assert "github.event.action == 'published'" in promote
-    assert "startsWith(github.event.release.tag_name, 'v')" in promote
+        for event, dry, action, tag in itertools.product(
+            ("workflow_dispatch", "pull_request", "push", "release", "schedule"),
+            ("true", "false"), ("published", "draft"), ("v1.0.0", "other"),
+        ):
+            allowed = _condition_value(
+                condition, dict(event=event, dry=dry, action=action, tag=tag)
+            )
+            if name == "promote-images":
+                expected = event == "release" and action == "published" and tag.startswith("v")
+            else:
+                expected = event == "workflow_dispatch" and dry == "false"
+            assert allowed == expected, (name, event, dry, action, tag)
     for name in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble"):
         assert "github.event_name != 'release'" in jobs[name].get("if", ""), name
 
@@ -565,6 +615,13 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
         "audited_snapshot_sha256": digest,
         "MOCK_TAG_STATUS": "0" if case == "existing_tag" else "128" if case == "lookup_error" else "2",
     }
+    # Drift cases run under PYTHONOPTIMIZE=1: the checklist guard's python
+    # snippets rely on `python3 -I` ignoring that variable, so dropping -I
+    # would strip their asserts and silently publish a drifted draft. The
+    # post-publish guard (separately optimized) cannot cover this block.
+    # The valid case stays in a normal environment as the success control.
+    if case != "valid":
+        extra["PYTHONOPTIMIZE"] = "1"
     result = _bash(tmp_path, _checklist_bash("# Publication guard:"), **extra)
     assert (result.returncode == 0) == (case == "valid"), result.stderr
     assert (tmp_path / "published").exists() == (case == "valid")
