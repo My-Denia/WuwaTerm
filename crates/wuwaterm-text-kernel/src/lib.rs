@@ -16,6 +16,10 @@
 pub mod aho_corasick;
 pub mod gating;
 pub mod segmentation;
+#[cfg(feature = "structure-check")]
+pub mod structure_check;
+#[cfg(feature = "structure-check")]
+mod structure_unicode_data;
 pub mod text_spans;
 
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");

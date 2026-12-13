@@ -16,4 +16,4 @@ extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 pyo3 = "0.25"
-wuwaterm-text-kernel = { path = "../wuwaterm-text-kernel" }
+wuwaterm-text-kernel = { path = "../wuwaterm-text-kernel", features = ["structure-check"] }
