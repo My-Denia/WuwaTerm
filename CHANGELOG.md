@@ -5,6 +5,121 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.23.0 - 2026-12-13
+
+- The WASM text-kernel build no longer embeds host build paths: both the
+  kernel and release workflows build the `wasm32` module with
+  `--remap-path-prefix` for the Cargo home, the workspace and `HOME`
+  (ordered so the most specific prefix wins), then scan the built
+  `.wasm` bytes and fail the job if any of those paths survive.
+  The `wasm-contracts` job also uploads the verified module as an
+  artifact for downstream consumers (#494).
+
+- Delete the stale single-repo audit snapshot `docs/repo-audit.md`,
+  replaced by `docs/products.md` and `contracts/products.json` after the
+  multi-repo split, and remove deploy/release tests that re-asserted a
+  contract already covered at another layer, restoring the unique fault
+  guards the trim review found (live container KB probe, defective-KB
+  matrix, stop-failure ordering, runtime lock contention, builder
+  entrypoint forwarding) (#495).
+
+- One implementation for the deterministic text paths. The duplicate
+  pure-Python structure-check, segmentation, text-span, CJK-gating,
+  term-matching and review-scan paths are retired (#496, #497):
+  `structural_checks`, `segmentation`, `text_spans`, `cjk_span`,
+  `term_matching` and `review` now delegate unconditionally to the Rust
+  `wuwaterm_text_kernel` through `wuwaterm.native_kernel`, the Python
+  `native_gate` and the `benchmark_rust_adoption.py` comparison script
+  are deleted, and a missing extension (or `prefer_native=False`) raises
+  `RuntimeError` instead of falling back to Python. The builder image
+  bundles the native kernel wheel alongside the runtime image (#497).
+
+- Align the Web deployment policy in `AGENTS.md` and the product docs with
+  the shared owner rules: deploying the owner's own services, including
+  the public Web site when a valid deployment channel and credentials
+  exist, is default work rather than a separate approval gate; deleting
+  production data, credentials, spending, force-push and history rewrite
+  remain owner decisions. Correct the stale statement that production
+  runs only a locally built runtime image: `v0.22.0` is deployed from the
+  prebuilt GHCR runtime image, and local builds remain supported (#498).
+
+- Runtime-only deployments can pass `--prebuilt-image` to
+  `deploy/vps-update.sh`: the image is pulled when absent or cached at
+  another revision, refused unless its OCI revision label and the
+  native-kernel `SOURCE_COMMIT` both name the target commit, probed on
+  the resolved immutable image id, and tagged as the canonical
+  `wuwaterm-runtime:<commit>` ref before the unchanged activation
+  transaction; without the flag the local build path is unchanged.
+  Telegram bundles may now report `wuwaterm-text-kernel` as a third
+  probed distribution when it is sealed as a dependency wheel, verified
+  like any installed distribution, while two-package bundles verify
+  exactly as before and a kernel listing without the sealed wheel still
+  fails (#499).
+
+- Add a live same-model paired evaluation on the frozen 48-sample
+  dataset: direct `deepseek-v4.1-flash` translation versus the WuwaTerm
+  pipeline on `v0.22.0` under matched `temperature=0` and reasoning
+  settings, recorded under `docs/eval/` (#500).
+
+- Sync the consumer records to the published Web `v0.11.0`, Windows
+  `v0.14.0` and Telegram `v0.11.0` releases with exact tag commits,
+  trees, asset sizes, SHA-256 values and CI runs; advance the Web and
+  Windows contract pins, the CI source epochs, the Telegram pin and the
+  `deploy/setup.sh` defaults, keeping the record honest that Telegram
+  `v0.11.0` is published while production still runs `v0.10.0` (#501).
+
+- Explicit LLM runtime configuration and a zero-Git source fetch. A
+  frozen `LlmRuntimeConfig` (with `api_key` excluded from `repr`) can be
+  injected through transport, plan, cache, sentence, semantic review and
+  application without mutating environment variables, preserving the
+  environment-variable fallback when omitted and unifying timeout
+  precedence (per-request config, then explicit caller timeout, then
+  bound config, then default). `ARIKATSU_REQUIRED_SOURCE_FILES` is the
+  single-source 33-file manifest; `fetch_pinned_source_http()` downloads
+  it over HTTPS only, with redirect and path-traversal validation, a
+  per-file byte ceiling, streamed writes into a private staging tree,
+  incremental SHA-256 feeding the `.wuwaterm-source.json` provenance, and
+  refusal to overwrite Git checkouts, symlinks or unmanaged directories,
+  so the builders and source inspection can build from an HTTP-fetched
+  or explicit `source_commit` directory with no Git CLI (#502, #503).
+  On Windows, the builder closes the target SQLite handle before
+  `os.replace` (avoiding `WinError 32`) while preserving the POSIX
+  exclusive-lock-through-replace invariant (#502).
+
+- Locked-placeholder repair: an `en->zh` answer that loses or duplicates
+  a `__WUWA_TERM_...__` token still fails closed in
+  `LockedSentence.restore()`, but `translate_async` now spends the
+  segment's one corrective call on a bounded retry naming the exact
+  wrong tokens; the original `LLMTranslationError` is kept when the
+  budget is gone, the guard refuses, or the retry also fails. The frozen
+  `prompt-references-v1` wire enum still reports `paragraph_repair`,
+  while `request_trace` and runtime metrics keep their own independent
+  `placeholder_repair` counter (#504).
+
+- Long-document anchors and dead-branch retirement:
+  `extract_document_anchor` no longer counts capitalized English
+  function words as entities, so ordinary prose does not rank `The`
+  above real names; a multi-segment long plain text now derives an
+  anchor per segment when the caller supplied none, while a
+  single-segment request still injects nothing and keeps its prompt
+  bytes. Core keeps only the prompt-side termbase contract
+  (`UserGlossaryReference`, `select_prompt_references`, the render-time
+  bounds); `parse_termbase`, `TermbaseEntry` and `TermbaseError` are
+  gone because every client parses its own local file. The `zh->en`
+  `auto` thinking branch and `RequestPolicy.zh_en_auto_thinking` are
+  retired (`auto` now warns and falls back to `disabled`); `en->zh`
+  `auto` and every explicit thinking mode remain (#504).
+
+- Pull-request CI is routed by changed paths: documentation-only changes
+  get the docs/hygiene and relative-link gate, product metadata the
+  release-manifest gate, a consumer pin its contract plus the metadata
+  gate, and `pyproject.toml`, `.github/`, the receipt policy and the
+  public API or shared protocol modules the full consumer-contract set;
+  anything unrecognised, an unreadable or empty diff, and every push or
+  `workflow_dispatch` keeps the full set, and the `routed-checks`
+  summary fails a pull request when a selected job did not succeed
+  (#505).
+
 - Translation prompts are smaller and conditional. One shared task
   sentence replaces the duplicated per-direction wording, the lock
   placeholder protocol is emitted only when a request actually carries
@@ -12,10 +127,11 @@ does not distribute generated game data or generated SQLite databases.
   has one official target, and companion-KB entries render as
   `source=target` lines. Identity references (`Changli = Changli`) and
   scoped snippets that cut through an inline tag are no longer rendered,
-  and the companion KB keeps `partial_surface` and 1-hop `graph_neighbor`
-  candidates out of translation prompts while `/v1/knowledge/query` keeps
-  every tier. `prompt-references-v1` still carries the full ADR 0025
-  record for every rendered item.
+  and translation prompts admit companion-KB entries only at
+  `exact_surface`/`exact_alias`, keeping `partial_surface` and 1-hop
+  `graph_neighbor` candidates out while `/v1/knowledge/query` keeps every
+  tier. `prompt-references-v1` still carries the full ADR 0025 record
+  for every rendered item (#506).
 - `SentenceTranslator` gains two opt-in switches. `en_zh_soft_all`
   demotes every `en->zh` lock to a contextual reference, so official terms
   reach the model as compact text instead of opaque placeholders.
@@ -24,7 +140,36 @@ does not distribute generated game data or generated SQLite databases.
   only when it strictly reduces the defects without adding a Layer-1
   error. The frozen `attempt_kind` wire enum is unchanged: the corrective
   call reports `paragraph_repair`, and `request_trace` keeps an
-  independent `post_verify_repair` counter.
+  independent `post_verify_repair` counter (#506).
+- Add the G1-G4 same-model ablation record over the same frozen 48
+  samples (`docs/eval/same-model-ablation-deepseek-v4.1-flash-20261213.md`)
+  and the harness switches that drive it, measuring prompt compression
+  with exact-only knowledge, all-soft `en->zh` guidance, post-verify
+  repair and each `en->zh` thinking mode against the #500 paired
+  baseline (#506).
+
+### Release Preparation
+
+- Upgrading from `v0.22.0` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`): the pinned game data (`arikatsu` `a96f6c6e`,
+  `3.8.0` / `3.8.9` / `9436312`), the term builder's term set and the
+  database schema are unchanged, so existing `terms.db` and
+  `knowledge.db` carry over. The runtime and builder images install the
+  native kernel wheel, which is now required with no pure-Python
+  fallback; a plain source install needs the `wuwaterm-text-kernel`
+  wheel built or installed alongside Core.
+- Bump the package to `0.23.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`; the regenerated OpenAPI document differs from
+  the `0.22.0` one only in `info.version`. `contracts/products.json`
+  keeps Core's recorded published snapshot at `v0.22.0` until this
+  release is published and its assets and image digests are recorded in
+  a follow-up snapshot PR, which `scripts/check_release_manifest.py`
+  allows.
+- Telegram `0.11.0`'s accepted Core version range (`>=0.22.0,<1.0` in
+  its `pyproject.toml`, as recorded in `contracts/products.json`)
+  includes `0.23.0`; its `core-lock.json` still pins the published Core
+  `0.22.0` wheel until WuwaTerm-Telegram moves its lock.
 
 ## 0.22.0 - 2026-12-13
 
