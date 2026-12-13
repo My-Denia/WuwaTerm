@@ -390,6 +390,15 @@ if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
         exit 1
       fi ;;
   esac
+  if [ "${RUNTIME_FAKE_PREBUILT_MISSING:-0}" = 1 ]; then
+    case "$ref" in
+      *ghcr.io*)
+        if ! grep -Fxq "$ref" "$root/prebuilt-pulled" 2>/dev/null; then
+          echo "Error response from daemon: No such object: $ref" >&2
+          exit 1
+        fi ;;
+    esac
+  fi
   if [ "${RUNTIME_FAKE_TARGET_IMAGE_MISSING:-0}" = 1 ] && [ ! -f "$root/target-image-created" ]; then
     case "$ref" in *__NEW_COMMIT__*) exit 46 ;; esac
   fi
@@ -417,9 +426,35 @@ if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
         '__ALT_IMAGE__') revision='__ALT_COMMIT__' ;;
         '__NEXT_IMAGE__') revision='__NEXT_COMMIT__' ;;
       esac
+      case "$ref" in
+        *ghcr.io*)
+          if [ "${RUNTIME_FAKE_PREBUILT_STALE:-0}" = 1 ] \
+            && ! grep -Fxq "$ref" "$root/prebuilt-pulled" 2>/dev/null; then
+            revision='__OLD_COMMIT__'
+          fi
+          if [ -n "${RUNTIME_FAKE_PREBUILT_REVISION:-}" ]; then
+            revision="$RUNTIME_FAKE_PREBUILT_REVISION"
+          fi ;;
+      esac
       printf '%s\n' "$revision" ;;
-    *) printf '%s\n' "$image_id" ;;
+    *)
+      case "$ref" in
+        *ghcr.io*)
+          if [ "${RUNTIME_FAKE_PREBUILT_STALE:-0}" = 1 ] \
+            && ! grep -Fxq "$ref" "$root/prebuilt-pulled" 2>/dev/null; then
+            image_id='__OLD_IMAGE__'
+          fi
+          if [ -n "${RUNTIME_FAKE_PREBUILT_IMAGE_ID:-}" ]; then
+            image_id="$RUNTIME_FAKE_PREBUILT_IMAGE_ID"
+          fi ;;
+      esac
+      printf '%s\n' "$image_id" ;;
   esac
+  exit 0
+fi
+
+if [ "${1:-}" = pull ]; then
+  printf '%s\n' "$2" >> "$root/prebuilt-pulled"
   exit 0
 fi
 
@@ -432,6 +467,26 @@ if [ "${1:-}" = image ] && [ "${2:-}" = tag ]; then
   fi
   printf '%s\n' "$3" > "$root/tag-$4"
   printf done > "$root/rollback-tag-created"
+  exit 0
+fi
+
+if [ "${1:-}" = run ]; then
+  case "$*" in
+    *_wuwaterm_text_kernel*)
+      kernel_commit="${RUNTIME_FAKE_KERNEL_COMMIT:-}"
+      if [ -z "$kernel_commit" ]; then
+        case "${5:-}" in
+          *__ALT_IMAGE__*) kernel_commit='__ALT_COMMIT__' ;;
+          *__NEXT_IMAGE__*) kernel_commit='__NEXT_COMMIT__' ;;
+          *__OLD_IMAGE__*) kernel_commit='__OLD_COMMIT__' ;;
+          *__ALT_COMMIT__*) kernel_commit='__ALT_COMMIT__' ;;
+          *__NEXT_COMMIT__*) kernel_commit='__NEXT_COMMIT__' ;;
+          *__OLD_COMMIT__*) kernel_commit='__OLD_COMMIT__' ;;
+          *) kernel_commit="$target_commit" ;;
+        esac
+      fi
+      printf '%s\n' "$kernel_commit" ;;
+  esac
   exit 0
 fi
 

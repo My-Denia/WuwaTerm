@@ -267,6 +267,108 @@ def test_runtime_only_success_has_no_data_commands_or_db_writes(runtime_harness)
     assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
 
 
+def test_runtime_only_prebuilt_image_skips_build_and_pulls_when_missing(runtime_harness):
+    root, env, old_hash, _new_hash = runtime_harness
+    env["RUNTIME_FAKE_PREBUILT_MISSING"] = "1"
+    before = _snapshot_database(root)
+    image_ref = f"ghcr.io/my-denia/wuwaterm:{NEW_COMMIT}"
+
+    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
+    assert _snapshot_database(root) == before
+    actions = (root / "actions.log").read_text(encoding="utf-8")
+    assert " build wuwaterm-api" not in actions
+    assert f"pull {image_ref}" in actions
+    assert f"image tag {NEW_RUNTIME_IMAGE_ID} wuwaterm-runtime:{NEW_COMMIT}" in actions
+    assert "_wuwaterm_text_kernel" in actions
+    assert f"run --rm --entrypoint python {NEW_RUNTIME_IMAGE_ID}" in actions
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+    manifest = json.loads(
+        (root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8")
+    )
+    assert manifest["image"]["ref"] == f"wuwaterm-runtime:{NEW_COMMIT}"
+    assert manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
+    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
+
+
+def test_runtime_only_prebuilt_image_revision_mismatch_refused_before_activation(runtime_harness):
+    root, env, _old_hash, _new_hash = runtime_harness
+    before = _snapshot_database(root)
+    serving = {p: _snapshot_file(root / p) for p in ("api-image", "api-ref", "api-running")}
+    image_ref = f"ghcr.io/my-denia/wuwaterm:{ALT_COMMIT}"
+
+    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
+
+    assert result.returncode != 0
+    assert "image_revision_mismatch" in result.stderr
+    actions = (root / "actions.log").read_text(encoding="utf-8")
+    assert " build wuwaterm-api" not in actions
+    assert " stop wuwaterm-api" not in actions
+    assert " up -d " not in actions
+    assert {p: _snapshot_file(root / p) for p in serving} == serving
+    assert _snapshot_database(root) == before
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    journal = json.loads((root / ".deployments/.runtime-transaction.json").read_text())
+    assert journal["status"] == "rolled_back"
+
+
+def test_runtime_only_prebuilt_image_stale_cached_tag_pulls_current(runtime_harness):
+    root, env, old_hash, _new_hash = runtime_harness
+    env["RUNTIME_FAKE_PREBUILT_STALE"] = "1"
+    before = _snapshot_database(root)
+    image_ref = "ghcr.io/my-denia/wuwaterm:0.22"
+
+    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
+    assert _snapshot_database(root) == before
+    actions = (root / "actions.log").read_text(encoding="utf-8")
+    assert f"pull {image_ref}" in actions
+    assert " build wuwaterm-api" not in actions
+    assert f"run --rm --entrypoint python {NEW_RUNTIME_IMAGE_ID}" in actions
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
+    manifest = json.loads(
+        (root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8")
+    )
+    assert manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
+
+
+def test_runtime_only_prebuilt_image_conflicting_target_manifest_leaves_canonical_tag(runtime_harness):
+    root, env, _old_hash, _new_hash = runtime_harness
+    env["FAKE_POINTER_DURABILITY_FAILURE"] = "1"
+    assert _run_runtime(root, env).returncode != 0
+    env.pop("FAKE_POINTER_DURABILITY_FAILURE")
+    journal = json.loads((root / ".deployments/.runtime-transaction.json").read_text())
+    assert journal["status"] == "rolled_back"
+    target_manifest = json.loads((root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8"))
+    assert target_manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
+    before_db = _snapshot_database(root)
+    serving = {p: _snapshot_file(root / p) for p in ("api-image", "api-ref", "api-running")}
+    canonical_tag = root / f"tag-wuwaterm-runtime:{NEW_COMMIT}"
+    before_tag = _snapshot_file(canonical_tag)
+    conflicting_id = "sha256:" + "4" * 64
+    env.update(
+        RUNTIME_FAKE_PREBUILT_IMAGE_ID=conflicting_id,
+        RUNTIME_FAKE_PREBUILT_REVISION=NEW_COMMIT,
+    )
+
+    result = run_script(
+        root, env, "--runtime-only", "--prebuilt-image", f"ghcr.io/my-denia/wuwaterm:{NEW_COMMIT}"
+    )
+
+    assert result.returncode != 0
+    assert "manifest_binding_mismatch" in result.stderr
+    assert _snapshot_file(canonical_tag) == before_tag
+    actions = (root / "actions.log").read_text(encoding="utf-8")
+    assert f"image tag {conflicting_id} wuwaterm-runtime:{NEW_COMMIT}" not in actions
+    assert {p: _snapshot_file(root / p) for p in serving} == serving
+    assert _snapshot_database(root) == before_db
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+
+
 def test_runtime_only_builds_cached_runtime_target_when_missing(runtime_harness):
     root, env, _old_hash, _new_hash = runtime_harness
     env["RUNTIME_FAKE_TARGET_IMAGE_MISSING"] = "1"
