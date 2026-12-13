@@ -3,14 +3,15 @@
 Project-scoped addendum to the owner's shared rules; angle-bracket paths are
 placeholders resolved from local Git configuration and host bindings. Under the
 owner's shared rules (`principles.md` §3 and `owner-preferences.md` §9),
-deploying Core services to the owner's own hosts is part of the default
-workflow; this project addendum does not add a separate approval gate on top of
-those shared rules, and deployment is not a merge condition for PRs. Public Web
-(Sites) deployment remains owner-operated. Deleting production data,
-credentials, spending, force-push, and history rewrite remain governed by the
-owner's shared rules. A fast-forward push on the same PR branch that only fixes
-a confirmed in-scope review finding is already authorized; that never covers
-force-push, history rewrite, or a wider scope. Any VPS deployment must still
+deploying the owner's own services is part of the default workflow: Core
+services to the owner's hosts, and the public Web (Sites) when a valid
+deployment channel and credentials exist. This project addendum does not add a
+separate approval gate on top of those shared rules, and deployment is not a
+merge condition for PRs. Deleting production data, credentials, spending,
+force-push, and history rewrite remain governed by the owner's shared rules.
+A fast-forward push on the same PR branch that only fixes a confirmed
+in-scope review finding is already authorized; that never covers force-push,
+history rewrite, or a wider scope. Any VPS deployment must still
 satisfy all pre-deploy and post-deploy verification checks in
 [VPS Deployments](#vps-deployments).
 
@@ -131,8 +132,8 @@ Full validation runs on CI.
   organization, not evidence of a new release or production deployment.
 - The long-running Core service is `wuwaterm-api` (`wuwaterm-bot` is retired and
   replaced by standalone `My-Denia/WuwaTerm-Telegram`); the builder is
-  on-demand. Production uses a locally built runtime image, not GHCR. Reverify
-  live release and deploy state before acting.
+  on-demand. Production can run either the prebuilt GHCR runtime image or a
+  locally built one, so check the live release and deploy state before acting.
 
 ## Git Branches
 

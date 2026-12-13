@@ -333,9 +333,9 @@ Both settings are applied whenever Compose recreates `wuwaterm-api` from `deploy
 ### Publishing the API
 
 The endpoint is a **path route on an HTTPS site the host already serves**, not
-a new site and not a new listener. Applying it is an owner-gated step, separate
-from deploying the service, and it is the only host change the client's
-transport needs.
+a new site and not a new listener. Applying it is a host configuration change,
+separate from deploying the service; check the preconditions below first. It is
+the only host change the client's transport needs.
 
 Preconditions, all of which are properties to CHECK on the host rather than
 things to create:
