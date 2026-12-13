@@ -21,13 +21,14 @@ export class TermAutomatonHandle {
   /**
    * @param {WuwaTermTextKernel} kernel
    * @param {number} handle
-   * @param {{ pattern_count: number, state_count: number }} stats
+   * @param {{ pattern_count: number, state_count: number, memory_usage?: number }} stats
    */
   constructor(kernel, handle, stats) {
     this._kernel = kernel;
     this._handle = handle;
     this.patternCount = stats.pattern_count;
     this.stateCount = stats.state_count;
+    this.memoryUsage = stats.memory_usage ?? 0;
     this._freed = false;
   }
 

@@ -19,6 +19,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import random
+import subprocess
 from typing import Iterator
 import unicodedata
 
@@ -148,6 +149,50 @@ def _require_native_gate(monkeypatch: pytest.MonkeyPatch):
     if gate is None:
         pytest.skip("_wuwaterm_text_kernel native extension is not installed")
     return gate
+
+
+def _discover_data_dir() -> Path | None:
+    candidates = [ROOT / "data"]
+    try:
+        common = subprocess.check_output(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=ROOT,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if common:
+            candidates.append((ROOT / common).resolve().parent / "data")
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _load_real_corpus(data_dir: Path | None) -> list[tuple[str, str]]:
+    if data_dir is None:
+        return []
+    corpus_dir = data_dir / "eval-corpus" / "wuwaterm-real-manuscripts-20261110"
+    if not corpus_dir.is_dir():
+        return []
+    return [
+        (f"{path.parent.name}/{path.name}", path.read_text(encoding="utf-8"))
+        for path in sorted(corpus_dir.glob("*/*.txt"))
+    ]
+
+
+def _py_find_all_naive(patterns: list[str], text: str) -> list[tuple[int, int, int]]:
+    """Independent per-pattern ``str.find`` oracle (no shared AC code)."""
+    matches: list[tuple[int, int, int]] = []
+    for order, pat in enumerate(patterns):
+        if not pat:
+            continue
+        start = text.find(pat)
+        while start != -1:
+            matches.append((start, start + len(pat), order))
+            start = text.find(pat, start + 1)
+    return matches
 
 
 def _build_unicode_stress_cases(seed: int = 20261124, count: int = 200) -> list[str]:
@@ -289,8 +334,10 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
 
 def test_fuzz_text_spans_and_dynamic_pairs_parity(monkeypatch: pytest.MonkeyPatch) -> None:
     _require_native_module(monkeypatch)
-    cases = _build_unicode_stress_cases(seed=20261124, count=200)
-    for idx, text in enumerate(cases):
+    real_docs = _load_real_corpus(_discover_data_dir())
+    stress = _build_unicode_stress_cases(seed=20261124, count=200)
+    all_texts = [doc for _, doc in real_docs] + stress
+    for idx, text in enumerate(all_texts):
         assert native_kernel.segment_core(text, 0, len(text), prefer_native=True) == text_spans.segment_core(text, 0, len(text)), idx
         assert native_kernel.paragraph_ranges(text, prefer_native=True) == text_spans.paragraph_ranges(text), idx
         assert native_kernel.sentence_ranges(text, prefer_native=True) == text_spans.sentence_ranges(text), idx
@@ -298,11 +345,26 @@ def test_fuzz_text_spans_and_dynamic_pairs_parity(monkeypatch: pytest.MonkeyPatc
         assert native_kernel.review_sentence_ranges_v2(text, prefer_native=True) == text_spans.review_sentence_ranges_v2(text), idx
         assert native_kernel.segment_text(text, prefer_native=True) == segmentation.segment_text(text), idx
 
+    by_name = dict(real_docs)
+    pair_inputs: list[tuple[str, str]] = []
+    for folder in (
+        "A1-sanhua-developer-notes",
+        "A2-danjin-developer-notes",
+        "A3-v3.7-maintenance-notice",
+        "A4-convene-jinhsi",
+        "A5-convene-camellya",
+    ):
+        if f"{folder}/zh.txt" in by_name and f"{folder}/en.txt" in by_name:
+            pair_inputs.append((by_name[f"{folder}/zh.txt"], by_name[f"{folder}/en.txt"]))
     rng = random.Random(9911)
-    for idx in range(40):
-        src = rng.choice(cases)
-        tgt = rng.choice(cases)
+    for _ in range(40):
+        pair_inputs.append((rng.choice(stress), rng.choice(stress)))
+
+    for idx, (src, tgt) in enumerate(pair_inputs):
         assert native_kernel.pair_segments(src, tgt, prefer_native=True) == segmentation.pair_segments(src, tgt), idx
+        assert native_kernel.pair_segments_with_gaps(
+            src, tgt, prefer_native=True
+        ) == segmentation.pair_segments_with_gaps(src, tgt), idx
 
 
 def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,6 +374,9 @@ def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.Mon
     py_scanner = native_kernel.TermScanner(surfaces, prefer_native=False)
     assert native_scanner.backend == "native"
     assert py_scanner.backend == "python"
+    # Exact UTF-8 trie state count for unique non-empty surfaces (not memory_usage / 4).
+    assert native_scanner.state_count == 39
+    assert native_scanner._impl.memory_usage > 0  # type: ignore[attr-defined]
 
     texts = [
         "",
@@ -321,22 +386,30 @@ def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.Mon
         ("甲" * 4200) + "声骸技能ababa🌊术语",
     ]
     for text in texts:
+        naive = native_kernel.select_longest_non_overlapping(
+            _py_find_all_naive(surfaces, text), surfaces
+        )
         assert native_scanner.find_all(text) == py_scanner.find_all(text), text[:40]
-        assert native_scanner.scan_and_select(text) == py_scanner.scan_and_select(text), text[:40]
+        assert native_scanner.scan_and_select(text) == naive, text[:40]
+        assert py_scanner.scan_and_select(text) == naive, text[:40]
 
-    # Optional real corpus & dictionary parity when local data/ is present
-    db_path = ROOT / "data" / "cjk-census-3.7.db"
-    corpus_dir = ROOT / "data" / "eval-corpus" / "wuwaterm-real-manuscripts-20261110"
-    if db_path.is_file() and corpus_dir.is_dir():
+    # Optional real corpus & dictionary parity against independent naive str.find()
+    data_dir = _discover_data_dir()
+    real_docs = _load_real_corpus(data_dir)
+    db_path = data_dir / "cjk-census-3.7.db" if data_dir is not None else None
+    if db_path is not None and db_path.is_file() and real_docs:
         from wuwaterm.lookup import TermService
 
         lockable = exact_lockable_sources(TermService(db_path).entries())
         real_surfaces = [s for s, _ in lockable]
         nat_real = native_kernel.TermScanner(real_surfaces, prefer_native=True)
         py_real = native_kernel.TermScanner(real_surfaces, prefer_native=False)
-        for path in sorted(corpus_dir.glob("*/*.txt")):
-            doc = path.read_text(encoding="utf-8")
-            assert nat_real.scan_and_select(doc) == py_real.scan_and_select(doc), path.name
+        for name, doc in real_docs:
+            naive_real = native_kernel.select_longest_non_overlapping(
+                _py_find_all_naive(real_surfaces, doc), real_surfaces
+            )
+            assert nat_real.scan_and_select(doc) == naive_real, name
+            assert py_real.scan_and_select(doc) == naive_real, name
 
 
 class _CountingMatcher:
@@ -523,6 +596,8 @@ def test_review_automaton_and_batch_review_scanner_parity(
 
     review_scanner = build_review_scanner(scanner_patterns, gate)
     assert review_scanner is not None
+    with pytest.raises(ValueError, match="unknown review pattern kind"):
+        build_review_scanner([("声骸", 99, 0, "声骸", 0)], gate)
 
     monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
     python_index = _ReviewIndex.build(REVIEW_ENTRIES)

@@ -190,3 +190,44 @@ def test_mismatched_native_digit_table_falls_back_to_python(
     assert native_kernel.scalar_to_utf16("🌊A", 1) == 2
 
     native_kernel.reset_native_kernel_cache()
+
+
+def test_legacy_wheel_adapter_compatibility(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adapter falls back to list[str] and flat 8-tuples for older installed wheels."""
+    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
+    native_kernel.reset_native_kernel_cache()
+
+    seen: dict[str, object] = {}
+
+    class _LegacyLexiconGate:
+        # Older wheel: no `fst_bytes`, requires list[str] rather than str.
+        def __init__(self, words, *_rest):
+            if not isinstance(words, list):
+                raise TypeError("legacy LexiconGate expects list[str]")
+            seen["words"] = words
+
+    class _LegacyGatedTermMatcher:
+        # Older wheel: no `select_spans_batch`, requires flat 8-tuples.
+        def __init__(self, rows, _gate):
+            if not rows or len(rows[0]) != 8:
+                raise TypeError("legacy GatedTermMatcher expects flat 8-tuples")
+            seen["rows"] = rows
+
+    fake_mod = SimpleNamespace(
+        LexiconGate=_LegacyLexiconGate,
+        GatedTermMatcher=_LegacyGatedTermMatcher,
+    )
+    monkeypatch.setattr(native_gate, "_native_module_cache", fake_mod)
+
+    gate = native_gate.build_lexicon_gate("回声\n骸骨\n")
+    assert isinstance(gate, _LegacyLexiconGate)
+    assert seen["words"] == ["回声", "骸骨"]
+
+    matcher = native_gate.build_gated_matcher(
+        [("声骸", (0, 0, 2, "声骸", ("声骸", "Echo"), "声骸"))],
+        gate,
+    )
+    assert isinstance(matcher, _LegacyGatedTermMatcher)
+    assert seen["rows"] == [("声骸", 0, 0, 2, "声骸", "声骸", "Echo", "声骸")]
+
+    native_kernel.reset_native_kernel_cache()

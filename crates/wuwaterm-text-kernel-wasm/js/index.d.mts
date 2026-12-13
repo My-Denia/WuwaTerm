@@ -97,6 +97,7 @@ export interface CoordinateOptions {
 export class TermAutomatonHandle {
   readonly patternCount: number;
   readonly stateCount: number;
+  readonly memoryUsage: number;
   scan(text: string, options?: ScanOptions): TermMatch[];
   free(): void;
 }

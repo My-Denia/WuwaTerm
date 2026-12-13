@@ -229,13 +229,22 @@ def build_lexicon_gate(
     particles: Iterable[str] = (),
     name_followers: Iterable[str] = (),
 ) -> Any | None:
-    """Build the shared native lexicon gate, or None without the extension."""
+    """Build the shared native lexicon gate, or None without the extension.
+
+    Newer FST-backed wheels expose ``fst_bytes`` and accept ``words_text``
+    directly as a single string; older wheels expect a ``list[str]``.
+    """
     mod = load_native_module()
     gate_class = getattr(mod, "LexiconGate", None) if mod is not None else None
     if gate_class is None:
         return None
+    words_arg: str | list[str] = (
+        words_text
+        if hasattr(gate_class, "fst_bytes")
+        else [line for line in words_text.splitlines() if line]
+    )
     return gate_class(
-        words_text,
+        words_arg,
         list(single_name_compounds),
         list(everyday_standalone),
         list(honorifics),
@@ -251,19 +260,50 @@ def build_gated_matcher(
     ],
     lexicon_gate: Any | None,
 ) -> Any | None:
-    """Build the native gated term matcher, or None without the extension."""
+    """Build the native gated term matcher, or None without the extension.
+
+    Newer wheels expose ``select_spans_batch`` and accept the nested pattern
+    tuples directly; older wheels require flattened 8-tuples.
+    """
     mod = load_native_module()
     matcher_class = getattr(mod, "GatedTermMatcher", None) if mod is not None else None
     if matcher_class is None or lexicon_gate is None:
         return None
-    return matcher_class(patterns, lexicon_gate)
+    if hasattr(matcher_class, "select_spans_batch"):
+        return matcher_class(patterns, lexicon_gate)
+    rows = [
+        (
+            surface,
+            kind,
+            order,
+            match_len,
+            span_source,
+            official[0],
+            official[1],
+            gate_text,
+        )
+        for surface, (
+            kind,
+            order,
+            match_len,
+            span_source,
+            official,
+            gate_text,
+        ) in patterns
+    ]
+    return matcher_class(rows, lexicon_gate)
 
 
 def build_review_scanner(
     patterns: Sequence[tuple[str, int, int, str, int]],
     lexicon_gate: Any | None,
 ) -> Any | None:
-    """Build the native batch review scanner, or None without the extension."""
+    """Build the native batch review scanner, or None without the extension.
+
+    Each row is ``(matched_surface, review_kind, order, canonical_surface,
+    one_char_mode)`` using ``wuwaterm.review`` kind codes (0=exact, 1=plural,
+    2=nfkc).
+    """
     mod = load_native_module()
     scanner_class = getattr(mod, "ReviewScanner", None) if mod is not None else None
     if scanner_class is None or lexicon_gate is None:

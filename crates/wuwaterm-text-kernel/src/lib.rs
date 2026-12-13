@@ -202,6 +202,10 @@ mod tests {
         let triples: Vec<(usize, usize, usize)> =
             got_ac.iter().map(|m| (m.start, m.end, m.order)).collect();
         assert_eq!(triples, vec![(3, 7, 1), (8, 11, 4)]);
+        // Exact UTF-8 trie states for unique non-empty surfaces ["ab", "bab", "声骸", "声骸技能", "技能"]:
+        // root(1) + 2 + 3 + 6 + (12-6) + 6 = 24.
+        assert_eq!(ac.state_count(), 24);
+        assert!(ac.memory_usage() > 0);
     }
 
     #[test]
@@ -287,11 +291,14 @@ mod tests {
         assert!(!lexicon.contains_word("声骸"));
         let resources = Arc::new(GateResources::new(lexicon, vec![(0x41, 0x5A), (0x61, 0x7A)]));
         let gates = crate::gating::Gates::new(&resources);
-        assert!(gates.crosses_cjk_word_boundary_str("回声骸骨", 1, 3));
-        assert!(!gates.crosses_cjk_word_boundary_str("使用声骸", 2, 4));
-        assert_eq!(gates.classify_single_character_mention_str("欢迎椿来到", 2, 3), MENTION_NAME);
-        assert_eq!(gates.classify_single_character_mention_str("香椿", 1, 2), MENTION_ORDINARY);
-        assert_eq!(gates.classify_single_character_mention_str("心很重要", 0, 1), MENTION_AMBIGUOUS);
+        assert!(gates.crosses_cjk_word_boundary("回声骸骨", 1, 3));
+        assert!(!gates.crosses_cjk_word_boundary("使用声骸", 2, 4));
+        assert_eq!(gates.classify_single_character_mention("欢迎椿来到", 2, 3), MENTION_NAME);
+        assert_eq!(gates.classify_single_character_mention("香椿", 1, 2), MENTION_ORDINARY);
+        assert_eq!(gates.classify_single_character_mention("心很重要", 0, 1), MENTION_AMBIGUOUS);
+        // Out-of-bounds scalar spans fail closed without panicking on UTF-8 boundaries.
+        assert!(!gates.crosses_cjk_word_boundary("椿", 0, 99));
+        assert_eq!(gates.classify_single_character_mention("椿", 5, 6), MENTION_ORDINARY);
 
         let matcher = GatedMatcher::build(
             vec![

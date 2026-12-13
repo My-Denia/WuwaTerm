@@ -66,6 +66,27 @@ pub(crate) struct CompactAhoCorasick {
     payload_offsets: Vec<u32>,
     payload_indices: Vec<u32>,
     non_empty_count: usize,
+    trie_state_count: usize,
+}
+
+fn exact_utf8_trie_state_count(unique_surfaces: &[&str]) -> usize {
+    if unique_surfaces.is_empty() {
+        return 1;
+    }
+    let mut sorted: Vec<&[u8]> = unique_surfaces.iter().map(|s| s.as_bytes()).collect();
+    sorted.sort_unstable();
+    let mut states = 1usize + sorted[0].len();
+    for pair in sorted.windows(2) {
+        let prev = pair[0];
+        let curr = pair[1];
+        let lcp = prev
+            .iter()
+            .zip(curr.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        states += curr.len() - lcp;
+    }
+    states
 }
 
 impl CompactAhoCorasick {
@@ -100,8 +121,11 @@ impl CompactAhoCorasick {
                 payload_offsets: Vec::new(),
                 payload_indices: Vec::new(),
                 non_empty_count: 0,
+                trie_state_count: 1,
             };
         }
+
+        let trie_state_count = exact_utf8_trie_state_count(&unique_surfaces);
 
         let surface_scalar_lens: Vec<u32> = unique_surfaces
             .iter()
@@ -137,6 +161,7 @@ impl CompactAhoCorasick {
             payload_offsets,
             payload_indices,
             non_empty_count,
+            trie_state_count,
         }
     }
 
@@ -152,9 +177,7 @@ impl CompactAhoCorasick {
 
     #[inline]
     pub(crate) fn state_count(&self) -> usize {
-        self.engine
-            .as_ref()
-            .map_or(1, |ac| (ac.memory_usage() / 4).max(2))
+        self.trie_state_count
     }
 
     #[inline]

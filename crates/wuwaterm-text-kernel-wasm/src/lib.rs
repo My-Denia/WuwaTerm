@@ -670,6 +670,7 @@ pub unsafe extern "C" fn wasm_ac_create(ptr: *const u8, len: usize) -> u32 {
     let stats = serde_json::json!({
         "pattern_count": ac.patterns().len(),
         "state_count": ac.state_count(),
+        "memory_usage": ac.memory_usage(),
     });
     let handle = AUTOMATONS.with(|slot| {
         let mut table = slot.borrow_mut();

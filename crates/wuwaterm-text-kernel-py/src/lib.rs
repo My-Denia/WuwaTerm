@@ -12,7 +12,8 @@ use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
 use wuwaterm_text_kernel::gating::{
-    GatePattern, GateResources, GatedMatcher, Gates, Lexicon, ReviewMatcher, ReviewPattern,
+    GatePattern, GateResources, GatedMatcher, Gates, KIND_EXACT, KIND_NFKC, KIND_PLURAL, Lexicon,
+    REVIEW_KIND_EXACT, REVIEW_KIND_NFKC, REVIEW_KIND_PLURAL, ReviewMatcher, ReviewPattern,
     SelectedSpan,
 };
 use wuwaterm_text_kernel::segmentation::{
@@ -395,6 +396,11 @@ impl TermAutomaton {
         self.inner.state_count()
     }
 
+    #[getter]
+    fn memory_usage(&self) -> usize {
+        self.inner.memory_usage()
+    }
+
     fn find_all(&self, py: Python<'_>, text: &str) -> Vec<(usize, usize, usize)> {
         let raw = py.allow_threads(|| self.inner.find_all_matches(text));
         raw.into_iter()
@@ -484,23 +490,23 @@ impl LexiconGate {
     }
 
     fn classify_single_character_mention(&self, text: &str, start: usize, end: usize) -> u8 {
-        Gates::new(&self.resources).classify_single_character_mention_str(text, start, end)
+        Gates::new(&self.resources).classify_single_character_mention(text, start, end)
     }
 
     fn single_character_name_context_ok(&self, text: &str, start: usize, end: usize) -> bool {
-        Gates::new(&self.resources).single_character_name_context_ok_str(text, start, end)
+        Gates::new(&self.resources).single_character_name_context_ok(text, start, end)
     }
 
     fn single_character_compound_at(&self, text: &str, start: usize, end: usize) -> bool {
-        Gates::new(&self.resources).single_character_compound_at_str(text, start, end)
+        Gates::new(&self.resources).single_character_compound_at(text, start, end)
     }
 
     fn span_inside_known_word(&self, text: &str, start: usize, end: usize) -> bool {
-        Gates::new(&self.resources).span_inside_known_word_str(text, start, end)
+        Gates::new(&self.resources).span_inside_known_word(text, start, end)
     }
 
     fn crosses_cjk_word_boundary(&self, text: &str, start: usize, end: usize) -> bool {
-        Gates::new(&self.resources).crosses_cjk_word_boundary_str(text, start, end)
+        Gates::new(&self.resources).crosses_cjk_word_boundary(text, start, end)
     }
 }
 
@@ -578,6 +584,10 @@ impl GatedTermMatcher {
         self.inner.state_count()
     }
 
+    fn memory_usage(&self) -> usize {
+        self.inner.memory_usage()
+    }
+
     #[pyo3(signature = (text, context_text, context_offset, allow_plural_inflection, want_nfkc, nfkc_filter = None))]
     fn select_spans(
         &self,
@@ -637,26 +647,36 @@ struct ReviewScanner {
 #[pymethods]
 impl ReviewScanner {
     #[new]
-    fn new(py: Python<'_>, patterns: Vec<ReviewPatternRow>, lexicon: &LexiconGate) -> Self {
+    fn new(
+        py: Python<'_>,
+        patterns: Vec<ReviewPatternRow>,
+        lexicon: &LexiconGate,
+    ) -> PyResult<Self> {
+        let mut built = Vec::with_capacity(patterns.len());
+        for (matched_surface, kind, order, canonical_surface, one_char_mode) in patterns {
+            // Translate `wuwaterm.review` (_REVIEW_AC_EXACT=0, PLURAL=1, NFKC=2)
+            // explicitly to core gating kinds (EXACT=0, NFKC=1, PLURAL=2).
+            let normalized_kind = match kind {
+                REVIEW_KIND_EXACT => KIND_EXACT,
+                REVIEW_KIND_PLURAL => KIND_PLURAL,
+                REVIEW_KIND_NFKC => KIND_NFKC,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown review pattern kind: {other}"
+                    )));
+                }
+            };
+            built.push(ReviewPattern {
+                matched_surface,
+                kind: normalized_kind,
+                order,
+                canonical_surface,
+                one_char_mode,
+            });
+        }
         let resources = Arc::clone(&lexicon.resources);
-        let inner = py.allow_threads(|| {
-            let built: Vec<ReviewPattern> = patterns
-                .into_iter()
-                .map(
-                    |(matched_surface, kind, order, canonical_surface, one_char_mode)| {
-                        ReviewPattern {
-                            matched_surface,
-                            kind,
-                            order,
-                            canonical_surface,
-                            one_char_mode,
-                        }
-                    },
-                )
-                .collect();
-            ReviewMatcher::build(built, resources)
-        });
-        Self { inner }
+        let inner = py.allow_threads(|| ReviewMatcher::build(built, resources));
+        Ok(Self { inner })
     }
 
     fn pattern_count(&self) -> usize {
@@ -665,6 +685,10 @@ impl ReviewScanner {
 
     fn state_count(&self) -> usize {
         self.inner.state_count()
+    }
+
+    fn memory_usage(&self) -> usize {
+        self.inner.memory_usage()
     }
 
     #[pyo3(signature = (source, apply_v2_gates = true, allow_plural_inflection = false, allow_nfkc_spelling = false, excluded_sources = None))]
@@ -696,6 +720,9 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SOURCE_COMMIT", wuwaterm_text_kernel::SOURCE_COMMIT)?;
     m.add("SEGMENTATION_VERSION", SEGMENTATION_VERSION)?;
     m.add("GAP_SEGMENTATION_VERSION", GAP_SEGMENTATION_VERSION)?;
+    m.add("REVIEW_KIND_EXACT", REVIEW_KIND_EXACT)?;
+    m.add("REVIEW_KIND_PLURAL", REVIEW_KIND_PLURAL)?;
+    m.add("REVIEW_KIND_NFKC", REVIEW_KIND_NFKC)?;
     m.add("SEGMENT_LIMIT", SEGMENT_LIMIT)?;
     m.add("HARD_CUT_WINDOW", HARD_CUT_WINDOW)?;
     m.add("STATUS_READY", STATUS_READY)?;

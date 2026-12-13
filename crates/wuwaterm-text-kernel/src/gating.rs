@@ -18,6 +18,13 @@ pub const KIND_EXACT: u8 = 0;
 pub const KIND_NFKC: u8 = 1;
 pub const KIND_PLURAL: u8 = 2;
 
+/// Review-side AC pattern kind IDs matching `wuwaterm.review` (`_REVIEW_AC_*`).
+/// Note that plural (1) and NFKC (2) are swapped relative to `term_matching`'s
+/// `KIND_NFKC` (1) / `KIND_PLURAL` (2).
+pub const REVIEW_KIND_EXACT: u8 = 0;
+pub const REVIEW_KIND_PLURAL: u8 = 1;
+pub const REVIEW_KIND_NFKC: u8 = 2;
+
 pub const MENTION_ORDINARY: u8 = 0;
 pub const MENTION_NAME: u8 = 1;
 pub const MENTION_AMBIGUOUS: u8 = 2;
@@ -306,19 +313,7 @@ impl<'a> Gates<'a> {
     }
 
     #[inline]
-    pub fn ascii_word_boundaries_ok_bytes(
-        &self,
-        text: &str,
-        start_byte: usize,
-        end_byte: usize,
-        source: &str,
-    ) -> bool {
-        let (first_alnum, last_alnum) = ascii_alnum_edges(source);
-        ascii_boundaries_ok_edges(text, start_byte, end_byte, first_alnum, last_alnum)
-    }
-
-    #[inline]
-    pub fn has_latin_word_boundaries_bytes(
+    fn has_latin_word_boundaries_bytes(
         &self,
         text: &str,
         start_byte: usize,
@@ -341,7 +336,7 @@ impl<'a> Gates<'a> {
         true
     }
 
-    pub fn single_character_name_context_ok_bytes(
+    fn single_character_name_context_ok_bytes(
         &self,
         text: &str,
         start_byte: usize,
@@ -368,7 +363,7 @@ impl<'a> Gates<'a> {
         }
     }
 
-    pub fn single_character_compound_at_bytes(
+    fn single_character_compound_at_bytes(
         &self,
         text: &str,
         start_byte: usize,
@@ -410,7 +405,7 @@ impl<'a> Gates<'a> {
         false
     }
 
-    pub fn span_inside_known_word_bytes(
+    fn span_inside_known_word_bytes(
         &self,
         text: &str,
         start_byte: usize,
@@ -447,7 +442,7 @@ impl<'a> Gates<'a> {
         false
     }
 
-    pub fn classify_single_character_mention_bytes(
+    fn classify_single_character_mention_bytes(
         &self,
         text: &str,
         start_byte: usize,
@@ -495,16 +490,7 @@ impl<'a> Gates<'a> {
         MENTION_NAME
     }
 
-    pub fn single_character_name_mention_at_bytes(
-        &self,
-        text: &str,
-        start_byte: usize,
-        end_byte: usize,
-    ) -> bool {
-        self.classify_single_character_mention_bytes(text, start_byte, end_byte) == MENTION_NAME
-    }
-
-    pub fn crosses_cjk_word_boundary_bytes(
+    fn crosses_cjk_word_boundary_bytes(
         &self,
         text: &str,
         start_byte: usize,
@@ -561,14 +547,31 @@ impl<'a> Gates<'a> {
         false
     }
 
-    // Scalar-offset convenience wrappers (zero heap allocation, used by PyO3 `LexiconGate`).
+    // Public Rust API: always takes Unicode scalar offsets so callers can never
+    // slice mid-character and trigger a UTF-8 boundary panic.
 
-    pub fn classify_single_character_mention_str(
+    pub fn ascii_word_boundaries_ok(
         &self,
         text: &str,
         start: usize,
         end: usize,
-    ) -> u8 {
+        source: &str,
+    ) -> bool {
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        let (first_alnum, last_alnum) = ascii_alnum_edges(source);
+        ascii_boundaries_ok_edges(text, sb, eb, first_alnum, last_alnum)
+    }
+
+    pub fn has_latin_word_boundaries(&self, text: &str, start: usize, end: usize) -> bool {
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        self.has_latin_word_boundaries_bytes(text, sb, eb)
+    }
+
+    pub fn classify_single_character_mention(&self, text: &str, start: usize, end: usize) -> u8 {
         if end <= start || end - start != 1 {
             return MENTION_ORDINARY;
         }
@@ -578,19 +581,18 @@ impl<'a> Gates<'a> {
         self.classify_single_character_mention_bytes(text, sb, eb)
     }
 
-    pub fn single_character_name_context_ok_str(
-        &self,
-        text: &str,
-        start: usize,
-        end: usize,
-    ) -> bool {
+    pub fn single_character_name_mention_at(&self, text: &str, start: usize, end: usize) -> bool {
+        self.classify_single_character_mention(text, start, end) == MENTION_NAME
+    }
+
+    pub fn single_character_name_context_ok(&self, text: &str, start: usize, end: usize) -> bool {
         let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
             return false;
         };
         self.single_character_name_context_ok_bytes(text, sb, eb)
     }
 
-    pub fn single_character_compound_at_str(&self, text: &str, start: usize, end: usize) -> bool {
+    pub fn single_character_compound_at(&self, text: &str, start: usize, end: usize) -> bool {
         if end <= start || end - start != 1 {
             return false;
         }
@@ -600,7 +602,7 @@ impl<'a> Gates<'a> {
         self.single_character_compound_at_bytes(text, sb, eb)
     }
 
-    pub fn span_inside_known_word_str(&self, text: &str, start: usize, end: usize) -> bool {
+    pub fn span_inside_known_word(&self, text: &str, start: usize, end: usize) -> bool {
         if start >= end {
             return false;
         }
@@ -610,7 +612,7 @@ impl<'a> Gates<'a> {
         self.span_inside_known_word_bytes(text, sb, eb)
     }
 
-    pub fn crosses_cjk_word_boundary_str(&self, text: &str, start: usize, end: usize) -> bool {
+    pub fn crosses_cjk_word_boundary(&self, text: &str, start: usize, end: usize) -> bool {
         if end <= start || end - start < 2 || text.is_ascii() {
             return false;
         }
@@ -692,6 +694,10 @@ impl GatedMatcher {
 
     pub fn state_count(&self) -> usize {
         self.ac.state_count()
+    }
+
+    pub fn memory_usage(&self) -> usize {
+        self.ac.memory_usage()
     }
 
     fn select_spans_with_ctx_base(
@@ -986,6 +992,10 @@ impl ReviewMatcher {
 
     pub fn state_count(&self) -> usize {
         self.ac.state_count()
+    }
+
+    pub fn memory_usage(&self) -> usize {
+        self.ac.memory_usage()
     }
 
     pub fn collect_mentions(
