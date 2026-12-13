@@ -284,17 +284,17 @@ release. That boundary has not moved.
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
-  `products.telegram` records the published Telegram `v0.10.0`, because the
+  `products.telegram` records the published Telegram `v0.11.0`, because the
   installer takes its default Telegram release from that entry.
-  `products.web` records the published Web `v0.10.0`, because the installer
+  `products.web` records the published Web `v0.11.0`, because the installer
   takes its default Web release from that entry; `products.windows` records the
-  published Windows `v0.13.0`.
+  published Windows `v0.14.0`.
 - The Telegram release a checkout of this tag prints comes from
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` and the
-  `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
+  `docs/self-hosting.md` name the same published release: `main` records and uses `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core
+  mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
   Core mode), the `v0.17.0` tag records and uses `v0.7.0` (pinning Core
@@ -310,7 +310,7 @@ release. That boundary has not moved.
   `setup.sh`, the `v0.10.2`–`v0.12.0` tags, frozen before `v0.5.0` was
   published, keep `v0.4.1`, and the `v0.10.1` tag keeps `v0.4.0` (which pins Core
   `v0.10.0`). An install from those frozen tags
-  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.10.0`) or runs
+  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.11.0`) or runs
   from `main`. The `v0.10.0` tag, frozen before Telegram `v0.4.0` was published,
   keeps `v0.3.1`; that is what the `v0.9.2` tag records too, which pins Core
   `v0.9.1`. Clones of `v0.9.1` and `v0.9.0` record `v0.3.0` (pinning Core
@@ -320,7 +320,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` and the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` records and installs Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
@@ -332,11 +332,11 @@ release. That boundary has not moved.
   `v0.10.2` tags' frozen snapshots record and install `v0.4.1`,
   so those tag checkouts need no Web override; the `v0.10.0` tag's frozen
   snapshot records `v0.3.1`, so an install from that tag passes
-  `WUWATERM_WEB_VERSION=v0.10.0` or runs from `main`. A clone of `v0.9.0`
+  `WUWATERM_WEB_VERSION=v0.11.0` or runs from `main`. A clone of `v0.9.0`
   records Web `v0.2.0`, which rejects manuscript v3 files, and needs
   `WUWATERM_WEB_VERSION=v0.3.1` to pair the tagged Core with a manuscript-v3
   Web. `docs/self-hosting.md` and `README.md` say the same.
-- Windows product: [v0.13.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.13.0), released independently.
+- Windows product: [v0.14.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.14.0), released independently.
 - Supported source profile: `arikatsu`
 - Supported game data version:
   `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
