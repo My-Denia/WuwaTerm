@@ -13,8 +13,9 @@ def _write(root, relative, text):
 
 
 def test_repository_documentation_is_clean():
+    # One scan: `main()` only wraps this same check for the CLI route, which
+    # CI already runs as `scripts/check_doc_links.py`.
     assert check_doc_links.broken_links(check_doc_links.ROOT) == []
-    assert check_doc_links.main() == 0
 
 
 def test_missing_relative_target_is_reported(tmp_path):
