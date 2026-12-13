@@ -978,8 +978,8 @@ class SentenceTranslator:
                         ),
                     )
                 )
-                # The one failure ``auto`` in either direction may retry: it
-                # picked thinking on for a segment that then ran out of time.
+                # The one failure ``en->zh`` ``auto`` may retry: it picked
+                # thinking on for a segment that then ran out of time.
                 translated = await self._retry_without_thinking(
                     exc,
                     locked,
@@ -2128,9 +2128,19 @@ async def _call_llm_async_with_client(
         **cfg_kwargs,
     )
     collector = prompt_references.current_collector()
+    # ``prompt-references-v1`` is a public wire contract whose attempt kinds are
+    # frozen at three values (clients validate them strictly). A placeholder
+    # repair is still a corrective retry of an answer, so it reports the
+    # paragraph-repair kind on the wire while the internal trace keeps its own
+    # ``placeholder_repair`` counter.
+    wire_attempt_kind: prompt_references.PromptCallAttemptKind = (
+        "paragraph_repair"
+        if spec.attempt_kind == "placeholder_repair"
+        else spec.attempt_kind
+    )
     call_handle = (
         collector.begin_call(
-            attempt_kind=spec.attempt_kind,
+            attempt_kind=wire_attempt_kind,
             rendered=spec.rendered_prompt_references,
         )
         if collector is not None

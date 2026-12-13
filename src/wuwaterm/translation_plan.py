@@ -1268,7 +1268,7 @@ class RequestPolicy:
             and target_mode != "disabled"
             and lock_count < self.auto_lock_limit
             and provider_profile.distinguishes_thinking_modes("disabled", target_mode)
-            and self._repair_may_step_up(to_chinese=to_chinese)
+            and to_chinese
         ):
             return target_mode
         bounded_mode, _ = clamp_effort_to_ceiling(
@@ -1281,16 +1281,6 @@ class RequestPolicy:
         ):
             bounded_mode, _ = clamp_effort_to_ceiling("low", self.auto_reasoning_ceiling)
         return bounded_mode
-
-    def _repair_may_step_up(self, *, to_chinese: bool) -> bool:
-        """Whether repairing an already-``disabled`` segment may turn thinking on.
-
-        Into Chinese the initial ``disabled`` came from paragraph or lock
-        density, and the repair fixes the paragraph count, so it may step up.
-        Chinese-to-English has no ``auto`` policy, so a repair there keeps the
-        mode it was given.
-        """
-        return to_chinese
 
     def paragraph_repair_timeout_seconds(
         self, remaining_budget_seconds: float | None

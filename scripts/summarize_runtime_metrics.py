@@ -138,6 +138,8 @@ def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
     paragraph_regroup_applied = 0
     paragraph_repair_attempts = 0
     paragraph_repair_succeeded = 0
+    placeholder_repair_attempts = 0
+    placeholder_repair_succeeded = 0
     html_fallback_attempts = 0
     budget_exhausted_count = 0
 
@@ -235,6 +237,9 @@ def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
             rp_ok, rp_att = _parse_ratio(fields.get("paragraph_repair"))
             paragraph_repair_succeeded += rp_ok
             paragraph_repair_attempts += rp_att
+            ph_ok, ph_att = _parse_ratio(fields.get("placeholder_repair"))
+            placeholder_repair_succeeded += ph_ok
+            placeholder_repair_attempts += ph_att
             html_fallback_attempts += _parse_int(fields.get("html_fallback")) or 0
             budget_exhausted_count += _parse_int(fields.get("budget_exhausted")) or 0
 
@@ -303,6 +308,13 @@ def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
                 "succeeded": paragraph_repair_succeeded,
                 "rescue_rate": _rate(
                     paragraph_repair_succeeded, paragraph_repair_attempts
+                ),
+            },
+            "placeholder_repair": {
+                "attempts": placeholder_repair_attempts,
+                "succeeded": placeholder_repair_succeeded,
+                "rescue_rate": _rate(
+                    placeholder_repair_succeeded, placeholder_repair_attempts
                 ),
             },
             "html_fallback_attempts": html_fallback_attempts,
@@ -374,6 +386,7 @@ def format_markdown(summary: dict[str, Any]) -> str:
         f"| timeout_fallback | {strat['timeout_fallback']['succeeded']}/{strat['timeout_fallback']['attempts']} ({_fmt_pct(strat['timeout_fallback']['rescue_rate'])}) |",
         f"| paragraph_regroup_applied | {strat['paragraph_regroup_applied']} |",
         f"| paragraph_repair | {strat['paragraph_repair']['succeeded']}/{strat['paragraph_repair']['attempts']} ({_fmt_pct(strat['paragraph_repair']['rescue_rate'])}) |",
+        f"| placeholder_repair | {strat['placeholder_repair']['succeeded']}/{strat['placeholder_repair']['attempts']} ({_fmt_pct(strat['placeholder_repair']['rescue_rate'])}) |",
         f"| html_fallback_attempts | {strat['html_fallback_attempts']} |",
         f"| budget_exhausted_count | {strat['budget_exhausted_count']} |",
     ]

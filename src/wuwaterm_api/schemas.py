@@ -261,9 +261,7 @@ class PromptReferenceCallBody(BaseModel):
         ge=0,
         description="Zero-based index of this upstream model transport call within the request.",
     )
-    attempt_kind: Literal[
-        "initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"
-    ]
+    attempt_kind: Literal["initial", "timeout_fallback", "paragraph_repair"]
     outcome: Literal["response_received", "failed"] = Field(
         description=(
             "`response_received` reports only that the transport returned content; "

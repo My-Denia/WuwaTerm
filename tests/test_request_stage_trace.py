@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from pathlib import Path
@@ -487,7 +488,18 @@ def test_two_concurrent_requests_keep_their_own_split(tmp_path, sample_db, monke
     """
     llm_env(monkeypatch)
     app, store = build_app(tmp_path, sample_db, llm_max_concurrency=2)
-    app.state.translator._llm_transport = answering_transport(POST_SECONDS / 3)
+
+    async def answering(request: httpx.Request) -> httpx.Response:
+        # Echo the locked user text so every opaque placeholder survives and
+        # both requests answer 200; this test is about per-request accounting.
+        await asyncio.sleep(POST_SECONDS / 3)
+        body = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": body["messages"][-1]["content"]}}]},
+        )
+
+    app.state.translator._llm_transport = httpx.MockTransport(answering)
     _, token = issue_device(store)
     to_chinese = "需要翻译的一个中文句子"
     to_english = "Echo replies in this concurrent example sentence."

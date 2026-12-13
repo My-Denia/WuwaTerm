@@ -182,7 +182,9 @@ def test_llm_diagnostic_correlates_without_exposing_content(
         "expected_count": expected, "actual_count": actual,
     }]
     assert fields(captured.completions[0])["request_id"] == request_id
-    assert calls == [1]
+    # A lost or doubled lock placeholder gets one bounded repair call before
+    # the request fails closed; the other details fail on the first answer.
+    assert calls == ([1, 1] if mode in {"missing", "duplicate"} else [1])
     stream = "\n".join(captured.messages)
     for forbidden in (source, output_marker, TEST_SECRET, token, device.device_id,
                       "diagnostic-provider.invalid", "caller-forged-diagnostic-id",
@@ -227,7 +229,9 @@ def test_concurrent_llm_diagnostics_stay_with_their_request(
     with captured_records() as captured:
         empty, duplicate = run(exercise())
     assert empty.status_code == duplicate.status_code == 503
-    assert arrived == 2
+    # The empty answer fails on the first call; the duplicated placeholder gets
+    # one repair retry, which is also rejected.
+    assert arrived == 3
     by_id = {record["request_id"]: record for record in diagnostic_fields(captured)}
     assert len(by_id) == 2
     assert by_id[empty.json()["request_id"]]["detail"] == "empty_output"

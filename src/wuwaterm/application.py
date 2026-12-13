@@ -934,7 +934,6 @@ async def _translate_long_plain_text(
     pieces: list[str] = []
     before = context.before if context is not None else None
     precedents = context.precedents if context is not None else ()
-    document_anchor = explicit_document_anchor
     glossary = context.user_glossary_references if context is not None else ()
     domain_knowledge = (
         context.domain_knowledge_candidates if context is not None else ()

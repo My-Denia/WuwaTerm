@@ -161,10 +161,15 @@ code that is off until a caller asks for it:
   retired on 2026-12-13; `WUWATERM_TRANSLATION_THINKING_ZH_EN` keeps its
   explicit modes and `auto` now falls back to `disabled` with a warning.
 
-Production defaults are unchanged: `TRANSLATION_THINKING_ZH_EN_DEFAULT` is still
-`disabled`, no `/v1` request field was added (§4 leaves the wire extension to a
-later opt-in), and a request that carries none of the two new context members
-keeps its prompt and operation identity byte for byte. The `H3` gate above still
-decides adoption of the remaining candidates: `Arm C` against `wuwaterm_prod`
-and `raw_baseline` has not been run, so neither is switched on for a real
-request.
+Adoption differs between the two context members:
+
+- `document_anchor` is now used: `_translate_long_plain_text` derives one bounded
+  anchor per segment of a multi-segment document when the caller supplied none.
+  A single-segment request injects nothing, so its prompt and operation identity
+  stay byte-for-byte what they were, and no `/v1` request field was added (§4
+  leaves the wire extension to a later opt-in).
+- `user_glossary_references` stays off by default: a caller must set it
+  explicitly. The `H3` gate above still decides its adoption: `Arm C` against
+  `wuwaterm_prod` and `raw_baseline` has not been run.
+
+`TRANSLATION_THINKING_ZH_EN_DEFAULT` is still `disabled`.
