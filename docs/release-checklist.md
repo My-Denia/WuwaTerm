@@ -12,9 +12,16 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.21.0` (changes and
-  upgrade guidance in the `## 0.21.0` section of `CHANGELOG.md`). Its
-  predecessor is `v0.20.0`, which imports nine more
+  published tag. The latest published Core release is `v0.22.0` (changes and
+  upgrade guidance in the `## 0.22.0` section of `CHANGELOG.md`). Its
+  predecessor is `v0.21.0`, which extends paragraph regrouping to plain
+  translation without a context and to the protected (HTML) path, keeps
+  paragraph blank lines in plain translation, removes the dead synchronous
+  translation path, records Telegram `0.10.0`, moves the installer defaults
+  and the Web/Windows consumer contract pins to the published client releases,
+  and prepares Core `0.21.0` (#464, #461, #457, #462, #458, #459, #466);
+  upgrading from `v0.20.0` needs only a runtime update. Its predecessor is
+  `v0.20.0`, which imports nine more
   official WutheringData `3.8.0` BinData tables into `terms.db`
   (`+1,461` rows after filtering `3.8.0` placeholder rows, grading six non-core
   tables reference-only; upgrading from `v0.19.0` requires a full update to
@@ -272,7 +279,7 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.21.0` and its published asset hashes are recorded
+  target-version file. Core `0.22.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
@@ -287,7 +294,7 @@ release. That boundary has not moved.
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
   `docs/self-hosting.md` name the same published release: `main` and the
-  `v0.21.0` tag record and use `v0.10.0` (pinning Core `v0.20.0` with pure
+  `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
   Core mode), the `v0.17.0` tag records and uses `v0.7.0` (pinning Core
@@ -313,7 +320,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` and the `v0.21.0` tag record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` and the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
@@ -496,7 +503,8 @@ The 0.8.0 capability checks still apply to this release:
   `v0.20.0` (`696efffd5fcf7e6a68bb92246e38311e02faf867`) tag pins
   Web `v0.9.2` (`43293e58898f60687ad5b416cc492423960c70a3`) and Windows
   `v0.11.0` (`649624c1d11fcb8a02570fc85a66bcb3b5f7f0c2`), and the
-  `v0.21.0` (`aef81b41d9a4a7cedfd597f9eaa2c508619898c5`) tag and `main` pin
+  `v0.21.0` (`aef81b41d9a4a7cedfd597f9eaa2c508619898c5`) and `v0.22.0`
+  (`ce6c97d2a0bfc1a0ab38373970025e939c6c6778`) tags and `main` pin
   Web `v0.10.0` (`ba9337e998ec8a78f32ba3911f88b832665c710b`) and Windows
   `v0.13.0` (`d1e0f52825d24cd3f97c495b08d4a3e44ac27010`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
