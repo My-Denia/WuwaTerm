@@ -193,7 +193,7 @@ What it does, in this order:
    stdin is not a terminal, empty model settings refuse to continue exactly
    as before. `TELEGRAM_BOT_TOKEN` is required
    only when a Telegram surface is requested
-   (`--with-telegram` or `--telegram-dir`; re-runs of `--with-telegram` reuse
+   (`--with-telegram`; re-runs of `--with-telegram` reuse
    an existing `state-telegram/telegram.env`). The legacy `--with-legacy-bot`
    flag and inline `wuwaterm-bot` service have been retired from Core (roll
    back to `v0.16.0` if still needed).
@@ -237,8 +237,8 @@ What it does, in this order:
    `contracts/products.json` on `main` and the `v0.21.0` tag, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
    `v0.18.0` tags, and `v0.7.0` on the `v0.17.0` tag; older releases such as
    `v0.6.1` have no HTTP backend and fail closed unless you pass a compatible
-   `--telegram-package` or deploy them via `--telegram-dir <checkout>` and
-   `WuwaTerm-Telegram`'s own `deploy/docker-compose.yml`). For `>= v0.7.0` or
+   `--telegram-package` or deploy them with `WuwaTerm-Telegram`'s own
+   `deploy/docker-compose.yml`). For `>= v0.7.0` or
    `--telegram-package`, it issues a dedicated `telegram` device token
    (`state-telegram/device.token`, mode `0600`), writes
    `state-telegram/telegram.env` (mode `0600`) with
@@ -251,9 +251,7 @@ What it does, in this order:
    `wuwaterm-telegram` labeled `org.wuwaterm.managed-by=setup.sh` with
    `--network host`, `data:/app/data:ro`, `state-telegram/state:/app/state:rw`
    and a private tmpfs, and runs
-   `python -B -m wuwaterm_telegram.operations health`. Pass
-   `--telegram-dir <checkout>` if you instead want the legacy checkout-prep
-   path that copies `data/terms.db` and prints manual wheel-build steps.
+   `python -B -m wuwaterm_telegram.operations health`.
    `WUWATERM_TELEGRAM_VERSION` names another release tag. The default is the
    tag this checkout's `contracts/products.json` records (`v0.10.0` on `main` and
    the `v0.21.0` tag, `v0.8.0` on the `v0.20.0`, `v0.19.0` and `v0.18.0` tags, `v0.7.0` on the `v0.17.0` tag,
@@ -356,14 +354,9 @@ library from its pinned wheel, so the API and the bot are independent: one
 host can run the API for the Windows client and the Web workbench while the
 bot runs somewhere else, as long as each has the database.
 
-**What `--with-telegram` does.** By default it orchestrates standalone
+**What `--with-telegram` does.** It orchestrates standalone
 `WuwaTerm-Telegram` (`v0.7.0`+) in pure HTTP Core mode against `wuwaterm-api`
-(step 5 above). Add `--telegram-dir <checkout>` — a clone at the release tag,
-`git clone --branch v0.10.0 --depth 1 https://github.com/My-Denia/WuwaTerm-Telegram.git`
-— if you instead want the legacy checkout-prep path that starts no bot here,
-copies `data/terms.db` into that checkout, creates its `state/` at mode `0700`,
-writes its `.env` at mode `0600` from this one, and prints its manual
-wheel-build steps.
+(step 5 above).
 Only the bot's settings travel: the token, the owner id, the model settings and
 the channel/rate/rejection keys. This installation's API and Web credentials
 stay where they are, and the product's Compose file blanks them anyway.
@@ -385,20 +378,17 @@ Core tag `v0.16.0` if you still need the inline bot.
 pollers with one token fight over updates.
 
 ```bash
-# 1. stop the retired inline bot container
 docker stop wuwaterm-bot
-
-# 2. prepare the standalone product checkout from this installation
-./deploy/setup.sh --with-telegram --telegram-dir /path/to/WuwaTerm-Telegram
-
-# 3. follow the printed steps inside that checkout, then start it
 ```
+
+Then install standalone `WuwaTerm-Telegram` from its own repository: clone it
+at the release tag, copy this installation's `data/terms.db` into its `data/`,
+and follow its README for the `.env` and Compose steps.
 
 The bot's settings and channel reply index are plain JSON at
 `state/chat_settings.json` and `state/channel_replies.json` in this checkout.
 Copy those two files into the product's `state/` while both processes are
-stopped, to keep group permissions and channel replies; the database is already
-copied by `--telegram-dir`.
+stopped, to keep group permissions and channel replies.
 
 ## Configure
 
@@ -438,9 +428,8 @@ credentials in its own `.env` file rather than sharing one environment file
 across processes.
 
 **For the standalone Telegram bot (`WuwaTerm-Telegram`):** these belong in the
-*product's* `.env`, in its own checkout — not in Core's `.env`. `--telegram-dir`
-copies overlapping keys from `.env` here when preparing a standalone checkout;
-`TELEGRAM_BOT_TOKEN` is the one you still have to add if it is not present yet.
+*product's* `.env`, in its own checkout or in `state-telegram/telegram.env`
+written by `--with-telegram` — not in Core's `.env`.
 
 | variable | why it matters |
 | --- | --- |

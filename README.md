@@ -91,7 +91,7 @@ One command does the first install and each later addition:
 
 The Telegram bot is a separate product, [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram), with
 its own release, verified artifacts and Compose file. `--with-telegram` orchestrates
-the standalone Telegram product (or prepares a checkout with `--telegram-dir`).
+the standalone Telegram product.
 The legacy inline bot and legacy in-process Python Web UI have been retired
 from Core (roll back to `v0.16.0` if you still need them).
 

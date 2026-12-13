@@ -5,6 +5,14 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- `deploy/setup.sh` no longer overwrites an operator's model endpoint or
+  model when only the API key is missing, writes values containing `$` or
+  `#` as single-quoted `.env` literals so Docker Compose stops interpolating
+  them, and reads `.env` through one parser that strips outer quotes, an
+  unquoted trailing comment and an optional `export ` prefix everywhere. The
+  retired `--telegram-dir` checkout-prep mode is removed: `--with-telegram`
+  orchestrates standalone WuwaTerm-Telegram, whose own repository owns its
+  database copy and `.env`.
 - Restore and enable the shared Rust text kernel after #417 retired it with
   the No-Go vector RAG stack: `crates/`, `wuwaterm.native_kernel`,
   `scripts/benchmark_rust_adoption.py` and its tests, the `Rust Text Kernel`
