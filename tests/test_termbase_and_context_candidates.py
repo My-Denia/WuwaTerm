@@ -308,6 +308,29 @@ def test_established_renderings_speaker_quote_and_bracket_rules():
     assert got == ()
 
 
+def test_established_renderings_annotated_bracket_connectors():
+    # A Latin name with lowercase connectors keeps its full shape: the
+    # annotated bracket must not truncate it to the tail word, nor emit a
+    # Latin-to-itself self-pair.
+    got = extract_established_renderings(
+        "we went to City of Echoes.",
+        "我们去了 City of Echoes（回音城）。",
+    )
+    assert got == (("City of Echoes", "回音城"),)
+    # Multiple connectors in the middle still form one strict name.
+    got = extract_established_renderings(
+        "we went to Simulacrum of the Heart.",
+        "我们去了 Simulacrum of the Heart（心之幻影）。",
+    )
+    assert got == (("Simulacrum of the Heart", "心之幻影"),)
+    # A preceding lowercase ordinary word is never swallowed into the name.
+    got = extract_established_renderings(
+        "we visited Black Shores.",
+        "我们 visited Black Shores（黑海岸）。",
+    )
+    assert got == (("Black Shores", "黑海岸"),)
+
+
 def test_extract_document_anchor_carries_established_renderings():
     segments = ["# 声骸指南\n\n开场提到心。", "心再次出现，心行动。", "第三段内容在这里。"]
     carried = extract_document_anchor(segments, 2, established_renderings=(("心", "Hsin"),))

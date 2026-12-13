@@ -56,8 +56,13 @@ _SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,
 _WHOLE_LINE_BRACKET_PARTS_RE = re.compile(
     r"^(?P<left>[^（(，。；：、,.!?！？「『“”\"']{1,30}?)[ \t]*[（(](?P<right>[^（）()，。；：、,.!?！？「『“”\"']{1,30})[）)]$"
 )
+# The Latin side keeps strict-Title-Case connectors (of/the/in/on/to/for/and)
+# as lowercase middle words, so ``City of Echoes（回音城）`` annotates the full
+# name, never just its tail word; ``_is_strict_latin_name`` re-validates the
+# captured shape (at most six tokens, hence ``{0,5}`` after the first word).
 _ANNOTATED_LATIN_BRACKET_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?P<latin>[A-Z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3})"
+    r"(?<![A-Za-z0-9])(?P<latin>[A-Z][A-Za-z0-9'’\-]*"
+    r"(?:[ \t]+(?:[A-Z][A-Za-z0-9'’\-]*|of|the|in|on|to|for|and)){0,5})"
     r"[ \t]*[（(](?P<cjk>[\u4e00-\u9fff]{1,12})[）)]"
 )
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
