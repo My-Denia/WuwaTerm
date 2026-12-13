@@ -65,7 +65,7 @@ from .term_preparation import (
     format_ambiguous_mention_lines,
     format_scoped_reference_lines,
     is_occurrence_scoped_reference,
-    partition_references_for_prompt,
+    partition_references,
     references_need_scope_instruction,
     validated_reference_ranges,
 )
@@ -2073,9 +2073,8 @@ def build_translation_prompt(
             f"unknown ambiguous_mention_exposure {ambiguous_mention_exposure!r}"
         )
     coerced_refs = tuple(coerce_term_reference(item) for item in plan.references)
-    global_refs, scoped_refs = partition_references_for_prompt(
-        plan.locked_text, coerced_refs
-    )
+    partition = partition_references(plan.locked_text, coerced_refs)
+    global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
     scoped_ranges = validated_reference_ranges(
         plan.locked_text,
         coerced_refs,
@@ -2083,7 +2082,10 @@ def build_translation_prompt(
         extra_scoped=scoped_refs,
     )
     scoped_lines = format_scoped_reference_lines(
-        plan.locked_text, coerced_refs, to_chinese=plan.to_chinese
+        plan.locked_text,
+        coerced_refs,
+        to_chinese=plan.to_chinese,
+        partition=partition,
     )
     rendered_scoped_pairs = _pair_rendered_scoped_references(
         scoped_refs, scoped_lines, to_chinese=plan.to_chinese

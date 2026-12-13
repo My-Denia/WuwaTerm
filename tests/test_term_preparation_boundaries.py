@@ -20,12 +20,48 @@ from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_preparation import (
     _lock_mixed_single_char_names_with_deltas,
+    _paragraph_index,
+    _paragraph_spans,
     TermOccurrence,
     TermReference,
     format_scoped_reference_lines,
     prepare_protected_terms,
     prepare_term_segment,
 )
+
+
+@pytest.mark.parametrize("single_newline_paragraphs", [False, True])
+def test_paragraph_index_matches_the_inclusive_linear_boundary_rule(
+    single_newline_paragraphs,
+):
+    """The binary search must answer exactly what the linear rule did.
+
+    The old rule returned the first span with ``start <= offset <= end`` and
+    fell back to the last paragraph otherwise, so every offset around every
+    boundary (inclusive end, separator gap, before the first, past the last)
+    is compared against that rule verbatim.
+    """
+    texts = [
+        "",
+        "abc",
+        "abc\n\nxyzw",
+        "abc\nxyzw",
+        "\n\nabc\n\n\ndef\n\n",
+        "第一段\n\n第二段\n第三行",
+    ]
+    for text in texts:
+        spans = _paragraph_spans(
+            text, single_newline_paragraphs=single_newline_paragraphs
+        )
+        assert spans
+        for offset in range(-1, len(text) + 3):
+            expected = len(spans) - 1
+            for idx, (start, end) in enumerate(spans):
+                if start <= offset <= end:
+                    expected = idx
+                    break
+            assert _paragraph_index(spans, offset) == expected, (text, offset)
+    assert _paragraph_index((), 5) == 0
 
 
 def _fixed_llm_env(monkeypatch) -> None:
