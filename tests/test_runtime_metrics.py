@@ -632,3 +632,35 @@ def test_channel_samples_unicode_line_separator_not_split(tmp_path: Path):
         "invalid_lines": 0,
     }
     assert "alpha" not in cli_json.stdout
+
+
+def test_channel_funnel_negative_pending_only_yields_no_peak():
+    # A lone negative pending value is not a queue depth: with no other
+    # pending reading to fall back on, the peak stays unset.
+    summary = summarizer.summarize_lines(
+        [_channel_line("received", "update", pending=-3)]
+    )
+    funnel = summary["channel_funnel"]
+    assert funnel["incoming"] == 1
+    assert funnel["pending_max"] is None
+
+
+def test_summarize_cli_missing_log_without_samples_is_not_sample_error(
+    tmp_path: Path,
+):
+    # Without --channel-samples, an unreadable log file must not be
+    # misreported as a channel-samples problem.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "scripts/summarize_runtime_metrics.py",
+            "--format",
+            "json",
+            str(tmp_path / "missing.log"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "cannot read channel samples file" not in result.stdout + result.stderr

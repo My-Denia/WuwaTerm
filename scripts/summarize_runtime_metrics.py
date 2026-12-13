@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -625,20 +626,23 @@ def main(argv: list[str] | None = None) -> int:
     # Stream the sample file line by line: reading it whole and splitting
     # would break valid JSON records whose strings contain literal U+2028 /
     # U+2029 characters (str.splitlines treats those as line breaks, file
-    # iteration does not).
-    try:
-        if args.channel_samples is None:
-            summary = summarize_lines(_iter_input_lines(args.logs))
-        else:
-            with args.channel_samples.open(
-                encoding="utf-8", errors="replace"
-            ) as sample_handle:
-                summary = summarize_lines(
-                    _iter_input_lines(args.logs),
-                    channel_sample_lines=sample_handle,
+    # iteration does not). Only opening the sample file gets the friendly
+    # error below; reading the log inputs stays outside that guard so a
+    # missing log file can never be misreported as a sample-file problem.
+    with ExitStack() as stack:
+        sample_handle = None
+        if args.channel_samples is not None:
+            try:
+                sample_handle = stack.enter_context(
+                    args.channel_samples.open(encoding="utf-8", errors="replace")
                 )
-    except OSError:
-        parser.error(f"cannot read channel samples file: {args.channel_samples}")
+            except OSError:
+                parser.error(
+                    f"cannot read channel samples file: {args.channel_samples}"
+                )
+        summary = summarize_lines(
+            _iter_input_lines(args.logs), channel_sample_lines=sample_handle
+        )
     if args.format == "json":
         print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False))
     else:
