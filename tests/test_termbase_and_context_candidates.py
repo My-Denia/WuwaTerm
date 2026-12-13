@@ -416,7 +416,10 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
         ),
         to_chinese=True,
     )
-    assert "[weapon_passive]" in cut_tag
+    # sonata_fetter is skipped whole (it would overflow), and the next
+    # complete tag joins instead: weapon_passive/resonator is exactly 24.
+    assert "[weapon_passive/resonator]" in cut_tag
+    assert "sonata_fetter" not in cut_tag.split("[", 1)[1]
     # A sole over-long first tag is skipped whole, never cut mid-word; a
     # later short tag can still render.
     overlong = _format_selected_domain_knowledge_block(
