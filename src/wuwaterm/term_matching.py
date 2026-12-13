@@ -12,7 +12,7 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -631,6 +631,30 @@ class TermSpanMatcher:
             return True
         return nfkc_spellings <= self.nfkc_spellings
 
+    def _native_nfkc_filter(self, nfkc_spellings: frozenset[str]) -> set[str] | None:
+        if (
+            nfkc_spellings
+            and nfkc_spellings is not self.nfkc_spellings
+            and nfkc_spellings != self.nfkc_spellings
+        ):
+            return set(nfkc_spellings)
+        return None
+
+    def _rows_to_spans(
+        self, rows: Iterable[tuple[int, int, int, str]]
+    ) -> list[TermSpan]:
+        lockable = self.lockable
+        return [
+            TermSpan(
+                start=int(start),
+                end=int(end),
+                source=str(source),
+                official=lockable[int(order)][1],
+                order=int(order),
+            )
+            for start, end, order, source in rows
+        ]
+
     def select_spans(
         self,
         text: str,
@@ -645,31 +669,15 @@ class TermSpanMatcher:
 
         want_nfkc = bool(nfkc_spellings)
         if self._native is not None:
-            nfkc_filter: set[str] | None = None
-            if (
-                want_nfkc
-                and nfkc_spellings is not self.nfkc_spellings
-                and nfkc_spellings != self.nfkc_spellings
-            ):
-                nfkc_filter = set(nfkc_spellings)
             rows = self._native.select_spans(
                 text,
                 context_text,
                 context_offset,
                 allow_plural_inflection,
                 want_nfkc,
-                nfkc_filter,
+                self._native_nfkc_filter(nfkc_spellings),
             )
-            return [
-                TermSpan(
-                    start=int(start),
-                    end=int(end),
-                    source=str(source),
-                    official=self.lockable[int(order)][1],
-                    order=int(order),
-                )
-                for start, end, order, source in rows
-            ]
+            return self._rows_to_spans(rows)
         filter_nfkc = want_nfkc and (
             nfkc_spellings is not self.nfkc_spellings
             and nfkc_spellings != self.nfkc_spellings
@@ -813,6 +821,43 @@ class TermSpanMatcher:
         selected.sort(key=lambda item: item.start)
         return selected
 
+    def select_spans_batch(
+        self,
+        context_text: str,
+        segments: Sequence[tuple[str, int]],
+        *,
+        allow_plural_inflection: bool = False,
+        nfkc_spellings: frozenset[str] = frozenset(),
+    ) -> list[list[TermSpan]]:
+        """Select term spans across multiple segments sharing ``context_text``."""
+        if not segments:
+            return []
+        if self.pattern_count == 0 or not any(text for text, _offset in segments):
+            return [[] for _ in segments]
+
+        if self._native is not None:
+            batch_fn = getattr(self._native, "select_spans_batch", None)
+            if callable(batch_fn):
+                batch_rows = batch_fn(
+                    context_text,
+                    list(segments),
+                    allow_plural_inflection,
+                    bool(nfkc_spellings),
+                    self._native_nfkc_filter(nfkc_spellings),
+                )
+                return [self._rows_to_spans(rows) for rows in batch_rows]
+
+        return [
+            self.select_spans(
+                text,
+                context_text,
+                offset,
+                allow_plural_inflection=allow_plural_inflection,
+                nfkc_spellings=nfkc_spellings,
+            )
+            for text, offset in segments
+        ]
+
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()
@@ -862,6 +907,25 @@ def _get_or_build_matcher(
     return built
 
 
+def _resolve_matcher(
+    lockable: tuple[tuple[str, tuple[str, str]], ...],
+    *,
+    allow_plural_inflection: bool,
+    nfkc_spellings: frozenset[str],
+    matcher: TermSpanMatcher | None,
+) -> TermSpanMatcher:
+    if matcher is not None and matcher.can_serve(
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+    ):
+        return matcher
+    return _get_or_build_matcher(
+        lockable,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+    )
+
+
 def select_term_spans(
     text: str,
     lockable: tuple[tuple[str, tuple[str, str]], ...],
@@ -900,23 +964,44 @@ def select_term_spans(
     """
     if not text or not lockable:
         return []
-    active = (
-        matcher
-        if matcher is not None
-        and matcher.can_serve(
-            allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-        )
-        else _get_or_build_matcher(
-            lockable,
-            allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-        )
+    active = _resolve_matcher(
+        lockable,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+        matcher=matcher,
     )
     return active.select_spans(
         text,
         context_text,
         context_offset,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+    )
+
+
+def select_term_spans_batch(
+    context_text: str,
+    segments: Sequence[tuple[str, int]],
+    lockable: tuple[tuple[str, tuple[str, str]], ...],
+    *,
+    allow_plural_inflection: bool = False,
+    nfkc_spellings: frozenset[str] = frozenset(),
+    matcher: TermSpanMatcher | None = None,
+) -> list[list[TermSpan]]:
+    """Batch variant of :func:`select_term_spans` for segments sharing ``context_text``."""
+    if not segments:
+        return []
+    if not lockable or not any(text for text, _offset in segments):
+        return [[] for _ in segments]
+    active = _resolve_matcher(
+        lockable,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+        matcher=matcher,
+    )
+    return active.select_spans_batch(
+        context_text,
+        segments,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
     )
