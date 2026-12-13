@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+
+import httpx
 from types import SimpleNamespace
 
 import pytest
@@ -252,6 +255,17 @@ def test_established_renderings_speaker_quote_and_bracket_rules():
     # Bracket bilingual name anchored by the retained side in the same slot.
     got = extract_established_renderings("心（Hsin）开口说话了。", "Heart (Hsin) began to speak.")
     assert ("心", "Heart") in got
+    # Sentence-fragment quotes are speech, not names, and never harvested.
+    got = extract_established_renderings(
+        "巡游者：“站住！”他转身离开了这里。", 'Rover: "Stop!" He turned and left this place.'
+    )
+    assert ("巡游者", "Rover") in got
+    assert all("！" not in source and "!" not in source for source, _t in got)
+    # Preposition-led brackets must not pair a clause fragment with "behind".
+    got = extract_established_renderings(
+        "门后的锁暝（Suoming）出现了。", "The door behind (Suoming) appeared."
+    )
+    assert got == ()
     # No left boundary: a long CJK clause before the bracket is never swallowed.
     got = extract_established_renderings(
         "他缓缓地抬起头看向远处那扇紧闭着的房门后面的锁暝（Suoming），然后轻轻地推开了门走了进去。",
@@ -264,23 +278,42 @@ def test_extract_document_anchor_carries_established_renderings():
     segments = ["# 声骸指南\n\n开场提到心。", "心再次出现，心行动。", "第三段内容在这里。"]
     carried = extract_document_anchor(segments, 2, established_renderings=(("心", "Hsin"),))
     assert carried.established_renderings == (("心", "Hsin"),)
-    assert {"source": "心", "target": "Hsin"} in [
-        {"source": s, "target": t} for s, t in carried.established_renderings
-    ]
+    assert carried.as_prompt_dict()["established_renderings"] == [{"source": "心", "target": "Hsin"}]
     assert extract_document_anchor(segments, 2).established_renderings == ()
 
 
 def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
-    translator = SentenceTranslator(_make_db(tmp_path))
-    got = translator.confirmed_official_renderings("今汐出现了。", "Jinhsi appeared.", to_chinese=False)
-    assert ("今汐", "Jinhsi") in got
-    assert translator.confirmed_official_renderings("今汐出现了。", "She appeared.", to_chinese=False) == ()
+    db = make_terms_db(
+        tmp_path / "single_char.db",
+        [
+            TermRecord("resonator", "fixture", "1", "1", "心", "Hsin"),
+            TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
+        ],
+    )
+    translator = SentenceTranslator(db)
+    got = translator.confirmed_official_renderings(
+        "心大人来了。\n\n心加入了队伍，今汐也在。",
+        "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
+        to_chinese=False,
+    )
+    assert ("心", "Hsin") in got
+    # Routine multi-character terms are re-locked by the dictionary in every
+    # segment; they must not occupy the six-slot anchor budget.
+    assert ("今汐", "Jinhsi") not in got
+    assert translator.confirmed_official_renderings("心大人来了。", "She has come.", to_chinese=False) == ()
 
 
 def test_detect_register_four_classes_and_general_byte_identity():
     assert detect_register("版本更新公告：维护时间五月一日。\n- Android：系统要求 RAM 8GB 以上\n- PC：DLSS 与 FPS 设置") == "announcement"
     assert detect_register("巡游者：站住。\n守岸人：退后，这里很危险。") == "dialogue"
     assert detect_register("S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。") == "guide"
+    # Colon-led stat/team lists are guides, not dialogue.
+    assert detect_register("主词条：暴击率\n副词条：暴击、爆伤\n配队：今汐+折枝") == "guide"
+    # A numeric constellation-style mark alone is weak evidence; ordinary
+    # arithmetic and years stay general, but mark + one guide marker is guide.
+    assert detect_register("算式 1+1=2 与 10+20，还有 2025+1 年。") == "general"
+    assert detect_register("0+1 椿姐出发了。") == "general"
+    assert detect_register("0+1 声骸选择") == "guide"
     assert detect_register("他慢慢地走进了房间，看了一眼窗外的天空。") == "general"
     assert detect_register("") == "general"
     general_prompt = _prompt(_plan("他慢慢地走进了房间，看了一眼窗外的天空。"))
@@ -292,6 +325,39 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert "Text register: dialogue" in forced
     suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
     assert "Text register:" not in suppressed
+
+
+def test_no_kb_locked_guide_text_still_detects_register(tmp_path: Path, monkeypatch):
+    # Without KB candidates the model path used to feed lock placeholders to
+    # the plan source text, hiding locked guide terms from detect_register.
+    db = make_terms_db(
+        tmp_path / "guide_locks.db",
+        [
+            TermRecord("core_term", "fixture", "1", "1", "声骸", "Echo"),
+            TermRecord("core_term", "fixture", "2", "2", "共鸣链", "Resonance Chain"),
+        ],
+    )
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured["system"] = body["messages"][0]["content"]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": body["messages"][-1]["content"]}}]},
+        )
+
+    translator = SentenceTranslator(db, llm_transport=httpx.MockTransport(handler))
+    result = asyncio.run(
+        translator.translate_async(
+            "Echo and Resonance Chain farming guide for every player.", to_chinese=True
+        )
+    )
+    assert "声骸" in result and "共鸣链" in result
+    assert "Text register: guide" in captured["system"]
 
 
 def test_domain_knowledge_block_tags_only_ambiguous_candidates():
@@ -330,6 +396,16 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
     )
     tag = long_tag.split("[", 1)[1].split("]", 1)[0]
     assert len(tag) <= 24
+    # Tags join whole-or-not at all: no mid-word truncation like sonata_fe.
+    cut_tag = _format_selected_domain_knowledge_block(
+        (
+            cand("weapon_passive:1", "Wide", "宽", "Wide A", "weapon_passive"),
+            cand("sonata_fetter:1", "Wide", "广", "Wide B", "sonata_fetter"),
+            cand("resonator:1", "Wide", "阔", "Wide C", "resonator"),
+        ),
+        to_chinese=True,
+    )
+    assert "[weapon_passive]" in cut_tag
 
 
 def test_byte_identity_without_opt_in_and_custom_templates():

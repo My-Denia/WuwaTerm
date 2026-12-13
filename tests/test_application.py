@@ -291,10 +291,22 @@ def test_long_text_carries_established_renderings_across_segments():
     seen_anchors: list[object] = []
     replies = iter(
         [
-            "Hsin opened the chain and began the journey.",
+            "Hsin, Jinhsi, Shorekeeper, Changli, Echo, Resonance Chain and Camellya opened the journey.",
             "Then Hsin spoke again at length by the gate.",
-            "The road continued beyond the gate at dawn.",
+            "Hsin waited as the road continued beyond the gate at dawn.",
         ]
+    )
+    # Deliberately unfiltered confirmed output: six routine multi-character
+    # official pairs ahead of the fragile single-character pair. The anchor
+    # ordering must still keep （心， Hsin) inside the six-slot budget.
+    unfiltered_pairs = (
+        ("今汐", "Jinhsi"),
+        ("守岸人", "Shorekeeper"),
+        ("长离", "Changli"),
+        ("声骸", "Echo"),
+        ("共鸣链", "Resonance Chain"),
+        ("椿", "Camellya"),
+        ("心", "Hsin"),
     )
 
     class FakeTranslator:
@@ -304,14 +316,14 @@ def test_long_text_carries_established_renderings_across_segments():
 
         def confirmed_official_renderings(self, text, translated, *, to_chinese):
             if "心" in text and "Hsin" in translated:
-                return (("心", "Hsin"),)
+                return unfiltered_pairs
             return ()
 
     text = "\n\n".join(
         [
-            "心0链开启了旅程，心出现在队伍前方。" * 80,
+            "心0链开启旅程，今汐守岸人长离声骸共鸣链椿居前方。" * 80,
             "心再次开口说话，心站在队伍前方。" * 80,
-            "第三段继续讲述旅程，队伍继续向前进发。" * 80,
+            "第三段继续，心仍在队伍前方等待。" * 80,
         ]
     )
     outcome = asyncio.run(
@@ -319,8 +331,10 @@ def test_long_text_carries_established_renderings_across_segments():
     )
     assert outcome.kind == KIND_LLM
     assert seen_anchors[0] is None
-    assert seen_anchors[1].established_renderings == (("心", "Hsin"),)  # type: ignore[attr-defined]
-    assert seen_anchors[2].established_renderings == (("心", "Hsin"),)  # type: ignore[attr-defined]
+    for anchor in seen_anchors[1:]:
+        renderings = anchor.established_renderings  # type: ignore[attr-defined]
+        assert renderings[0] == ("心", "Hsin")
+        assert len(renderings) <= 6
 
 
 # --------------------------------------------------------------------------

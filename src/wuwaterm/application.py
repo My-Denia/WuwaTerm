@@ -983,25 +983,32 @@ async def _translate_long_plain_text(
     # anchors only. An explicit caller anchor always wins unchanged, and a
     # single-segment request derives nothing, so both keep their bytes.
     accumulated_renderings: list[tuple[str, str]] = []
-    last_segment_rendering_sources: set[str] = set()
+    previous_core = ""
     with op_budget.activate():
         for index, segment in enumerate(segments):
             core = segment_cores[index]
             if not core:
                 pieces.append(text[segment.start : segment.end])
                 continue
+            document_anchor: DocumentAnchor | None
             if derive_document_anchor and index > 0:
-                # Current (just-finished) segment sources first when the
-                # six-pair anchor cap forces a choice; build_document_anchor
-                # clamps the rest in order.
+                # Priority when the six-pair cap forces a choice: sources
+                # the upcoming segment itself uses, then established
+                # renderings recurring in the just-finished segment, then
+                # older ones. build_document_anchor clamps in this order.
+                def _rendering_tier(pair: tuple[str, str]) -> int:
+                    if pair[0] and pair[0] in core:
+                        return 0
+                    if pair[0] and pair[0] in previous_core:
+                        return 1
+                    return 2
+
                 ordered_renderings = [
                     pair
-                    for pair in accumulated_renderings
-                    if pair[0].casefold() in last_segment_rendering_sources
-                ] + [
-                    pair
-                    for pair in accumulated_renderings
-                    if pair[0].casefold() not in last_segment_rendering_sources
+                    for _i, pair in sorted(
+                        enumerate(accumulated_renderings),
+                        key=lambda item: (_rendering_tier(item[1]), item[0]),
+                    )
                 ]
                 document_anchor = extract_document_anchor(
                     segment_cores,
@@ -1062,9 +1069,6 @@ async def _translate_long_plain_text(
                     already_established=tuple(accumulated_renderings),
                 )
                 accumulated_renderings.extend(new_renderings)
-                last_segment_rendering_sources = {
-                    source.casefold() for source, _target in new_renderings
-                }
             if on_segment is not None:
                 on_segment(segment, translated)
             pieces.append(
@@ -1072,6 +1076,7 @@ async def _translate_long_plain_text(
                 + translated
                 + text[segment.core_end : segment.end]
             )
+            previous_core = core
             before = ContextBefore(source=_tail(core), target=_tail(translated))
     return TranslationOutcome(kind=KIND_LLM, text="".join(pieces), to_chinese=to_chinese)
 

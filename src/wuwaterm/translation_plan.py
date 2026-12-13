@@ -432,7 +432,8 @@ _REGISTER_SPEAKER_RE = re.compile(
     r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$"
 )
 _LIST_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)、])[ \t]+")
-_GUIDE_SPECIFIC_RE = re.compile(r"\bS\d\s*R\d\b|\d\+\d+")
+_GUIDE_S_RE = re.compile(r"\bS[0-6]\s*R[1-5]\b")
+_GUIDE_NUMERIC_RE = re.compile(r"(?<!\d)[0-6]\+[0-5](?!\d|[ \t]*=)")
 _GUIDE_MARKERS: tuple[str, ...] = (
     "合轴", "深塔", "声骸", "副词条", "主词条", "配队", "专武", "养成",
     "攻略", "毕业面板", "共鸣链", "声骸套", "循环轴",
@@ -472,15 +473,19 @@ def detect_register(text: str) -> TranslationRegister:
             and any(ch.isalpha() for ch in label)
         ):
             speaker_lines += 1
-    if speaker_lines >= 2 or quote_lines >= 3:
-        return "dialogue"
-    guide_score = (2 if _GUIDE_SPECIFIC_RE.search(text) else 0) + sum(
-        1 for marker in _GUIDE_MARKERS if marker in text
+    # Guide evidence before dialogue: colon-led stat/team lists are guides,
+    # not conversations. A bare ``S0R1``-style notation is strong evidence
+    # (+2); a numeric ``3+1``-style notation is weak (+1) and needs a guide
+    # marker beside it, so ordinary arithmetic stays ``general``.
+    guide_score = (
+        (2 if _GUIDE_S_RE.search(text) else 0)
+        + (1 if _GUIDE_NUMERIC_RE.search(text) else 0)
+        + sum(1 for marker in _GUIDE_MARKERS if marker in text)
     )
     if guide_score >= 2:
         return "guide"
-    if len(tech_tokens) >= 3 and list_lines >= 3:
-        return "announcement"
+    if speaker_lines >= 2 or quote_lines >= 3:
+        return "dialogue"
     return "general"
 
 
@@ -2000,7 +2005,17 @@ def _format_selected_domain_knowledge_block(
                 tag = candidate.entity_type.strip()
                 if tag and tag not in tags:
                     tags.append(tag)
-            joined = "/".join(tags)[:24].rstrip("/")
+            # Append whole tags only within the 24-scalar budget; a tag is
+            # never cut mid-word unless it alone exceeds the budget.
+            joined = ""
+            for tag in tags:
+                candidate_tag = tag if not joined else f"{joined}/{tag}"
+                if len(candidate_tag) <= 24:
+                    joined = candidate_tag
+                    continue
+                if not joined:
+                    joined = tag[:24]
+                break
             if joined:
                 line += f" [{joined}]"
         rendered_lines.append(line)
@@ -2413,7 +2428,7 @@ def build_translation_prompt(
         getattr(plan.context, "register", None) if plan.context is not None else None
     )
     register: TranslationRegister = (
-        explicit_register  # type: ignore[assignment]
+        explicit_register
         if explicit_register in _REGISTER_INSTRUCTIONS or explicit_register == "general"
         else detect_register(plan.source_text)
     )

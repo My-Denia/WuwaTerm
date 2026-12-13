@@ -46,9 +46,13 @@ _QUOTED_SPAN_RE = re.compile(r"[《「『“]([^《》「」『』“”\n]{1,40
 _ASCII_QUOTED_SPAN_RE = re.compile(r'"([^"\n]{1,40})"')
 _SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$")
 _BRACKET_PAIR_RE = re.compile(
-    r"([A-Za-z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3}|[^\s（(，。；：、,.!?！？「『“\"']{1,12})"
+    r"([A-Z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3}|[^\s（(，。；：、,.!?！？「『“\"']{1,8})"
     r"[ \t]*[（(][ \t]*([^\s（）()\n]{1,30})[ \t]*[）)]"
 )
+# A CJK bracket left side containing one of these particles is a clause
+# fragment, not a name: ``门后的锁暝（Suoming）`` must never pair its left
+# side against an English preposition on the other side.
+_BRACKET_CJK_FUNCTION_CHARS = frozenset("的了在从向把被和与之后前中里上下之于对为将让给跟同")
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
 # A capitalized English function word is capitalized because it starts a
@@ -474,7 +478,13 @@ def extract_established_renderings(
             (m.start(), m.group(1).strip())
             for m in _ASCII_QUOTED_SPAN_RE.finditer(line)
         ]
-        return [span for _pos, span in sorted(found) if span]
+        # Whole-sentence dialogue fragments (``站住！``) are speech, not
+        # names; pairing them would spend anchor slots on throwaway lines.
+        return [
+            span
+            for _pos, span in sorted(found)
+            if span and not any(ch in span for ch in "。！？.!?")
+        ]
 
     for src_line, tgt_line in aligned:
         src_spans = _spans(src_line)
@@ -499,6 +509,20 @@ def extract_established_renderings(
         else:
             src_left, src_right = src_match.group(1).strip(), src_match.group(2).strip()
             tgt_left, tgt_right = tgt_match.group(1).strip(), tgt_match.group(2).strip()
+
+            def _left_ok(token: str) -> bool:
+                if not token:
+                    return False
+                if token[0].isascii() and token[0].isalpha():
+                    first = token.split()[0]
+                    return (
+                        token[0].isupper()
+                        and first.strip("'’").casefold() not in _ENGLISH_FUNCTION_WORDS
+                    )
+                return not any(ch in _BRACKET_CJK_FUNCTION_CHARS for ch in token)
+
+            if not (_left_ok(src_left) and _left_ok(tgt_left)):
+                continue
             if src_left == tgt_left and src_right != tgt_right:
                 harvest(src_right, tgt_right)
             elif src_right == tgt_right and src_left != tgt_left:
