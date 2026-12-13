@@ -446,15 +446,16 @@ resolve_knowledge_db_path() {
 # and the key is validated and written by the caller - never echoed here.
 read_secret_key() {
     stty -echo 2>/dev/null || true
-    trap 'stty echo 2>/dev/null || true; exit 130' INT
+    trap 'stty echo 2>/dev/null || true; printf "\n"; exit 130' INT TERM HUP
     printf 'setup: API key (input hidden): '
-    IFS= read -r wizard_key || {
-        stty echo 2>/dev/null || true
-        printf '\n' >&2
-        fail "model setup was interrupted while reading the API key; edit $code_root/.env yourself and re-run setup (nothing was written)"
-    }
+    wizard_key_rc=0
+    IFS= read -r wizard_key || wizard_key_rc=$?
+    trap - INT TERM HUP
     stty echo 2>/dev/null || true
     printf '\n'
+    if [ "$wizard_key_rc" -ne 0 ]; then
+        fail "model setup was interrupted while reading the API key; edit $code_root/.env yourself and re-run setup (nothing was written)"
+    fi
 }
 
 wizard_read_line() {
@@ -463,9 +464,13 @@ wizard_read_line() {
 }
 
 # First-run wizard for the three model settings. Only ever called from an
-# interactive terminal; the key is written into the mode-0600 .env through
-# the same atomic helper the Telegram env sync uses, and never printed.
+# interactive terminal; the key is written into the mode-0600 .env in a
+# single atomic mktemp replace, and never printed. A symlinked .env is
+# refused up front so that replace can never follow or swap through a link.
 prompt_llm_wizard() {
+    if [ -L "$code_root/.env" ]; then
+        fail ".env must not be a symlink while the wizard writes model settings into it; use a regular .env file (mode 0600) instead"
+    fi
     printf 'setup: model settings are empty in .env; sentence translation needs an OpenAI-compatible model.\n'
     printf 'setup:   1) DeepSeek (recommended) - https://api.deepseek.com/v1, model deepseek-chat\n'
     printf 'setup:   2) OpenAI - https://api.openai.com/v1\n'
@@ -499,25 +504,50 @@ prompt_llm_wizard() {
         3)
             wizard_read_line 'Base URL (for example https://provider.example/v1): '
             wizard_url=$wizard_line
-            case "$wizard_url" in
-                ''|*[[:space:]]*|*[[:cntrl:]]*)
-                    fail "the base URL is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
-            esac
             wizard_read_line 'Model name: '
-            wizard_model=$wizard_line
-            case "$wizard_model" in
-                ''|*[[:space:]]*|*[[:cntrl:]]*)
-                    fail "the model name is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
-            esac ;;
+            wizard_model=$wizard_line ;;
+    esac
+    case "$wizard_url" in
+        ''|*[[:space:]]*|*[[:cntrl:]]*)
+            fail "the base URL is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
+    esac
+    case "$wizard_model" in
+        ''|*[[:space:]]*|*[[:cntrl:]]*)
+            fail "the model name is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
     esac
     read_secret_key
     case "$wizard_key" in
         ''|*[[:space:]]*|*[[:cntrl:]]*)
             fail "the API key is empty or contains whitespace or control characters; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
     esac
-    sync_telegram_env_value "$code_root/.env" WUWATERM_OPENAI_BASE_URL "$wizard_url"
-    sync_telegram_env_value "$code_root/.env" WUWATERM_OPENAI_API_KEY "$wizard_key"
-    sync_telegram_env_value "$code_root/.env" WUWATERM_OPENAI_MODEL "$wizard_model"
+    wizard_tmp=$(mktemp "$code_root/.env.wizard.XXXXXX") \
+        || fail "could not create a temporary file beside $code_root/.env; nothing was written"
+    if ! (umask 077
+        WUWATERM_WIZARD_URL="$wizard_url" WUWATERM_WIZARD_KEY="$wizard_key" WUWATERM_WIZARD_MODEL="$wizard_model" awk '
+            BEGIN {
+                replaced_url = replaced_key = replaced_model = 0
+                url_key = "WUWATERM_OPENAI_BASE_URL"; url_val = ENVIRON["WUWATERM_WIZARD_URL"]
+                api_key = "WUWATERM_OPENAI_API_KEY"; api_val = ENVIRON["WUWATERM_WIZARD_KEY"]
+                model_key = "WUWATERM_OPENAI_MODEL"; model_val = ENVIRON["WUWATERM_WIZARD_MODEL"]
+                url_pat = "^[[:space:]]*" url_key "[[:space:]]*="
+                key_pat = "^[[:space:]]*" api_key "[[:space:]]*="
+                model_pat = "^[[:space:]]*" model_key "[[:space:]]*="
+            }
+            $0 ~ url_pat { if (!replaced_url) { print url_key "=" url_val; replaced_url = 1 } next }
+            $0 ~ key_pat { if (!replaced_key) { print api_key "=" api_val; replaced_key = 1 } next }
+            $0 ~ model_pat { if (!replaced_model) { print model_key "=" model_val; replaced_model = 1 } next }
+            { print }
+            END {
+                if (!replaced_url) print url_key "=" url_val
+                if (!replaced_key) print api_key "=" api_val
+                if (!replaced_model) print model_key "=" model_val
+            }
+        ' "$code_root/.env" >"$wizard_tmp"); then
+        rm -f "$wizard_tmp"
+        fail "could not prepare updated $code_root/.env; nothing was written"
+    fi
+    chmod 600 "$wizard_tmp"
+    mv -f "$wizard_tmp" "$code_root/.env" || { rm -f "$wizard_tmp"; fail "could not write $code_root/.env"; }
     chmod 600 "$code_root/.env"
     printf 'setup: model settings written to .env (mode 0600); the API key was not printed.\n'
 }

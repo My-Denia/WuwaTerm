@@ -360,21 +360,23 @@ def test_missing_model_configuration_is_refused_before_docker_work(install_root)
 
 
 def test_non_interactive_flag_keeps_missing_model_fail_closed(install_root):
+    # stdin is a real PTY here, so only the flag itself (not the tty check
+    # and not DEVNULL stdin) can keep the wizard from prompting.
     (install_root / ".env").write_text(
         "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n",
         encoding="utf-8",
     )
 
-    result = run_setup(install_root, "--non-interactive")
+    returncode, text = _drive_wizard(install_root, [], "--non-interactive")
 
-    assert result.returncode == 1
-    assert "WUWATERM_OPENAI_BASE_URL is empty" in result.stderr
-    assert "choice [1]:" not in result.stdout
+    assert returncode == 1
+    assert "WUWATERM_OPENAI_BASE_URL is empty" in text
+    assert "choice [1]:" not in text
     assert not (install_root / "data" / "terms.db").exists()
     assert docker_log(install_root).strip() == "docker compose version"
 
 
-def _drive_wizard(root: pathlib.Path, steps: list[tuple[bytes, bytes]]) -> tuple[int, str]:
+def _drive_wizard(root: pathlib.Path, steps: list[tuple[bytes, bytes]], *args: str) -> tuple[int, str]:
     """Run setup.sh with stdin/stdout on a pty and answer each wizard prompt."""
     master, slave = pty.openpty()
     env = {
@@ -385,7 +387,7 @@ def _drive_wizard(root: pathlib.Path, steps: list[tuple[bytes, bytes]]) -> tuple
         "HOME": str(root),
     }
     proc = subprocess.Popen(
-        [str(root / "deploy" / "setup.sh")],
+        [str(root / "deploy" / "setup.sh"), *args],
         cwd=root,
         env=env,
         stdin=slave,

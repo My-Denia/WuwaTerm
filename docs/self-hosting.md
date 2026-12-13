@@ -191,8 +191,8 @@ What it does, in this order:
    off and written atomically to the mode-0600 `.env`; it is never printed
    or passed as a command-line argument. With `--non-interactive`, or when
    stdin is not a terminal, empty model settings refuse to continue exactly
-   as before, and requires
-   `TELEGRAM_BOT_TOKEN` only when a Telegram surface is requested
+   as before. `TELEGRAM_BOT_TOKEN` is required
+   only when a Telegram surface is requested
    (`--with-telegram` or `--telegram-dir`; re-runs of `--with-telegram` reuse
    an existing `state-telegram/telegram.env`). The legacy `--with-legacy-bot`
    flag and inline `wuwaterm-bot` service have been retired from Core (roll
@@ -453,7 +453,7 @@ copies overlapping keys from `.env` here when preparing a standalone checkout;
 | variable | why it matters |
 | --- | --- |
 | `WUWATERM_DB_PATH` | The terminology database the service reads. Default `data/terms.db`. |
-| `WUWATERM_API_KNOWLEDGE_DB_PATH` | Companion read-only entity knowledge database bound to `terms.db`'s revision (enables `knowledge-retrieval-v1` and `POST /v1/knowledge/query`). Enabled by default: unset resolves to a `knowledge.db` beside `terms.db` (under Compose, `/app/data/knowledge.db` in the read-only `/app/data` mount). Set it to `off` (or leave it explicitly empty) to run dictionary-only mode. Missing or revision-mismatched files degrade safely without blocking API startup. `deploy/setup.sh` verifies an existing file or builds, verifies and promotes it against `data/terms.db`. |
+| `WUWATERM_API_KNOWLEDGE_DB_PATH` | Companion read-only entity knowledge database bound to `terms.db`'s revision (enables `knowledge-retrieval-v1` and `POST /v1/knowledge/query`). Enabled by default: unset resolves to a `knowledge.db` beside `terms.db` (the env templates set the relative `data/knowledge.db`, which under Compose resolves from the `/app` working directory into the read-only `/app/data` mount). Set it to `off` (or leave it explicitly empty) to run dictionary-only mode. Missing or revision-mismatched files degrade safely without blocking API startup. `deploy/setup.sh` verifies an existing file or builds, verifies and promotes it against `data/terms.db`. |
 | `WUWATERM_API_PORT` | The loopback port. Default `8788`. Under Compose the bind address itself is fixed in the Compose file and is deliberately not an environment knob. |
 | `WUWATERM_API_STATE_DIR` | Where the device credential store (`devices.db`) lives. Default `state-api`, kept separate from any legacy or standalone Telegram `state/` directory. |
 | `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission and spending bounds (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s, leaving headroom above Core's `45` s LLM and `75` s semantic timeouts while Web BFF and Windows clients default to `100` s; see [timeout ladder](privacy-and-llm.md#llm-configuration)). They are per process and not shared with standalone `WuwaTerm-Telegram`; if both share one upstream LLM account, the worst case is the sum of the processes. |
@@ -559,7 +559,7 @@ docker compose -f deploy/docker-compose.yml run --rm -e WUWATERM_DB_PATH=/app/da
 ```
 
 When using the companion entity knowledge base (enabled by default at
-`WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db`), build and verify it
+`WUWATERM_API_KNOWLEDGE_DB_PATH=data/knowledge.db`), build and verify it
 against the same candidate `terms.db` so both `terms_db_revision` and
 `source_commit` stay matched (`build-kb` and `verify-kb --terms-db` fail closed
 if `terms.db` came from a different upstream data commit):

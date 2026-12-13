@@ -847,7 +847,7 @@ def resolve_env_kb_setting(root: Path) -> tuple[str, str | None]:
     raw = _parse_env_var(root / ".env", "WUWATERM_API_KNOWLEDGE_DB_PATH")
     if raw is None:
         return "unset", None
-    if not raw:
+    if raw.strip().lower() in ("", "off", "none", "disabled"):
         return "disabled", None
     relpath = normalize_kb_env_path(raw)
     confine_kb_path(root, relpath, require_file=False)
