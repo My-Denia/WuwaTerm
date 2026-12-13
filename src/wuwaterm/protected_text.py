@@ -12,10 +12,11 @@ import secrets
 
 
 _RESERVED_PLACEHOLDER = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
-# English word separation across an opaque structure. The structure itself is
-# never inspected: only the visible text on each side decides whether one space
-# is missing. Opening punctuation never takes a space after it.
-_ENGLISH_NO_SPACE_AFTER = frozenset("([{<«“/\\@#$")
+# English word separation across an opaque structure. The structure is never
+# inspected: only an ASCII word character on the right, and on the left either
+# one or an English closing bracket, can need a space. Sentence punctuation
+# (``. , ; : ! ?``) is deliberately absent.
+_ENGLISH_RIGHT_CLOSERS = frozenset(")]}»”")
 
 
 class ProtectedTextIntegrityError(ValueError):
@@ -111,16 +112,19 @@ class ProtectedText:
         """Insert one space where English words meet across a structure.
 
         Chinese source text carries no spaces, so an English answer can run a
-        word into the next one across a placeholder (``</b>The``). Core does
-        not know what a structure is, so the rule reads only the adjacent
-        visible text: it inserts nothing unless the right side starts with an
-        ASCII word character, nothing after opening punctuation or next to
-        whitespace, and nothing around a structure that displays its own
-        visible context (an entity). Otherwise it appends the space to the left
-        segment when that ends in an ASCII word character -- the outside of an
-        opening tag and the inside of a closing one render the same -- and
-        prefixes the right segment after closing punctuation so the common
-        ``</b>Word`` shape becomes ``</b> Word``.
+        word into the next one across a placeholder (``</b>The``). This is a
+        protocol-neutral boundary rule, not markup parsing: a structure is
+        opaque here, so only the visible characters on each side are read. A
+        space is added only when the structure displays no visible context of
+        its own (an entity does), both sides are non-empty without adjacent
+        whitespace, the right side starts with an ASCII letter or digit, and
+        the left side ends with an ASCII letter/digit or an English closing
+        bracket (``)]}»”``). Sentence punctuation on the left (``. , ; : ! ?``)
+        and anything else -- CJK neighbours, ``%``, ``-``, quotes -- leave the
+        boundary untouched. The space goes to the left segment after a word
+        character (the outside of an opening tag and the inside of a closing
+        one render the same) and to the right segment after a closing bracket,
+        so the common ``</b>Word`` shape becomes ``</b> Word``.
         """
         if not self.structures:
             return self
@@ -134,9 +138,10 @@ class ProtectedText:
                 continue
             if not (right[0].isascii() and right[0].isalnum()):
                 continue
-            if left[-1] in _ENGLISH_NO_SPACE_AFTER:
+            left_is_word = left[-1].isascii() and left[-1].isalnum()
+            if not left_is_word and left[-1] not in _ENGLISH_RIGHT_CLOSERS:
                 continue
-            if left[-1].isascii() and left[-1].isalnum():
+            if left_is_word:
                 segments[index] = left + " "
             else:
                 segments[index + 1] = " " + right

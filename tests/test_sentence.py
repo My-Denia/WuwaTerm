@@ -2251,3 +2251,48 @@ def test_protected_zh_to_en_keeps_a_space_after_a_closing_structure(monkeypatch,
         _protected_from_markup("<b>【公告】</b>新版启动器"),
     )
     assert result.render() == "<b>[Announcement]</b> The new launcher"
+
+
+def test_protected_en_zh_missing_term_gets_one_repair_and_keeps_it(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    suffixes: list[str] = []
+
+    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
+        assert html_mode is True and to_chinese is True
+        suffixes.append(prompt_suffix)
+        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
+        body = "她出现了。" if len(suffixes) == 1 else "今汐出现了。"
+        return f"{tokens[0]}{body}{tokens[1]}"
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+    translator = SentenceTranslator(
+        sample_db, en_zh_soft_all=True, post_verify_repair=True
+    )
+    result = _translate_protected_opt(
+        translator, _protected_from_markup("<b>Jinhsi appears.</b>"), to_chinese=True
+    )
+    assert result.visible_segments == ("", "今汐出现了。", "")
+    assert len(suffixes) == 2 and "missing official term" in suffixes[1]
+
+
+def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    answers = ["她出现了。", "今汐出现了。"]
+
+    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, **_kwargs):
+        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
+        body = answers.pop(0)
+        # The retry loses the closing structure placeholder: restore must
+        # reject it and the valid draft must survive.
+        if body.startswith("今汐"):
+            return f"{tokens[0]}{body}"
+        return f"{tokens[0]}{body}{tokens[1]}"
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+    translator = SentenceTranslator(
+        sample_db, en_zh_soft_all=True, post_verify_repair=True
+    )
+    result = _translate_protected_opt(
+        translator, _protected_from_markup("<b>Jinhsi appears.</b>"), to_chinese=True
+    )
+    assert result.visible_segments == ("", "她出现了。", "")

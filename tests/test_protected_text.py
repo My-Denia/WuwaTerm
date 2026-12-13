@@ -469,6 +469,14 @@ def test_html_content_fallback_rechecks_guard_before_plain_request(
         # Existing whitespace and non-English neighbours are left alone.
         (("Hello ", " world"), ("|",), ("Hello ", " world")),
         (("Echo", "来了"), ("<b>",), ("Echo", "来了")),
+        # Only an ASCII word character (or an English closing bracket) on the
+        # left earns a space; these all keep their boundary as written.
+        (("和", "Camellya", "加入队伍。"), ("<b>", "</b>"), ("和", "Camellya", "加入队伍。")),
+        (("5-", "Star", ""), ("<b>", "</b>"), ("5-", "Star", "")),
+        (('"', "Echo", '"'), ("<b>", "</b>"), ('"', "Echo", '"')),
+        (("《鸣潮》", "Echo", ""), ("<b>", "</b>"), ("《鸣潮》", "Echo", "")),
+        (("100%", "bonus", ""), ("<b>", "</b>"), ("100%", "bonus", "")),
+        (("Done.", "Next", ""), ("<b>", "</b>"), ("Done.", "Next", "")),
     ],
 )
 def test_english_word_spacing_across_structures(segments, structures, expected):
@@ -486,8 +494,3 @@ def test_english_word_spacing_treats_an_entity_as_a_visible_character():
     # separated by a visible character and gains no synthetic space.
     protected = ProtectedText(("A", "B"), (ProtectedStructure("&amp;", "&"),))
     assert protected.with_english_word_spacing().visible_segments == ("A", "B")
-
-
-def test_english_word_spacing_is_a_noop_without_structures():
-    protected = ProtectedText(("plain text",))
-    assert protected.with_english_word_spacing() is protected

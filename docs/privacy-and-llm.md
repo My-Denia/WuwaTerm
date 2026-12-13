@@ -139,7 +139,7 @@ Optional LLM environment variables:
   segment. `disabled` sends the active profile's disable payload (on DeepSeek,
   `thinking: {"type": "disabled"}`). Explicit reasoning levels turn thinking on
   at the active profile's mapped effort. Measured into English: `disabled`
-  removed the long-segment timeouts, which occur only into English. Into
+  removed the long-segment timeouts. Into
   Chinese `omit` was the default until the 2026-12-14 same-thinking evaluation:
   the provider default thought on long English manuscripts and 3 of 7 timed out
   at the 45 s request timeout, while `disabled` finished them all with equal or
@@ -166,6 +166,12 @@ Optional LLM environment variables:
   Translation requests only; a blank value is that direction's default and an
   unknown value logs a warning naming the variable and uses that default. Read
   on every request.
+- `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL` and
+  `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR`, rollback switches for the
+  2026-12-14 G4 policy (all-soft `en->zh` term guidance and the deterministic
+  post-verify repair, both on by default). Set either to `off` to restore the
+  pre-G4 behaviour; they are removed after one stable minor release with no
+  online missed-term rollback.
 
 ### Provider Compatibility
 

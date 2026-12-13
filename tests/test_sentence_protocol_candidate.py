@@ -38,8 +38,17 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
         return client_type(**kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
-    app = create_app(ApiSettings(db_path=sample_db, device_db_path=tmp_path / "devices.db"))
-    default = build_translator(sample_db)
+    app = create_app(
+        ApiSettings(db_path=sample_db, device_db_path=tmp_path / "devices.db"),
+        # The API's own translator keeps en_zh_protocol on; this test pins the
+        # pre-G4 hard locks so the protocol instruction has a placeholder to name.
+        translator=build_translator(
+            sample_db, en_zh_protocol=True, en_zh_soft_all=False
+        ),
+    )
+    # This test compares the protocol instruction on a hard-locked request, so
+    # both construction paths pin the pre-G4 switch.
+    default = build_translator(sample_db, en_zh_soft_all=False)
     plain = "Use Echo now." if to_chinese else "现在使用声骸。"
     source = _protected(plain) if html_mode else plain
 

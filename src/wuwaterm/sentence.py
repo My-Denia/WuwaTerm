@@ -684,6 +684,8 @@ class SentenceTranslator:
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
+            en_zh_soft_all=self._en_zh_soft_all,
+            post_verify_repair=self._post_verify_repair,
             logger=LOGGER,
             **cfg_kwargs,
         )
@@ -1470,21 +1472,35 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         llm_config: LlmRuntimeConfig | None = None,
+        defect_source: str | None = None,
+        defect_target: str | None = None,
+        locks: tuple[tuple[str, str, str], ...] = (),
+        html_mode: bool = False,
+        render: Callable[[str], str | None] | None = None,
     ) -> str | None:
         """One minimal corrective call when a deterministic check found real defects.
 
         Only ``en->zh`` opts in: there the term-review matcher is reliable enough
         that a non-ordinary, genuinely missing official term is a real defect.
         The retry carries the source, the draft and the defect list only -- no
-        locks, references or knowledge base -- and it is accepted only when the
-        defect count strictly decreases without a new Layer-1 structure error.
+        references or knowledge base -- and it is accepted only when the defect
+        count strictly decreases without a new Layer-1 structure error.
         Every other outcome returns ``None`` and leaves the first answer in
         place, so a valid draft is never turned into a failure.
+
+        The protected path passes its own visible text for the defect check
+        (``defect_source`` / ``defect_target``), the locks the answer must keep,
+        ``html_mode``, and ``render``: the answer reader that turns the raw model
+        retry back into validated visible text, or ``None`` when the retry lost a
+        lock or broke the structure. The returned string is the raw retry; the
+        caller renders the accepted answer again.
         """
         if not self._post_verify_repair or not to_chinese:
             return None
+        review_source = prepared if defect_source is None else defect_source
+        review_target = regrouped if defect_target is None else defect_target
         baseline = self._deterministic_translation_defects(
-            prepared, regrouped, to_chinese=to_chinese
+            review_source, review_target, to_chinese=to_chinese
         )
         if not baseline:
             return None
@@ -1518,7 +1534,8 @@ class SentenceTranslator:
         try:
             retried = await self._call_llm_async_limited(
                 prepared,
-                (),
+                locks,
+                html_mode=html_mode,
                 to_chinese=to_chinese,
                 before_llm_call=before_llm_call,
                 thinking_mode="disabled",
@@ -1534,8 +1551,12 @@ class SentenceTranslator:
                 raise
             request_trace.note_post_verify_repair(succeeded=False)
             return None
+        rendered = render(retried) if render is not None else retried
+        if rendered is None:
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
         after = self._deterministic_translation_defects(
-            prepared, retried, to_chinese=to_chinese
+            review_source, rendered, to_chinese=to_chinese
         )
         new_layer1 = {
             item for item in after if item in STRUCTURE_RULES
@@ -1545,6 +1566,60 @@ class SentenceTranslator:
             return None
         request_trace.note_post_verify_repair(succeeded=True)
         return retried
+
+    async def _post_verified_protected(
+        self,
+        protected: ProtectedText,
+        locked: LockedSentence,
+        *,
+        draft: ProtectedText,
+        draft_model_text: str,
+        source_visible: str,
+        before_llm_call: LlmCallGuard | None,
+        policy: RequestPolicy,
+        budget: SegmentExecutionBudget,
+        execution_budget: OperationExecutionBudget | None,
+        llm_config: LlmRuntimeConfig | None,
+    ) -> ProtectedText | None:
+        """The en->zh post-verify repair for the protected (HTML) path.
+
+        The defect check reads visible text on both sides, exactly like the
+        plain path. A retry is kept only when its term placeholders restore,
+        ``ProtectedText.restore`` accepts the structure, and the defect count
+        strictly decreases without a new Layer-1 rule. Anything else returns
+        ``None`` so the valid draft is never replaced by a broken answer.
+        """
+        accepted: list[ProtectedText] = []
+
+        def render(raw: str) -> str | None:
+            try:
+                terms = locked.restore(raw, to_en=False)
+            except LLMTranslationError:
+                return None
+            regrouped = self._regroup_answer(protected.for_model(), terms)
+            try:
+                restored = protected.restore(regrouped)
+            except ProtectedTextIntegrityError:
+                return None
+            accepted.append(restored)
+            return _protected_visible_query_text(restored)
+
+        raw = await self._post_verified_translation(
+            locked.locked_text,
+            draft_model_text,
+            to_chinese=True,
+            before_llm_call=before_llm_call,
+            policy=policy,
+            budget=budget,
+            execution_budget=execution_budget,
+            llm_config=llm_config,
+            defect_source=source_visible,
+            defect_target=_protected_visible_query_text(draft),
+            locks=locked.locks,
+            html_mode=True,
+            render=render,
+        )
+        return accepted[-1] if raw is not None and accepted else None
 
     async def _execute_lock_repair(
         self,
@@ -1923,9 +1998,25 @@ class SentenceTranslator:
         # but `line_scalar_counts` weighs each as one scalar, so neither
         # placeholder spelling enters the regroup decision.
         regrouped = self._regroup_answer(protected.for_model(), restored)
-        return self._restore_protected_structure(
+        final = self._restore_protected_structure(
             protected, regrouped, to_english=not to_chinese
         )
+        if to_chinese:
+            repaired = await self._post_verified_protected(
+                protected,
+                locked,
+                draft=final,
+                draft_model_text=regrouped,
+                source_visible=visible_text,
+                before_llm_call=before_llm_call,
+                policy=policy,
+                budget=budget,
+                execution_budget=op_budget,
+                llm_config=llm_config,
+            )
+            if repaired is not None:
+                final = repaired
+        return final
 
     async def _call_llm_async_limited(
         self,

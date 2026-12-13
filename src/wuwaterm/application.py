@@ -140,8 +140,10 @@ from .prompt_references import (
 )
 from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
+    DEFAULT_EN_ZH_SOFT_ALL,
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_POST_VERIFY_REPAIR,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError,
     LlmRuntimeConfig as LlmRuntimeConfig,
@@ -1446,7 +1448,11 @@ def build_translator(
         resolved_profile = DEFAULT_PROVIDER_PROFILE
     else:
         resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
-    default_soft_all, default_repair = resolve_translation_repair_defaults()
+    default_soft_all, default_repair = (
+        (DEFAULT_EN_ZH_SOFT_ALL, DEFAULT_POST_VERIFY_REPAIR)
+        if llm_config is not None
+        else resolve_translation_repair_defaults()
+    )
     return SentenceTranslator(
         db_path,
         service=service,

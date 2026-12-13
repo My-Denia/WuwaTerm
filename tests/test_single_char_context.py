@@ -309,8 +309,6 @@ MAIN_DEFAULT_PATH_SNAPSHOT: dict[str, object] = {'d0_deterministic': "('欢迎�
 def test_default_path_is_byte_identical_to_frozen_main_snapshot(sample_db, monkeypatch):
     """I2: exposure "off" keeps locks, references, prompt bytes and identity."""
     snapshot = _default_path_snapshot(sample_db, monkeypatch)
-    import json as _json
-    Path("/tmp/new_snapshot.json").write_text(_json.dumps(snapshot, ensure_ascii=False, sort_keys=True))
     assert snapshot.keys() == MAIN_DEFAULT_PATH_SNAPSHOT.keys()
     for key in sorted(snapshot):
         assert snapshot[key] == MAIN_DEFAULT_PATH_SNAPSHOT[key], key

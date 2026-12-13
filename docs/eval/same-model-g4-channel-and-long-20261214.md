@@ -86,7 +86,7 @@ the reasoning budget, not the request construction, is what fails there.
   - `G4-off`: **7/7**, p50 3.97 s / p95 8.43 s, expected terms **42/42**, `review-v2` 98.70%
   - `Direct-low`: 7/7, p50 14.21 s / p95 26.06 s, expected terms 39/42
   - `G3-low`: 7/7, p50 21.77 s / p95 35.80 s, expected terms 42/42
-  - `G0-default`: **4/7** (3 timeouts at 45 s), p50 43.34 s / p95 45.15 s, expected terms **5/42**. A follow-up probe with a 120 s timeout measured the three as 44.2 s, 54.6 s and 68.7 s, so they were genuinely over the request budget, not stalled.
+  - `G0-default`: **4/7** (3 timeouts at 45 s), p50 43.34 s / p95 45.15 s, expected terms **5/42**. A follow-up probe with a 120 s timeout measured the three as 44.2 s, 54.6 s and 68.7 s: two are clearly over the 45 s budget and one sits at its boundary, so this is budget exhaustion under the provider-default thinking, not a stall.
 
 ## Four real problems exposed
 
@@ -103,14 +103,18 @@ the reasoning budget, not the request construction, is what fails there.
    launcher...`, and the same happened after `</a>`. Chinese carries no spaces,
    so a per-segment English answer can run words together across an opaque
    placeholder. `ProtectedText` now restores one space at a boundary when the
-   adjacent English text needs it, and never before punctuation (`</b>.`,
-   `</a>,`) or after an opening bracket. The structure bytes are still never
-   interpreted.
+   adjacent English text needs it (an ASCII word character, or an English
+   closing bracket, before an ASCII word start), and never before punctuation,
+   after CJK text or after an opening bracket. The structure bytes are still
+   never interpreted.
 3. **`en->zh` at the provider's default thinking was over budget.**
    `G0-default` left `en->zh` at `omit` (the provider default, high-effort
    thinking): it timed out on 3 of 7 long manuscripts at 45 s with a p50 of
    43.3 s, and a follow-up 120 s probe measured those three at 44.2 s, 54.6 s
-   and 68.7 s. The same request construction with thinking `disabled`
+   and 68.7 s. `G4-off` differs from `G0-default` in more than thinking (it
+   also uses soft references and post-verify repair), so this pair does not
+   isolate one factor; the probe is the direct evidence that the thinking cost
+   is what crossed the budget. With thinking `disabled`
    (`G4-off`) finished 7/7 with all 42/42 terms at a 4.0 s p50. The `en->zh`
    default is now `disabled`, matching `zh->en`; `omit`, `low`, `high` and
    `auto` remain explicit opt-ins.
@@ -147,9 +151,12 @@ instruction-carrying prompt can pass it; the compression it was meant to force
 already happened (`10,575` against `19,312` prompt tokens, `-45%`, in the
 48-sample run). The gates that decide now are the measured ones: official-term
 coverage, `review-v2` accuracy, structure/HTML integrity, success rate and
-latency at a matched thinking setting. On these two corpora `G4-off` is the
-best or tied-best WuwaTerm arm on every one of them, and it is the only arm
-that is complete on both sets with full term coverage.
+latency at a matched thinking setting. On these two corpora `G4-off` has the
+highest official-term coverage and the best or tied overall quality among the
+complete arms; it is the only arm complete on both sets with full term
+coverage. Its channel structure rate (`15/16`) and `review-v2` (`98.00%`) are
+marginally below `G0`/`G3-low` (`16/16`, `98.08%`) because of the one
+duplicated numeric qualifier, which the repair correctly refused to keep.
 
 ## Reproducibility and data handling
 

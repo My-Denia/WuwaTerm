@@ -818,3 +818,33 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
         fallback_text="你好世界",
     )
     assert auto_key != forced_key
+
+
+def test_g4_policy_switches_isolate_en_zh_cache_keys_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch, api_key="sk-secret-one")
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    hard = SentenceTranslator(db_path)
+    soft = SentenceTranslator(
+        db_path, en_zh_soft_all=True, post_verify_repair=True
+    )
+
+    def key(translator: SentenceTranslator, to_chinese: bool) -> str:
+        return build_translation_cache_key(
+            translator,
+            request_kind="plain",
+            to_chinese=to_chinese,
+            retrieval_mode="auto",
+            include_prompt_references=False,
+            source_text="Echo joins the team.",
+            prepared_text="Echo joins the team.",
+            context=None,
+        )
+
+    # The G4 switches change the en->zh prompt and corrective behaviour, so a
+    # G4 answer and a rolled-back one must not share a cache entry...
+    assert key(soft, True) != key(hard, True)
+    # ...while zh->en never reads them and keeps its existing key.
+    assert key(soft, False) == key(hard, False)
