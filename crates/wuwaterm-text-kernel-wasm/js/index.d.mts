@@ -1,5 +1,6 @@
 export const SEGMENTATION_VERSION: "segmentation-v1";
 export const GAP_SEGMENTATION_VERSION: "segmentation-v1-gaps";
+export const STRUCTURE_CHECK_VERSION: "structure-check-v1";
 export const SEGMENT_LIMIT: number;
 
 export type SegmentationVersion = "segmentation-v1" | "segmentation-v1-gaps";
@@ -94,6 +95,68 @@ export interface CoordinateOptions {
   includeUtf16?: boolean;
 }
 
+export type StructureCheckName =
+  | "empty_target"
+  | "numbers"
+  | "placeholders"
+  | "paragraphs";
+
+export type StructureRuleId =
+  | "empty_target"
+  | "paragraph_count_mismatch"
+  | "line_count_mismatch"
+  | "placeholder_missing"
+  | "placeholder_unexpected"
+  | "tag_unbalanced"
+  | "number_missing"
+  | "number_unexpected";
+
+export interface StructureBatchSegmentInput {
+  segment_id?: string | null;
+  source: string;
+  target: string;
+}
+
+export interface StructureSpan {
+  start: number;
+  end: number;
+  text: string;
+  utf16_start?: number;
+  utf16_end?: number;
+}
+
+export interface StructureFinding {
+  rule_id: StructureRuleId;
+  source_span: StructureSpan | null;
+  target_span: StructureSpan | null;
+}
+
+export interface StructureLayout {
+  source_paragraphs: number;
+  target_paragraphs: number;
+  source_lines: number;
+  target_lines: number;
+}
+
+export interface StructureSegmentResult {
+  index: number;
+  segment_id: string | null;
+  findings: StructureFinding[];
+  omitted_findings: number;
+  layout: StructureLayout;
+}
+
+export interface StructureBatchResult {
+  check_version: "structure-check-v1";
+  checks: StructureCheckName[];
+  segments: StructureSegmentResult[];
+}
+
+export interface StructureBatchOptions {
+  maxFindings?: number | null;
+  includeUtf16?: boolean;
+}
+
 export class TermAutomatonHandle {
   readonly patternCount: number;
   readonly stateCount: number;
@@ -125,6 +188,10 @@ export class WuwaTermTextKernel {
   scalarToUtf16(text: string, scalar: number): number;
   utf16ToScalar(text: string, utf16: number): number;
   coordinateMaps(text: string): CoordinateMaps;
+  checkStructureBatch(
+    segments: StructureBatchSegmentInput[],
+    options?: StructureBatchOptions,
+  ): StructureBatchResult;
 }
 
 export function loadKernel(

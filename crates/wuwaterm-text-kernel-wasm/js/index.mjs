@@ -8,6 +8,7 @@ const decoder = new TextDecoder("utf-8");
 
 export const SEGMENTATION_VERSION = "segmentation-v1";
 export const GAP_SEGMENTATION_VERSION = "segmentation-v1-gaps";
+export const STRUCTURE_CHECK_VERSION = "structure-check-v1";
 export const SEGMENT_LIMIT = 1800;
 
 export class WuwaTermKernelError extends Error {
@@ -213,6 +214,24 @@ export class WuwaTermTextKernel {
 
   coordinateMaps(text) {
     return this._callJson("wasm_coordinate_maps", { text });
+  }
+
+  /**
+   * Run deterministic Layer 1 structure checks (`structure-check-v1`) on a batch
+   * of paired segments in one WASM call.
+   *
+   * @param {Array<{ segment_id?: string | null, source: string, target: string }>} segments
+   * @param {{ maxFindings?: number | null, includeUtf16?: boolean }} [options]
+   */
+  checkStructureBatch(segments, options = {}) {
+    const payload = {
+      segments,
+      include_utf16: Boolean(options.includeUtf16),
+    };
+    if (options.maxFindings !== undefined && options.maxFindings !== null) {
+      payload.max_findings = options.maxFindings;
+    }
+    return this._callJson("wasm_check_structure_batch", payload);
   }
 }
 

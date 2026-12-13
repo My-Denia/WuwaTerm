@@ -16,9 +16,11 @@ from dataclasses import dataclass, replace
 from decimal import Context, Decimal, InvalidOperation
 import re
 import statistics
+from types import ModuleType
 from typing import Literal
 import unicodedata
 
+from . import native_gate as _native_gate
 from .text_spans import WHITESPACE, paragraph_ranges, segment_core
 
 # Absorbing one line into another and giving a third away as two leaves the
@@ -1469,13 +1471,170 @@ def _number_masked(text: str, markup: Sequence[_Token]) -> list[tuple[int, int]]
     ]
 
 
-def check_segment_structure(source: str, target: str) -> SegmentStructureReport:
-    """Layer 1 deterministic checks for one paired segment (structure-check-v1).
+_STRUCTURE_CAT_TO_CODE = {"Cf": 1, "Nd": 2, "No": 3, "Nl": 4}
+_configured_structure_mods: set[int] = set()
 
-    A blank source has nothing to compare and yields no finding. A blank
-    target for a non-blank source yields only ``empty_target``: every other
-    check would restate it.
-    """
+
+def _runtime_unicode_version() -> tuple[int, ...]:
+    return tuple(int(part) for part in unicodedata.unidata_version.split("."))
+
+
+def _configure_native_structure_unicode(mod: ModuleType) -> None:
+    """Install the running Python's category, word-char, and NFKC deltas once."""
+    mod_id = id(mod)
+    if mod_id in _configured_structure_mods:
+        return
+    configure = getattr(mod, "set_structure_unicode_overrides", None)
+    ranges_fn = getattr(mod, "structure_unicode_ranges", None)
+    nfkc_fn = getattr(mod, "structure_nfkc_non_identity", None)
+    rust_ver = getattr(mod, "STRUCTURE_UNICODE_VERSION", None)
+    rust_nfkc_ver = getattr(mod, "STRUCTURE_NFKC_UNICODE_VERSION", None)
+    if (
+        not callable(configure)
+        or not callable(ranges_fn)
+        or not callable(nfkc_fn)
+        or not isinstance(rust_ver, tuple)
+        or not isinstance(rust_nfkc_ver, tuple)
+    ):
+        _configured_structure_mods.add(mod_id)
+        return
+    runtime_ver = _runtime_unicode_version()
+    rust_ver_tuple = tuple(int(part) for part in rust_ver)
+    rust_nfkc_tuple = tuple(int(part) for part in rust_nfkc_ver)
+    if runtime_ver == rust_ver_tuple and runtime_ver == rust_nfkc_tuple:
+        _configured_structure_mods.add(mod_id)
+        return
+
+    category_overrides: list[tuple[int, int]] = []
+    extra_nd_digits: list[tuple[int, int]] = []
+    numeric_overrides: list[tuple[int, str | None]] = []
+    word_extra: list[tuple[int, int]] = []
+    word_removed: list[tuple[int, int]] = []
+    nfkc_overrides: list[tuple[int, str]] = []
+
+    if runtime_ver != rust_ver_tuple:
+        cf_ranges, nd_ranges, no_ranges, nl_ranges, word_ranges = ranges_fn()
+        builtin_map: dict[int, int] = {}
+        for code, ranges in (
+            (1, cf_ranges),
+            (2, nd_ranges),
+            (3, no_ranges),
+            (4, nl_ranges),
+        ):
+            for lo, hi in ranges:
+                for cp in range(int(lo), int(hi) + 1):
+                    builtin_map[cp] = code
+        if runtime_ver < rust_ver_tuple:
+            for cp, rust_code in builtin_map.items():
+                ch = chr(cp)
+                py_code = _STRUCTURE_CAT_TO_CODE.get(unicodedata.category(ch), 0)
+                if py_code != rust_code:
+                    category_overrides.append((cp, py_code))
+                    if rust_code in (3, 4) and py_code == 0:
+                        numeric_overrides.append((cp, None))
+            removed_word_cps: list[int] = []
+            for lo, hi in word_ranges:
+                lo_i, hi_i = int(lo), int(hi)
+                if hi_i < 0x80:
+                    continue
+                for cp in range(max(lo_i, 0x80), hi_i + 1):
+                    if not chr(cp).isalnum():
+                        removed_word_cps.append(cp)
+            word_removed = _native_gate.compress_ranges(removed_word_cps)
+        else:
+            builtin_word = {
+                cp
+                for lo, hi in word_ranges
+                for cp in range(int(lo), int(hi) + 1)
+            }
+            extra_word_cps: list[int] = []
+            removed_word_cps = []
+            for cp in range(0x110000):
+                if 0xD800 <= cp <= 0xDFFF:
+                    continue
+                ch = chr(cp)
+                py_code = _STRUCTURE_CAT_TO_CODE.get(unicodedata.category(ch), 0)
+                rust_code = builtin_map.get(cp, 0)
+                if py_code != rust_code:
+                    category_overrides.append((cp, py_code))
+                    if py_code == 2:
+                        extra_nd_digits.append((cp, unicodedata.decimal(ch)))
+                    elif py_code in (3, 4):
+                        num = unicodedata.numeric(ch, None)
+                        numeric_overrides.append(
+                            (cp, None if num is None else _canonical(num))
+                        )
+                if cp >= 0x80:
+                    py_w = ch.isalnum()
+                    rs_w = cp in builtin_word
+                    if py_w and not rs_w:
+                        extra_word_cps.append(cp)
+                    elif rs_w and not py_w:
+                        removed_word_cps.append(cp)
+            word_extra = _native_gate.compress_ranges(extra_word_cps)
+            word_removed = _native_gate.compress_ranges(removed_word_cps)
+
+    if runtime_ver != rust_nfkc_tuple:
+        rust_nfkc = nfkc_fn()
+        if runtime_ver < rust_nfkc_tuple:
+            for cp, rust_folded in rust_nfkc:
+                cp_i = int(cp)
+                py_folded = unicodedata.normalize("NFKC", chr(cp_i))
+                if py_folded != rust_folded:
+                    nfkc_overrides.append((cp_i, py_folded))
+        else:
+            rust_nfkc_map = {int(cp): str(val) for cp, val in rust_nfkc}
+            for cp in range(0x80, 0x110000):
+                if (0xD800 <= cp <= 0xDFFF) or (0xAC00 <= cp <= 0xD7A3):
+                    continue
+                ch = chr(cp)
+                py_folded = unicodedata.normalize("NFKC", ch)
+                if py_folded != rust_nfkc_map.get(cp, ch):
+                    nfkc_overrides.append((cp, py_folded))
+
+    configure(
+        category_overrides,
+        extra_nd_digits,
+        numeric_overrides,
+        word_extra,
+        word_removed,
+        nfkc_overrides,
+    )
+    _configured_structure_mods.add(mod_id)
+
+
+def _load_structure_native_module(*, prefer_native: bool) -> ModuleType | None:
+    if not prefer_native:
+        return None
+    mod = _native_gate.load_digit_safe_native_module(prefer_native=True)
+    if mod is None or not callable(getattr(mod, "check_segment_structure", None)):
+        return None
+    _configure_native_structure_unicode(mod)
+    return mod
+
+
+def _materialize_structure_report(
+    raw: tuple[
+        Sequence[
+            tuple[str, tuple[int, int, str] | None, tuple[int, int, str] | None]
+        ],
+        tuple[int, int, int, int],
+    ],
+) -> SegmentStructureReport:
+    raw_findings, raw_layout = raw
+    findings = tuple(
+        StructureFinding(
+            rule_id=rule_id,
+            source_span=None if src is None else StructureSpan(*src),
+            target_span=None if tgt is None else StructureSpan(*tgt),
+        )
+        for rule_id, src, tgt in raw_findings
+    )
+    return SegmentStructureReport(findings=findings, layout=StructureLayout(*raw_layout))
+
+
+def check_segment_structure_python(source: str, target: str) -> SegmentStructureReport:
+    """Pure-Python Layer 1 deterministic checks for one paired segment."""
     layout = _layout(source, target)
     if is_blank(source):
         return SegmentStructureReport(findings=(), layout=layout)
@@ -1500,3 +1659,35 @@ def check_segment_structure(source: str, target: str) -> SegmentStructureReport:
     return SegmentStructureReport(
         findings=tuple(sorted(findings, key=_finding_order)), layout=layout
     )
+
+
+def check_segment_structure(
+    source: str, target: str, *, prefer_native: bool = True
+) -> SegmentStructureReport:
+    """Layer 1 deterministic checks for one paired segment (structure-check-v1).
+
+    A blank source has nothing to compare and yields no finding. A blank
+    target for a non-blank source yields only ``empty_target``: every other
+    check would restate it. Delegates to the optional Rust kernel when loaded
+    and enabled, falling back transparently to pure Python otherwise.
+    """
+    mod = _load_structure_native_module(prefer_native=prefer_native)
+    if mod is not None:
+        return _materialize_structure_report(mod.check_segment_structure(source, target))
+    return check_segment_structure_python(source, target)
+
+
+def check_segments_batch(
+    segments: Sequence[tuple[str, str]], *, prefer_native: bool = True
+) -> list[SegmentStructureReport]:
+    """Batch Layer 1 structure checks in one FFI call when the Rust kernel is active."""
+    if not segments:
+        return []
+    mod = _load_structure_native_module(prefer_native=prefer_native)
+    batch_fn = getattr(mod, "check_segments_batch", None) if mod is not None else None
+    if callable(batch_fn):
+        raw_reports = batch_fn(list(segments))
+        return [_materialize_structure_report(raw) for raw in raw_reports]
+    return [
+        check_segment_structure_python(source, target) for source, target in segments
+    ]

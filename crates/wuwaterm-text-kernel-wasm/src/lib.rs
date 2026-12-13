@@ -18,6 +18,9 @@ use wuwaterm_text_kernel::segmentation::{
     AlignmentItem, AlignmentSpan, SEGMENT_LIMIT, SegmentPair, pair_segments,
     pair_segments_with_gaps, segment_text,
 };
+use wuwaterm_text_kernel::structure_check::{
+    STRUCTURE_CHECK_VERSION, STRUCTURE_CHECKS, StructureSpan, check_segments_batch,
+};
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, paragraph_ranges,
     review_sentence_ranges_v2, scalar_len, scalar_to_utf16, segment_core, sentence_ranges,
@@ -586,6 +589,133 @@ pub fn handle_coordinate_maps_json(input: &str) -> Result<String, String> {
     serde_json::to_string(&resp).map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+struct StructureBatchItemReq {
+    #[serde(default)]
+    segment_id: Option<String>,
+    source: String,
+    target: String,
+}
+
+#[derive(Deserialize)]
+struct CheckStructureBatchReq {
+    segments: Vec<StructureBatchItemReq>,
+    #[serde(default)]
+    max_findings: Option<usize>,
+    #[serde(default)]
+    include_utf16: bool,
+}
+
+#[derive(Serialize)]
+struct StructureSpanDto {
+    start: usize,
+    end: usize,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    utf16_start: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    utf16_end: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct StructureFindingDto {
+    rule_id: &'static str,
+    source_span: Option<StructureSpanDto>,
+    target_span: Option<StructureSpanDto>,
+}
+
+#[derive(Serialize)]
+struct StructureLayoutDto {
+    source_paragraphs: usize,
+    target_paragraphs: usize,
+    source_lines: usize,
+    target_lines: usize,
+}
+
+#[derive(Serialize)]
+struct StructureSegmentResultDto {
+    index: usize,
+    segment_id: Option<String>,
+    findings: Vec<StructureFindingDto>,
+    omitted_findings: usize,
+    layout: StructureLayoutDto,
+}
+
+#[derive(Serialize)]
+struct CheckStructureBatchResp {
+    check_version: &'static str,
+    checks: &'static [&'static str],
+    segments: Vec<StructureSegmentResultDto>,
+}
+
+fn format_structure_span_dto(
+    span: StructureSpan,
+    u16_map: Option<&[usize]>,
+) -> StructureSpanDto {
+    StructureSpanDto {
+        utf16_start: u16_map.map(|m| m[span.start]),
+        utf16_end: u16_map.map(|m| m[span.end]),
+        start: span.start,
+        end: span.end,
+        text: span.text,
+    }
+}
+
+pub fn handle_check_structure_batch_json(input: &str) -> Result<String, String> {
+    let req: CheckStructureBatchReq = serde_json::from_str(input).map_err(|e| e.to_string())?;
+    let reports = {
+        let pairs: Vec<(&str, &str)> = req
+            .segments
+            .iter()
+            .map(|item| (item.source.as_str(), item.target.as_str()))
+            .collect();
+        check_segments_batch(&pairs)
+    };
+    let mut results = Vec::with_capacity(reports.len());
+    for (index, (item, report)) in req.segments.into_iter().zip(reports).enumerate() {
+        let total_findings = report.findings.len();
+        let keep_len = req
+            .max_findings
+            .map_or(total_findings, |cap| total_findings.min(cap));
+        let omitted_findings = total_findings - keep_len;
+        let kept: Vec<_> = report.findings.into_iter().take(keep_len).collect();
+        let src_u16 = (req.include_utf16 && kept.iter().any(|f| f.source_span.is_some()))
+            .then(|| build_scalar_to_utf16_map(&item.source));
+        let tgt_u16 = (req.include_utf16 && kept.iter().any(|f| f.target_span.is_some()))
+            .then(|| build_scalar_to_utf16_map(&item.target));
+        let findings = kept
+            .into_iter()
+            .map(|f| StructureFindingDto {
+                rule_id: f.rule_id,
+                source_span: f
+                    .source_span
+                    .map(|s| format_structure_span_dto(s, src_u16.as_deref())),
+                target_span: f
+                    .target_span
+                    .map(|s| format_structure_span_dto(s, tgt_u16.as_deref())),
+            })
+            .collect();
+        results.push(StructureSegmentResultDto {
+            index,
+            segment_id: item.segment_id,
+            findings,
+            omitted_findings,
+            layout: StructureLayoutDto {
+                source_paragraphs: report.layout.source_paragraphs,
+                target_paragraphs: report.layout.target_paragraphs,
+                source_lines: report.layout.source_lines,
+                target_lines: report.layout.target_lines,
+            },
+        });
+    }
+    let resp = CheckStructureBatchResp {
+        check_version: STRUCTURE_CHECK_VERSION,
+        checks: STRUCTURE_CHECKS,
+        segments: results,
+    };
+    serde_json::to_string(&resp).map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Exported WASM Entrypoints
 // ---------------------------------------------------------------------------
@@ -646,6 +776,11 @@ pub unsafe extern "C" fn wasm_utf16_to_scalar(ptr: *const u8, len: usize) -> u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_coordinate_maps(ptr: *const u8, len: usize) -> u32 {
     unsafe { dispatch_json(ptr, len, handle_coordinate_maps_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_check_structure_batch(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_check_structure_batch_json) }
 }
 
 /// Build a reusable Aho–Corasick automaton in WASM memory.
@@ -870,5 +1005,47 @@ mod tests {
         assert_eq!(pairs[0]["status"], "ready");
         assert_eq!(pairs[0]["source"]["utf16_core_end"], 4);
         assert_eq!(pairs[1]["status"], "untranslated");
+    }
+
+    #[test]
+    fn json_check_structure_batch_handles_facets_utf16_and_truncation() {
+        let out = handle_check_structure_batch_json(
+            r#"{
+                "segments": [
+                    {"segment_id": "s1", "source": "🌊暴击率 +20%", "target": "🌊CRIT Rate −20%"},
+                    {"source": "获得1.5万星声", "target": "Obtain 15,000 Astrite"},
+                    {"segment_id": "s3", "source": "1 2 3", "target": "none"}
+                ],
+                "max_findings": 2,
+                "include_utf16": true
+            }"#,
+        )
+        .expect("structure batch ok");
+        let parsed: Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["check_version"], "structure-check-v1");
+        let segs = parsed["segments"].as_array().expect("segments array");
+        assert_eq!(segs.len(), 3);
+
+        // Segment 0: astral prefix 🌊 shifts UTF-16 by +1 over scalar offset
+        assert_eq!(segs[0]["segment_id"], "s1");
+        assert_eq!(segs[0]["omitted_findings"], 0);
+        let f0 = segs[0]["findings"].as_array().expect("findings");
+        assert_eq!(f0.len(), 2);
+        assert_eq!(f0[0]["rule_id"], "number_missing");
+        assert_eq!(f0[0]["source_span"]["text"], "+20%");
+        assert_eq!(f0[0]["source_span"]["start"], 5);
+        assert_eq!(f0[0]["source_span"]["utf16_start"], 6);
+        assert!(f0[0]["target_span"].is_null());
+        assert_eq!(f0[1]["rule_id"], "number_unexpected");
+        assert_eq!(f0[1]["target_span"]["text"], "−20%");
+        assert!(f0[1]["source_span"].is_null());
+
+        // Segment 1: exact arbitrary-precision decimal 1.5万 == 15,000
+        assert!(segs[1]["segment_id"].is_null());
+        assert_eq!(segs[1]["findings"].as_array().unwrap().len(), 0);
+
+        // Segment 2: max_findings=2 truncates 3 missing numbers to 2 + omitted_findings=1
+        assert_eq!(segs[2]["findings"].as_array().unwrap().len(), 2);
+        assert_eq!(segs[2]["omitted_findings"], 1);
     }
 }
