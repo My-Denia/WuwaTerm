@@ -467,7 +467,36 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - name: Build WASM release module
         working-directory: crates
-        run: cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
+        run: |
+          set -euo pipefail
+          # Same remap as rust-text-kernel.yml: the shipped module must not
+          # embed the runner's home, Cargo registry or workspace paths.
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTFLAGS="--remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${HOME}=/home ${RUSTFLAGS:-}"
+          export RUSTFLAGS
+          cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
+      - name: Assert the WASM module embeds no private build paths
+        run: |
+          set -euo pipefail
+          wasm=crates/target/wasm32-unknown-unknown/release/wuwaterm_text_kernel_wasm.wasm
+          python3 -c '
+          import os
+          import sys
+          from pathlib import Path
+
+          data = Path(sys.argv[1]).read_bytes()
+          home = os.environ["HOME"].rstrip("/")
+          needles = sorted({
+              "/home/runner",
+              home,
+              os.environ.get("CARGO_HOME") or home + "/.cargo",
+              os.environ["GITHUB_WORKSPACE"].rstrip("/"),
+          })
+          hits = [needle for needle in needles if needle and needle.encode() in data]
+          if hits:
+              raise SystemExit(f"{sys.argv[1]} embeds private build paths: {hits}")
+          print(f"{sys.argv[1]}: {len(data)} bytes, no private build paths")
+          ' "$wasm"
       - name: Verify WASM contracts in Node.js
         run: node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs
       - name: Package the versioned wasm bundle

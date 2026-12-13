@@ -80,7 +80,41 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
       - name: Build WASM release module
         working-directory: crates
-        run: cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
+        run: |
+          set -euo pipefail
+          # Strip the runner's own build paths from the shipped module (the
+          # Web self-host packaging rejects a payload that embeds them).
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTFLAGS="--remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${HOME}=/home ${RUSTFLAGS:-}"
+          export RUSTFLAGS
+          cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
+      - name: Assert the WASM module embeds no private build paths
+        run: |
+          set -euo pipefail
+          wasm=crates/target/wasm32-unknown-unknown/release/wuwaterm_text_kernel_wasm.wasm
+          python3 -c '
+          import os
+          import sys
+          from pathlib import Path
+
+          data = Path(sys.argv[1]).read_bytes()
+          home = os.environ["HOME"].rstrip("/")
+          needles = sorted({
+              "/home/runner",
+              home,
+              os.environ.get("CARGO_HOME") or home + "/.cargo",
+              os.environ["GITHUB_WORKSPACE"].rstrip("/"),
+          })
+          hits = [needle for needle in needles if needle and needle.encode() in data]
+          if hits:
+              raise SystemExit(f"{sys.argv[1]} embeds private build paths: {hits}")
+          print(f"{sys.argv[1]}: {len(data)} bytes, no private build paths")
+          ' "$wasm"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasm-kernel-module
+          path: crates/target/wasm32-unknown-unknown/release/wuwaterm_text_kernel_wasm.wasm
+          if-no-files-found: error
       - name: Verify contracts/segmentation-v1.json (40/40), gap pairing, scanTerms, and UTF-16 parity in Node.js
         run: node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs
 
