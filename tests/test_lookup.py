@@ -309,3 +309,60 @@ def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_
         assert "外部新增词" not in inflight.exact_index
     finally:
         service.close()
+
+
+def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
+    """The pre-indexed one-character subset equals the scan and never leaks."""
+    db_path = tmp_path / "single-char-index.db"
+    with connect(db_path) as conn:
+        initialize(conn)
+        insert_records(
+            conn,
+            [
+                TermRecord("resonator", "RoleInfo.json", "1", "R1", "椿", "Camellya"),
+                TermRecord("resonator", "RoleInfo.json", "2", "R2", "心", "Hsin"),
+                TermRecord("item", "Item.json", "3", "I3", "声骸", "Echo"),
+            ],
+        )
+        conn.commit()
+
+    def expected(lockable):
+        return tuple(
+            (source, official)
+            for source, official in lockable
+            if len(source) == 1 and "\u3400" <= source <= "\u9fff"
+        )
+
+    service = TermService(db_path)
+    try:
+        inflight = service.snapshot()
+        first = inflight.lockable_snapshot().eligible_lockable
+        assert first.single_char_sources == expected(first)
+        assert {source for source, _official in first.single_char_sources} == {
+            "椿",
+            "心",
+        }
+
+        with connect(db_path) as writer:
+            insert_records(
+                writer,
+                [
+                    TermRecord(
+                        "resonator", "RoleInfo.json", "4", "R4", "守", "Shorekeeper"
+                    )
+                ],
+            )
+            writer.commit()
+
+        updated = service.snapshot()
+        assert updated is not inflight
+        second = updated.lockable_snapshot().eligible_lockable
+        assert second.single_char_sources == expected(second)
+        assert "守" in {source for source, _official in second.single_char_sources}
+        # The held snapshot keeps the index of its own dictionary revision.
+        assert (
+            inflight.lockable_snapshot().eligible_lockable.single_char_sources
+            == first.single_char_sources
+        )
+    finally:
+        service.close()

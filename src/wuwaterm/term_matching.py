@@ -7,6 +7,7 @@ admissible NFKC and middle-dot spellings of a dictionary surface.
 
 from __future__ import annotations
 
+import bisect
 import re
 import threading
 import unicodedata
@@ -40,6 +41,33 @@ class TermSpan:
     source: str
     official: tuple[str, str]
     order: int
+
+
+class OccupiedSpans:
+    """Accepted spans kept sorted, so an overlap test is one binary search.
+
+    Spans are accepted in priority order and never overlap each other, so the
+    accepted set stays disjoint. A candidate only has to be compared with the
+    neighbours of its position in that order; the linear scan of every taken
+    span is what made selection quadratic in the number of hits.
+    """
+
+    __slots__ = ("_spans", "_starts")
+
+    def __init__(self) -> None:
+        self._spans: list[tuple[int, int]] = []
+        self._starts: list[int] = []
+
+    def conflicts(self, start: int, end: int) -> bool:
+        position = bisect.bisect_left(self._starts, start)
+        if position and self._spans[position - 1][1] > start:
+            return True
+        return position < len(self._spans) and self._spans[position][0] < end
+
+    def add(self, start: int, end: int) -> None:
+        position = bisect.bisect_left(self._starts, start)
+        self._starts.insert(position, start)
+        self._spans.insert(position, (start, end))
 
 
 def is_cjk_character(char: str) -> bool:
@@ -768,7 +796,7 @@ class TermSpanMatcher:
         # coverage. Equal-length overlaps follow dictionary iteration order,
         # then start position, then source text.
         selected: list[TermSpan] = []
-        occupied: list[tuple[int, int]] = []
+        occupied = OccupiedSpans()
         for span in sorted(
             spans,
             key=lambda item: (
@@ -778,10 +806,10 @@ class TermSpanMatcher:
                 item.source,
             ),
         ):
-            if any(span.start < end and start < span.end for start, end in occupied):
+            if occupied.conflicts(span.start, span.end):
                 continue
             selected.append(span)
-            occupied.append((span.start, span.end))
+            occupied.add(span.start, span.end)
 
         selected.sort(key=lambda item: item.start)
         return selected
