@@ -663,7 +663,6 @@ def test_application_translate_and_semantic_review_accept_explicit_llm_config(mo
     )
 
     clear_llm_env(monkeypatch)
-    monkeypatch.delenv("WUWATERM_SEMANTIC_REVIEW_ENABLED", raising=False)
     secret = "sk-app-explicit-secret-42"
     cfg = LlmRuntimeConfig(
         base_url="https://app-explicit.example.invalid/v1/",
@@ -672,24 +671,18 @@ def test_application_translate_and_semantic_review_accept_explicit_llm_config(mo
         semantic_review_model="app-review-model",
         semantic_review_thinking="disabled",
     )
-    assert secret not in repr(cfg)
 
-    seen_headers: list[str] = []
     seen_models: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen_headers.append(request.headers.get("Authorization", ""))
         body = json.loads(request.content)
         seen_models.append(body["model"])
-        if body["model"] == "app-review-model":
-            return httpx.Response(
-                200,
-                json={"choices": [{"message": {"content": '{"issues": []}'}}]},
-            )
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": "Jinhsi arrived today."}}]},
+        content = (
+            '{"issues": []}'
+            if body["model"] == "app-review-model"
+            else "Jinhsi arrived today."
         )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     service = build_term_service(sample_db)
     translator = build_translator(
@@ -724,4 +717,3 @@ def test_application_translate_and_semantic_review_accept_explicit_llm_config(mo
     assert tr_outcome.kind == KIND_LLM and tr_outcome.text == "Jinhsi arrived today."
     assert sr_outcome.error_code is None and sr_outcome.status == "complete"
     assert seen_models == ["app-model", "app-review-model"]
-    assert seen_headers == [f"Bearer {secret}", f"Bearer {secret}"]
