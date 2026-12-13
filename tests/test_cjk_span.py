@@ -28,9 +28,11 @@ from wuwaterm.cjk_span import (
     _SINGLE_NAME_COMPOUNDS,
     _SINGLE_NAME_HONORIFICS,
     _SINGLE_NAME_PARTICLES,
-    _WORDS,
+    _load_words_text,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
+    is_ordinary_cjk_word,
+    native_lexicon_gate,
     single_character_compound_at,
     single_character_name_context_ok,
     single_character_name_mention_at,
@@ -81,19 +83,20 @@ CASES = (
 
 
 def test_lexicon_is_the_pinned_jieba_slice():
+    words = _load_words_text().splitlines()
     assert MAX_WORD_LEN == 8
-    assert len(_WORDS) == LEXICON_COUNT == 66315
+    assert len(words) == LEXICON_COUNT == 66315
     assert JIEBA_COMMIT == "67fa2e36e72f69d9134b8a1037b83fbb070b9775"
     assert LEXICON_FILTER == "U+3400-U+9FFF; length 2-8; frequency >= 24"
-    assert "安可" not in _WORDS
+    assert is_ordinary_cjk_word("安可") is False
     for word in REQUIRED_WORDS:
-        assert word in _WORDS
+        assert is_ordinary_cjk_word(word) is True
     payload = json.dumps(
         [
             "wuwaterm-cjk-matcher-v15",
             JIEBA_COMMIT,
             LEXICON_FILTER,
-            sorted(_WORDS),
+            sorted(words),
             sorted(_SINGLE_NAME_COMPOUNDS),
             sorted(_EVERYDAY_STANDALONE_CHARS),
             sorted(_SINGLE_NAME_HONORIFICS),
@@ -113,16 +116,22 @@ def test_both_edges_are_required(text, term, veto):
 
 
 def test_words_longer_than_the_window_do_not_veto(monkeypatch):
-    monkeypatch.setattr("wuwaterm.cjk_span._NATIVE_GATE", None)
-    monkeypatch.setattr("wuwaterm.cjk_span._NATIVE_GATE_TRIED", True)
+    from wuwaterm import native_kernel
+
     long_text = "甲乙丙丁戊己庚辛壬癸"
     assert len(long_text) > MAX_WORD_LEN
-    monkeypatch.setattr("wuwaterm.cjk_span._WORDS", frozenset({long_text}))
+    monkeypatch.setattr(
+        "wuwaterm.cjk_span._NATIVE_GATE",
+        native_kernel.build_lexicon_gate(long_text),
+    )
     assert crosses_cjk_word_boundary(long_text, 4, 6) is False
 
     covered = "甲乙丙丁戊己庚辛"
     assert len(covered) == MAX_WORD_LEN
-    monkeypatch.setattr("wuwaterm.cjk_span._WORDS", frozenset({covered}))
+    monkeypatch.setattr(
+        "wuwaterm.cjk_span._NATIVE_GATE",
+        native_kernel.build_lexicon_gate(covered),
+    )
     assert crosses_cjk_word_boundary(covered, 3, 5) is True
 
 
@@ -320,21 +329,21 @@ def test_external_lexicon_file_and_matcher_revision_consistency():
     assert len(lines) == LEXICON_COUNT == 66315
     assert all(line and line == line.strip() for line in lines)
     assert lines == sorted(lines)
-    assert frozenset(lines) == _WORDS
+    assert native_lexicon_gate().word_count() == LEXICON_COUNT
 
 
 def test_lexicon_is_loaded_lazily_on_first_use():
     script = """
 import wuwaterm.cjk_span as cjk_span
 
-assert "_WORDS" not in cjk_span.__dict__
+assert cjk_span._NATIVE_GATE is None
 assert cjk_span.MATCHER_REVISION == "0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca"
+assert cjk_span._NATIVE_GATE is None
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
-assert "_WORDS" in cjk_span.__dict__
-assert len(cjk_span._WORDS) == cjk_span.LEXICON_COUNT
+assert cjk_span._NATIVE_GATE is not None
+assert cjk_span._NATIVE_GATE.word_count() == cjk_span.LEXICON_COUNT
 """
     env = os.environ.copy()
-    env["WUWATERM_DISABLE_NATIVE_KERNEL"] = "1"
     env["PYTHONPATH"] = f"{ROOT / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -348,30 +357,30 @@ assert len(cjk_span._WORDS) == cjk_span.LEXICON_COUNT
     assert result.returncode == 0, result.stderr
 
 
-def test_concurrent_first_load_initializes_words_once(monkeypatch):
+def test_concurrent_first_load_initializes_gate_once(monkeypatch):
     import wuwaterm.cjk_span as cjk_span
 
-    real_load = cjk_span._load_words
+    real_load = cjk_span._load_words_text
     load_calls = 0
-    monkeypatch.delitem(cjk_span.__dict__, "_WORDS", raising=False)
+    monkeypatch.setattr(cjk_span, "_NATIVE_GATE", None)
 
-    def slow_load() -> frozenset[str]:
+    def slow_load() -> str:
         nonlocal load_calls
         load_calls += 1
         time.sleep(0.02)
         return real_load()
 
-    monkeypatch.setattr(cjk_span, "_load_words", slow_load)
+    monkeypatch.setattr(cjk_span, "_load_words_text", slow_load)
 
     barrier = threading.Barrier(2)
-    results: list[tuple[bool, frozenset[str]]] = []
+    results: list[tuple[bool, object]] = []
     errors: list[BaseException] = []
 
     def worker() -> None:
         try:
             barrier.wait(timeout=5)
             matched = span_inside_known_word("音乐家使用变奏曲并入场。", 5, 7)
-            results.append((matched, cjk_span._WORDS))
+            results.append((matched, cjk_span.native_lexicon_gate()))
         except BaseException as exc:  # pragma: no cover - surfaced by assertion below
             errors.append(exc)
 
@@ -386,4 +395,4 @@ def test_concurrent_first_load_initializes_words_once(monkeypatch):
     assert load_calls == 1
     assert len(results) == 2
     assert results[0][0] is True and results[1][0] is True
-    assert results[0][1] is results[1][1] is cjk_span._WORDS
+    assert results[0][1] is results[1][1] is cjk_span._NATIVE_GATE

@@ -1,6 +1,6 @@
 # Shared Rust Text Kernel (`crates/` & `wuwaterm.native_kernel`)
 
-WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/README.md) alongside the Python façade [`src/wuwaterm/native_kernel.py`](../src/wuwaterm/native_kernel.py) and [`src/wuwaterm/native_gate.py`](../src/wuwaterm/native_gate.py).
+WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/README.md) alongside the thin Python bridge [`src/wuwaterm/native_kernel.py`](../src/wuwaterm/native_kernel.py).
 
 ## Why a Shared Pure-Algorithm Kernel
 
@@ -12,19 +12,18 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 - [`crates/wuwaterm-text-kernel-py/`](../crates/wuwaterm-text-kernel-py/): PyO3 extension building the `_wuwaterm_text_kernel` Python module (maturin builds the wheel; its `pyproject.toml` declares maturin as build backend with `features = ["extension-module"]` and `module-name = "_wuwaterm_text_kernel"`; the `extension-module` feature enables PyO3 `abi3-py311`, so one wheel covers Python 3.11-3.14).
 - [`crates/wuwaterm-text-kernel-wasm/`](../crates/wuwaterm-text-kernel-wasm/): `wasm32-unknown-unknown` `cdylib` plus a zero-bundler ESM wrapper ([`js/index.mjs`](../crates/wuwaterm-text-kernel-wasm/js/index.mjs)) and TypeScript definitions ([`js/index.d.mts`](../crates/wuwaterm-text-kernel-wasm/js/index.d.mts)) for Browser, Web Worker, and Node.js runtimes.
 
-## Python Integration (`wuwaterm.native_kernel` & `wuwaterm.native_gate`)
+## Python Integration (`wuwaterm.native_kernel`)
 
-`src/wuwaterm/native_kernel.py` and `src/wuwaterm/native_gate.py` bind Python to `_wuwaterm_text_kernel` (install a release `wuwaterm-text-kernel` `cp311-abi3` wheel or build locally with `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`):
+`src/wuwaterm/native_kernel.py` is the zero-internal-import leaf bridge binding Python to `_wuwaterm_text_kernel` (install a release `wuwaterm-text-kernel` `cp311-abi3` wheel or build locally with `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`):
 
-1. **Required native paths (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`), and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension or passing `prefer_native=False` raises a `RuntimeError` with install instructions; `WUWATERM_DISABLE_NATIVE_KERNEL=1` does not disable these retired paths. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
-2. **Remaining optional fallback paths:** `WUWATERM_DISABLE_NATIVE_KERNEL=1` currently applies only to the remaining optional pure-Python fallback paths (`TermScanner`, `cjk_span`, `term_matching`, and `review` gating/scanning). The `TermScanner` fallback is the shared [`term_matching.AhoCorasickAutomaton`](../src/wuwaterm/term_matching.py), not a second Aho-Corasick implementation.
-3. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
-4. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
+1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension or passing `prefer_native=False` raises a `RuntimeError` with install instructions. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
+2. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
+3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
 ## Wheel and Runtime Image
 
 - `deploy/Dockerfile` builds the PyO3 wheel in its own `kernel-build` stage on the same `python:3.11-slim` base via maturin (`WUWATERM_KERNEL_SOURCE_COMMIT` env var at compile time) and installs it into the runtime image. No entry point stages a wheel, and the runtime image never carries a Rust toolchain.
-- The wheel embeds the Core source commit (`SOURCE_COMMIT`). The probe step requires the extension to import and its commit to equal the image's `SOURCE_COMMIT`; `WUWATERM_DISABLE_NATIVE_KERNEL=1` is the explicit run-time rollback.
+- The wheel embeds the Core source commit (`SOURCE_COMMIT`). The probe step requires the extension to import and its commit to equal the image's `SOURCE_COMMIT`.
 - `scripts/build-delivery.sh` exports that wheel from the same Docker stage and seals it with the image, so `scripts/component_artifact.py` verifies every installed extension file against it.
 - A plain source or compose build may leave `SOURCE_COMMIT` at `unknown`; the extension still has to import and its embedded value must equal the image label. The production delivery passes the real SHA, and `deploy/vps-update.sh` / `scripts/runtime_update.py` verify the image revision against it.
 
@@ -39,10 +38,10 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 The Rust unit tests, the `wasm32-unknown-unknown` release build with its Node.js contracts, the maturin PyO3 delivery wheel build, and the consolidated native-contract and parity suite (`tests/test_native_parity.py`: `isspace`/`isdigit` scalar predicates, 40/40 segmentation contracts, gap pairing, FST gating, batch `select_spans_batch`, and `ReviewScanner`) execute on `ubuntu-latest` in [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml) on every pull request touching the kernel or its Python façades. The full 1,112,064-scalar traversal runs only on that workflow's Python 3.12 leg (the 3.11 leg runs the rest of the suite); the one-off `scripts/benchmark_rust_adoption.py` comparison script has been retired now that Rust adoption is finalized. Core CI (`.github/workflows/ci.yml`) additionally builds the single `cp311-abi3` wheel once per workflow and installs it in the pytest legs, the locked-runtime job, the package smoke job, and the Web/Windows/Telegram contract jobs, asserting `native_kernel_available()` before their suites run; a historical source predating the abi3 feature skips that install and keeps its pure-Python run. The release workflow additionally publishes the native wheels and WASM bundle described above and reuses the Linux `abi3` wheel artifact in its package smoke job; building Rust again at release time is confined to those jobs.
 
-To reproduce one failing Python fallback test locally, run it by node id:
+To reproduce one failing native-kernel guard test locally, run it by node id:
 
 ```bash
-python -m pytest tests/test_native_kernel.py::test_term_scanner_overlaps_priority_and_empty_inputs
+python -m pytest tests/test_native_kernel.py::test_missing_native_kernel_raises_clear_runtime_error
 ```
 
 [`crates/README.md`](../crates/README.md) lists the Cargo, WASM and PyO3 build commands for reproducing a red workflow job. [`docs/research/rust-text-kernel-and-aho-corasick.md`](research/rust-text-kernel-and-aho-corasick.md) holds the earlier research baseline and phase timing analysis.

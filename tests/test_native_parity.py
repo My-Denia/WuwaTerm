@@ -1,25 +1,24 @@
-"""Consolidated PyO3 native-contract and remaining Wave 3-2 parity suite.
+"""Consolidated PyO3 native-contract and runtime-alignment suite.
 
 Runs whenever the ``_wuwaterm_text_kernel`` extension is installed. Covers:
-- Unicode scalar predicates (``isspace`` & ``isdigit``): full 1,112,064-scalar
-  sweep under ``WUWATERM_FULL_UNICODE_SWEEP=1`` (CI's Python 3.12 leg), or
-  boundary/delta ranges on 3.11
+- Unicode scalar predicates (``isspace``, ``isdigit``, ``latin_word_ranges``):
+  full 1,112,064-scalar sweep under ``WUWATERM_FULL_UNICODE_SWEEP=1`` (CI's
+  Python 3.12 leg), or boundary/delta ranges on 3.11
 - All 40 ``contracts/segmentation-v1.json`` fixtures + ``pair_segments_with_gaps``
-- Multi-pattern Aho-Corasick (overlaps, duplicates, astral emojis, >4096 BTreeMap path)
-- ``GatedTermMatcher`` (single & ``select_spans_batch``) and FST ``LexiconGate`` helpers
-- ``_ReviewIndex`` ordered ``iter_matches`` and batch ``ReviewScanner.collect_mentions``
-- Optional real dictionary & manuscript corpus parity when ``data/`` is present
+- Multi-pattern Aho-Corasick ``TermScanner`` against an independent naive
+  ``str.find()`` oracle (overlaps, duplicates, astral emojis, >4096 BTreeMap)
+- ``GatedTermMatcher`` batch/single consistency and FST ``LexiconGate`` wiring
+- ``ReviewScanner`` contract and error handling
 """
 
 from __future__ import annotations
 
 from bisect import bisect_right
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
-from typing import Iterable, Iterator
+from typing import Iterable, Sequence
 import unicodedata
 
 import pytest
@@ -30,21 +29,13 @@ from wuwaterm import (
     native_kernel,
     segmentation,
 )
-from wuwaterm.english_plural import plural_forms
 from wuwaterm.models import TermEntry
-from wuwaterm.native_gate import (
-    build_gated_matcher,
+from wuwaterm.native_kernel import (
     build_review_scanner,
     latin_word_ranges,
 )
-from wuwaterm.review import (
-    _NativeReviewAutomaton,
-    _ReviewIndex,
-    _v2_one_character_eligible,
-    _winning_entry,
-)
+from wuwaterm.review import _ReviewIndex
 from wuwaterm.term_matching import (
-    AhoCorasickAutomaton,
     TermSpanMatcher,
     exact_lockable_sources,
 )
@@ -65,6 +56,8 @@ LOCKABLE = (
     ("Waveworn Phenomenon", ("海蚀", "Waveworn Phenomenon")),
     ("共鸣者", ("共鸣者", "Resonator")),
     ("Resonator", ("共鸣者", "Resonator")),
+    ("ﬁre", ("火焰", "fire")),
+    ("椿·蕾", ("椿·蕾", "Camellya: Bud")),
 )
 
 GATE_TEXTS = (
@@ -78,7 +71,7 @@ GATE_TEXTS = (
     "CRLF\r\n第二行 Echoes\r\n",
     "The Black Shores·黑海岸",
     "共鸣者共鸣者共鸣者",
-    "Ｅｃｈｏ　Ｓｋｉｌｌ",
+    "fire and 椿・蕾",
     "",
 )
 
@@ -111,48 +104,13 @@ REVIEW_ENTRIES = (
     _entry(11, "item", "火", "Fire"),
 )
 
-REVIEW_TEXTS = (
-    "",
-    "欢迎椿来到，香椿和红椿蕊不是同一个人",
-    "声骸技能与声骸、共鸣者",
-    "New Echoes and Echo Skill",
-    "黑海岸与 Black Shores",
-    "椿·蕾与椿・蕾",
-    "🌊𠮷🌊心、心大人与火",
-    "回声骸骨里的声骸",
-    "CRLF\r\n第二行 声骸\r\n",
-    ("欢迎椿来到，香椿是树；声骸技能与共鸣者。" * 80),
-)
 
-
-@contextmanager
-def _pure_python_lexicon() -> Iterator[None]:
-    """Disable cjk_span's native delegation, including its cached gate."""
-    gate, tried = cjk_span._NATIVE_GATE, cjk_span._NATIVE_GATE_TRIED
-    cjk_span._NATIVE_GATE = None
-    cjk_span._NATIVE_GATE_TRIED = True
-    try:
-        yield
-    finally:
-        cjk_span._NATIVE_GATE = gate
-        cjk_span._NATIVE_GATE_TRIED = tried
-
-
-def _require_native_module(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
+def _require_native_module():
     native_kernel.reset_native_kernel_cache()
-    mod = native_kernel._load_native_module()
+    mod = native_kernel.load_native_module()
     if mod is None:
         pytest.skip("_wuwaterm_text_kernel native extension is not installed")
     return mod
-
-
-def _require_native_gate(monkeypatch: pytest.MonkeyPatch):
-    _require_native_module(monkeypatch)
-    gate = cjk_span.native_lexicon_gate()
-    if gate is None:
-        pytest.skip("_wuwaterm_text_kernel native extension is not installed")
-    return gate
 
 
 def _data_dir_candidates() -> list[Path]:
@@ -208,6 +166,25 @@ def _py_find_all_naive(patterns: list[str], text: str) -> list[tuple[int, int, i
     return matches
 
 
+def _py_select_longest_non_overlapping(
+    matches: Sequence[tuple[int, int, int]],
+    surfaces: Sequence[str],
+) -> list[tuple[int, int, int]]:
+    ordered = sorted(
+        matches,
+        key=lambda item: (-(item[1] - item[0]), item[2], item[0], surfaces[item[2]]),
+    )
+    selected: list[tuple[int, int, int]] = []
+    occupied: list[tuple[int, int]] = []
+    for start, end, order in ordered:
+        if any(start < oe and os < end for os, oe in occupied):
+            continue
+        occupied.append((start, end))
+        selected.append((start, end, order))
+    selected.sort(key=lambda item: item[0])
+    return selected
+
+
 _UNICODE_PARITY_RANGES: tuple[tuple[int, int], ...] = (
     (0x0000, 0x0250),    # ASCII, Latin-1, Turkish İ/ı, superscripts, vulgar fractions
     (0x0660, 0x06FA),    # Arabic-Indic & Extended Arabic-Indic digits
@@ -245,14 +222,14 @@ def _sampled_codepoints() -> list[int]:
     ]
 
 
-def test_unicode_scalar_predicates_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unicode_scalar_predicates_match_runtime() -> None:
     """``isspace()`` / ``isdigit()`` parity against the active Python runtime.
 
     The full 1,112,064-scalar sweep runs only when ``_full_unicode_sweep()``
     is on (CI: the 3.12 leg); otherwise the boundary/delta ranges above stand
     in for it, so the 3.11 leg still exercises every predicate path.
     """
-    mod = _require_native_module(monkeypatch)
+    mod = _require_native_module()
     full = _full_unicode_sweep()
     codepoints = (
         [cp for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
@@ -270,8 +247,44 @@ def test_unicode_scalar_predicates_match_runtime(monkeypatch: pytest.MonkeyPatch
         assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
 
 
-def test_segmentation_contracts_and_gap_pairing_native(monkeypatch: pytest.MonkeyPatch) -> None:
-    _require_native_module(monkeypatch)
+def test_latin_word_ranges_match_runtime() -> None:
+    """Latin word ranges agree with the runtime's own definition.
+
+    Full-plane sweep only under ``_full_unicode_sweep()`` (CI: 3.12 leg);
+    otherwise every range edge (lo-1/lo/hi/hi+1), the shared boundary
+    ranges, and the ASCII/Latin-1 block stand in for it.
+    """
+    _require_native_module()
+    ranges = latin_word_ranges()
+    starts = [lo for lo, _hi in ranges]
+
+    def covered(cp: int) -> bool:
+        idx = bisect_right(starts, cp) - 1
+        return idx >= 0 and cp <= ranges[idx][1]
+
+    if _full_unicode_sweep():
+        codepoints: Iterable[int] = range(0x110000)
+    else:
+        sampled = set(range(0x0250))
+        for lo, hi in ranges:
+            sampled.update((lo - 1, lo, hi, hi + 1))
+        for lo, hi in _UNICODE_PARITY_RANGES:
+            sampled.update((lo, lo + 1, hi - 1, hi))
+        codepoints = sorted(
+            cp for cp in sampled if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF)
+        )
+    for cp in codepoints:
+        ch = chr(cp)
+        if unicodedata.category(ch) == "Cn":
+            continue
+        expected = (ch.isascii() and ch.isalnum()) or (
+            ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
+        )
+        assert covered(cp) == expected, hex(cp)
+
+
+def test_segmentation_contracts_and_gap_pairing_native() -> None:
+    _require_native_module()
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     limit = int(fixture["limit"])
 
@@ -365,13 +378,11 @@ def test_segmentation_contracts_and_gap_pairing_native(monkeypatch: pytest.Monke
         assert "".join(tgt[p.target.start : p.target.end] for p in pairs) == tgt
 
 
-def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    _require_native_module(monkeypatch)
+def test_term_scanner_and_long_btreemap_selection() -> None:
+    _require_native_module()
     surfaces = ["声骸", "声骸技能", "技能", "ab", "bab", "ab", "🌊术语", "术语", ""]
-    native_scanner = native_kernel.TermScanner(surfaces, prefer_native=True)
-    py_scanner = native_kernel.TermScanner(surfaces, prefer_native=False)
+    native_scanner = native_kernel.TermScanner(surfaces)
     assert native_scanner.backend == "native"
-    assert py_scanner.backend == "python"
     # Exact UTF-8 trie state count for unique non-empty surfaces (not memory_usage / 4).
     assert native_scanner.state_count == 39
     assert native_scanner._impl.memory_usage > 0  # type: ignore[attr-defined]
@@ -384,14 +395,12 @@ def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.Mon
         ("甲" * 4200) + "声骸技能ababa🌊术语",
     ]
     for text in texts:
-        naive = native_kernel.select_longest_non_overlapping(
-            _py_find_all_naive(surfaces, text), surfaces
-        )
-        assert native_scanner.find_all(text) == py_scanner.find_all(text), text[:40]
-        assert native_scanner.scan_and_select(text) == naive, text[:40]
-        assert py_scanner.scan_and_select(text) == naive, text[:40]
+        naive_raw = _py_find_all_naive(surfaces, text)
+        naive_selected = _py_select_longest_non_overlapping(naive_raw, surfaces)
+        assert sorted(native_scanner.find_all(text)) == sorted(naive_raw), text[:40]
+        assert native_scanner.scan_and_select(text) == naive_selected, text[:40]
 
-    # Optional real corpus & dictionary parity against independent naive str.find()
+    # Optional real corpus & dictionary check against independent naive str.find()
     real_docs = _load_real_corpus()
     db_path = _discover_census_db()
     if db_path is not None and real_docs:
@@ -399,274 +408,95 @@ def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.Mon
 
         lockable = exact_lockable_sources(TermService(db_path).entries())
         real_surfaces = [s for s, _ in lockable]
-        nat_real = native_kernel.TermScanner(real_surfaces, prefer_native=True)
-        py_real = native_kernel.TermScanner(real_surfaces, prefer_native=False)
+        nat_real = native_kernel.TermScanner(real_surfaces)
         for name, doc in real_docs:
-            naive_real = native_kernel.select_longest_non_overlapping(
+            naive_real = _py_select_longest_non_overlapping(
                 _py_find_all_naive(real_surfaces, doc), real_surfaces
             )
             assert nat_real.scan_and_select(doc) == naive_real, name
-            assert py_real.scan_and_select(doc) == naive_real, name
 
 
-class _CountingMatcher:
-    """Proxy that records real crossings into the PyO3 matcher."""
-
-    def __init__(self, inner: object) -> None:
-        self._inner = inner
-        self.calls = 0
-        self.batch_calls = 0
-
-    def pattern_count(self) -> int:
-        return int(self._inner.pattern_count())  # type: ignore[attr-defined]
-
-    def state_count(self) -> int:
-        return int(self._inner.state_count())  # type: ignore[attr-defined]
-
-    def select_spans(self, *args: object) -> object:
-        self.calls += 1
-        return self._inner.select_spans(*args)  # type: ignore[attr-defined]
-
-    def select_spans_batch(self, *args: object) -> object:
-        self.batch_calls += 1
-        return self._inner.select_spans_batch(*args)  # type: ignore[attr-defined]
-
-
-def _native_matcher(
-    gate: object, *, nfkc_spellings: frozenset[str], include_plural: bool
-) -> tuple[TermSpanMatcher, _CountingMatcher]:
-    counted: list[_CountingMatcher] = []
-
-    def factory(patterns):
-        proxy = _CountingMatcher(build_gated_matcher(patterns, gate))
-        counted.append(proxy)
-        return proxy
-
-    matcher = TermSpanMatcher.build(
-        LOCKABLE,
-        nfkc_spellings=nfkc_spellings,
-        include_plural=include_plural,
-        native_factory=factory,
-    )
-    (proxy,) = counted
-    return matcher, proxy
-
-
-def test_native_gate_and_batch_select_spans_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    gate = _require_native_gate(monkeypatch)
-    nfkc_sets = (frozenset(), frozenset({"Ｅｃｈｏ", "Ｅｃｈｏ Ｓｋｉｌｌ"}))
-    for nfkc in nfkc_sets:
-        for include_plural in (False, True):
-            native_matcher, proxy = _native_matcher(
-                gate, nfkc_spellings=nfkc, include_plural=include_plural
-            )
-            with _pure_python_lexicon():
-                py_matcher = TermSpanMatcher.build(
-                    LOCKABLE, nfkc_spellings=nfkc, include_plural=include_plural
-                )
-            for allow_plural in (False, True):
-                for text in GATE_TEXTS:
-                    context = "前" + text + "后"
-                    with _pure_python_lexicon():
-                        assert cjk_span._native_gate() is None
-                        expected = py_matcher.select_spans(
-                            text,
-                            context,
-                            1,
-                            allow_plural_inflection=allow_plural,
-                            nfkc_spellings=nfkc,
-                        )
-                    before = proxy.calls
-                    got = native_matcher.select_spans(
-                        text,
-                        context,
-                        1,
-                        allow_plural_inflection=allow_plural,
-                        nfkc_spellings=nfkc,
-                    )
-                    assert got == expected, (text, nfkc, include_plural, allow_plural)
-                    if text:
-                        assert proxy.calls == before + 1
-
-                # Batch API parity over one joined context document
-                joined_parts = [t for t in GATE_TEXTS if t]
-                context_doc = " | ".join(joined_parts)
-                segments: list[tuple[str, int]] = []
-                offset = 0
-                for part in joined_parts:
-                    segments.append((part, offset))
-                    offset += len(part) + 3
-                want_nfkc = bool(nfkc)
-                batch_rows = proxy.select_spans_batch(
-                    context_doc,
-                    segments,
-                    allow_plural,
-                    want_nfkc,
-                    None,
-                )
-                assert len(batch_rows) == len(segments)
-                for (seg_text, seg_off), got_rows in zip(segments, batch_rows, strict=True):
-                    single_rows = proxy.select_spans(
-                        seg_text, context_doc, seg_off, allow_plural, want_nfkc, None
-                    )
-                    assert got_rows == single_rows
-
-
-def test_native_fst_lexicon_helpers_match_python(monkeypatch: pytest.MonkeyPatch) -> None:
-    gate = _require_native_gate(monkeypatch)
+def test_native_gate_batch_select_spans_and_snapshot_wiring() -> None:
+    _require_native_module()
+    gate = cjk_span.native_lexicon_gate()
     assert gate.word_count() == cjk_span.LEXICON_COUNT
     assert gate.fst_bytes() > 0
 
-    for text in GATE_TEXTS:
-        for start in range(len(text)):
-            for end in range(start + 1, min(len(text), start + 9) + 1):
-                with _pure_python_lexicon():
-                    expected = (
-                        cjk_span.crosses_cjk_word_boundary(text, start, end),
-                        cjk_span.span_inside_known_word(text, start, end),
-                        cjk_span.single_character_compound_at(text, start, end),
-                        cjk_span.single_character_name_context_ok(text, start, end),
-                    )
-                assert (
-                    bool(gate.crosses_cjk_word_boundary(text, start, end)),
-                    bool(gate.span_inside_known_word(text, start, end)),
-                    bool(gate.single_character_compound_at(text, start, end)),
-                    bool(gate.single_character_name_context_ok(text, start, end)),
-                ) == expected
-            with _pure_python_lexicon():
-                expected_kind = cjk_span.classify_single_character_mention(text, start, start + 1)
-            kind = int(gate.classify_single_character_mention(text, start, start + 1))
-            assert ("ordinary_word", "name_mention", "ambiguous_mention")[kind] == expected_kind
-
-
-def test_lookup_snapshot_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
-    _require_native_gate(monkeypatch)
     snapshot = lookup.build_lockable_snapshot({}, (_entry(1, "resonator", "椿", "Camellya"),))
     assert snapshot.matcher._native is not None
 
+    joined_parts = [t for t in GATE_TEXTS if t]
+    context_doc = " | ".join(joined_parts)
+    segments: list[tuple[str, int]] = []
+    offset = 0
+    for part in joined_parts:
+        segments.append((part, offset))
+        offset += len(part) + 3
 
-def test_latin_word_ranges_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Latin word ranges agree with the runtime's own definition.
-
-    Full-plane sweep only under ``_full_unicode_sweep()`` (CI: 3.12 leg);
-    otherwise every range edge (lo-1/lo/hi/hi+1), the shared boundary
-    ranges, and the ASCII/Latin-1 block stand in for it.
-    """
-    _require_native_gate(monkeypatch)
-    ranges = latin_word_ranges()
-    starts = [lo for lo, _hi in ranges]
-
-    def covered(cp: int) -> bool:
-        idx = bisect_right(starts, cp) - 1
-        return idx >= 0 and cp <= ranges[idx][1]
-
-    if _full_unicode_sweep():
-        codepoints: Iterable[int] = range(0x110000)
-    else:
-        sampled = set(range(0x0250))
-        for lo, hi in ranges:
-            sampled.update((lo - 1, lo, hi, hi + 1))
-        for lo, hi in _UNICODE_PARITY_RANGES:
-            sampled.update((lo, lo + 1, hi - 1, hi))
-        codepoints = sorted(
-            cp for cp in sampled if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF)
-        )
-    for cp in codepoints:
-        ch = chr(cp)
-        if unicodedata.category(ch) == "Cn":
-            continue
-        expected = (ch.isascii() and ch.isalnum()) or (
-            ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
-        )
-        assert covered(cp) == expected, hex(cp)
-
-
-def test_review_automaton_and_batch_review_scanner_parity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    gate = _require_native_gate(monkeypatch)
-    native_index = _ReviewIndex.build(REVIEW_ENTRIES)
-    assert isinstance(native_index._automaton, _NativeReviewAutomaton)
-
-    # Build a ReviewScanner with the exact same pattern table and single-char modes.
-    scanner_patterns: list[tuple[str, int, int, str, int]] = []
-    for order, (surface, surface_entries) in enumerate(native_index.surfaces.items()):
-        if len(surface) != 1:
-            one_char_mode = 0
-        else:
-            winner = _winning_entry(surface_entries)
-            one_char_mode = (
-                1
-                if surface == winner.zh
-                and winner.category == "resonator"
-                and "\u3400" <= surface <= "\u9fff"
-                else 2
+    for nfkc in (frozenset(), frozenset({"fire", "椿・蕾"})):
+        matcher = TermSpanMatcher.build(LOCKABLE, nfkc_spellings=nfkc, include_plural=True)
+        for allow_plural in (False, True):
+            batch_spans = matcher.select_spans_batch(
+                context_doc,
+                segments,
+                allow_plural_inflection=allow_plural,
+                nfkc_spellings=nfkc,
             )
-        scanner_patterns.append((surface, 0, order, surface, one_char_mode))
-    # Pull NFKC and plural variants from the native index's payloads to guarantee identical pattern set.
-    seen_exact = {(p[0], p[1], p[2], p[3]) for p in scanner_patterns}
-    mode_by_surface = {p[3]: p[4] for p in scanner_patterns}
-    for payload in native_index._automaton._payloads:
-        kind, order, _length, surface, matched = payload
-        if (matched, kind, order, surface) not in seen_exact:
-            scanner_patterns.append((matched, kind, order, surface, mode_by_surface[surface]))
+            assert len(batch_spans) == len(segments)
+            matched_sources = {sp.source for spans in batch_spans for sp in spans}
+            assert ("ﬁre" in matched_sources) is bool(nfkc)
+            assert ("椿·蕾" in matched_sources) is True
+            nfkc_seg_sources = {sp.source for sp in batch_spans[-1]}
+            assert ("椿·蕾" in nfkc_seg_sources) is bool(nfkc)
+            for (seg_text, seg_off), got_spans in zip(segments, batch_spans, strict=True):
+                single_spans = matcher.select_spans(
+                    seg_text,
+                    context_doc,
+                    seg_off,
+                    allow_plural_inflection=allow_plural,
+                    nfkc_spellings=nfkc,
+                )
+                assert got_spans == single_spans
 
-    review_scanner = build_review_scanner(scanner_patterns, gate)
-    assert review_scanner is not None
+
+def test_review_scanner_contract_and_error_handling() -> None:
+    _require_native_module()
+    gate = cjk_span.native_lexicon_gate()
     with pytest.raises(ValueError, match="unknown review pattern kind"):
         build_review_scanner([("声骸", 99, 0, "声骸", 0)], gate)
 
-    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
-    python_index = _ReviewIndex.build(REVIEW_ENTRIES)
-    assert type(python_index._automaton) is AhoCorasickAutomaton
-    assert native_index._automaton.pattern_count == python_index._automaton.pattern_count
+    index = _ReviewIndex.build(REVIEW_ENTRIES)
+    assert index.collect_mentions("") == []
 
-    # Verify fixtures exercise overlapping suffixes and duplicate surface payloads.
-    assert "Echoes" in plural_forms("Echo")
-    overlap = [outs for end, outs in python_index._automaton.iter_matches("香椿") if end == 2]
-    assert len(overlap) == 1
-    assert {payload[3] for payload in overlap[0]} >= {"香椿", "椿"}
+    # review-v2 gates: 欢迎椿 admitted, 香椿 matches the longer term, 红椿蕊 vetoed, 回声骸骨 vetoed.
+    v2_mentions = index.collect_mentions(
+        "欢迎椿来到，香椿和红椿蕊，回声骸骨里的声骸，椿・蕾与New Echoes and Resonators",
+        apply_v2_gates=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+    )
+    assert [m.source for m in v2_mentions] == [
+        "椿",
+        "香椿",
+        "声骸",
+        "椿·蕾",
+        "Echoes",
+        "Resonator",
+    ]
 
-    for text in REVIEW_TEXTS:
-        # 1. Exact ordered iter_matches parity on TermAutomaton
-        assert list(native_index._automaton.iter_matches(text)) == list(
-            python_index._automaton.iter_matches(text)
-        ), text
+    # Exclusions withhold matching NFKC spellings and plural inflections.
+    excluded_mentions = index.collect_mentions(
+        "椿・蕾与New Echoes and Resonators",
+        apply_v2_gates=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+        excluded_sources=frozenset({"椿・蕾", "Resonator"}),
+    )
+    excluded_sources_found = [m.source for m in excluded_mentions]
+    assert "椿·蕾" not in excluded_sources_found
+    assert "Resonator" not in excluded_sources_found
+    assert "Echoes" in excluded_sources_found
 
-        # 2. Full ReviewScanner.collect_mentions parity (review-v1 and review-v2)
-        for apply_v2 in (False, True):
-            for allow_plural in (False, True):
-                for allow_nfkc in (False, True):
-                    for excluded in (frozenset(), frozenset({"声骸", "Echo", "椿・蕾"})):
-                        with _pure_python_lexicon():
-                            py_spans = python_index.collect_mentions(
-                                text,
-                                eligible=(
-                                    (
-                                        lambda s, e, surf, ents, t=text: (
-                                            _v2_one_character_eligible(t, s, e, surf, ents)
-                                            and not cjk_span.crosses_cjk_word_boundary(t, s, e)
-                                        )
-                                    )
-                                    if apply_v2
-                                    else None
-                                ),
-                                allow_plural_inflection=allow_plural,
-                                allow_nfkc_spelling=allow_nfkc,
-                                excluded_sources=excluded,
-                            )
-                        expected_rows = [(sp.start, sp.end, sp.order, sp.source) for sp in py_spans]
-                        got_rows = review_scanner.collect_mentions(
-                            text,
-                            apply_v2,
-                            allow_plural,
-                            allow_nfkc,
-                            set(excluded) if excluded else None,
-                        )
-                        assert got_rows == expected_rows, (
-                            text,
-                            apply_v2,
-                            allow_plural,
-                            allow_nfkc,
-                            excluded,
-                        )
+    # review-v1 keeps cross-word spans without v2 CJK boundary veto.
+    v1_mentions = index.collect_mentions("回声骸骨里的声骸", apply_v2_gates=False)
+    assert [m.source for m in v1_mentions] == ["声骸", "声骸"]

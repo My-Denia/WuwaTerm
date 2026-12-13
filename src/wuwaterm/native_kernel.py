@@ -1,58 +1,196 @@
-"""Native Rust text-kernel façade and remaining Wave 3-2 Python fallback bridges.
+"""Thin Python bridge to the required Rust text kernel ``_wuwaterm_text_kernel``.
 
-``text_spans``, ``segmentation``, ``structural_checks``, and Unicode scalar <->
-UTF-16 coordinate conversion delegate unconditionally to the compiled PyO3
-extension ``_wuwaterm_text_kernel``. ``TermScanner`` and the lexicon/review
-bridges in ``native_gate`` keep their pure-Python fallback under
-``WUWATERM_DISABLE_NATIVE_KERNEL=1`` until Wave 3-2.
+This module is a zero-internal-import leaf of the pure matching stack so every
+core text module (``text_spans``, ``segmentation``, ``structural_checks``,
+``cjk_span``, ``term_matching``, ``review``) can delegate unconditionally to
+the compiled PyO3 extension.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from typing import Literal, cast
+from collections.abc import Callable, Iterable, Sequence
+import importlib
+from types import ModuleType
+from typing import Any, Literal, cast
+import unicodedata
 
-from . import native_gate as _native_gate
-from . import structural_checks as _structural_checks
-from . import text_spans as _text_spans
-from .segmentation import (
-    GAP_SEGMENTATION_VERSION as GAP_SEGMENTATION_VERSION,
-    Region as Region,
-    SEGMENTATION_VERSION as SEGMENTATION_VERSION,
-    SEGMENT_LIMIT as SEGMENT_LIMIT,
-    Segment as Segment,
-    SegmentPair as SegmentPair,
-    pair_segments as pair_segments,
-    pair_segments_with_gaps as pair_segments_with_gaps,
-    segment_text as segment_text,
+_NATIVE_MODULE_NAME = "_wuwaterm_text_kernel"
+# The Rust kernel ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table and
+# accepts the running runtime's delta for any other Unicode database.
+RUST_DIGIT_UNICODE_VERSION = "15.0.0"
+
+# `_is_latin_word_char` ranges for Unicode 15.0. A runtime with an older
+# database drops the codepoints it has not assigned yet (Unicode 14 lacks
+# U+1DF25..U+1DF2A); a newer one gets one exact scan.
+_LATIN_WORD_RANGES: tuple[tuple[int, int], ...] = (
+    (0x0030, 0x0039),
+    (0x0041, 0x005A),
+    (0x0061, 0x007A),
+    (0x00C0, 0x00D6),
+    (0x00D8, 0x00F6),
+    (0x00F8, 0x02AF),
+    (0x1D00, 0x1D25),
+    (0x1D62, 0x1D65),
+    (0x1D6B, 0x1D77),
+    (0x1D79, 0x1D9A),
+    (0x1E00, 0x1EFF),
+    (0x2090, 0x209C),
+    (0x2184, 0x2184),
+    (0x2C60, 0x2C7C),
+    (0x2C7E, 0x2C7F),
+    (0xA722, 0xA76F),
+    (0xA771, 0xA787),
+    (0xA78B, 0xA7CA),
+    (0xA7D0, 0xA7D1),
+    (0xA7D3, 0xA7D3),
+    (0xA7D5, 0xA7D9),
+    (0xA7F5, 0xA7F7),
+    (0xA7FA, 0xA7FF),
+    (0xAB30, 0xAB5A),
+    (0xAB60, 0xAB64),
+    (0xAB66, 0xAB68),
+    (0xFB00, 0xFB06),
+    (0x1DF00, 0x1DF1E),
+    (0x1DF25, 0x1DF2A),
 )
-from .structural_checks import (
-    STRUCTURE_CHECK_VERSION as STRUCTURE_CHECK_VERSION,
-    SegmentStructureReport as SegmentStructureReport,
-    StructureFinding as StructureFinding,
-    StructureLayout as StructureLayout,
-    StructureSpan as StructureSpan,
-)
-from .term_matching import AhoCorasickAutomaton
+_LATIN_TABLE_UNICODE_VERSION = (15, 0, 0)
 
-# Re-exported for the existing adapter API.
-_RUST_DIGIT_UNICODE_VERSION = _native_gate.RUST_DIGIT_UNICODE_VERSION
-_compress_ranges = _native_gate.compress_ranges
-_configure_native_digit_table = _native_gate.configure_native_digit_table
-_load_native_module = _native_gate.load_native_module
-_runtime_digit_codepoints = _native_gate.runtime_digit_codepoints
-kernel_backend = _native_gate.kernel_backend
-native_kernel_available = _native_gate.native_kernel_available
-reset_native_kernel_cache = _native_gate.reset_native_kernel_cache
+_UNSET = object()
+_native_module_cache: ModuleType | None | object = _UNSET
+_latin_word_ranges_cache: list[tuple[int, int]] | None = None
 
-BackendName = Literal["native", "python"]
+BackendName = Literal["native"]
+
+
+def load_native_module() -> ModuleType | None:
+    """Import and cache ``_wuwaterm_text_kernel``, or return None if absent."""
+    global _native_module_cache
+    if _native_module_cache is _UNSET:
+        try:
+            mod: ModuleType | None = importlib.import_module(_NATIVE_MODULE_NAME)
+        except ImportError:
+            mod = None
+        if mod is not None:
+            configure_native_digit_table(mod)
+        _native_module_cache = mod
+    assert _native_module_cache is not _UNSET
+    return _native_module_cache  # type: ignore[return-value]
+
+
+def require_native_module(*, prefer_native: bool = True) -> ModuleType:
+    """Return the compiled ``_wuwaterm_text_kernel`` extension or raise RuntimeError.
+
+    Passing ``prefer_native=False`` fails closed with ``RuntimeError`` because
+    pure-Python text-kernel fallbacks have been retired.
+    """
+    if not prefer_native:
+        raise RuntimeError(
+            "pure-Python text-kernel fallbacks have been retired; "
+            "_wuwaterm_text_kernel is the sole implementation."
+        )
+    mod = load_native_module()
+    if mod is None:
+        raise RuntimeError(
+            "_wuwaterm_text_kernel native extension is required; install the "
+            "wuwaterm-text-kernel cp311-abi3 wheel or build it with "
+            "`maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`."
+        )
+    return mod
+
+
+def runtime_digit_codepoints() -> frozenset[int]:
+    """Return every scalar the running Python counts as ``str.isdigit()``."""
+    return frozenset(cp for cp in range(0x110000) if chr(cp).isdigit())
+
+
+def compress_ranges(codepoints: Iterable[int]) -> list[tuple[int, int]]:
+    """Compress sorted codepoints into inclusive, disjoint ranges."""
+    ranges: list[list[int]] = []
+    for cp in sorted(codepoints):
+        if ranges and cp == ranges[-1][1] + 1:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+    return [(lo, hi) for lo, hi in ranges]
+
+
+def configure_native_digit_table(mod: ModuleType) -> None:
+    """Install the running Python's ``str.isdigit()`` delta into the Rust kernel.
+
+    The Rust core freezes Python 3.12's Unicode 15.0.0 table. Python 3.11
+    reports Unicode 14.0.0, where Kawi U+11F50..U+11F59 and Nag Mundari
+    U+1E4F0..U+1E4F9 are not digits, so the delta is derived from the runtime
+    itself and installed once.
+    """
+    configure = getattr(mod, "set_digit_overrides", None)
+    frozen = getattr(mod, "digit_ranges", None)
+    if not callable(configure) or not callable(frozen):
+        return
+    if unicodedata.unidata_version == RUST_DIGIT_UNICODE_VERSION:
+        return
+    frozen_codepoints = {
+        cp for lo, hi in frozen() for cp in range(int(lo), int(hi) + 1)
+    }
+    runtime_codepoints = runtime_digit_codepoints()
+    configure(
+        compress_ranges(runtime_codepoints - frozen_codepoints),
+        compress_ranges(frozen_codepoints - runtime_codepoints),
+    )
+
+
+def reset_native_kernel_cache() -> None:
+    """Clear the cached native module handle (primarily for tests)."""
+    global _native_module_cache
+    _native_module_cache = _UNSET
+
+
+def native_kernel_available() -> bool:
+    """Return True when the compiled Rust PyO3 extension is loaded."""
+    return load_native_module() is not None
+
+
+def _unicode_version() -> tuple[int, ...]:
+    return tuple(int(part) for part in unicodedata.unidata_version.split("."))
+
+
+def latin_word_ranges() -> list[tuple[int, int]]:
+    """Return the runtime's ``_is_latin_word_char`` ranges as sorted intervals.
+
+    The table is pinned to Unicode 15.0. On that database (or an older one)
+    only the pinned ranges need checking, which is cheap. A newer database may
+    have added Latin letters outside them, so it gets one exact scan.
+    """
+    global _latin_word_ranges_cache
+    if _latin_word_ranges_cache is not None:
+        return _latin_word_ranges_cache
+    if _unicode_version() <= _LATIN_TABLE_UNICODE_VERSION:
+        found = set()
+        for lo, hi in _LATIN_WORD_RANGES:
+            for cp in range(lo, hi + 1):
+                ch = chr(cp)
+                if unicodedata.category(ch) == "Cn":
+                    continue
+                if (ch.isascii() and ch.isalnum()) or (
+                    ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
+                ):
+                    found.add(cp)
+    else:
+        found = set()
+        for cp in range(0x110000):
+            ch = chr(cp)
+            if (ch.isascii() and ch.isalnum()) or (
+                ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
+            ):
+                found.add(cp)
+    _latin_word_ranges_cache = compress_ranges(found)
+    return _latin_word_ranges_cache
 
 
 def scalar_to_utf16(text: str, scalar: int, *, prefer_native: bool = True) -> int:
     """Convert a Unicode scalar offset in ``text`` to a UTF-16 code-unit offset."""
     if scalar < 0:
         raise ValueError("scalar offset must be non-negative")
-    mod = _native_gate.require_native_module(prefer_native=prefer_native)
+    mod = require_native_module(prefer_native=prefer_native)
     return cast(int, mod.scalar_to_utf16(text, scalar))
 
 
@@ -60,160 +198,80 @@ def utf16_to_scalar(text: str, utf16: int, *, prefer_native: bool = True) -> int
     """Convert a UTF-16 code-unit offset to the Unicode scalar offset at or before it."""
     if utf16 < 0:
         raise ValueError("utf16 offset must be non-negative")
-    mod = _native_gate.require_native_module(prefer_native=prefer_native)
+    mod = require_native_module(prefer_native=prefer_native)
     return cast(int, mod.utf16_to_scalar(text, utf16))
 
 
-# ---------------------------------------------------------------------------
-# text_spans, segmentation-v1, and structure-check-v1 wrappers
-# ---------------------------------------------------------------------------
-
-
-def segment_core(
-    text: str, start: int, end: int, *, prefer_native: bool = True
-) -> tuple[int, int]:
-    """Core of ``[start, end)`` with spec whitespace trimmed."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _text_spans.segment_core(text, start, end)
-
-
-def paragraph_ranges(text: str, *, prefer_native: bool = True) -> list[tuple[int, int]]:
-    """Paragraph regions; empty when ``text`` has no non-WS scalar."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _text_spans.paragraph_ranges(text)
-
-
-def sentence_ranges(text: str, *, prefer_native: bool = True) -> list[tuple[int, int]]:
-    """V1 sentence ranges splitting on terminators and newlines."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _text_spans.sentence_ranges(text)
-
-
-def sentence_ranges_v2(
-    text: str, *, prefer_native: bool = True
-) -> list[tuple[int, int]]:
-    """V2 sentence ranges (segmentation-v1 contract: preserves decimal dots)."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _text_spans.sentence_ranges_v2(text)
-
-
-def review_sentence_ranges_v2(
-    text: str, *, prefer_native: bool = True
-) -> list[tuple[int, int]]:
-    """Review-v2 sentence ranges (also keeps list markers attached)."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _text_spans.review_sentence_ranges_v2(text)
-
-
-def check_segment_structure(
-    source: str, target: str, *, prefer_native: bool = True
-) -> SegmentStructureReport:
-    """Layer 1 structure checks for one paired segment (``structure-check-v1``)."""
-    return _structural_checks.check_segment_structure(
-        source, target, prefer_native=prefer_native
+def build_lexicon_gate(
+    words_text: str,
+    *,
+    single_name_compounds: Iterable[str] = (),
+    everyday_standalone: Iterable[str] = (),
+    honorifics: Iterable[str] = (),
+    particles: Iterable[str] = (),
+    name_followers: Iterable[str] = (),
+) -> Any:
+    """Build the shared Rust FST lexicon gate."""
+    mod = require_native_module()
+    return mod.LexiconGate(
+        words_text,
+        list(single_name_compounds),
+        list(everyday_standalone),
+        list(honorifics),
+        list(particles),
+        list(name_followers),
+        latin_word_ranges(),
     )
 
 
-def check_segments_batch(
-    segments: Sequence[tuple[str, str]], *, prefer_native: bool = True
-) -> list[SegmentStructureReport]:
-    """Batch Layer 1 structure checks across segments in a single FFI call."""
-    return _structural_checks.check_segments_batch(segments, prefer_native=prefer_native)
+def build_gated_matcher(
+    patterns: Sequence[
+        tuple[str, tuple[int, int, int, str, tuple[str, str], str]]
+    ],
+    lexicon_gate: Any,
+) -> Any:
+    """Build the Rust gated term matcher."""
+    mod = require_native_module()
+    return mod.GatedTermMatcher(patterns, lexicon_gate)
 
 
-# ---------------------------------------------------------------------------
-# Aho-Corasick multi-pattern term scanner + WuwaTerm interval selection
-# ---------------------------------------------------------------------------
+def build_review_scanner(
+    patterns: Sequence[tuple[str, int, int, str, int]],
+    lexicon_gate: Any,
+) -> Any:
+    """Build the Rust batch review scanner.
 
-
-class _PyTermAutomaton:
-    """Pure-Python fallback backed by the shared ``term_matching`` automaton."""
-
-    def __init__(self, surfaces: Sequence[str]) -> None:
-        self._surfaces = tuple(surfaces)
-        self._automaton: AhoCorasickAutomaton[tuple[int, int]] = (
-            AhoCorasickAutomaton.build(
-                (surface, (order, len(surface)))
-                for order, surface in enumerate(self._surfaces)
-                if surface
-            )
-        )
-
-    @property
-    def pattern_count(self) -> int:
-        return self._automaton.pattern_count
-
-    @property
-    def state_count(self) -> int:
-        return self._automaton.state_count
-
-    def find_all(self, text: str) -> list[tuple[int, int, int]]:
-        matches: list[tuple[int, int, int]] = []
-        for end, outputs in self._automaton.iter_matches(text):
-            for order, length in outputs:
-                matches.append((end - length, end, order))
-        return matches
-
-    def scan_and_select(self, text: str) -> list[tuple[int, int, int]]:
-        return select_longest_non_overlapping(self.find_all(text), self._surfaces)
-
-
-def select_longest_non_overlapping(
-    matches: Sequence[tuple[int, int, int]],
-    surfaces: Sequence[str],
-) -> list[tuple[int, int, int]]:
-    """WuwaTerm global longest non-overlapping interval selection.
-
-    Matches ``term_matching.select_term_spans`` tie-breaking:
-    ``(-(end - start), order, start, surface)`` then sorted by ``start``.
+    Each row is ``(matched_surface, review_kind, order, canonical_surface,
+    one_char_mode)`` using ``wuwaterm.review`` kind codes (0=exact, 1=plural,
+    2=nfkc).
     """
-    ordered = sorted(
-        matches,
-        key=lambda item: (
-            -(item[1] - item[0]),
-            item[2],
-            item[0],
-            surfaces[item[2]],
-        ),
-    )
-    selected: list[tuple[int, int, int]] = []
-    occupied: list[tuple[int, int]] = []
-    for start, end, order in ordered:
-        if any(start < oe and os < end for os, oe in occupied):
-            continue
-        occupied.append((start, end))
-        selected.append((start, end, order))
-    selected.sort(key=lambda item: item[0])
-    return selected
+    mod = require_native_module()
+    return mod.ReviewScanner(patterns, lexicon_gate)
 
 
 class TermScanner:
-    """Multi-pattern exact term scanner backed by Rust PyO3 or pure Python.
+    """Multi-pattern exact term scanner backed by Rust ``TermAutomaton``.
 
     Preserves exact overlapping emissions, dictionary surface order priority,
-    and Unicode scalar ``[start, end)`` coordinates across both backends.
+    and Unicode scalar ``[start, end)`` coordinates.
     """
 
     def __init__(
         self, surfaces: Sequence[str], *, prefer_native: bool = True
     ) -> None:
-        self._surfaces = list(surfaces)
-        mod = _load_native_module() if prefer_native else None
-        if mod is not None:
-            self._backend: BackendName = "native"
-            impl: object = mod.TermAutomaton(self._surfaces)
-        else:
-            self._backend = "python"
-            impl = _PyTermAutomaton(self._surfaces)
+        mod = require_native_module(prefer_native=prefer_native)
+        impl: object = mod.TermAutomaton(list(surfaces))
         self._impl: object = impl
-        self._find_all: Callable[[str], list[tuple[int, int, int]]] = getattr(impl, "find_all")
+        self._find_all: Callable[[str], list[tuple[int, int, int]]] = getattr(
+            impl, "find_all"
+        )
         self._scan_and_select: Callable[[str], list[tuple[int, int, int]]] = getattr(
             impl, "scan_and_select"
         )
 
     @property
     def backend(self) -> BackendName:
-        return self._backend
+        return "native"
 
     @property
     def pattern_count(self) -> int:

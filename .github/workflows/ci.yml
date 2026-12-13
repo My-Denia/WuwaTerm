@@ -651,7 +651,7 @@ jobs:
       source_commit: ${{ needs.source.outputs.source_commit }}
 
   deploy-boundary:
-    needs: source
+    needs: [source, native-wheel]
     name: docker runtime/builder boundary
     runs-on: ubuntu-latest
     steps:
@@ -703,10 +703,17 @@ jobs:
       - name: Runtime image excludes WebSocket implementations
         run: |
           docker run --rm --entrypoint python wuwaterm-runtime:ci -c "import importlib.util; assert all(importlib.util.find_spec(name) is None for name in ('websockets', 'wsproto'))"
+      - uses: actions/download-artifact@v8
+        if: needs.source.outputs.telegram_mode == 'retired' && needs.native-wheel.outputs.present == 'true'
+        with:
+          name: native-wheel-cp311-abi3
+          path: ${{ runner.temp }}/native-wheel
       - name: Run runtime-only dual-DB Docker acceptance
         if: needs.source.outputs.telegram_mode == 'retired'
         env:
           EVENT: ${{ github.event_name }}
+          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
           PYTHONPATH: ".:src:tests"
           WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST: "1"
           WUWATERM_RUNTIME_CI_IMAGE: wuwaterm-runtime:ci
@@ -717,6 +724,20 @@ jobs:
             exit 0
           fi
           test -f tests/test_runtime_dual_db_docker.py
+          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
+            wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+            test "${#wheels[@]}" -eq 1
+            rm -rf "$RUNNER_TEMP/native-wheel-site"
+            python3 -m zipfile -e "${wheels[0]}" "$RUNNER_TEMP/native-wheel-site"
+            export PYTHONPATH="$RUNNER_TEMP/native-wheel-site:$PYTHONPATH"
+            python3 - <<'PY'
+          import os
+          import _wuwaterm_text_kernel as kernel
+          from wuwaterm.native_kernel import native_kernel_available
+          assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          assert native_kernel_available(), "native abi3 wheel did not load"
+          PY
+          fi
           python3 - "$RUNNER_TEMP/runtime-dual-db-docker.json" <<'PYDUALDB'
           import json
           import sys

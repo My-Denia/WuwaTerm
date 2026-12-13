@@ -17,7 +17,7 @@ import statistics
 from typing import Literal
 import unicodedata
 
-from . import native_gate as _native_gate
+from . import native_kernel as _native_kernel
 from .text_spans import WHITESPACE, paragraph_ranges, segment_core
 
 # Absorbing one line into another and giving a third away as two leaves the
@@ -398,7 +398,7 @@ def check_segment_structure(
     target for a non-blank source yields only ``empty_target``: every other
     check would restate it. Delegates directly to ``_wuwaterm_text_kernel``.
     """
-    mod = _native_gate.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
     return _materialize_structure_report(mod.check_segment_structure(source, target))
 
 
@@ -407,9 +407,9 @@ def check_segments_batch(
 ) -> list[SegmentStructureReport]:
     """Batch Layer 1 structure checks across segments in a single FFI call."""
     if not prefer_native:
-        _native_gate.require_native_module(prefer_native=False)
+        _native_kernel.require_native_module(prefer_native=False)
     if not segments:
         return []
-    mod = _native_gate.require_native_module()
+    mod = _native_kernel.require_native_module()
     raw_reports = mod.check_segments_batch(list(segments))
     return [_materialize_structure_report(raw) for raw in raw_reports]

@@ -69,14 +69,13 @@ python3 -m venv .venv
 pip install -e ".[dev,api]"
 ```
 
-**Native text kernel.** Runtime segmentation, span, and structure-check paths
-(`wuwaterm.text_spans`, `wuwaterm.segmentation`, `wuwaterm.structural_checks`)
-require the compiled `_wuwaterm_text_kernel` extension. Install a release
-`wuwaterm-text-kernel` `cp311-abi3` wheel or build it locally with
+**Native text kernel.** Core runtime text-kernel paths (`wuwaterm.text_spans`,
+`wuwaterm.segmentation`, `wuwaterm.structural_checks`, `wuwaterm.cjk_span`,
+`wuwaterm.term_matching`, and `wuwaterm.review`) require the compiled
+`_wuwaterm_text_kernel` extension. Install a release `wuwaterm-text-kernel`
+`cp311-abi3` wheel or build it locally with
 `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`
-(see [docs/rust-text-kernel.md](docs/rust-text-kernel.md)). `WUWATERM_DISABLE_NATIVE_KERNEL=1`
-only disables the remaining optional fallback paths (`TermScanner`, `cjk_span`,
-`term_matching`, and `review` gating/scanning).
+(see [docs/rust-text-kernel.md](docs/rust-text-kernel.md)).
 
 `--locked` makes uv honour `uv.lock` rather than re-resolving it; CI has a job
 that fails when the lock has drifted from `pyproject.toml`, so do not edit one

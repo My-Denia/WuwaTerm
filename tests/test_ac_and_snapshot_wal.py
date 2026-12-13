@@ -30,16 +30,38 @@ from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_matching import (
     TermSpan,
     TermSpanMatcher,
-    _ascii_word_boundaries_ok,
-    _case_variant_boundaries_ok,
-    _matched_span_ok,
     exact_lockable_sources,
+    has_latin_word_boundaries,
     spelling_candidates,
     select_term_spans,
 )
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import DeviceStore, SCOPE_META, SCOPE_TRANSLATE, TOKEN_SCHEME
 from wuwaterm_api.settings import ApiSettings
+
+
+def _ascii_word_boundaries_ok(text: str, start: int, end: int, source: str) -> bool:
+    if source[0].isascii() and source[0].isalnum() and start > 0 and text[start - 1].isascii() and text[start - 1].isalnum():
+        return False
+    if source[-1].isascii() and source[-1].isalnum() and end < len(text) and text[end].isascii() and text[end].isalnum():
+        return False
+    return True
+
+
+def _matched_span_ok(
+    context_text: str,
+    context_offset: int,
+    start: int,
+    end: int,
+    spelling: str,
+    official: tuple[str, str],
+) -> bool:
+    return (
+        _ascii_word_boundaries_ok(context_text, context_offset + start, context_offset + end, spelling)
+        and (spelling in official or has_latin_word_boundaries(context_text, context_offset + start, context_offset + end))
+        and (len(spelling) > 1 or single_character_name_context_ok(context_text, context_offset + start, context_offset + end))
+        and not crosses_cjk_word_boundary(context_text, context_offset + start, context_offset + end)
+    )
 
 
 def _naive_select_term_spans(
@@ -98,7 +120,7 @@ def _naive_select_term_spans(
                     lambda s, e, inf=inflected, src=source, off=official: (
                         (s, e) not in exact_bounds
                         and _ascii_word_boundaries_ok(context_text, context_offset + s, context_offset + e, inf)
-                        and (src in off or _case_variant_boundaries_ok(context_text, context_offset + s, context_offset + e))
+                        and (src in off or has_latin_word_boundaries(context_text, context_offset + s, context_offset + e))
                         and (len(src) > 1 or single_character_name_context_ok(context_text, context_offset + s, context_offset + e))
                         and not crosses_cjk_word_boundary(context_text, context_offset + s, context_offset + e)
                     ),

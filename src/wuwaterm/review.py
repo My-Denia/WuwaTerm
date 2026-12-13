@@ -12,14 +12,13 @@ import bisect
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from .cjk_span import (
     MATCHER_REVISION,
     SINGLE_CHAR_AMBIGUOUS_MENTION,
-    SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
     native_lexicon_gate,
@@ -42,7 +41,7 @@ from .lookup import (
     dictionary_revision,
 )
 from .models import TermEntry
-from .native_gate import build_review_scanner, build_term_automaton
+from .native_kernel import build_review_scanner
 from .single_char_context import (
     ContextEntity,
     RequestContextIndex,
@@ -51,8 +50,6 @@ from .single_char_context import (
 from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_classification import generic_speaker_label_sources
 from .term_matching import (
-    AhoCorasickAutomaton,
-    OccupiedSpans,
     admissible_nfkc_spellings,
     exact_lockable_source_records,
     spelling_candidates,
@@ -385,8 +382,6 @@ def _candidate_id(
 _REVIEW_AC_EXACT = 0
 _REVIEW_AC_PLURAL = 1
 _REVIEW_AC_NFKC = 2
-# (kind, order, pattern_len, dictionary_surface, matched_text)
-_ReviewACPattern = tuple[int, int, int, str, str]
 
 
 class _TargetSurfaceLookup:
@@ -479,90 +474,18 @@ class _TargetSurfaceLookup:
         return frozenset(found)
 
 
-class _NativeReviewAutomaton:
-    """Mention scanner backed by the Rust ``TermAutomaton``.
-
-    Mirrors ``AhoCorasickAutomaton.iter_matches``: one ``(end, outputs)`` item
-    per matching end position, with that position's outputs in pattern order
-    (direct matches first, then suffix matches). Payloads stay in the original
-    pattern order and are resolved through the ``order`` the Rust scanner
-    reports for each match, so duplicate surfaces, overlaps and every suffix
-    match survive without building a second trie in Python.
-    """
-
-    __slots__ = ("_native", "_payloads", "pattern_count", "state_count")
-
-    def __init__(
-        self,
-        patterns: Sequence[tuple[str, _ReviewACPattern]],
-        native: Any,
-    ) -> None:
-        self._payloads = [payload for _surface, payload in patterns]
-        self._native = native
-        self.pattern_count = sum(1 for surface, _payload in patterns if surface)
-        self.state_count = int(native.state_count)
-
-    def iter_matches(
-        self, text: str
-    ) -> Iterator[tuple[int, tuple[_ReviewACPattern, ...]]]:
-        if not text or self.pattern_count == 0:
-            return
-        payloads = self._payloads
-        end_position = -1
-        bucket: list[_ReviewACPattern] = []
-        for _start, end, pattern_idx in self._native.find_all(text):
-            if end != end_position:
-                if bucket:
-                    yield end_position, tuple(bucket)
-                end_position = end
-                bucket = []
-            bucket.append(payloads[pattern_idx])
-        if bucket:
-            yield end_position, tuple(bucket)
-
-
-def _review_automaton(
-    patterns: Sequence[tuple[str, _ReviewACPattern]],
-) -> AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton:
-    """Build one mention scanner: Rust when available, Python otherwise."""
-    native = build_term_automaton(surface for surface, _payload in patterns)
-    if native is None:
-        return AhoCorasickAutomaton.build(patterns)
-    return _NativeReviewAutomaton(patterns, native)
-
-
 def _build_review_patterns(
     surfaces: Mapping[str, Sequence[TermEntry]],
     nfkc_spellings: frozenset[str],
 ) -> tuple[
-    list[tuple[str, _ReviewACPattern]],
-    list[int],
+    list[tuple[str, int, int, str, int]],
     list[tuple[int, str, str]],
 ]:
-    patterns: list[tuple[str, _ReviewACPattern]] = []
-    one_char_modes: list[int] = []
+    patterns: list[tuple[str, int, int, str, int]] = []
     single_char: list[tuple[int, str, str]] = []
     for order, (surface, surface_entries) in enumerate(surfaces.items()):
-        patterns.append(
-            (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
-        )
-        for spelling in spelling_candidates(surface):
-            if spelling not in nfkc_spellings:
-                continue
-            patterns.append(
-                (
-                    spelling,
-                    (
-                        _REVIEW_AC_NFKC,
-                        order,
-                        len(spelling),
-                        surface,
-                        spelling,
-                    ),
-                )
-            )
         if len(surface) != 1:
-            one_char_modes.append(0)
+            one_char_mode = 0
         else:
             winner = _winning_entry(surface_entries)
             is_single_char_resonator = (
@@ -570,44 +493,26 @@ def _build_review_patterns(
                 and winner.category == "resonator"
                 and _is_cjk_character(surface)
             )
-            one_char_modes.append(1 if is_single_char_resonator else 2)
+            one_char_mode = 1 if is_single_char_resonator else 2
             if is_single_char_resonator:
                 single_char.append((order, surface, winner.en))
+        patterns.append((surface, _REVIEW_AC_EXACT, order, surface, one_char_mode))
+        for spelling in spelling_candidates(surface):
+            if spelling not in nfkc_spellings:
+                continue
+            patterns.append(
+                (spelling, _REVIEW_AC_NFKC, order, surface, one_char_mode)
+            )
         if any(entry.en == surface for entry in surface_entries):
             for inflected in plural_forms(surface):
                 patterns.append(
-                    (
-                        inflected,
-                        (
-                            _REVIEW_AC_PLURAL,
-                            order,
-                            len(inflected),
-                            surface,
-                            inflected,
-                        ),
-                    )
+                    (inflected, _REVIEW_AC_PLURAL, order, surface, one_char_mode)
                 )
-    return patterns, one_char_modes, single_char
-
-
-def _build_native_review_scanner(
-    patterns: Sequence[tuple[str, _ReviewACPattern]],
-    one_char_modes: Sequence[int],
-) -> Any | None:
-    gate = native_lexicon_gate()
-    if gate is None:
-        return None
-    return build_review_scanner(
-        [
-            (matched_surface, kind, order, surface, one_char_modes[order])
-            for matched_surface, (kind, order, _length, surface, _matched) in patterns
-        ],
-        gate,
-    )
+    return patterns, single_char
 
 
 class _ReviewIndex:
-    """Immutable cached review surface index and Aho-Corasick mention matcher."""
+    """Immutable cached review surface index backed by Rust ``ReviewScanner``."""
 
     __slots__ = (
         "surfaces",
@@ -616,8 +521,6 @@ class _ReviewIndex:
         "target_lookup_en",
         "target_lookup_zh",
         "_scanner",
-        "_automaton_cache",
-        "_nfkc_spellings",
         "_has_patterns",
     )
 
@@ -629,12 +532,8 @@ class _ReviewIndex:
         single_char_resonators: tuple[tuple[int, str, str], ...],
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
-        automaton: (
-            AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton | None
-        ) = None,
-        scanner: Any = None,
-        nfkc_spellings: frozenset[str] = frozenset(),
-        has_patterns: bool | None = None,
+        scanner: Any,
+        has_patterns: bool,
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
@@ -642,26 +541,7 @@ class _ReviewIndex:
         self.target_lookup_en = target_lookup_en
         self.target_lookup_zh = target_lookup_zh
         self._scanner = scanner
-        self._automaton_cache = automaton
-        self._nfkc_spellings = nfkc_spellings
-        self._has_patterns = (
-            bool(automaton.pattern_count)
-            if has_patterns is None and automaton is not None
-            else bool(has_patterns)
-        )
-
-    @property
-    def _automaton(
-        self,
-    ) -> AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton:
-        # Built eagerly only when ReviewScanner is absent; lazily materialized
-        # on direct inspection (e.g. parity tests) so production keeps 1 AC.
-        if self._automaton_cache is None:
-            patterns, _one_char_modes, _single_char = _build_review_patterns(
-                self.surfaces, self._nfkc_spellings
-            )
-            self._automaton_cache = _review_automaton(patterns)
-        return self._automaton_cache
+        self._has_patterns = has_patterns
 
     @classmethod
     def build(
@@ -682,11 +562,8 @@ class _ReviewIndex:
         nfkc_spellings = admissible_nfkc_spellings(
             exact_lockable_source_records(entries), [], frozenset()
         )
-        patterns, one_char_modes, single_char = _build_review_patterns(
-            surfaces, nfkc_spellings
-        )
-        scanner = _build_native_review_scanner(patterns, one_char_modes)
-        automaton = None if scanner is not None else _review_automaton(patterns)
+        patterns, single_char = _build_review_patterns(surfaces, nfkc_spellings)
+        scanner = build_review_scanner(patterns, native_lexicon_gate())
 
         return cls(
             surfaces=surfaces,
@@ -698,9 +575,7 @@ class _ReviewIndex:
             target_lookup_zh=_TargetSurfaceLookup.build(
                 entry.zh for entry in entries if entry.zh
             ),
-            automaton=automaton,
             scanner=scanner,
-            nfkc_spellings=nfkc_spellings if automaton is None else frozenset(),
             has_patterns=bool(patterns),
         )
 
@@ -708,7 +583,6 @@ class _ReviewIndex:
         self,
         source: str,
         *,
-        eligible: Callable[[int, int, str, Sequence[TermEntry]], bool] | None = None,
         apply_v2_gates: bool = False,
         allow_plural_inflection: bool = False,
         allow_nfkc_spelling: bool = False,
@@ -716,102 +590,22 @@ class _ReviewIndex:
     ) -> list[_TermSpan]:
         if not source or not self._has_patterns:
             return []
-
-        if self._scanner is not None and eligible is None:
-            rows = self._scanner.collect_mentions(
-                source,
-                apply_v2_gates,
-                allow_plural_inflection,
-                allow_nfkc_spelling,
-                set(excluded_sources) if excluded_sources else None,
+        rows = self._scanner.collect_mentions(
+            source,
+            apply_v2_gates,
+            allow_plural_inflection,
+            allow_nfkc_spelling,
+            set(excluded_sources) if excluded_sources else None,
+        )
+        return [
+            _TermSpan(
+                start=int(start),
+                end=int(end),
+                source=str(surface),
+                order=int(order),
             )
-            return [
-                _TermSpan(
-                    start=int(start),
-                    end=int(end),
-                    source=str(surface),
-                    order=int(order),
-                )
-                for start, end, order, surface in rows
-            ]
-
-        active_eligible = eligible
-        if active_eligible is None and apply_v2_gates:
-            def _v2_eligible(
-                start: int,
-                end: int,
-                surface: str,
-                entries: Sequence[TermEntry],
-            ) -> bool:
-                return _v2_one_character_eligible(
-                    source, start, end, surface, entries
-                ) and not crosses_cjk_word_boundary(source, start, end)
-
-            active_eligible = _v2_eligible
-
-        surfaces = self.surfaces
-        exact_hits: list[tuple[int, int, int, str]] = []
-        variant_hits: list[tuple[int, int, int, str, str]] = []
-
-        for end, outs in self._automaton.iter_matches(source):
-            for kind, order, length, surface, matched in outs:
-                if kind == _REVIEW_AC_EXACT:
-                    exact_hits.append((end - length, end, order, surface))
-                elif kind == _REVIEW_AC_NFKC:
-                    if (
-                        allow_nfkc_spelling
-                        and matched not in excluded_sources
-                        and surface not in excluded_sources
-                    ):
-                        variant_hits.append(
-                            (end - length, end, order, surface, matched)
-                        )
-                elif allow_plural_inflection:
-                    variant_hits.append((end - length, end, order, surface, matched))
-
-        spans: list[_TermSpan] = []
-        for start, end, order, surface in exact_hits:
-            allowed = _ascii_word_boundaries_ok(source, start, end, surface)
-            if allowed and active_eligible is not None:
-                allowed = active_eligible(start, end, surface, surfaces[surface])
-            if allowed:
-                spans.append(
-                    _TermSpan(start=start, end=end, source=surface, order=order)
-                )
-
-        exact_bounds = {(span.start, span.end) for span in spans}
-        for start, end, order, surface, matched in variant_hits:
-            if (
-                (start, end) in exact_bounds
-                or surface in excluded_sources
-                or not _ascii_word_boundaries_ok(source, start, end, matched)
-                or (
-                    active_eligible is not None
-                    and not active_eligible(start, end, surface, surfaces[surface])
-                )
-            ):
-                continue
-            spans.append(
-                _TermSpan(start=start, end=end, source=surface, order=order)
-            )
-
-        return _select_non_overlapping_spans(spans)
-
-
-def _select_non_overlapping_spans(spans: list[_TermSpan]) -> list[_TermSpan]:
-    if not spans:
-        return []
-    selected: list[_TermSpan] = []
-    occupied = OccupiedSpans()
-    for span in sorted(
-        spans,
-        key=lambda item: (-(item.end - item.start), item.order, item.start, item.source),
-    ):
-        if not occupied.claim(span.start, span.end):
-            continue
-        selected.append(span)
-    selected.sort(key=lambda item: (item.start, -item.end, item.source))
-    return selected
+            for start, end, order, surface in rows
+        ]
 
 
 def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
@@ -921,42 +715,6 @@ def _is_cjk_character(char: str) -> bool:
     return "\u3400" <= char <= "\u9fff"
 
 
-def _v2_one_character_eligible(
-    text: str,
-    start: int,
-    end: int,
-    surface: str,
-    entries: Sequence[TermEntry],
-) -> bool:
-    """Qualify a one-character source mention the way the translator referenced it.
-
-    The winning entry is the lowest CATEGORY_ORDER record for this surface,
-    which is the record entries() yields first. A one-character span stays
-    only when that record is the surface's own Chinese resonator name and the
-    character is a name mention — the same question sentence.py asks before it
-    hands the character to the model as a term reference. So a name the
-    translator was told about is not silently unreviewed: 欢迎椿 and 快找椿 are
-    references and are reviewed, while the tree 椿 in 香椿拌豆腐 is neither.
-
-    The narrow sentence-lock whitelist is deliberately not reused here. It
-    admitted 给椿 and dropped 欢迎椿, which is the gap this replaces: a model
-    that mistranslated the referenced name got no finding at all. It does
-    survive for the everyday standalone character 心 through
-    single_character_name_mention_at, because widening it there would make
-    心很重要 and 她的心很痛 findings about the resonator Hsin.
-    """
-    if len(surface) != 1:
-        return True
-    winner = _winning_entry(entries)
-    return (
-        surface == winner.zh
-        and winner.category == "resonator"
-        and _is_cjk_character(surface)
-        and classify_single_character_mention(text, start, end)
-        == SINGLE_CHAR_NAME_MENTION
-    )
-
-
 def _winning_entry(entries: Sequence[TermEntry]) -> TermEntry:
     return min(entries, key=lambda entry: CATEGORY_ORDER.get(entry.category, 999))
 
@@ -1001,8 +759,8 @@ def _ambiguous_mention_spans(
 ) -> list[_TermSpan]:
     """One-character names that are ``ambiguous_mention`` yet well supported.
 
-    The surfaces are the ones ``_v2_one_character_eligible`` would admit (the
-    winning record is the surface's own Chinese resonator name) at positions
+    The surfaces are the one-character Chinese resonator names whose winning
+    record is their own Chinese resonator name at positions
     the classifier calls ``ambiguous_mention`` instead of ``name_mention``,
     outside every selected mention. A position is kept only when
     ``single_char_context`` finds at least two independent kinds of evidence
