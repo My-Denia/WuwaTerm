@@ -24,14 +24,6 @@ _DISABLE_ENV = "WUWATERM_DISABLE_NATIVE_KERNEL"
 # The Rust kernel ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table and
 # accepts the running runtime's delta for any other Unicode database.
 RUST_DIGIT_UNICODE_VERSION = "15.0.0"
-DIGIT_PARITY_PROBES = (
-    "\U00011f50",
-    "\U0001e4f0",
-    "\u00b2",
-    "\u00bd",
-    "\u0660",
-    "\uff10",
-)
 
 # `_is_latin_word_char` ranges for Unicode 15.0. A runtime with an older
 # database drops the codepoints it has not assigned yet (Unicode 14 lacks
@@ -70,7 +62,6 @@ _LATIN_WORD_RANGES: tuple[tuple[int, int], ...] = (
 
 _UNSET = object()
 _native_module_cache: ModuleType | None | object = _UNSET
-_digit_parity_cache: bool | None = None
 _latin_word_ranges_cache: list[tuple[int, int]] | None = None
 
 
@@ -79,10 +70,8 @@ def _is_native_disabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
-def load_native_module() -> ModuleType | None:
+def _import_native_module() -> ModuleType | None:
     global _native_module_cache
-    if _is_native_disabled():
-        return None
     if _native_module_cache is _UNSET:
         try:
             mod: ModuleType | None = importlib.import_module(_NATIVE_MODULE_NAME)
@@ -93,6 +82,29 @@ def load_native_module() -> ModuleType | None:
         _native_module_cache = mod
     assert _native_module_cache is not _UNSET
     return _native_module_cache  # type: ignore[return-value]
+
+
+def load_native_module() -> ModuleType | None:
+    if _is_native_disabled():
+        return None
+    return _import_native_module()
+
+
+def require_native_module() -> ModuleType:
+    """Return the compiled ``_wuwaterm_text_kernel`` extension or raise RuntimeError.
+
+    Used by modules whose pure-Python implementations have been retired
+    (``text_spans``, ``segmentation``, ``structural_checks``). Not disabled by
+    ``WUWATERM_DISABLE_NATIVE_KERNEL`` because no Python fallback remains.
+    """
+    mod = _import_native_module()
+    if mod is None:
+        raise RuntimeError(
+            "_wuwaterm_text_kernel native extension is required; install the "
+            "wuwaterm-text-kernel cp311-abi3 wheel or build it with "
+            "`maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`."
+        )
+    return mod
 
 
 def runtime_digit_codepoints() -> frozenset[int]:
@@ -136,36 +148,10 @@ def configure_native_digit_table(mod: ModuleType) -> None:
     )
 
 
-def native_digit_parity_ok(mod: ModuleType) -> bool:
-    """Return True only when the native kernel agrees with runtime ``isdigit()``."""
-    global _digit_parity_cache
-    if _digit_parity_cache is not None:
-        return _digit_parity_cache
-    is_py_isdigit = getattr(mod, "is_py_isdigit", None)
-    if callable(is_py_isdigit):
-        _digit_parity_cache = all(
-            ch.isdigit() == bool(is_py_isdigit(ch)) for ch in DIGIT_PARITY_PROBES
-        )
-    else:
-        _digit_parity_cache = True
-    return _digit_parity_cache
-
-
-def load_digit_safe_native_module(*, prefer_native: bool) -> ModuleType | None:
-    """Return native module only when ``isdigit()``-dependent calls are parity-safe."""
-    if not prefer_native:
-        return None
-    mod = load_native_module()
-    if mod is None or not native_digit_parity_ok(mod):
-        return None
-    return mod
-
-
 def reset_native_kernel_cache() -> None:
-    """Clear the cached native-module and Unicode-parity probes (primarily for tests)."""
-    global _native_module_cache, _digit_parity_cache
+    """Clear the cached native module handle (primarily for tests)."""
+    global _native_module_cache
     _native_module_cache = _UNSET
-    _digit_parity_cache = None
 
 
 def native_kernel_available() -> bool:
