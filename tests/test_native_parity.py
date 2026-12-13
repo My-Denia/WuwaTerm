@@ -3,7 +3,9 @@
 Runs whenever the optional ``_wuwaterm_text_kernel`` extension is installed
 (the ``Rust Text Kernel`` CI workflow); pure-Python CI skips these tests
 cleanly. Covers:
-- All 1,112,064 non-surrogate Unicode scalars (``isspace`` & ``isdigit``)
+- Unicode scalar predicates (``isspace`` & ``isdigit``): the full
+  1,112,064-scalar sweep runs only under ``WUWATERM_FULL_UNICODE_SWEEP=1``
+  (CI's Python 3.12 leg); the 3.11 leg samples boundary/delta ranges
 - All 40 ``contracts/segmentation-v1.json`` fixtures + ``pair_segments_with_gaps``
 - 200 seeded Unicode stress/fuzz texts + 40 dynamic bilingual pairs
 - Multi-pattern Aho-Corasick (overlaps, duplicates, astral emojis, >4096 BTreeMap path)
@@ -21,7 +23,7 @@ import os
 from pathlib import Path
 import random
 import subprocess
-from typing import Iterator
+from typing import Iterable, Iterator
 import unicodedata
 
 import pytest
@@ -272,40 +274,59 @@ _UNICODE_PARITY_RANGES: tuple[tuple[int, int], ...] = (
 _STRUCTURE_CAT_CODE = {"Cf": 1, "Nd": 2, "No": 3, "Nl": 4}
 
 
-def test_all_1112064_unicode_scalars_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every non-surrogate Unicode scalar agrees on isspace() and runtime isdigit(),
-    plus structure-check Cf/Nd/No/Nl category parity on boundary/delta ranges
-    (or all 1,112,064 scalars when ``WUWATERM_FULL_UNICODE_PARITY=1``).
+def _full_unicode_sweep() -> bool:
+    # One gate for every full-plane traversal in this file. CI sets it only
+    # on the Python 3.12 leg; other legs sample the boundary ranges instead.
+    return os.environ.get("WUWATERM_FULL_UNICODE_SWEEP") == "1"
+
+
+def _sampled_codepoints() -> list[int]:
+    """Representative boundary/delta codepoints covering every parity range."""
+    return [
+        cp
+        for lo, hi in _UNICODE_PARITY_RANGES
+        for cp in range(lo, hi + 1)
+        if not (0xD800 <= cp <= 0xDFFF)
+    ]
+
+
+def test_unicode_scalar_predicates_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """isspace()/isdigit() and structure Cf/Nd/No/Nl category parity.
+
+    The full 1,112,064-scalar sweep runs only when ``_full_unicode_sweep()``
+    is on (CI: the 3.12 leg); otherwise the boundary/delta ranges above stand
+    in for it, so the 3.11 leg still exercises every predicate path.
     """
     mod = _require_native_module(monkeypatch)
     assert native_kernel._load_digit_safe_native_module(prefer_native=True) is not None
     # Trigger one-time structure Unicode delta configuration on the active runtime.
     native_kernel.check_segment_structure("", "", prefer_native=True)
 
-    scalars = [chr(cp) for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
-    joined_all = "".join(scalars)
-    flags = mod.unicode_predicate_flags(joined_all)
-    assert len(flags) == len(scalars) == 1_112_064
-    for ch, flag in zip(scalars, flags, strict=True):
+    full = _full_unicode_sweep()
+    codepoints = (
+        [cp for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
+        if full
+        else _sampled_codepoints()
+    )
+    scalars = [chr(cp) for cp in codepoints]
+    joined = "".join(scalars)
+    flags = mod.unicode_predicate_flags(joined)
+    assert len(flags) == len(scalars)
+    if full:
+        assert len(scalars) == 1_112_064
+    cat_flags = (
+        mod.structure_category_flags(joined) if hasattr(mod, "structure_category_flags") else None
+    )
+    if cat_flags is not None:
+        assert len(cat_flags) == len(scalars)
+    for index, (ch, flag) in enumerate(zip(scalars, flags, strict=True)):
         assert bool(flag & 1) == ch.isspace(), f"isspace U+{ord(ch):04X}"
         assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
-
-    if hasattr(mod, "structure_category_flags"):
-        if os.environ.get("WUWATERM_FULL_UNICODE_PARITY") == "1":
-            struct_scalars = scalars
-            struct_text = joined_all
-        else:
-            struct_scalars = [
-                chr(cp)
-                for lo, hi in _UNICODE_PARITY_RANGES
-                for cp in range(lo, hi + 1)
-            ]
-            struct_text = "".join(struct_scalars)
-        cat_flags = mod.structure_category_flags(struct_text)
-        assert len(cat_flags) == len(struct_scalars)
-        for ch, code in zip(struct_scalars, cat_flags, strict=True):
+        if cat_flags is not None:
             expected = _STRUCTURE_CAT_CODE.get(unicodedata.category(ch), 0)
-            assert code == expected, f"structure cat U+{ord(ch):04X}: {code} != {expected}"
+            assert cat_flags[index] == expected, (
+                f"structure cat U+{ord(ch):04X}: {cat_flags[index]} != {expected}"
+            )
 
 
 def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -605,11 +626,20 @@ def test_native_fst_lexicon_helpers_match_python(monkeypatch: pytest.MonkeyPatch
             assert ("ordinary_word", "name_mention", "ambiguous_mention")[kind] == expected_kind
 
 
-def test_lookup_snapshot_wiring_and_latin_ranges(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lookup_snapshot_wiring(monkeypatch: pytest.MonkeyPatch) -> None:
     _require_native_gate(monkeypatch)
     snapshot = lookup.build_lockable_snapshot({}, (_entry(1, "resonator", "椿", "Camellya"),))
     assert snapshot.matcher._native is not None
 
+
+def test_latin_word_ranges_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Latin word ranges agree with the runtime's own definition.
+
+    Full-plane sweep only under ``_full_unicode_sweep()`` (CI: 3.12 leg);
+    otherwise every range edge (lo-1/lo/hi/hi+1), the shared boundary
+    ranges, and the ASCII/Latin-1 block stand in for it.
+    """
+    _require_native_gate(monkeypatch)
     ranges = latin_word_ranges()
     starts = [lo for lo, _hi in ranges]
 
@@ -617,7 +647,18 @@ def test_lookup_snapshot_wiring_and_latin_ranges(monkeypatch: pytest.MonkeyPatch
         idx = bisect_right(starts, cp) - 1
         return idx >= 0 and cp <= ranges[idx][1]
 
-    for cp in range(0x110000):
+    if _full_unicode_sweep():
+        codepoints: Iterable[int] = range(0x110000)
+    else:
+        sampled = set(range(0x0250))
+        for lo, hi in ranges:
+            sampled.update((lo - 1, lo, hi, hi + 1))
+        for lo, hi in _UNICODE_PARITY_RANGES:
+            sampled.update((lo, lo + 1, hi - 1, hi))
+        codepoints = sorted(
+            cp for cp in sampled if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF)
+        )
+    for cp in codepoints:
         ch = chr(cp)
         if unicodedata.category(ch) == "Cn":
             continue
