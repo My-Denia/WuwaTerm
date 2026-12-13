@@ -1,6 +1,6 @@
 # WuwaTerm Shared Text Kernel Workspace (`crates/`)
 
-Multi-target Rust workspace promoted from `research/rust-text-kernel/` so Core (Python/PyO3) and Web/Workers (WASM) can share one deterministic pure-algorithm implementation without runtime network, SQLite, or UI dependencies.
+Multi-target Rust workspace promoted from the retired `research/rust-text-kernel/` prototype (historical snapshot retained in Git history) so Core (Python/PyO3) and Web/Workers (WASM) can share one deterministic pure-algorithm implementation without runtime network, SQLite, or UI dependencies.
 
 ## Workspace Members
 
