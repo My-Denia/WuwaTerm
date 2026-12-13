@@ -1,8 +1,10 @@
-# Offline evaluation records
+# Evaluation records
 
-Dated research and evaluation records for Core. Every offline harness these
-records were produced with has been retired; each document keeps its measured
-numbers and the command lines used to generate them.
+Dated evaluation and research records for Core. The active same-model harness lives in [`scripts/eval_vs_direct.py`](../../scripts/eval_vs_direct.py); older offline research harnesses listed below have been retired while keeping their measured numbers and command lines.
+
+## Active same-model paired evaluation
+
+- [Same-model `deepseek-v4.1-flash` paired run (`2026-12-13`)](same-model-deepseek-v4.1-flash-20261213.md): live 48-sample comparison (`tests/fixtures/eval-vs-direct-v1.json`, Core `v0.22.0` + `3.8.0` `terms.db`/`knowledge.db`) between direct `deepseek-v4.1-flash` and WuwaTerm default under matched `temperature=0` and matched reasoning settings.
 
 ## RAG player-query baselines
 
