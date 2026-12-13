@@ -1027,13 +1027,23 @@ def _evaluate_tier_admission(
     occupied: list[tuple[int, int]],
     corpus_size: int | None,
     prose_translation: bool = False,
+    prompt_injection: bool = False,
 ) -> Literal["admit", "homograph", "evidence"]:
-    """Evaluate per-tier cross-query admission thresholds for one candidate."""
+    """Evaluate per-tier cross-query admission thresholds for one candidate.
+
+    ``prompt_injection`` is the translation-prompt path only: there a soft
+    candidate must be an exact surface or alias hit, because partial-surface
+    fragments and 1-hop graph neighbours are noise the model cannot use. The
+    ``/v1/knowledge/query`` retrieval path keeps every tier.
+    """
     tier: EvidenceTier = candidate.evidence_tier
     has_anchor = candidate.graph_anchor_count >= 1
     in_bounds_fragments = [
         text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
     ]
+
+    if prompt_injection and tier not in ("exact_surface", "exact_alias"):
+        return "evidence"
 
     if tier in ("exact_surface", "exact_alias"):
         if not _candidate_needs_domain_context(candidate):
@@ -1228,11 +1238,14 @@ def evaluate_knowledge_admission(
     max_scalars: int = DEFAULT_MAX_SCALARS,
     corpus_size: int | None = None,
     prose_translation: bool = False,
+    prompt_injection: bool = False,
 ) -> KnowledgeAdmissionResult:
     """Unified cross-query evidence admission, homograph suppression, and abstention gate.
 
     Shared by both standalone ``/v1/knowledge/query`` retrieval and translation
     prompt preparation so both paths make identical admission decisions.
+    ``prompt_injection`` narrows the translation-prompt path to exact tiers;
+    the query endpoint never sets it.
     """
     allowed_categories = frozenset(categories) if categories is not None else None
     raw_candidates = (
@@ -1310,6 +1323,7 @@ def evaluate_knowledge_admission(
             occupied=occupied,
             corpus_size=corpus_size,
             prose_translation=prose_translation,
+            prompt_injection=prompt_injection,
         )
         if tier_verdict != "admit":
             if tier_verdict == "homograph":
@@ -1390,6 +1404,7 @@ def prepare_prompt_domain_knowledge_candidates(
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=True,
+            prompt_injection=True,
         ).candidates
 
     # Fallback when rendered without segment text: still enforce lock/reference
@@ -1409,6 +1424,10 @@ def prepare_prompt_domain_knowledge_candidates(
         if candidate.entity_id in seen_entities:
             continue
         if is_rejected_lowercase_single_latin_candidate("", candidate):
+            continue
+        # Same exact-only rule as the text path: a soft prompt candidate that is
+        # not an exact surface/alias hit is noise even without segment text.
+        if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
             continue
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)

@@ -849,10 +849,10 @@ def test_derived_name_rows_reach_the_zh_en_model_as_references(monkeypatch, name
     assert asyncio.run(translator.translate_async(ordinary_text)) == "translated"
     ordinary_system = bodies[-1]["messages"][0]["content"]
     for reference in (
-        "教学楼 = Academia Hall (location)",
-        "学院公寓 = Academy Dormitory (location)",
-        "能量袋 = Energy Bag (item)",
-        "生活中枢 = Living Commons (location)",
+        "教学楼 = Academia Hall",
+        "学院公寓 = Academy Dormitory",
+        "能量袋 = Energy Bag",
+        "生活中枢 = Living Commons",
     ):
         assert reference not in ordinary_system
 
@@ -864,11 +864,11 @@ def test_derived_name_rows_reach_the_zh_en_model_as_references(monkeypatch, name
     system, user = (message["content"] for message in bodies[-1]["messages"])
     assert user == translator.prepare_text(game_text)
     for reference in (
-        "泊金港 = Gold's Landing (location)",
-        "教学楼 = Academia Hall (location)",
-        "学院公寓 = Academy Dormitory (location)",
-        "能量袋 = Energy Bag (item)",
-        "生活中枢 = Living Commons (location)",
+        "泊金港 = Gold's Landing",
+        "教学楼 = Academia Hall",
+        "学院公寓 = Academy Dormitory",
+        "能量袋 = Energy Bag",
+        "生活中枢 = Living Commons",
     ):
         assert reference in system
 

@@ -5,6 +5,27 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Translation prompts are smaller and conditional. One shared task
+  sentence replaces the duplicated per-direction wording, the lock
+  placeholder protocol is emitted only when a request actually carries
+  locks, reference lines omit a category that adds nothing when a surface
+  has one official target, and companion-KB entries render as
+  `source=target` lines. Identity references (`Changli = Changli`) and
+  scoped snippets that cut through an inline tag are no longer rendered,
+  and the companion KB keeps `partial_surface` and 1-hop `graph_neighbor`
+  candidates out of translation prompts while `/v1/knowledge/query` keeps
+  every tier. `prompt-references-v1` still carries the full ADR 0025
+  record for every rendered item.
+- `SentenceTranslator` gains two opt-in switches. `en_zh_soft_all`
+  demotes every `en->zh` lock to a contextual reference, so official terms
+  reach the model as compact text instead of opaque placeholders.
+  `post_verify_repair` runs a deterministic post-check (`review-v2` plus
+  Layer-1 structure checks) and at most one minimal corrective call, kept
+  only when it strictly reduces the defects without adding a Layer-1
+  error. The frozen `attempt_kind` wire enum is unchanged: the corrective
+  call reports `paragraph_repair`, and `request_trace` keeps an
+  independent `post_verify_repair` counter.
+
 ## 0.22.0 - 2026-12-13
 
 - Review-v2 without alignments now also maps term mentions when the target's

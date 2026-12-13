@@ -760,7 +760,7 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         )
         assert "= 声骸" not in locked_section
         assert "= 星声" in locked_section
-        assert "Echo = 声骸 (echo)" in ref_section
+        assert "Echo = 声骸" in ref_section
         assert "Echo" in captured[0]["messages"][1]["content"]
     finally:
         asyncio.run(soft_translator.aclose())

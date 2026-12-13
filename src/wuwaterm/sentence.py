@@ -28,7 +28,9 @@ from .constants import (
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
 from .document_anchor import bounded_anchor_fields
+from .english_plural import plural_forms
 from .domain_knowledge import (
+    HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
     prepare_prompt_domain_knowledge_candidates,
 )
@@ -61,8 +63,11 @@ from .lookup import (
 from .models import TermEntry
 from .normalize import normalize_prose_text, normalize_text
 from .protected_text import ProtectedText, ProtectedTextIntegrityError
+from .review import ReviewRequestError, review_pair as _review_pair
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
+    STRUCTURE_RULES,
+    check_segment_structure,
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
 )
@@ -102,7 +107,6 @@ from .translation_plan import (
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
     SCOPED_REFERENCE_HEADER,
     SCOPED_REFERENCE_INSTRUCTION,
-    SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION,
     STRUCTURAL_RETRY_MIN_REMAINING_SECONDS as STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
     TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS as TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS,
     TIMEOUT_FALLBACK_TIMEOUT_SECONDS as TIMEOUT_FALLBACK_TIMEOUT_SECONDS,
@@ -118,7 +122,9 @@ from .translation_plan import (
     UNTRUSTED_SOURCE_INSTRUCTION,
     USER_GLOSSARY_HEADER,
     USER_GLOSSARY_INSTRUCTION,
+    ZH_EN_ARTICLE_HINT,
     ZH_EN_FIDELITY_INSTRUCTION,
+    ORDINARY_WORD_OVERLAP_SURFACES,
     AttemptKind,
     ConcreteThinkingMode,
     EffortResolution as EffortResolution,
@@ -266,6 +272,134 @@ def _protected_visible_query_text(protected: ProtectedText) -> str:
     return "".join(parts)
 
 
+# Post-verify repair: one minimal corrective call, only for high-confidence
+# defects. The draft is the whole context the model gets back; the large
+# prompt, the locks and the knowledge base are deliberately not resent.
+POST_VERIFY_REPAIR_INSTRUCTION = (
+    "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
+    "Draft: {draft}\n"
+    "Return only the corrected translation of the source: fix exactly these "
+    "defects and change nothing else."
+)
+# English surfaces that are also everyday words or game homographs. A
+# review-v2 disagreement about one of them is not proof that a term is missing.
+_POST_VERIFY_ORDINARY_SURFACES = (
+    ORDINARY_WORD_OVERLAP_SURFACES | HOMOGRAPH_ENGLISH_WORDS
+)
+# Multi-sense game words: only an English leftover inside a game context is a
+# defect. "Encore!" and "Echoes in the valley" are ordinary English and must
+# never trigger a corrective call.
+_POST_VERIFY_MULTI_SENSE_WORDS = frozenset(
+    {
+        "echo",
+        "echoes",
+        "tuner",
+        "tuners",
+        "rover",
+        "encore",
+        "forte",
+        "intro",
+        "outro",
+        "liberation",
+        "resonance",
+        "resonator",
+        "resonators",
+    }
+)
+_POST_VERIFY_GAME_MARKERS: tuple[str, ...] = (
+    "resonator",
+    "resonators",
+    "echo",
+    "echoes",
+    "tacet",
+    "sonata",
+    "waveplate",
+    "wuthering waves",
+    "solaris",
+    "jinzhou",
+    "huanglong",
+    "black shores",
+    "rinascita",
+    "ragunna",
+    "union level",
+    "astrite",
+    "shell credit",
+    "concerto",
+    "forte",
+    "resonance",
+    "havoc",
+    "spectro",
+    "glacio",
+    "electro",
+    "aero",
+    "fusion",
+    "lunite",
+    "tuner",
+    "rover",
+    "encore",
+)
+
+
+def _surface_stem(surface: str) -> str:
+    """Return the singular-ish stem used for the ordinary-word gate."""
+    key = surface.casefold()
+    if key.endswith("es") and len(key) > 4:
+        return key[:-2]
+    if key.endswith("s") and len(key) > 3:
+        return key[:-1]
+    return key
+
+
+def _contains_term(value: str, text: str) -> bool:
+    """Return whether ``value`` appears in ``text`` as a term (plural-tolerant)."""
+    if not value or not text:
+        return False
+    if not value.isascii():
+        return value in text
+    variants = (value, *plural_forms(value))
+    return any(
+        re.search(
+            rf"(?<![A-Za-z0-9]){re.escape(variant)}(?![A-Za-z0-9])",
+            text,
+            flags=re.IGNORECASE,
+        )
+        is not None
+        for variant in variants
+    )
+
+
+def _contains_latin_word(text: str, word: str) -> bool:
+    """Return whether the exact English ``word`` was left verbatim in ``text``."""
+    if not word.isascii():
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])",
+            text,
+            flags=re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _has_en_zh_game_context(source: str, surface: str) -> bool:
+    """Return whether ``source`` carries game-domain evidence besides ``surface``."""
+    lowered = source.casefold()
+    key = surface.casefold()
+    for marker in _POST_VERIFY_GAME_MARKERS:
+        if marker == key or marker == _surface_stem(key):
+            continue
+        if (
+            re.search(
+                rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])",
+                lowered,
+            )
+            is not None
+        ):
+            return True
+    return False
+
+
 class SentenceTranslator:
     def __init__(
         self,
@@ -278,6 +412,8 @@ class SentenceTranslator:
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         en_zh_soft_reference_categories: Sequence[str] = (),
+        en_zh_soft_all: bool = False,
+        post_verify_repair: bool = False,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -299,6 +435,8 @@ class SentenceTranslator:
         self._en_zh_soft_reference_categories = normalize_soft_reference_categories(
             en_zh_soft_reference_categories
         )
+        self._en_zh_soft_all = en_zh_soft_all
+        self._post_verify_repair = post_verify_repair
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -815,9 +953,10 @@ class SentenceTranslator:
         *,
         to_chinese: bool | None,
     ) -> LockedSentence:
+        soft_categories = self._en_zh_soft_reference_categories
         if (
             to_chinese is True
-            and self._en_zh_soft_reference_categories
+            and (self._en_zh_soft_all or soft_categories)
             and prepared.locks
         ):
             locked_text, locks, references, _ambiguous = demote_soft_reference_locks(
@@ -825,7 +964,8 @@ class SentenceTranslator:
                 prepared.locks,
                 prepared.references,
                 source_categories=source_categories,
-                soft_reference_categories=self._en_zh_soft_reference_categories,
+                soft_reference_categories=soft_categories,
+                soft_all=self._en_zh_soft_all,
                 ambiguous=prepared.ambiguous,
             )
             return LockedSentence(locked_text, locks, references)
@@ -1033,24 +1173,38 @@ class SentenceTranslator:
                     raise
                 restored = repaired
             regrouped = self._regroup_answer(prepared, restored)
-            if context is None:
-                return regrouped
-            repaired = await self._repaired_paragraph_translation(
-                locked,
+            # Paragraph repair runs first: it has the exact source layout and
+            # would otherwise lose the segment's only corrective call to a
+            # retry that cannot see the paragraph count.
+            if context is not None:
+                repaired = await self._repaired_paragraph_translation(
+                    locked,
+                    prepared,
+                    regrouped,
+                    to_chinese=to_chinese,
+                    context=context,
+                    before_llm_call=before_llm_call,
+                    thinking_mode=thinking_mode,
+                    policy=policy,
+                    budget=budget,
+                    execution_budget=op_budget,
+                    domain_knowledge_candidates=kb_candidates,
+                    knowledge_revision=kb_revision,
+                    **request_cfg_kwargs,
+                )
+                if repaired is not None:
+                    regrouped = repaired
+            verified = await self._post_verified_translation(
                 prepared,
                 regrouped,
                 to_chinese=to_chinese,
-                context=context,
                 before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
                 policy=policy,
                 budget=budget,
                 execution_budget=op_budget,
-                domain_knowledge_candidates=kb_candidates,
-                knowledge_revision=kb_revision,
                 **request_cfg_kwargs,
             )
-            return regrouped if repaired is None else repaired
+            return regrouped if verified is None else verified
         except LLMTranslationError as exc:
             if propagate_errors:
                 raise
@@ -1157,6 +1311,162 @@ class SentenceTranslator:
                 raise
             request_trace.note_timeout_fallback(succeeded=False)
             raise failure from exc
+
+    def _deterministic_translation_defects(
+        self, source: str, target: str, *, to_chinese: bool
+    ) -> tuple[str, ...]:
+        """Deterministic defects for one answer: Layer-1 structure plus real term misses.
+
+        A ``review-v2`` disagreement alone is not a defect. It becomes one only
+        when the surface is not an everyday word or game homograph and no
+        official candidate for it already appears in the answer, or when a
+        multi-sense game word was left in English inside a game context.
+        """
+        defects: list[str] = [
+            finding.rule_id
+            for finding in check_segment_structure(source, target).findings
+        ]
+        try:
+            report = _review_pair(
+                self.service,
+                source,
+                target,
+                "zh" if to_chinese else "en",
+                review_version="review-v2",
+            )
+        except ReviewRequestError:
+            # A pair the reviewer refuses (too many scalars, a lone surrogate)
+            # is not a translation defect: keep the structure findings and skip
+            # term review rather than fail an otherwise valid answer.
+            return tuple(dict.fromkeys(defects))
+        for finding in report.findings:
+            if finding.verdict != "needs_review":
+                continue
+            span = finding.source_span
+            surface = span.text.strip() if span is not None else ""
+            if not surface:
+                continue
+            key = surface.casefold()
+            stem = _surface_stem(surface)
+            official_targets = tuple(
+                dict.fromkeys(
+                    value
+                    for candidate in finding.candidates
+                    if (value := (candidate.zh if to_chinese else candidate.en))
+                )
+            )
+            official_note = (
+                f" (official: {', '.join(official_targets)})"
+                if official_targets
+                else ""
+            )
+            if to_chinese and (
+                key in _POST_VERIFY_MULTI_SENSE_WORDS
+                or stem in _POST_VERIFY_MULTI_SENSE_WORDS
+            ):
+                if _has_en_zh_game_context(source, surface) and _contains_latin_word(
+                    target, surface
+                ):
+                    defects.append(
+                        f"untranslated game term {surface}{official_note}"
+                    )
+                continue
+            if (
+                key in _POST_VERIFY_ORDINARY_SURFACES
+                or stem in _POST_VERIFY_ORDINARY_SURFACES
+            ):
+                continue
+            if any(_contains_term(value, target) for value in official_targets):
+                continue
+            defects.append(f"missing official term {surface}{official_note}")
+        return tuple(dict.fromkeys(defects))
+
+    async def _post_verified_translation(
+        self,
+        prepared: str,
+        regrouped: str,
+        *,
+        to_chinese: bool,
+        before_llm_call: LlmCallGuard | None,
+        policy: RequestPolicy | None = None,
+        budget: SegmentExecutionBudget | None = None,
+        execution_budget: OperationExecutionBudget | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
+    ) -> str | None:
+        """One minimal corrective call when a deterministic check found real defects.
+
+        Only ``en->zh`` opts in: there the term-review matcher is reliable enough
+        that a non-ordinary, genuinely missing official term is a real defect.
+        The retry carries the source, the draft and the defect list only -- no
+        locks, references or knowledge base -- and it is accepted only when the
+        defect count strictly decreases without a new Layer-1 structure error.
+        Every other outcome returns ``None`` and leaves the first answer in
+        place, so a valid draft is never turned into a failure.
+        """
+        if not self._post_verify_repair or not to_chinese:
+            return None
+        baseline = self._deterministic_translation_defects(
+            prepared, regrouped, to_chinese=to_chinese
+        )
+        if not baseline:
+            return None
+        if budget is not None and not budget.can_use_corrective_call:
+            request_trace.note_budget_exhausted()
+            return None
+        request_cfg_kwargs: dict[str, Any] = (
+            {"llm_config": llm_config} if llm_config is not None else {}
+        )
+        active_policy = (
+            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
+            if policy is None
+            else policy
+        )
+        remaining = (
+            budget.remaining_seconds()
+            if budget is not None
+            else request_trace.remaining_budget_seconds()
+        )
+        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
+            remaining
+        )
+        if not allowed:
+            return None
+        suffix = POST_VERIFY_REPAIR_INSTRUCTION.format(
+            defects="\n".join(f"- {item}" for item in baseline),
+            draft=regrouped,
+        )
+        if budget is not None:
+            budget.consume_corrective_call()
+        try:
+            retried = await self._call_llm_async_limited(
+                prepared,
+                (),
+                to_chinese=to_chinese,
+                before_llm_call=before_llm_call,
+                thinking_mode="disabled",
+                prompt_suffix=suffix,
+                timeout_seconds=timeout_seconds,
+                attempt_kind="paragraph_repair",
+                execution_budget=execution_budget,
+                **request_cfg_kwargs,
+            )
+            retried = _require_nonblank_llm_output(retried)
+        except LLMTranslationError as exc:
+            if exc.reason == "cancelled":
+                raise
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
+        after = self._deterministic_translation_defects(
+            prepared, retried, to_chinese=to_chinese
+        )
+        new_layer1 = {
+            item for item in after if item in STRUCTURE_RULES
+        } - {item for item in baseline if item in STRUCTURE_RULES}
+        if len(after) >= len(baseline) or new_layer1:
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
+        request_trace.note_post_verify_repair(succeeded=True)
+        return retried
 
     async def _repaired_paragraph_translation(
         self,
@@ -1877,13 +2187,6 @@ _CONTEXTUAL_REFERENCE_INSTRUCTION = CONTEXTUAL_REFERENCE_INSTRUCTION
 # the exact prompt bytes they carried before this mechanism existed.
 _SCOPED_REFERENCE_INSTRUCTION = SCOPED_REFERENCE_INSTRUCTION
 _SCOPED_REFERENCE_HEADER = SCOPED_REFERENCE_HEADER
-# Appended only when one source surface reaches the model carrying a (speaker)
-# entry and at least one other kind of entry: an English source such as "Tuner"
-# is both the dialogue speaker 调音师 and the gameplay item 调谐器, and nothing in
-# the reference lines says which one a given occurrence is. Requests without
-# that competition keep their exact prompt bytes.
-_SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION = SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION
-
 # translation-context-v1 (ADR 0019): added only when a request opts in, so a
 # request without context keeps the original prompt byte for byte.
 _CONTEXT_RULES_INSTRUCTION = CONTEXT_RULES_INSTRUCTION
@@ -1895,6 +2198,7 @@ _CONTEXT_RULES_INSTRUCTION = CONTEXT_RULES_INSTRUCTION
 # was — the Chinese side of that pair (3+1, S0R1, a bare bound) is already the
 # numerics rule above, and nothing measured there asks for more.
 _ZH_EN_FIDELITY_INSTRUCTION = ZH_EN_FIDELITY_INSTRUCTION
+_ZH_EN_ARTICLE_HINT = ZH_EN_ARTICLE_HINT
 _EN_ZH_NATURALNESS_INSTRUCTION = EN_ZH_NATURALNESS_INSTRUCTION
 _PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
 _PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
@@ -1919,7 +2223,6 @@ def current_prompt_templates() -> PromptTemplates:
         contextual_reference=_CONTEXTUAL_REFERENCE_INSTRUCTION,
         scoped_reference=_SCOPED_REFERENCE_INSTRUCTION,
         scoped_reference_header=_SCOPED_REFERENCE_HEADER,
-        speaker_label_disambiguation=_SPEAKER_LABEL_DISAMBIGUATION_INSTRUCTION,
         context_rules=_CONTEXT_RULES_INSTRUCTION,
         zh_en_fidelity=_ZH_EN_FIDELITY_INSTRUCTION,
         en_zh_naturalness=_EN_ZH_NATURALNESS_INSTRUCTION,

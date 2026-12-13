@@ -67,6 +67,8 @@ class RequestTelemetry:
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    reasoning_tokens: int = 0
+    kind: str = "translation"
 
 
 class BudgetedTransport(httpx.AsyncBaseTransport):
@@ -86,21 +88,29 @@ class BudgetedTransport(httpx.AsyncBaseTransport):
         self.requests_made += 1
         arm, sample_id = _ACTIVE_CALL.get() or ("unknown", "unknown")
         started = time.perf_counter()
-        ptok = ctok = ttok = 0
+        ptok = ctok = ttok = rtok = 0
+        kind = "translation"
         try:
+            raw_body = request.content.decode("utf-8", "replace")
+            if "A deterministic checker flagged these defects" in raw_body:
+                kind = "post_verify_repair"
             response = await self.inner.handle_async_request(request)
             await response.aread()
             try:
                 usage = json.loads(response.content.decode("utf-8")).get("usage") or {}
                 ptok, ctok = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
                 ttok = int(usage.get("total_tokens") or (ptok + ctok))
-            except (ValueError, UnicodeDecodeError, TypeError):
+                details = usage.get("completion_tokens_details") or {}
+                rtok = int(details.get("reasoning_tokens") or 0)
+            except (ValueError, UnicodeDecodeError, TypeError, AttributeError):
                 pass
             # Return the read response directly so httpx does not re-decompress Content-Encoding.
             return response
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
-            self.records.append(RequestTelemetry(arm, sample_id, elapsed_ms, ptok, ctok, ttok))
+            self.records.append(
+                RequestTelemetry(arm, sample_id, elapsed_ms, ptok, ctok, ttok, rtok, kind)
+            )
 
     async def aclose(self) -> None:
         await self.inner.aclose()
@@ -196,6 +206,24 @@ def _scoped_llm_env(*, base_url: str, api_key: str, model: str):
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
+@contextmanager
+def _scoped_env(name: str, value: str | None):
+    # No value means "keep whatever the caller already set" (for example a
+    # thinking mode exported before the run), never "unset it".
+    if value is None:
+        yield
+        return
+    prev = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = prev
+
+
 def _term_present(term: str, target: str, *, allow_plural: bool = False) -> bool:
     if not term.isascii():
         return term in target
@@ -254,6 +282,9 @@ def _aggregate_arm(samples: list[EvalSample], scores: dict[str, dict[str, Any]],
         "samples": len(samples), "succeeded_samples": succeeded, "failed_samples": failed,
         "failure_rate": round(failed / len(samples), 4) if samples else 0.0, "requests": len(tel),
         "prompt_tokens": sum(t.prompt_tokens for t in tel), "completion_tokens": sum(t.completion_tokens for t in tel), "total_tokens": sum(t.total_tokens for t in tel),
+        "reasoning_tokens": sum(t.reasoning_tokens for t in tel),
+        "post_verify_repair_calls": sum(1 for t in tel if t.kind == "post_verify_repair"),
+        "post_verify_repair_samples": len({t.sample_id for t in tel if t.kind == "post_verify_repair"}),
         "latency_ms_p50": _percentile(lat, 50.0), "latency_ms_p95": _percentile(lat, 95.0),
         "e2e_latency_ms_p50": _percentile(e2e_lat, 50.0), "e2e_latency_ms_p95": _percentile(e2e_lat, 95.0),
         "review_verified": ver, "review_conflict": con, "review_needs_review": nr, "review_not_evaluated": ne,
@@ -299,7 +330,25 @@ def build_blind_packets(samples: list[EvalSample], per_arm: dict[str, dict[str, 
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    meta, diff, a, b = report["meta"], report["paired_diff"], report["arms"]["direct_baseline"]["overall"], report["arms"]["wuwaterm_default"]["overall"]
+    meta, diff = report["meta"], report.get("paired_diff") or {}
+    b = report["arms"]["wuwaterm_default"]["overall"]
+    a = (report["arms"].get("direct_baseline") or {}).get("overall")
+    if a is None:
+        return (
+            f"# WuwaTerm Ablation Arm ({'dry-run' if meta['dry_run'] else 'live'}, model={meta['model']})\n\n"
+            f"Samples: {meta['sample_count']} | Max requests: {meta['max_requests']} | "
+            f"Total attempts: {meta['total_requests']} | Ablation: {meta['ablation']}\n\n"
+            f"| Metric | WuwaTerm Arm |\n| --- | ---: |\n"
+            f"| review-v2 term accuracy | {b['term_accuracy']} |\n"
+            f"| Expected term rate | {b['expected_term_rate']} |\n"
+            f"| Forbidden hit rate | {b['forbidden_hit_rate']} |\n"
+            f"| Structure pass rate | {b['structure_pass_rate']} |\n"
+            f"| Failed samples | {b['failed_samples']} |\n"
+            f"| Requests (attempts) | {b['requests']} |\n"
+            f"| Prompt / Completion / Reasoning tokens | {b['prompt_tokens']} / {b['completion_tokens']} / {b['reasoning_tokens']} |\n"
+            f"| Post-verify repair calls / samples | {b['post_verify_repair_calls']} / {b['post_verify_repair_samples']} |\n"
+            f"| E2E latency p50 / p95 (ms) | {b['e2e_latency_ms_p50']} / {b['e2e_latency_ms_p95']} |\n"
+        )
     lines = [
         f"# WuwaTerm vs Direct Baseline ({'dry-run' if meta['dry_run'] else 'live'}, model={meta['model']})", "",
         f"Samples: {meta['sample_count']} | Max requests: {meta['max_requests']} | Total attempts: {meta['total_requests']}", "",
@@ -316,7 +365,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## By Direction", "", "| Direction | Arm | Term Acc | Expected | Forbidden | Structure | Requests | Tokens |", "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for direction in ("zh->en", "en->zh"):
-        for arm in ARMS:
+        for arm in report["arms"]:
             r = report["arms"][arm]["by_direction"][direction]
             lines.append(f"| {direction} | {arm} | {r['term_accuracy']} | {r['expected_term_rate']} | {r['forbidden_hit_rate']} | {r['structure_pass_rate']} | {r['requests']} | {r['total_tokens']} |")
     return "\n".join(lines) + "\n"
@@ -334,42 +383,51 @@ def _resolve_direct_reasoning_params(translator: SentenceTranslator, sample: Eva
     return (dict(effort.extra_body) if effort.extra_body else None), None
 
 
-async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path, transport: BudgetedTransport, model: str) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
+async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path, transport: BudgetedTransport, model: str, arms: tuple[str, ...] = ARMS, en_zh_soft_all: bool = False, post_verify_repair: bool = False) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
     service = TermService(db_path)
     # Match production wuwaterm_api (`en_zh_protocol=True`) so en->zh locked placeholders carry explicit protocol rules.
-    translator = SentenceTranslator(db_path, service=service, knowledge_db_path=knowledge_db_path, en_zh_protocol=True, llm_transport=transport)
+    translator = SentenceTranslator(
+        db_path,
+        service=service,
+        knowledge_db_path=knowledge_db_path,
+        en_zh_protocol=True,
+        en_zh_soft_all=en_zh_soft_all,
+        post_verify_repair=post_verify_repair,
+        llm_transport=transport,
+    )
     kb_status = translator.knowledge_base_status()
     if not kb_status.available:
         translator.close_knowledge_reader()
         raise ValueError(f"wuwaterm_default requires an available matching knowledge.db (reason={kb_status.reason})")
-    per_arm: dict[str, dict[str, dict[str, Any]]] = {arm: {} for arm in ARMS}
+    per_arm: dict[str, dict[str, dict[str, Any]]] = {arm: {} for arm in arms}
     try:
         async with httpx.AsyncClient(transport=transport, timeout=translator.llm_timeout_seconds) as direct_client:
             for sample in samples:
-                target_lang = "English" if sample.direction == "zh->en" else "Simplified Chinese"
-                extra_body, call_meta = _resolve_direct_reasoning_params(translator, sample, model)
-                token = _ACTIVE_CALL.set(("direct_baseline", sample.id))
-                e2e_started = time.perf_counter()
-                direct_out: str | None = None
-                direct_err: str | None = None
-                try:
-                    transport.ensure_budget()
-                    direct_out = await post_chat_completion(
-                        direct_client,
-                        [{"role": "system", "content": f"You are a professional translator. Translate the user text faithfully into {target_lang}. Preserve line breaks, numbers, units, and inline tags/placeholders verbatim. Output only the translation."}, {"role": "user", "content": sample.source}],
-                        purpose="eval_direct_baseline", model=model, temperature=0.0, extra_body=extra_body,
-                        timeout_seconds=translator.llm_timeout_seconds, call_metadata=call_meta,
+                if "direct_baseline" in arms:
+                    target_lang = "English" if sample.direction == "zh->en" else "Simplified Chinese"
+                    extra_body, call_meta = _resolve_direct_reasoning_params(translator, sample, model)
+                    token = _ACTIVE_CALL.set(("direct_baseline", sample.id))
+                    e2e_started = time.perf_counter()
+                    direct_out: str | None = None
+                    direct_err: str | None = None
+                    try:
+                        transport.ensure_budget()
+                        direct_out = await post_chat_completion(
+                            direct_client,
+                            [{"role": "system", "content": f"You are a professional translator. Translate the user text faithfully into {target_lang}. Preserve line breaks, numbers, units, and inline tags/placeholders verbatim. Output only the translation."}, {"role": "user", "content": sample.source}],
+                            purpose="eval_direct_baseline", model=model, temperature=0.0, extra_body=extra_body,
+                            timeout_seconds=translator.llm_timeout_seconds, call_metadata=call_meta,
+                        )
+                    except LLMTranslationError as exc:
+                        direct_err = exc.diagnostic.detail if exc.diagnostic.detail != "unspecified" else exc.diagnostic.reason
+                    finally:
+                        _ACTIVE_CALL.reset(token)
+                    direct_ms = (time.perf_counter() - e2e_started) * 1000.0
+                    per_arm["direct_baseline"][sample.id] = (
+                        _score_failed_sample(sample, direct_err or "llm_unavailable", e2e_latency_ms=direct_ms)
+                        if direct_out is None
+                        else _score_sample(service, sample, direct_out, e2e_latency_ms=direct_ms)
                     )
-                except LLMTranslationError as exc:
-                    direct_err = exc.diagnostic.detail if exc.diagnostic.detail != "unspecified" else exc.diagnostic.reason
-                finally:
-                    _ACTIVE_CALL.reset(token)
-                direct_ms = (time.perf_counter() - e2e_started) * 1000.0
-                per_arm["direct_baseline"][sample.id] = (
-                    _score_failed_sample(sample, direct_err or "llm_unavailable", e2e_latency_ms=direct_ms)
-                    if direct_out is None
-                    else _score_sample(service, sample, direct_out, e2e_latency_ms=direct_ms)
-                )
 
                 token = _ACTIVE_CALL.set(("wuwaterm_default", sample.id))
                 e2e_started = time.perf_counter()
@@ -392,7 +450,7 @@ async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge
     return per_arm, transport.records
 
 
-def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, knowledge_db_path: Path | None, base_url: str | None, model: str, max_requests: int, seed: int = 0) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, knowledge_db_path: Path | None, base_url: str | None, model: str, max_requests: int, seed: int = 0, en_zh_soft_all: bool = False, en_zh_thinking: str | None = None, post_verify_repair: bool = False, wuwa_only: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     if max_requests < 0:
         raise ValueError("--max-requests must be non-negative")
     samples = load_dataset(dataset_path)
@@ -413,8 +471,22 @@ def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, k
         if not resolved_base or not resolved_key:
             raise ValueError("live mode requires --base-url (or WUWATERM_OPENAI_BASE_URL) and WUWATERM_OPENAI_API_KEY")
         transport = BudgetedTransport(_build_dry_run_transport() if dry_run else httpx.AsyncHTTPTransport(), max_requests=max_requests)
-        with _scoped_llm_env(base_url=resolved_base, api_key=resolved_key, model=model):
-            per_arm_scores, telemetry = asyncio.run(_run_arms_async(samples, db_path=active_db, knowledge_db_path=active_kb, transport=transport, model=model))
+        arms = ("wuwaterm_default",) if wuwa_only else ARMS
+        with _scoped_llm_env(base_url=resolved_base, api_key=resolved_key, model=model), _scoped_env(
+            "WUWATERM_TRANSLATION_THINKING_EN_ZH", en_zh_thinking
+        ):
+            per_arm_scores, telemetry = asyncio.run(
+                _run_arms_async(
+                    samples,
+                    db_path=active_db,
+                    knowledge_db_path=active_kb,
+                    transport=transport,
+                    model=model,
+                    arms=arms,
+                    en_zh_soft_all=en_zh_soft_all,
+                    post_verify_repair=post_verify_repair,
+                )
+            )
     categories = sorted({s.category for s in samples})
     arm_summaries = {
         arm: {
@@ -422,15 +494,38 @@ def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, k
             "by_direction": {d: _aggregate_arm([s for s in samples if s.direction == d], per_arm_scores[arm], telemetry, arm) for d in ("zh->en", "en->zh")},
             "by_category": {c: _aggregate_arm([s for s in samples if s.category == c], per_arm_scores[arm], telemetry, arm) for c in categories},
         }
-        for arm in ARMS
+        for arm in arms
     }
-    blind_items, blind_key = build_blind_packets(samples, per_arm_scores, seed=seed)
+    blind_items, blind_key = (
+        ([], []) if wuwa_only else build_blind_packets(samples, per_arm_scores, seed=seed)
+    )
     report = {
         "schema": "eval-vs-direct-report-v1",
-        "meta": {"dry_run": dry_run, "model": model, "sample_count": len(samples), "max_requests": max_requests, "total_requests": transport.requests_made, "seed": seed},
+        "meta": {
+            "dry_run": dry_run,
+            "model": model,
+            "sample_count": len(samples),
+            "max_requests": max_requests,
+            "total_requests": transport.requests_made,
+            "seed": seed,
+            "ablation": {
+                "arms": list(arms),
+                "en_zh_soft_all": en_zh_soft_all,
+                "en_zh_thinking": en_zh_thinking,
+                "post_verify_repair": post_verify_repair,
+            },
+        },
         "arms": arm_summaries,
-        "paired_diff": _compute_paired_diff(samples, per_arm_scores, arm_summaries),
-        "samples": [{**asdict(s), "direct_baseline": per_arm_scores["direct_baseline"][s.id], "wuwaterm_default": per_arm_scores["wuwaterm_default"][s.id]} for s in samples],
+        "paired_diff": (
+            {} if wuwa_only else _compute_paired_diff(samples, per_arm_scores, arm_summaries)
+        ),
+        "samples": [
+            {
+                **asdict(s),
+                **{arm: per_arm_scores[arm][s.id] for arm in arms},
+            }
+            for s in samples
+        ],
     }
     return report, blind_items, blind_key
 
@@ -449,11 +544,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--md-out", type=Path, default=None)
     parser.add_argument("--blind-out", type=Path, default=None)
     parser.add_argument("--blind-key-out", type=Path, default=None)
+    parser.add_argument("--en-zh-soft-all", action="store_true", default=False)
+    parser.add_argument("--en-zh-thinking", choices=("omit", "low", "disabled"), default=None)
+    parser.add_argument("--post-verify-repair", action="store_true", default=False)
+    parser.add_argument("--wuwa-only", action="store_true", default=False)
     args = parser.parse_args(argv)
     try:
         report, blind_items, blind_key = run_evaluation(
             dataset_path=args.dataset, dry_run=args.dry_run, db_path=args.db, knowledge_db_path=args.knowledge_db,
             base_url=args.base_url, model=args.model, max_requests=args.max_requests, seed=args.seed,
+            en_zh_soft_all=args.en_zh_soft_all, en_zh_thinking=args.en_zh_thinking,
+            post_verify_repair=args.post_verify_repair, wuwa_only=args.wuwa_only,
         )
     except (BudgetExceededError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

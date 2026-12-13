@@ -1,0 +1,179 @@
+"""Deterministic post-verify check and its one bounded corrective call.
+
+The checker is ``review-v2`` plus Layer-1 structure checks. Only a
+high-confidence defect earns a retry, the retry is one minimal call, and an
+answer that does not strictly improve is thrown away so a valid draft can
+never become a failure.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from wuwaterm.db import connect, initialize, insert_records
+from wuwaterm.models import TermRecord
+from wuwaterm.sentence import SentenceTranslator
+
+
+@pytest.fixture(autouse=True)
+def _llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://llm.example.test/v1")
+    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
+    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_ZH_EN", "omit")
+    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "omit")
+
+
+def _record(zh: str, en: str, category: str = "resonator") -> TermRecord:
+    return TermRecord(
+        category=category,
+        source_file="fixture.json",
+        source_id=f"{zh}:{en}",
+        text_key=f"{zh}:{en}",
+        zh=zh,
+        en=en,
+    )
+
+
+def _translator(tmp_path, records, answers, *, post_verify_repair=True, en_zh_soft_all=False):
+    path = tmp_path / "post-verify.db"
+    with connect(path) as conn:
+        initialize(conn)
+        conn.executemany(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            (("schema_version", "synthetic-v1"), ("source_commit", "fixture")),
+        )
+        insert_records(conn, records)
+        conn.commit()
+    calls: list[dict] = []
+    scripted = list(answers)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        answer = scripted[min(len(calls) - 1, len(scripted) - 1)]
+        return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
+
+    translator = SentenceTranslator(
+        path,
+        en_zh_soft_all=en_zh_soft_all,
+        post_verify_repair=post_verify_repair,
+        llm_transport=httpx.MockTransport(handler),
+    )
+    return translator, calls
+
+
+def _translate(translator, text: str, *, to_chinese: bool = True) -> str:
+    async def run() -> str:
+        try:
+            return await translator.translate_async(text, to_chinese=to_chinese)
+        finally:
+            await translator.aclose()
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("source", "draft"),
+    [
+        ("Encore!", "返场！"),
+        ("Echoes in the valley.", "山谷中的回声。"),
+    ],
+)
+def test_multi_sense_words_never_trigger_a_repair(tmp_path, source, draft):
+    # Both surfaces are game terms and ordinary English at once. Without other
+    # game-domain evidence in the source, leaving them translated as ordinary
+    # English is correct, so the checker must stay quiet: one call only.
+    translator, calls = _translator(
+        tmp_path,
+        (_record("安可", "Encore"), _record("声骸", "Echo", category="echo")),
+        (draft,),
+        en_zh_soft_all=True,
+    )
+
+    assert _translate(translator, source) == draft
+    assert len(calls) == 1
+
+
+def test_real_defect_triggers_one_repair_and_keeps_the_improved_answer(tmp_path):
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        ("共鸣者出现了。", "今汐出现了。"),
+    )
+
+    assert _translate(translator, "The Resonator Jinhsi appears.") == "今汐出现了。"
+    assert len(calls) == 2
+
+
+def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
+    # The draft loses a number and an official term; the retry fixes both but
+    # invents a template field. The defect count strictly drops, so only the
+    # new Layer-1 error can reject it. The draft stays.
+    source = "Jinhsi dealt 350 damage to Ciaccona."
+    draft = "今汐造成了伤害。"
+    retry = "今汐对夏空造成了 350 点伤害{0}。"
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"), _record("夏空", "Ciaccona")),
+        (draft, retry),
+    )
+
+    baseline = translator._deterministic_translation_defects(source, draft, to_chinese=True)
+    after = translator._deterministic_translation_defects(source, retry, to_chinese=True)
+    assert len(after) < len(baseline)
+    assert set(after) - set(baseline)
+
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+    # The corrective call carries no reference table, so the defect line has to
+    # name the official target itself.
+    repair_system = calls[1]["messages"][0]["content"]
+    assert "official: 夏空" in repair_system
+
+
+def test_segment_spends_at_most_two_llm_calls(tmp_path):
+    # A retry that is just as defective is dropped, and it earns no second
+    # retry either: the shared segment budget is one corrective call on top of
+    # the first attempt.
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        ("共鸣者出现了。", "共鸣者又出现了。"),
+    )
+
+    assert _translate(translator, "The Resonator Jinhsi appears.") == "共鸣者出现了。"
+    assert len(calls) == 2
+
+
+def test_disabled_flag_keeps_the_single_call_path(tmp_path):
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        ("共鸣者出现了。", "今汐出现了。"),
+        post_verify_repair=False,
+    )
+
+    assert _translate(translator, "The Resonator Jinhsi appears.") == "共鸣者出现了。"
+    assert len(calls) == 1
+
+
+def test_review_request_error_skips_term_review_without_failing(tmp_path, monkeypatch):
+    # A pair the reviewer refuses (too many scalars, a lone surrogate) must not
+    # turn a valid answer into an exception: structure findings still count,
+    # term review is simply skipped.
+    import wuwaterm.sentence as sentence_module
+
+    translator, calls = _translator(
+        tmp_path, (_record("今汐", "Jinhsi"),), ("今汐出现了。",)
+    )
+
+    def refuse(*_args, **_kwargs):
+        raise sentence_module.ReviewRequestError("too_many_scalars")
+
+    monkeypatch.setattr(sentence_module, "_review_pair", refuse)
+    assert _translate(translator, "Jinhsi appears.") == "今汐出现了。"
+    assert len(calls) == 1

@@ -300,12 +300,12 @@ def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isol
     assert user_prompt == "__WUWA_TERM_1111111111111111_0000__吃香椿并释放冷凝攻击。"
     assert DOMAIN_KNOWLEDGE_INSTRUCTION in sys_prompt
     assert DOMAIN_KNOWLEDGE_HEADER in sys_prompt
-    assert '"Glacio"' in sys_prompt
+    assert "冷凝=Glacio" in sys_prompt
     # Locked collision, ordinary-word 椿 in 香椿, and spoofed lock_eligible=True are all dropped.
     kb_section = sys_prompt.split(DOMAIN_KNOWLEDGE_HEADER, 1)[1]
-    assert '"Jinhsi"' not in kb_section
-    assert '"Camellya"' not in kb_section
-    assert '"Fake"' not in kb_section
+    assert "今汐" not in kb_section
+    assert "椿=" not in kb_section
+    assert "Fake" not in kb_section
 
     # Direct render_context_instruction without source_text still caps and drops spoofed entries.
     many = tuple(_cand(f"term:{i}", f"词{i}", f"T{i}", "term", score=1.0 - i * 0.01) for i in range(15))
@@ -313,8 +313,8 @@ def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isol
         TranslationContext(domain_knowledge_candidates=(*many, spoofed)),  # type: ignore[arg-type]
         to_chinese=False,
     )
-    assert rendered.count('"entity_type"') == DEFAULT_MAX_CANDIDATES
-    assert '"Fake"' not in rendered
+    assert len([line for line in rendered.splitlines() if "=" in line]) == DEFAULT_MAX_CANDIDATES
+    assert "Fake" not in rendered
 
     # prepare_prompt_domain_knowledge_candidates rejects foreign objects cleanly.
     assert prepare_prompt_domain_knowledge_candidates("冷凝", [spoofed]) == ()
@@ -382,7 +382,7 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
         wire_sys = captured[0]["messages"][0]["content"]
         assert DOMAIN_KNOWLEDGE_HEADER in wire_sys
         assert "Camellya" in wire_sys
-        assert "[1-hop:" in wire_sys
+        assert "[1-hop:" not in wire_sys
     finally:
         asyncio.run(default_tr.aclose())
         asyncio.run(kb_tr.aclose())

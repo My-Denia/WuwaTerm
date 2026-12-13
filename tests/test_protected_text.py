@@ -57,11 +57,16 @@ def model_server(monkeypatch):
                         break
                     head, _, _ = line.partition(" — ")
                     source, sep, rest = head.partition(" = ")
-                    if not sep or not rest.endswith(")"):
+                    if not sep or not rest:
                         continue
+                    # A single official target renders without a category.
                     official, _, category = rest.rpartition(" (")
-                    if not official or not category[:-1].replace("_", "").islower():
-                        continue
+                    if (
+                        not official
+                        or not category.endswith(")")
+                        or not category[:-1].replace("_", "").islower()
+                    ):
+                        official = rest
                     content = content.replace(source, official, 1)
             tokens = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", content)
             terms = re.findall(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", content)

@@ -113,7 +113,10 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
         assert pa.get("reasoning_effort") == pb.get("reasoning_effort")
         assert pa.get("temperature") == pb.get("temperature") == 0
         if sample.direction == "en->zh":
-            assert "mandatory protocol syntax" in pb["messages"][0]["content"]
+            # The lock protocol is paid for only by a request that carries a
+            # lock placeholder; a reference-only en->zh prompt stays plain.
+            has_lock = "__WUWA_TERM_" in pb["messages"][1]["content"]
+            assert ("mandatory syntax" in pb["messages"][0]["content"]) is has_lock
 
     md_text = md_out.read_text(encoding="utf-8")
     assert "| Metric | Direct Baseline | WuwaTerm Default | Delta (B - A) |" in md_text

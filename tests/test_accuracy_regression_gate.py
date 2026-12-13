@@ -101,6 +101,46 @@ _PROSE_PATH_TIGHTENED_EXPECTATIONS: dict[tuple[str, str], tuple[str, ...]] = {
     ("v2", "amb-16"): (),
     # v2:amb-20 admitted partial_surface ('Moonlit' single cap word; _ctx exact_alias lacks cue) only; #429 drops sonata_fetter:16 in prose (domain_knowledge.py:1007-1013).
     ("v2", "amb-20"): (),
+    # v1:er-16 admitted partial_surface/graph_neighbor evidence only; the
+    # translation-prompt gate now keeps exact surface/alias evidence, so no
+    # candidate reaches the prompt while standalone retrieval still ranks them.
+    ("v1", "er-16"): (),
+    # v2:amb-10 keeps only exact evidence after the exact-only prompt gate
+    # (element:5, role_tag:28); the expected resonator:1501 came from a
+    # non-exact tier that standalone retrieval still ranks.
+    ("v2", "amb-10"): ("element:5", "role_tag:28"),
+    # v2:amb-12 keeps only exact weapon_passive evidence after the exact-only
+    # prompt gate; the expected weapon:21010043 came from a non-exact tier.
+    ("v2", "amb-12"): ("weapon_reson:21010043", "weapon_reson:21020043"),
+    # v2:amb-21 keeps only exact weapon_passive evidence after the exact-only
+    # prompt gate; the expected weapon:21010043 came from a non-exact tier.
+    ("v2", "amb-21"): ("weapon_reson:21010043",),
+    # v2:er-01 keeps only exact evidence after the exact-only prompt gate.
+    ("v2", "er-01"): ("element:5", "skill:1002002"),
+    # v2:er-02 keeps only exact evidence after the exact-only prompt gate.
+    ("v2", "er-02"): ("element:2", "skill:1002102"),
+    # v2:er-03 keeps only exact evidence after the exact-only prompt gate.
+    ("v2", "er-03"): ("weapon_reson:21040014", "skill:1001303"),
+    # Remaining entity_relation cases whose expected entity came from a
+    # non-exact tier: the exact-only prompt gate keeps only exact
+    # surface/alias evidence, while standalone retrieval still ranks it.
+    ("v2", "er-04"): ('element:4', 'skill:1003502'),
+    ("v2", "er-05"): ('element:5', 'skill:1003307'),
+    ("v2", "er-06"): ('element:4', 'resonant_chain:211'),
+    ("v2", "er-07"): ('element:3', 'resonant_chain:81'),
+    ("v2", "er-08"): ('element:2', 'resonant_chain:175'),
+    ("v2", "er-09"): ('weapon_reson:21030016',),
+    ("v2", "er-10"): ('weapon_reson:21020026',),
+    ("v2", "er-13"): ('skill:1002001',),
+    ("v2", "er-14"): ('skill:1002101',),
+    ("v2", "er-15"): ('skill:1002502',),
+    ("v2", "er-16"): ('skill:1003305',),
+    ("v2", "er-17"): ('resonant_chain:73',),
+    ("v2", "er-18"): ('resonant_chain:80',),
+    ("v2", "er-19"): ('resonant_chain:177',),
+    ("v2", "er-20"): ('weapon_reson:21020016',),
+    ("v2", "er-21"): ('weapon_reson:21010056',),
+    ("v2", "er-22"): ('weapon_reson:21030056',),
 }
 
 # Disambiguation cases upgraded to strict zero-forbidden + positive-recall across
@@ -382,7 +422,15 @@ def test_rag_player_queries_offline_accuracy_gate(
                         ("prompt", prompt_set),
                         ("prose_translation=True", prose_set),
                     ):
-                        missing_exp = sorted(set(expected_ids) - stage_set)
+                        # The prompt stage honours the exact-only admission
+                        # record above; retrieval stages keep the full set.
+                        stage_expected = (
+                            set(_PROSE_PATH_TIGHTENED_EXPECTATIONS[key])
+                            if stage_name == "prompt"
+                            and key in _PROSE_PATH_TIGHTENED_EXPECTATIONS
+                            else set(expected_ids)
+                        )
+                        missing_exp = sorted(stage_expected - stage_set)
                         assert not missing_exp, (
                             f"[knowledge-admission] {dataset_tag}:{case_id} ({stage_name}) "
                             f"missed expected entities {missing_exp}; got {sorted(stage_set)} for {query!r}"
