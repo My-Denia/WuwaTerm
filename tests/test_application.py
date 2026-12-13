@@ -321,7 +321,7 @@ def test_long_text_carries_established_renderings_across_segments():
 
     text = "\n\n".join(
         [
-            "心0链开启旅程，今汐守岸人长离声骸共鸣链椿居前方。" * 80,
+            "心0链开启旅程，今汐守岸人长离声骸共鸣链椿居前方。" * 50,
             "心再次开口说话，心站在队伍前方。" * 80,
             "第三段继续，心仍在队伍前方等待。" * 80,
         ]
@@ -330,6 +330,7 @@ def test_long_text_carries_established_renderings_across_segments():
         app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False)  # type: ignore[arg-type]
     )
     assert outcome.kind == KIND_LLM
+    assert len(seen_anchors) == 3
     assert seen_anchors[0] is None
     for anchor in seen_anchors[1:]:
         renderings = anchor.established_renderings  # type: ignore[attr-defined]

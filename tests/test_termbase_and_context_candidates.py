@@ -23,7 +23,7 @@ from wuwaterm.document_anchor import (
     extract_established_renderings,
 )
 from wuwaterm.models import TermRecord
-from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.sentence import SentenceTranslator, _call_llm_async_with_client
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.termbase import (
     MAX_USER_GLOSSARY_REFERENCES,
@@ -327,16 +327,11 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert "Text register:" not in suppressed
 
 
-def test_no_kb_locked_guide_text_still_detects_register(tmp_path: Path, monkeypatch):
+def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):
     # Without KB candidates the model path used to feed lock placeholders to
     # the plan source text, hiding locked guide terms from detect_register.
-    db = make_terms_db(
-        tmp_path / "guide_locks.db",
-        [
-            TermRecord("core_term", "fixture", "1", "1", "声骸", "Echo"),
-            TermRecord("core_term", "fixture", "2", "2", "共鸣链", "Resonance Chain"),
-        ],
-    )
+    # Direction matters: zh->en locks restore the Chinese surfaces, which
+    # are the guide markers.
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
@@ -345,18 +340,21 @@ def test_no_kb_locked_guide_text_still_detects_register(tmp_path: Path, monkeypa
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         captured["system"] = body["messages"][0]["content"]
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": body["messages"][-1]["content"]}}]},
-        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
 
-    translator = SentenceTranslator(db, llm_transport=httpx.MockTransport(handler))
-    result = asyncio.run(
-        translator.translate_async(
-            "Echo and Resonance Chain farming guide for every player.", to_chinese=True
-        )
-    )
-    assert "声骸" in result and "共鸣链" in result
+    ph_echo = "__WUWA_TERM_0123456789abcdef_0000__"
+    ph_chain = "__WUWA_TERM_0123456789abcdef_0001__"
+
+    async def run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _call_llm_async_with_client(
+                client,
+                f"{ph_echo} farming and {ph_chain} farming guide.",
+                ((ph_echo, "声骸", "Echo"), (ph_chain, "共鸣链", "Resonance Chain")),
+                to_chinese=False,
+            )
+
+    assert asyncio.run(run()) == "ok"
     assert "Text register: guide" in captured["system"]
 
 
