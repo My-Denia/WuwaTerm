@@ -5,6 +5,48 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.24.0 - 2026-12-14
+
+- Retire the `research/rust-text-kernel/` prototype (kept in Git history)
+  and the `prefer_native` parameter. The shared `crates/` workspace is the
+  only text kernel, `require_native_module()` fails closed without the
+  compiled extension, and no caller can request a pure-Python fallback
+  (#512).
+
+- Share the lock-repair execution between paragraph and placeholder repair:
+  `_execute_lock_repair` owns the cancellation check, corrective-call budget
+  gate and consumption, remaining-time timeout, repair thinking mode, model
+  call, non-blank check and lock restore, while each repair keeps its own
+  trigger, prompt constraint, frozen `attempt_kind`, restore step and
+  acceptance check. Move the knowledge-query result projection into
+  `wuwaterm.knowledge_runtime.project_knowledge_query_result` (re-exported
+  through `wuwaterm.application`), so the API layer validates the shared
+  projection instead of owning it; `/v1/knowledge/query` responses and the
+  OpenAPI schema are unchanged (#513).
+
+- Record the published Core `v0.23.1`, Telegram `v0.12.0` and Windows
+  `v0.15.0` releases with their assets, SHA-256 values, image digests, CI
+  runs and production adoption in `contracts/products.json` and the product
+  docs, archive the displaced records, advance the Windows and Telegram
+  contract pins, and align the `deploy/setup.sh` defaults (#514).
+
+- Add the `user-memory-context-v1` capability: `TranslationContext` accepts
+  at most three bounded read-only memory references (400 scalars per side)
+  that render as non-binding style examples, never enter terminology
+  admission or locks, never trigger a model skip, and leave official game
+  terms in strict precedence. `fetch_pinned_source_http()` accepts an
+  `on_progress` callback reporting completed files, total files and
+  downloaded bytes (#515).
+
+- Retire the historical bundled-client CI compatibility layer. `ci.yml` no
+  longer runs the product-owned Windows recipe or branches on a source epoch,
+  `contracts/ci-source-epochs.json` keeps only the current Web and Windows
+  consumer pins, and `scripts/ci_source_epoch.py` / `scripts/verify_ci_source.py`
+  admit only sources carrying those pins with the retired Telegram package
+  shape. The release receipt (schema 3) still binds the exact source, trusted
+  control revision, config digest and every selected job. Remove the unused
+  `BackendName` alias and `TermScanner.backend` property (#516).
+
 - Adopt the `G4` translation policy as the production default after the
   2026-12-14 same-thinking evaluation on real channel posts and long
   manuscripts: `en->zh` now defaults to thinking `disabled` like `zh->en`,
@@ -14,22 +56,36 @@ does not distribute generated game data or generated SQLite databases.
   switches, retired after one stable minor release with no online missed-term
   rollback. The evaluation record is
   `docs/eval/same-model-g4-channel-and-long-20261214.md`; it also withdraws
-  the single prompt-ratio veto of the 2026-12-13 ablation.
+  the single prompt-ratio veto of the 2026-12-13 ablation (#517).
 - The post-verify checker no longer treats a finding whose candidates are all
   `speaker` rows as a missing body term, so a speaker label can no longer
-  rewrite a correct resonator name in the draft.
+  rewrite a correct resonator name in the draft (#517).
 - Protected `zh->en` translation restores one space where English words meet
   across an opaque structure (`</b>The` -> `</b> The`), without adding spaces
   before punctuation or after opening punctuation; structure bytes are still
-  never interpreted.
-- Retire the historical bundled-client CI compatibility layer. `ci.yml` no
-  longer runs the product-owned Windows recipe or branches on a source epoch,
-  `contracts/ci-source-epochs.json` keeps only the current Web and Windows
-  consumer pins, and `scripts/ci_source_epoch.py` / `scripts/verify_ci_source.py`
-  admit only sources carrying those pins with the retired Telegram package
-  shape. The release receipt (schema 3) still binds the exact source, trusted
-  control revision, config digest and every selected job. Remove the unused
-  `BackendName` alias and `TermScanner.backend` property.
+  never interpreted (#517).
+
+- Carry verified renderings from finished long-text segments into later
+  document anchors, route prompts by a zero-call text register
+  (`announcement`, `guide`, `dialogue`, `general`), tag only ambiguous
+  knowledge candidates with their KB senses, and fill the 3.8.0 curated
+  abbreviations. The knowledge builder also drops `RoleInfo` nicknames that
+  collide with another entity's canonical name, and the document anchor
+  harvests bracketed and quoted renderings only on positive proper-name
+  evidence (#518).
+
+### Release Preparation
+
+- Bump the package to `0.24.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps Core's recorded
+  published snapshot at `v0.23.1` until this release is published and its
+  assets and image digests are recorded in a follow-up snapshot PR.
+- Upgrading from `v0.23.1` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`) for the translation logic and the new
+  `user-memory-context-v1` protocol. Applying #518's five 3.8.0 character
+  abbreviations and the `RoleInfo` nickname collision cleanup needs a full
+  update that rebuilds `knowledge.db`; `terms.db` carries over.
 
 ## 0.23.1 - 2026-12-13
 
