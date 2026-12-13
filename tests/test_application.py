@@ -285,6 +285,38 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
     assert anchors[2] is not None
 
 
+def test_long_text_carries_established_renderings_across_segments():
+    import wuwaterm.application as app_mod
+
+    seen_anchors: list[object] = []
+    replies = iter(
+        [
+            "Hsin opened the chain and began the journey.",
+            "Then Hsin spoke again at length by the gate.",
+            "The road continued beyond the gate at dawn.",
+        ]
+    )
+
+    class FakeTranslator:
+        async def translate_async(self, text, **_kwargs):
+            seen_anchors.append(_kwargs.get("context").document_anchor)
+            return next(replies)
+
+        def confirmed_official_renderings(self, text, translated, *, to_chinese):
+            if "心" in text and "Hsin" in translated:
+                return (("心", "Hsin"),)
+            return ()
+
+    text = "心0链开启了旅程。\n\n心再次开口说话。\n\n第三段继续讲述旅程。"
+    outcome = asyncio.run(
+        app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False)  # type: ignore[arg-type]
+    )
+    assert outcome.kind == KIND_LLM
+    assert seen_anchors[0] is None
+    assert seen_anchors[1].established_renderings == (("心", "Hsin"),)  # type: ignore[attr-defined]
+    assert seen_anchors[2].established_renderings == (("心", "Hsin"),)  # type: ignore[attr-defined]
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------

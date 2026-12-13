@@ -30,6 +30,7 @@ from . import request_trace
 from .document_anchor import bounded_anchor_parts
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
+    _candidate_needs_domain_context,
     prepare_prompt_domain_knowledge_candidates,
 )
 from .prompt_references import (
@@ -400,6 +401,87 @@ class PromptTemplates:
 
 
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
+
+TranslationRegister = Literal["announcement", "guide", "dialogue", "general"]
+_REGISTER_INSTRUCTIONS: dict[str, str] = {
+    "announcement": (
+        "\nText register: announcement. Keep OS, hardware and tech names, "
+        "numbers and version formats unchanged; use official announcement wording."
+    ),
+    "dialogue": (
+        "\nText register: dialogue. Keep speaker voice and forms of address "
+        "consistent; translate naturally and colloquially."
+    ),
+    "guide": (
+        "\nText register: guide. Use natural gaming-guide wording and common "
+        "abbreviations (S0R1, 3+1, builds)."
+    ),
+}
+_TECH_TOKEN_RE = re.compile(
+    r"\b(Android|iOS|Windows|PC|RAM|GPU|CPU|DLSS|FSR|FPS|HDR|SSD)\b"
+    r"|操作系统|系统要求|最低配置|推荐配置|分辨率|显卡|内存",
+    re.IGNORECASE,
+)
+_ANNOUNCEMENT_STRONG_RE = re.compile(
+    r"更新公告|维护公告|版本公告|停服维护|维护时间|更新说明|版本更新|系统要求"
+    r"|最低配置|推荐配置|patch notes|maintenance notice|version update"
+    r"|system requirements",
+    re.IGNORECASE,
+)
+_REGISTER_SPEAKER_RE = re.compile(
+    r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$"
+)
+_LIST_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)、])[ \t]+")
+_GUIDE_SPECIFIC_RE = re.compile(r"\bS\d\s*R\d\b|\d\+\d+")
+_GUIDE_MARKERS: tuple[str, ...] = (
+    "合轴", "深塔", "声骸", "副词条", "主词条", "配队", "专武", "养成",
+    "攻略", "毕业面板", "共鸣链", "声骸套", "循环轴",
+)
+
+
+def detect_register(text: str) -> TranslationRegister:
+    """Classify a source text's register with zero model calls.
+
+    Pure and deterministic over ``text`` only, so a derived register is
+    already covered by any cache key that hashes the source text. Returns
+    ``general`` unless the evidence thresholds below are met; ``general``
+    appends nothing to a prompt.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return "general"
+    lines = text.splitlines()
+    tech_tokens = {m.group(0).casefold() for m in _TECH_TOKEN_RE.finditer(text)}
+    list_lines = sum(1 for line in lines if _LIST_LINE_RE.match(line))
+    if _ANNOUNCEMENT_STRONG_RE.search(text) or (
+        len(tech_tokens) >= 2 and list_lines >= 2
+    ):
+        return "announcement"
+    speaker_lines = 0
+    quote_lines = 0
+    for line in lines:
+        if any(mark in line for mark in "“「『") or '"' in line:
+            quote_lines += 1
+        match = _REGISTER_SPEAKER_RE.match(line)
+        if match is None:
+            continue
+        label = match.group(1).strip()
+        if (
+            label
+            and label.casefold() not in tech_tokens
+            and not any(ch in label for ch in "，。；！？,.!?;")
+            and any(ch.isalpha() for ch in label)
+        ):
+            speaker_lines += 1
+    if speaker_lines >= 2 or quote_lines >= 3:
+        return "dialogue"
+    guide_score = (2 if _GUIDE_SPECIFIC_RE.search(text) else 0) + sum(
+        1 for marker in _GUIDE_MARKERS if marker in text
+    )
+    if guide_score >= 2:
+        return "guide"
+    if len(tech_tokens) >= 3 and list_lines >= 3:
+        return "announcement"
+    return "general"
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -1891,17 +1973,38 @@ def _format_selected_domain_knowledge_block(
     entities share a surface. The full candidate shape still reaches the wire
     through ``PromptReferenceRecord``; only the prompt text is compact.
     """
+    grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     targets: dict[str, list[str]] = {}
     for candidate in _renderable_kb_candidates(selected, to_chinese=to_chinese):
+        grouped.setdefault(candidate.source_surface, []).append(candidate)
         target = candidate.zh if to_chinese else candidate.en
         bucket = targets.setdefault(candidate.source_surface, [])
         if target not in bucket:
             bucket.append(target)
     if not targets:
         return ""
-    lines = "\n".join(
-        f"{source}={' / '.join(values)}" for source, values in targets.items()
-    )
+    rendered_lines: list[str] = []
+    for source, values in targets.items():
+        line = f"{source}={' / '.join(values)}"
+        group = grouped[source]
+        ambiguous = (
+            len({c.entity_id for c in group}) > 1
+            or len(values) > 1
+            or any(_candidate_needs_domain_context(c) for c in group)
+        )
+        if ambiguous:
+            # Short sense cue only for contested surfaces; unambiguous
+            # candidates keep the bare ``source=target`` bytes untouched.
+            tags: list[str] = []
+            for candidate in group:
+                tag = candidate.entity_type.strip()
+                if tag and tag not in tags:
+                    tags.append(tag)
+            joined = "/".join(tags)[:24].rstrip("/")
+            if joined:
+                line += f" [{joined}]"
+        rendered_lines.append(line)
+    lines = "\n".join(rendered_lines)
     return templates.domain_knowledge + templates.domain_knowledge_header + lines + "\n"
 
 
@@ -2381,6 +2484,17 @@ def build_translation_prompt(
             )
             if kb_block:
                 system_content += "\n" + kb_block
+    explicit_register = (
+        getattr(plan.context, "register", None) if plan.context is not None else None
+    )
+    register: TranslationRegister = (
+        explicit_register  # type: ignore[assignment]
+        if explicit_register in _REGISTER_INSTRUCTIONS or explicit_register == "general"
+        else detect_register(plan.source_text)
+    )
+    register_instruction = _REGISTER_INSTRUCTIONS.get(register, "")
+    if register_instruction:
+        system_content += register_instruction
     if prompt_suffix:
         system_content += prompt_suffix
 

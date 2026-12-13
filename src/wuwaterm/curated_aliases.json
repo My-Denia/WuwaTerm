@@ -1,6 +1,6 @@
 {
   "schema_version": "1",
-  "source_commit": "9218d612ad815e398e064e577e42aaf878899968",
+  "source_commit": "a96f6c6e87717d528a340de37374d9fc5a5ba563",
   "entries": [
     {
       "entity_id": "area:1301",
@@ -3727,6 +3727,357 @@
       "requires_domain_context": false,
       "provenance": "community_curated:wutheringwaves-v3.7",
       "note": "幽冥的忘忧章中文简称"
+    },
+    {
+      "entity_id": "resonator:1109",
+      "alias_surface": "洛瑟",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "洛瑟菈中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1210",
+      "alias_surface": "爱弥",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "爱弥斯中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1211",
+      "alias_surface": "达妮",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "达妮娅中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1308",
+      "alias_surface": "丽贝",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "丽贝卡中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "resonator:1412",
+      "alias_surface": "西格",
+      "lang": "zh",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "西格莉卡中文简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:352",
+      "alias_surface": "冥途套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "冥途夜行之灯声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:355",
+      "alias_surface": "冥途套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "冥途夜行之灯声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:312",
+      "alias_surface": "剪心套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "剪心辑梦之影声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:315",
+      "alias_surface": "剪心套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "剪心辑梦之影声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:292",
+      "alias_surface": "听唤套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "听唤语义之愿声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:295",
+      "alias_surface": "听唤套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "听唤语义之愿声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:233",
+      "alias_surface": "命理套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "命理崩毁之弦声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:213",
+      "alias_surface": "息界套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "息界同调之律声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:282",
+      "alias_surface": "斑驳套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "斑驳粉饰之沫声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:285",
+      "alias_surface": "斑驳套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "斑驳粉饰之沫声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:252",
+      "alias_surface": "星构套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "星构寻辉之环声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:255",
+      "alias_surface": "星构套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "星构寻辉之环声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:262",
+      "alias_surface": "流金套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "流金溯真之式声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:265",
+      "alias_surface": "流金套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "流金溯真之式声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:152",
+      "alias_surface": "海渊套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "海渊孽生之威声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:155",
+      "alias_surface": "海渊套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "海渊孽生之威声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:342",
+      "alias_surface": "清邪套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "清邪荡煞之心声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:345",
+      "alias_surface": "清邪套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "清邪荡煞之心声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:223",
+      "alias_surface": "焚羽套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "焚羽猎魔之影声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:321",
+      "alias_surface": "碎梦套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "碎梦亡鬼之魇声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:332",
+      "alias_surface": "羽落套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "羽落空尘之歌声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:335",
+      "alias_surface": "羽落套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "羽落空尘之歌声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:382",
+      "alias_surface": "茜染套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "茜染怀想之花声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:385",
+      "alias_surface": "茜染套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "茜染怀想之花声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:362",
+      "alias_surface": "衔梦套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "衔梦照世之心声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:365",
+      "alias_surface": "衔梦套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "衔梦照世之心声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:242",
+      "alias_surface": "逆光套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "逆光跃彩之约声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:245",
+      "alias_surface": "逆光套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "逆光跃彩之约声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:372",
+      "alias_surface": "镜影套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "镜影流电之瞬声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:375",
+      "alias_surface": "镜影套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "镜影流电之瞬声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:272",
+      "alias_surface": "长路套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "长路启航之星声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:275",
+      "alias_surface": "长路套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "长路启航之星声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:302",
+      "alias_surface": "雪落套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "雪落无声之愿声骸套简称（3.8.0补齐）"
+    },
+    {
+      "entity_id": "sonata_fetter:305",
+      "alias_surface": "雪落套",
+      "lang": "zh",
+      "alias_kind": "community_slang_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v3.8",
+      "note": "雪落无声之愿声骸套简称（3.8.0补齐）"
     }
   ]
 }

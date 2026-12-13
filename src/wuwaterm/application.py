@@ -98,6 +98,7 @@ from .document_anchor import (
     MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS as MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
     DocumentAnchor as DocumentAnchor,
     extract_document_anchor as extract_document_anchor,
+    extract_established_renderings as extract_established_renderings,
 )
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
 from .knowledge_runtime import (
@@ -337,6 +338,11 @@ class TranslationContext:
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     retrieval_mode: KnowledgeRetrievalMode = "auto"
     memory_references: tuple[MemoryReference, ...] = ()
+    # Optional explicit text register (announcement|guide|dialogue|general).
+    # ``None`` derives the register deterministically from the source text at
+    # prompt-build time; an explicit value overrides that derivation and is
+    # part of the translation-cache context identity when present.
+    register: str | None = None
 
 
 PROTECTED_MAX_STRUCTURES = 256
@@ -973,17 +979,37 @@ async def _translate_long_plain_text(
         context.domain_knowledge_candidates if context is not None else ()
     )
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
+    # Renderings established by finished segments, carried into derived
+    # anchors only. An explicit caller anchor always wins unchanged, and a
+    # single-segment request derives nothing, so both keep their bytes.
+    accumulated_renderings: list[tuple[str, str]] = []
+    last_segment_rendering_sources: set[str] = set()
     with op_budget.activate():
         for index, segment in enumerate(segments):
             core = segment_cores[index]
             if not core:
                 pieces.append(text[segment.start : segment.end])
                 continue
-            document_anchor = (
-                extract_document_anchor(segment_cores, index)
-                if derive_document_anchor and index > 0
-                else explicit_document_anchor
-            )
+            if derive_document_anchor and index > 0:
+                # Current (just-finished) segment sources first when the
+                # six-pair anchor cap forces a choice; build_document_anchor
+                # clamps the rest in order.
+                ordered_renderings = [
+                    pair
+                    for pair in accumulated_renderings
+                    if pair[0].casefold() in last_segment_rendering_sources
+                ] + [
+                    pair
+                    for pair in accumulated_renderings
+                    if pair[0].casefold() not in last_segment_rendering_sources
+                ]
+                document_anchor = extract_document_anchor(
+                    segment_cores,
+                    index,
+                    established_renderings=tuple(ordered_renderings),
+                )
+            else:
+                document_anchor = explicit_document_anchor
             refusal_reason = _deadline_refusal(op_budget)
             if refusal_reason is not None:
                 return _llm_failure_outcome(
@@ -1009,6 +1035,7 @@ async def _translate_long_plain_text(
                         memory_references=memory_refs,
                         domain_knowledge_candidates=domain_knowledge,
                         retrieval_mode=effective_mode,
+                        register=context.register if context is not None else None,
                     ),
                     execution_budget=op_budget,
                     **cfg_kwargs,
@@ -1016,6 +1043,28 @@ async def _translate_long_plain_text(
             except LLMTranslationError as exc:
                 return _llm_failure_outcome(exc, to_chinese)
             translated = _strip_separators(translated)
+            if derive_document_anchor:
+                official_pairs: tuple[tuple[str, str], ...] = ()
+                confirmed = getattr(
+                    translator, "confirmed_official_renderings", None
+                )
+                if callable(confirmed):
+                    try:
+                        official_pairs = tuple(
+                            confirmed(core, translated, to_chinese=to_chinese)
+                        )
+                    except Exception:
+                        official_pairs = ()
+                new_renderings = extract_established_renderings(
+                    core,
+                    translated,
+                    official_pairs=official_pairs,
+                    already_established=tuple(accumulated_renderings),
+                )
+                accumulated_renderings.extend(new_renderings)
+                last_segment_rendering_sources = {
+                    source.casefold() for source, _target in new_renderings
+                }
             if on_segment is not None:
                 on_segment(segment, translated)
             pieces.append(

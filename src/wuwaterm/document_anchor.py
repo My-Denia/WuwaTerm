@@ -43,6 +43,12 @@ ANCHOR_SEGMENT_WINDOW = 8
 
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _QUOTED_SPAN_RE = re.compile(r"[《「『“]([^《》「」『』“”\n]{1,40})[》」』”]")
+_ASCII_QUOTED_SPAN_RE = re.compile(r'"([^"\n]{1,40})"')
+_SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$")
+_BRACKET_PAIR_RE = re.compile(
+    r"([A-Za-z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3}|[^\s（(，。；：、,.!?！？「『“\"']{1,12})"
+    r"[ \t]*[（(][ \t]*([^\s（）()\n]{1,30})[ \t]*[）)]"
+)
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
 # A capitalized English function word is capitalized because it starts a
@@ -380,8 +386,146 @@ def _active_entities(segments: Sequence[str]) -> tuple[str, ...]:
     return tuple(ranked)
 
 
+def _rendering_key(source: str) -> str:
+    return source.strip().casefold()
+
+
+def _clean_rendering_side(text: str) -> str:
+    return _clean(text).strip()[:MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS].strip()
+
+
+def _line_title_candidate(line: str) -> str:
+    candidate = _LIST_MARKER_RE.sub("", line.strip())
+    candidate = _heading_of(candidate) or candidate
+    return candidate.strip().strip("“”「」『』《》\"'").strip()
+
+
+def extract_established_renderings(
+    source_text: str,
+    target_text: str,
+    *,
+    official_pairs: Sequence[tuple[str, str]] = (),
+    already_established: Sequence[tuple[str, str]] = (),
+) -> tuple[tuple[str, str], ...]:
+    """Deterministically harvest renderings one finished segment established.
+
+    Pure and line-aligned: official pairs verified present on both sides come
+    first, then per-line patterns that can only pair within the same line --
+    speaker labels (``Speaker:``), a uniquely paired quoted/book-title span,
+    a bracketed bilingual name whose other side is retained verbatim, and a
+    whole-line short title. Cross-line fallback pairing never happens: when
+    the two texts do not have the same line count, only official pairs are
+    returned. First rendering per source wins; sources already established
+    are never re-emitted with a different target.
+    """
+    if not isinstance(source_text, str) or not isinstance(target_text, str):
+        return ()
+    source_text = _clean(source_text)
+    target_text = _clean(target_text)
+    established: dict[str, str] = {}
+    for pair in already_established:
+        if isinstance(pair, (tuple, list)) and len(pair) == 2:
+            src = _clean_rendering_side(str(pair[0]))
+            tgt = _clean_rendering_side(str(pair[1]))
+            if src and tgt:
+                established.setdefault(_rendering_key(src), tgt)
+    harvested: list[tuple[str, str]] = []
+
+    def harvest(source: object, target: object) -> None:
+        src = _clean_rendering_side(source) if isinstance(source, str) else ""
+        tgt = _clean_rendering_side(target) if isinstance(target, str) else ""
+        if not src or not tgt or src == tgt:
+            return
+        key = _rendering_key(src)
+        if key in established:
+            return
+        established[key] = tgt
+        harvested.append((src, tgt))
+
+    for pair in official_pairs:
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            continue
+        src, tgt = str(pair[0]), str(pair[1])
+        if src and tgt and src in source_text and tgt in target_text:
+            harvest(src, tgt)
+
+    source_lines = source_text.splitlines()
+    target_lines = target_text.splitlines()
+    if len(source_lines) != len(target_lines):
+        return tuple(harvested)
+    aligned = list(zip(source_lines, target_lines, strict=True))
+
+    # Speaker labels: the same line index carries the label on both sides.
+    for src_line, tgt_line in aligned:
+        src_match = _SPEAKER_LINE_RE.match(src_line)
+        tgt_match = _SPEAKER_LINE_RE.match(tgt_line)
+        if src_match is None or tgt_match is None:
+            continue
+        label = _line_title_candidate(src_match.group(1))
+        if label and not any(ch in label for ch in "，。；！？,.!?;"):
+            harvest(label, _line_title_candidate(tgt_match.group(1)))
+
+    # Quoted spans: exactly one per side on the line, so pairing is unique.
+    def _spans(line: str) -> list[str]:
+        found = [
+            (m.start(), m.group(1).strip())
+            for m in _QUOTED_SPAN_RE.finditer(line)
+        ] + [
+            (m.start(), m.group(1).strip())
+            for m in _ASCII_QUOTED_SPAN_RE.finditer(line)
+        ]
+        return [span for _pos, span in sorted(found) if span]
+
+    for src_line, tgt_line in aligned:
+        src_spans = _spans(src_line)
+        tgt_spans = _spans(tgt_line)
+        if len(src_spans) == 1 and len(tgt_spans) == 1:
+            harvest(src_spans[0], tgt_spans[0])
+
+    # Bracketed bilingual names: one side retained verbatim anchors the pair.
+    for src_line, tgt_line in aligned:
+        src_pairs = list(_BRACKET_PAIR_RE.finditer(src_line))
+        tgt_pairs = list(_BRACKET_PAIR_RE.finditer(tgt_line))
+        if len(src_pairs) != 1 or len(tgt_pairs) != 1:
+            continue
+        src_match, tgt_match = src_pairs[0], tgt_pairs[0]
+        # The left token needs a real left boundary; without one a CJK capture
+        # could swallow the tail of a whole clause. Latin tokens already
+        # start at a word boundary, so this only bites the CJK alternative.
+        for line, match in ((src_line, src_match), (tgt_line, tgt_match)):
+            start = match.start(1)
+            if start > 0 and line[start - 1] not in " \t（(，。；：、,.!?！？「『“\"'>-:—·":
+                break
+        else:
+            src_left, src_right = src_match.group(1).strip(), src_match.group(2).strip()
+            tgt_left, tgt_right = tgt_match.group(1).strip(), tgt_match.group(2).strip()
+            if src_left == tgt_left and src_right != tgt_right:
+                harvest(src_right, tgt_right)
+            elif src_right == tgt_right and src_left != tgt_left:
+                harvest(src_left, tgt_left)
+
+    # Whole-line short titles with sentence punctuation excluded.
+    for src_line, tgt_line in aligned:
+        src_title = _line_title_candidate(src_line)
+        tgt_title = _line_title_candidate(tgt_line)
+        if (
+            src_title
+            and tgt_title
+            and len(src_title) <= 24
+            and len(tgt_title) <= 24
+            and not any(ch in src_title for ch in "，。；！？,.!?;:")
+            and not any(ch in tgt_title for ch in "，。；！？,.!?;:")
+            and _SPEAKER_LINE_RE.match(src_line) is None
+        ):
+            harvest(src_title, tgt_title)
+    return tuple(harvested)
+
+
 def extract_document_anchor(
-    segments: Sequence[str], current_index: int
+    segments: Sequence[str],
+    current_index: int,
+    *,
+    established_renderings: Sequence[tuple[str, str]] = (),
 ) -> DocumentAnchor:
     """The read-only anchor for segment ``current_index`` of ``segments``.
 
@@ -437,4 +581,5 @@ def extract_document_anchor(
         topic=topic,
         section_heading=heading,
         active_entities=entities,
+        established_renderings=tuple(established_renderings),
     )

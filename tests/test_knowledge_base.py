@@ -2078,6 +2078,60 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
         assert as_boss[0].entity_id == "monster:340000120", as_boss
 
 
+def test_curated_aliases_v38_resonator_and_sonata_short_forms_are_valid():
+    from wuwaterm.knowledge_builder import load_curated_aliases
+
+    packaged = load_curated_aliases()
+    pairs = {(e.entity_id, e.alias_surface) for e in packaged}
+    assert len(pairs) == len(packaged)
+    for entity_id, surface in (
+        ("resonator:1109", "洛瑟"),
+        ("resonator:1210", "爱弥"),
+        ("resonator:1412", "西格"),
+        ("sonata_fetter:352", "冥途套"),
+        ("sonata_fetter:382", "茜染套"),
+        ("sonata_fetter:233", "命理套"),
+    ):
+        assert (entity_id, surface) in pairs
+    assert all(e.provenance.endswith(":wutheringwaves-v3.8") for e in packaged if e.entity_id in {"resonator:1109", "sonata_fetter:352"})
+    import re as _re
+
+    assert all(_re.fullmatch(r"[a-z_]+:[0-9]+", e.entity_id) for e in packaged if e.entity_id.split(":")[0] in {"resonator", "sonata_fetter"})
+
+
+def test_builder_drops_nickname_colliding_with_another_entity_canonical_name(tmp_path: Path):
+    from wuwaterm.knowledge_builder import extract_knowledge_records
+
+    root = tmp_path / "wd_nick_guard"
+    bin_root = root / "BinData"
+    _write_json(bin_root / "role" / "roleinfo.json", [
+        {"Id": 1107, "RoleType": 1, "Name": "Role_1107_Name", "NickName": "Role_1107_NickName", "Introduction": "", "ElementId": 1, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+        {"Id": 1110, "RoleType": 1, "Name": "Role_1110_Name", "NickName": "Role_1107_NickName", "Introduction": "", "ElementId": 1, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+        {"Id": 1505, "RoleType": 1, "Name": "Role_1505_Name", "NickName": "Role_1505_NickName", "Introduction": "", "ElementId": 1, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+    ])
+    zh_entries = {
+        "Role_1107_Name": "珂莱塔", "Role_1107_NickName": "珂莱塔",
+        "Role_1110_Name": "穗穗", "Role_1505_Name": "守岸人", "Role_1505_NickName": "岸宝",
+    }
+    en_entries = {
+        "Role_1107_Name": "Carlotta", "Role_1107_NickName": "Carlotta",
+        "Role_1110_Name": "Suisui", "Role_1505_Name": "Shorekeeper", "Role_1505_NickName": "Shorey",
+    }
+    _write_json(root / "Textmaps" / "zh-Hans" / "multi_text" / "MultiText.json", [{"Id": k, "Content": v} for k, v in zh_entries.items()])
+    _write_json(root / "Textmaps" / "en" / "multi_text" / "MultiText.json", [{"Id": k, "Content": v} for k, v in en_entries.items()])
+    stats: dict[str, int] = {}
+    _entities, aliases, _contexts, _relations = extract_knowledge_records(
+        root, curated_aliases=(), stats_out=stats
+    )
+    surfaces = {(a.entity_id, a.alias_surface) for a in aliases if a.alias_kind == "nickname"}
+    # Upstream pointed 1110's NickName at 1107's text: never hang 珂莱塔/Carlotta on 1110.
+    assert ("resonator:1110", "珂莱塔") not in surfaces
+    assert ("resonator:1110", "Carlotta") not in surfaces
+    assert stats.get("skipped_nickname_collisions", 0) >= 1
+    # A genuine nickname that collides with nobody is kept.
+    assert ("resonator:1505", "岸宝") in surfaces
+
+
 def test_prose_translation_admits_real_multiword_and_cjk_partial_hits(tmp_path: Path):
     from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
 

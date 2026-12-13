@@ -768,6 +768,54 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
         )
 
+    def confirmed_official_renderings(
+        self, text: str, translated: str, *, to_chinese: bool
+    ) -> tuple[tuple[str, str], ...]:
+        """Official (source, target) pairs this segment's locking actually used.
+
+        Locks and references are recomputed with the same preparation and
+        locking options as the model path, then kept only when the source
+        surface occurs in the prepared source and the target surface occurs
+        in the finished translation -- so a single-character name locked in
+        an earlier segment (``心 -> Hsin``) can be carried forward without
+        trusting a pair the model never used. First pair per source wins.
+        """
+        prepared = self.prepare_text(text)
+        if not prepared or not translated:
+            return ()
+        locked = self._lock_terms_with_references(
+            prepared,
+            to_chinese=to_chinese,
+            allow_plural_inflection=to_chinese,
+            allow_nfkc_spelling=True,
+        )
+        pairs: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        def keep(source: str, target: str) -> None:
+            if (
+                source
+                and target
+                and source != target
+                and source in prepared
+                and target in translated
+            ):
+                key = source.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    pairs.append((source, target))
+
+        for _placeholder, zh, en in locked.locks:
+            keep(en, zh) if to_chinese else keep(zh, en)
+        for reference in locked.references:
+            target = reference.zh if to_chinese else reference.en
+            keep(reference.source, target)
+            if to_chinese:
+                keep(reference.en, reference.zh)
+            else:
+                keep(reference.zh, reference.en)
+        return tuple(pairs)
+
     def _lock_terms(
         self,
         text: str,

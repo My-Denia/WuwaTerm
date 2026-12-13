@@ -17,6 +17,7 @@ from wuwaterm.document_anchor import (
     bounded_anchor_fields,
     build_document_anchor,
     extract_document_anchor,
+    extract_established_renderings,
 )
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
@@ -33,8 +34,10 @@ from wuwaterm.translation_plan import (
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
+    _format_selected_domain_knowledge_block,
     build_translation_request_spec,
     canonical_json,
+    detect_register,
     official_source_surfaces,
     render_context_instruction,
     resolve_request_policy_from_env,
@@ -208,6 +211,125 @@ def test_document_anchor_clamping_rendering_and_extraction():
     ]
     prose_anchor = extract_document_anchor(prose, 2)
     assert prose_anchor.active_entities == ("Jinhsi",)
+
+
+def test_established_renderings_official_first_and_never_cross_line():
+    # Official pair verified on both sides; first rendering per source wins.
+    got = extract_established_renderings(
+        "心：你好吗？他点点头说了一句很长很长的话语。",
+        "Heart: how are you? Hsin nodded and spoke at length in reply.",
+        official_pairs=(("心", "Hsin"),),
+    )
+    assert got[0] == ("心", "Hsin")
+    assert ("心", "Heart") not in got
+    # Official pair whose target never appears in the translation is dropped.
+    assert extract_established_renderings("今汐出现了。", "She appeared.", official_pairs=(("今汐", "Jinhsi"),)) == ()
+    # Already-established sources are not re-emitted with a new rendering.
+    got = extract_established_renderings(
+        "心：你好吗？", "Heart: how are you?",
+        already_established=(("心", "Hsin"),),
+    )
+    assert got == ()
+
+
+def test_established_renderings_speaker_quote_and_bracket_rules():
+    # Speaker labels pair line-by-line; quoted spans need a unique same-line pair.
+    got = extract_established_renderings(
+        "巡游者：站住，前面就是深塔入口了，请大家小心行事。\n他提到了《无冠者》这个名字，然后转身离开。",
+        "Rover: Stop, the Deep Tower entrance is ahead, stay alert.\nHe mentioned \"Crownless\" by name and turned away.",
+    )
+    assert ("巡游者", "Rover") in got
+    assert ("无冠者", "Crownless") in got
+    # Quote on line 1 of the source but line 2 of the target: no cross-line pairing.
+    got = extract_established_renderings(
+        "他提到了《无冠者》这个名字，然后转身离开了这里。\n随后走进了雨里。",
+        "He turned and walked into the rain.\nHe mentioned \"Crownless\" by name.",
+    )
+    assert all(source != "无冠者" for source, _t in got)
+    # Line-count mismatch disables every per-line pattern.
+    got = extract_established_renderings("《无冠者》出现了。", "\"Crownless\" appeared.\nThen nothing happened.")
+    assert got == ()
+    # Bracket bilingual name anchored by the retained side in the same slot.
+    got = extract_established_renderings("心（Hsin）开口说话了。", "Heart (Hsin) began to speak.")
+    assert ("心", "Heart") in got
+    # No left boundary: a long CJK clause before the bracket is never swallowed.
+    got = extract_established_renderings(
+        "他缓缓地抬起头看向远处那扇紧闭着的房门后面的锁暝（Suoming），然后轻轻地推开了门走了进去。",
+        "He slowly raised his head toward the far closed door behind (Suoming), then gently pushed it open and walked in.",
+    )
+    assert got == ()
+
+
+def test_extract_document_anchor_carries_established_renderings():
+    segments = ["# 声骸指南\n\n开场提到心。", "心再次出现，心行动。", "第三段内容在这里。"]
+    carried = extract_document_anchor(segments, 2, established_renderings=(("心", "Hsin"),))
+    assert carried.established_renderings == (("心", "Hsin"),)
+    assert {"source": "心", "target": "Hsin"} in [
+        {"source": s, "target": t} for s, t in carried.established_renderings
+    ]
+    assert extract_document_anchor(segments, 2).established_renderings == ()
+
+
+def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
+    translator = SentenceTranslator(_make_db(tmp_path))
+    got = translator.confirmed_official_renderings("今汐出现了。", "Jinhsi appeared.", to_chinese=False)
+    assert ("今汐", "Jinhsi") in got
+    assert translator.confirmed_official_renderings("今汐出现了。", "She appeared.", to_chinese=False) == ()
+
+
+def test_detect_register_four_classes_and_general_byte_identity():
+    assert detect_register("版本更新公告：维护时间五月一日。\n- Android：系统要求 RAM 8GB 以上\n- PC：DLSS 与 FPS 设置") == "announcement"
+    assert detect_register("巡游者：站住。\n守岸人：退后，这里很危险。") == "dialogue"
+    assert detect_register("S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。") == "guide"
+    assert detect_register("他慢慢地走进了房间，看了一眼窗外的天空。") == "general"
+    assert detect_register("") == "general"
+    general_prompt = _prompt(_plan("他慢慢地走进了房间，看了一眼窗外的天空。"))
+    assert "Text register:" not in general_prompt
+    announcement_prompt = _prompt(_plan("版本更新公告：维护时间五月一日。\n- Android：系统要求"))
+    assert announcement_prompt.count("Text register: announcement") == 1
+    # Explicit register overrides derivation; explicit general appends nothing.
+    forced = _prompt(_plan("他慢慢地走进了房间。", context=TranslationContext(register="dialogue")))
+    assert "Text register: dialogue" in forced
+    suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
+    assert "Text register:" not in suppressed
+
+
+def test_domain_knowledge_block_tags_only_ambiguous_candidates():
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+
+    def cand(entity_id, surface, zh, en, entity_type, **kw):
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id, source_surface=surface, zh=zh, en=en,
+            entity_type=entity_type, trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias", score=0.9, **kw,
+        )
+
+    plain = _format_selected_domain_knowledge_block(
+        (cand("resonator:1304", "今汐", "今汐", "Jinhsi", "resonator"),), to_chinese=False
+    )
+    assert "今汐=Jinhsi\n" in plain and "[" not in plain.split("今汐=Jinhsi", 1)[1].splitlines()[0]
+    ambiguous = _format_selected_domain_knowledge_block(
+        (
+            cand("skill:1", "Forte", "共鸣能力", "Forte", "skill"),
+            cand("term:2", "Forte", "旋律", "Forte", "lore"),
+        ),
+        to_chinese=True,
+    )
+    assert "Forte=共鸣能力 / 旋律 [skill/lore]" in ambiguous
+    contested = _format_selected_domain_knowledge_block(
+        (cand("element:1", "冷凝", "冷凝", "Glacio", "element", requires_domain_context=True),),
+        to_chinese=False,
+    )
+    assert "冷凝=Glacio [element]" in contested
+    long_tag = _format_selected_domain_knowledge_block(
+        (
+            cand("sonata_fetter:1", "Wide", "宽", "Wide A", "sonata_fetter"),
+            cand("resonator:1", "Wide", "广", "Wide B", "resonator"),
+        ),
+        to_chinese=True,
+    )
+    tag = long_tag.split("[", 1)[1].split("]", 1)[0]
+    assert len(tag) <= 24
 
 
 def test_byte_identity_without_opt_in_and_custom_templates():
