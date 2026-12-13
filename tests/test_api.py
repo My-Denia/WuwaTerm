@@ -53,11 +53,11 @@ from tests.conftest import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_client_app(tmp_path: Path, db_path: Path, **overrides):
+def build_client_app(tmp_path: Path, db_path: Path, *, translator=None, **overrides):
     settings = build_settings(tmp_path, db_path, **overrides)
     store = DeviceStore(settings.device_db_path)
     store.initialize()
-    app = create_app(settings, device_store=store)
+    app = create_app(settings, device_store=store, translator=translator)
     return app, store
 
 

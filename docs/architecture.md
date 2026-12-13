@@ -436,7 +436,11 @@ Adapters can construct `ProtectedText` and `ProtectedStructure` through
 `application` and call the translator's `translate_protected_async`. Each opaque structure carries its own visible
 context; Core uses that context for term boundaries, keeps dictionary terms as
 contextual references within each visible segment, validates structural
-placeholders and returns translated segments with their original structures. The adapter owns parsing and output validation.
+placeholders and returns translated segments with their original structures. For
+an English target the restored segments also get one space where an ASCII word
+(or an English closing bracket) meets an ASCII word across a structure; the
+structure itself is never inspected and no space is added before punctuation
+or after CJK text. The adapter owns parsing and output validation.
 A guarded markup hook must
 forward `before_llm_call` to the translator; the guard runs after acquiring the
 shared model slot. Unguarded legacy hooks remain supported.

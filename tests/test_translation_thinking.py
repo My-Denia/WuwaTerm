@@ -3,8 +3,9 @@
 Every case reads the JSON body the real transport POSTs to an ``httpx.MockTransport`` model.
 
 Into English the mode is an instruction and is sent as written. Into Chinese the
-default is ``omit``: an unconfigured deployment sends no reasoning field and the
-provider decides, the request shape it has always sent. ``auto`` is the opt-in
+default is ``disabled`` since the 2026-12-14 G4 decision: the measured
+``omit`` default (provider thinking) timed out long English-to-Chinese
+manuscripts. ``omit`` stays available explicitly, and ``auto`` is the opt-in
 that makes an English-to-Chinese request pick a mode for itself from its own
 shape; Chinese-to-English was retired back to its explicit modes, and any value
 an operator names explicitly replaces ``auto`` too.
@@ -84,25 +85,22 @@ def _post(
     return model.body(), kwargs[0]
 
 
-def test_defaults_disable_thinking_into_english_and_omit_the_field_into_chinese(
-    monkeypatch,
-):
+def test_defaults_disable_thinking_in_both_directions(monkeypatch):
     zh_en, zh_en_kwargs = _post(monkeypatch, False)
     en_zh, en_zh_kwargs = _post(monkeypatch, True)
 
     assert list(zh_en) == [*BODY_KEYS, "thinking"] and zh_en["thinking"] == DISABLED["thinking"]
     assert "reasoning_effort" not in zh_en and "max_tokens" not in zh_en
     assert zh_en_kwargs == {"purpose": "translation", "extra_body": DISABLED}
-    # Into Chinese nothing is named unless an operator names it: the request is
-    # byte-identical to the one this setting never touched. The adaptive route
-    # ``auto`` offers is opt-in only.
-    assert TRANSLATION_THINKING_EN_ZH_DEFAULT == "omit"
-    assert list(en_zh) == BODY_KEYS and "reasoning_effort" not in en_zh
-    assert en_zh_kwargs == {"purpose": "translation"}
+    # The measured default since the G4 decision is disabled into Chinese too:
+    # omit let the provider think and long en->zh samples timed out.
+    assert TRANSLATION_THINKING_EN_ZH_DEFAULT == "disabled"
+    assert list(en_zh) == [*BODY_KEYS, "thinking"] and en_zh["thinking"] == DISABLED["thinking"]
+    assert en_zh_kwargs == {"purpose": "translation", "extra_body": DISABLED}
 
 
 def test_auto_is_opt_in_and_routes_on_the_request_shape_once_set(monkeypatch):
-    """``auto`` is the opt-in; unset, the same two requests send no field at all."""
+    """``auto`` is the opt-in; unset, both shapes send the disabled default."""
     long_document = _paragraphs(30)
 
     unset_short, unset_short_kwargs = _post(monkeypatch, True)
@@ -110,8 +108,10 @@ def test_auto_is_opt_in_and_routes_on_the_request_shape_once_set(monkeypatch):
         monkeypatch, True, text=long_document, locks=_locks(11)
     )
 
-    assert unset_short_kwargs == unset_heavy_kwargs == {"purpose": "translation"}
-    assert list(unset_short) == list(unset_heavy) == BODY_KEYS
+    assert unset_short_kwargs == unset_heavy_kwargs == {
+        "purpose": "translation",
+        "extra_body": DISABLED,
+    }
 
     short, short_kwargs = _post(monkeypatch, True, {EN_ZH: "auto"})
     heavy, heavy_kwargs = _post(
@@ -122,14 +122,17 @@ def test_auto_is_opt_in_and_routes_on_the_request_shape_once_set(monkeypatch):
     assert heavy_kwargs == {"purpose": "translation", "extra_body": DISABLED}
 
 
-def test_the_default_into_chinese_is_the_provider_default_request(monkeypatch):
-    """Nothing set and ``=omit`` are the same request, in body and in kwargs."""
+def test_the_default_into_chinese_is_the_explicit_disabled_request(monkeypatch):
+    """Nothing set and ``=disabled`` are the same request, in body and in kwargs."""
     default, default_kwargs = _post(monkeypatch, True)
-    omitted, omitted_kwargs = _post(monkeypatch, True, {EN_ZH: "omit"})
+    disabled, disabled_kwargs = _post(monkeypatch, True, {EN_ZH: "disabled"})
 
-    assert default == omitted
-    assert default_kwargs == omitted_kwargs == {"purpose": "translation"}
-    assert list(default) == BODY_KEYS
+    assert default == disabled
+    assert default_kwargs == disabled_kwargs == {
+        "purpose": "translation",
+        "extra_body": DISABLED,
+    }
+    assert list(default) == [*BODY_KEYS, "thinking"]
 
 
 @pytest.mark.parametrize("raw_thinking", ["disabled", "low", "high", "omit"])

@@ -38,7 +38,14 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
         return client_type(**kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
-    app = create_app(ApiSettings(db_path=sample_db, device_db_path=tmp_path / "devices.db"))
+    # The protocol instruction only exists on a hard-locked request. The
+    # rollback switch keeps the pre-G4 behaviour for the translator create_app
+    # builds itself -- the production assembly this test covers -- and for the
+    # library default it is compared against.
+    monkeypatch.setenv("WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL", "off")
+    app = create_app(
+        ApiSettings(db_path=sample_db, device_db_path=tmp_path / "devices.db")
+    )
     default = build_translator(sample_db)
     plain = "Use Echo now." if to_chinese else "现在使用声骸。"
     source = _protected(plain) if html_mode else plain
