@@ -426,8 +426,29 @@ if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
         '__ALT_IMAGE__') revision='__ALT_COMMIT__' ;;
         '__NEXT_IMAGE__') revision='__NEXT_COMMIT__' ;;
       esac
+      case "$ref" in
+        *ghcr.io*)
+          if [ "${RUNTIME_FAKE_PREBUILT_STALE:-0}" = 1 ] \
+            && ! grep -Fxq "$ref" "$root/prebuilt-pulled" 2>/dev/null; then
+            revision='__OLD_COMMIT__'
+          fi
+          if [ -n "${RUNTIME_FAKE_PREBUILT_REVISION:-}" ]; then
+            revision="$RUNTIME_FAKE_PREBUILT_REVISION"
+          fi ;;
+      esac
       printf '%s\n' "$revision" ;;
-    *) printf '%s\n' "$image_id" ;;
+    *)
+      case "$ref" in
+        *ghcr.io*)
+          if [ "${RUNTIME_FAKE_PREBUILT_STALE:-0}" = 1 ] \
+            && ! grep -Fxq "$ref" "$root/prebuilt-pulled" 2>/dev/null; then
+            image_id='__OLD_IMAGE__'
+          fi
+          if [ -n "${RUNTIME_FAKE_PREBUILT_IMAGE_ID:-}" ]; then
+            image_id="$RUNTIME_FAKE_PREBUILT_IMAGE_ID"
+          fi ;;
+      esac
+      printf '%s\n' "$image_id" ;;
   esac
   exit 0
 fi
@@ -455,6 +476,9 @@ if [ "${1:-}" = run ]; then
       kernel_commit="${RUNTIME_FAKE_KERNEL_COMMIT:-}"
       if [ -z "$kernel_commit" ]; then
         case "${5:-}" in
+          *__ALT_IMAGE__*) kernel_commit='__ALT_COMMIT__' ;;
+          *__NEXT_IMAGE__*) kernel_commit='__NEXT_COMMIT__' ;;
+          *__OLD_IMAGE__*) kernel_commit='__OLD_COMMIT__' ;;
           *__ALT_COMMIT__*) kernel_commit='__ALT_COMMIT__' ;;
           *__NEXT_COMMIT__*) kernel_commit='__NEXT_COMMIT__' ;;
           *__OLD_COMMIT__*) kernel_commit='__OLD_COMMIT__' ;;

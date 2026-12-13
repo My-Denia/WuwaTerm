@@ -508,24 +508,34 @@ def _image_binding(reference: str) -> tuple[str, str, str]:
 
 
 def _prepare_prebuilt_image(
-    reference: str, *, source_commit: str, target_ref: str
+    reference: str, *, source_commit: str, target_ref: str, expected_image_id: str | None = None
 ) -> tuple[str, str, str]:
-    """Pull (when absent), verify and re-tag a prebuilt runtime image.
+    """Pull (when absent or stale), verify and re-tag a prebuilt runtime image.
 
     The OCI revision label and the native kernel's SOURCE_COMMIT must both
-    name the target commit exactly. Verification happens on the supplied
-    reference before anything is tagged, so a mismatched image is refused
-    before the serving surface is touched; the verified image id is then
-    tagged as the canonical target ref the journal and manifest bind.
+    name the target commit exactly. A mutable tag already cached at another
+    revision is pulled afresh; only a local image already at the target
+    revision skips the pull. The kernel probe runs on the resolved immutable
+    image id, and the expected-id check happens before any tagging, so a
+    refusal never touches the canonical target ref.
     """
-    if not _run_quiet(["docker", "image", "inspect", "--format", "{{.Id}}", reference]):
-        _run(["docker", "pull", reference], timeout=1800.0)
-    image_id, _digest, revision = _image_binding(reference)
+    image_id = ""
+    revision = ""
+    try:
+        image_id, _digest, revision = _image_binding(reference)
+    except RuntimeUpdateError as exc:
+        if exc.code == "interrupted":
+            raise
     if revision != source_commit:
-        raise RuntimeUpdateError("image_revision_mismatch")
+        _run(["docker", "pull", reference], timeout=1800.0)
+        image_id, _digest, revision = _image_binding(reference)
+        if revision != source_commit:
+            raise RuntimeUpdateError("image_revision_mismatch")
+    if expected_image_id is not None and image_id != expected_image_id:
+        raise RuntimeUpdateError("manifest_binding_mismatch")
     kernel_commit = _run_output(
         [
-            "docker", "run", "--rm", "--entrypoint", "python", reference, "-c",
+            "docker", "run", "--rm", "--entrypoint", "python", image_id, "-c",
             "import _wuwaterm_text_kernel; print(_wuwaterm_text_kernel.SOURCE_COMMIT)",
         ]
     )
@@ -1263,10 +1273,9 @@ def _new_deployment(prebuilt_image: str | None = None) -> int:
             # kept: it means only "target image not ready yet".
             _set_journal(journal, phase="image_build")
             target = _prepare_prebuilt_image(
-                prebuilt_image, source_commit=source_commit, target_ref=journal["target_image_ref"]
+                prebuilt_image, source_commit=source_commit, target_ref=journal["target_image_ref"],
+                expected_image_id=target_manifest["image"]["id"] if target_manifest is not None else None,
             )
-            if target_manifest is not None and target[0] != target_manifest["image"]["id"]:
-                raise RuntimeUpdateError("manifest_binding_mismatch")
         elif target_manifest is not None:
             target = _image_binding(journal["target_image_ref"])
         else:
@@ -1432,7 +1441,9 @@ def main(argv: list[str] | None = None) -> int:
         "(runtime-only only)",
     )
     args = parser.parse_args(argv)
-    if args.prebuilt_image is not None and (not args.runtime_only or not args.prebuilt_image.strip()):
+    if args.prebuilt_image is not None and (
+        not args.runtime_only or not args.prebuilt_image.strip() or args.prebuilt_image.startswith("-")
+    ):
         parser.error("--prebuilt-image requires --runtime-only and an image reference")
     global _settle_result
     _settle_result = bool(args.settle_result)
@@ -1455,7 +1466,9 @@ def main(argv: list[str] | None = None) -> int:
         if full_journal_exists():
             raise RuntimeUpdateError("full_recovery_required")
         if args.runtime_only:
-            return _new_deployment(prebuilt_image=args.prebuilt_image)
+            if args.prebuilt_image is not None:
+                return _new_deployment(prebuilt_image=args.prebuilt_image)
+            return _new_deployment()
         kind = _recovery()
         if _settle_result:
             print(f"{SETTLE_RESULT_PREFIX} kind={kind} pointer={_settle_pointer_token()}")

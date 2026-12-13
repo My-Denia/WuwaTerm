@@ -864,7 +864,7 @@ message.
 
 On a low-memory host, building the runtime image locally (compiling the Rust
 text kernel) can exhaust RAM. Pass a prebuilt image instead; the updater pulls
-it when absent, refuses it unless its `org.opencontainers.image.revision`
+it when absent or at another revision, refuses it unless its `org.opencontainers.image.revision`
 label and its native kernel `SOURCE_COMMIT` both name the target commit
 exactly, and tags the verified image as the canonical
 `wuwaterm-runtime:<commit>` ref before the same switch:

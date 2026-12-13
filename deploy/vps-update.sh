@@ -31,6 +31,21 @@ while [ "$#" -gt 0 ]; do
       mode="recover-full"
       shift
       ;;
+    --prebuilt-image=*)
+      if [ -n "$prebuilt_image" ]; then
+        echo "--prebuilt-image requires exactly one image reference" >&2
+        exit 64
+      fi
+      prebuilt_value="${1#--prebuilt-image=}"
+      case "$prebuilt_value" in
+        ''|-*)
+          echo "--prebuilt-image requires exactly one image reference" >&2
+          exit 64
+          ;;
+      esac
+      prebuilt_image="$prebuilt_value"
+      shift
+      ;;
     --prebuilt-image)
       if [ -n "$prebuilt_image" ] || [ "$#" -lt 2 ]; then
         echo "--prebuilt-image requires exactly one image reference" >&2
