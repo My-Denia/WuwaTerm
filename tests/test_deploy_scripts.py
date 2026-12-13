@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -76,6 +77,49 @@ def test_durable_replace_and_remove_fsync_changed_directories(monkeypatch, tmp_p
     durable_remove(destination)
     assert not destination.exists()
     assert synced == [destination_dir.resolve()]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["refresh-data", "--help"],
+        ["build-db", "--atomic", "--help"],
+        ["verify-db", "--help"],
+        ["build-kb", "--atomic", "--help"],
+        ["verify-kb", "--help"],
+    ],
+)
+def test_builder_entrypoint_forwards_extra_arguments_to_subcommands(args):
+    env = os.environ.copy()
+    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
+    env["PYTHONPATH"] = f"{ROOT / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
+
+    result = subprocess.run(
+        ["sh", str(ROOT / "deploy" / "builder-entrypoint.sh"), *args],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "usage:" in result.stdout.lower()
+
+
+def test_builder_entrypoint_preserves_fallback_command():
+    result = subprocess.run(
+        ["sh", str(ROOT / "deploy" / "builder-entrypoint.sh"), "printf", "ok"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "ok"
 
 
 def test_env_examples_are_byte_identical():
@@ -392,6 +436,14 @@ def test_vps_update_reads_a_lowercase_absence_when_certifying(deploy_harness):
     env["FAKE_API_VANISHED_AFTER_START"] = "1"
     result = _run_vps_update(root, env)
     assert result.returncode == 1 and "refusing to certify: wuwaterm-api is absent" in result.stderr and "state could not be read" not in result.stderr
+
+
+def test_vps_update_reports_a_failed_stop_before_the_database_moves(deploy_harness):
+    root, env, old_hash, _nh = deploy_harness
+    env["FAKE_ALL_STOPS_FAIL"] = "1"
+    result = _run_vps_update(root, env)
+    assert result.returncode != 0 and "could not be stopped" in result.stderr and "manual recovery is required" in result.stderr
+    assert terms_hash(root) == old_hash
 
 
 def test_vps_update_leaves_the_binding_alone_when_it_cannot_stop_the_surfaces(deploy_harness):

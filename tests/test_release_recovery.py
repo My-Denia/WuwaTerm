@@ -298,6 +298,22 @@ def test_the_release_switch_window_is_completed_by_the_printed_command(full_host
     assert stops(base / "docker.log") == before
     assert "already" in again.stdout or "is current" in again.stdout
 
+    # Journal closed and the live database drifted from the published
+    # manifest: a further run is still a no-op. It verified the link, not
+    # the deployment, so it must not claim a recovery happened.
+    with (base / "data" / "terms.db").open("ab") as stream:
+        stream.write(b"drift")
+    drifted = recover(host, release, "--recover-full")
+    assert drifted.returncode == 0, drifted.stderr
+    assert current_target(base) == "releases/r2"
+    assert "no transaction is pending" in drifted.stdout
+    assert "releases/r2 is current" in drifted.stdout
+    assert commit in drifted.stdout
+    assert "needs no adjustment" in drifted.stdout
+    assert "recovery restored" not in drifted.stdout
+    assert "recovery restored" not in drifted.stderr
+    assert "confirmed on the new binding" not in drifted.stderr
+
 
 def test_a_rollback_keeps_current_on_the_serving_release(full_host):
     host = full_host

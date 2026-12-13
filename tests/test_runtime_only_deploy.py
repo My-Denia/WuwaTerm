@@ -138,6 +138,42 @@ def _publish_runtime_binding(
     (root / "api-running").write_text("true\n", encoding="ascii")
 
 
+@pytest.mark.parametrize("lock_mode", ["available", "inherited", "contended"])
+def test_runtime_helper_acquires_real_lock_before_admission(tmp_path, lock_mode):
+    import fcntl
+
+    root = tmp_path / "root"
+    lock = root / ".deployments" / ".deployment.lock"
+    lock.parent.mkdir(parents=True)
+    code = r'''
+import os, pathlib, sys
+import scripts.runtime_update as runtime
+root=pathlib.Path(sys.argv[1]); inherited=int(sys.argv[2])
+runtime.ROOT=root
+fd=inherited if inherited>=0 else os.open(root/'.deployments/.deployment.lock',os.O_RDWR)
+if fd!=9: os.dup2(fd,9)
+runtime._new_deployment=lambda: (print('admitted') or 0)
+raise SystemExit(runtime.main(['--runtime-only']))
+'''
+    with lock.open("a+") as held:
+        if lock_mode != "available":
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        inherited = held.fileno() if lock_mode == "inherited" else -1
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(root), str(inherited)],
+            pass_fds=(held.fileno(),) if inherited >= 0 else (),
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    if lock_mode == "contended":
+        assert result.returncode != 0
+        assert "admitted" not in result.stdout
+        assert "deployment admission" in result.stderr
+        assert "lock" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "admitted"
+
+
 @pytest.mark.parametrize("lock_kind", ["current", "foreign", "replaced"])
 def test_runtime_entry_validates_and_preserves_inherited_lock(runtime_harness, lock_kind):
     root, env, _old_hash, _new_hash = runtime_harness
@@ -843,6 +879,70 @@ def test_runtime_only_kb_configuration_matrix(
         assert "data/knowledge.db" in combined and "data/kb/alt.db" in combined
 
 
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "missing",
+        "sidecar_wal",
+        "sidecar_shm",
+        "sidecar_journal",
+        "symlink_file",
+        "symlink_dir",
+        "revision_mismatch",
+        "schema_version_mismatch",
+        "schema_missing_table",
+    ],
+)
+def test_runtime_only_rejects_defective_kb_before_stop(runtime_harness, tmp_path: Path, defect: str):
+    root, env, _old_hash, _new_hash = runtime_harness
+    kb_rel = "data/kb/knowledge.db" if defect == "symlink_dir" else "data/knowledge.db"
+    env_val = "/app/" + kb_rel
+    terms_for_kb = root / "data" / "candidate-seed.db" if defect == "revision_mismatch" else None
+    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(
+        root, tmp_path,
+        kb_relpath=kb_rel,
+        env_line=f"WUWATERM_API_KNOWLEDGE_DB_PATH={env_val}",
+        bind_old_manifest=False,
+        terms_db_for_kb=terms_for_kb,
+    )
+
+    if defect == "missing":
+        kb_path.unlink()
+    elif defect == "sidecar_wal":
+        kb_path.with_name(kb_path.name + "-wal").write_bytes(b"wal")
+    elif defect == "sidecar_shm":
+        kb_path.with_name(kb_path.name + "-shm").write_bytes(b"shm")
+    elif defect == "sidecar_journal":
+        kb_path.with_name(kb_path.name + "-journal").write_bytes(b"journal")
+    elif defect == "symlink_file":
+        outside = tmp_path / "outside-kb.db"
+        kb_path.rename(outside)
+        kb_path.symlink_to(outside)
+    elif defect == "symlink_dir":
+        outside_dir = tmp_path / "outside-kb-dir"
+        kb_path.parent.rename(outside_dir)
+        kb_path.parent.symlink_to(outside_dir, target_is_directory=True)
+    elif defect == "schema_version_mismatch":
+        with sqlite3.connect(kb_path) as conn:
+            conn.execute("UPDATE kb_metadata SET value = '99' WHERE key = 'kb_schema_version'")
+            conn.commit()
+    elif defect == "schema_missing_table":
+        with sqlite3.connect(kb_path) as conn:
+            conn.execute("DROP TABLE kb_relations")
+            conn.commit()
+
+    before_terms = _snapshot_database(root)
+    result = _run_runtime(root, env)
+
+    assert result.returncode != 0
+    assert _snapshot_database(root) == before_terms
+    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
+    assert not (root / ".deployments" / ".runtime-transaction.json").exists()
+    docker_log = (root / "docker.log").read_text(encoding="utf-8") if (root / "docker.log").exists() else ""
+    assert " stop " not in docker_log
+    assert " up -d " not in docker_log
+
+
 def test_runtime_only_same_commit_historical_manifest_without_kb_is_accepted_and_not_rewritten(
     runtime_harness, tmp_path: Path
 ):
@@ -1084,6 +1184,32 @@ def test_runtime_only_target_manifest_retry_requires_exact_kb_binding(runtime_ha
     assert retried.returncode == 0, retried.stdout + retried.stderr
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
     assert (root / "actions.log").read_text(encoding="utf-8").count(" build ") == before_builds
+
+
+def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revision(tmp_path: Path):
+    from scripts.runtime_update import _CONTAINER_KB_PROBE_SCRIPT
+    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
+    from wuwaterm.knowledge_builder import build_knowledge_database
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+
+    terms_db = tmp_path / "terms.db"
+    deployment_db(terms_db, "probe")
+    kb_db = tmp_path / "knowledge.db"
+    build_knowledge_database(_build_synthetic_wutheringdata(tmp_path / "synth"), kb_db, terms_db_path=terms_db, source_provenance=_provenance())
+    kb_sha = hashlib.sha256(kb_db.read_bytes()).hexdigest()
+    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
+    probe_env = {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(kb_db)}
+
+    def _run_probe(sha_arg: str, rev_arg: str, env_override: dict[str, str] | None = None):
+        return subprocess.run(
+            [sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(kb_db), sha_arg, rev_arg],
+            env=env_override or probe_env, capture_output=True, text=True, check=False,
+        )
+
+    assert _run_probe(kb_sha, terms_rev).returncode == 0
+    assert _run_probe("0" * 64, terms_rev).returncode != 0
+    assert _run_probe(kb_sha, "f" * 64).returncode != 0
+    assert _run_probe(kb_sha, terms_rev, {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(tmp_path / "other.db")}).returncode != 0
 
 
 def test_runtime_only_host_kb_identity_does_not_require_host_fts5_integrity_check(runtime_harness, tmp_path: Path, monkeypatch):
