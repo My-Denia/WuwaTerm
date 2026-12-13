@@ -122,25 +122,32 @@ Direct, every group is far below the target (`0.55x`–`0.66x`).
 - **The post-verify repair never fired** (`0` corrective calls in G2–G4): the
   deterministic checker found no high-confidence defect in any of the 48
   answers. It is therefore measured as free (no false positives, no added
-  latency) but its independent benefit is not demonstrated by this run and
-  remains to be verified on natural defect samples where the repair actually
-  triggers; the behaviour tests in `tests/test_post_verify_repair.py` cover
-  the triggering cases synthetically, which is not a live benefit measurement.
+  latency) but its independent benefit is not demonstrated by this run; the
+  [2026-12-14 real-content run](same-model-g4-channel-and-long-20261214.md)
+  exercises it on natural defects (including one false positive that was fixed)
+  and the behaviour tests in `tests/test_post_verify_repair.py` cover the
+  triggering cases synthetically.
 - **The prompt is smaller but not small enough.** Compression took the prompt
   from `19,312` to `10,575` (`-45%`) with the same quality. The remaining
   tokens are mostly the source text and the term references the model needs.
 
 ## Decision
 
-The frozen gate rule says a configuration becomes the default only when every
-gate passes. `G4` is the best measured configuration (`-90%` completion,
-`en->zh` p95 `1.67 s`, full quality) but the prompt-ratio gate fails, so this
-change does **not** flip a production default: `en_zh_soft_all` and
-`post_verify_repair` stay opt-in constructor switches, and `en->zh` keeps its
-current `omit` thinking default. The compressed prompt and the exact-only
+The frozen gate rule said a configuration becomes the default only when every
+gate passes. `G4` was the best measured configuration (`-90%` completion,
+`en->zh` p95 `1.67 s`, full quality) but the prompt-ratio gate failed, so this
+change did **not** flip a production default: `en_zh_soft_all` and
+`post_verify_repair` stayed opt-in constructor switches, and `en->zh` kept its
+`omit` thinking default. The compressed prompt and the exact-only
 translation-prompt knowledge gate are unconditional improvements and ship in
 this change.
 
-A follow-up decision on making `G4` the default (or on re-freezing the
-prompt-ratio gate, which no instruction-carrying prompt can meet) belongs to
-the owner.
+The follow-up decision was taken by the owner after the [2026-12-14
+same-thinking run on real channel posts and long
+manuscripts](same-model-g4-channel-and-long-20261214.md): the single
+`prompt_ratio <= 1.60x Direct` veto is withdrawn (it compares the full
+WuwaTerm prompt with a bare Direct prompt and no instruction-carrying prompt
+can pass it; compression already took the prompt from `19,312` to `10,575`),
+and the `G4` policy is the production default -- `en->zh` thinking `disabled`,
+all-soft `en->zh` guidance and post-verify repair on. See that record for the
+quantitative comparison and the defects it exposed.

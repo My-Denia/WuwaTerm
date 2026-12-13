@@ -97,7 +97,13 @@ TRANSLATION_THINKING_ZH_EN_MODES: tuple[ConfiguredThinkingMode, ...] = tuple(
     mode for mode in CONFIGURED_THINKING_MODES if mode != TRANSLATION_THINKING_AUTO
 )
 TRANSLATION_THINKING_ZH_EN_DEFAULT: ConcreteThinkingMode = "disabled"
-TRANSLATION_THINKING_EN_ZH_DEFAULT: ConcreteThinkingMode = "omit"
+# 2026-12-14 same-thinking evaluation over real channel posts and long
+# manuscripts: ``omit`` let the provider default (high-effort thinking) run,
+# timing out 3/7 long English-to-Chinese samples at the 45 s request timeout,
+# while ``disabled`` finished all of them with the same or better quality.
+# ``WUWATERM_TRANSLATION_THINKING_EN_ZH`` still accepts every explicit mode,
+# including ``omit`` and ``auto``, for a deployment that wants them back.
+TRANSLATION_THINKING_EN_ZH_DEFAULT: ConcreteThinkingMode = "disabled"
 TRANSLATION_THINKING_AUTO_CEILING_DEFAULT: ConcreteThinkingMode = "high"
 TRANSLATION_THINKING_REASONING_MODES: tuple[ConcreteThinkingMode, ...] = (
     REASONING_ACTIVE_MODES

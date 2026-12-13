@@ -248,7 +248,12 @@ def test_neutral_integrity_has_neutral_reason(sample_db, model_server, mode):
 @pytest.mark.parametrize("mode", ["empty", "term"])
 def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, model_server, mode):
     model_server.mode = mode
-    translator = build_translator(sample_db)
+    # This test drives the hard-lock failure path (a lost term placeholder);
+    # the production policy's soft references leave no term placeholder to
+    # lose, so both G4 switches are pinned off here.
+    translator = build_translator(
+        sample_db, en_zh_soft_all=False, post_verify_repair=False
+    )
     source = ProtectedText(("", "Echo", " joins."), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
 
     async def run():
@@ -444,3 +449,45 @@ def test_html_content_fallback_rechecks_guard_before_plain_request(
     else:
         assert not outcome.failed and not outcome.markup_used
         assert len(model_server.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("segments", "structures", "expected"),
+    [
+        # English words across a closing structure get one space, on the
+        # segment side the boundary shape asks for.
+        (
+            ("", "[Announcement]", "The new launcher", "Download", ""),
+            ("<b>", "</b>", '<a href="https://example.invalid/">', "</a>"),
+            ("", "[Announcement]", " The new launcher ", "Download", ""),
+        ),
+        # Punctuation next to a closing structure takes no space.
+        (("", "Hello", ". Next"), ("<b>", "</b>"), ("", "Hello", ". Next")),
+        (("", "Version 1.1", ", released"), ("<b>", "</b>"), ("", "Version 1.1", ", released")),
+        # An opening structure keeps the space outside, never after it.
+        (("Visit the", "download page", ""), ("<b>", "</b>"), ("Visit the ", "download page", "")),
+        # Existing whitespace and non-English neighbours are left alone.
+        (("Hello ", " world"), ("|",), ("Hello ", " world")),
+        (("Echo", "来了"), ("<b>",), ("Echo", "来了")),
+    ],
+)
+def test_english_word_spacing_across_structures(segments, structures, expected):
+    protected = ProtectedText(
+        segments, tuple(ProtectedStructure(original) for original in structures)
+    )
+    spaced = protected.with_english_word_spacing()
+    assert spaced.visible_segments == expected
+    # The structures themselves are never changed.
+    assert spaced.structures == protected.structures
+
+
+def test_english_word_spacing_treats_an_entity_as_a_visible_character():
+    # visible_context says the structure displays "&", so "A&B" is already
+    # separated by a visible character and gains no synthetic space.
+    protected = ProtectedText(("A", "B"), (ProtectedStructure("&amp;", "&"),))
+    assert protected.with_english_word_spacing().visible_segments == ("A", "B")
+
+
+def test_english_word_spacing_is_a_noop_without_structures():
+    protected = ProtectedText(("plain text",))
+    assert protected.with_english_word_spacing() is protected

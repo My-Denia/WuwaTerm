@@ -12,6 +12,10 @@ import secrets
 
 
 _RESERVED_PLACEHOLDER = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
+# English word separation across an opaque structure. The structure itself is
+# never inspected: only the visible text on each side decides whether one space
+# is missing. Opening punctuation never takes a space after it.
+_ENGLISH_NO_SPACE_AFTER = frozenset("([{<«“/\\@#$")
 
 
 class ProtectedTextIntegrityError(ValueError):
@@ -101,6 +105,44 @@ class ProtectedText:
         unprotected = "".join(segments)
         if self._prefix in unprotected or _RESERVED_PLACEHOLDER.search(unprotected):
             raise ProtectedTextIntegrityError("unknown structural placeholder")
+        return ProtectedText(tuple(segments), self.structures)
+
+    def with_english_word_spacing(self) -> ProtectedText:
+        """Insert one space where English words meet across a structure.
+
+        Chinese source text carries no spaces, so an English answer can run a
+        word into the next one across a placeholder (``</b>The``). Core does
+        not know what a structure is, so the rule reads only the adjacent
+        visible text: it inserts nothing unless the right side starts with an
+        ASCII word character, nothing after opening punctuation or next to
+        whitespace, and nothing around a structure that displays its own
+        visible context (an entity). Otherwise it appends the space to the left
+        segment when that ends in an ASCII word character -- the outside of an
+        opening tag and the inside of a closing one render the same -- and
+        prefixes the right segment after closing punctuation so the common
+        ``</b>Word`` shape becomes ``</b> Word``.
+        """
+        if not self.structures:
+            return self
+        segments = list(self.visible_segments)
+        changed = False
+        for index, structure in enumerate(self.structures):
+            left, right = segments[index], segments[index + 1]
+            if structure.visible_context or not left or not right:
+                continue
+            if left[-1].isspace() or right[0].isspace():
+                continue
+            if not (right[0].isascii() and right[0].isalnum()):
+                continue
+            if left[-1] in _ENGLISH_NO_SPACE_AFTER:
+                continue
+            if left[-1].isascii() and left[-1].isalnum():
+                segments[index] = left + " "
+            else:
+                segments[index + 1] = " " + right
+            changed = True
+        if not changed:
+            return self
         return ProtectedText(tuple(segments), self.structures)
 
     def render(self) -> str:

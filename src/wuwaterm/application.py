@@ -151,6 +151,7 @@ from .sentence import (
     llm_configured as _llm_configured,
     log_llm_failure,
     resolve_provider_profile_from_env,
+    resolve_translation_repair_defaults,
     safe_llm_failure_diagnostic,
 )
 from .translation_cache import (
@@ -1425,11 +1426,19 @@ def build_translator(
     knowledge_db_path: str | Path | None = None,
     knowledge_runtime: KnowledgeRuntime | None = None,
     llm_config: LlmRuntimeConfig | None = None,
+    en_zh_soft_all: bool | None = None,
+    post_verify_repair: bool | None = None,
 ) -> SentenceTranslator:
     """Create a term-locking translator with adapter-owned LLM budgets.
 
     Each adapter builds its own translator, so the LLM concurrency limit is
     per process and per adapter — never a global budget.
+
+    Since the 2026-12-14 G4 decision the production policy enables all-soft
+    en->zh guidance and the post-verify repair by default. ``None`` resolves
+    the policy (and its environment rollback, see
+    ``sentence.resolve_translation_repair_defaults``); an explicit bool is
+    for offline evaluation and tests.
     """
     if provider_profile is not None:
         resolved_profile = provider_profile
@@ -1437,6 +1446,7 @@ def build_translator(
         resolved_profile = DEFAULT_PROVIDER_PROFILE
     else:
         resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
+    default_soft_all, default_repair = resolve_translation_repair_defaults()
     return SentenceTranslator(
         db_path,
         service=service,
@@ -1444,6 +1454,10 @@ def build_translator(
         llm_max_concurrency=max_concurrency,
         llm_max_transient_retries=max_transient_retries,
         en_zh_protocol=en_zh_protocol,
+        en_zh_soft_all=default_soft_all if en_zh_soft_all is None else en_zh_soft_all,
+        post_verify_repair=(
+            default_repair if post_verify_repair is None else post_verify_repair
+        ),
         provider_profile=resolved_profile,
         knowledge_db_path=knowledge_db_path,
         knowledge_runtime=knowledge_runtime,

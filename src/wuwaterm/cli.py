@@ -15,7 +15,7 @@ from .knowledge_builder import (
     build_knowledge_database_atomic,
 )
 from .lookup import TermService
-from .sentence import SentenceTranslator, resolve_provider_profile_from_env
+from .application import build_translator
 
 RETIRED_BOT_MESSAGE = (
     "error: the legacy inline Telegram bot (`wuwaterm bot`) has been retired "
@@ -25,10 +25,10 @@ RETIRED_BOT_MESSAGE = (
 
 
 async def _translate_cli_async(db_path: str, text: str) -> str:
-    translator = SentenceTranslator(
-        db_path,
-        provider_profile=resolve_provider_profile_from_env(),
-    )
+    # build_translator is the one composition point for the production policy
+    # (G4 defaults plus their environment rollback), so the CLI follows the
+    # same defaults as the API and the adapters.
+    translator = build_translator(db_path)
     try:
         return await translator.translate_async(text)
     finally:

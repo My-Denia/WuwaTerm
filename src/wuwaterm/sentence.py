@@ -12,6 +12,7 @@ import asyncio
 from contextlib import contextmanager
 import inspect
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -400,6 +401,47 @@ def _has_en_zh_game_context(source: str, surface: str) -> bool:
     return False
 
 
+# The 2026-12-14 G4 decision: all-soft en->zh term guidance and the
+# deterministic post-verify repair are the production policy. The constructor
+# keeps them as explicit capabilities; composition (``application.build_translator``
+# and the CLI) turns them on. These variables are the one-step rollback, not a
+# second configuration surface: they retire after one stable minor release with
+# no online missed-term rollback.
+TRANSLATION_EN_ZH_SOFT_ALL_ENV = "WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL"
+TRANSLATION_POST_VERIFY_REPAIR_ENV = "WUWATERM_TRANSLATION_POST_VERIFY_REPAIR"
+DEFAULT_EN_ZH_SOFT_ALL = True
+DEFAULT_POST_VERIFY_REPAIR = True
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _env_switch(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in _ON_VALUES:
+        return True
+    if raw in _OFF_VALUES:
+        return False
+    LOGGER.warning("unknown %s; using %s", name, "on" if default else "off")
+    return default
+
+
+def resolve_translation_repair_defaults() -> tuple[bool, bool]:
+    """``(en_zh_soft_all, post_verify_repair)`` for a production translator.
+
+    ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off`` restores the pre-G4 hard
+    en->zh locks and ``WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`` disables
+    the corrective call; both are rollback switches and are removed once a
+    stable minor release has run on the G4 policy without a missed-term
+    rollback.
+    """
+    return (
+        _env_switch(TRANSLATION_EN_ZH_SOFT_ALL_ENV, DEFAULT_EN_ZH_SOFT_ALL),
+        _env_switch(TRANSLATION_POST_VERIFY_REPAIR_ENV, DEFAULT_POST_VERIFY_REPAIR),
+    )
+
+
 class SentenceTranslator:
     def __init__(
         self,
@@ -412,6 +454,12 @@ class SentenceTranslator:
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         en_zh_soft_reference_categories: Sequence[str] = (),
+        # Capability switches, explicit here. The 2026-12-14 G4 decision makes
+        # both the production policy at the composition layer
+        # (``application.build_translator`` / the CLI), where
+        # ``resolve_translation_repair_defaults`` also keeps the environment
+        # rollback; flipping the constructor default would silently change
+        # every library caller and the hard-lock tests that pin it.
         en_zh_soft_all: bool = False,
         post_verify_repair: bool = False,
         provider_profile: ProviderProfile | None = None,
@@ -988,14 +1036,20 @@ class SentenceTranslator:
 
     @staticmethod
     def _restore_protected_structure(
-        protected: ProtectedText, restored_terms: str
+        protected: ProtectedText,
+        restored_terms: str,
+        *,
+        to_english: bool = False,
     ) -> ProtectedText:
         try:
-            return protected.restore(restored_terms)
+            restored = protected.restore(restored_terms)
         except ProtectedTextIntegrityError as exc:
             raise LLMTranslationError(
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
             ) from exc
+        # Only the English target needs word separation: Chinese joins words
+        # without spaces and its restore path already collapses stray ones.
+        return restored.with_english_word_spacing() if to_english else restored
 
     @staticmethod
     def _restore_protected(
@@ -1007,7 +1061,7 @@ class SentenceTranslator:
     ) -> ProtectedText:
         restored_terms = locked.restore(translated, to_en=to_en)
         return SentenceTranslator._restore_protected_structure(
-            protected, restored_terms
+            protected, restored_terms, to_english=to_en
         )
 
     async def translate_async(
@@ -1352,6 +1406,19 @@ class SentenceTranslator:
             return tuple(dict.fromkeys(defects))
         for finding in report.findings:
             if finding.verdict != "needs_review":
+                continue
+            if (
+                finding.candidates
+                and not finding.candidates_truncated
+                and all(
+                    candidate.category == "speaker"
+                    for candidate in finding.candidates
+                )
+            ):
+                # A speaker label is a dialogue attribution, not body prose.
+                # When every candidate for the surface is a speaker row there
+                # is no body term to be missing, and a body repair would only
+                # rewrite a correct name into the label (瑾 -> 矜).
                 continue
             span = finding.source_span
             surface = span.text.strip() if span is not None else ""
@@ -1856,7 +1923,9 @@ class SentenceTranslator:
         # but `line_scalar_counts` weighs each as one scalar, so neither
         # placeholder spelling enters the regroup decision.
         regrouped = self._regroup_answer(protected.for_model(), restored)
-        return self._restore_protected_structure(protected, regrouped)
+        return self._restore_protected_structure(
+            protected, regrouped, to_english=not to_chinese
+        )
 
     async def _call_llm_async_limited(
         self,

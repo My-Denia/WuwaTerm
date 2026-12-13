@@ -2064,14 +2064,16 @@ def test_auto_timeout_fallback_never_chains_and_standalone_repair_runs_once(monk
 
 
 def test_default_and_explicit_disabled_into_chinese_modes(monkeypatch, sample_db):
+    # Since the 2026-12-14 G4 decision the default into Chinese is ``disabled``,
+    # so the unset request and the explicit one are the same request.
     t_to, p_to = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow"), "译文"])
     with pytest.raises(LLMTranslationError) as caught:
         _translate_opt(t_to, "A short English line.", None, to_chinese=True)
-    assert caught.value.reason == "timeout" and len(p_to) == 1 and p_to[0]["reasoning"] == {}
+    assert caught.value.reason == "timeout" and len(p_to) == 1 and p_to[0]["reasoning"] == THINKING_DISABLED
 
     t_rep, p_rep = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, REPAIRED_ANSWER])
     assert _translate_opt(t_rep, SMALL_SOURCE, _empty_context(), to_chinese=True) == REPAIRED_ANSWER
-    assert len(p_rep) == 2 and p_rep[0]["reasoning"] == p_rep[1]["reasoning"] == {}
+    assert len(p_rep) == 2 and p_rep[0]["reasoning"] == p_rep[1]["reasoning"] == THINKING_DISABLED
 
     t_dis, p_dis = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, REPAIRED_ANSWER], thinking_en_zh="disabled")
     assert _translate_opt(t_dis, SMALL_SOURCE, _empty_context(), to_chinese=True) == REPAIRED_ANSWER
@@ -2230,3 +2232,22 @@ def test_a_failed_placeholder_repair_in_protected_text_keeps_the_original_failur
         )
     assert caught.value.diagnostic.detail == "missing_placeholder"
     assert llm.calls == 2
+
+
+def test_protected_zh_to_en_keeps_a_space_after_a_closing_structure(monkeypatch, sample_db):
+    # Chinese has no spaces, so the per-segment English answer can run a word
+    # into a closing tag: <b>[Announcement]</b>The ... . The restore path adds
+    # exactly one space and leaves the structure bytes alone.
+    enable_llm_env(monkeypatch)
+
+    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, **_kwargs):
+        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
+        assert html_mode is True and to_chinese is False and len(tokens) == 2
+        return f"{tokens[0]}[Announcement]{tokens[1]}The new launcher"
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+    result = _translate_protected_opt(
+        SentenceTranslator(sample_db),
+        _protected_from_markup("<b>【公告】</b>新版启动器"),
+    )
+    assert result.render() == "<b>[Announcement]</b> The new launcher"
