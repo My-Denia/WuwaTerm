@@ -7,7 +7,7 @@ Multi-target Rust workspace promoted from `research/rust-text-kernel/` so Core (
 | Crate | Purpose | Runtime Dependencies |
 | --- | --- | --- |
 | [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr` |
-| [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Optional PyO3 Python native extension (`_wuwaterm_text_kernel`) | `pyo3`, core crate |
+| [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Optional PyO3 Python native extension (`_wuwaterm_text_kernel`); one `cp311-abi3` wheel covers Python 3.11-3.14 | `pyo3`, core crate |
 | [`wuwaterm-text-kernel-wasm`](wuwaterm-text-kernel-wasm/) | Optional `wasm32-unknown-unknown` `cdylib` + zero-bundler ESM wrapper (`js/index.mjs`) | `serde`, `serde_json`, core crate |
 
 ## Core Algorithms
@@ -41,5 +41,7 @@ WUWATERM_KERNEL_SOURCE_COMMIT="$(git rev-parse HEAD)" maturin build --locked --r
 python -m pip install --force-reinstall crates/target/wheels/*.whl
 PYTHONPATH=src python -m pytest tests/test_native_kernel.py tests/test_native_parity.py
 ```
+
+The `extension-module` feature enables PyO3's `abi3-py311`, so a build under any Python 3.11+ interpreter produces the single `cp311-abi3` wheel the release and CI workflows ship and test.
 
 All three targets (core unit tests, WASM + Node.js contracts, PyO3 delivery wheel + 1.1M Unicode scalar / contract / fuzz / gating / review parity + benchmark) run automatically on GitHub Actions via [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml).
