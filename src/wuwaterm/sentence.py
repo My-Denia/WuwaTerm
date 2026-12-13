@@ -1479,6 +1479,116 @@ class SentenceTranslator:
         request_trace.note_post_verify_repair(succeeded=True)
         return retried
 
+    async def _execute_lock_repair(
+        self,
+        locked: LockedSentence,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+        before_llm_call: LlmCallGuard | None,
+        thinking_mode: ConcreteThinkingMode,
+        should_repair: Callable[[], bool],
+        build_constraint: Callable[[], str],
+        attempt_kind: AttemptKind,
+        note_repair: Callable[..., None],
+        policy: RequestPolicy | None = None,
+        budget: SegmentExecutionBudget | None = None,
+        execution_budget: OperationExecutionBudget | None = None,
+        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
+        kb_source_text: str | None = None,
+        knowledge_revision: str | None = None,
+        html_mode: bool = False,
+        llm_config: LlmRuntimeConfig | None = None,
+    ) -> str | None:
+        """Run the one corrective call both lock repairs share, or ``None``.
+
+        Paragraph repair and placeholder repair differ only in when they fire
+        (``should_repair``, a pure predicate), what extra sentence the prompt
+        carries (``build_constraint``, built here only after every gate has
+        passed, so a refused repair formats nothing), the frozen
+        ``attempt_kind`` on the wire, and how the caller judges the answer.
+        Everything else is one skeleton: a cancelled operation budget stops
+        the repair before the trigger is even asked, then the corrective-call
+        budget, the remaining-time timeout gate, the repair thinking-mode
+        resolution inside the slot, the budget consumption, the model call
+        with the same locks and references, the non-blank check and the lock
+        restore. A failed call or a bad restore records ``note_repair``
+        failure and returns ``None``; only cancellation propagates. Success
+        is *not* recorded here: the caller notes it only after its own
+        acceptance check passes, so a restored answer the caller rejects
+        still counts as a failed repair.
+        """
+        op_budget = _resolve_operation_budget(execution_budget)
+        if op_budget is not None and op_budget.is_cancelled:
+            request_trace.note_cancelled()
+            op_budget.check_can_continue()
+        if not should_repair():
+            return None
+        request_cfg_kwargs: dict[str, Any] = (
+            {"llm_config": llm_config} if llm_config is not None else {}
+        )
+        active_policy = (
+            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
+            if policy is None
+            else policy
+        )
+        if budget is not None and not budget.can_use_corrective_call:
+            request_trace.note_budget_exhausted()
+            return None
+        remaining = (
+            budget.remaining_seconds()
+            if budget is not None
+            else request_trace.remaining_budget_seconds()
+        )
+        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
+            remaining
+        )
+        if not allowed:
+            return None
+        constraint = build_constraint()
+        # Resolve the repair mode inside the concurrency slot against the
+        # repair attempt's actual remaining timeout window, applying both the
+        # auto ceiling and the timeout budget down-shift consistently.
+        def _resolve_repair_mode(effective_window: float) -> ConcreteThinkingMode:
+            return active_policy.paragraph_repair_thinking_mode(
+                to_chinese=to_chinese,
+                initial_thinking_mode=thinking_mode,
+                lock_count=len(locked.locks),
+                provider_profile=self._provider_profile,
+                remaining_budget_seconds=effective_window,
+            )
+
+        if budget is not None:
+            budget.consume_corrective_call()
+        try:
+            retried = await self._call_llm_async_limited(
+                locked.locked_text,
+                locked.locks,
+                html_mode=html_mode,
+                to_chinese=to_chinese,
+                references=locked.references,
+                before_llm_call=before_llm_call,
+                context=context,
+                thinking_mode=None,
+                prompt_suffix=constraint,
+                timeout_seconds=timeout_seconds,
+                attempt_kind=attempt_kind,
+                execution_budget=op_budget,
+                thinking_mode_resolver=_resolve_repair_mode,
+                domain_knowledge_candidates=domain_knowledge_candidates,
+                kb_source_text=kb_source_text,
+                knowledge_revision=knowledge_revision,
+                **request_cfg_kwargs,
+            )
+            retried = _require_nonblank_llm_output(retried)
+            restored = locked.restore(retried, to_en=not to_chinese)
+        except LLMTranslationError as exc:
+            if exc.reason == "cancelled":
+                raise
+            note_repair(succeeded=False)
+            return None
+        return restored
+
     async def _repaired_paragraph_translation(
         self,
         locked: LockedSentence,
@@ -1519,78 +1629,36 @@ class SentenceTranslator:
         caller reaches it only when the first attempt answered and no timeout
         fallback was spent (see ``translate_async``).
         """
-        op_budget = _resolve_operation_budget(execution_budget)
-        if op_budget is not None and op_budget.is_cancelled:
-            request_trace.note_cancelled()
-            op_budget.check_can_continue()
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        active_policy = (
-            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-            if policy is None
-            else policy
-        )
         source_layout = _paragraph_line_counts(prepared)
-        if len(source_layout) < 2:
-            return None
-        if len(_paragraph_line_counts(regrouped)) == len(source_layout):
-            return None
-        if budget is not None and not budget.can_use_corrective_call:
-            request_trace.note_budget_exhausted()
-            return None
-        remaining = (
-            budget.remaining_seconds()
-            if budget is not None
-            else request_trace.remaining_budget_seconds()
-        )
-        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
-            remaining
-        )
-        if not allowed:
-            return None
-        paragraphs = len(source_layout)
-        constraint = current_prompt_templates().format_paragraph_repair_instruction(
-            paragraphs
-        )
-        # Resolve the paragraph-repair mode inside the concurrency slot against
-        # the repair attempt's actual remaining timeout window, applying both
-        # the auto ceiling and timeout budget down-shift consistently.
-        def _resolve_repair_mode(effective_window: float) -> ConcreteThinkingMode:
-            return active_policy.paragraph_repair_thinking_mode(
-                to_chinese=to_chinese,
-                initial_thinking_mode=thinking_mode,
-                lock_count=len(locked.locks),
-                provider_profile=self._provider_profile,
-                remaining_budget_seconds=effective_window,
+
+        def _paragraph_count_mismatched() -> bool:
+            return len(source_layout) >= 2 and len(
+                _paragraph_line_counts(regrouped)
+            ) != len(source_layout)
+
+        def _paragraph_constraint() -> str:
+            return current_prompt_templates().format_paragraph_repair_instruction(
+                len(source_layout)
             )
 
-        if budget is not None:
-            budget.consume_corrective_call()
-        try:
-            retried = await self._call_llm_async_limited(
-                locked.locked_text,
-                locked.locks,
-                to_chinese=to_chinese,
-                references=locked.references,
-                before_llm_call=before_llm_call,
-                context=context,
-                thinking_mode=None,
-                prompt_suffix=constraint,
-                timeout_seconds=timeout_seconds,
-                attempt_kind="paragraph_repair",
-                execution_budget=op_budget,
-                thinking_mode_resolver=_resolve_repair_mode,
-                domain_knowledge_candidates=domain_knowledge_candidates,
-                knowledge_revision=knowledge_revision,
-                **request_cfg_kwargs,
-            )
-            retried = _require_nonblank_llm_output(retried)
-            restored = locked.restore(retried, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                raise
-            request_trace.note_paragraph_repair(succeeded=False)
+        restored = await self._execute_lock_repair(
+            locked,
+            to_chinese=to_chinese,
+            context=context,
+            before_llm_call=before_llm_call,
+            thinking_mode=thinking_mode,
+            should_repair=_paragraph_count_mismatched,
+            build_constraint=_paragraph_constraint,
+            attempt_kind="paragraph_repair",
+            note_repair=request_trace.note_paragraph_repair,
+            policy=policy,
+            budget=budget,
+            execution_budget=execution_budget,
+            domain_knowledge_candidates=domain_knowledge_candidates,
+            knowledge_revision=knowledge_revision,
+            llm_config=llm_config,
+        )
+        if restored is None:
             return None
         retry_regrouped = self._regroup_answer(prepared, restored)
         if len(_paragraph_line_counts(retry_regrouped)) != len(source_layout):
@@ -1634,81 +1702,40 @@ class SentenceTranslator:
         budget left, too little time, a guard that refuses the call, or a retry
         that fails or restores badly itself. Only cancellation is re-raised.
         """
-        op_budget = _resolve_operation_budget(execution_budget)
-        if op_budget is not None and op_budget.is_cancelled:
-            request_trace.note_cancelled()
-            op_budget.check_can_continue()
-        detail = getattr(getattr(failure, "diagnostic", None), "detail", None)
-        if failure.reason != "invalid_response" or detail not in (
-            "missing_placeholder",
-            "duplicate_placeholder",
-        ):
-            return None
-        offending = _offending_lock_placeholders(locked, translated)
-        if not offending:
-            return None
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        active_policy = (
-            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-            if policy is None
-            else policy
-        )
-        if budget is not None and not budget.can_use_corrective_call:
-            request_trace.note_budget_exhausted()
-            return None
-        remaining = (
-            budget.remaining_seconds()
-            if budget is not None
-            else request_trace.remaining_budget_seconds()
-        )
-        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
-            remaining
-        )
-        if not allowed:
-            return None
-        constraint = current_prompt_templates().format_placeholder_repair_instruction(
-            offending
-        )
+        def _placeholder_failure() -> bool:
+            detail = getattr(getattr(failure, "diagnostic", None), "detail", None)
+            if failure.reason != "invalid_response" or detail not in (
+                "missing_placeholder",
+                "duplicate_placeholder",
+            ):
+                return False
+            return bool(_offending_lock_placeholders(locked, translated))
 
-        def _resolve_repair_mode(effective_window: float) -> ConcreteThinkingMode:
-            return active_policy.paragraph_repair_thinking_mode(
-                to_chinese=to_chinese,
-                initial_thinking_mode=thinking_mode,
-                lock_count=len(locked.locks),
-                provider_profile=self._provider_profile,
-                remaining_budget_seconds=effective_window,
+        def _placeholder_constraint() -> str:
+            return current_prompt_templates().format_placeholder_repair_instruction(
+                _offending_lock_placeholders(locked, translated)
             )
 
-        if budget is not None:
-            budget.consume_corrective_call()
-        try:
-            retried = await self._call_llm_async_limited(
-                locked.locked_text,
-                locked.locks,
-                html_mode=html_mode,
-                to_chinese=to_chinese,
-                references=locked.references,
-                before_llm_call=before_llm_call,
-                context=context,
-                thinking_mode=None,
-                prompt_suffix=constraint,
-                timeout_seconds=timeout_seconds,
-                attempt_kind="placeholder_repair",
-                execution_budget=op_budget,
-                thinking_mode_resolver=_resolve_repair_mode,
-                domain_knowledge_candidates=domain_knowledge_candidates,
-                kb_source_text=kb_source_text,
-                knowledge_revision=knowledge_revision,
-                **request_cfg_kwargs,
-            )
-            retried = _require_nonblank_llm_output(retried)
-            restored = locked.restore(retried, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                raise
-            request_trace.note_placeholder_repair(succeeded=False)
+        restored = await self._execute_lock_repair(
+            locked,
+            to_chinese=to_chinese,
+            context=context,
+            before_llm_call=before_llm_call,
+            thinking_mode=thinking_mode,
+            should_repair=_placeholder_failure,
+            build_constraint=_placeholder_constraint,
+            attempt_kind="placeholder_repair",
+            note_repair=request_trace.note_placeholder_repair,
+            policy=policy,
+            budget=budget,
+            execution_budget=execution_budget,
+            domain_knowledge_candidates=domain_knowledge_candidates,
+            kb_source_text=kb_source_text,
+            knowledge_revision=knowledge_revision,
+            html_mode=html_mode,
+            llm_config=llm_config,
+        )
+        if restored is None:
             return None
         request_trace.note_placeholder_repair(succeeded=True)
         return restored

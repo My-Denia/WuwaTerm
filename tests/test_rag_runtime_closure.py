@@ -1471,6 +1471,125 @@ def _make_synthetic_query_result(
     return DomainKnowledgeQueryResult(knowledge_revision=kb_rev, mode_used="lexical", source_provenance=prov, hits=hits)
 
 
+def test_project_knowledge_query_result_caps_copies_and_never_drops_hits():
+    from wuwaterm.knowledge_db import (
+        KnowledgeContextSnippet,
+        KnowledgeMatchReason,
+        KnowledgeQueryHit,
+        KnowledgeRelationEvidence,
+        KnowledgeSourceProvenance,
+    )
+    from wuwaterm.knowledge_runtime import (
+        DEFAULT_MAX_CONTEXTS_PER_HIT,
+        DEFAULT_MAX_RELATIONS_PER_HIT,
+        DomainKnowledgeQueryResult,
+        project_knowledge_query_result,
+    )
+
+    # Scalar 160 (the zh cap) lands exactly on the space, so the cap cut +
+    # right-strip leaves 159 scalars and must flag truncation.
+    zh_overlong = "中" * 159 + " " + "中" * 40
+    hit = KnowledgeQueryHit(
+        entity_id="resonator:fixture",
+        source_surface="Fixture",
+        zh="中文名",
+        en="Fixture Name",
+        entity_type="resonator",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.75,
+        context_gloss="fixture gloss",
+        source_file="BinData/role/fixture.json",
+        source_id="SID_1",
+        match_reason=KnowledgeMatchReason(
+            primary_channel="lexical_alias",
+            channels=("lexical_alias", "graph_neighbor"),
+            evidence_kind="gloss",
+            matched_spans=((0, 3), (5, 9)),
+            graph_boosted=False,
+            anchor_entity_ids=("anc:1",),
+        ),
+        contexts=(
+            KnowledgeContextSnippet("ctx", "BinData/ctx.json", "k0", zh_overlong, "short", False),
+            KnowledgeContextSnippet("ctx", "BinData/ctx.json", "k1", "短", "short", True),
+            KnowledgeContextSnippet("ctx", "BinData/ctx.json", "k2", "dropped", "dropped", False),
+        ),
+        relations=tuple(
+            KnowledgeRelationEvidence(f"rel_{r}", "outgoing", f"rel:{r}", "x", "y", "BinData/r.json", f"ek_{r}")
+            for r in range(DEFAULT_MAX_RELATIONS_PER_HIT + 1)
+        ),
+    )
+    result = DomainKnowledgeQueryResult(
+        knowledge_revision="b" * 64,
+        mode_used="lexical",
+        source_provenance=KnowledgeSourceProvenance(
+            source_profile="profile",
+            source_commit="commit-1",
+            source_game_version="3.3",
+            source_resource_version="3.3.0",
+            source_changelist="100001",
+            terms_db_revision="e" * 64,
+        ),
+        hits=(hit,),
+        abstained=True,
+        decision_reason="below_evidence_threshold",
+    )
+
+    payload = project_knowledge_query_result(result, request_id="req-proj")
+    json.dumps(payload)  # plain dict/scalar types only, no HTTP or pydantic types
+    assert payload["request_id"] == "req-proj"
+    assert payload["knowledge_revision"] == "b" * 64
+    assert payload["abstained"] is True
+    assert payload["decision_reason"] == "below_evidence_threshold"
+    assert payload["source_provenance"] == {
+        "source_profile": "profile",
+        "source_commit": "commit-1",
+        "source_game_version": "3.3",
+        "source_resource_version": "3.3.0",
+        "source_changelist": "100001",
+        "terms_db_revision": "e" * 64,
+    }
+    assert len(payload["hits"]) == 1
+    projected = payload["hits"][0]
+    assert projected["lock_eligible"] is False
+    assert projected["score"] == 0.75
+    # Match-reason evidence is copied verbatim, anchors included, matching the
+    # published wire projection the API has always served.
+    assert projected["match_reason"] == {
+        "primary_channel": "lexical_alias",
+        "channels": ["lexical_alias", "graph_neighbor"],
+        "evidence_kind": "gloss",
+        "matched_spans": [{"start": 0, "end": 3}, {"start": 5, "end": 9}],
+        "graph_boosted": False,
+        "anchor_entity_ids": ["anc:1"],
+    }
+    contexts = projected["contexts"]
+    assert len(contexts) == DEFAULT_MAX_CONTEXTS_PER_HIT
+    assert contexts[0]["zh_text"] == "中" * 159
+    assert contexts[0]["en_text"] == "short"
+    assert contexts[0]["truncated"] is True
+    # A snippet already flagged truncated stays flagged when no cap cut lands.
+    assert contexts[1]["zh_text"] == "短"
+    assert contexts[1]["truncated"] is True
+    assert [rel["related_entity_id"] for rel in projected["relations"]] == ["rel:0", "rel:1", "rel:2"]
+
+
+def test_knowledge_api_response_equals_shared_projection_below_byte_cap():
+    from wuwaterm.knowledge_runtime import project_knowledge_query_result
+    from wuwaterm_api.schemas import _build_bounded_knowledge_query_response
+
+    result = _make_synthetic_query_result("d" * 64, prefix="proj", gloss_fn=lambda i: f"Gloss {i}")
+    bounded = _build_bounded_knowledge_query_response(
+        "req-proj-api", result, max_response_bytes=10**9
+    )
+    # Below the 48 KiB ceiling the HTTP layer adds nothing: the wire body is
+    # exactly the shared projection. Any drift here breaks byte compatibility
+    # with the Web/Windows/Telegram contract consumers.
+    assert bounded.model_dump(mode="json") == project_knowledge_query_result(
+        result, request_id="req-proj-api"
+    )
+
+
 def _write_swap_kb(
     path: Path,
     rev: str,
