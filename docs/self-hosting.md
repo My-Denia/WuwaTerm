@@ -356,17 +356,20 @@ bot runs somewhere else, as long as each has the database.
 
 **What `--with-telegram` does.** It orchestrates standalone
 `WuwaTerm-Telegram` (`v0.7.0`+) in pure HTTP Core mode against `wuwaterm-api`
-(step 5 above).
-Only the bot's settings travel: the token, the owner id, the model settings and
-the channel/rate/rejection keys. This installation's API and Web credentials
-stay where they are, and the product's Compose file blanks them anyway.
+(step 5 above): it issues the bot a dedicated device token, writes
+`state-telegram/telegram.env` with the Core URL and token, the bot token and
+the bot's optional settings copied from this `.env`, verifies the release
+image, and starts and health-checks the container. Model settings stay in
+Core's `.env`, where the API process reads them; this installation's API and
+Web credentials are not copied. `--status` here reports the standalone
+`telegram` container.
 
-The remaining steps are the product's own, and its README at that tag is
-authoritative if a flag moved: fetch the Core wheel its lock pins, download its
+**Deploying `WuwaTerm-Telegram` without `--with-telegram`.** The product's own
+repository is authoritative at the release tag: follow its README to write the
+product's `.env`, fetch the Core wheel its `core-lock.json` pins, download its
 release wheel and check it against that release's `SHA256SUMS`, prepare the
 Docker context with `scripts/prepare_docker_context.py`, then
-`docker compose -f deploy/docker-compose.yml up --build -d`. `--status` here
-reports the standalone `telegram` container.
+`docker compose -f deploy/docker-compose.yml up --build -d`.
 
 **The legacy inline bot has been retired from Core.** `deploy/docker-compose.yml`
 no longer defines `wuwaterm` (`wuwaterm-bot`), `deploy/setup.sh --with-legacy-bot`

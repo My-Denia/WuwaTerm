@@ -472,10 +472,13 @@ def test_interactive_wizard_dictionary_only_choice_skips_model(install_root):
 
 def test_wizard_fills_only_the_missing_key_and_keeps_endpoint_and_model(install_root):
     (install_root / ".env").write_text(
+        "# model settings\n"
         "WUWATERM_OPENAI_BASE_URL=https://custom.invalid/v1\n"
         "WUWATERM_OPENAI_API_KEY=\n"
         "WUWATERM_OPENAI_MODEL=custom-model\n"
-        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        "\n"
+        "WUWATERM_API_PORT=8788\n"
+        "WUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
         encoding="utf-8",
     )
     secret = "wizard-key-only-456"
@@ -523,10 +526,32 @@ def test_wizard_single_quotes_dollar_values_and_reads_them_back(install_root):
         raw.replace(f"WUWATERM_OPENAI_API_KEY='{secret}'", "WUWATERM_OPENAI_API_KEY="),
         encoding="utf-8",
     )
-    returncode, text = _drive_wizard(install_root, [(b"(input hidden)", b"second-key\n")])
+    returncode, text = _drive_wizard(install_root, [(b"(input hidden)", b'"second-$KEY\n')])
     assert returncode == 0, text[-2000:]
     assert f"setup: base URL {base}" in text
     assert f"setup: model {model}" in text
+    # A value that starts with a double quote is still wrapped in single quotes:
+    # Compose then strips only those, so the double quote is not lost.
+    expected_key_line = """WUWATERM_OPENAI_API_KEY='"second-$KEY'"""
+    assert expected_key_line in (install_root / ".env").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad_key", ["'leading-quote", "\"mixed-'quote"])
+def test_wizard_refuses_a_key_it_cannot_store_in_env(install_root, bad_key):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    returncode, text = _drive_wizard(
+        install_root,
+        [(b"choice [1]:", b"1\n"), (b"(input hidden)", f"{bad_key}\n".encode())],
+    )
+
+    assert returncode == 1
+    assert "cannot store a value" in text
+    # Nothing was written: the write happens only after every value serializes.
+    assert "WUWATERM_OPENAI_API_KEY=\n" in (install_root / ".env").read_text(encoding="utf-8")
 
 
 def test_env_value_ignores_an_unquoted_trailing_comment(install_root):
@@ -543,24 +568,27 @@ def test_env_value_ignores_an_unquoted_trailing_comment(install_root):
     assert not (install_root / "data" / "terms.db").exists()
 
 
-def test_export_prefixed_env_line_is_read_and_not_duplicated(install_root):
-    write_env(install_root)
-    env_path = install_root / ".env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace(
-            "WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1",
-            "export WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1",
-        ),
+def test_export_prefixed_env_line_is_updated_in_place(install_root):
+    (install_root / ".env").write_text(
+        "export WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1\n"
+        "export WUWATERM_OPENAI_MODEL=stub-model\n"
+        "export WUWATERM_OPENAI_API_KEY=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
         encoding="utf-8",
     )
-    result = run_setup(install_root)
+    secret = "wizard-export-secret"
+    returncode, text = _drive_wizard(install_root, [(b"(input hidden)", f"{secret}\n".encode())])
 
-    assert result.returncode == 0, result.stderr
-    base_lines = [
-        line for line in env_path.read_text(encoding="utf-8").splitlines()
-        if re.match(r"\s*(export\s+)?WUWATERM_OPENAI_BASE_URL=", line)
-    ]
-    assert len(base_lines) == 1
+    assert returncode == 0, text[-2000:]
+    # The export lines already carry values, so the provider menu is skipped.
+    assert "choice [1]:" not in text
+    lines = (install_root / ".env").read_text(encoding="utf-8").splitlines()
+    for key in ("WUWATERM_OPENAI_BASE_URL", "WUWATERM_OPENAI_MODEL", "WUWATERM_OPENAI_API_KEY"):
+        matching = [line for line in lines if re.match(rf"\s*(export\s+)?{key}=", line)]
+        assert len(matching) == 1, (key, matching)
+    assert "export WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1" in lines
+    assert "export WUWATERM_OPENAI_MODEL=stub-model" in lines
+    assert f"export WUWATERM_OPENAI_API_KEY={secret}" in lines
 
 
 def env_values(path: pathlib.Path) -> dict[str, str]:

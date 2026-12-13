@@ -292,18 +292,26 @@ file_value() {
 
 # Print VALUE as the right-hand side of a .env assignment that Docker Compose
 # and env_file_value both read back as the same literal. Compose expands
-# $VAR in unquoted and double-quoted values, so a value carrying $ or # is
-# single-quoted (Compose takes single quotes literally).
+# $VAR in unquoted and double-quoted values and strips one pair of outer
+# quotes, so values that start with a quote or carry $ or # are single-quoted
+# (Compose takes single quotes literally); a shape that cannot be represented
+# safely fails closed instead of being written corrupted.
 env_file_rhs() {
     case "$1" in
-        *\'*)
+        \'*)
+            fail "cannot store a value starting with a single quote in .env safely; remove the leading quote or write the value by hand" ;;
+        \"*)
             case "$1" in
-                *'$'*|*'#'*)
+                *\'*)
+                    fail "cannot store a value starting with a double quote and containing a single quote in .env safely; remove one quote or write the value by hand" ;;
+            esac
+            printf "'%s'" "$1" ;;
+        *'$'*|*'#'*)
+            case "$1" in
+                *\'*)
                     fail "cannot store a value containing both a single quote and a dollar sign or hash in .env safely; remove one character or write the value by hand" ;;
-            esac ;;
-    esac
-    case "$1" in
-        *'$'*|*'#'*) printf "'%s'" "$1" ;;
+            esac
+            printf "'%s'" "$1" ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -492,11 +500,11 @@ write_model_env() {
                 url_key = "WUWATERM_OPENAI_BASE_URL"; url_val = ENVIRON["WUWATERM_WIZARD_URL"]
                 api_key = "WUWATERM_OPENAI_API_KEY"; api_val = ENVIRON["WUWATERM_WIZARD_KEY"]
                 model_key = "WUWATERM_OPENAI_MODEL"; model_val = ENVIRON["WUWATERM_WIZARD_MODEL"]
-                url_pat = (url_val == "") ? "^$^" : "^[[:space:]]*(export[[:space:]]+)?" url_key "[[:space:]]*="
-                key_pat = (api_val == "") ? "^$^" : "^[[:space:]]*(export[[:space:]]+)?" api_key "[[:space:]]*="
-                model_pat = (model_val == "") ? "^$^" : "^[[:space:]]*(export[[:space:]]+)?" model_key "[[:space:]]*="
+                url_pat = "^[[:space:]]*(export[[:space:]]+)?" url_key "[[:space:]]*="
+                key_pat = "^[[:space:]]*(export[[:space:]]+)?" api_key "[[:space:]]*="
+                model_pat = "^[[:space:]]*(export[[:space:]]+)?" model_key "[[:space:]]*="
             }
-            $0 ~ url_pat {
+            url_val != "" && $0 ~ url_pat {
                 if (!replaced_url) {
                     prefix = ""
                     if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
@@ -505,7 +513,7 @@ write_model_env() {
                 }
                 next
             }
-            $0 ~ key_pat {
+            api_val != "" && $0 ~ key_pat {
                 if (!replaced_key) {
                     prefix = ""
                     if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
@@ -514,7 +522,7 @@ write_model_env() {
                 }
                 next
             }
-            $0 ~ model_pat {
+            model_val != "" && $0 ~ model_pat {
                 if (!replaced_model) {
                     prefix = ""
                     if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
