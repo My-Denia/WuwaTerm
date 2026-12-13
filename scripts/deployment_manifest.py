@@ -29,8 +29,10 @@ from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
+    KB_BUILDER_VERSION,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
+    compute_kb_feature_fingerprint,
     compute_terms_db_revision,
 )
 
@@ -62,6 +64,11 @@ class KnowledgeIdentity:
     sha256: str
     stat: dict[str, int]
     terms_db_revision: str
+    # Builder identity recorded in kb_metadata, carried so callers can bind a
+    # transaction to the exact artifact they admitted. Defaults keep the
+    # four-field construction working for callers that never read it back.
+    kb_builder_version: str = ""
+    kb_feature_fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -890,7 +897,8 @@ def read_knowledge_identity(
             if tables != EXPECTED_KB_ALL_TABLES:
                 raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
-                "SELECT key, value FROM kb_metadata WHERE key IN ('kb_schema_version', 'terms_db_revision')"
+                "SELECT key, value FROM kb_metadata WHERE key IN "
+                "('kb_schema_version', 'terms_db_revision', 'kb_builder_version', 'kb_feature_fingerprint')"
             ).fetchall()
     except ManifestError:
         raise
@@ -907,6 +915,27 @@ def read_knowledge_identity(
             "knowledge database terms_db_revision mismatch against terms.db",
             code="knowledge_database_revision_mismatch",
         )
+    # Builder identity is part of the artifact identity, not decoration: a
+    # Core upgrade can change the builder contract (and with it the feature
+    # fingerprint) while the upstream terms revision stays put, so a
+    # revision-only check would admit a knowledge.db the new builder never
+    # produced. Refuse here, in the one identity reader every runtime-only
+    # admission goes through; the full deployment path rebuilds the artifact
+    # and never reads the stale one back through this function.
+    actual_builder_version = metadata.get("kb_builder_version", "")
+    actual_fingerprint = metadata.get("kb_feature_fingerprint", "")
+    expected_fingerprint = compute_kb_feature_fingerprint()
+    if actual_builder_version != KB_BUILDER_VERSION or actual_fingerprint != expected_fingerprint:
+        raise ManifestError(
+            "knowledge.db builder identity drift: "
+            f"kb_builder_version={actual_builder_version or 'missing'!r} "
+            f"(expected {KB_BUILDER_VERSION!r}), "
+            f"kb_feature_fingerprint={actual_fingerprint or 'missing'!r} "
+            f"(expected {expected_fingerprint!r}); "
+            "rebuild knowledge.db with the current builder via a coordinated "
+            "full deployment before using --runtime-only",
+            code="knowledge_database_builder_drift",
+        )
     try:
         digest = sha256_file(kb_path)
         after_stat = file_stat_identity(kb_path)
@@ -916,7 +945,14 @@ def read_knowledge_identity(
         raise ManifestError("knowledge database changed while reading identity", code="knowledge_database_changed")
     if has_sqlite_sidecars(kb_path):
         raise ManifestError(f"knowledge database sidecar appeared: {relpath}", code="knowledge_database_sidecar")
-    return KnowledgeIdentity(relpath=relpath, sha256=digest, stat=after_stat, terms_db_revision=revision)
+    return KnowledgeIdentity(
+        relpath=relpath,
+        sha256=digest,
+        stat=after_stat,
+        terms_db_revision=revision,
+        kb_builder_version=actual_builder_version,
+        kb_feature_fingerprint=actual_fingerprint,
+    )
 
 
 def read_data_identity(

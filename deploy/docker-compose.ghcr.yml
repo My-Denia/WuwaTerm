@@ -2,6 +2,9 @@
 # `-f deploy/docker-compose.yml -f deploy/docker-compose.ghcr.yml` - so these
 # references win over the locally built tags.
 #
+# The top-level project `name:` lives in the base file only; this overlay
+# inherits it, so it stays an image-only redirect.
+#
 # It does NOT remove the base file's `build:` sections; an overlay cannot. What
 # keeps Compose from building is not asking it to: `--no-build` on `up`, or
 # simply never running `build`. Profiles are not repeated here either - a key

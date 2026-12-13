@@ -1,6 +1,12 @@
 # Bind sources and the env file default to the directory above this one. A
 # release checkout <base>/releases/rN keeps its state in <base>, which
 # deploy/vps-update.sh and the tools it runs select with WUWATERM_STATE_ROOT.
+# The project name is pinned so the checkout directory's basename (a plain
+# clone, `current`, or `releases/rN`) never becomes the project: every
+# operator and script invocation manages the same project. Compose still
+# lets an explicit `-p` or COMPOSE_PROJECT_NAME win over this line, which
+# is how isolated test runs keep their own project.
+name: wuwaterm-api
 services:
   # Core HTTP API service reading the read-only terminology database with its
   # own writable device-credential state directory. It binds loopback only, so
