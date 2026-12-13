@@ -5,7 +5,7 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-## [0.23.1] - 2026-12-13
+## 0.23.1 - 2026-12-13
 
 - Protected translation now restores locked terms before the paragraph
   regroup check, as the plain path does, and internal `__WUWA_TERM_...__` /
