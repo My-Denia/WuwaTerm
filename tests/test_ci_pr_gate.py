@@ -11,7 +11,6 @@ JOBS = (
     "web-contract",
     "windows-contract",
     "telegram-contract",
-    "historical-windows",
     "package",
     "deploy-boundary",
     "docs-check",
@@ -31,10 +30,10 @@ FLAGS = (
 )
 
 
-def _needs(epoch="split", flags=None, results=None, omit=()):
+def _needs(flags=None, results=None, omit=()):
     flags = flags or {}
     results = results or {}
-    outputs = {"source_epoch": epoch}
+    outputs = {}
     for flag in FLAGS:
         if flag not in omit:
             outputs[f"route_{flag}"] = flags.get(flag, "false")
@@ -78,23 +77,10 @@ def test_source_failure_is_reported():
     assert any("source ended 'failure'" in error for error in errors)
 
 
-def test_split_source_requires_the_windows_contract_and_skips_the_recipe():
-    errors = ci_pr_gate.check(_needs(flags={"windows": "true"}))
-    assert any("API to Windows contract was selected but ended 'skipped'" in error for error in errors)
+def test_windows_contract_follows_its_routing_flag():
     assert ci_pr_gate.check(
         _needs(flags={"windows": "true"}, results={"windows-contract": "success"})
     ) == []
-    errors = ci_pr_gate.check(_needs(results={"historical-windows": "success"}))
-    assert any("historical Windows validation ended 'success'" in error for error in errors)
-
-
-def test_legacy_source_requires_the_historical_recipe():
-    assert ci_pr_gate.check(
-        _needs(epoch="legacy", results={"historical-windows": "success"})
-    ) == []
-    errors = ci_pr_gate.check(_needs(epoch="legacy"))
-    assert any("historical Windows validation ended 'skipped'" in error for error in errors)
-    errors = ci_pr_gate.check(
-        _needs(epoch="legacy", results={"historical-windows": "success", "windows-contract": "success"})
-    )
-    assert any("API to Windows contract ended 'success'" in error for error in errors)
+    errors = ci_pr_gate.check(_needs(flags={"windows": "true"}))
+    assert any("windows-contract was selected but ended 'skipped'" in error for error in errors)
+    assert ci_pr_gate.check(_needs(results={"windows-contract": "success"})) == []

@@ -5,6 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Retire the historical bundled-client CI compatibility layer. `ci.yml` no
+  longer runs the product-owned Windows recipe or branches on a source epoch,
+  `contracts/ci-source-epochs.json` keeps only the current Web and Windows
+  consumer pins, and `scripts/ci_source_epoch.py` / `scripts/verify_ci_source.py`
+  admit only sources carrying those pins with the retired Telegram package
+  shape. The release receipt (schema 3) still binds the exact source, trusted
+  control revision, config digest and every selected job. Remove the unused
+  `BackendName` alias and `TermScanner.backend` property.
+
 ## 0.23.1 - 2026-12-13
 
 - Protected translation now restores locked terms before the paragraph

@@ -382,7 +382,6 @@ def test_term_scanner_and_long_btreemap_selection() -> None:
     _require_native_module()
     surfaces = ["声骸", "声骸技能", "技能", "ab", "bab", "ab", "🌊术语", "术语", ""]
     native_scanner = native_kernel.TermScanner(surfaces)
-    assert native_scanner.backend == "native"
     # Exact UTF-8 trie state count for unique non-empty surfaces (not memory_usage / 4).
     assert native_scanner.state_count == 39
     assert native_scanner._impl.memory_usage > 0  # type: ignore[attr-defined]

@@ -26,12 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       source_commit: ${{ steps.resolve.outputs.source_commit }}
-      source_epoch: ${{ steps.epoch.outputs.source_epoch }}
-      telegram_mode: ${{ steps.epoch.outputs.telegram_mode }}
-      telegram_optional: ${{ steps.epoch.outputs.telegram_optional }}
-      manuscript_interop: ${{ steps.epoch.outputs.manuscript_interop }}
-      web_revision: ${{ steps.epoch.outputs.web_revision }}
-      windows_revision: ${{ steps.epoch.outputs.windows_revision }}
+      web_revision: ${{ steps.contract.outputs.web_revision }}
+      windows_revision: ${{ steps.contract.outputs.windows_revision }}
       route_mode: ${{ steps.route.outputs.mode }}
       route_native: ${{ steps.route.outputs.native }}
       route_test: ${{ steps.route.outputs.test }}
@@ -71,26 +67,21 @@ jobs:
             test "$source_commit" = "$EVENT_SHA"
           fi
           echo "source_commit=$source_commit" >> "$GITHUB_OUTPUT"
-      - name: Resolve source epoch from control
-        id: epoch
+      - name: Resolve source contract from control
+        id: contract
         env:
           SOURCE: ${{ steps.resolve.outputs.source_commit }}
           CONTROL: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CONTROL"
-          python scripts/ci_source_epoch.py resolve "$SOURCE" --workflow .github/workflows/ci.yml > "$RUNNER_TEMP/epoch.json"
+          python scripts/ci_source_epoch.py resolve "$SOURCE" > "$RUNNER_TEMP/contract.json"
           jq -e '
-            (.source_epoch == "legacy" or .source_epoch == "split") and
-            (.telegram_mode == "bundled" or .telegram_mode == "optional" or .telegram_mode == "retired") and
-            (.telegram_optional | type == "boolean") and
-            (.manuscript_interop | type == "boolean") and
             (.web_revision | type == "string" and test("^[0-9a-f]{40}$")) and
-            (if .source_epoch == "legacy" then .windows_revision == null
-             else (.windows_revision | type == "string" and test("^[0-9a-f]{40}$")) end)
-          ' "$RUNNER_TEMP/epoch.json" > /dev/null
-          for key in source_epoch telegram_mode telegram_optional manuscript_interop web_revision windows_revision; do
-            printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" 'if .[$key] == null then "" else .[$key] | tostring end' "$RUNNER_TEMP/epoch.json")" >> "$GITHUB_OUTPUT"
+            (.windows_revision | type == "string" and test("^[0-9a-f]{40}$"))
+          ' "$RUNNER_TEMP/contract.json" > /dev/null
+          for key in web_revision windows_revision; do
+            printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" '.[$key] | tostring' "$RUNNER_TEMP/contract.json")" >> "$GITHUB_OUTPUT"
           done
       # pull_request only: classify the changed paths into the jobs they need.
       # push and workflow_dispatch always select the full set, which is what
@@ -132,24 +123,17 @@ jobs:
           SOURCE: ${{ steps.resolve.outputs.source_commit }}
         run: test "$(git rev-parse HEAD)" = "$SOURCE"
 
-  # Build the optional native kernel once per workflow as a cp311-abi3
-  # wheel and hand it to the jobs below, so the suite the release
-  # receipt binds runs against the Rust kernel instead of only the
-  # pure-Python fallback. The build is gated on the source actually
-  # carrying the abi3 feature: a dispatched historical source without
-  # crates/wuwaterm-text-kernel-py (or predating abi3-py311) skips the
-  # build and every downstream install, keeping the pure-Python
-  # behaviour its run always had. The job is deliberately not added to
-  # required_jobs in contracts/ci-source-epochs.json: the jobs that
-  # download the wheel cannot pass without it when it builds, and old
-  # receipts stay verifiable unchanged.
+  # Build the native kernel once per workflow as a cp311-abi3 wheel and
+  # hand it to the jobs below, so the suite the release receipt binds runs
+  # against the Rust kernel instead of only the pure-Python fallback. The
+  # job is deliberately not added to required_jobs in
+  # contracts/ci-source-epochs.json: it is a prerequisite of the jobs that
+  # download the wheel, and those cannot pass without it.
   native-wheel:
     name: native wheel (cp311-abi3)
     needs: source
     if: needs.source.outputs.route_native == 'true'
     runs-on: ubuntu-latest
-    outputs:
-      present: ${{ steps.check.outputs.present }}
     steps:
       # Toolchain setup and installs run BEFORE any source checkout:
       # a poisonable (cache-writing) step must never follow the
@@ -189,18 +173,7 @@ jobs:
           fi
           git checkout --detach "$SOURCE_COMMIT"
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-      - name: Check for the abi3 native kernel source
-        id: check
-        run: |
-          if [ -f crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' crates/wuwaterm-text-kernel-py/Cargo.toml; then
-            echo "source carries the abi3 native kernel"
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "source predates the abi3 native kernel; skipping wheel build"
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Build and smoke-test the cp311-abi3 wheel
-        if: steps.check.outputs.present == 'true'
         env:
           WUWATERM_KERNEL_SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
@@ -213,7 +186,6 @@ jobs:
           python -m pip install --force-reinstall dist-native-wheel/*.whl
           python -c "import os, _wuwaterm_text_kernel as k; assert k.SOURCE_COMMIT == os.environ['SOURCE_COMMIT'], k.SOURCE_COMMIT"
       - uses: actions/upload-artifact@v7
-        if: steps.check.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: dist-native-wheel/*.whl
@@ -254,30 +226,19 @@ jobs:
       # job would be a new alert rather than the same step doing one more thing.
       # The abi3 wheel install and its load assertion ride in this same step
       # for the same reason; the download above it only fetches the artifact.
-      # The `--suite` probe is the era check: a `workflow_dispatch` on an
-      # admitted historical commit checks out THAT tree, whose `validate.py` may
-      # predate both these flags and the locked install, so it keeps the install
-      # it shipped with.
       - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
       - name: Install source dependencies
         env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
           PYTHON_VERSION: ${{ matrix.python-version }}
-          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           python -m pip install -U pip
-          if [ "$PYTHON_VERSION" = 3.11 ] && grep -q -- '--suite' scripts/validate.py; then
+          if [ "$PYTHON_VERSION" = 3.11 ]; then
             python -m pip install uv==0.11.3
-            extras=(--extra api --extra dev)
-            if [ "$TELEGRAM_MODE" = optional ]; then extras+=(--extra telegram); fi
-            uv sync --locked --python 3.11 "${extras[@]}"
-          elif [ "$TELEGRAM_MODE" = optional ]; then
-            python -m pip install -e ".[dev,telegram]"
+            uv sync --locked --python 3.11 --extra api --extra dev
           else
             python -m pip install -e ".[dev]"
           fi
@@ -285,26 +246,22 @@ jobs:
           # legs run the setup-python interpreter itself. Either way the one
           # abi3 wheel has to load on this interpreter (3.14 included) before
           # the suite runs, so a broken abi3 build fails here.
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            wheels=(native-wheel/*.whl)
-            test "${#wheels[@]}" -eq 1
-            if [ "$PYTHON_VERSION" = 3.11 ] && [ -x .venv/bin/python ]; then
-              py=.venv/bin/python
-              uv pip install --python "$py" --force-reinstall "${wheels[0]}"
-            else
-              py=python
-              python -m pip install --force-reinstall "${wheels[0]}"
-            fi
+          wheels=(native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          if [ "$PYTHON_VERSION" = 3.11 ] && [ -x .venv/bin/python ]; then
+            py=.venv/bin/python
+            uv pip install --python "$py" --force-reinstall "${wheels[0]}"
+          else
+            py=python
+            python -m pip install --force-reinstall "${wheels[0]}"
           fi
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            "$py" - <<'PY'
+          "$py" - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
-          fi
       # The same entry point a contributor is told to run, with the two
       # arguments CI needs and a contributor's own run does not: `--parallel`
       # spreads the suite across processes, and `--suite fast` leaves the
@@ -323,22 +280,10 @@ jobs:
       # margin while the legs still finish well inside the workflow.
       - name: Validate with coverage floor (Python 3.11)
         if: matrix.python-version == '3.11'
-        run: |
-          if grep -q -- '--suite' scripts/validate.py; then
-            .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel --workers 3
-          elif grep -q -- '--cov' scripts/validate.py; then
-            python scripts/validate.py --cov
-          else
-            python scripts/validate.py
-          fi
+        run: .venv/bin/python scripts/validate.py --only pytest --suite fast --cov --parallel --workers 3
       - name: Validate
         if: matrix.python-version != '3.11'
-        run: |
-          if grep -q -- '--suite' scripts/validate.py; then
-            python scripts/validate.py --only pytest --suite fast --parallel --workers 3
-          else
-            python scripts/validate.py
-          fi
+        run: python scripts/validate.py --only pytest --suite fast --parallel --workers 3
 
   lock:
     needs: [source, native-wheel]
@@ -360,19 +305,12 @@ jobs:
       # the SAME locked dependency resolution and serving extras as the runtime
       # image. Bind uv explicitly to 3.11 rather than its managed default.
       - name: Install locked runtime dependencies
-        env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
-        run: |
-          extras=(--extra api --extra dev)
-          if [ "$TELEGRAM_MODE" = optional ]; then extras+=(--extra telegram); fi
-          uv sync --locked --python 3.11 "${extras[@]}"
+        run: uv sync --locked --python 3.11 --extra api --extra dev
       - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
       - name: Install and verify the native abi3 wheel
-        if: needs.native-wheel.outputs.present == 'true'
         env:
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
@@ -388,27 +326,14 @@ jobs:
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
       - name: Record locked runtime interpreter and dependencies
-        env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
-        run: |
-          if [ "$TELEGRAM_MODE" = retired ]; then
-            .venv/bin/python -c "import importlib.util, sys, importlib.metadata as m; assert importlib.util.find_spec('telegram') is None; print(sys.version); print({p:m.version(p) for p in ['fastapi','starlette','pydantic','httpx']})"
-          else
-            .venv/bin/python -c "import sys, importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ['fastapi','starlette','pydantic','httpx','python-telegram-bot']})"
-          fi
+        run: .venv/bin/python -c "import importlib.util, sys, importlib.metadata as m; assert importlib.util.find_spec('telegram') is None; print(sys.version); print({p:m.version(p) for p in ['fastapi','starlette','pydantic','httpx']})"
       # Everything the matrix legs leave out, once per workflow: the static
       # gates (each leg used to run them again) and the deployment subprocess
       # tests, which drive deploy/'s shell tooling and are the reason this job
       # installs the runtime image's serving extras. Those modules are minutes
       # long, so the stealing scheduler hands tests out one at a time instead of
-      # idling workers behind one module. Same era probe as the matrix legs: a
-      # dispatched historical commit gets this script with no flags at all.
-      - run: |
-          if grep -q -- '--suite' scripts/validate.py; then
-            .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 8
-          else
-            .venv/bin/python scripts/validate.py
-          fi
+      # idling workers behind one module.
+      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 8
 
   web-contract:
     needs: [source, native-wheel]
@@ -438,7 +363,6 @@ jobs:
       - name: Verify Web source
         run: test "$(git -C web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"
       - name: Read Web's immutable Windows revision
-        if: needs.source.outputs.source_epoch == 'split'
         id: web-windows
         run: |
           set -euo pipefail
@@ -446,13 +370,11 @@ jobs:
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
-        if: needs.source.outputs.source_epoch == 'split'
         with:
           repository: My-Denia/WuwaTerm-Windows
           ref: ${{ steps.web-windows.outputs.revision }}
           path: windows
       - name: Verify Web's Windows source
-        if: needs.source.outputs.source_epoch == 'split'
         run: test "$(git -C windows rev-parse HEAD)" = "${{ steps.web-windows.outputs.revision }}"
       - uses: actions/setup-python@v7
         with:
@@ -461,55 +383,27 @@ jobs:
         with:
           node-version: "24"
       - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
       - name: Install source dependencies
         env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
-          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
-          if [ "$TELEGRAM_MODE" = optional ]; then
-            python -m pip install -e ".[dev,telegram]"
-          else
-            python -m pip install -e ".[dev]"
-          fi
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            wheels=(native-wheel/*.whl)
-            test "${#wheels[@]}" -eq 1
-            python -m pip install --force-reinstall "${wheels[0]}"
-          fi
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            python - <<'PY'
+          python -m pip install -e ".[dev]"
+          wheels=(native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install --force-reinstall "${wheels[0]}"
+          python - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
-          fi
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         env:
           WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
-      - name: Check actual manuscript interop in both directions
-        if: needs.source.outputs.manuscript_interop == 'true'
-        env:
-          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
-          PYTHONPATH: ${{ github.workspace }}/client/src
-        run: |
-          set -euo pipefail
-          command -v node
-          test -f client/tests/test_manuscript.py
-          python -m pytest -q client/tests/test_manuscript.py::test_actual_web_and_client_read_each_others_files --junitxml="$RUNNER_TEMP/manuscript.xml"
-          python - "$RUNNER_TEMP/manuscript.xml" <<'PYMANUSCRIPT'
-          import sys, xml.etree.ElementTree as ET
-          suites = ET.parse(sys.argv[1]).getroot().iter('testsuite')
-          totals = [(int(s.attrib.get('tests', 0)), int(s.attrib.get('skipped', 0))) for s in suites]
-          if sum(t for t, _ in totals) != 1 or sum(s for _, s in totals):
-              raise SystemExit('actual manuscript interop did not run exactly once')
-          PYMANUSCRIPT
       - run: npm run test:contract
         working-directory: web
         env:
@@ -517,7 +411,7 @@ jobs:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
 
   windows-contract:
-    if: needs.source.outputs.source_epoch == 'split' && needs.source.outputs.route_windows == 'true'
+    if: needs.source.outputs.route_windows == 'true'
     needs: [source, native-wheel]
     name: API to Windows contract
     runs-on: ubuntu-latest
@@ -569,31 +463,25 @@ jobs:
       - name: Verify Windows source
         run: test "$(git -C windows rev-parse HEAD)" = "${{ steps.windows.outputs.revision }}"
       - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
       - name: Install source dependencies and verify the native abi3 wheel
         env:
-          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           set -euo pipefail
           python -m pip install -e ".[dev]"
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            wheels=(native-wheel/*.whl)
-            test "${#wheels[@]}" -eq 1
-            python -m pip install --force-reinstall "${wheels[0]}"
-          fi
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            python - <<'PY'
+          wheels=(native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install --force-reinstall "${wheels[0]}"
+          python - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
-          fi
       - run: python -m pytest -m cross_component tests/test_windows_contract.py
         env:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
@@ -601,59 +489,66 @@ jobs:
   # The third independent consumer imports Core's application layer directly,
   # so its own compatibility probe is the check, not a copy of the symbol list
   # that would drift. The probe comes from the pinned adapter revision, checked
-  # out below; Core supplies the source under test. A source older than
-  # contracts/telegram-ref.txt predates the contract and exits successfully
-  # after the source checkout, which is what keeps a `workflow_dispatch` of a
-  # historical commit producing the same receipt it always did.
+  # out below; Core supplies the source under test.
   telegram-contract:
     needs: [source, native-wheel]
     if: needs.source.outputs.route_telegram == 'true'
     name: API to Telegram contract
     runs-on: ubuntu-latest
     steps:
+      # Same trusted-checkout shape as windows-contract: setup before any
+      # checkout, the control checkout receives only the workflow sha, and a
+      # shell step verifies the resolved source before detaching to it.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified source
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+          CONTROL_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - name: Read immutable Telegram revision
         id: telegram
         run: |
           set -euo pipefail
-          if [ ! -f contracts/telegram-ref.txt ]; then
-            echo "source predates the Telegram consumer contract; skipping"
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           revision=$(cat contracts/telegram-ref.txt)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "present=true" >> "$GITHUB_OUTPUT"
           echo "contract binding: producer=My-Denia/WuwaTerm@$(git rev-parse HEAD) consumer=My-Denia/WuwaTerm-Telegram@$revision"
       - uses: actions/checkout@v7
-        if: steps.telegram.outputs.present == 'true'
         with:
           repository: My-Denia/WuwaTerm-Telegram
           ref: ${{ steps.telegram.outputs.revision }}
           path: telegram
       - name: Verify Telegram source
-        if: steps.telegram.outputs.present == 'true'
         run: test "$(git -C telegram rev-parse HEAD)" = "${{ steps.telegram.outputs.revision }}"
-      - uses: actions/setup-python@v7
-        if: steps.telegram.outputs.present == 'true'
-        with:
-          python-version: "3.11"
       # Core is installed from this source tree, so `importlib.metadata` reports
       # the version the adapter's semver range is asked about. The Telegram
       # client library is the version the pinned adapter locks itself to rather
       # than a second copy of that number here.
       - uses: actions/download-artifact@v8
-        if: needs.native-wheel.outputs.present == 'true' && steps.telegram.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
       - name: Install source and the adapter's locked Telegram client
-        if: steps.telegram.outputs.present == 'true'
         env:
-          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           set -euo pipefail
@@ -662,22 +557,17 @@ jobs:
           [[ "$telegram_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           python -m pip install "python-telegram-bot==$telegram_version"
           python -m pip install --no-deps -e telegram
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            wheels=(native-wheel/*.whl)
-            test "${#wheels[@]}" -eq 1
-            python -m pip install --force-reinstall "${wheels[0]}"
-          fi
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            python - <<'PY'
+          wheels=(native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install --force-reinstall "${wheels[0]}"
+          python - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
-          fi
-      - if: steps.telegram.outputs.present == 'true'
-        run: python -m pytest -m cross_component tests/test_telegram_contract.py
+      - run: python -m pytest -m cross_component tests/test_telegram_contract.py
         env:
           WUWATERM_TELEGRAM_ROOT: ${{ github.workspace }}/telegram
 
@@ -690,15 +580,7 @@ jobs:
       source_commit: ${{ needs.source.outputs.source_commit }}
       upload_package: true
       candidate_metadata: true
-      native_wheel_artifact: ${{ needs.native-wheel.outputs.present == 'true' && 'native-wheel-cp311-abi3' || '' }}
-
-  historical-windows:
-    name: Historical bundled Windows validation
-    needs: source
-    if: needs.source.outputs.source_epoch == 'legacy'
-    uses: My-Denia/WuwaTerm-Windows/.github/workflows/legacy-core-validation.yml@974160e74286f03463ab98c4e1b1ab1d45be2bfc
-    with:
-      source_commit: ${{ needs.source.outputs.source_commit }}
+      native_wheel_artifact: native-wheel-cp311-abi3
 
   deploy-boundary:
     needs: [source, native-wheel]
@@ -727,68 +609,46 @@ jobs:
             test "$status" -eq 64
           done
       - name: Runtime image serves expected surfaces
-        env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
         run: |
-          if [ "$TELEGRAM_MODE" = retired ]; then
-            docker run --rm --entrypoint sh wuwaterm-runtime:ci -c 'python -c "import importlib.util, wuwaterm_api.app; assert importlib.util.find_spec(\"telegram\") is None; assert importlib.util.find_spec(\"wuwaterm.bot\") is None; assert importlib.util.find_spec(\"wuwaterm_api.web\") is None"'
-            status=0
-            docker run --rm wuwaterm-runtime:ci bot || status=$?
-            test "$status" -eq 64
-          else
-            docker run --rm --entrypoint sh wuwaterm-runtime:ci -c 'python -c "import wuwaterm.bot, wuwaterm_api.app"'
-          fi
+          docker run --rm --entrypoint sh wuwaterm-runtime:ci -c 'python -c "import importlib.util, wuwaterm_api.app; assert importlib.util.find_spec(\"telegram\") is None; assert importlib.util.find_spec(\"wuwaterm.bot\") is None; assert importlib.util.find_spec(\"wuwaterm_api.web\") is None"'
+          status=0
+          docker run --rm wuwaterm-runtime:ci bot || status=$?
+          test "$status" -eq 64
           docker run --rm wuwaterm-runtime:ci api --help >/dev/null
           docker run --rm wuwaterm-runtime:ci device list >/dev/null
       - name: Runtime image excludes builder tooling; builder retains git
-        env:
-          TELEGRAM_MODE: ${{ needs.source.outputs.telegram_mode }}
         run: |
           docker run --rm --entrypoint sh wuwaterm-runtime:ci -c '! command -v git && ! command -v uv && ! command -v uvx'
           docker run --rm --entrypoint sh wuwaterm-builder:ci -c 'command -v git >/dev/null'
-          if [ "$TELEGRAM_MODE" = bundled ]; then
-            docker run --rm --entrypoint python wuwaterm-builder:ci -c "import importlib.util; assert importlib.util.find_spec('telegram') is not None"
-          else
-            docker run --rm --entrypoint python wuwaterm-builder:ci -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
-          fi
+          docker run --rm --entrypoint python wuwaterm-builder:ci -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
       - name: Runtime image excludes WebSocket implementations
         run: |
           docker run --rm --entrypoint python wuwaterm-runtime:ci -c "import importlib.util; assert all(importlib.util.find_spec(name) is None for name in ('websockets', 'wsproto'))"
       - uses: actions/download-artifact@v8
-        if: needs.source.outputs.telegram_mode == 'retired' && needs.native-wheel.outputs.present == 'true'
         with:
           name: native-wheel-cp311-abi3
           path: ${{ runner.temp }}/native-wheel
       - name: Run runtime-only dual-DB Docker acceptance
-        if: needs.source.outputs.telegram_mode == 'retired'
         env:
-          EVENT: ${{ github.event_name }}
-          NATIVE_WHEEL_PRESENT: ${{ needs.native-wheel.outputs.present }}
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
           PYTHONPATH: ".:src:tests"
           WUWATERM_RUNTIME_DUAL_DB_DOCKER_TEST: "1"
           WUWATERM_RUNTIME_CI_IMAGE: wuwaterm-runtime:ci
         run: |
           set -euo pipefail
-          if [ "$EVENT" = workflow_dispatch ] && [ ! -f tests/test_runtime_dual_db_docker.py ]; then
-            echo "historical source predates runtime dual-DB Docker acceptance; skipping"
-            exit 0
-          fi
           test -f tests/test_runtime_dual_db_docker.py
-          if [ "$NATIVE_WHEEL_PRESENT" = true ]; then
-            wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
-            test "${#wheels[@]}" -eq 1
-            rm -rf "$RUNNER_TEMP/native-wheel-site"
-            python3 -m zipfile -e "${wheels[0]}" "$RUNNER_TEMP/native-wheel-site"
-            export PYTHONPATH="$RUNNER_TEMP/native-wheel-site:$PYTHONPATH"
-            python3 - <<'PY'
+          wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          rm -rf "$RUNNER_TEMP/native-wheel-site"
+          python3 -m zipfile -e "${wheels[0]}" "$RUNNER_TEMP/native-wheel-site"
+          export PYTHONPATH="$RUNNER_TEMP/native-wheel-site:$PYTHONPATH"
+          python3 - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
           from wuwaterm.native_kernel import native_kernel_available
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
-          fi
           python3 - "$RUNNER_TEMP/runtime-dual-db-docker.json" <<'PYDUALDB'
           import json
           import sys
@@ -857,7 +717,7 @@ jobs:
   # handed over as JSON so scripts/ci_pr_gate.py owns the comparison.
   pr-gate:
     name: routed checks
-    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, historical-windows, package, deploy-boundary, docs-check, metadata-check]
+    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, package, deploy-boundary, docs-check, metadata-check]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
@@ -871,15 +731,15 @@ jobs:
 
   receipt:
     name: validated source
-    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, historical-windows, package, deploy-boundary]
+    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, package, deploy-boundary]
     if: >-
       ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && needs.source.result == 'success' && needs.test.result == 'success'
       && needs.lock.result == 'success' && needs.web-contract.result == 'success'
+      && needs.windows-contract.result == 'success'
       && needs.telegram-contract.result == 'success'
-      && ((needs.source.outputs.source_epoch == 'split' && needs.windows-contract.result == 'success' && needs.historical-windows.result == 'skipped')
-      || (needs.source.outputs.source_epoch == 'legacy' && needs.historical-windows.result == 'success' && needs.windows-contract.result == 'skipped'))
-      && needs.package.result == 'success' && needs.deploy-boundary.result == 'success' && needs.native-wheel.result == 'success' }}
+      && needs.package.result == 'success' && needs.deploy-boundary.result == 'success'
+      && needs.native-wheel.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -900,13 +760,12 @@ jobs:
           import hashlib, json, os, sys
           from pathlib import Path
           sys.path.insert(0, 'scripts')
-          from ci_source_epoch import load_config, resolve, validate_workflow
+          from ci_source_epoch import load_config, resolve
           raw = Path('contracts/ci-source-epochs.json').read_bytes()
           config = load_config(raw)
-          validate_workflow(Path('.github/workflows/ci.yml').read_text(), config)
           selection = resolve(os.environ['SOURCE_COMMIT'], config)
           receipt = {
-              'schema': 2,
+              'schema': 3,
               'source_commit': os.environ['SOURCE_COMMIT'],
               'control_commit': os.environ['CONTROL_COMMIT'],
               'run_id': int(os.environ['RUN_ID']),
@@ -915,7 +774,7 @@ jobs:
               'backend_scope': 'full',
               'control_config_sha256': hashlib.sha256(raw).hexdigest(),
           }
-          for key in ('source_epoch', 'windows_recipe_sha', 'windows_recipe_workflow', 'web_repository', 'web_revision', 'windows_repository', 'windows_revision', 'required_jobs'):
+          for key in ('web_repository', 'web_revision', 'windows_repository', 'windows_revision', 'required_jobs'):
               receipt[key] = selection[key]
           Path('validated-source.json').write_text(json.dumps(receipt, sort_keys=True) + '\n')
           PYRECEIPT

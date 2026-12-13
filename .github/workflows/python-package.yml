@@ -33,26 +33,6 @@ jobs:
         with:
           name: ${{ inputs.native_wheel_artifact }}
           path: ${{ runner.temp }}/native-wheel
-      # The reusable workflow is from CONTROL, even when SOURCE is older and
-      # has no epoch resolver. Resolve before replacing the checkout.
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
-      - name: Resolve source epoch from workflow control
-        id: epoch
-        env:
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-          CONTROL_COMMIT: ${{ github.workflow_sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"
-          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          epoch=$(python scripts/ci_source_epoch.py resolve "$SOURCE_COMMIT" --workflow .github/workflows/ci.yml)
-          telegram_mode=$(jq -er '.telegram_mode | if . == "bundled" or . == "optional" or . == "retired" then . else error("expected telegram_mode") end' <<< "$epoch")
-          public_interface_smoke=$(jq -er '.public_interface_smoke | if type == "boolean" then tostring else error("expected boolean") end' <<< "$epoch")
-          echo "telegram_mode=$telegram_mode" >> "$GITHUB_OUTPUT"
-          echo "public_interface_smoke=$public_interface_smoke" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_commit }}
@@ -72,9 +52,6 @@ jobs:
       - run: python -m twine check --strict dist/*
       - run: python scripts/check_package_artifacts.py dist/*.whl dist/*.tar.gz
       - name: Install wheel into a clean venv and smoke it
-        env:
-          TELEGRAM_MODE: ${{ steps.epoch.outputs.telegram_mode }}
-          PUBLIC_INTERFACE_SMOKE: ${{ steps.epoch.outputs.public_interface_smoke }}
         run: |
           python -m venv "$RUNNER_TEMP/venv-wheel"
           "$RUNNER_TEMP/venv-wheel/bin/pip" install --no-cache-dir dist/*.whl
@@ -85,23 +62,11 @@ jobs:
           fi
           "$RUNNER_TEMP/venv-wheel/bin/python" -c "import wuwaterm"
           "$RUNNER_TEMP/venv-wheel/bin/python" -c "import wuwaterm_api"
-          if [ "$TELEGRAM_MODE" = bundled ]; then
-            "$RUNNER_TEMP/venv-wheel/bin/python" -c "import telegram"
-          else
-            test "$TELEGRAM_MODE" = optional -o "$TELEGRAM_MODE" = retired
-            "$RUNNER_TEMP/venv-wheel/bin/python" -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
-          fi
-          if [ "$PUBLIC_INTERFACE_SMOKE" = true ]; then
-            "$RUNNER_TEMP/venv-wheel/bin/python" -I scripts/check_package_public_interface.py --mode core
-          else
-            test "$PUBLIC_INTERFACE_SMOKE" = false
-          fi
+          "$RUNNER_TEMP/venv-wheel/bin/python" -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
+          "$RUNNER_TEMP/venv-wheel/bin/python" -I scripts/check_package_public_interface.py --mode core
           "$RUNNER_TEMP/venv-wheel/bin/wuwaterm" --help
           "$RUNNER_TEMP/venv-wheel/bin/wuwaterm-api" --help
       - name: Install API and build extras into clean venvs
-        env:
-          TELEGRAM_MODE: ${{ steps.epoch.outputs.telegram_mode }}
-          PUBLIC_INTERFACE_SMOKE: ${{ steps.epoch.outputs.public_interface_smoke }}
         run: |
           wheel=(dist/*.whl)
           test "${#wheel[@]}" -eq 1
@@ -113,25 +78,13 @@ jobs:
               test "${#native_wheels[@]}" -eq 1
               "$RUNNER_TEMP/venv-$extra/bin/pip" install --no-cache-dir "${native_wheels[0]}"
             fi
-            if [ "$TELEGRAM_MODE" = bundled ]; then
-              "$RUNNER_TEMP/venv-$extra/bin/python" -c "import telegram"
-            else
-              test "$TELEGRAM_MODE" = optional -o "$TELEGRAM_MODE" = retired
-              "$RUNNER_TEMP/venv-$extra/bin/python" -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
-            fi
-            if [ "$PUBLIC_INTERFACE_SMOKE" = true ]; then
-              "$RUNNER_TEMP/venv-$extra/bin/python" -I scripts/check_package_public_interface.py --mode "$extra"
-            else
-              test "$PUBLIC_INTERFACE_SMOKE" = false
-            fi
+            "$RUNNER_TEMP/venv-$extra/bin/python" -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
+            "$RUNNER_TEMP/venv-$extra/bin/python" -I scripts/check_package_public_interface.py --mode "$extra"
             "$RUNNER_TEMP/venv-$extra/bin/wuwaterm" --help
           done
           "$RUNNER_TEMP/venv-api/bin/python" -c "import wuwaterm_api.app"
           "$RUNNER_TEMP/venv-build/bin/python" -c "import pypinyin, wuwaterm.builder"
       - name: Install sdist into a clean venv and smoke it
-        env:
-          TELEGRAM_MODE: ${{ steps.epoch.outputs.telegram_mode }}
-          PUBLIC_INTERFACE_SMOKE: ${{ steps.epoch.outputs.public_interface_smoke }}
         run: |
           python -m venv "$RUNNER_TEMP/venv-sdist"
           "$RUNNER_TEMP/venv-sdist/bin/pip" install --no-cache-dir dist/*.tar.gz
@@ -142,17 +95,8 @@ jobs:
           fi
           "$RUNNER_TEMP/venv-sdist/bin/python" -c "import wuwaterm"
           "$RUNNER_TEMP/venv-sdist/bin/python" -c "import wuwaterm_api"
-          if [ "$TELEGRAM_MODE" = bundled ]; then
-            "$RUNNER_TEMP/venv-sdist/bin/python" -c "import telegram"
-          else
-            test "$TELEGRAM_MODE" = optional -o "$TELEGRAM_MODE" = retired
-            "$RUNNER_TEMP/venv-sdist/bin/python" -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
-          fi
-          if [ "$PUBLIC_INTERFACE_SMOKE" = true ]; then
-            "$RUNNER_TEMP/venv-sdist/bin/python" -I scripts/check_package_public_interface.py --mode core
-          else
-            test "$PUBLIC_INTERFACE_SMOKE" = false
-          fi
+          "$RUNNER_TEMP/venv-sdist/bin/python" -c "import importlib.util; assert importlib.util.find_spec('telegram') is None"
+          "$RUNNER_TEMP/venv-sdist/bin/python" -I scripts/check_package_public_interface.py --mode core
           "$RUNNER_TEMP/venv-sdist/bin/wuwaterm" --help
           "$RUNNER_TEMP/venv-sdist/bin/wuwaterm-api" --help
       - name: Record package checksums and source

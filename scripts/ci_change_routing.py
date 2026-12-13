@@ -115,7 +115,7 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
     if path == "tests/test_runtime_dual_db_docker.py":
         return "jobs", CORE | {"deploy"}
     if path == "contracts/ci-source-epochs.json":
-        # The receipt policy: its workflow-shape check and release manifest
+        # The receipt policy: its source contract and release manifest
         # binding reach beyond one consumer, so it keeps the full set.
         return "full", frozenset()
     if path.startswith("contracts/"):

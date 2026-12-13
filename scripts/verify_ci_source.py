@@ -16,7 +16,6 @@ from pathlib import Path
 SHA = re.compile(r"^[0-9a-f]{40}$")
 CONFIG_PATH = "contracts/ci-source-epochs.json"
 RESOLVER_PATH = "scripts/ci_source_epoch.py"
-WORKFLOW_PATH = ".github/workflows/ci.yml"
 COMMON_JOBS = frozenset((
     "Resolve source",
     *(f"pytest (py{version})" for version in ("3.11", "3.12", "3.13", "3.14")),
@@ -26,14 +25,12 @@ COMMON_JOBS = frozenset((
     "docker runtime/builder boundary",
     "validated source",
 ))
-# Contract jobs a policy may select on top of the common set. A control config
-# from before the Telegram consumer contract selects only the Windows one, so
-# both an older receipt and a current one stay verifiable; anything outside this
-# set was never a selected job and is refused.
+# Contract jobs selected on top of the common set. The policy must name
+# exactly these; anything else was never a selected job and is refused.
 CONTRACT_JOBS = frozenset(("API to Windows contract", "API to Telegram contract"))
 BOUND_FIELDS = (
-    "source_epoch", "windows_recipe_sha", "web_revision", "windows_revision", "required_jobs",
-    "web_repository", "windows_repository", "windows_recipe_workflow",
+    "web_revision", "windows_revision", "required_jobs",
+    "web_repository", "windows_repository",
 )
 
 
@@ -73,9 +70,9 @@ def verify_run(run: dict, workflow_id: int, repository: str, source: str, run_id
 
 
 def trusted_policy(control: str, source: str) -> tuple[str, dict]:
-    """Read the workflow, resolver and config from the verified main CONTROL.
+    """Read the resolver and config from the verified main CONTROL.
 
-    The invoking release checkout may have a different policy. All three Git
+    The invoking release checkout may have a different policy. Both Git
     objects must exist in the actual CI control commit; a working-tree file is
     not a substitute. The resolver operates on this repository's Git object graph.
     """
@@ -85,57 +82,35 @@ def trusted_policy(control: str, source: str) -> tuple[str, dict]:
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     raw = subprocess.check_output(["git", "show", f"{control}:{CONFIG_PATH}"])
     resolver = subprocess.check_output(["git", "show", f"{control}:{RESOLVER_PATH}"])
-    workflow = subprocess.check_output(["git", "show", f"{control}:{WORKFLOW_PATH}"])
     with tempfile.TemporaryDirectory(prefix="ci-source-policy-") as directory:
         config_path = Path(directory) / "ci-source-epochs.json"
         script_path = Path(directory) / "ci_source_epoch.py"
-        workflow_path = Path(directory) / "ci.yml"
         config_path.write_bytes(raw)
         script_path.write_bytes(resolver)
-        workflow_path.write_bytes(workflow)
         output = subprocess.check_output(
-            [sys.executable, "-I", str(script_path), "resolve", source, "--config", str(config_path),
-             "--workflow", str(workflow_path)],
+            [sys.executable, "-I", str(script_path), "resolve", source, "--config", str(config_path)],
             text=True,
         )
     policy = json.loads(output)
     require(isinstance(policy, dict), "invalid resolved source policy")
     for field in BOUND_FIELDS:
         require(field in policy, f"resolved policy missing {field}")
-    require(policy["source_epoch"] in {"legacy", "split"}, "invalid source epoch")
-    for field in ("web_revision", "windows_recipe_sha"):
+    for field in ("web_revision", "windows_revision"):
         require(isinstance(policy[field], str) and bool(SHA.fullmatch(policy[field])),
                 f"invalid {field}")
-    for field in ("web_repository", "windows_repository", "windows_recipe_workflow"):
+    for field in ("web_repository", "windows_repository"):
         require(isinstance(policy[field], str) and bool(policy[field]), f"invalid {field}")
-    windows = policy["windows_revision"]
-    require(windows is None if policy["source_epoch"] == "legacy"
-            else isinstance(windows, str) and bool(SHA.fullmatch(windows)),
-            "invalid Windows consumer")
     require_selected_jobs(policy)
     return hashlib.sha256(raw).hexdigest(), policy
 
 
 def require_selected_jobs(policy: dict) -> None:
-    """Refuse a policy whose selected job set this producer never issued.
-
-    A split policy selects the Windows contract and, from the Telegram consumer
-    contract on, the Telegram contract too. A bundled-epoch policy selects this
-    repository's own Windows recipe, whose name the control config owns, so it
-    is identified by count rather than by a fixed string.
-    """
+    """Refuse a policy whose selected job set is not the current contract set."""
     names = policy["required_jobs"]
     require(isinstance(names, list) and all(isinstance(name, str) and name for name in names),
             "invalid required jobs")
     require(len(names) == len(set(names)), "duplicate required jobs")
-    require(COMMON_JOBS <= set(names), "incomplete selected job policy")
-    selected = set(names) - COMMON_JOBS
-    if policy["source_epoch"] == "split":
-        require(selected <= CONTRACT_JOBS, "unexpected selected jobs")
-        require("API to Windows contract" in selected, "missing split Windows contract")
-    else:
-        require(len(selected) == 1, "incomplete selected job policy")
-        require(selected.isdisjoint(CONTRACT_JOBS), "wrong historical Windows job")
+    require(set(names) == COMMON_JOBS | CONTRACT_JOBS, "unexpected selected job policy")
 
 
 def verify_record(
@@ -145,7 +120,7 @@ def verify_record(
     """Check attempt identity, recomputed receipt bindings and job coverage."""
     control = verify_run(run, workflow_id, repository, source, run_id)
     require(isinstance(receipt, dict), "invalid receipt")
-    require(type(receipt.get("schema")) is int and receipt["schema"] == 2, "wrong receipt schema")
+    require(type(receipt.get("schema")) is int and receipt["schema"] == 3, "wrong receipt schema")
     require(type(receipt.get("run_id")) is int and receipt["run_id"] == run_id, "wrong run in receipt")
     require(receipt.get("source_commit") == source, "wrong source SHA")
     require(receipt.get("control_commit") == control, "wrong control SHA")

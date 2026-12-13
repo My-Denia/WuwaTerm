@@ -4,10 +4,7 @@
 The workflow passes GitHub's ``needs`` context as JSON. Every job the source
 job's routing selected must be ``success``; a job it did not select may be
 ``skipped`` (or ``success``, if it ran anyway - running more is never the
-failure this gate reports). The Windows pair is epoch-bound rather than
-routed: on a split source the Windows contract is routed and the historical
-bundled Windows recipe must be skipped, and on a legacy source the reverse
-holds.
+failure this gate reports).
 
 The ``validated source`` receipt is deliberately not part of this: it stays
 bound to push and workflow_dispatch runs, which ``scripts/verify_ci_source.py``
@@ -20,13 +17,13 @@ import json
 import os
 import sys
 
-# Routed jobs whose flag and result must agree one-to-one. The Windows
-# contract is handled separately because it is also bound to the source epoch.
+# Routed jobs whose flag and result must agree one-to-one.
 ROUTED_JOBS = {
     "native": "native-wheel",
     "test": "test",
     "lock": "lock",
     "web": "web-contract",
+    "windows": "windows-contract",
     "telegram": "telegram-contract",
     "package": "package",
     "deploy": "deploy-boundary",
@@ -56,22 +53,8 @@ def check(needs: dict) -> list[str]:
     if source.get("result") != "success":
         errors.append(f"source ended {_result(needs, 'source')!r}")
     outputs = source.get("outputs") or {}
-    epoch = outputs.get("source_epoch")
-    if epoch not in ("split", "legacy"):
-        errors.append(f"source epoch is {epoch!r}")
     for flag, job in ROUTED_JOBS.items():
         _check_flag(errors, outputs, flag, job, _result(needs, job))
-    windows = _result(needs, "windows-contract")
-    historical = _result(needs, "historical-windows")
-    if epoch == "split":
-        _check_flag(errors, outputs, "windows", "API to Windows contract", windows)
-        if historical != "skipped":
-            errors.append(f"historical Windows validation ended {historical!r} on a split source")
-    elif epoch == "legacy":
-        if windows != "skipped":
-            errors.append(f"API to Windows contract ended {windows!r} on a legacy source")
-        if historical != "success":
-            errors.append(f"historical Windows validation ended {historical!r} on a legacy source")
     return errors
 
 

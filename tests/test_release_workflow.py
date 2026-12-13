@@ -530,7 +530,7 @@ def test_native_build_jobs_checkout_only_trusted_workflow_sha():
     shared cache, and the release source is reached only through the shell
     step that verifies the ancestor relation and checks out the exact
     commit. Preflight's own workflow_sha/merge-base ordering is covered by
-    ``test_release_resolves_epoch_from_control_before_exact_target_checkout``.
+    ``test_release_resolves_contract_from_control_before_exact_target_checkout``.
     """
     jobs = _workflow_config()["jobs"]
     for job, setup_uses in (
@@ -728,17 +728,17 @@ def test_post_publish_state_requires_stable_release_and_exact_source(tmp_path, c
     assert (result.returncode == 0) == (case == "valid"), result.stderr
 
 
-def test_release_resolves_epoch_from_control_before_exact_target_checkout(tmp_path):
+def test_release_resolves_contract_from_control_before_exact_target_checkout(tmp_path):
     steps = _workflow_config()["jobs"]["preflight"]["steps"]
     control = next(i for i, s in enumerate(steps) if s.get("with", {}).get("ref") == "${{ github.workflow_sha }}")
     admission = next(i for i, s in enumerate(steps) if s.get("name") == "Runs on main accept only main source")
-    epoch = next(i for i, s in enumerate(steps) if s.get("name") == "Resolve source epoch from workflow control")
+    contract = next(i for i, s in enumerate(steps) if s.get("name") == "Resolve source contract from workflow control")
     target = next(i for i, s in enumerate(steps) if s.get("with", {}).get("ref") == "${{ inputs.target_commit }}")
-    assert control < admission < epoch < target and steps[control]["with"]["fetch-depth"] == "0"
+    assert control < admission < contract < target and steps[control]["with"]["fetch-depth"] == "0"
     assert 'test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"' in steps[admission]["run"]
     assert 'git merge-base --is-ancestor "$TARGET" origin/main' in steps[admission]["run"]
-    assert steps[epoch]["run"] == 'python scripts/ci_source_epoch.py resolve "$TARGET" --workflow .github/workflows/ci.yml'
-    assert steps[epoch]["env"]["TARGET"] == "${{ inputs.target_commit }}"
+    assert steps[contract]["run"] == 'python scripts/ci_source_epoch.py resolve "$TARGET"'
+    assert steps[contract]["env"]["TARGET"] == "${{ inputs.target_commit }}"
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
