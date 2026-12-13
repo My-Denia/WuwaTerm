@@ -56,6 +56,8 @@ LOCKABLE = (
     ("Waveworn Phenomenon", ("海蚀", "Waveworn Phenomenon")),
     ("共鸣者", ("共鸣者", "Resonator")),
     ("Resonator", ("共鸣者", "Resonator")),
+    ("ﬁre", ("火焰", "fire")),
+    ("椿·蕾", ("椿·蕾", "Camellya: Bud")),
 )
 
 GATE_TEXTS = (
@@ -69,7 +71,7 @@ GATE_TEXTS = (
     "CRLF\r\n第二行 Echoes\r\n",
     "The Black Shores·黑海岸",
     "共鸣者共鸣者共鸣者",
-    "Ｅｃｈｏ　Ｓｋｉｌｌ",
+    "fire and 椿・蕾",
     "",
 )
 
@@ -431,7 +433,7 @@ def test_native_gate_batch_select_spans_and_snapshot_wiring() -> None:
         segments.append((part, offset))
         offset += len(part) + 3
 
-    for nfkc in (frozenset(), frozenset({"Ｅｃｈｏ", "Ｅｃｈｏ Ｓｋｉｌｌ"})):
+    for nfkc in (frozenset(), frozenset({"fire", "椿・蕾"})):
         matcher = TermSpanMatcher.build(LOCKABLE, nfkc_spellings=nfkc, include_plural=True)
         for allow_plural in (False, True):
             batch_spans = matcher.select_spans_batch(
@@ -441,6 +443,11 @@ def test_native_gate_batch_select_spans_and_snapshot_wiring() -> None:
                 nfkc_spellings=nfkc,
             )
             assert len(batch_spans) == len(segments)
+            matched_sources = {sp.source for spans in batch_spans for sp in spans}
+            assert ("ﬁre" in matched_sources) is bool(nfkc)
+            assert ("椿·蕾" in matched_sources) is True
+            nfkc_seg_sources = {sp.source for sp in batch_spans[-1]}
+            assert ("椿·蕾" in nfkc_seg_sources) is bool(nfkc)
             for (seg_text, seg_off), got_spans in zip(segments, batch_spans, strict=True):
                 single_spans = matcher.select_spans(
                     seg_text,

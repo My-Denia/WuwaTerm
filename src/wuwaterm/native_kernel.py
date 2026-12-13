@@ -259,9 +259,8 @@ class TermScanner:
     def __init__(
         self, surfaces: Sequence[str], *, prefer_native: bool = True
     ) -> None:
-        self._surfaces = list(surfaces)
         mod = require_native_module(prefer_native=prefer_native)
-        impl: object = mod.TermAutomaton(self._surfaces)
+        impl: object = mod.TermAutomaton(list(surfaces))
         self._impl: object = impl
         self._find_all: Callable[[str], list[tuple[int, int, int]]] = getattr(
             impl, "find_all"

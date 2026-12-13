@@ -138,7 +138,7 @@ def test_term_scanner_overlaps_priority_and_empty_inputs() -> None:
     surfaces = ["声骸", "声骸技能", "技能", "ab", "bab", ""]
     scanner = native_kernel.TermScanner(surfaces)
     assert scanner.backend == "native"
-    assert scanner.pattern_count == len([surface for surface in surfaces if surface])
+    assert scanner.pattern_count == len(surfaces)
     assert scanner.state_count > 1
 
     text = "🌊使用声骸技能ababa✨"

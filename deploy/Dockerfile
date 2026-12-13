@@ -103,7 +103,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=kernel-wheel /wheels/*.whl /tmp/wheels/
 RUN uv sync --locked --no-dev --no-editable --extra build --no-cache \
+    && uv pip install --no-index --no-deps /tmp/wheels/*.whl \
+    && rm -rf /tmp/wheels \
     && python -c "from pathlib import Path; import shutil; [shutil.rmtree(p) for p in Path('/app/.venv').rglob('__pycache__') if p.is_dir()]"
 
 COPY deploy/builder-entrypoint.sh /entrypoint.sh
