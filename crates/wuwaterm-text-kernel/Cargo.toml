@@ -24,6 +24,6 @@ structure-check = [
 aho-corasick = "1.1"
 fst = { version = "0.4", default-features = false }
 memchr = "2.7"
-regex = { version = "1.11", optional = true }
+regex = { version = "1.11", default-features = false, features = ["std", "perf"], optional = true }
 unicode-general-category = { version = "1.1", optional = true }
 unicode-normalization = { version = "0.1", optional = true }
