@@ -1604,8 +1604,10 @@ class SentenceTranslator:
             accepted.append(restored)
             return _protected_visible_query_text(restored)
 
+        # Same shape as the plain path: the source the model sees, no locks
+        # (they are already restored in the draft), and the answer reader.
         raw = await self._post_verified_translation(
-            locked.locked_text,
+            protected.for_model(),
             draft_model_text,
             to_chinese=True,
             before_llm_call=before_llm_call,
@@ -1615,7 +1617,6 @@ class SentenceTranslator:
             llm_config=llm_config,
             defect_source=source_visible,
             defect_target=_protected_visible_query_text(draft),
-            locks=locked.locks,
             html_mode=True,
             render=render,
         )
@@ -2002,7 +2003,7 @@ class SentenceTranslator:
             protected, regrouped, to_english=not to_chinese
         )
         if to_chinese:
-            repaired = await self._post_verified_protected(
+            verified = await self._post_verified_protected(
                 protected,
                 locked,
                 draft=final,
@@ -2014,8 +2015,8 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 llm_config=llm_config,
             )
-            if repaired is not None:
-                final = repaired
+            if verified is not None:
+                final = verified
         return final
 
     async def _call_llm_async_limited(

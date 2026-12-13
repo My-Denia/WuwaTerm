@@ -2296,3 +2296,5 @@ def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatc
         translator, _protected_from_markup("<b>Jinhsi appears.</b>"), to_chinese=True
     )
     assert result.visible_segments == ("", "她出现了。", "")
+    # The retry really was consumed: only the rejected second answer is gone.
+    assert not answers

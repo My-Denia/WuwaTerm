@@ -113,8 +113,8 @@ the reasoning budget, not the request construction, is what fails there.
    43.3 s, and a follow-up 120 s probe measured those three at 44.2 s, 54.6 s
    and 68.7 s. `G4-off` differs from `G0-default` in more than thinking (it
    also uses soft references and post-verify repair), so this pair does not
-   isolate one factor; the probe is the direct evidence that the thinking cost
-   is what crossed the budget. With thinking `disabled`
+   isolate one factor. The probe confirms that two of the three requests
+   exceeded 45 seconds on rerun. With thinking `disabled`
    (`G4-off`) finished 7/7 with all 42/42 terms at a 4.0 s p50. The `en->zh`
    default is now `disabled`, matching `zh->en`; `omit`, `low`, `high` and
    `auto` remain explicit opt-ins.
@@ -156,7 +156,8 @@ highest official-term coverage and the best or tied overall quality among the
 complete arms; it is the only arm complete on both sets with full term
 coverage. Its channel structure rate (`15/16`) and `review-v2` (`98.00%`) are
 marginally below `G0`/`G3-low` (`16/16`, `98.08%`) because of the one
-duplicated numeric qualifier, which the repair correctly refused to keep.
+duplicated numeric qualifier, which remained in the draft after the
+unsuccessful repair was rejected.
 
 ## Reproducibility and data handling
 

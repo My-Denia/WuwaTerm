@@ -826,10 +826,13 @@ def test_g4_policy_switches_isolate_en_zh_cache_keys_only(
     _configure_llm(monkeypatch, api_key="sk-secret-one")
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
-    hard = SentenceTranslator(db_path)
-    soft = SentenceTranslator(
-        db_path, en_zh_soft_all=True, post_verify_repair=True
-    )
+    translators = [
+        SentenceTranslator(
+            db_path, en_zh_soft_all=soft, post_verify_repair=repair
+        )
+        for soft in (False, True)
+        for repair in (False, True)
+    ]
 
     def key(translator: SentenceTranslator, to_chinese: bool) -> str:
         return build_translation_cache_key(
@@ -843,8 +846,8 @@ def test_g4_policy_switches_isolate_en_zh_cache_keys_only(
             context=None,
         )
 
-    # The G4 switches change the en->zh prompt and corrective behaviour, so a
-    # G4 answer and a rolled-back one must not share a cache entry...
-    assert key(soft, True) != key(hard, True)
+    # Each G4 switch changes the en->zh prompt or corrective behaviour, so the
+    # 2x2 combinations must never share a cache entry...
+    assert len({key(translator, True) for translator in translators}) == 4
     # ...while zh->en never reads them and keeps its existing key.
-    assert key(soft, False) == key(hard, False)
+    assert len({key(translator, False) for translator in translators}) == 1
