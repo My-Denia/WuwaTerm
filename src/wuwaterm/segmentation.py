@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from . import native_gate as _native_gate
+from . import native_kernel as _native_kernel
 from .text_spans import WHITESPACE as WHITESPACE
 
 SEGMENTATION_VERSION = "segmentation-v1"
@@ -108,7 +108,7 @@ def segment_text(
 ) -> list[Segment]:
     """Cut ``text`` into segments of at most ``limit`` scalars of core."""
     _validate_limit(limit)
-    mod = _native_gate.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
     return [Segment(*row) for row in mod.segment_text(text, limit)]
 
 
@@ -122,7 +122,7 @@ def pair_segments(
 ) -> list[SegmentPair]:
     """Pair source and target text for semantic review."""
     _validate_limit(limit)
-    mod = _native_gate.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
     return _materialize_pairs(mod.pair_segments(source, target, limit, alignments))
 
 
@@ -150,6 +150,6 @@ def pair_segments_with_gaps(
 ) -> tuple[list[SegmentPair], str]:
     """Gap-tolerant bilingual pairing returning ``(pairs, version)``."""
     _validate_limit(limit)
-    mod = _native_gate.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
     rows, version = mod.pair_segments_with_gaps(source, target, limit, alignments)
     return _materialize_pairs(rows), str(version)

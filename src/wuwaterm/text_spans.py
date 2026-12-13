@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import cast
 
-from . import native_gate as _native_gate
+from . import native_kernel as _native_kernel
 
 # Clause delimiters shared across pure matching helpers. An ASCII `.` or `,`
 # flanked by digits on both sides (`1.5`, `1,000`) is a decimal point or
@@ -32,13 +32,13 @@ WHITESPACE: frozenset[str] = frozenset(
 
 def sentence_ranges(text: str) -> list[tuple[int, int]]:
     """V1 sentence ranges splitting on terminators and newlines."""
-    return cast(list[tuple[int, int]], _native_gate.require_native_module().sentence_ranges(text))
+    return cast(list[tuple[int, int]], _native_kernel.require_native_module().sentence_ranges(text))
 
 
 def sentence_ranges_v2(text: str) -> list[tuple[int, int]]:
     """V2 sentence ranges, keeping decimal punctuation inside a sentence."""
     return cast(
-        list[tuple[int, int]], _native_gate.require_native_module().sentence_ranges_v2(text)
+        list[tuple[int, int]], _native_kernel.require_native_module().sentence_ranges_v2(text)
     )
 
 
@@ -46,19 +46,19 @@ def review_sentence_ranges_v2(text: str) -> list[tuple[int, int]]:
     """Review-v2 sentence ranges: a list label does not end a sentence."""
     return cast(
         list[tuple[int, int]],
-        _native_gate.require_native_module().review_sentence_ranges_v2(text),
+        _native_kernel.require_native_module().review_sentence_ranges_v2(text),
     )
 
 
 def segment_core(text: str, start: int, end: int) -> tuple[int, int]:
     """Core of [start, end): WS trimmed; an all-WS region has core (start, start)."""
     return cast(
-        tuple[int, int], _native_gate.require_native_module().segment_core(text, start, end)
+        tuple[int, int], _native_kernel.require_native_module().segment_core(text, start, end)
     )
 
 
 def paragraph_ranges(text: str) -> list[tuple[int, int]]:
     """Paragraph regions; empty when the text has no non-WS scalar."""
     return cast(
-        list[tuple[int, int]], _native_gate.require_native_module().paragraph_ranges(text)
+        list[tuple[int, int]], _native_kernel.require_native_module().paragraph_ranges(text)
     )

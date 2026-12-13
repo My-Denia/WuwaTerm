@@ -7,20 +7,18 @@ admissible NFKC and middle-dot spellings of a dictionary surface.
 
 from __future__ import annotations
 
-import bisect
 import re
 import threading
 import unicodedata
-from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
-    crosses_cjk_word_boundary,
-    single_character_name_context_ok,
+    native_lexicon_gate,
 )
 from .constants import CATEGORY_ORDER
 from .english_plural import (
@@ -28,6 +26,7 @@ from .english_plural import (
     plural_suffix_candidates as _plural_suffix_candidates,
 )
 from .models import TermEntry
+from .native_kernel import build_gated_matcher
 from .term_classification import is_derived_name_entry
 
 
@@ -41,33 +40,6 @@ class TermSpan:
     source: str
     official: tuple[str, str]
     order: int
-
-
-class OccupiedSpans:
-    """Accepted spans kept sorted, so an overlap test is one binary search.
-
-    Spans are accepted in priority order and never overlap each other, so the
-    accepted set stays disjoint. A candidate only has to be compared with the
-    neighbours of its position in that order; the linear scan of every taken
-    span is what made selection quadratic in the number of hits.
-    """
-
-    __slots__ = ("_starts", "_ends")
-
-    def __init__(self) -> None:
-        self._starts: list[int] = []
-        self._ends: list[int] = []
-
-    def claim(self, start: int, end: int) -> bool:
-        """Reserve ``[start, end)`` and report whether it was free."""
-        position = bisect.bisect_left(self._starts, start)
-        if position and self._ends[position - 1] > start:
-            return False
-        if position < len(self._starts) and self._starts[position] < end:
-            return False
-        self._starts.insert(position, start)
-        self._ends.insert(position, end)
-        return True
 
 
 def is_cjk_character(char: str) -> bool:
@@ -96,25 +68,6 @@ def reference_span_admitted(
 
 def _is_ascii_word_char(char: str) -> bool:
     return char.isascii() and char.isalnum()
-
-
-def _ascii_word_boundaries_ok(text: str, start: int, end: int, source: str) -> bool:
-    """Reject a term match glued to surrounding ASCII word characters.
-
-    Without this, "New Echoes" locks the "Echo" span and restores to
-    "New 声骸es". CJK terms use crosses_cjk_word_boundary instead: a
-    multi-character term is dropped only when ordinary words cross both
-    of its edges, as in 回声骸骨. Neighboring CJK text alone is not a veto.
-    """
-    if _is_ascii_word_char(source[0]) and start > 0 and _is_ascii_word_char(
-        text[start - 1]
-    ):
-        return False
-    if _is_ascii_word_char(source[-1]) and end < len(text) and _is_ascii_word_char(
-        text[end]
-    ):
-        return False
-    return True
 
 
 def is_eligible_lockable(source: str, official: tuple[str, str, str]) -> bool:
@@ -315,64 +268,9 @@ def has_latin_word_boundaries(text: str, start: int, end: int) -> bool:
     return True
 
 
-def _case_variant_boundaries_ok(text: str, start: int, end: int) -> bool:
-    """Reject a case-variant match glued to Latin letters or ASCII digits.
-
-    Variants may start or end with non-ASCII Latin letters (jué, élodie),
-    which the ASCII-only check does not cover, so xélodie or élodie ruès
-    would otherwise lock. Adjacent CJK text stays allowed.
-    """
-    return has_latin_word_boundaries(text, start, end)
-
-
-def _matched_span_ok(
-    context_text: str,
-    context_offset: int,
-    start: int,
-    end: int,
-    spelling: str,
-    official: tuple[str, str],
-) -> bool:
-    """Apply the existing matching gates to the spelling actually found.
-
-    ASCII word boundaries are decided against the CONTEXT the match lives in
-    (the full visible text for HTML segments, the text itself for plain
-    input): an invisible tag between "Echo" and "s" (visible "Echos") must
-    not make the glued surface look word-bounded, and text before an opening
-    tag must not either. Plain callers pass (text, 0), so their behavior is
-    bit-identical.
-
-    ``spelling`` is the matched text: for an exact surface it equals the
-    dictionary surface; for a candidate it is the NFKC or middle-dot writing
-    actually present, so the span length, ASCII edges and single-character
-    context all follow the text that is actually present.
-    """
-    return (
-        _ascii_word_boundaries_ok(
-            context_text, context_offset + start, context_offset + end, spelling
-        )
-        and (
-            spelling in official
-            or _case_variant_boundaries_ok(
-                context_text, context_offset + start, context_offset + end
-            )
-        )
-        and (
-            len(spelling) > 1
-            or single_character_name_context_ok(
-                context_text, context_offset + start, context_offset + end
-            )
-        )
-        and not crosses_cjk_word_boundary(
-            context_text, context_offset + start, context_offset + end
-        )
-    )
-
-
 _KIND_EXACT = 0
 _KIND_NFKC = 1
 _KIND_PLURAL = 2
-_EMPTY_CHILDREN: dict[str, int] = {}
 
 # (kind, order, match_len, span_source, official, gate_text)
 # - EXACT:  span_source == surface, gate_text == surface
@@ -381,141 +279,17 @@ _EMPTY_CHILDREN: dict[str, int] = {}
 _ACPattern = tuple[int, int, int, str, tuple[str, str], str]
 
 
-_ACPayload = TypeVar("_ACPayload")
-
-
-class AhoCorasickAutomaton(Generic[_ACPayload]):
-    """Immutable pure-Python Unicode-scalar Aho-Corasick trie and scanner.
-
-    Shares ``_EMPTY_CHILDREN`` across all leaf states so large dictionaries
-    keep compact memory overhead while scanning text in a single O(len(text))
-    pass.
-    """
-
-    __slots__ = ("children", "fail", "outputs", "pattern_count", "state_count")
-
-    def __init__(
-        self,
-        *,
-        children: tuple[dict[str, int], ...],
-        fail: tuple[int, ...],
-        outputs: tuple[tuple[_ACPayload, ...] | None, ...],
-        pattern_count: int,
-    ) -> None:
-        self.children = children
-        self.fail = fail
-        self.outputs = outputs
-        self.pattern_count = pattern_count
-        self.state_count = len(children)
-
-    @classmethod
-    def build(
-        cls,
-        patterns: Iterable[tuple[str, _ACPayload]],
-    ) -> AhoCorasickAutomaton[_ACPayload]:
-        children: list[dict[str, int]] = [{}]
-        fail: list[int] = [0]
-        raw_outputs: list[list[_ACPayload] | None] = [None]
-        pattern_count = 0
-
-        for pattern, entry in patterns:
-            if not pattern:
-                continue
-            pattern_count += 1
-            cur = 0
-            for ch in pattern:
-                cur_map = children[cur]
-                nxt = cur_map.get(ch)
-                if nxt is None:
-                    if cur_map is _EMPTY_CHILDREN:
-                        cur_map = {}
-                        children[cur] = cur_map
-                    nxt = len(children)
-                    cur_map[ch] = nxt
-                    children.append(_EMPTY_CHILDREN)
-                    fail.append(0)
-                    raw_outputs.append(None)
-                cur = nxt
-            bucket = raw_outputs[cur]
-            if bucket is None:
-                raw_outputs[cur] = [entry]
-            else:
-                bucket.append(entry)
-
-        outputs: list[tuple[_ACPayload, ...] | None] = [None] * len(children)
-        queue: deque[int] = deque()
-        for child in children[0].values():
-            fail[child] = 0
-            child_raw = raw_outputs[child]
-            if child_raw is not None:
-                outputs[child] = tuple(child_raw)
-            queue.append(child)
-
-        while queue:
-            state = queue.popleft()
-            state_children = children[state]
-            if not state_children:
-                continue
-            state_fail = fail[state]
-            for ch, child in state_children.items():
-                f = state_fail
-                while f != 0 and ch not in children[f]:
-                    f = fail[f]
-                target = children[f].get(ch, 0)
-                fail[child] = target
-                child_raw = raw_outputs[child]
-                target_out = outputs[target]
-                if child_raw is None:
-                    if target_out is not None:
-                        outputs[child] = target_out
-                elif target_out is None:
-                    outputs[child] = tuple(child_raw)
-                else:
-                    outputs[child] = (*child_raw, *target_out)
-                queue.append(child)
-
-        return cls(
-            children=tuple(children),
-            fail=tuple(fail),
-            outputs=tuple(outputs),
-            pattern_count=pattern_count,
-        )
-
-    def iter_matches(self, text: str) -> Iterator[tuple[int, tuple[_ACPayload, ...]]]:
-        """Yield ``(end_index, outputs)`` for each matching state along ``text``."""
-        if not text or self.pattern_count == 0:
-            return
-        children = self.children
-        fail = self.fail
-        outputs = self.outputs
-        state = 0
-        cur_children = children[0]
-        for pos, ch in enumerate(text):
-            nxt = cur_children.get(ch)
-            while nxt is None and state != 0:
-                state = fail[state]
-                cur_children = children[state]
-                nxt = cur_children.get(ch)
-            if nxt is not None:
-                state = nxt
-                cur_children = children[state]
-                outs = outputs[state]
-                if outs is not None:
-                    yield pos + 1, outs
-
-
 class TermSpanMatcher:
-    """Immutable pure-Python Unicode-scalar Aho-Corasick term span matcher.
+    """Immutable Rust-backed gated Aho-Corasick term span matcher.
 
     Compiled once per dictionary snapshot (or cached by lockable tuple
-    identity for standalone callers) to scan text in a single O(len(text)) pass
-    while preserving 100% of the exact, NFKC-spelling, plural-inflection,
-    ``exact_bounds`` priority, boundary-gate, and global longest non-overlapping
-    selection semantics of :func:`select_term_spans`.
+    identity for standalone callers) to scan text in native Rust
+    ``GatedTermMatcher`` while preserving exact, NFKC-spelling,
+    plural-inflection, ``exact_bounds`` priority, boundary-gate, and global
+    longest non-overlapping selection semantics of :func:`select_term_spans`.
     """
 
     __slots__ = (
-        "_automaton",
         "_native",
         "lockable",
         "nfkc_spellings",
@@ -530,20 +304,14 @@ class TermSpanMatcher:
         lockable: tuple[tuple[str, tuple[str, str]], ...],
         nfkc_spellings: frozenset[str],
         include_plural: bool,
-        automaton: AhoCorasickAutomaton[_ACPattern],
-        native: Any = None,
+        native: Any,
     ) -> None:
         self.lockable = lockable
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
-        self._automaton = automaton
         self._native = native
-        self.pattern_count = (
-            int(native.pattern_count()) if native is not None else automaton.pattern_count
-        )
-        self.state_count = (
-            int(native.state_count()) if native is not None else automaton.state_count
-        )
+        self.pattern_count = int(native.pattern_count())
+        self.state_count = int(native.state_count())
 
     @classmethod
     def build(
@@ -552,9 +320,6 @@ class TermSpanMatcher:
         *,
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
-        native_factory: (
-            Callable[[list[tuple[str, _ACPattern]]], Any] | None
-        ) = None,
     ) -> TermSpanMatcher:
         patterns: list[tuple[str, _ACPattern]] = []
 
@@ -597,20 +362,11 @@ class TermSpanMatcher:
                         )
                     )
 
-        native = native_factory(patterns) if native_factory is not None else None
+        native = build_gated_matcher(patterns, native_lexicon_gate())
         return cls(
             lockable=lockable,
             nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
-            # The pure-Python automaton is only the fallback; building it
-            # beside a native matcher would pay twice for the same patterns.
-            automaton=(
-                AhoCorasickAutomaton.build(patterns)
-                if native is None
-                else AhoCorasickAutomaton(
-                    children=(), fail=(), outputs=(), pattern_count=0
-                )
-            ),
             native=native,
         )
 
@@ -666,160 +422,15 @@ class TermSpanMatcher:
     ) -> list[TermSpan]:
         if not text or self.pattern_count == 0:
             return []
-
-        want_nfkc = bool(nfkc_spellings)
-        if self._native is not None:
-            rows = self._native.select_spans(
-                text,
-                context_text,
-                context_offset,
-                allow_plural_inflection,
-                want_nfkc,
-                self._native_nfkc_filter(nfkc_spellings),
-            )
-            return self._rows_to_spans(rows)
-        filter_nfkc = want_nfkc and (
-            nfkc_spellings is not self.nfkc_spellings
-            and nfkc_spellings != self.nfkc_spellings
+        rows = self._native.select_spans(
+            text,
+            context_text,
+            context_offset,
+            allow_plural_inflection,
+            bool(nfkc_spellings),
+            self._native_nfkc_filter(nfkc_spellings),
         )
-        want_plural = allow_plural_inflection
-
-        exact_hits: list[tuple[int, int, int, str, tuple[str, str]]] = []
-        nfkc_hits: list[tuple[int, int, int, str, tuple[str, str], str]] = []
-        plural_hits: list[tuple[int, int, int, str, tuple[str, str], str]] = []
-
-        for end, outs in self._automaton.iter_matches(text):
-            for kind, order, length, span_source, official, gate_text in outs:
-                if kind == _KIND_EXACT:
-                    exact_hits.append(
-                        (end - length, end, order, span_source, official)
-                    )
-                elif kind == _KIND_NFKC:
-                    if want_nfkc and (
-                        not filter_nfkc
-                        or gate_text in nfkc_spellings
-                    ):
-                        nfkc_hits.append(
-                            (
-                                end - length,
-                                end,
-                                order,
-                                span_source,
-                                official,
-                                gate_text,
-                            )
-                        )
-                elif want_plural:
-                    plural_hits.append(
-                        (
-                            end - length,
-                            end,
-                            order,
-                            span_source,
-                            official,
-                            gate_text,
-                        )
-                    )
-
-        spans: list[TermSpan] = []
-        for start, end, order, source, official in exact_hits:
-            if _matched_span_ok(
-                context_text, context_offset, start, end, source, official
-            ):
-                spans.append(
-                    TermSpan(
-                        start=start,
-                        end=end,
-                        source=source,
-                        official=official,
-                        order=order,
-                    )
-                )
-
-        if nfkc_hits:
-            # Preserve an existing exact match's source identity at the same bounds.
-            exact_bounds = {(span.start, span.end) for span in spans}
-            for start, end, order, source, official, spelling in nfkc_hits:
-                if (start, end) not in exact_bounds and _matched_span_ok(
-                    context_text, context_offset, start, end, spelling, official
-                ):
-                    spans.append(
-                        TermSpan(
-                            start=start,
-                            end=end,
-                            source=source,
-                            official=official,
-                            order=order,
-                        )
-                    )
-
-        if plural_hits:
-            # Plural spans join the same global longest selection as the spans
-            # selected above. A span selected before plural synthesis always
-            # wins a bounds tie.
-            exact_bounds = {(span.start, span.end) for span in spans}
-            for start, end, order, inflected, official, base_source in plural_hits:
-                if (start, end) not in exact_bounds and (
-                    _ascii_word_boundaries_ok(
-                        context_text,
-                        context_offset + start,
-                        context_offset + end,
-                        inflected,
-                    )
-                    and (
-                        base_source in official
-                        or _case_variant_boundaries_ok(
-                            context_text,
-                            context_offset + start,
-                            context_offset + end,
-                        )
-                    )
-                    and (
-                        len(base_source) > 1
-                        or single_character_name_context_ok(
-                            context_text,
-                            context_offset + start,
-                            context_offset + end,
-                        )
-                    )
-                    and not crosses_cjk_word_boundary(
-                        context_text, context_offset + start, context_offset + end
-                    )
-                ):
-                    spans.append(
-                        TermSpan(
-                            start=start,
-                            end=end,
-                            source=inflected,
-                            official=official,
-                            order=order,
-                        )
-                    )
-
-        if not spans:
-            return []
-
-        # Select global longest non-overlapping official term spans. This
-        # intentionally prioritizes the longest single term, not maximum total
-        # coverage. Equal-length overlaps follow dictionary iteration order,
-        # then start position, then source text.
-        selected: list[TermSpan] = []
-        occupied = OccupiedSpans()
-        for span in sorted(
-            spans,
-            key=lambda item: (
-                -(item.end - item.start),
-                item.order,
-                item.start,
-                item.source,
-            ),
-        ):
-            if not occupied.claim(span.start, span.end):
-                continue
-            selected.append(span)
-
-        selected.sort(key=lambda item: item.start)
-        return selected
+        return self._rows_to_spans(rows)
 
     def select_spans_batch(
         self,
@@ -834,29 +445,14 @@ class TermSpanMatcher:
             return []
         if self.pattern_count == 0 or not any(text for text, _offset in segments):
             return [[] for _ in segments]
-
-        if self._native is not None:
-            batch_fn = getattr(self._native, "select_spans_batch", None)
-            if callable(batch_fn):
-                batch_rows = batch_fn(
-                    context_text,
-                    list(segments),
-                    allow_plural_inflection,
-                    bool(nfkc_spellings),
-                    self._native_nfkc_filter(nfkc_spellings),
-                )
-                return [self._rows_to_spans(rows) for rows in batch_rows]
-
-        return [
-            self.select_spans(
-                text,
-                context_text,
-                offset,
-                allow_plural_inflection=allow_plural_inflection,
-                nfkc_spellings=nfkc_spellings,
-            )
-            for text, offset in segments
-        ]
+        batch_rows = self._native.select_spans_batch(
+            context_text,
+            list(segments),
+            allow_plural_inflection,
+            bool(nfkc_spellings),
+            self._native_nfkc_filter(nfkc_spellings),
+        )
+        return [self._rows_to_spans(rows) for rows in batch_rows]
 
 
 
