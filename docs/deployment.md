@@ -886,6 +886,13 @@ the container:
 | Unset | Absent (even if a stray `data/knowledge.db` exists on disk) | No | No |
 | Explicitly empty (`WUWATERM_API_KNOWLEDGE_DB_PATH=`) | Present or absent | No | No |
 
+At the API process level, an unset `WUWATERM_API_KNOWLEDGE_DB_PATH` now
+resolves to a `knowledge.db` beside `terms.db`, and `off` or an explicitly
+empty value disables it. The table above remains the updater's manifest
+binding decision: it does not auto-bind a stray `data/knowledge.db` it has
+never verified, so a host running dictionary-only must say so in `.env`
+(`off` or empty) rather than relying on the variable merely being absent.
+
 When a companion `knowledge.db` is bound:
 
 - Before stopping `wuwaterm-api`, host-side admission verifies the file under

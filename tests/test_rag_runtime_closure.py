@@ -206,11 +206,19 @@ def _mock_llm_app(
 
 
 def test_settings_knowledge_db_path_env_parsing(monkeypatch, tmp_path):
+    monkeypatch.setenv("WUWATERM_DB_PATH", str(tmp_path / "data" / "terms.db"))
     monkeypatch.delenv("WUWATERM_API_KNOWLEDGE_DB_PATH", raising=False)
-    assert ApiSettings.from_env().knowledge_db_path is None
+    # Unset turns the companion database on beside the dictionary: a missing
+    # file then degrades in KnowledgeRuntime instead of blocking startup.
+    assert ApiSettings.from_env().knowledge_db_path == (
+        tmp_path / "data" / "knowledge.db"
+    )
 
-    monkeypatch.setenv("WUWATERM_API_KNOWLEDGE_DB_PATH", "   ")
-    assert ApiSettings.from_env().knowledge_db_path is None
+    # An explicitly empty value, or an off spelling in any case, keeps the
+    # dictionary-only choice an existing .env may already carry.
+    for disabled in ("", "   ", "off", "OFF", "none", "None", "disabled", "DISABLED"):
+        monkeypatch.setenv("WUWATERM_API_KNOWLEDGE_DB_PATH", disabled)
+        assert ApiSettings.from_env().knowledge_db_path is None, disabled
 
     target = tmp_path / "data" / "knowledge.db"
     monkeypatch.setenv("WUWATERM_API_KNOWLEDGE_DB_PATH", f"  {target}  ")
