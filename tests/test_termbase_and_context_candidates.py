@@ -261,9 +261,26 @@ def test_established_renderings_speaker_quote_and_bracket_rules():
     # Punctuation-free dialogue quotes are speech, not established names.
     got = extract_established_renderings("“我们走”", "\"Let's go\"")
     assert got == ()
-    # Bracket bilingual name anchored by the retained side in the same slot.
+    # Mid-sentence CJK brackets have no reliable word boundary and are
+    # never harvested, however the clause is phrased.
     got = extract_established_renderings("心（Hsin）开口说话了。", "Heart (Hsin) began to speak.")
-    assert ("心", "Heart") in got
+    assert got == ()
+    got = extract_established_renderings("欢迎锁暝（Suoming）！", "Welcome Suoming! (Lock)")
+    assert got == ()
+    got = extract_established_renderings("请找锁暝（Suoming）。", "Please find Lock (Suoming).")
+    assert got == ()
+    # Standalone dialogue quotes are speech even in book-style marks, while
+    # a name mentioned inside narrative prose keeps its rendering.
+    assert extract_established_renderings("「站住」", '"Stop"') == ()
+    assert extract_established_renderings("「快跑」", '"Run"') == ()
+    got = extract_established_renderings("他提到“锁暝”。", 'He mentioned "Suoming".')
+    assert ("锁暝", "Suoming") in got
+    # Latin-annotated bilingual names pair by the retained Latin side.
+    got = extract_established_renderings(
+        "we left Black Shores（黑海岸） at dawn.",
+        "we left Black Shores（海岸） at dawn.",
+    )
+    assert ("黑海岸", "海岸") in got
     # Sentence-fragment quotes are speech, not names, and never harvested.
     got = extract_established_renderings(
         "巡游者：“站住！”他转身离开了这里。", 'Rover: "Stop!" He turned and left this place.'

@@ -44,21 +44,25 @@ ANCHOR_SEGMENT_WINDOW = 8
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _QUOTED_SPAN_RE = re.compile(r"[《「『“]([^《》「」『』“”\n]{1,40})[》」』”]")
 _ASCII_QUOTED_SPAN_RE = re.compile(r'"([^"\n]{1,40})"')
-_BOOK_SPAN_RE = re.compile(r"[《「『]([^《》「」『』\n]{1,40})[》」』]")
-_CURLY_SPAN_RE = re.compile(r"“([^”\n]{1,40})”")
+_BOOK_TITLE_RE = re.compile(r"《([^《》\n]{1,40})》")
+_OTHER_QUOTE_SPAN_RE = re.compile(r"[“「『]([^“”「」『』\n]{1,40})[”」』]")
 _LATIN_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'’\-]*")
 _SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,30}?)[ \t]*[:：][ \t]*(\S.*)$")
-_BRACKET_PAIR_RE = re.compile(
-    r"([A-Z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3}|[^\s（(，。；：、,.!?！？「『“\"']{1,8})"
-    r"[ \t]*[（(][ \t]*([^\s（）()\n]{1,30})[ \t]*[）)]"
+# Bracketed bilingual names are harvested only in two positively bounded
+# forms: a whole-line standalone ``name（译名）`` line, and a Latin proper
+# name annotated with a pure-CJK name in parentheses. Mid-sentence CJK
+# left sides have no reliable word boundary (``欢迎锁暝（Suoming）！``)
+# and are never harvested.
+_WHOLE_LINE_BRACKET_RE = re.compile(
+    r"^[^（(，。；：、,.!?！？「『“”\"']{1,30}?[ \t]*[（(][^（）()，。；：、,.!?！？「『“”\"']{1,30}[）)]$"
 )
-# A CJK bracket left side containing one of these particles is a clause
-# fragment, not a name: ``门后的锁暝（Suoming）`` must never pair its left
-# side against an English preposition on the other side.
-_BRACKET_CJK_FUNCTION_CHARS = frozenset("的了在从向把被和与之后前中里上下之于对为将让给跟同")
-# Pronouns and naming verbs turn a bracket left side into a clause fragment
-# (``我叫锁暝（Suoming）``), never a standalone proper name.
-_BRACKET_CJK_NON_NAME_CHARS = frozenset("我你他她它这那此谁咱您叫唤称")
+_WHOLE_LINE_BRACKET_PARTS_RE = re.compile(
+    r"^(?P<left>[^（(，。；：、,.!?！？「『“”\"']{1,30}?)[ \t]*[（(](?P<right>[^（）()，。；：、,.!?！？「『“”\"']{1,30})[）)]$"
+)
+_ANNOTATED_LATIN_BRACKET_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<latin>[A-Z][A-Za-z0-9'’\-]*(?:[ \t]+[A-Z][A-Za-z0-9'’\-]*){0,3})"
+    r"[ \t]*[（(](?P<cjk>[\u4e00-\u9fff]{1,12})[）)]"
+)
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
 # A capitalized English function word is capitalized because it starts a
@@ -492,30 +496,45 @@ def extract_established_renderings(
                 return False
         return True
 
-    def _span_evidence(span: str, kind: str) -> bool:
+    def _span_evidence(
+        span: str, kind: str, line: str, start: int, end: int
+    ) -> bool:
         if not span or any(ch in span for ch in "。！？.!?"):
             return False
         if kind == "book":
+            # Only 《...》 is positive title evidence on its own; 「」/『』
+            # are everyday dialogue quotes and get no free pass.
             return True
-        if any("\u4e00" <= ch <= "\u9fff" for ch in span):
+        # Standalone quoted lines and speech after a speaker colon are
+        # dialogue, not name mentions, whatever they contain.
+        remainder = (line[:start] + line[end:]).strip(" \t，。；！？.!?;：:")
+        if not remainder:
             return False
+        speaker_match = _SPEAKER_LINE_RE.match(line)
+        if speaker_match is not None and start >= speaker_match.start(2):
+            return False
+        # Embedded in narrative prose: a CJK quoted span is a name mention
+        # (``他提到“锁暝”。``); a Latin span must be proper-name shaped
+        # (``He mentioned "Suoming".``), never dialogue (``"Let's go"``).
+        if any("\u4e00" <= ch <= "\u9fff" for ch in span):
+            return True
         return _is_proper_latin_span(span)
 
     def _spans(line: str) -> list[str]:
         found = [
-            (m.start(), m.group(1).strip(), "book")
-            for m in _BOOK_SPAN_RE.finditer(line)
+            (m.start(), m.end(), m.group(1).strip(), "book")
+            for m in _BOOK_TITLE_RE.finditer(line)
         ] + [
-            (m.start(), m.group(1).strip(), "curly")
-            for m in _CURLY_SPAN_RE.finditer(line)
+            (m.start(), m.end(), m.group(1).strip(), "other")
+            for m in _OTHER_QUOTE_SPAN_RE.finditer(line)
         ] + [
-            (m.start(), m.group(1).strip(), "ascii")
+            (m.start(), m.end(), m.group(1).strip(), "other")
             for m in _ASCII_QUOTED_SPAN_RE.finditer(line)
         ]
         return [
             span
-            for _pos, span, kind in sorted(found)
-            if _span_evidence(span, kind)
+            for start, end, span, kind in sorted(found)
+            if _span_evidence(span, kind, line, start, end)
         ]
 
     for src_line, tgt_line in aligned:
@@ -524,47 +543,65 @@ def extract_established_renderings(
         if len(src_spans) == 1 and len(tgt_spans) == 1:
             harvest(src_spans[0], tgt_spans[0])
 
-    # Bracketed bilingual names: one side retained verbatim anchors the pair.
+    # Bracketed bilingual names, positively bounded forms only: a
+    # whole-line standalone ``name（译名）`` on both sides (one side retained
+    # verbatim anchors the pair), or a Latin proper name annotated with a
+    # pure-CJK name. Mid-sentence CJK brackets are never harvested.
     bracket_line_indexes: set[int] = set()
+
+    def _whole_line_bracket(line: str) -> tuple[str, str] | None:
+        candidate = _LIST_MARKER_RE.sub("", line.strip())
+        match = _WHOLE_LINE_BRACKET_PARTS_RE.match(candidate)
+        if match is None:
+            return None
+        left = match.group("left").strip()
+        right = match.group("right").strip()
+        return (left, right) if left and right else None
+
+    def _annotated_brackets(line: str) -> list[tuple[str, str]]:
+        return [
+            (m.group("latin"), m.group("cjk"))
+            for m in _ANNOTATED_LATIN_BRACKET_RE.finditer(line)
+            if _is_proper_latin_span(m.group("latin"))
+        ]
+
     for line_index, (src_line, tgt_line) in enumerate(aligned):
-        src_pairs = list(_BRACKET_PAIR_RE.finditer(src_line))
-        tgt_pairs = list(_BRACKET_PAIR_RE.finditer(tgt_line))
-        if len(src_pairs) != 1 or len(tgt_pairs) != 1:
-            continue
-        src_match, tgt_match = src_pairs[0], tgt_pairs[0]
-        # The left token needs a real left boundary; without one a CJK capture
-        # could swallow the tail of a whole clause. Latin tokens already
-        # start at a word boundary, so this only bites the CJK alternative.
-        for line, match in ((src_line, src_match), (tgt_line, tgt_match)):
-            start = match.start(1)
-            if start > 0 and line[start - 1] not in " \t（(，。；：、,.!?！？「『“\"'>-:—·":
-                break
-        else:
+        src_whole = _whole_line_bracket(src_line)
+        tgt_whole = _whole_line_bracket(tgt_line)
+        if src_whole is not None and tgt_whole is not None:
             bracket_line_indexes.add(line_index)
-            src_left, src_right = src_match.group(1).strip(), src_match.group(2).strip()
-            tgt_left, tgt_right = tgt_match.group(1).strip(), tgt_match.group(2).strip()
-
-            def _left_ok(token: str) -> bool:
-                if not token:
-                    return False
-                if token[0].isascii() and token[0].isalpha():
-                    first = token.split()[0]
-                    return (
-                        token[0].isupper()
-                        and first.strip("'’").casefold() not in _ENGLISH_FUNCTION_WORDS
-                    )
-                return not any(
-                    ch in _BRACKET_CJK_FUNCTION_CHARS
-                    or ch in _BRACKET_CJK_NON_NAME_CHARS
-                    for ch in token
-                )
-
-            if not (_left_ok(src_left) and _left_ok(tgt_left)):
-                continue
+            src_left, src_right = src_whole
+            tgt_left, tgt_right = tgt_whole
             if src_left == tgt_left and src_right != tgt_right:
                 harvest(src_right, tgt_right)
             elif src_right == tgt_right and src_left != tgt_left:
                 harvest(src_left, tgt_left)
+            elif src_left == tgt_right and src_right == tgt_left:
+                harvest(src_left, tgt_left)
+            continue
+        src_annotations = _annotated_brackets(src_line)
+        tgt_annotations = _annotated_brackets(tgt_line)
+        matched_latin = {
+            latin for latin, _cjk in src_annotations
+        } & {latin for latin, _cjk in tgt_annotations}
+        for src_latin, src_cjk in src_annotations:
+            if src_latin not in matched_latin:
+                continue
+            for tgt_latin, tgt_cjk in tgt_annotations:
+                if tgt_latin == src_latin and tgt_cjk != src_cjk:
+                    harvest(src_cjk, tgt_cjk)
+        if src_annotations and not tgt_annotations:
+            for latin, cjk in src_annotations:
+                if cjk in tgt_line:
+                    harvest(latin, cjk)
+                elif latin in tgt_line:
+                    harvest(cjk, latin)
+        elif tgt_annotations and not src_annotations:
+            for latin, cjk in tgt_annotations:
+                if cjk in src_line:
+                    harvest(cjk, latin)
+                elif latin in src_line:
+                    harvest(latin, cjk)
 
     # Whole-line short titles with sentence punctuation excluded. A line
     # already paired by brackets never also falls back to a title pair, and
@@ -572,9 +609,9 @@ def extract_established_renderings(
     def _title_evidence(title: str, line: str) -> bool:
         stripped = line.strip()
         if (
-            stripped.startswith(("“", '"'))
-            and stripped.endswith(("”", '"'))
-            and not stripped.startswith(("《", "「", "『"))
+            stripped.startswith(("“", '"', "「", "『"))
+            and stripped.endswith(("”", '"', "」", "』"))
+            and not stripped.startswith("《")
         ):
             return False
         latin_tokens = _LATIN_TOKEN_RE.findall(title)
