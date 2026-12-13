@@ -6,12 +6,19 @@ Reads ``request complete``, ``request timed out``, ``llm call``, ``llm strategy`
 ``channel_translation`` log lines from file paths or standard input, and prints
 success/timeout rates, per-direction call cost multipliers, latency percentiles,
 and strategy ROI counters without echoing free-text fields.
+
+Channel lines carry ``stage=`` / ``reason=`` fields (there is no ``status``
+field on them); the funnel below counts those logged events only, with
+``received:update`` observations as the incoming denominator. An optional
+``--channel-samples`` JSONL file contributes line / valid-record counts
+only -- sample text and identifiers are never read into the output.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import re
@@ -21,6 +28,18 @@ from typing import Any
 
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:/-]+$")
 _RATIO_RE = re.compile(r"^(\d+)/(\d+)$")
+
+# Log lines whose stage/reason are not failures: an LLM call starting, and a
+# translation that went on to the delivery stage.
+_LLM_NON_FAILURE_REASONS = frozenset({"started", "success"})
+# Delivery outcomes the Telegram channel counts as delivered: a clean send
+# ("success") and an edit that retained stale chunks it could not delete
+# ("stale_chunks_retained"). Both are logged as delivery-stage events and
+# both write a channel sample; neither is a delivery failure.
+_DELIVERY_SUCCESS_REASONS = frozenset({"success", "stale_chunks_retained"})
+# Admission rejections the Telegram channel logs as ``skipped`` stage events
+# (its runtime reserve returns exactly these two reason strings).
+_CAPACITY_SKIP_REASONS = ("llm_budget", "queue_full")
 
 _PREFIX_MARKERS = (
     ("request_complete", "request complete "),
@@ -105,8 +124,42 @@ def _latency_stats(values: list[float]) -> dict[str, int | float | None]:
     }
 
 
-def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
-    """Aggregate bounded operational metrics from an iterable of log lines."""
+def summarize_channel_sample_lines(lines: Any) -> dict[str, Any]:
+    """Count channel-sample JSONL lines without keeping any of their content.
+
+    A line is a valid record only when it parses as a JSON object (the
+    Telegram sampler writes one object per delivered translation). The
+    returned dict holds counts only: no sample text, chat id, or message id
+    from the input can reach the output through this helper.
+    """
+    total = 0
+    valid = 0
+    for raw_line in lines:
+        total += 1
+        try:
+            parsed = json.loads(raw_line)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            valid += 1
+    return {
+        "provided": True,
+        "lines": total,
+        "valid_records": valid,
+        "invalid_lines": total - valid,
+    }
+
+
+def summarize_lines(
+    lines: list[str] | tuple[str, ...] | Any,
+    *,
+    channel_sample_lines: Any = None,
+) -> dict[str, Any]:
+    """Aggregate bounded operational metrics from an iterable of log lines.
+
+    ``channel_sample_lines`` optionally carries the lines of a channel
+    sample JSONL file; only its line / valid-record counts join the summary.
+    """
     requests_total = 0
     requests_succeeded = 0
     requests_client_error = 0
@@ -146,6 +199,18 @@ def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
     diagnostic_reasons: Counter[str] = Counter()
     diagnostic_details: Counter[str] = Counter()
     channel_events: Counter[str] = Counter()
+    # Channel funnel counters. These count logged events in the window, not
+    # unique posts: the handler emits ``received:update`` once per post entry,
+    # which is the denominator the rates below use, and each later stage of
+    # the same post emits its own event. ``pending=`` is an instantaneous
+    # queue-depth snapshot, so only its peak is reported, never a sum.
+    channel_observed = 0
+    channel_incoming = 0
+    channel_skipped_by_reason: Counter[str] = Counter()
+    channel_delivered = 0
+    channel_failed_delivery = 0
+    channel_failed_llm = 0
+    channel_pending_max: int | None = None
 
     for raw_line in lines:
         line = raw_line.rstrip("\r\n")
@@ -251,6 +316,75 @@ def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
             stage = _safe_token(fields.get("stage", "-"))
             reason = _safe_token(fields.get("reason", "-"))
             channel_events[f"{stage}:{reason}"] += 1
+            # The funnel counts only lines with both a real stage and a real
+            # reason. A missing or unsafe token arrives here as "-": such a
+            # line stays in the legacy channel_events view above but must not
+            # inflate any funnel bucket, denominator, or the pending peak.
+            if stage != "-" and reason != "-":
+                channel_observed += 1
+                if stage == "received" and reason == "update":
+                    channel_incoming += 1
+                elif stage == "skipped":
+                    channel_skipped_by_reason[reason] += 1
+                elif stage == "delivery":
+                    if reason in _DELIVERY_SUCCESS_REASONS:
+                        channel_delivered += 1
+                    else:
+                        channel_failed_delivery += 1
+                elif stage == "llm" and reason not in _LLM_NON_FAILURE_REASONS:
+                    channel_failed_llm += 1
+                pending = _parse_int(fields.get("pending"))
+                if (
+                    pending is not None
+                    and pending >= 0
+                    and (channel_pending_max is None or pending > channel_pending_max)
+                ):
+                    channel_pending_max = pending
+
+    if channel_sample_lines is None:
+        channel_samples: dict[str, Any] = {
+            "provided": False,
+            "lines": 0,
+            "valid_records": 0,
+            "invalid_lines": 0,
+        }
+    else:
+        channel_samples = summarize_channel_sample_lines(channel_sample_lines)
+    if channel_incoming == 0:
+        # No denominator in this window, whatever else was observed: rates
+        # stay empty and the delivered/sample counts remain visible as-is.
+        channel_status = "no_incoming"
+    elif channel_delivered > 0 and channel_samples["valid_records"] == 0:
+        channel_status = "delivered_without_samples"
+    elif channel_delivered == 0:
+        channel_status = "no_delivery"
+    else:
+        channel_status = "ok"
+    channel_funnel = {
+        "status": channel_status,
+        "incoming": channel_incoming,
+        "observed_events": channel_observed,
+        "delivered": channel_delivered,
+        "delivered_rate": _rate(channel_delivered, channel_incoming),
+        "skipped": sum(channel_skipped_by_reason.values()),
+        "skipped_rate": _rate(
+            sum(channel_skipped_by_reason.values()), channel_incoming
+        ),
+        "skipped_by_reason": dict(sorted(channel_skipped_by_reason.items())),
+        "capacity_skipped_by_reason": {
+            reason: channel_skipped_by_reason.get(reason, 0)
+            for reason in _CAPACITY_SKIP_REASONS
+        },
+        "llm_budget_skipped": channel_skipped_by_reason.get("llm_budget", 0),
+        "queue_full_skipped": channel_skipped_by_reason.get("queue_full", 0),
+        "not_authorized_skipped": channel_skipped_by_reason.get(
+            "not_authorized", 0
+        ),
+        "failed_delivery": channel_failed_delivery,
+        "failed_llm": channel_failed_llm,
+        "pending_max": channel_pending_max,
+        "samples": channel_samples,
+    }
 
     return {
         "requests": {
@@ -325,6 +459,7 @@ def summarize_lines(lines: list[str] | tuple[str, ...] | Any) -> dict[str, Any]:
             "details": dict(sorted(diagnostic_details.items())),
         },
         "channel_events": dict(sorted(channel_events.items())),
+        "channel_funnel": channel_funnel,
     }
 
 
@@ -416,15 +551,41 @@ def format_markdown(summary: dict[str, Any]) -> str:
                 f"- Details: `{json.dumps(summary['diagnostics']['details'], sort_keys=True)}`",
             ]
         )
-    if summary["channel_events"]:
+    funnel = summary.get("channel_funnel")
+    if funnel is not None:
+        samples = funnel["samples"]
         lines.extend(
             [
                 "",
-                "## Channel Events",
+                "## Channel Funnel",
                 "",
-                f"- `{json.dumps(summary['channel_events'], sort_keys=True)}`",
+                "| Metric | Value |",
+                "| --- | --- |",
+                f"| Status | `{funnel['status']}` |",
+                f"| Incoming (received:update) | {funnel['incoming']} |",
+                f"| Observed channel events | {funnel['observed_events']} |",
+                f"| Delivered (delivery:success/stale_chunks_retained) | {funnel['delivered']} "
+                f"({_fmt_pct(funnel['delivered_rate'])} of incoming) |",
+                f"| Skipped | {funnel['skipped']} "
+                f"({_fmt_pct(funnel['skipped_rate'])} of incoming) |",
+                f"| Skipped by reason | "
+                f"{json.dumps(funnel['skipped_by_reason'], sort_keys=True) if funnel['skipped_by_reason'] else '-'} |",
+                f"| llm_budget / queue_full / not_authorized skips | "
+                f"{funnel['llm_budget_skipped']} / {funnel['queue_full_skipped']} / "
+                f"{funnel['not_authorized_skipped']} |",
+                f"| Failed delivery / failed LLM | "
+                f"{funnel['failed_delivery']} / {funnel['failed_llm']} |",
+                f"| Pending max (peak queue depth) | "
+                f"{funnel['pending_max'] if funnel['pending_max'] is not None else '-'} |",
+                f"| Samples (lines / valid records) | "
+                f"{samples['lines']} / {samples['valid_records']} "
+                f"({'provided' if samples['provided'] else 'not provided'}) |",
             ]
         )
+        if summary["channel_events"]:
+            lines.append(
+                f"\n- Events: `{json.dumps(summary['channel_events'], sort_keys=True)}`"
+            )
     return "\n".join(lines)
 
 
@@ -451,8 +612,37 @@ def main(argv: list[str] | None = None) -> int:
         default="markdown",
         help="Output format.",
     )
+    parser.add_argument(
+        "--channel-samples",
+        type=Path,
+        default=None,
+        help=(
+            "Optional channel sample JSONL path. Only its line count and "
+            "valid JSON-object record count are reported; sample content "
+            "is never printed."
+        ),
+    )
     args = parser.parse_args(argv)
-    summary = summarize_lines(_iter_input_lines(args.logs))
+    # Stream the sample file line by line: reading it whole and splitting
+    # would break valid JSON records whose strings contain literal U+2028 /
+    # U+2029 characters (str.splitlines treats those as line breaks, file
+    # iteration does not). Only opening the sample file gets the friendly
+    # error below; reading the log inputs stays outside that guard so a
+    # missing log file can never be misreported as a sample-file problem.
+    with ExitStack() as stack:
+        sample_handle = None
+        if args.channel_samples is not None:
+            try:
+                sample_handle = stack.enter_context(
+                    args.channel_samples.open(encoding="utf-8", errors="replace")
+                )
+            except OSError:
+                parser.error(
+                    f"cannot read channel samples file: {args.channel_samples}"
+                )
+        summary = summarize_lines(
+            _iter_input_lines(args.logs), channel_sample_lines=sample_handle
+        )
     if args.format == "json":
         print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False))
     else:
