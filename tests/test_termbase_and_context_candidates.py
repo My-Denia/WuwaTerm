@@ -273,8 +273,12 @@ def test_established_renderings_speaker_quote_and_bracket_rules():
     # a name mentioned inside narrative prose keeps its rendering.
     assert extract_established_renderings("「站住」", '"Stop"') == ()
     assert extract_established_renderings("「快跑」", '"Run"') == ()
-    got = extract_established_renderings("他提到“锁暝”。", 'He mentioned "Suoming".')
-    assert ("锁暝", "Suoming") in got
+    got = extract_established_renderings("他提到“心之幻影”。", 'He mentioned "Simulacrum of the Heart".')
+    assert ("心之幻影", "Simulacrum of the Heart") in got
+    # Single-word ordinary quotes are dialogue, never established names.
+    assert extract_established_renderings("他喊“快跑”。", 'He shouted "Run".') == ()
+    # A sentence-shaped Latin side kills the whole-line bracket form.
+    assert extract_established_renderings("我叫锁暝（Suoming）", "My name is Lock (Suoming)") == ()
     # Latin-annotated bilingual names pair by the retained Latin side.
     got = extract_established_renderings(
         "we left Black Shores（黑海岸） at dawn.",

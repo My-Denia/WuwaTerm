@@ -53,9 +53,6 @@ _SPEAKER_LINE_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])?[ \t]*([^:\n：]{1,
 # name annotated with a pure-CJK name in parentheses. Mid-sentence CJK
 # left sides have no reliable word boundary (``欢迎锁暝（Suoming）！``)
 # and are never harvested.
-_WHOLE_LINE_BRACKET_RE = re.compile(
-    r"^[^（(，。；：、,.!?！？「『“”\"']{1,30}?[ \t]*[（(][^（）()，。；：、,.!?！？「『“”\"']{1,30}[）)]$"
-)
 _WHOLE_LINE_BRACKET_PARTS_RE = re.compile(
     r"^(?P<left>[^（(，。；：、,.!?！？「『“”\"']{1,30}?)[ \t]*[（(](?P<right>[^（）()，。；：、,.!?！？「『“”\"']{1,30})[）)]$"
 )
@@ -496,7 +493,36 @@ def extract_established_renderings(
                 return False
         return True
 
-    def _span_evidence(
+    _STRICT_TITLE_CONNECTORS = frozenset({"of", "the", "in", "on", "to", "for", "and"})
+
+    def _is_strict_latin_name(span: str, *, min_tokens: int = 1) -> bool:
+        """Strict Title Case proper-name shape for a Latin span.
+
+        Every content word is capitalized, no contractions, first/last
+        words are never function words or pronouns, and only small
+        connectors (of/the/in/on/to/for/and) may appear lowercase in the
+        middle. Single words like ``Suoming`` pass with ``min_tokens=1``;
+        quoted dialogue like ``Let's go`` or ``My name is Lock`` never do.
+        """
+        if any("\u4e00" <= ch <= "\u9fff" for ch in span):
+            return False
+        tokens = _LATIN_TOKEN_RE.findall(span)
+        if not min_tokens <= len(tokens) <= 6:
+            return False
+        for index, token in enumerate(tokens):
+            if "'" in token or "’" in token:
+                return False
+            folded = token.casefold()
+            if index in (0, len(tokens) - 1):
+                if not token[0].isupper() or folded in _ENGLISH_FUNCTION_WORDS:
+                    return False
+            elif folded in _STRICT_TITLE_CONNECTORS:
+                continue
+            elif not token[0].isupper() or folded in _ENGLISH_FUNCTION_WORDS:
+                return False
+        return True
+
+    def _span_base_clean(
         span: str, kind: str, line: str, start: int, end: int
     ) -> bool:
         if not span or any(ch in span for ch in "。！？.!?"):
@@ -513,14 +539,9 @@ def extract_established_renderings(
         speaker_match = _SPEAKER_LINE_RE.match(line)
         if speaker_match is not None and start >= speaker_match.start(2):
             return False
-        # Embedded in narrative prose: a CJK quoted span is a name mention
-        # (``他提到“锁暝”。``); a Latin span must be proper-name shaped
-        # (``He mentioned "Suoming".``), never dialogue (``"Let's go"``).
-        if any("\u4e00" <= ch <= "\u9fff" for ch in span):
-            return True
-        return _is_proper_latin_span(span)
+        return True
 
-    def _spans(line: str) -> list[str]:
+    def _spans(line: str) -> list[tuple[str, str]]:
         found = [
             (m.start(), m.end(), m.group(1).strip(), "book")
             for m in _BOOK_TITLE_RE.finditer(line)
@@ -532,22 +553,41 @@ def extract_established_renderings(
             for m in _ASCII_QUOTED_SPAN_RE.finditer(line)
         ]
         return [
-            span
+            (span, kind)
             for start, end, span, kind in sorted(found)
-            if _span_evidence(span, kind, line, start, end)
+            if _span_base_clean(span, kind, line, start, end)
         ]
 
     for src_line, tgt_line in aligned:
         src_spans = _spans(src_line)
         tgt_spans = _spans(tgt_line)
         if len(src_spans) == 1 and len(tgt_spans) == 1:
-            harvest(src_spans[0], tgt_spans[0])
+            (src_span, src_kind), (tgt_span, tgt_kind) = src_spans[0], tgt_spans[0]
+            # Pair-level evidence only: a 《》 title on either side, or an
+            # English side that is a >=2-word strict Title Case name.
+            # Single-word ordinary quotes ("Run", "Suoming") never pair.
+            if (
+                src_kind == "book"
+                or tgt_kind == "book"
+                or _is_strict_latin_name(src_span, min_tokens=2)
+                or _is_strict_latin_name(tgt_span, min_tokens=2)
+            ):
+                harvest(src_span, tgt_span)
 
     # Bracketed bilingual names, positively bounded forms only: a
     # whole-line standalone ``name（译名）`` on both sides (one side retained
     # verbatim anchors the pair), or a Latin proper name annotated with a
     # pure-CJK name. Mid-sentence CJK brackets are never harvested.
     bracket_line_indexes: set[int] = set()
+
+    def _whole_line_side_ok(token: str) -> bool:
+        if not token:
+            return False
+        latin_tokens = _LATIN_TOKEN_RE.findall(token)
+        if latin_tokens:
+            return _is_strict_latin_name(" ".join(latin_tokens))
+        # Pure CJK side: only a short standalone name, never a clause.
+        return 2 <= len(token) <= 6
 
     def _whole_line_bracket(line: str) -> tuple[str, str] | None:
         candidate = _LIST_MARKER_RE.sub("", line.strip())
@@ -556,13 +596,15 @@ def extract_established_renderings(
             return None
         left = match.group("left").strip()
         right = match.group("right").strip()
+        if not (_whole_line_side_ok(left) and _whole_line_side_ok(right)):
+            return None
         return (left, right) if left and right else None
 
     def _annotated_brackets(line: str) -> list[tuple[str, str]]:
         return [
             (m.group("latin"), m.group("cjk"))
             for m in _ANNOTATED_LATIN_BRACKET_RE.finditer(line)
-            if _is_proper_latin_span(m.group("latin"))
+            if _is_strict_latin_name(m.group("latin"))
         ]
 
     for line_index, (src_line, tgt_line) in enumerate(aligned):
