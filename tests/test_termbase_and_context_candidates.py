@@ -258,6 +258,10 @@ def test_established_renderings_speaker_quote_and_bracket_rules():
     assert all(source != "我叫锁暝" for source, _t in got)
     got = extract_established_renderings("锁暝（Suoming）", "Lock (Suoming)")
     assert got == (("锁暝", "Lock"),)
+    # Single-character standalone bracket names harvest normally, never via
+    # the whole-line title fallback.
+    got = extract_established_renderings("心（Hsin）", "Heart (Hsin)")
+    assert got == (("心", "Heart"),)
     # Punctuation-free dialogue quotes are speech, not established names.
     got = extract_established_renderings("“我们走”", "\"Let's go\"")
     assert got == ()

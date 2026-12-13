@@ -587,7 +587,7 @@ def extract_established_renderings(
         if latin_tokens:
             return _is_strict_latin_name(" ".join(latin_tokens))
         # Pure CJK side: only a short standalone name, never a clause.
-        return 2 <= len(token) <= 6
+        return 1 <= len(token) <= 6
 
     def _whole_line_bracket(line: str) -> tuple[str, str] | None:
         candidate = _LIST_MARKER_RE.sub("", line.strip())
@@ -607,11 +607,18 @@ def extract_established_renderings(
             if _is_strict_latin_name(m.group("latin"))
         ]
 
+    def _matches_whole_line_bracket(line: str) -> bool:
+        candidate = _LIST_MARKER_RE.sub("", line.strip())
+        return _WHOLE_LINE_BRACKET_PARTS_RE.match(candidate) is not None
+
     for line_index, (src_line, tgt_line) in enumerate(aligned):
+        # A rejected bracket line must never re-enter via the short-title
+        # fallback, so raw whole-line bracket shape alone marks the line.
+        if _matches_whole_line_bracket(src_line) or _matches_whole_line_bracket(tgt_line):
+            bracket_line_indexes.add(line_index)
         src_whole = _whole_line_bracket(src_line)
         tgt_whole = _whole_line_bracket(tgt_line)
         if src_whole is not None and tgt_whole is not None:
-            bracket_line_indexes.add(line_index)
             src_left, src_right = src_whole
             tgt_left, tgt_right = tgt_whole
             if src_left == tgt_left and src_right != tgt_right:
