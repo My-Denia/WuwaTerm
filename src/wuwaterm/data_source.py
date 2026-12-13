@@ -36,6 +36,7 @@ MAX_HTTP_REDIRECTS = 5
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_HASH_CHUNK_BYTES = 64 * 1024
 _GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?$")
 
 
@@ -255,23 +256,26 @@ def _default_raw_base_url_prefix(repo_url: str) -> str:
     return DEFAULT_RAW_BASE_URL_PREFIX
 
 
-def _write_bytes_atomic(target: Path, data: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
-    )
-    tmp_path = Path(tmp)
+def _sha256_file(path: Path) -> str:
+    """Hash a file in fixed-size blocks so large sources never load at once."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(_HASH_CHUNK_BYTES), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _validate_json_source_file(path: Path, rel_path: str) -> None:
+    """Fail closed on corrupt, truncated, non-UTF-8, or non-array JSON."""
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-        os.replace(tmp_path, target)
-    except BaseException:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
+        with path.open("r", encoding="utf-8") as handle:
+            parsed = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise DataSourceError(f"invalid JSON in {rel_path}: {exc}") from exc
+    if not isinstance(parsed, list):
+        raise DataSourceError(
+            f"expected JSON array in {rel_path}, got {type(parsed).__name__}"
+        )
 
 
 def _validate_profile_version(
@@ -345,7 +349,7 @@ def _inspect_http_source_dir(
             raise DataSourceError(f"missing HTTP source file: {target}")
         if not target.resolve(strict=False).is_relative_to(root_resolved):
             raise DataSourceError(f"source file escapes root directory: {rel_path!r}")
-        actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        actual_sha = _sha256_file(target)
         if actual_sha != expected_sha:
             raise DataSourceError(
                 f"HTTP source file digest mismatch for {rel_path}"
@@ -604,9 +608,44 @@ def fetch_pinned_source_http(
     staging_root_resolved = staging_dir.resolve(strict=False)
     stop_event = threading.Event()
 
+    def _stream_to_staging(
+        response: httpx.Response, rel_path: str
+    ) -> tuple[str, str]:
+        """Write one response to disk while hashing it and enforcing the ceiling."""
+        target_file = staging_dir / rel_path
+        if not target_file.resolve(strict=False).is_relative_to(staging_root_resolved):
+            raise DataSourceError(f"source file escapes staging directory: {rel_path!r}")
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target_file.name}.", suffix=".tmp", dir=target_file.parent
+        )
+        tmp_path = Path(tmp_name)
+        digest = hashlib.sha256()
+        received = 0
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                for chunk in response.iter_bytes():
+                    if stop_event.is_set():
+                        raise DataSourceError("fetch aborted due to earlier failure")
+                    received += len(chunk)
+                    if received > effective_max_file_bytes:
+                        raise DataSourceError(
+                            f"{rel_path} exceeds max file size "
+                            f"({effective_max_file_bytes} bytes)"
+                        )
+                    handle.write(chunk)
+                    digest.update(chunk)
+                handle.flush()
+            if rel_path.endswith(".json"):
+                _validate_json_source_file(tmp_path, rel_path)
+            os.replace(tmp_path, target_file)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return rel_path, digest.hexdigest()
+
     def _fetch_one(active_client: httpx.Client, rel_path: str) -> tuple[str, str]:
         current_url = f"{prefix}/{target_commit}/{rel_path}"
-        raw_bytes: bytes | None = None
         for hop in range(MAX_HTTP_REDIRECTS + 1):
             if stop_event.is_set():
                 raise DataSourceError("fetch aborted due to earlier failure")
@@ -638,48 +677,16 @@ def fetch_pinned_source_http(
                         )
                     content_length_raw = response.headers.get("content-length")
                     if content_length_raw is not None:
-                        try:
-                            declared = int(content_length_raw.strip())
-                        except ValueError:
-                            declared = -1
-                        if declared > effective_max_file_bytes:
+                        declared = content_length_raw.strip()
+                        if declared.isascii() and declared.isdigit() and int(declared) > effective_max_file_bytes:
                             raise DataSourceError(
                                 f"{rel_path} exceeds max file size "
                                 f"({declared} > {effective_max_file_bytes} bytes)"
                             )
-                    chunks = bytearray()
-                    for chunk in response.iter_bytes():
-                        if stop_event.is_set():
-                            raise DataSourceError("fetch aborted due to earlier failure")
-                        if len(chunks) + len(chunk) > effective_max_file_bytes:
-                            raise DataSourceError(
-                                f"{rel_path} exceeds max file size "
-                                f"({effective_max_file_bytes} bytes)"
-                            )
-                        chunks.extend(chunk)
-                    raw_bytes = bytes(chunks)
-                    break
+                    return _stream_to_staging(response, rel_path)
             except httpx.HTTPError as exc:
                 raise DataSourceError(f"HTTP error fetching {rel_path}: {exc}") from exc
-        if raw_bytes is None:
-            raise DataSourceError(f"failed to fetch {rel_path}")
-
-        if rel_path.endswith(".json"):
-            try:
-                parsed = json.loads(raw_bytes.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise DataSourceError(
-                    f"invalid JSON in {rel_path}: {exc}"
-                ) from exc
-            if not isinstance(parsed, list):
-                raise DataSourceError(
-                    f"expected JSON array in {rel_path}, got {type(parsed).__name__}"
-                )
-        target_file = staging_dir / rel_path
-        if not target_file.resolve(strict=False).is_relative_to(staging_root_resolved):
-            raise DataSourceError(f"source file escapes staging directory: {rel_path!r}")
-        _write_bytes_atomic(target_file, raw_bytes)
-        return rel_path, hashlib.sha256(raw_bytes).hexdigest()
+        raise DataSourceError(f"failed to fetch {rel_path}")
 
     try:
         own_client = client is None
@@ -737,7 +744,9 @@ def fetch_pinned_source_http(
             json.dumps(metadata_payload, ensure_ascii=False, indent=2, sort_keys=True)
             + "\n"
         ).encode("utf-8")
-        _write_bytes_atomic(staging_dir / HTTP_SOURCE_METADATA_FILENAME, metadata_bytes)
+        # The staging tree is private and only promoted after the provenance gate
+        # below, so the metadata needs no second atomic write.
+        (staging_dir / HTTP_SOURCE_METADATA_FILENAME).write_bytes(metadata_bytes)
 
         # Validate the complete staged tree with the exact same provenance gate
         # that database builders enforce before publishing to dest_dir.
