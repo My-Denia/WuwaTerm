@@ -65,12 +65,11 @@ def test_core_version_bump_ahead_of_snapshot_is_allowed_when_openapi_matches(
 ) -> None:
     """Release prep bumps pyproject.toml + openapi.json before products.json is tagged."""
     root = _copy_manifest_inputs(tmp_path)
-    recorded = _recorded_core_version(root)
-    next_version = _bump_patch(recorded, 1)
 
     pyproject_path = root / "pyproject.toml"
     pyproject_text = pyproject_path.read_text(encoding="utf-8")
     current_pkg_ver = tomllib.loads(pyproject_text)["project"]["version"]
+    next_version = _bump_patch(current_pkg_ver, 1)
     pyproject_path.write_text(
         pyproject_text.replace(
             f'version = "{current_pkg_ver}"', f'version = "{next_version}"', 1
@@ -120,12 +119,11 @@ def test_core_version_regression_below_snapshot_is_rejected(tmp_path: Path) -> N
 
 def test_pyproject_and_openapi_mismatch_is_rejected(tmp_path: Path) -> None:
     root = _copy_manifest_inputs(tmp_path)
-    recorded = _recorded_core_version(root)
-    next_version = _bump_patch(recorded, 1)
 
     pyproject_path = root / "pyproject.toml"
     pyproject_text = pyproject_path.read_text(encoding="utf-8")
     current_pkg_ver = tomllib.loads(pyproject_text)["project"]["version"]
+    next_version = _bump_patch(current_pkg_ver, 1)
     pyproject_path.write_text(
         pyproject_text.replace(
             f'version = "{current_pkg_ver}"', f'version = "{next_version}"', 1
