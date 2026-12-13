@@ -329,6 +329,37 @@ def test_established_renderings_annotated_bracket_connectors():
         "我们 visited Black Shores（黑海岸）。",
     )
     assert got == (("Black Shores", "黑海岸"),)
+    # A sentence-initial capitalized function word bridged by a lowercase
+    # connector must not make the whole captured name fail validation.
+    got = extract_established_renderings(
+        "In the Black Shores, we met.",
+        "In the Black Shores（黑海岸）, we met.",
+    )
+    assert got == (("Black Shores", "黑海岸"),)
+    got = extract_established_renderings(
+        "From the Black Shores we came.",
+        "From the Black Shores（黑海岸） we came.",
+    )
+    assert got == (("Black Shores", "黑海岸"),)
+    got = extract_established_renderings(
+        "The City of Echoes fell silent.",
+        "The City of Echoes（回音城） fell silent.",
+    )
+    assert got == (("City of Echoes", "回音城"),)
+    got = extract_established_renderings(
+        "In the City of Echoes, we met.",
+        "In the City of Echoes（回音城）, we met.",
+    )
+    assert got == (("City of Echoes", "回音城"),)
+    # Partial or trailing connectors are not names.
+    assert extract_established_renderings(
+        "we went to City office.",
+        "我们去了 City office（办公室）。",
+    ) == ()
+    assert extract_established_renderings(
+        "we went to City of.",
+        "我们去了 City of（某地）。",
+    ) == ()
 
 
 def test_extract_document_anchor_carries_established_renderings():
