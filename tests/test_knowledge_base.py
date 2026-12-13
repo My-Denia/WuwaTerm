@@ -2118,12 +2118,11 @@ def test_prose_translation_admits_real_multiword_and_cjk_partial_hits(tmp_path: 
         matched_source_spans=(_span_of(phantom_line, "Phantom"), _span_of(phantom_line, "Smolder")),
         matched_probe_count=2,
     )
-    assert [
-        c.entity_id
-        for c in prepare_prompt_domain_knowledge_candidates(
-            phantom_line, [smolder_cand], locked_surfaces=("Phantom",)
-        )
-    ] == ["echo:smolder"]
+    # The retrieval path above admits the partial hit; the translation-prompt
+    # gate is exact-only, so this partial_surface candidate is not injected.
+    assert prepare_prompt_domain_knowledge_candidates(
+        phantom_line, [smolder_cand], locked_surfaces=("Phantom",)
+    ) == ()
 
 
 def test_prose_translation_rejects_single_capitalized_and_lowercase_partial_noise(tmp_path: Path):
@@ -2195,13 +2194,21 @@ def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
             "Tacet": {"term:850072", "term:850078"},
             "深塔": {"area:1301"},
         }
+        # Exact surface/alias evidence survives the translation-prompt gate; a
+        # short partial query keeps its retrieval hits but is not injected.
+        expected_prompt = {
+            "Rejuv": set(),
+            "Rejuvenating": set(),
+            "Tacet": set(),
+            "深塔": {"area:1301"},
+        }
         for query_text, expected_ids in expected.items():
             lookup_hits = reader.query_with_evidence(query_text)
             prose_path_hits = reader.query(query_text, prose_translation=True)
             assert {h.entity_id for h in lookup_hits} == expected_ids, query_text
             assert {c.entity_id for c in prose_path_hits} == expected_ids, query_text
             re_gated = prepare_prompt_domain_knowledge_candidates(query_text, prose_path_hits)
-            assert {c.entity_id for c in re_gated} == expected_ids, query_text
+            assert {c.entity_id for c in re_gated} == expected_prompt[query_text], query_text
 
 
 def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
@@ -2853,3 +2860,41 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         service.close()
     if baseline_handles >= 0:
         assert open_kb_handles() == baseline_handles
+
+
+def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_tiers():
+    """The translation prompt admits exact surface/alias evidence; /v1 query keeps every tier."""
+    from wuwaterm.domain_knowledge import evaluate_knowledge_admission
+
+    text = "岁光与相邻BUFF出现在今州。"
+    exact = _cand(
+        "resonator:1311", "岁光", zh="岁光", en="Jué",
+        matched_source_spans=((0, 2),),
+    )
+    partial_noise = _cand(
+        "term:adjacent_buff", "相邻BUFF", zh="相邻BUFF", en="Adjacent BUFF", entity_type="term",
+        evidence_tier="partial_surface", matched_source_spans=((3, 9),),
+        matched_char_len=4, matched_probe_count=1, surface_coverage=0.6,
+    )
+    graph_noise = _cand(
+        "area:1", "今州", zh="今州", en="Jinzhou", entity_type="area",
+        evidence_tier="graph_neighbor", graph_anchor_count=1,
+        matched_source_spans=((12, 14),),
+    )
+    candidates = [exact, partial_noise, graph_noise]
+
+    query_path = evaluate_knowledge_admission(text, candidates)
+    assert {c.entity_id for c in query_path.candidates} == {
+        "resonator:1311", "term:adjacent_buff", "area:1",
+    }
+
+    prompt_path = evaluate_knowledge_admission(text, candidates, prompt_injection=True)
+    assert {c.entity_id for c in prompt_path.candidates} == {"resonator:1311"}
+
+    # The no-text fallback inside the render-time gate follows the same rule.
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+
+    assert prepare_prompt_domain_knowledge_candidates("", [partial_noise, graph_noise]) == ()
+    assert [
+        c.entity_id for c in prepare_prompt_domain_knowledge_candidates("", [exact])
+    ] == ["resonator:1311"]

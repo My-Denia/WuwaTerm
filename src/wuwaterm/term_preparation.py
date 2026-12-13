@@ -64,6 +64,9 @@ _SCOPED_REASONS = frozenset(
 )
 _PARAGRAPH_SPLIT_RE = re.compile(r"\n[^\S\n]*\n")
 _OPAQUE_PLACEHOLDER_RE = re.compile(r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__")
+# One inline markup tag or template field on a single line. A snippet that
+# starts or ends inside one is not context, it is half a token.
+_INLINE_MARKUP_RE = re.compile(r"<[^<>\n]{0,120}>|\{[^{}\n]{1,64}\}")
 SCOPED_SNIPPET_RADIUS = 6
 SCOPED_ALL_OCCURRENCES_THRESHOLD = 4
 
@@ -476,6 +479,24 @@ def validated_reference_ranges(
     return payload
 
 
+def _snap_out_of_markup(
+    text: str, pos: int, *, forward: bool, lower_bound: int, upper_bound: int
+) -> int:
+    """Move a snippet edge out of an inline tag or template field.
+
+    A radius cut that lands inside ``<color=#FFD700>`` or ``{0}`` hands the
+    model half a token, which it then tends to "clean up" by dropping the tag
+    from its answer. Snapping to the token edge on the same side keeps the
+    snippet markup-balanced.
+    """
+    for match in _INLINE_MARKUP_RE.finditer(text, lower_bound, upper_bound):
+        if match.start() >= pos:
+            break
+        if match.start() < pos < match.end():
+            return match.end() if forward else match.start()
+    return pos
+
+
 def _local_context_snippet(
     text: str,
     start: int,
@@ -508,6 +529,12 @@ def _local_context_snippet(
 
     lo = left_bound if radius is None else max(left_bound, start - radius)
     hi = right_bound if radius is None else min(right_bound, end + radius)
+    lo = _snap_out_of_markup(
+        text, lo, forward=False, lower_bound=left_bound, upper_bound=right_bound
+    )
+    hi = _snap_out_of_markup(
+        text, hi, forward=True, lower_bound=left_bound, upper_bound=right_bound
+    )
     left = text[lo:start].replace("\n", " ")
     right = text[end:hi].replace("\n", " ")
     return f"{left}「{text[start:end]}」{right}".strip()
@@ -636,6 +663,10 @@ def format_scoped_reference_lines(
     lines: list[str] = []
     for ref in scoped_refs:
         target = ref.zh if to_chinese else ref.en
+        if not target or target == ref.source:
+            # An identity pair carries no guidance; rendering it as
+            # ``Changli = Changli`` only spends prompt budget.
+            continue
         admitted_spans = sorted(
             {
                 (occ.model_start, occ.model_end)
