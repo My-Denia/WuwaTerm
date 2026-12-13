@@ -12,9 +12,15 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.22.0` (changes and
-  upgrade guidance in the `## 0.22.0` section of `CHANGELOG.md`). Its
-  predecessor is `v0.21.0`, which extends paragraph regrouping to plain
+  published tag. The latest published Core release is `v0.23.0` (changes and
+  upgrade guidance in the `## 0.23.0` section of `CHANGELOG.md`). Its
+  predecessor is `v0.22.0`, which maps review-v2 term mentions across
+  blank-line-only paragraph differences, pins ten official TextMap labels,
+  restores the shared Rust text kernel, enables the knowledge database by
+  default and ships one abi3 native wheel per platform (#468, #470, #471,
+  #473–#491); upgrading from `v0.21.0` needs a full update unless both
+  databases already carry #471. Its predecessor is
+  `v0.21.0`, which extends paragraph regrouping to plain
   translation without a context and to the protected (HTML) path, keeps
   paragraph blank lines in plain translation, removes the dead synchronous
   translation path, records Telegram `0.10.0`, moves the installer defaults
@@ -279,7 +285,7 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.22.0` and its published asset hashes are recorded
+  target-version file. Core `0.23.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
