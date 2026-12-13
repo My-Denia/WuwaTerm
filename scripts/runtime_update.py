@@ -707,12 +707,18 @@ def _assert_container_kb_env_binding(service: str, journal: dict[str, Any]) -> N
     for entry in entries:
         if entry.startswith("WUWATERM_API_KNOWLEDGE_DB_PATH="):
             observed_raw = entry.split("=", 1)[1].strip()
+    observed_disabled = observed_raw is not None and observed_raw.strip().lower() in (
+        "",
+        "off",
+        "none",
+        "disabled",
+    )
     kb_info = journal.get("knowledge_db")
     if not (kb_info is not None and kb_info["active"]):
-        if observed_raw:
+        if observed_raw and not observed_disabled:
             raise RuntimeUpdateError("knowledge_database_env_mismatch")
         return
-    if not observed_raw:
+    if not observed_raw or observed_disabled:
         raise RuntimeUpdateError("knowledge_database_env_mismatch")
     try:
         observed_relpath = normalize_kb_env_path(observed_raw)

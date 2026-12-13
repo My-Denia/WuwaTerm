@@ -39,7 +39,7 @@ services:
     mem_reservation: 96m
     oom_score_adj: -500
     network_mode: host
-    # Optional companion read-only knowledge.db (WUWATERM_API_KNOWLEDGE_DB_PATH)
+    # Companion read-only knowledge.db (enabled by default; WUWATERM_API_KNOWLEDGE_DB_PATH)
     # is loaded directly from this env_file; do not add an empty-default entry
     # under `environment:`, which overrides env_file during compose upgrades.
     env_file:

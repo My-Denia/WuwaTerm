@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import re
 import pathlib
+import select
 import shutil
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -176,6 +179,9 @@ def run_setup(root: pathlib.Path, *args: str, env: dict[str, str] | None = None)
         [str(root / "deploy" / "setup.sh"), *args],
         cwd=root,
         env=base,
+        # Hermetic stdin: a pipe/file, never the developer's terminal, so
+        # the wizard's tty check stays off unless a test allocates a pty.
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=False,
@@ -281,6 +287,7 @@ def test_help_lists_the_three_surfaces_and_changes_nothing(install_root):
     assert "Core HTTP API only" in result.stdout
     assert "--with-telegram" in result.stdout
     assert "--with-web" in result.stdout
+    assert "--non-interactive" in result.stdout
     assert not (install_root / "data").exists()
     assert docker_log(install_root) == ""
 
@@ -313,6 +320,13 @@ def test_default_install_builds_data_and_never_starts_the_bot(install_root):
     assert not re.search(r"up -d --no-build wuwaterm$", log, re.MULTILINE)
     assert "run --rm wuwaterm-builder refresh-data" in log
     assert "device issue --name setup --scopes translate,meta" in log
+    # No knowledge line in .env: the companion database is on by default.
+    assert (install_root / "data" / "knowledge.db").is_file()
+    assert "wuwaterm-builder build-kb --atomic" in log
+    assert "wuwaterm-builder verify-kb" in log
+    assert "knowledge database ready (data/knowledge.db)" in result.stdout
+    assert "self-check: dictionary lookup answered offline" in result.stdout
+    assert "$(cat state-api/first-device.token)" in result.stdout
     assert "setup: done." in result.stdout
 
 
@@ -343,6 +357,117 @@ def test_missing_model_configuration_is_refused_before_docker_work(install_root)
     assert "WUWATERM_OPENAI_API_KEY is empty" in result.stderr
     assert not (install_root / "data" / "terms.db").exists()
     assert docker_log(install_root).strip() == "docker compose version"
+
+
+def test_non_interactive_flag_keeps_missing_model_fail_closed(install_root):
+    # stdin is a real PTY here, so only the flag itself (not the tty check
+    # and not DEVNULL stdin) can keep the wizard from prompting.
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n",
+        encoding="utf-8",
+    )
+
+    returncode, text = _drive_wizard(install_root, [], "--non-interactive")
+
+    assert returncode == 1
+    assert "WUWATERM_OPENAI_BASE_URL is empty" in text
+    assert "choice [1]:" not in text
+    assert not (install_root / "data" / "terms.db").exists()
+    assert docker_log(install_root).strip() == "docker compose version"
+
+
+def _drive_wizard(root: pathlib.Path, steps: list[tuple[bytes, bytes]], *args: str) -> tuple[int, str]:
+    """Run setup.sh with stdin/stdout on a pty and answer each wizard prompt."""
+    master, slave = pty.openpty()
+    env = {
+        "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
+        "STUB_ROOT": str(root),
+        "STUB_DOCKER_LOG": str(root / "docker.log"),
+        "STUB_CURL_LOG": str(root / "curl.log"),
+        "HOME": str(root),
+    }
+    proc = subprocess.Popen(
+        [str(root / "deploy" / "setup.sh"), *args],
+        cwd=root,
+        env=env,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+    )
+    os.close(slave)
+    output = b""
+    step = 0
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                try:
+                    while True:
+                        chunk = os.read(master, 4096)
+                        if not chunk:
+                            break
+                        output += chunk
+                except OSError:
+                    pass
+                break
+            ready, _, _ = select.select([master], [], [], 0.2)
+            if master in ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    output += chunk
+            if step < len(steps) and steps[step][0] in output:
+                os.write(master, steps[step][1])
+                step += 1
+        else:
+            proc.kill()
+            raise AssertionError(f"wizard drive timed out; output tail: {output[-2000:]!r}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        os.close(master)
+    return proc.wait(timeout=5), output.decode(errors="replace")
+
+
+def test_interactive_wizard_deepseek_preset_writes_key_hidden(install_root):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    secret = "wizard-test-secret-123"
+    returncode, text = _drive_wizard(
+        install_root,
+        [(b"choice [1]:", b"1\n"), (b"(input hidden)", f"{secret}\n".encode())],
+    )
+
+    assert returncode == 0, text[-2000:]
+    assert secret not in text
+    values = env_values(install_root / ".env")
+    assert values["WUWATERM_OPENAI_BASE_URL"] == "https://api.deepseek.com/v1"
+    assert values["WUWATERM_OPENAI_API_KEY"] == secret
+    assert values["WUWATERM_OPENAI_MODEL"] == "deepseek-chat"
+    assert mode_of(install_root / ".env") == 0o600
+    assert (install_root / "data" / "terms.db").exists()
+
+
+def test_interactive_wizard_dictionary_only_choice_skips_model(install_root):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    returncode, text = _drive_wizard(install_root, [(b"choice [1]:", b"4\n")])
+
+    assert returncode == 0, text[-2000:]
+    assert "continuing without a model" in text
+    assert "no model is configured" in text
+    values = env_values(install_root / ".env")
+    assert values["WUWATERM_OPENAI_API_KEY"] == ""
+    assert (install_root / "data" / "terms.db").exists()
 
 
 def product_checkout(root: pathlib.Path) -> pathlib.Path:
@@ -972,10 +1097,11 @@ def _seed_kb(
 
 
 @pytest.mark.parametrize("kb_env_line", [
-    "", "#WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n",
     "WUWATERM_API_KNOWLEDGE_DB_PATH=\n", "WUWATERM_API_KNOWLEDGE_DB_PATH= # explicitly disabled\n",
+    "WUWATERM_API_KNOWLEDGE_DB_PATH=off\n", "WUWATERM_API_KNOWLEDGE_DB_PATH=OFF\n",
+    "WUWATERM_API_KNOWLEDGE_DB_PATH=None\n", "WUWATERM_API_KNOWLEDGE_DB_PATH=disabled\n",
 ])
-def test_unconfigured_or_empty_knowledge_path_skips_kb_even_with_leftover_file(install_root, kb_env_line):
+def test_disabled_knowledge_path_skips_kb_even_with_leftover_file(install_root, kb_env_line):
     data = _seed_kb(install_root, kb_env=kb_env_line, kb_bytes=b"leftover-kb")
     result = run_setup(install_root, env={"STUB_KB_EXISTING_VERIFY_FAIL": "1"})
     assert result.returncode == 0, result.stderr
@@ -983,7 +1109,32 @@ def test_unconfigured_or_empty_knowledge_path_skips_kb_even_with_leftover_file(i
     assert all(tok not in log for tok in ("wuwaterm-builder", "refresh-data", "build-kb", "verify-kb", "verify_knowledge_db.py"))
     assert sum("pull wuwaterm-api" in line for line in log.splitlines()) == 1
     assert (data / "knowledge.db").read_text(encoding="utf-8") == "leftover-kb"
-    assert "knowledge:    data/knowledge.db present (" in result.stdout and "not configured)" in result.stdout
+    assert "knowledge:    data/knowledge.db present (" in result.stdout and "disabled)" in result.stdout
+    assert "knowledge database disabled in .env" in result.stdout
+
+
+@pytest.mark.parametrize("kb_env_line", [
+    "", "#WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n",
+])
+def test_unset_knowledge_path_defaults_to_data_knowledge_db(install_root, kb_env_line):
+    data = _seed_kb(install_root, kb_env=kb_env_line, upstream=True)
+    result = run_setup(install_root)
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    assert "wuwaterm-builder build-kb --atomic" in log
+    assert "wuwaterm-builder verify-kb" in log
+    assert (data / "knowledge.db").read_text(encoding="utf-8").strip() == "built-kb"
+    assert "knowledge:    data/knowledge.db present (" in result.stdout and "configured)" in result.stdout
+
+
+def test_unset_knowledge_path_reuses_verified_existing_file(install_root):
+    data = _seed_kb(install_root, kb_env="", kb_bytes=b"verified-kb")
+    result = run_setup(install_root)
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    assert "run --rm -T --no-deps --entrypoint python wuwaterm-api scripts/verify_knowledge_db.py /app/data/knowledge.db --terms-db /app/data/terms.db --require-source-commit" in log
+    assert "build-kb" not in log and "wuwaterm-builder" not in log
+    assert (data / "knowledge.db").read_text(encoding="utf-8") == "verified-kb"
 
 
 def test_configured_knowledge_path_builds_and_verifies_on_first_install(install_root):
@@ -1114,7 +1265,7 @@ def test_symlink_knowledge_path_fails_closed_before_docker_work(install_root):
     assert "wuwaterm-builder" not in docker_log(install_root) and "up -d" not in docker_log(install_root)
 
 
-def test_symlinked_env_preserves_single_db_baseline_and_rejects_configured_kb(install_root):
+def test_symlinked_env_fails_closed_for_default_and_configured_kb(install_root):
     real_env = install_root / ".env.target"
     real_env.write_text(
         "WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1\n"
@@ -1124,6 +1275,16 @@ def test_symlinked_env_preserves_single_db_baseline_and_rejects_configured_kb(in
     (install_root / ".env").symlink_to(real_env)
     (install_root / "data").mkdir()
     (install_root / "data" / "terms.db").write_text("existing-terms", encoding="utf-8")
+    # Unset now means the knowledge database is enabled, so a symlinked
+    # .env fails closed exactly like an explicitly configured path did.
+    refused_default = run_setup(install_root)
+    assert refused_default.returncode == 1 and ".env must not be a symlink" in refused_default.stderr
+    assert "wuwaterm-builder" not in docker_log(install_root) and "up -d" not in docker_log(install_root)
+
+    # An explicit opt-out keeps a symlinked .env on the single-database path.
+    (install_root / "docker.log").unlink()
+    with real_env.open("a", encoding="utf-8") as handle:
+        handle.write("WUWATERM_API_KNOWLEDGE_DB_PATH=off\n")
     assert run_setup(install_root).returncode == 0 and "wuwaterm-builder" not in docker_log(install_root)
 
     (install_root / "docker.log").unlink()

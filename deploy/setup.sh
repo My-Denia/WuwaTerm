@@ -41,6 +41,8 @@ build_local=0
 image_tag=${WUWATERM_IMAGE_TAG:-}
 mode=install
 check_strict=0
+non_interactive=0
+llm_skipped=0
 api_image_ready=0
 
 usage() {
@@ -104,6 +106,9 @@ add any combination of client surfaces.
                         --with-windows). Each client gets its own device token
                         and state directory while sharing wuwaterm-api and
                         data/terms.db.
+  --non-interactive     Never prompt for missing values: an empty required
+                        .env setting fails closed at once. This is also the
+                        behaviour whenever stdin is not a terminal.
   --build-local         Build the runtime images from this checkout instead of
                         pulling the official images.
   --image-tag TAG       Official image tag to pull. Default: v<declared version>.
@@ -115,13 +120,14 @@ add any combination of client surfaces.
 
 Environment: WUWATERM_IMAGE_TAG is honoured; WUWATERM_WEB_NODE_IMAGE overrides
 the Node image used to run a Web package (default node:24-alpine).
-WUWATERM_API_KNOWLEDGE_DB_PATH (optional, e.g. /app/data/knowledge.db under
-Compose) enables a companion read-only entity knowledge database bound to
-data/terms.db's revision. When set in .env, setup.sh verifies an existing file
-against data/terms.db or builds, verifies, and atomically installs it; when
-unset or empty, single-DB behaviour is unchanged. Missing or revision-mismatched
-knowledge.db at API runtime degrades safely to dictionary-only mode without
-blocking wuwaterm-api startup.
+WUWATERM_API_KNOWLEDGE_DB_PATH enables a companion read-only entity knowledge
+database bound to data/terms.db's revision. It is on by default: when the
+variable is unset, setup.sh uses data/knowledge.db, verifies an existing file
+against data/terms.db or builds, verifies, and atomically installs it. Set it
+to off, none or disabled (or leave it explicitly empty) to keep the previous
+single-database behaviour an existing .env may already have chosen. Missing or
+revision-mismatched knowledge.db at API runtime degrades safely to
+dictionary-only mode without blocking wuwaterm-api startup.
 WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
 (default: the tag contracts/products.json of this checkout records, v0.10.0 here;
 the script's own constant when that file is absent).
@@ -176,6 +182,7 @@ while [ "$#" -gt 0 ]; do
             with_web=1
             with_telegram=1
             with_windows=1 ;;
+        --non-interactive) non_interactive=1 ;;
         --build-local) build_local=1 ;;
         --image-tag)
             need_value "$@"; image_tag=$2; shift ;;
@@ -330,23 +337,29 @@ env_kb_raw_value() {
 
 # Resolve and validate WUWATERM_API_KNOWLEDGE_DB_PATH from .env.
 # Sets kb_configured (0/1), kb_relpath (data/<rel>), kb_host_path, kb_path_error.
-# Returns 0 when disabled or valid, 1 when configured to an invalid/unsafe path.
-# Unset or explicit empty values leave single-DB behaviour untouched even if a
-# leftover data/knowledge.db exists on disk.
+# Returns 0 when disabled or valid, 1 when enabled with an invalid/unsafe path.
+# An unset variable (absent or commented out) defaults to the companion file
+# at data/knowledge.db. An explicitly empty value, or off/none/disabled in any
+# case, disables the knowledge database even if a leftover data/knowledge.db
+# exists on disk, preserving the choice an existing .env may already carry.
 resolve_knowledge_db_path() {
     kb_configured=0
     kb_relpath=
     kb_host_path=
     kb_path_error=
     if ! kb_raw=$(env_kb_raw_value); then
-        return 0
+        kb_raw="/app/data/knowledge.db"
     fi
     if [ -z "$kb_raw" ]; then
         return 0
     fi
+    kb_raw_lower=$(printf '%s' "$kb_raw" | tr '[:upper:]' '[:lower:]')
+    case "$kb_raw_lower" in
+        off|none|disabled) return 0 ;;
+    esac
     kb_configured=1
     if [ -L "$code_root/.env" ]; then
-        kb_path_error=".env must not be a symlink when WUWATERM_API_KNOWLEDGE_DB_PATH is configured"
+        kb_path_error=".env must not be a symlink when the knowledge database is enabled; set WUWATERM_API_KNOWLEDGE_DB_PATH=off to disable it"
         return 1
     fi
     case "$kb_raw" in
@@ -428,12 +441,138 @@ resolve_knowledge_db_path() {
     return 0
 }
 
+# Read the model API key with terminal echo off, so it cannot land in the
+# scrollback or a captured log. Echo is disabled before the prompt prints,
+# and the key is validated and written by the caller - never echoed here.
+read_secret_key() {
+    stty -echo 2>/dev/null || true
+    trap 'stty echo 2>/dev/null || true; printf "\n"; exit 130' INT TERM HUP
+    printf 'setup: API key (input hidden): '
+    wizard_key_rc=0
+    IFS= read -r wizard_key || wizard_key_rc=$?
+    trap - INT TERM HUP
+    stty echo 2>/dev/null || true
+    printf '\n'
+    if [ "$wizard_key_rc" -ne 0 ]; then
+        fail "model setup was interrupted while reading the API key; edit $code_root/.env yourself and re-run setup (nothing was written)"
+    fi
+}
+
+wizard_read_line() {
+    printf 'setup: %s' "$1"
+    IFS= read -r wizard_line || fail "model setup was interrupted; edit $code_root/.env yourself and re-run setup (nothing was written)"
+}
+
+# First-run wizard for the three model settings. Only ever called from an
+# interactive terminal; the key is written into the mode-0600 .env in a
+# single atomic mktemp replace, and never printed. A symlinked .env is
+# refused up front so that replace can never follow or swap through a link.
+prompt_llm_wizard() {
+    if [ -L "$code_root/.env" ]; then
+        fail ".env must not be a symlink while the wizard writes model settings into it; use a regular .env file (mode 0600) instead"
+    fi
+    printf 'setup: model settings are empty in .env; sentence translation needs an OpenAI-compatible model.\n'
+    printf 'setup:   1) DeepSeek (recommended) - https://api.deepseek.com/v1, model deepseek-chat\n'
+    printf 'setup:   2) OpenAI - https://api.openai.com/v1\n'
+    printf 'setup:   3) Custom OpenAI-compatible endpoint\n'
+    printf 'setup:   4) No model yet - dictionary lookup and review only\n'
+    wizard_choice=
+    while :; do
+        printf 'setup: choice [1]: '
+        IFS= read -r wizard_choice || fail "model setup was interrupted; edit $code_root/.env yourself and re-run setup (nothing was written)"
+        [ -n "$wizard_choice" ] || wizard_choice=1
+        case "$wizard_choice" in
+            1|2|3|4) break ;;
+            *)
+                printf 'setup: please enter 1, 2, 3 or 4.\n' >&2
+                wizard_choice= ;;
+        esac
+    done
+    if [ "$wizard_choice" = 4 ]; then
+        llm_skipped=1
+        printf 'setup: continuing without a model; exact lookup and review work, sentence translation will report llm_unavailable.\n'
+        return 0
+    fi
+    case "$wizard_choice" in
+        1)
+            wizard_url='https://api.deepseek.com/v1'
+            wizard_model='deepseek-chat' ;;
+        2)
+            wizard_url='https://api.openai.com/v1'
+            wizard_read_line 'OpenAI model [gpt-4o-mini]: '
+            wizard_model=${wizard_line:-gpt-4o-mini} ;;
+        3)
+            wizard_read_line 'Base URL (for example https://provider.example/v1): '
+            wizard_url=$wizard_line
+            wizard_read_line 'Model name: '
+            wizard_model=$wizard_line ;;
+    esac
+    case "$wizard_url" in
+        ''|*[[:space:]]*|*[[:cntrl:]]*)
+            fail "the base URL is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
+    esac
+    case "$wizard_model" in
+        ''|*[[:space:]]*|*[[:cntrl:]]*)
+            fail "the model name is empty or invalid; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
+    esac
+    read_secret_key
+    case "$wizard_key" in
+        ''|*[[:space:]]*|*[[:cntrl:]]*)
+            fail "the API key is empty or contains whitespace or control characters; edit $code_root/.env yourself and re-run setup (nothing was written)" ;;
+    esac
+    wizard_tmp=$(mktemp "$code_root/.env.wizard.XXXXXX") \
+        || fail "could not create a temporary file beside $code_root/.env; nothing was written"
+    if ! (umask 077
+        WUWATERM_WIZARD_URL="$wizard_url" WUWATERM_WIZARD_KEY="$wizard_key" WUWATERM_WIZARD_MODEL="$wizard_model" awk '
+            BEGIN {
+                replaced_url = replaced_key = replaced_model = 0
+                url_key = "WUWATERM_OPENAI_BASE_URL"; url_val = ENVIRON["WUWATERM_WIZARD_URL"]
+                api_key = "WUWATERM_OPENAI_API_KEY"; api_val = ENVIRON["WUWATERM_WIZARD_KEY"]
+                model_key = "WUWATERM_OPENAI_MODEL"; model_val = ENVIRON["WUWATERM_WIZARD_MODEL"]
+                url_pat = "^[[:space:]]*" url_key "[[:space:]]*="
+                key_pat = "^[[:space:]]*" api_key "[[:space:]]*="
+                model_pat = "^[[:space:]]*" model_key "[[:space:]]*="
+            }
+            $0 ~ url_pat { if (!replaced_url) { print url_key "=" url_val; replaced_url = 1 } next }
+            $0 ~ key_pat { if (!replaced_key) { print api_key "=" api_val; replaced_key = 1 } next }
+            $0 ~ model_pat { if (!replaced_model) { print model_key "=" model_val; replaced_model = 1 } next }
+            { print }
+            END {
+                if (!replaced_url) print url_key "=" url_val
+                if (!replaced_key) print api_key "=" api_val
+                if (!replaced_model) print model_key "=" model_val
+            }
+        ' "$code_root/.env" >"$wizard_tmp"); then
+        rm -f "$wizard_tmp"
+        fail "could not prepare updated $code_root/.env; nothing was written"
+    fi
+    chmod 600 "$wizard_tmp"
+    mv -f "$wizard_tmp" "$code_root/.env" || { rm -f "$wizard_tmp"; fail "could not write $code_root/.env"; }
+    chmod 600 "$code_root/.env"
+    printf 'setup: model settings written to .env (mode 0600); the API key was not printed.\n'
+}
+
 validate_config() {
     # Sentence translation is the product; exact lookup alone needs no model,
     # but a configuration that cannot translate is not a finished install.
-    require_env WUWATERM_OPENAI_BASE_URL
-    require_env WUWATERM_OPENAI_API_KEY
-    require_env WUWATERM_OPENAI_MODEL
+    # In an interactive terminal a first-time operator may fill the three
+    # model settings through the wizard above, or explicitly choose
+    # dictionary-only mode there. Without a terminal, or with
+    # --non-interactive, empty settings fail closed at once (the require_env
+    # calls below) instead of waiting on input nobody will type.
+    vc_llm_base=$(env_value WUWATERM_OPENAI_BASE_URL || true)
+    vc_llm_key=$(env_value WUWATERM_OPENAI_API_KEY || true)
+    vc_llm_model=$(env_value WUWATERM_OPENAI_MODEL || true)
+    if [ -z "$vc_llm_base" ] || [ -z "$vc_llm_key" ] || [ -z "$vc_llm_model" ]; then
+        if [ "$non_interactive" = 0 ] && [ -t 0 ]; then
+            prompt_llm_wizard
+        fi
+    fi
+    if [ "$llm_skipped" != 1 ]; then
+        require_env WUWATERM_OPENAI_BASE_URL
+        require_env WUWATERM_OPENAI_API_KEY
+        require_env WUWATERM_OPENAI_MODEL
+    fi
     resolve_knowledge_db_path || fail "$kb_path_error"
     if [ -n "$telegram_dir" ]; then
         require_env TELEGRAM_BOT_TOKEN
@@ -599,7 +738,8 @@ build_data() {
         printf 'setup: data/terms.db is in place.\n'
     fi
 
-    # Stage 2: optional companion knowledge database (only when explicitly configured in .env).
+    # Stage 2: companion knowledge database (on by default; an explicit
+    # off/none/disabled or empty value in .env is the only opt-out).
     kb_candidate_host=
     resolve_knowledge_db_path || fail "$kb_path_error"
     [ "$kb_configured" = 1 ] || return 0
@@ -1615,6 +1755,53 @@ file_mode() {
     stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || printf '?'
 }
 
+# Offline self-check after /readyz passed and the first device token was
+# issued: an authenticated meta + exact-lookup round trip proves the
+# dictionary path without any model call, and the host-side knowledge file
+# check reports whether the companion database is in place. The token
+# travels on curl's stdin header pipe (never argv, never printed); the
+# examples below read it back from its 0600 file when the operator runs
+# them, so no credential material appears in this output.
+print_first_use() {
+    fu_port=$(api_port)
+    printf '\nsetup: first use\n'
+    if resolve_knowledge_db_path; then
+        if [ "$kb_configured" = 1 ]; then
+            if [ -f "$kb_host_path" ]; then
+                printf 'setup: self-check: knowledge database ready (%s).\n' "$kb_relpath"
+            else
+                printf 'setup: warning: knowledge database %s is missing; the API degrades safely to dictionary-only mode until it is built.\n' "$kb_relpath" >&2
+            fi
+        else
+            printf 'setup: knowledge database disabled in .env; dictionary-only mode.\n'
+        fi
+    fi
+    fu_token_file="$code_root/state-api/first-device.token"
+    if [ -s "$fu_token_file" ]; then
+        fu_token=$(cat "$fu_token_file")
+        if printf 'Authorization: Bearer %s\n' "$fu_token" | curl -fsS --max-time 5 -H @- "http://127.0.0.1:$fu_port/v1/meta" >/dev/null 2>&1 \
+            && printf 'Authorization: Bearer %s\n' "$fu_token" | curl -fsS --max-time 5 -H @- "http://127.0.0.1:$fu_port/v1/terms?q=%E4%BB%8A%E6%B1%90" >/dev/null 2>&1; then
+            printf 'setup: self-check: dictionary lookup answered offline (authenticated meta + terms).\n'
+        else
+            printf 'setup: warning: the offline self-check lookup did not answer; check docker logs wuwaterm-api.\n' >&2
+        fi
+        fu_token=
+        fu_auth='$(cat state-api/first-device.token)'
+    else
+        printf 'setup: warning: no first-device token file was issued; issue a device credential before calling the API.\n' >&2
+        fu_auth='<device-token>'
+    fi
+    printf 'setup: try a lookup (no model involved):\n'
+    printf 'setup:   curl -sS "http://127.0.0.1:%s/v1/terms?q=%s" -H "Authorization: Bearer %s"\n' "$fu_port" '%E4%BB%8A%E6%B1%90' "$fu_auth"
+    printf 'setup: try a sentence translation:\n'
+    printf 'setup:   curl -sS http://127.0.0.1:%s/v1/translations -H "Authorization: Bearer %s" -H "Content-Type: application/json" -d %s\n' "$fu_port" "$fu_auth" "'{\"text\":\"今汐装备了声骸\",\"to\":\"en\"}'"
+    if [ "$llm_skipped" = 1 ]; then
+        printf 'setup: no model is configured, so a sentence translation answers llm_unavailable; add the model settings to .env and re-run setup to enable it. Exact lookup and review already work.\n'
+    else
+        printf 'setup: note: the first real sentence translation calls the cloud model configured in .env (the provider may charge for it); exact lookups never call a model.\n'
+    fi
+}
+
 report_status() {
     printf 'WuwaTerm status\n\n'
     api_port_value=$(api_port)
@@ -1643,10 +1830,10 @@ report_status() {
                 printf 'knowledge:    %s missing (configured)\n' "$kb_relpath"
             fi
         elif [ -f "$code_root/data/knowledge.db" ]; then
-            printf 'knowledge:    data/knowledge.db present (%s bytes, not configured)\n' \
+            printf 'knowledge:    data/knowledge.db present (%s bytes, disabled)\n' \
                 "$(wc -c <"$code_root/data/knowledge.db" | tr -d ' ')"
         else
-            printf 'knowledge:    not configured\n'
+            printf 'knowledge:    disabled\n'
         fi
     else
         printf 'knowledge:    invalid configuration (%s)\n' "$kb_path_error"
@@ -1759,6 +1946,7 @@ ensure_api_device
 install_telegram
 enable_web
 enable_windows
+print_first_use
 
 printf '\nsetup: done.\n'
 report_status

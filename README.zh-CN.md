@@ -43,6 +43,7 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 - **双向查术语**：输入中文或英文，得到官方中英对照；也支持 `shenghai` 这样的简短拼音查询。
 - **锁定术语的整句翻译**：自动判断中译英或英译中，也可以手动指定。模型返回的译文里如果锁定的术语丢失或被改动，请求会直接报错，不会给出被改写的名称。
 - **审校已有译文**：粘贴原文和你的译文，WuwaTerm 标出哪些术语约束已核、哪些需要核对，并给出每处对应的官方词对。它只检查术语，不评判整句含义，也不调用模型。
+- **查名称背后的世界**：约 15 MiB 的轻量伴生知识库（自建安装默认构建）按实体回答问题，给出来源溯源、双语上下文与一跳关系；文件缺失或过期时，API 会明说并继续用词典回答。
 - **在本地保存稿件**：双语稿件工作台把稿件下载到你的电脑，下次导入即可继续。页面不能确认这次下载已写入磁盘。普通离开或刷新时，若当前工作还不能由这次导入的稿件还原，页面会先询问。崩溃或强制结束浏览器时，页面内容仍会消失。没有账户，也没有云端稿件。
 
 <p align="center">
@@ -76,7 +77,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### 自建部署
 
-[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品（或用 `--telegram-dir` 准备一份它的检出），不再启动本检出里的旧 bot。
+[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。在终端运行 `./deploy/setup.sh` 时，若 `.env` 的模型设置为空，会有一个简短向导：选服务商（推荐 DeepSeek）、以隐藏输入填写 API Key（写入权限 0600 的 `.env`，不打印），或选择只启用查词与审校；脚本场景加 `--non-interactive`，缺必填值仍立即失败。安装默认同时构建轻量知识库 `data/knowledge.db`，在 `.env` 设 `WUWATERM_API_KNOWLEDGE_DB_PATH=off` 可关闭。每个 Core tag 记录的 Telegram/Web 版本见[支持矩阵](docs/support-matrix.md#historical-tag-compatibility)。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品（或用 `--telegram-dir` 准备一份它的检出），不再启动本检出里的旧 bot。
 
 ### Windows 客户端
 
@@ -96,7 +97,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### HTTP API
 
-版本化的 `/v1` 路由覆盖术语、翻译（支持按需 `include_prompt_references: true` 返回 `prompt_references` 提示词参考记录）、审校、结构检查以及可选伴生知识库查询（`/v1/knowledge/query`，返回来源溯源、命中原因、双语上下文与 1-hop 关系），统一使用可吊销的设备令牌认证。仓库内的接口契约文件是 [`docs/api/openapi.json`](docs/api/openapi.json)，自建部署指南里有[第一次查词与翻译](docs/self-hosting.md#first-lookup-first-translation)的完整示例。
+版本化的 `/v1` 路由覆盖术语、翻译（支持按需 `include_prompt_references: true` 返回 `prompt_references` 提示词参考记录）、审校、结构检查以及伴生知识库查询（`/v1/knowledge/query`，默认启用，返回来源溯源、命中原因、双语上下文与 1-hop 关系；文件缺失或过期时安全降级为纯词典模式），统一使用可吊销的设备令牌认证。仓库内的接口契约文件是 [`docs/api/openapi.json`](docs/api/openapi.json)，自建部署指南里有[第一次查词与翻译](docs/self-hosting.md#first-lookup-first-translation)的完整示例。
 
 ## 文档
 

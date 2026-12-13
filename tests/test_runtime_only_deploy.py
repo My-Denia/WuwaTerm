@@ -898,6 +898,7 @@ _KB_MATRIX = [
     ("unset_with_old_kb", "data/knowledge.db", None, True, None, True, False),
     ("unset_without_old_kb_stray_file", "data/knowledge.db", None, False, None, False, False),
     ("disabled_with_old_kb", "data/knowledge.db", "WUWATERM_API_KNOWLEDGE_DB_PATH=", True, None, False, False),
+    ("disabled_off_with_old_kb", "data/knowledge.db", "WUWATERM_API_KNOWLEDGE_DB_PATH=off", True, None, False, False),
     ("disabled_without_old_kb", "data/knowledge.db", "WUWATERM_API_KNOWLEDGE_DB_PATH=", False, None, False, False),
 ]
 
