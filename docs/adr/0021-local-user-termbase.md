@@ -139,8 +139,9 @@ A minimal, portable UTF-8 JSON format shared across `WuwaTerm-Windows`,
 
 ## Implementation status (2026-12-13)
 
-Core carries the prompt-side half of the format and the two context members as
-code that is off until a caller asks for it:
+Core carries the prompt-side half of the format and the two context members
+(with `document_anchor` active on multi-segment long-plain requests and
+`user_glossary_references` off until a caller asks for it):
 
 - `src/wuwaterm/termbase.py` — `UserGlossaryReference` and
   `select_prompt_references`, the gate that drops an entry whose surface the
