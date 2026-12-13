@@ -976,9 +976,10 @@ class SentenceTranslator:
         """Regroup ``answer`` lines into ``source`` paragraphs.
 
         Shared by the plain and protected paths. The protected path calls it
-        after term placeholders are restored (against the source-language
-        restoration of its own locked text) and before HTML structure is
-        restored, so lock placeholder length never enters the line shares.
+        on `protected.for_model()` (the visible source with structural
+        placeholders) against the term-restored answer, before HTML
+        structure is restored, so lock placeholder length never enters the
+        line shares.
         """
         regrouped = _regroup_lines_into_source_paragraphs(source, answer)
         if regrouped != answer:
@@ -1822,15 +1823,12 @@ class SentenceTranslator:
             if repaired is None:
                 raise
             restored = repaired
-        # Regroup on the term-restored texts, as the plain path does: the
-        # source side restores its own locks to the source-language surface.
-        # HTML placeholders still ride along for the structure restore below,
+        # Regroup the term-restored answer against the visible source, as
+        # the plain path does against its prepared text. Structural
+        # placeholders still ride along on both sides for the restore below,
         # but `line_scalar_counts` weighs each as one scalar, so neither
         # placeholder spelling enters the regroup decision.
-        source_restored = locked.restore(
-            locked.locked_text, to_en=to_chinese
-        )
-        regrouped = self._regroup_answer(source_restored, restored)
+        regrouped = self._regroup_answer(protected.for_model(), restored)
         return self._restore_protected_structure(protected, regrouped)
 
     async def _call_llm_async_limited(
