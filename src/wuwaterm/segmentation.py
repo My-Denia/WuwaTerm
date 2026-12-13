@@ -103,12 +103,10 @@ def _materialize_pairs(
     ]
 
 
-def segment_text(
-    text: str, limit: int = SEGMENT_LIMIT, *, prefer_native: bool = True
-) -> list[Segment]:
+def segment_text(text: str, limit: int = SEGMENT_LIMIT) -> list[Segment]:
     """Cut ``text`` into segments of at most ``limit`` scalars of core."""
     _validate_limit(limit)
-    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module()
     return [Segment(*row) for row in mod.segment_text(text, limit)]
 
 
@@ -117,12 +115,10 @@ def pair_segments(
     target: str,
     limit: int = SEGMENT_LIMIT,
     alignments: Sequence[Mapping[str, object]] | None = None,
-    *,
-    prefer_native: bool = True,
 ) -> list[SegmentPair]:
     """Pair source and target text for semantic review."""
     _validate_limit(limit)
-    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module()
     return _materialize_pairs(mod.pair_segments(source, target, limit, alignments))
 
 
@@ -145,11 +141,9 @@ def pair_segments_with_gaps(
     target: str,
     limit: int = SEGMENT_LIMIT,
     alignments: Sequence[Mapping[str, object]] | None = None,
-    *,
-    prefer_native: bool = True,
 ) -> tuple[list[SegmentPair], str]:
     """Gap-tolerant bilingual pairing returning ``(pairs, version)``."""
     _validate_limit(limit)
-    mod = _native_kernel.require_native_module(prefer_native=prefer_native)
+    mod = _native_kernel.require_native_module()
     rows, version = mod.pair_segments_with_gaps(source, target, limit, alignments)
     return _materialize_pairs(rows), str(version)

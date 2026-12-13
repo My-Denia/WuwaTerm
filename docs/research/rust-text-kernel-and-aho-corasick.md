@@ -14,11 +14,13 @@ Production code under `src/wuwaterm/`, `src/wuwaterm_api/`, `pyproject.toml`, an
 
 ## 2. Prototype Scope (`research/rust-text-kernel/`)
 
+> Prototype directory retired after promotion to `crates/`; the historical snapshot remains in Git history. The paths below are retained as historical records of the prototype layout.
+
 - Zero external Cargo dependencies (`Cargo.toml` uses Rust `std` only, `edition = "2024"`, compiled with `rustc 1.98.0` / `cargo 1.98.0`; release CLI binary `wuwaterm-kernel-cli` is `642,176` bytes).
-- [`src/text_spans.rs`](../../research/rust-text-kernel/src/text_spans.rs): exact 24-scalar spec `WHITESPACE`, Python `str.isspace()`, Python 3.12 `str.isdigit()` closed range table, `segment_core`, `paragraph_ranges`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, and scalar <-> UTF-16 <-> UTF-8 coordinate maps.
-- [`src/segmentation.rs`](../../research/rust-text-kernel/src/segmentation.rs): exact `segment_text` and `pair_segments` (paragraph/sentence/hard-cut partitioning, proportional bilingual fallback cuts, alignment validation, empty-pair absorption, and greedy merge).
-- [`src/aho_corasick.rs`](../../research/rust-text-kernel/src/aho_corasick.rs): UTF-8 byte-trie Aho–Corasick automaton with dictionary suffix links (`dict_link`) emitting every overlapping match mapped to exact Unicode scalar `[start, end)` intervals, naive `str::find` baseline, and `select_longest_non_overlapping` matching `term_matching.py:435-452`.
-- [`run_differential_and_bench.py`](../../research/rust-text-kernel/run_differential_and_bench.py): binary-framed differential harness comparing Rust against Python and committed contract fixtures, plus pure-Python `PyAhoCorasick` and `select_term_spans` phase timing breakdowns.
+- `research/rust-text-kernel/src/text_spans.rs`: exact 24-scalar spec `WHITESPACE`, Python `str.isspace()`, Python 3.12 `str.isdigit()` closed range table, `segment_core`, `paragraph_ranges`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, and scalar <-> UTF-16 <-> UTF-8 coordinate maps.
+- `research/rust-text-kernel/src/segmentation.rs`: exact `segment_text` and `pair_segments` (paragraph/sentence/hard-cut partitioning, proportional bilingual fallback cuts, alignment validation, empty-pair absorption, and greedy merge).
+- `research/rust-text-kernel/src/aho_corasick.rs`: UTF-8 byte-trie Aho–Corasick automaton with dictionary suffix links (`dict_link`) emitting every overlapping match mapped to exact Unicode scalar `[start, end)` intervals, naive `str::find` baseline, and `select_longest_non_overlapping` matching `term_matching.py:435-452`.
+- `research/rust-text-kernel/run_differential_and_bench.py`: binary-framed differential harness comparing Rust against Python and committed contract fixtures, plus pure-Python `PyAhoCorasick` and `select_term_spans` phase timing breakdowns.
 
 ## 3. Differential Equivalence Results
 

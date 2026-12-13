@@ -77,17 +77,8 @@ def load_native_module() -> ModuleType | None:
     return _native_module_cache  # type: ignore[return-value]
 
 
-def require_native_module(*, prefer_native: bool = True) -> ModuleType:
-    """Return the compiled ``_wuwaterm_text_kernel`` extension or raise RuntimeError.
-
-    Passing ``prefer_native=False`` fails closed with ``RuntimeError`` because
-    pure-Python text-kernel fallbacks have been retired.
-    """
-    if not prefer_native:
-        raise RuntimeError(
-            "pure-Python text-kernel fallbacks have been retired; "
-            "_wuwaterm_text_kernel is the sole implementation."
-        )
+def require_native_module() -> ModuleType:
+    """Return the compiled ``_wuwaterm_text_kernel`` extension or raise RuntimeError."""
     mod = load_native_module()
     if mod is None:
         raise RuntimeError(
@@ -187,19 +178,19 @@ def latin_word_ranges() -> list[tuple[int, int]]:
     return _latin_word_ranges_cache
 
 
-def scalar_to_utf16(text: str, scalar: int, *, prefer_native: bool = True) -> int:
+def scalar_to_utf16(text: str, scalar: int) -> int:
     """Convert a Unicode scalar offset in ``text`` to a UTF-16 code-unit offset."""
     if scalar < 0:
         raise ValueError("scalar offset must be non-negative")
-    mod = require_native_module(prefer_native=prefer_native)
+    mod = require_native_module()
     return cast(int, mod.scalar_to_utf16(text, scalar))
 
 
-def utf16_to_scalar(text: str, utf16: int, *, prefer_native: bool = True) -> int:
+def utf16_to_scalar(text: str, utf16: int) -> int:
     """Convert a UTF-16 code-unit offset to the Unicode scalar offset at or before it."""
     if utf16 < 0:
         raise ValueError("utf16 offset must be non-negative")
-    mod = require_native_module(prefer_native=prefer_native)
+    mod = require_native_module()
     return cast(int, mod.utf16_to_scalar(text, utf16))
 
 
@@ -257,10 +248,8 @@ class TermScanner:
     and Unicode scalar ``[start, end)`` coordinates.
     """
 
-    def __init__(
-        self, surfaces: Sequence[str], *, prefer_native: bool = True
-    ) -> None:
-        mod = require_native_module(prefer_native=prefer_native)
+    def __init__(self, surfaces: Sequence[str]) -> None:
+        mod = require_native_module()
         impl: object = mod.TermAutomaton(list(surfaces))
         self._impl: object = impl
         self._find_all: Callable[[str], list[tuple[int, int, int]]] = getattr(

@@ -50,17 +50,6 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         with pytest.raises(RuntimeError, match="wuwaterm-text-kernel"):
             call()
 
-    for call in (
-        lambda: segmentation.segment_text("甲。", prefer_native=False),
-        lambda: native_kernel.scalar_to_utf16("hello", 1, prefer_native=False),
-        lambda: native_kernel.utf16_to_scalar("hello", 1, prefer_native=False),
-        lambda: native_kernel.TermScanner(["声骸"], prefer_native=False),
-        lambda: structural_checks.check_segment_structure("甲", "A", prefer_native=False),
-        lambda: structural_checks.check_segments_batch([], prefer_native=False),
-    ):
-        with pytest.raises(RuntimeError, match="retired"):
-            call()
-
     assert structural_checks.is_blank(" \u200b\u3000") is True
     assert structural_checks.is_blank("甲") is False
     assert (
