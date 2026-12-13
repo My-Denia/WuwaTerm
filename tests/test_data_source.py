@@ -241,7 +241,10 @@ def test_inspect_data_source_rejects_dirty_or_wrong_version(local_source, tmp_pa
 
 
 _HTTP_COMMIT = SOURCE_PROFILES["arikatsu"].pinned_commit
-_TINY_HTTP_MANIFEST = ("README.md", "BinData/role/roleinfo.json")
+
+
+def _json_bytes(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False).encode("utf-8")
 
 
 def _http_payloads(manifest) -> dict[str, bytes]:
@@ -252,6 +255,9 @@ def _http_payloads(manifest) -> dict[str, bytes]:
         b"> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n"
     )
     return payloads
+
+
+_TINY_HTTP_MANIFEST = ("README.md", "BinData/role/roleinfo.json")
 
 
 def _http_handler(payloads, *, seen=None, override=None):
@@ -282,17 +288,21 @@ def tiny_http_payloads(monkeypatch):
     return _http_payloads(_TINY_HTTP_MANIFEST)
 
 
-def test_fetch_pinned_source_http_writes_manifest_and_metadata(tmp_path):
+def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
+    monkeypatch, tmp_path
+):
     from wuwaterm import builder as builder_mod
     from wuwaterm import knowledge_builder as kb_mod
 
-    # Every file the builders read is in the single-source manifest.
+    # Single-source-of-truth check: manifest covers every Arikatsu file read by both builders.
     assert len(ARIKATSU_REQUIRED_SOURCE_FILES) == 33
-    assert set(ARIKATSU_REQUIRED_SOURCE_FILES) >= {
+    assert set(ARIKATSU_REQUIRED_SOURCE_FILES) == {
         "README.md",
         "Textmaps/zh-Hans/multi_text/MultiText.json",
         "Textmaps/en/multi_text/MultiText.json",
         "BinData/speaker/speaker.json",
+        "BinData/skill/skilldescription.json",
+        "BinData/weapon/weaponreson.json",
         "BinData/phantom/phantomfettergroup.json",
         "BinData/phantom/phantomskill.json",
         *(f"BinData/{spec.config_file}" for spec in builder_mod.ARIKATSU_BIN_SPECS),
@@ -310,6 +320,29 @@ def test_fetch_pinned_source_http_writes_manifest_and_metadata(tmp_path):
     }
 
     payloads = _http_payloads(ARIKATSU_REQUIRED_SOURCE_FILES)
+    payloads["Textmaps/zh-Hans/multi_text/MultiText.json"] = _json_bytes(
+        [
+            {"Id": "RoleInfo_1212_Name", "Content": "景燃"},
+            {"Id": "RoleInfo_1212_Intro", "Content": "测试角色介绍"},
+            {"Id": "Term850082_Title", "Content": "声骸"},
+            {"Id": "Term850082_Desc", "Content": "测试术语描述"},
+        ]
+    )
+    payloads["Textmaps/en/multi_text/MultiText.json"] = _json_bytes(
+        [
+            {"Id": "RoleInfo_1212_Name", "Content": "Jingran"},
+            {"Id": "RoleInfo_1212_Intro", "Content": "Test character intro"},
+            {"Id": "Term850082_Title", "Content": "Echo"},
+            {"Id": "Term850082_Desc", "Content": "Test term description"},
+        ]
+    )
+    payloads["BinData/role/roleinfo.json"] = _json_bytes(
+        [{"Id": 1212, "Name": "RoleInfo_1212_Name", "Introduction": "RoleInfo_1212_Intro"}]
+    )
+    payloads["BinData/Term/termconfig.json"] = _json_bytes(
+        [{"Id": 850082, "Term": "声骸"}]
+    )
+
     seen: list[str] = []
     dest = tmp_path / "http-source"
     provenance = fetch_pinned_source_http(
@@ -333,6 +366,22 @@ def test_fetch_pinned_source_http_writes_manifest_and_metadata(tmp_path):
     )
     assert inspect_data_source(dest, "arikatsu") == provenance
 
+    # A non-git HTTP-fetched directory builds both databases.
+    exclusion_meta = '{"max_aligned_ratio":[1,5],"min_occurrences":10,"surfaces":[],"version":1}'
+    monkeypatch.setattr(builder_mod, "measure_free_text_exclusions", lambda *_a, **_kw: exclusion_meta)
+    monkeypatch.setattr(builder_mod, "measure_free_text_zh_exclusions", lambda *_a, **_kw: exclusion_meta)
+    monkeypatch.setattr(kb_mod, "load_curated_aliases", lambda *_a, **_kw: ())
+    monkeypatch.setattr(kb_mod, "is_ordinary_cjk_word", lambda _s: False)
+    terms_db = tmp_path / "terms.db"
+    assert builder_mod.build_database_atomic(dest, terms_db, profile_name="arikatsu") >= 2
+    kb_stats = kb_mod.build_knowledge_database_atomic(
+        dest,
+        tmp_path / "knowledge.db",
+        terms_db_path=terms_db,
+        profile_name="arikatsu",
+    )
+    assert kb_stats.entities >= 2
+
     # Without metadata a non-git tree is accepted only with an explicit source_commit.
     (dest / HTTP_SOURCE_METADATA_FILENAME).unlink()
     with pytest.raises(DataSourceError, match="not a Git checkout"):
@@ -346,6 +395,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_metadata(tmp_path):
         pytest.param(None, "HTTP 404", id="missing"),
         pytest.param(b"{not valid json", "invalid JSON", id="malformed"),
         pytest.param(b"", "invalid JSON", id="empty"),
+        pytest.param(b'["\xff"]', "invalid JSON", id="non-utf8"),
         pytest.param(b'{"Id": 1212}', "expected JSON array", id="not-an-array"),
     ],
 )
@@ -557,11 +607,31 @@ def test_inspect_http_source_rejects_tampered_file(tiny_http_payloads, tmp_path)
 def test_windows_atomic_replace_closes_target_handle_before_replace(
     monkeypatch, tmp_path, sample_db
 ):
+    from contextlib import closing
+
     from wuwaterm import builder as builder_mod
+    from wuwaterm import knowledge_builder as kb_mod
+    from wuwaterm.data_source import SourceProvenance
 
     target = sample_db
+    # WAL frames on target make _prepare_and_replace_target drain a real WAL.
+    with closing(sqlite3.connect(target)) as wal_conn:
+        wal_conn.execute("PRAGMA journal_mode = WAL")
+        wal_conn.execute(
+            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
+            "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) VALUES "
+            "('resonator', 'f', '2', 'k2', '旧二', 'Old Two', '旧二', 'old two', '', '', 10)"
+        )
+        wal_conn.commit()
     fresh = tmp_path / "fresh.db"
     shutil.copy2(target, fresh)
+    with closing(sqlite3.connect(fresh)) as fresh_conn:
+        fresh_conn.execute(
+            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
+            "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) VALUES "
+            "('resonator', 'f', '3', 'k3', '新词', 'New Term', '新词', 'new term', '', '', 10)"
+        )
+        fresh_conn.commit()
 
     monkeypatch.setattr(builder_mod.sys, "platform", "win32")
     real_connect = sqlite3.connect
@@ -597,3 +667,52 @@ def test_windows_atomic_replace_closes_target_handle_before_replace(
 
     assert saw_closed == [True]
     assert not fresh.exists()
+    with connect(target) as conn:
+        assert conn.execute("SELECT count(*) FROM terms WHERE zh = '新词'").fetchone()[0] == 1
+
+    # knowledge_builder closes its own SQLite connection before os.replace.
+    profile = SOURCE_PROFILES["arikatsu"]
+    kb_target = tmp_path / "knowledge.db"
+    kb_conns: list[TrackedConnection] = []
+    kb_saw_closed: list[bool] = []
+
+    def kb_connect(*args, **kwargs):
+        kwargs["factory"] = TrackedConnection
+        conn = real_connect(*args, **kwargs)
+        kb_conns.append(conn)
+        return conn
+
+    def kb_replace(src, dst):
+        if Path(dst) == kb_target:
+            assert len(kb_conns) == 1
+            kb_saw_closed.append(kb_conns[0].closed)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(kb_mod.sqlite3, "connect", kb_connect)
+    monkeypatch.setattr(kb_mod.os, "replace", kb_replace)
+    kb_mod.create_knowledge_database(
+        kb_target,
+        entities=[
+            kb_mod.EntitySpec(
+                entity_id="resonator:1212",
+                entity_type="resonator",
+                source_file="BinData/role/roleinfo.json",
+                source_id="1212",
+                zh="景燃",
+                en="Jingran",
+            )
+        ],
+        aliases=(),
+        contexts=(),
+        relations=(),
+        terms_db_revision="a" * 64,
+        source_provenance=SourceProvenance(
+            profile=profile.name,
+            repo_url=profile.repo_url,
+            commit=profile.pinned_commit,
+            game_version="3.8.0",
+            resource_version="3.8.9",
+            changelist="9436312",
+        ),
+    )
+    assert kb_saw_closed == [True]

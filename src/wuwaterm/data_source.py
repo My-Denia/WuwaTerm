@@ -266,9 +266,9 @@ def _sha256_file(path: Path) -> str:
 
 
 def _validate_json_source_file(path: Path, rel_path: str) -> None:
-    """Fail closed on corrupt, truncated, or non-array JSON from the file handle."""
+    """Fail closed on corrupt, truncated, non-UTF-8, or non-array JSON."""
     try:
-        with path.open("rb") as handle:
+        with path.open("r", encoding="utf-8") as handle:
             parsed = json.load(handle)
     except (OSError, ValueError) as exc:
         raise DataSourceError(f"invalid JSON in {rel_path}: {exc}") from exc
@@ -678,7 +678,7 @@ def fetch_pinned_source_http(
                     content_length_raw = response.headers.get("content-length")
                     if content_length_raw is not None:
                         declared = content_length_raw.strip()
-                        if declared.isdigit() and int(declared) > effective_max_file_bytes:
+                        if declared.isascii() and declared.isdigit() and int(declared) > effective_max_file_bytes:
                             raise DataSourceError(
                                 f"{rel_path} exceeds max file size "
                                 f"({declared} > {effective_max_file_bytes} bytes)"

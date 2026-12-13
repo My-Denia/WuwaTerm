@@ -672,11 +672,11 @@ def test_application_translate_and_semantic_review_accept_explicit_llm_config(mo
         semantic_review_thinking="disabled",
     )
 
-    seen_models: list[str] = []
+    seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
         body = json.loads(request.content)
-        seen_models.append(body["model"])
         content = (
             '{"issues": []}'
             if body["model"] == "app-review-model"
@@ -716,4 +716,12 @@ def test_application_translate_and_semantic_review_accept_explicit_llm_config(mo
     tr_outcome, sr_outcome = asyncio.run(_run())
     assert tr_outcome.kind == KIND_LLM and tr_outcome.text == "Jinhsi arrived today."
     assert sr_outcome.error_code is None and sr_outcome.status == "complete"
-    assert seen_models == ["app-model", "app-review-model"]
+    assert [json.loads(req.content)["model"] for req in seen] == [
+        "app-model",
+        "app-review-model",
+    ]
+    assert [str(req.url) for req in seen] == [
+        "https://app-explicit.example.invalid/v1/chat/completions"
+    ] * 2
+    assert [req.headers["Authorization"] for req in seen] == [f"Bearer {secret}"] * 2
+    assert json.loads(seen[1].content)["thinking"] == {"type": "disabled"}
