@@ -353,17 +353,21 @@ Releases up to and including v0.3.0 carried only the wheel, the sdist and
 `SHA256SUMS`: no client binary and no container image. Versions v0.4.0 through v0.6.0 also bundled the client. Future backend releases
 use the independent workflows described here.
 
-**Four backend assets, and no others:**
+**Eight backend assets, and no others:**
 
 | asset | built by | audited by |
 | --- | --- | --- |
 | `wuwaterm-<version>-py3-none-any.whl` | `python -m build` on `ubuntu-latest` | `twine check --strict`, `scripts/check_package_artifacts.py`, clean-venv install + import + CLI smoke |
 | `wuwaterm-<version>.tar.gz` | the same build | the same three |
-| `SHA256SUMS` | the workflow, over the two files above | verified by re-download while the release is still a draft |
+| `wuwaterm_text_kernel-<kernel-version>-cp311-cp311-*_x86_64.whl` | maturin via the Dockerfile `kernel-wheel` stage on `ubuntu-latest` | install + import on the runner, embedded `SOURCE_COMMIT` assertion, sha256 sidecar verified before staging |
+| `wuwaterm_text_kernel-<kernel-version>-cp312-cp312-*_x86_64.whl` | maturin on `ubuntu-latest` | the same three |
+| `wuwaterm_text_kernel-<kernel-version>-cp312-cp312-win_amd64.whl` | maturin on `windows-latest` | the same three, on Windows |
+| `wuwaterm-text-kernel-wasm-<version>.tar.gz` | `cargo build --target wasm32-unknown-unknown --release` on `ubuntu-latest`, packed with `index.mjs`, `index.d.mts` and `manifest.json` | `node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs`, sha256 sidecar verified before staging |
+| `SHA256SUMS` | the workflow, over the six payload files above | verified by re-download while the release is still a draft |
 | `release-manifest.json` | the workflow | read back against the reviewed commit while the release is still a draft |
 
 `release-manifest.json` records the tag, the server version, the source commit, the build time, whether the run was a dry run, the
-image names, tags and digests, and the game-data pin. It is what makes a
+image names, tags and digests, the payload asset names with their sha256 sums (including the `native_wheels` list and the `wasm_bundle` name), and the game-data pin. It is what makes a
 downloaded asset traceable to a commit without trusting the release page.
 
 **Two container images, on the registry rather than on the release page:**
@@ -717,8 +721,8 @@ NEXT_VERSION=vX.Y.Z
 reviewed_main_commit=<reviewed-main-commit-sha>
 set -euo pipefail
 
-# 1. Exactly the four authorized assets, and no more.
-test "$(gh release view "$NEXT_VERSION" --json assets --jq '.assets | length')" -eq 4
+# 1. Exactly the eight authorized assets, and no more.
+test "$(gh release view "$NEXT_VERSION" --json assets --jq '.assets | length')" -eq 8
 gh release view "$NEXT_VERSION" --json assets --jq '.assets[].name' | sort
 
 # 2. The bytes on the release page are the bytes the checksums describe.
@@ -831,11 +835,19 @@ def fingerprint(doc):
     assert isinstance(doc['id'], int) and doc['id'] > 0
     assert isinstance(doc['body'], str) and doc['body'].strip()
     assets = doc['assets']
-    assert len(assets) == 4, 'wrong asset count'
+    assert len(assets) == 8, 'wrong asset count'
     version = tag[1:]
-    assert {a['name'] for a in assets} == {
+    names = {a['name'] for a in assets}
+    expected = {
         f'wuwaterm-{version}-py3-none-any.whl', f'wuwaterm-{version}.tar.gz',
-        'SHA256SUMS', 'release-manifest.json'}, 'wrong asset names'
+        f'wuwaterm-text-kernel-wasm-{version}.tar.gz',
+        'SHA256SUMS', 'release-manifest.json'}
+    native = {n for n in names if re.fullmatch(
+        r'wuwaterm_text_kernel-[0-9]+\.[0-9]+\.[0-9]+-cp(311|312)-cp(311|312)-[A-Za-z0-9_]+\.whl', n)}
+    assert expected <= names, 'missing expected asset names'
+    assert len(native) == 3, 'wrong native wheel count'
+    assert any(n.endswith('-win_amd64.whl') for n in native), 'no windows native wheel'
+    assert names == expected | native, 'wrong asset names'
     for asset in assets:
         assert asset['state'] == 'uploaded' and asset['size'] > 0
         assert re.fullmatch(r'sha256:[0-9a-f]{64}', asset['digest']), 'missing asset digest'
@@ -898,7 +910,7 @@ compared against the tag ref itself; this repository's tags have been
 lightweight, and the block does not depend on that staying true.
 
 Re-download into a fresh directory so the draft assets and audited snapshot
-remain intact. Verify the published checksums and compare all four downloaded
+remain intact. Verify the published checksums and compare all eight downloaded
 files to the digests accepted in the draft audit. Verifying the draft is not
 verifying the release.
 
@@ -917,7 +929,7 @@ from pathlib import Path
 snapshot = json.loads(Path(sys.argv[1]).read_text())
 root = Path(sys.argv[2])
 assets = snapshot['assets']
-assert len(assets) == 4
+assert len(assets) == 8
 assert {p.name for p in root.iterdir()} == {a['name'] for a in assets}
 for asset in assets:
     actual = 'sha256:' + hashlib.sha256((root / asset['name']).read_bytes()).hexdigest()
@@ -1007,11 +1019,12 @@ in release materials.
 
 ### Assets
 
-This backend release attaches four files from the exact release commit:
-a wheel, an sdist, `SHA256SUMS` covering those two files, and
-`release-manifest.json` recording the source commit, version, image digests
-and game-data pin. Verify downloads with `sha256sum -c SHA256SUMS`.
-Windows packages are released separately.
+This backend release attaches eight files from the exact release commit:
+a wheel, an sdist, three maturin native wheels (Linux cp311/cp312 and
+Windows cp312), the wasm text-kernel bundle, `SHA256SUMS` covering those six
+payloads, and `release-manifest.json` recording the source commit, version,
+image digests and game-data pin. Verify downloads with
+`sha256sum -c SHA256SUMS`. Windows packages are released separately.
 
 Container images built from the same commit, with their digests:
 `ghcr.io/my-denia/wuwaterm` (runtime, which serves the Core HTTP API)
