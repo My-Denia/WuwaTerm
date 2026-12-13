@@ -1,7 +1,6 @@
 # ADR 0021: Local user termbase (`wuwaterm-termbase-v1`) and Core engine next-step research
 
-- Status: **Proposed (format and candidates implemented behind default-off code;
-  adoption pending `H3`)**
+- Status: **Partially implemented (Core prompt-side contract, `/v1/translations` opt-in wire behind `user-memory-context-v1`, `document_anchor` with optional `established_renderings`, and `prompt_references` echo implemented; `H3` evaluation still gates default-on adoption)**
 - Date: 2026-11-25
 - Related: `MY-380`, `MY-18`, `MY-489`, `MY-491`,
   [ADR 0006](0006-dictionary-first-before-llm.md),
@@ -174,3 +173,23 @@ Adoption differs between the two context members:
   `wuwaterm_prod` and `raw_baseline` has not been run.
 
 `TRANSLATION_THINKING_ZH_EN_DEFAULT` is still `disabled`.
+
+## Implementation status (2026-12-14)
+
+The opt-in HTTP `/v1/translations` wire for ADR 0021 is now connected behind
+the `user-memory-context-v1` capability (advertised when an LLM is configured):
+
+- `src/wuwaterm_api/schemas.py` — `TranslationContextBody` accepts optional
+  `user_glossary_references` (<= 16 entries, validated against the ADR 0021 §2
+  scalar bounds and surrogate/NUL rules) and `document_anchor` (preserving the
+  280-scalar base budget for `topic` + `section_heading` + `active_entities`,
+  plus optional language-neutral `established_renderings` pairs, <= 6 pairs,
+  within a 420-scalar total anchor budget).
+- `src/wuwaterm/translation_plan.py` & `src/wuwaterm/prompt_references.py` —
+  rendered `user_glossary_references` (after official-term collision stripping)
+  are echoed under `prompt_references.items` with `kind: "user_glossary"` when
+  `include_prompt_references` is true.
+- `src/wuwaterm/translation_cache.py` — cache keys hash normalized
+  `user_glossary_references` and `document_anchor` (including
+  `established_renderings`) so per-user preferences never cross-contaminate
+  cached responses and remain strictly in-memory.

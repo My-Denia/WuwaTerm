@@ -247,6 +247,9 @@ def _serialize_context(context: Any) -> Any:
         "user_glossary_references": _serialize_context_value(
             tuple(getattr(context, "user_glossary_references", ()) or ())
         ),
+        "memory_references": _serialize_context_value(
+            tuple(getattr(context, "memory_references", ()) or ())
+        ),
         "domain_knowledge_candidates": _serialize_context_value(
             tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
         ),

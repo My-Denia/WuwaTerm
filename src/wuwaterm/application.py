@@ -87,8 +87,18 @@ from .semantic_review import (
     term_effect as _term_effect,
 )
 from . import structural_checks as _structural_checks
-from .document_anchor import DocumentAnchor as DocumentAnchor
-from .document_anchor import extract_document_anchor as extract_document_anchor
+from .document_anchor import (
+    MAX_DOCUMENT_ANCHOR_BASE_SCALARS as MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
+    MAX_DOCUMENT_ANCHOR_ENTITIES as MAX_DOCUMENT_ANCHOR_ENTITIES,
+    MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS as MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
+    MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS as MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
+    MAX_DOCUMENT_ANCHOR_HEADING_SCALARS as MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
+    MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS as MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
+    MAX_DOCUMENT_ANCHOR_SCALARS as MAX_DOCUMENT_ANCHOR_SCALARS,
+    MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS as MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
+    DocumentAnchor as DocumentAnchor,
+    extract_document_anchor as extract_document_anchor,
+)
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
 from .knowledge_runtime import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
@@ -150,8 +160,24 @@ from .translation_cache import (
     TranslationCacheEntry as TranslationCacheEntry,
     build_translation_cache_key as build_translation_cache_key,
 )
-from .translation_plan import OperationExecutionBudget as OperationExecutionBudget
-from .termbase import UserGlossaryReference as UserGlossaryReference
+from .translation_plan import (
+    MAX_MEMORY_REFERENCE_SIDE_SCALARS as MAX_MEMORY_REFERENCE_SIDE_SCALARS,
+    MAX_MEMORY_REFERENCES as MAX_MEMORY_REFERENCES,
+    MEMORY_REFERENCE_MATCH_KINDS as MEMORY_REFERENCE_MATCH_KINDS,
+    MemoryReference as MemoryReference,
+    MemoryReferenceMatchKind as MemoryReferenceMatchKind,
+    OperationExecutionBudget as OperationExecutionBudget,
+)
+from .termbase import (
+    MAX_TERMBASE_ID_SCALARS as MAX_TERMBASE_ID_SCALARS,
+    MAX_TERMBASE_NOTE_SCALARS as MAX_TERMBASE_NOTE_SCALARS,
+    MAX_TERMBASE_SOURCE_SCALARS as MAX_TERMBASE_SOURCE_SCALARS,
+    MAX_TERMBASE_TARGET_SCALARS as MAX_TERMBASE_TARGET_SCALARS,
+    MAX_USER_GLOSSARY_REFERENCES as MAX_USER_GLOSSARY_REFERENCES,
+    TERMBASE_DIRECTIONS as TERMBASE_DIRECTIONS,
+    TERMBASE_KINDS as TERMBASE_KINDS,
+    UserGlossaryReference as UserGlossaryReference,
+)
 from .translation_policy import LLM_FAILURE_NOTICES, LLM_INPUT_CHAR_LIMIT
 
 
@@ -181,6 +207,7 @@ ServiceCapability = Literal[
     "targeted-review-v1",
     "translation-context-v1",
     "unified-snapshot-v1",
+    "user-memory-context-v1",
 ]
 
 KIND_NOOP: Literal["noop"] = "noop"
@@ -287,6 +314,10 @@ class TranslationContext:
       (ADR 0021 §3). They render as non-binding preference lines, never as
       ``__WUWA_TERM_...__`` placeholders, and an entry that collides with an
       official surface in the same segment is dropped.
+    * ``memory_references`` — bounded read-only confirmed translation-memory
+      style/phrasing examples (at most 3 items, <= 400 scalars/side). Never
+      enters ``term_preparation`` admission or ``LockedSentence.locks``, never
+      triggers model-skip, and official game terms strictly take precedence.
     * ``domain_knowledge_candidates`` — opt-in companion ``knowledge.db`` soft
       background candidates (default empty). They render strictly as read-only
       background references, never enter ``LockedSentence.locks``, and require
@@ -305,6 +336,7 @@ class TranslationContext:
     user_glossary_references: tuple[UserGlossaryReference, ...] = ()
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     retrieval_mode: KnowledgeRetrievalMode = "auto"
+    memory_references: tuple[MemoryReference, ...] = ()
 
 
 PROTECTED_MAX_STRUCTURES = 256
@@ -936,6 +968,7 @@ async def _translate_long_plain_text(
     before = context.before if context is not None else None
     precedents = context.precedents if context is not None else ()
     glossary = context.user_glossary_references if context is not None else ()
+    memory_refs = context.memory_references if context is not None else ()
     domain_knowledge = (
         context.domain_knowledge_candidates if context is not None else ()
     )
@@ -973,6 +1006,7 @@ async def _translate_long_plain_text(
                         precedents=precedents,
                         document_anchor=document_anchor,
                         user_glossary_references=glossary,
+                        memory_references=memory_refs,
                         domain_knowledge_candidates=domain_knowledge,
                         retrieval_mode=effective_mode,
                     ),
@@ -1776,6 +1810,7 @@ CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-
 CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = "knowledge-retrieval-v1"
 CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
 CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = "prompt-references-v1"
+CAPABILITY_USER_MEMORY_CONTEXT: Literal["user-memory-context-v1"] = "user-memory-context-v1"
 
 
 def build_knowledge_runtime(
@@ -1856,6 +1891,7 @@ def service_capabilities(
                 CAPABILITY_LONG_TEXT_TRANSLATION,
                 CAPABILITY_PROTECTED_TRANSLATION,
                 _semantic_contract.CAPABILITY_TRANSLATION_CONTEXT,
+                CAPABILITY_USER_MEMORY_CONTEXT,
             )
         )
         review_on = (

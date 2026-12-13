@@ -25,7 +25,8 @@
                 "targeted-repair-v1",
                 "targeted-review-v1",
                 "translation-context-v1",
-                "unified-snapshot-v1"
+                "unified-snapshot-v1",
+                "user-memory-context-v1"
               ],
               "type": "string"
             },
@@ -106,6 +107,73 @@
           "request_id"
         ],
         "title": "DictionaryIdentityResponseBody",
+        "type": "object"
+      },
+      "DocumentAnchorBody": {
+        "additionalProperties": false,
+        "description": "Bounded read-only document background for one request (ADR 0021).\n\nBase budget: ``topic`` + ``section_heading`` + ``active_entities`` <= 280\nUnicode scalars. Total budget including ``established_renderings`` <= 420\nUnicode scalars.",
+        "properties": {
+          "active_entities": {
+            "description": "Recently active entity mentions (at most 8 items, each <= 60 scalars; shares the 280-scalar base anchor budget with topic and section_heading, within the 420-scalar total anchor budget).",
+            "items": {
+              "maxLength": 60,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Active Entities",
+            "type": "array"
+          },
+          "established_renderings": {
+            "description": "Optional read-only established (source, target) renderings from earlier segments (at most 6 pairs, each side <= 60 scalars; shares the 420-scalar total anchor budget; never creates term locks).",
+            "items": {
+              "$ref": "#/components/schemas/DocumentAnchorRenderingBody"
+            },
+            "maxItems": 6,
+            "title": "Established Renderings",
+            "type": "array"
+          },
+          "section_heading": {
+            "default": "",
+            "description": "Active Markdown section heading (0..120 Unicode scalars; shares the 280-scalar base anchor budget with topic and active_entities).",
+            "maxLength": 120,
+            "title": "Section Heading",
+            "type": "string"
+          },
+          "topic": {
+            "default": "",
+            "description": "Document title or topic (0..120 Unicode scalars; shares the 280-scalar base anchor budget with section_heading and active_entities).",
+            "maxLength": 120,
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "title": "DocumentAnchorBody",
+        "type": "object"
+      },
+      "DocumentAnchorRenderingBody": {
+        "additionalProperties": false,
+        "description": "Read-only established (source, target) rendering pair for document consistency.",
+        "properties": {
+          "source": {
+            "description": "Source surface established earlier in the document.",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "description": "Established target rendering (read-only consistency hint).",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "target"
+        ],
+        "title": "DocumentAnchorRenderingBody",
         "type": "object"
       },
       "ErrorDetailBody": {
@@ -686,6 +754,43 @@
         "title": "KnowledgeSourceProvenanceBody",
         "type": "object"
       },
+      "MemoryReferenceBody": {
+        "additionalProperties": false,
+        "description": "Read-only confirmed translation-memory style reference (user-memory-context-v1).",
+        "properties": {
+          "match_kind": {
+            "description": "How this confirmed memory pair matched the current segment (`similar`, `normalized`, or `masked`). Read-only style reference only.",
+            "enum": [
+              "similar",
+              "normalized",
+              "masked"
+            ],
+            "title": "Match Kind",
+            "type": "string"
+          },
+          "source": {
+            "description": "Confirmed source segment text (1..400 Unicode scalars).",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "description": "Confirmed target segment text (1..400 Unicode scalars).",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "match_kind"
+        ],
+        "title": "MemoryReferenceBody",
+        "type": "object"
+      },
       "MetaResponseBody": {
         "properties": {
           "api_version": {
@@ -953,7 +1058,9 @@
             "enum": [
               "locked_term",
               "dictionary_reference",
-              "domain_knowledge"
+              "domain_knowledge",
+              "user_glossary",
+              "memory_reference"
             ],
             "title": "Kind",
             "type": "string"
@@ -2944,7 +3051,7 @@
       },
       "TranslationContextBody": {
         "additionalProperties": false,
-        "description": "Read-only context and occurrence-scoped human precedents (ADR 0019).",
+        "description": "Read-only context, human precedents, and opt-in user memory/glossary references.",
         "properties": {
           "before": {
             "anyOf": [
@@ -2956,6 +3063,26 @@
               }
             ],
             "description": "The previous segment and its translation, read-only. Omit it for the first segment of a document."
+          },
+          "document_anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentAnchorBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "user-memory-context-v1, opt-in. Bounded read-only document background (topic, section heading, active entities, optional established renderings)."
+          },
+          "memory_references": {
+            "description": "user-memory-context-v1, opt-in. Bounded read-only confirmed translation memory examples (at most 3 items, <= 400 scalars/side). Style/phrasing reference only; official game terms strictly win; never skips the model.",
+            "items": {
+              "$ref": "#/components/schemas/MemoryReferenceBody"
+            },
+            "maxItems": 3,
+            "title": "Memory References",
+            "type": "array"
           },
           "precedents": {
             "description": "Human choices made elsewhere in the same manuscript.",
@@ -2983,6 +3110,15 @@
             ],
             "description": "Optional domain knowledge retrieval mode (`auto`, `off`, `lexical`, or `hybrid`). Omitted or null defaults to `auto`, using a mounted and revision-matched companion knowledge database when available. Explicit `lexical` or `hybrid` values require the corresponding server capability.",
             "title": "Retrieval Mode"
+          },
+          "user_glossary_references": {
+            "description": "user-memory-context-v1, opt-in. Non-binding local termbase entries (at most 16). Entries colliding with official dictionary terms are dropped before prompt rendering; never persisted or logged.",
+            "items": {
+              "$ref": "#/components/schemas/UserGlossaryReferenceBody"
+            },
+            "maxItems": 16,
+            "title": "User Glossary References",
+            "type": "array"
           }
         },
         "title": "TranslationContextBody",
@@ -3212,6 +3348,68 @@
           "request_id"
         ],
         "title": "TranslationResponseBody",
+        "type": "object"
+      },
+      "UserGlossaryReferenceBody": {
+        "additionalProperties": false,
+        "description": "Non-binding local termbase entry (wuwaterm-termbase-v1, ADR 0021).",
+        "properties": {
+          "direction": {
+            "description": "Target language direction (`en` or `zh`).",
+            "enum": [
+              "en",
+              "zh"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "id": {
+            "description": "Client-local entry identifier (1..64 Unicode scalars).",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Preference kind (`community_term`, `preferred_term`, or `do_not_translate`).",
+            "enum": [
+              "community_term",
+              "preferred_term",
+              "do_not_translate"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "description": "Optional short contextual note (0..160 Unicode scalars).",
+            "maxLength": 160,
+            "title": "Note",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source surface string (1..120 Unicode scalars).",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "description": "Preferred target rendering (1..160 Unicode scalars).",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target",
+          "direction",
+          "kind"
+        ],
+        "title": "UserGlossaryReferenceBody",
         "type": "object"
       },
       "V2OfficialPairResolutionBody": {
