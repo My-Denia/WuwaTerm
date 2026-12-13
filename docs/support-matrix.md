@@ -40,7 +40,7 @@ WSL checkout is enough.
 ## Desktop client and API compatibility
 
 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) owns the desktop source, builds, support and
-release process. The independent [v0.15.0 release](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.15.0) is unsigned.
+release process. The independent [v0.16.0 release](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.16.0) is unsigned.
 Core CI tests the current `/v1` API and a real nonempty review report against
 the pinned Windows consumer, without importing Qt or the client transport.
 The `api_version` in `/v1/meta` identifies the protocol; `service_version`
@@ -57,7 +57,7 @@ See [Public Beta Site](sites.md).
 
 | | |
 | --- | --- |
-| Tree | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) — Next.js / vinext on Cloudflare Workers, package `sites-project` 0.11.0 (latest self-host release `v0.11.0`) |
+| Tree | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) — Next.js / vinext on Cloudflare Workers, package `sites-project` 0.13.0 (latest self-host release `v0.13.0`) |
 | Tested in CI | Web repository job `web` on `ubuntu-latest` with Node 24: `npm ci`, the full and production-only npm audits, `npm test`, typecheck, lint, production build, `verify:no-client-secret`, the built-artifact suite (`test:built`), a Playwright Chromium install, and the browser suite against the emitted bundle (`WUWATERM_BROWSER_BUILT=1 npm run test:browser`) |
 | Public service status | Best-effort anonymous beta at <https://wuwaterm.denia-official.chatgpt.site>; no account and no SLA, fixed-availability promise or per-visitor fairness guarantee |
 | Not in `scripts/validate.py` | by design; the server matrix does not install Node |
@@ -106,7 +106,7 @@ README lives here:
 
 A clone of the Core v0.9.0 tag prints the install steps of Telegram v0.2.10
 and a clone of the v0.9.1 tag those of Telegram v0.3.0 (which pins Core
-v0.9.0), the release each tag records. `main` records Telegram v0.12.0; the `v0.23.1` and `v0.23.0` tags record Telegram v0.11.0; the `v0.21.0` and `v0.22.0` tags record Telegram v0.10.0
+v0.9.0), the release each tag records. `main` records Telegram v0.13.0; the `v0.24.0` tag records Telegram v0.12.0; the `v0.23.1` and `v0.23.0` tags record Telegram v0.11.0; the `v0.21.0` and `v0.22.0` tags record Telegram v0.10.0
 (pinning Core v0.20.0 with pure HTTP Core mode), the `v0.20.0`, `v0.19.0` and `v0.18.0` tags record Telegram v0.8.0
 (pinning Core v0.16.0 with pure HTTP Core mode), the `v0.17.0` tag records
 Telegram v0.7.0 (pinning Core v0.16.0 and adding pure HTTP Core mode), the
@@ -120,7 +120,7 @@ A checkout of those earlier tags can either run from `main` or pass the newer
 release explicitly:
 
 ```bash
-WUWATERM_TELEGRAM_VERSION=v0.12.0 ./deploy/setup.sh --with-telegram
+WUWATERM_TELEGRAM_VERSION=v0.13.0 ./deploy/setup.sh --with-telegram
 ```
 
 The v0.10.0 tag predates both and still names v0.3.1, which is what the v0.9.2
@@ -130,7 +130,7 @@ The variable always names a published tag, never `latest`.
 
 The Web option also defaults to the release the checkout records: a clone of
 the Core v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and
-the v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main`, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
+the v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0, the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0,
 the v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
 v0.10.3, v0.11.0 and v0.12.0 tags record Web v0.4.3, and the v0.10.1 and
@@ -138,7 +138,7 @@ v0.10.2 tags record Web v0.4.1, so a checkout of any earlier tag
 passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=v0.11.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=v0.13.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 The [self-hosting guide](self-hosting.md) explains what each step does and
@@ -147,7 +147,7 @@ source), about 2 GB of disk for the upstream data, and your own Telegram bot
 token and OpenAI-compatible endpoint if you want those features. The Web
 option installs the published
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/releases) package this
-checkout records (v0.11.0 on `main` and in the v0.23.1 and v0.23.0 tags, v0.10.0 in the v0.21.0 and v0.22.0 tags, v0.9.2 in the v0.20.0 tag, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
+checkout records (v0.13.0 on `main`, v0.11.0 in the v0.24.0, v0.23.1 and v0.23.0 tags, v0.10.0 in the v0.21.0 and v0.22.0 tags, v0.9.2 in the v0.20.0 tag, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
 v0.14.1 tag, v0.4.5 in the v0.14.0 tag, v0.4.4 in the v0.13.0 tag, v0.4.3 in the
 v0.10.3, v0.11.0 and v0.12.0 tags, v0.4.1 on the v0.10.1 and v0.10.2 tags, v0.3.1 in the v0.10.0, v0.9.1 and
 v0.9.2 tags, v0.2.0 on the v0.9.0 tag), verifies it against the release checksums,
