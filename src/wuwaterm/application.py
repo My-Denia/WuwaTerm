@@ -1794,7 +1794,6 @@ def query_domain_knowledge(
     top_k: int = 5,
     mode: KnowledgeQueryMode = "lexical",
     categories: Sequence[str] | None = None,
-    hybrid_rag_available: bool = False,
 ) -> DomainKnowledgeQueryResult:
     """Read-only domain knowledge retrieval entry point for adapters.
 
@@ -1812,7 +1811,6 @@ def query_domain_knowledge(
             top_k=top_k,
             mode=mode,
             categories=categories,
-            hybrid_rag_available=hybrid_rag_available,
         )
     finally:
         if owned:
@@ -1822,7 +1820,6 @@ def query_domain_knowledge(
 def service_capabilities(
     *,
     knowledge_retrieval_available: bool = False,
-    hybrid_rag_available: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
 ) -> tuple[ServiceCapability, ...]:
     """Optional capabilities this process can serve right now, sorted by name.
@@ -1852,8 +1849,6 @@ def service_capabilities(
     ]
     if knowledge_retrieval_available:
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)
-        if hybrid_rag_available:
-            capabilities.append(CAPABILITY_HYBRID_RAG)
     if _is_llm_configured(llm_config):
         capabilities.extend(
             (

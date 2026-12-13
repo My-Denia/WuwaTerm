@@ -2,8 +2,8 @@
 
 - Status: **Proposed (Layer 1 accepted under ADR 0022; candidate reader, the
   opt-in hint gate and the deterministic Stage 2/4/5 endpoints
-  `targeted-review-v1` / `targeted-repair-v1` implemented, no client calls them
-  yet)**
+  `targeted-review-v1` / `targeted-repair-v1` implemented;
+  `My-Denia/WuwaTerm-Windows` now calls them)**
 - Date: 2026-11-26
 - Related: `MY-490`, `MY-228`, `MY-504`,
   [ADR 0018](0018-semantic-review.md),
