@@ -815,20 +815,24 @@ jobs:
     if: github.event_name == 'pull_request' && needs.source.outputs.route_docs == 'true'
     runs-on: ubuntu-latest
     steps:
+      # Same trusted-checkout shape as pr-gate: the control revision is the
+      # commit this pull request runs, so no cache-writing action follows a
+      # checkout of a commit the event payload chose.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
+          ref: ${{ github.workflow_sha }}
+      - name: Confirm the pull request source checkout
+        env:
+          SOURCE: ${{ needs.source.outputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE"
       - name: Repository hygiene
-        run: python scripts/check_repo_hygiene.py
+        run: python3 scripts/check_repo_hygiene.py
       - name: Relative Markdown links resolve
-        run: python scripts/check_doc_links.py
+        run: python3 scripts/check_doc_links.py
 
-  # Product metadata (contracts/products.json, docs/products.md, the manifest
-  # gate itself) needs the convergence check, not the code suite: no wheel,
-  # no Docker image, no second Python.
+  # Product metadata (contracts/products.json, docs/products.md) needs the
+  # convergence check, not the code suite: no wheel, no Docker image, no
+  # second Python.
   metadata-check:
     name: product metadata contract
     needs: source
@@ -837,14 +841,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
+          ref: ${{ github.workflow_sha }}
+      - name: Confirm the pull request source checkout
+        env:
+          SOURCE: ${{ needs.source.outputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE"
       - name: Release manifest converges
-        run: python scripts/check_release_manifest.py
+        run: python3 scripts/check_release_manifest.py
       - name: Repository hygiene
-        run: python scripts/check_repo_hygiene.py
+        run: python3 scripts/check_repo_hygiene.py
 
   # The pull request summary. `validated source` stays bound to push and
   # workflow_dispatch runs; here every routed job must be successful, and a

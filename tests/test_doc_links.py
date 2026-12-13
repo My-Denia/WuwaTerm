@@ -12,8 +12,9 @@ def _write(root, relative, text):
     return path
 
 
-def test_repository_documentation_has_no_broken_relative_links():
+def test_repository_documentation_is_clean():
     assert check_doc_links.broken_links(check_doc_links.ROOT) == []
+    assert check_doc_links.main() == 0
 
 
 def test_missing_relative_target_is_reported(tmp_path):
@@ -34,7 +35,3 @@ def test_fragment_only_checks_the_file(tmp_path):
     _write(tmp_path, "docs/target.md", "target\n")
     _write(tmp_path, "docs/source.md", "[ok](target.md#missing-anchor)\n")
     assert check_doc_links.broken_links(tmp_path) == []
-
-
-def test_cli_passes_on_this_repository():
-    assert check_doc_links.main() == 0

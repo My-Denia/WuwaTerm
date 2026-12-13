@@ -55,6 +55,21 @@ def test_internal_module_skips_the_contracts():
     assert _selected(result) == {"native", "test", "lock"}
 
 
+def test_runtime_imported_modules_select_the_contracts():
+    for path in (
+        "src/wuwaterm/llm_transport.py",
+        "src/wuwaterm/logging_utils.py",
+        "src/wuwaterm/db.py",
+        "src/wuwaterm/native_kernel.py",
+        "src/wuwaterm/request_trace.py",
+        "src/wuwaterm/translation_cache.py",
+        "src/wuwaterm/cjk_words.txt",
+        "src/wuwaterm/curated_aliases.json",
+    ):
+        result = routing.route([path])
+        assert {"web", "windows", "telegram"} <= _selected(result), path
+
+
 def test_crates_change_skips_the_contracts():
     result = routing.route(["crates/wuwaterm-text-kernel/src/lib.rs"])
     assert _selected(result) == {"native", "test", "lock"}
@@ -83,6 +98,13 @@ def test_receipt_policy_selects_everything():
 
 def test_packaging_change_selects_package_and_deploy():
     result = routing.route(["pyproject.toml"])
+    assert _selected(result) == {
+        "native", "test", "lock", "web", "windows", "telegram", "package", "deploy",
+    }
+
+
+def test_locked_dependency_change_selects_package_and_deploy():
+    result = routing.route(["uv.lock"])
     assert _selected(result) == {"native", "test", "lock", "package", "deploy"}
 
 
@@ -91,9 +113,29 @@ def test_deploy_change_selects_the_container_boundary():
     assert _selected(result) == {"native", "lock", "deploy"}
 
 
-def test_ci_change_selects_the_packaging_and_deploy_boundary():
+def test_ci_change_selects_everything():
     result = routing.route([".github/workflows/ci.yml"])
-    assert _selected(result) == {"native", "lock", "package", "deploy"}
+    assert result["mode"] == "full"
+    assert _selected(result) == set(routing.JOB_FLAGS) - {"docs", "metadata"}
+
+
+def test_metadata_next_to_packaging_keeps_the_metadata_gate():
+    result = routing.route(["contracts/products.json", "MANIFEST.in"])
+    assert result["metadata"] is True
+    assert result["package"] is True
+
+
+def test_docs_next_to_a_pin_keep_the_docs_gate():
+    result = routing.route(["README.md", "contracts/web-ref.txt"])
+    assert result["docs"] is True
+    assert result["web"] is True
+    assert result["metadata"] is True
+
+
+def test_test_infrastructure_selects_the_contracts():
+    for path in ("tests/conftest.py", "tests/test_api.py"):
+        result = routing.route([path])
+        assert {"web", "windows", "telegram"} <= _selected(result), path
 
 
 def test_unknown_path_selects_everything():

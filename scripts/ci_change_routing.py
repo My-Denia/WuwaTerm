@@ -47,13 +47,9 @@ JOB_FLAGS = (
 
 # Documentation that needs no code check. docs/api/openapi.json is the API
 # contract and docs/products.md is product metadata, so both are excluded.
-DOCS_FILES = frozenset(("README.md", "README.zh-CN.md", "CHANGELOG.md", "CONTRIBUTING.md"))
+DOCS_FILES = frozenset(("README.md", "README.zh-CN.md", "CHANGELOG.md", "CONTRIBUTING.md", "AGENTS.md"))
 DOCS_EXCEPTIONS = frozenset(("docs/api/openapi.json", "docs/products.md"))
-METADATA_FILES = frozenset((
-    "contracts/products.json",
-    "docs/products.md",
-    "scripts/check_release_manifest.py",
-))
+METADATA_FILES = frozenset(("contracts/products.json", "docs/products.md"))
 CONTRACT_PINS = {
     "contracts/web-ref.txt": "web",
     "contracts/windows-ref.txt": "windows",
@@ -64,7 +60,7 @@ CONTRACT_TESTS = {
     "tests/test_windows_contract.py": "windows",
     "tests/test_telegram_contract.py": "telegram",
 }
-PACKAGING_FILES = frozenset(("pyproject.toml", "uv.lock"))
+PACKAGING_FILES = frozenset(("uv.lock",))
 PACKAGE_ONLY_FILES = frozenset(("MANIFEST.in",))
 DEPLOY_SCRIPTS = frozenset((
     "scripts/build-delivery.sh",
@@ -74,29 +70,15 @@ DEPLOY_SCRIPTS = frozenset((
     "scripts/promote_release_images.sh",
     "scripts/runtime_update.py",
 ))
-# src/wuwaterm modules that no consumer contract exercises: builders, storage,
-# knowledge-base plumbing and other local infrastructure. Everything else in
-# that package is treated as a shared protocol surface, so a new module runs
-# the contracts until someone deliberately classifies it here.
+# src/wuwaterm modules that no consumer contract exercises: the build entry
+# points and the CLI. Everything else in that package is treated as a shared
+# protocol surface, because wuwaterm_api and the contracts import it directly
+# or transitively, and some modules read data files (cjk_words.txt,
+# curated_aliases.json) at runtime.
 INTERNAL_CORE_MODULES = frozenset((
-    "build_pinyin.py",
     "builder.py",
     "cli.py",
-    "cjk_words.txt",
-    "constants.py",
-    "curated_aliases.json",
-    "data_source.py",
-    "db.py",
-    "exclusion_metadata.py",
     "knowledge_builder.py",
-    "knowledge_db.py",
-    "knowledge_probes.py",
-    "knowledge_runtime.py",
-    "llm_transport.py",
-    "logging_utils.py",
-    "native_kernel.py",
-    "request_trace.py",
-    "translation_cache.py",
 ))
 CORE = frozenset(("test", "lock"))
 ALL_CONTRACTS = frozenset(("web", "windows", "telegram"))
@@ -142,6 +124,9 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
         return "jobs", CORE | ALL_CONTRACTS
     if path.startswith("src/wuwaterm_api/"):
         return "jobs", CORE | ALL_CONTRACTS
+    if path in ("tests/conftest.py", "tests/test_api.py"):
+        # Fixtures and the HTTP app surface both contracts import and drive.
+        return "jobs", CORE | ALL_CONTRACTS
     if path.startswith("src/wuwaterm/"):
         module = path[len("src/wuwaterm/"):]
         if module in INTERNAL_CORE_MODULES:
@@ -151,12 +136,17 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
         return "jobs", CORE
     if path in PACKAGING_FILES:
         return "jobs", CORE | {"package", "deploy"}
+    if path == "pyproject.toml":
+        # The version range is what the Telegram adapter's compatibility probe
+        # checks, and every contract installs the project from this metadata.
+        return "jobs", CORE | ALL_CONTRACTS | {"package", "deploy"}
     if path in PACKAGE_ONLY_FILES:
         return "jobs", frozenset(("package",))
     if path.startswith("deploy/"):
         return "jobs", frozenset(("lock", "deploy"))
     if path.startswith(".github/"):
-        return "jobs", frozenset(("lock", "package", "deploy"))
+        # A workflow change can alter any job, the receipt included.
+        return "full", frozenset()
     if path in DEPLOY_SCRIPTS or (path.startswith("scripts/deployment_") and path.endswith(".py")):
         return "jobs", frozenset(("lock", "package", "deploy"))
     return "full", frozenset()
@@ -192,6 +182,13 @@ def route(paths: list[str]) -> dict[str, object]:
         return {"mode": mode, **flags}
     if selected & NATIVE_CONSUMERS:
         selected.add("native")
+    # A metadata or documentation file next to code still needs its own gate
+    # when the selected jobs do not carry it: the locked job runs the release
+    # manifest, and only the matrix job runs the link check.
+    if metadata and "lock" not in selected:
+        selected.add("metadata")
+    if docs and "test" not in selected:
+        selected.add("docs")
     return {"mode": "changes", **{flag: flag in selected for flag in JOB_FLAGS}}
 
 
