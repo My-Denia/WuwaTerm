@@ -488,7 +488,6 @@ def current_capabilities(app: FastAPI) -> tuple[str, ...]:
     kb_status = app.state.knowledge_runtime.status(app.state.term_service)
     return service_capabilities(
         knowledge_retrieval_available=kb_status.available,
-        hybrid_rag_available=False,
     )
 
 

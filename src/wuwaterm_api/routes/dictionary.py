@@ -234,7 +234,6 @@ async def create_knowledge_query(
                 top_k=body.top_k,
                 mode=body.mode,
                 categories=body.categories,
-                hybrid_rag_available=False,
             )
         except KnowledgeUnavailableError:
             raise ApiError(ERROR_KNOWLEDGE_UNAVAILABLE)
