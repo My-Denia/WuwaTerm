@@ -648,3 +648,80 @@ def test_translate_protected_request_async_refuses_without_spending_guard_or_tra
         assert guard_calls == 0 and llm.calls == 0
     finally:
         asyncio.run(translator.aclose())
+
+
+def test_application_translate_and_semantic_review_accept_explicit_llm_config(monkeypatch, sample_db):
+    import json
+
+    from wuwaterm.application import (
+        LlmRuntimeConfig,
+        SemanticReviewJob,
+        TranslationJob,
+        build_translator,
+        semantic_review_async,
+        translate_request_async,
+    )
+
+    clear_llm_env(monkeypatch)
+    monkeypatch.delenv("WUWATERM_SEMANTIC_REVIEW_ENABLED", raising=False)
+    secret = "sk-app-explicit-secret-42"
+    cfg = LlmRuntimeConfig(
+        base_url="https://app-explicit.example.invalid/v1/",
+        api_key=secret,
+        model="app-model",
+        semantic_review_model="app-review-model",
+        semantic_review_thinking="disabled",
+    )
+    assert secret not in repr(cfg)
+
+    seen_headers: list[str] = []
+    seen_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(request.headers.get("Authorization", ""))
+        body = json.loads(request.content)
+        seen_models.append(body["model"])
+        if body["model"] == "app-review-model":
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": '{"issues": []}'}}]},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Jinhsi arrived today."}}]},
+        )
+
+    service = build_term_service(sample_db)
+    translator = build_translator(
+        sample_db,
+        service=service,
+        llm_config=cfg,
+    )
+    translator._llm_transport = httpx.MockTransport(handler)
+    async def _run():
+        try:
+            tr_outcome = await translate_request_async(
+                service,
+                translator,
+                TranslationJob(text="今天到了这里。"),
+            )
+            sr_outcome = await semantic_review_async(
+                service,
+                translator,
+                SemanticReviewJob(
+                    source="今汐来了。",
+                    target="Jinhsi arrived.",
+                    direction="en",
+                    explain_language="zh",
+                ),
+                request_id="app-explicit-sr-1",
+            )
+            return tr_outcome, sr_outcome
+        finally:
+            await translator.aclose()
+
+    tr_outcome, sr_outcome = asyncio.run(_run())
+    assert tr_outcome.kind == KIND_LLM and tr_outcome.text == "Jinhsi arrived today."
+    assert sr_outcome.error_code is None and sr_outcome.status == "complete"
+    assert seen_models == ["app-model", "app-review-model"]
+    assert seen_headers == [f"Bearer {secret}", f"Bearer {secret}"]

@@ -1,13 +1,39 @@
-"""Sparse checkout management for WutheringData."""
+"""Sparse Git and zero-Git HTTP source management for WutheringData."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
+import json
+import os
 import re
+import shutil
 import subprocess
+import tempfile
+import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
-from .constants import WUTHERINGDATA_REPO, get_source_profile
+import httpx
+
+from .constants import (
+    ARIKATSU_REQUIRED_SOURCE_FILES as ARIKATSU_REQUIRED_SOURCE_FILES,
+    WUTHERINGDATA_REPO,
+    SourceProfile,
+    get_source_profile,
+)
+
+HTTP_SOURCE_METADATA_FILENAME = ".wuwaterm-source.json"
+HTTP_SOURCE_METADATA_FORMAT_VERSION = 1
+DEFAULT_RAW_BASE_URL_PREFIX = (
+    "https://raw.githubusercontent.com/Arikatsu/WutheringWaves_Data"
+)
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?$")
 
 
 class DataSourceError(RuntimeError):
@@ -63,23 +89,256 @@ def parse_source_version(path: str | Path) -> dict[str, str]:
     return values
 
 
+def _validate_commit_sha(commit: str) -> str:
+    if not isinstance(commit, str) or not _COMMIT_SHA_RE.fullmatch(commit):
+        raise DataSourceError(
+            f"expected 40-character lowercase hex commit SHA, got {commit!r}"
+        )
+    return commit
+
+
+def _validate_relative_source_path(rel_path: str) -> tuple[str, ...]:
+    if not isinstance(rel_path, str) or not rel_path:
+        raise DataSourceError(f"invalid source file path: {rel_path!r}")
+    if "\x00" in rel_path or "\\" in rel_path or rel_path.startswith("/"):
+        raise DataSourceError(f"unsafe source file path: {rel_path!r}")
+    parts = rel_path.split("/")
+    for part in parts:
+        if not part or part in (".", "..") or ":" in part:
+            raise DataSourceError(f"unsafe source file path: {rel_path!r}")
+    return tuple(parts)
+
+
+def _validate_base_url_prefix(base_url_prefix: str) -> str:
+    if not isinstance(base_url_prefix, str):
+        raise DataSourceError("base_url_prefix must be an HTTPS URL string")
+    cleaned = base_url_prefix.strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise DataSourceError(
+            f"base_url_prefix must be a valid HTTPS URL, got {base_url_prefix!r}"
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise DataSourceError("base_url_prefix must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise DataSourceError(
+            "base_url_prefix must not contain query parameters or fragments"
+        )
+    if any(seg in (".", "..") for seg in parsed.path.split("/") if seg):
+        raise DataSourceError(
+            f"base_url_prefix must not contain path traversal segments: {base_url_prefix!r}"
+        )
+    return cleaned
+
+
+def _default_raw_base_url_prefix(repo_url: str) -> str:
+    match = _GITHUB_REPO_RE.fullmatch(repo_url.strip())
+    if match:
+        owner, repo = match.group(1), match.group(2)
+        return f"https://raw.githubusercontent.com/{owner}/{repo}"
+    return DEFAULT_RAW_BASE_URL_PREFIX
+
+
+def _write_bytes_atomic(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    tmp_path = Path(tmp)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _validate_profile_version(
+    root: Path,
+    profile: SourceProfile,
+    *,
+    enforce_expected: bool = True,
+) -> tuple[str, str, str]:
+    if profile.version_file is None:
+        return "unavailable", "unavailable", "unavailable"
+    version = parse_source_version(root / profile.version_file)
+    if enforce_expected:
+        expected = {
+            "game_version": profile.expected_game_version,
+            "resource_version": profile.expected_resource_version,
+            "changelist": profile.expected_changelist,
+        }
+        for key, expected_value in expected.items():
+            if expected_value is None:
+                raise DataSourceError(f"profile {profile.name} has no expected {key}")
+            if version[key] != expected_value:
+                raise DataSourceError(
+                    f"expected {key} {expected_value}, got {version[key]}"
+                )
+    return version["game_version"], version["resource_version"], version["changelist"]
+
+
+def _inspect_http_source_dir(
+    root: Path,
+    profile: SourceProfile,
+    *,
+    expected_repo: str,
+    source_commit: str | None,
+    metadata_path: Path,
+) -> SourceProvenance:
+    try:
+        raw_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DataSourceError(
+            f"cannot read HTTP source metadata {metadata_path}: {exc}"
+        ) from exc
+    if not isinstance(raw_meta, dict):
+        raise DataSourceError(f"invalid HTTP source metadata in {metadata_path}")
+    if (
+        raw_meta.get("format_version") != HTTP_SOURCE_METADATA_FORMAT_VERSION
+        or raw_meta.get("fetch_method") != "http"
+    ):
+        raise DataSourceError(f"unsupported HTTP source metadata in {metadata_path}")
+    if raw_meta.get("profile") != profile.name:
+        raise DataSourceError(
+            f"expected source profile {profile.name}, got {raw_meta.get('profile')!r}"
+        )
+    actual_repo = raw_meta.get("repo_url")
+    if actual_repo != expected_repo:
+        raise DataSourceError(
+            f"expected origin {expected_repo}, got {actual_repo}"
+        )
+    actual_commit = _validate_commit_sha(str(raw_meta.get("commit", "")))
+    if actual_commit != profile.pinned_commit:
+        raise DataSourceError(
+            f"expected {profile.pinned_commit}, got HTTP source {actual_commit}"
+        )
+    if source_commit is not None and actual_commit != source_commit:
+        raise DataSourceError(
+            f"expected source_commit {source_commit}, got HTTP source {actual_commit}"
+        )
+
+    files_obj = raw_meta.get("files")
+    if not isinstance(files_obj, dict) or not files_obj:
+        raise DataSourceError(f"HTTP source metadata {metadata_path} has no files map")
+
+    if profile.layout == "arikatsu_textmaps":
+        missing_manifest = [
+            rel for rel in ARIKATSU_REQUIRED_SOURCE_FILES if rel not in files_obj
+        ]
+        if missing_manifest:
+            raise DataSourceError(
+                f"HTTP source metadata missing required files: {', '.join(missing_manifest[:5])}"
+            )
+
+    root_resolved = root.resolve(strict=False)
+    for rel_path, expected_sha in files_obj.items():
+        _validate_relative_source_path(rel_path)
+        if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
+            raise DataSourceError(
+                f"invalid sha256 digest for {rel_path!r} in {metadata_path}"
+            )
+        target = root / rel_path
+        if target.is_symlink() or not target.is_file():
+            raise DataSourceError(f"missing HTTP source file: {target}")
+        if not target.resolve(strict=False).is_relative_to(root_resolved):
+            raise DataSourceError(f"source file escapes root directory: {rel_path!r}")
+        actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual_sha != expected_sha:
+            raise DataSourceError(
+                f"HTTP source file digest mismatch for {rel_path}"
+            )
+
+    game_version, resource_version, changelist = _validate_profile_version(
+        root, profile, enforce_expected=True
+    )
+    return SourceProvenance(
+        profile=profile.name,
+        repo_url=actual_repo,
+        commit=actual_commit,
+        game_version=game_version,
+        resource_version=resource_version,
+        changelist=changelist,
+    )
+
+
+def _inspect_unpacked_source_dir(
+    root: Path,
+    profile: SourceProfile,
+    *,
+    expected_repo: str,
+    source_commit: str,
+) -> SourceProvenance:
+    if source_commit != profile.pinned_commit:
+        raise DataSourceError(
+            f"expected {profile.pinned_commit}, got source_commit {source_commit}"
+        )
+    if profile.layout == "arikatsu_textmaps":
+        missing = [
+            rel
+            for rel in ARIKATSU_REQUIRED_SOURCE_FILES
+            if (root / rel).is_symlink() or not (root / rel).is_file()
+        ]
+        if missing:
+            raise DataSourceError(
+                f"source directory {root} missing required files: {', '.join(missing[:5])}"
+            )
+    game_version, resource_version, changelist = _validate_profile_version(
+        root, profile, enforce_expected=True
+    )
+    return SourceProvenance(
+        profile=profile.name,
+        repo_url=expected_repo,
+        commit=source_commit,
+        game_version=game_version,
+        resource_version=resource_version,
+        changelist=changelist,
+    )
+
+
 def inspect_data_source(
     data_dir: str | Path,
     profile_name: str | None = None,
     *,
     expected_repo_url: str | None = None,
+    source_commit: str | None = None,
 ) -> SourceProvenance:
-    """Measure and validate the active checkout before a database build."""
+    """Measure and validate the active checkout or HTTP source before a build."""
 
     profile = get_source_profile(profile_name)
     root = Path(data_dir)
-    if not (root / ".git").exists():
-        raise DataSourceError(f"{root} is not a Git checkout")
-
-    actual_repo = _run(["git", "remote", "get-url", "origin"], cwd=root)
     expected_repo = (
         profile.repo_url if expected_repo_url is None else expected_repo_url
     )
+    validated_commit = (
+        _validate_commit_sha(source_commit) if source_commit is not None else None
+    )
+
+    if not (root / ".git").exists():
+        metadata_path = root / HTTP_SOURCE_METADATA_FILENAME
+        if metadata_path.is_file():
+            return _inspect_http_source_dir(
+                root,
+                profile,
+                expected_repo=expected_repo,
+                source_commit=validated_commit,
+                metadata_path=metadata_path,
+            )
+        if validated_commit is not None:
+            return _inspect_unpacked_source_dir(
+                root,
+                profile,
+                expected_repo=expected_repo,
+                source_commit=validated_commit,
+            )
+        raise DataSourceError(f"{root} is not a Git checkout")
+
+    actual_repo = _run(["git", "remote", "get-url", "origin"], cwd=root)
     if actual_repo != expected_repo:
         raise DataSourceError(
             f"expected origin {expected_repo}, got {actual_repo}"
@@ -89,39 +348,23 @@ def inspect_data_source(
         raise DataSourceError(
             f"expected {profile.pinned_commit}, got checkout {actual_commit}"
         )
+    if validated_commit is not None and actual_commit != validated_commit:
+        raise DataSourceError(
+            f"expected source_commit {validated_commit}, got checkout {actual_commit}"
+        )
     dirty = _run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root)
     if dirty:
         raise DataSourceError("source checkout has modifications or untracked files")
-    if profile.version_file is None:
-        return SourceProvenance(
-            profile=profile.name,
-            repo_url=actual_repo,
-            commit=actual_commit,
-            game_version="unavailable",
-            resource_version="unavailable",
-            changelist="unavailable",
-        )
-
-    version = parse_source_version(root / profile.version_file)
-    expected = {
-        "game_version": profile.expected_game_version,
-        "resource_version": profile.expected_resource_version,
-        "changelist": profile.expected_changelist,
-    }
-    for key, expected_value in expected.items():
-        if expected_value is None:
-            raise DataSourceError(f"profile {profile.name} has no expected {key}")
-        if version[key] != expected_value:
-            raise DataSourceError(
-                f"expected {key} {expected_value}, got {version[key]}"
-            )
+    game_version, resource_version, changelist = _validate_profile_version(
+        root, profile, enforce_expected=True
+    )
     return SourceProvenance(
         profile=profile.name,
         repo_url=actual_repo,
         commit=actual_commit,
-        game_version=version["game_version"],
-        resource_version=version["resource_version"],
-        changelist=version["changelist"],
+        game_version=game_version,
+        resource_version=resource_version,
+        changelist=changelist,
     )
 
 
@@ -190,3 +433,195 @@ def refresh_data(
         expected_repo_url=effective_repo_url,
     )
     return dest_path
+
+
+def fetch_pinned_source_http(
+    dest_dir: str | Path,
+    *,
+    commit: str | None = None,
+    profile_name: str | None = None,
+    base_url_prefix: str | None = None,
+    max_concurrency: int = 4,
+    timeout_seconds: float = 60.0,
+    transport: httpx.BaseTransport | None = None,
+    client: httpx.Client | None = None,
+    files: Sequence[str] | None = None,
+) -> SourceProvenance:
+    """Fetch pinned WutheringData manifest files over HTTPS without ``git``.
+
+    Downloads into a sibling staging directory with atomic per-file replacement,
+    validates UTF-8/JSON structure and ``README.md`` version metadata, writes
+    ``.wuwaterm-source.json`` with per-file SHA-256 digests, and promotes into
+    ``dest_dir`` only after every file succeeds (fail-closed; no partial tree).
+    """
+
+    profile = get_source_profile(profile_name)
+    if files is None and profile.layout != "arikatsu_textmaps":
+        raise DataSourceError(
+            f"HTTP pinned source fetch is not supported for profile {profile.name!r}"
+        )
+    target_commit = _validate_commit_sha(
+        profile.pinned_commit if commit is None else commit.strip()
+    )
+    if isinstance(max_concurrency, bool) or int(max_concurrency) < 1:
+        raise DataSourceError("max_concurrency must be a positive integer")
+    effective_concurrency = min(16, int(max_concurrency))
+    if isinstance(timeout_seconds, bool) or float(timeout_seconds) <= 0:
+        raise DataSourceError("timeout_seconds must be positive")
+    effective_timeout = float(timeout_seconds)
+
+    prefix = _validate_base_url_prefix(
+        _default_raw_base_url_prefix(profile.repo_url)
+        if base_url_prefix is None
+        else base_url_prefix
+    )
+
+    manifest = tuple(ARIKATSU_REQUIRED_SOURCE_FILES if files is None else files)
+    if not manifest:
+        raise DataSourceError("HTTP source manifest must not be empty")
+    seen_paths: set[str] = set()
+    for rel_path in manifest:
+        _validate_relative_source_path(rel_path)
+        if rel_path in seen_paths:
+            raise DataSourceError(f"duplicate path in HTTP source manifest: {rel_path!r}")
+        seen_paths.add(rel_path)
+    if profile.version_file is not None and profile.version_file not in seen_paths:
+        raise DataSourceError(
+            f"HTTP source manifest must include version file {profile.version_file!r}"
+        )
+
+    dest_path = Path(dest_dir)
+    if dest_path.exists() and not dest_path.is_dir():
+        raise DataSourceError(f"destination path exists and is not a directory: {dest_path}")
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(
+        tempfile.mkdtemp(
+            prefix=f".{dest_path.name}.", suffix=".staging", dir=dest_path.parent
+        )
+    )
+    staging_root_resolved = staging_dir.resolve(strict=False)
+    stop_event = threading.Event()
+
+    def _fetch_one(active_client: httpx.Client, rel_path: str) -> tuple[str, str]:
+        if stop_event.is_set():
+            raise DataSourceError("fetch aborted due to earlier failure")
+        url = f"{prefix}/{target_commit}/{rel_path}"
+        try:
+            response = active_client.get(url)
+        except httpx.HTTPError as exc:
+            raise DataSourceError(f"HTTP error fetching {rel_path}: {exc}") from exc
+        if response.url.scheme != "https":
+            raise DataSourceError(
+                f"refusing non-HTTPS response URL for {rel_path}"
+            )
+        if response.status_code != 200:
+            raise DataSourceError(
+                f"HTTP {response.status_code} fetching {rel_path}"
+            )
+        raw_bytes = response.content
+        if rel_path.endswith(".json"):
+            try:
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise DataSourceError(
+                    f"invalid JSON in {rel_path}: {exc}"
+                ) from exc
+            if profile.layout == "arikatsu_textmaps" and not isinstance(parsed, list):
+                raise DataSourceError(
+                    f"expected JSON array in {rel_path}, got {type(parsed).__name__}"
+                )
+        target_file = staging_dir / rel_path
+        if not target_file.resolve(strict=False).is_relative_to(staging_root_resolved):
+            raise DataSourceError(f"source file escapes staging directory: {rel_path!r}")
+        _write_bytes_atomic(target_file, raw_bytes)
+        return rel_path, hashlib.sha256(raw_bytes).hexdigest()
+
+    try:
+        own_client = client is None
+        active_client = (
+            httpx.Client(
+                trust_env=True,
+                follow_redirects=True,
+                timeout=httpx.Timeout(effective_timeout),
+                limits=httpx.Limits(
+                    max_connections=max(4, effective_concurrency),
+                    max_keepalive_connections=effective_concurrency,
+                ),
+                transport=transport,
+            )
+            if own_client
+            else client
+        )
+        assert active_client is not None
+        file_hashes: dict[str, str] = {}
+        try:
+            workers = min(effective_concurrency, len(manifest))
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {
+                    executor.submit(_fetch_one, active_client, rel_path): rel_path
+                    for rel_path in manifest
+                }
+                first_error: Exception | None = None
+                for future in as_completed(futures):
+                    try:
+                        rel_path, digest = future.result()
+                        file_hashes[rel_path] = digest
+                    except Exception as exc:
+                        if first_error is None:
+                            first_error = exc
+                            stop_event.set()
+                            for pending in futures:
+                                pending.cancel()
+                if first_error is not None:
+                    if isinstance(first_error, DataSourceError):
+                        raise first_error
+                    raise DataSourceError(str(first_error)) from first_error
+        finally:
+            if own_client:
+                active_client.close()
+
+        game_version, resource_version, changelist = _validate_profile_version(
+            staging_dir,
+            profile,
+            enforce_expected=(target_commit == profile.pinned_commit),
+        )
+        metadata_payload: dict[str, Any] = {
+            "format_version": HTTP_SOURCE_METADATA_FORMAT_VERSION,
+            "fetch_method": "http",
+            "profile": profile.name,
+            "repo_url": profile.repo_url,
+            "commit": target_commit,
+            "files": {key: file_hashes[key] for key in sorted(file_hashes)},
+        }
+        metadata_bytes = (
+            json.dumps(metadata_payload, ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n"
+        ).encode("utf-8")
+        _write_bytes_atomic(staging_dir / HTTP_SOURCE_METADATA_FILENAME, metadata_bytes)
+
+        if not dest_path.exists():
+            os.replace(staging_dir, dest_path)
+        else:
+            backup_dir = dest_path.parent / (
+                f".{dest_path.name}.{os.getpid()}.{id(staging_dir)}.backup"
+            )
+            dest_path.rename(backup_dir)
+            try:
+                staging_dir.rename(dest_path)
+            except BaseException:
+                if backup_dir.exists() and not dest_path.exists():
+                    backup_dir.rename(dest_path)
+                raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+        return SourceProvenance(
+            profile=profile.name,
+            repo_url=profile.repo_url,
+            commit=target_commit,
+            game_version=game_version,
+            resource_version=resource_version,
+            changelist=changelist,
+        )
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)

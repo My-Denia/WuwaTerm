@@ -1055,8 +1055,9 @@ def resolve_configured_thinking_mode(
     *,
     to_chinese: bool,
     logger: logging.Logger | None = None,
+    llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> ConfiguredThinkingMode:
-    """Read and validate the configured thinking mode from environment variables."""
+    """Read and validate the configured thinking mode from config or environment."""
     active_logger = LOGGER if logger is None else logger
     env_name = (
         TRANSLATION_THINKING_EN_ZH_ENV if to_chinese else TRANSLATION_THINKING_ZH_EN_ENV
@@ -1066,7 +1067,13 @@ def resolve_configured_thinking_mode(
         if to_chinese
         else TRANSLATION_THINKING_ZH_EN_DEFAULT
     )
-    raw = os.getenv(env_name, "").strip()
+    if llm_config is not None:
+        raw = (
+            (llm_config.thinking_en_zh if to_chinese else llm_config.thinking_zh_en)
+            or ""
+        ).strip()
+    else:
+        raw = os.getenv(env_name, "").strip()
     if not raw:
         return default_mode
     parsed = parse_configured_thinking_mode(raw)
@@ -1083,10 +1090,14 @@ def resolve_configured_thinking_mode(
 def resolve_auto_thinking_ceiling(
     *,
     logger: logging.Logger | None = None,
+    llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> ConcreteThinkingMode:
     """Read the configured maximum effort ceiling for ``auto`` reasoning routing."""
     active_logger = LOGGER if logger is None else logger
-    raw = os.getenv(TRANSLATION_THINKING_AUTO_CEILING_ENV, "").strip()
+    if llm_config is not None:
+        raw = (llm_config.thinking_auto_max_effort or "").strip()
+    else:
+        raw = os.getenv(TRANSLATION_THINKING_AUTO_CEILING_ENV, "").strip()
     if not raw:
         return TRANSLATION_THINKING_AUTO_CEILING_DEFAULT
     parsed = parse_concrete_thinking_mode(raw)
@@ -1435,22 +1446,28 @@ def resolve_request_policy_from_env(
     to_chinese: bool | None = None,
     en_zh_soft_reference_categories: Sequence[str] = (),
     logger: logging.Logger | None = None,
+    llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> RequestPolicy:
-    """Resolve a ``RequestPolicy`` using the active environment variables."""
+    """Resolve a ``RequestPolicy`` using explicit ``llm_config`` or environment."""
     zh_en_mode: ConcreteThinkingMode = TRANSLATION_THINKING_ZH_EN_DEFAULT
     zh_en_auto = False
     en_zh_mode: ConfiguredThinkingMode = TRANSLATION_THINKING_EN_ZH_DEFAULT
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": llm_config} if llm_config is not None else {}
+    )
     if to_chinese is None or not to_chinese:
         configured_zh_en = resolve_configured_thinking_mode(
-            to_chinese=False, logger=logger
+            to_chinese=False, logger=logger, **cfg_kwargs
         )
         if configured_zh_en == TRANSLATION_THINKING_AUTO:
             zh_en_auto = True
         else:
             zh_en_mode = configured_zh_en
     if to_chinese is None or to_chinese:
-        en_zh_mode = resolve_configured_thinking_mode(to_chinese=True, logger=logger)
-    ceiling = resolve_auto_thinking_ceiling(logger=logger)
+        en_zh_mode = resolve_configured_thinking_mode(
+            to_chinese=True, logger=logger, **cfg_kwargs
+        )
+    ceiling = resolve_auto_thinking_ceiling(logger=logger, **cfg_kwargs)
     return RequestPolicy(
         configured_thinking_zh_en=zh_en_mode,
         zh_en_auto_thinking=zh_en_auto,
@@ -2492,11 +2509,15 @@ def build_translation_request_spec(
     prompt_suffix: str = "",
     timeout_override: float | None = None,
     attempt_kind: AttemptKind = "initial",
+    llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> TranslationRequestSpec:
     """Construct the immutable ``TranslationRequestSpec`` from ``plan`` and ``policy``."""
-    resolved_model = (
-        llm_transport.resolve_llm_config()[2] if model is None else model
-    )
+    if model is not None:
+        resolved_model = model
+    elif llm_config is not None:
+        resolved_model = llm_transport.resolve_llm_config(llm_config=llm_config)[2]
+    else:
+        resolved_model = llm_transport.resolve_llm_config()[2]
     built_prompt = build_translation_prompt(
         plan,
         en_zh_protocol=policy.en_zh_protocol,

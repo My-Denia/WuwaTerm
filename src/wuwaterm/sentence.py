@@ -46,6 +46,7 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
     TRANSLATION_UNAVAILABLE_NOTICE,
     LLMFailureDiagnostic,
     LLMTranslationError,
+    LlmRuntimeConfig,
     log_llm_failure,
     require_nonblank_llm_output as _require_nonblank_llm_output,
     safe_llm_failure_diagnostic,
@@ -259,7 +260,7 @@ class SentenceTranslator:
         db_path: str | Path,
         *,
         service: TermService | None = None,
-        llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
+        llm_timeout_seconds: float | None = None,
         llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
         llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
@@ -268,9 +269,20 @@ class SentenceTranslator:
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ):
         self.service = TermService(db_path) if service is None else service
-        self.llm_timeout_seconds = max(0.1, float(llm_timeout_seconds))
+        self._llm_config = llm_config
+        resolved_timeout = (
+            llm_timeout_seconds
+            if llm_timeout_seconds is not None
+            else (
+                llm_config.timeout_seconds
+                if llm_config is not None and llm_config.timeout_seconds is not None
+                else DEFAULT_LLM_TIMEOUT_SECONDS
+            )
+        )
+        self.llm_timeout_seconds = max(0.1, float(resolved_timeout))
         self.llm_max_concurrency = max(1, int(llm_max_concurrency))
         self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
@@ -322,6 +334,16 @@ class SentenceTranslator:
     def provider_profile(self) -> ProviderProfile:
         """Configured provider capability profile for this translator."""
         return self._provider_profile
+
+    @property
+    def llm_config(self) -> LlmRuntimeConfig | None:
+        """Explicit LLM runtime configuration bound to this translator, if any."""
+        return self._llm_config
+
+    def _resolve_llm_config(
+        self, llm_config: LlmRuntimeConfig | None
+    ) -> LlmRuntimeConfig | None:
+        return self._llm_config if llm_config is None else llm_config
 
     def knowledge_base_status(self) -> KnowledgeBaseStatus:
         """Return live revision-verified companion ``knowledge.db`` status."""
@@ -439,14 +461,24 @@ class SentenceTranslator:
             retrieval_mode=retrieval_mode,
         ).candidates
 
-    def request_policy(self, *, to_chinese: bool | None = None) -> RequestPolicy:
+    def request_policy(
+        self,
+        *,
+        to_chinese: bool | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
+    ) -> RequestPolicy:
         """Resolve active execution policy for this translator."""
+        effective_config = self._resolve_llm_config(llm_config)
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": effective_config} if effective_config is not None else {}
+        )
         return resolve_request_policy_from_env(
             timeout_seconds=self.llm_timeout_seconds,
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
             logger=LOGGER,
+            **cfg_kwargs,
         )
 
     def dictionary_identity_digest(self) -> str:
@@ -458,9 +490,17 @@ class SentenceTranslator:
         }
         return sha256_bytes(canonical_json(payload))
 
-    def llm_endpoint_digest(self) -> str:
+    def llm_endpoint_digest(
+        self, *, llm_config: LlmRuntimeConfig | None = None
+    ) -> str:
         """Non-secret SHA-256 digest of the configured LLM endpoint and model."""
-        base_url, _api_key, model = llm_transport.resolve_llm_config()
+        effective_config = self._resolve_llm_config(llm_config)
+        if effective_config is not None:
+            base_url, _api_key, model = llm_transport.resolve_llm_config(
+                llm_config=effective_config
+            )
+        else:
+            base_url, _api_key, model = llm_transport.resolve_llm_config()
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
     def plan_translation(
@@ -519,10 +559,15 @@ class SentenceTranslator:
         prompt_suffix: str = "",
         timeout_override: float | None = None,
         attempt_kind: AttemptKind = "initial",
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> TranslationRequestSpec:
         """Build the final wire request specification for ``plan``."""
+        effective_config = self._resolve_llm_config(llm_config)
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": effective_config} if effective_config is not None else {}
+        )
         active_policy = (
-            self.request_policy(to_chinese=plan.to_chinese)
+            self.request_policy(to_chinese=plan.to_chinese, **cfg_kwargs)
             if policy is None
             else policy
         )
@@ -535,6 +580,7 @@ class SentenceTranslator:
             prompt_suffix=prompt_suffix,
             timeout_override=timeout_override,
             attempt_kind=attempt_kind,
+            **cfg_kwargs,
         )
 
     def prepare_text(self, text: str) -> str:
@@ -799,6 +845,7 @@ class SentenceTranslator:
         context: TranslationContextProtocol | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         retrieval_mode: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """Translate plain text; ``context`` opts into translation-context-v1.
 
@@ -815,13 +862,22 @@ class SentenceTranslator:
             official = exact.zh if to_chinese else exact.en
             if official:
                 return official
-        if not llm_configured():
+        effective_config = self._resolve_llm_config(llm_config)
+        is_configured = (
+            effective_config.is_configured()
+            if effective_config is not None
+            else llm_configured()
+        )
+        if not is_configured:
             locked = self._lock_terms(
                 prepared,
                 allow_plural_inflection=to_chinese,
                 allow_nfkc_spelling=True,
             )
             return locked.restore(locked.locked_text, to_en=not to_chinese)
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": effective_config} if effective_config is not None else {}
+        )
         op_budget = _resolve_operation_budget(execution_budget)
         locked = self._lock_terms_with_references(
             prepared,
@@ -839,7 +895,7 @@ class SentenceTranslator:
         )
         kb_candidates = kb_result.candidates
         kb_revision = kb_result.knowledge_revision
-        policy = self.request_policy(to_chinese=to_chinese)
+        policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         # Resolved once after acquiring the concurrency slot (against the real
         # post-queue remaining budget/timeout), so the two corrective calls
         # below know the exact mode the first attempt actually ran under.
@@ -875,6 +931,7 @@ class SentenceTranslator:
                     on_thinking_resolved=resolved_initial_modes.append,
                     domain_knowledge_candidates=kb_candidates,
                     knowledge_revision=kb_revision,
+                    **cfg_kwargs,
                 )
             except LLMTranslationError as exc:
                 initial_mode = (
@@ -907,6 +964,7 @@ class SentenceTranslator:
                     execution_budget=op_budget,
                     domain_knowledge_candidates=kb_candidates,
                     knowledge_revision=kb_revision,
+                    **cfg_kwargs,
                 )
             thinking_mode = (
                 resolved_initial_modes[0]
@@ -942,6 +1000,7 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 domain_knowledge_candidates=kb_candidates,
                 knowledge_revision=kb_revision,
+                **cfg_kwargs,
             )
             return regrouped if repaired is None else repaired
         except LLMTranslationError as exc:
@@ -966,6 +1025,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         knowledge_revision: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """One faster retry of a timed-out ``auto`` call that chose to think.
 
@@ -994,8 +1054,12 @@ class SentenceTranslator:
         if op_budget is not None and op_budget.is_cancelled:
             request_trace.note_cancelled()
             op_budget.check_can_continue()
+        effective_config = self._resolve_llm_config(llm_config)
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": effective_config} if effective_config is not None else {}
+        )
         active_policy = (
-            self.request_policy(to_chinese=to_chinese)
+            self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
             if policy is None
             else policy
         )
@@ -1037,6 +1101,7 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 knowledge_revision=knowledge_revision,
+                **cfg_kwargs,
             )
             request_trace.note_timeout_fallback(succeeded=True)
             return result
@@ -1061,6 +1126,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         knowledge_revision: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
         """One retry that asks for the source's paragraph count, or ``None``.
 
@@ -1089,8 +1155,12 @@ class SentenceTranslator:
         if op_budget is not None and op_budget.is_cancelled:
             request_trace.note_cancelled()
             op_budget.check_can_continue()
+        effective_config = self._resolve_llm_config(llm_config)
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": effective_config} if effective_config is not None else {}
+        )
         active_policy = (
-            self.request_policy(to_chinese=to_chinese)
+            self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
             if policy is None
             else policy
         )
@@ -1147,6 +1217,7 @@ class SentenceTranslator:
                 thinking_mode_resolver=_resolve_repair_mode,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 knowledge_revision=knowledge_revision,
+                **cfg_kwargs,
             )
             retried = _require_nonblank_llm_output(retried)
             restored = locked.restore(retried, to_en=not to_chinese)
@@ -1171,8 +1242,18 @@ class SentenceTranslator:
         before_llm_call: LlmCallGuard | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         retrieval_mode: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> ProtectedText:
         """Async protected translation, with the guard inside the shared slot."""
+        effective_config = self._resolve_llm_config(llm_config)
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": effective_config} if effective_config is not None else {}
+        )
+        is_configured = (
+            effective_config.is_configured()
+            if effective_config is not None
+            else llm_configured()
+        )
         op_budget = _resolve_operation_budget(execution_budget)
         locked = self._lock_protected_terms_with_references(
             protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
@@ -1186,14 +1267,14 @@ class SentenceTranslator:
                 context=context,
                 retrieval_mode=retrieval_mode,
             )
-            if llm_configured()
+            if is_configured
             else DomainKnowledgeCandidatesResult()
         )
         kb_candidates = kb_result.candidates
         has_kb = bool(kb_candidates) or bool(
             context is not None and getattr(context, "domain_knowledge_candidates", ())
         )
-        policy = self.request_policy(to_chinese=to_chinese)
+        policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         translated = await self._call_llm_async_limited(
             locked.locked_text,
             locked.locks,
@@ -1207,6 +1288,7 @@ class SentenceTranslator:
             domain_knowledge_candidates=kb_candidates,
             kb_source_text=visible_text if has_kb else None,
             knowledge_revision=kb_result.knowledge_revision,
+            **cfg_kwargs,
         )
         regrouped = self._regroup_answer(
             locked.locked_text, _require_nonblank_llm_output(translated)
@@ -1235,6 +1317,7 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
@@ -1338,6 +1421,9 @@ class SentenceTranslator:
                 extra_kb_kwargs["knowledge_revision"] = knowledge_revision
             if self.llm_max_transient_retries > 0:
                 extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
+            effective_config = self._resolve_llm_config(llm_config)
+            if effective_config is not None:
+                extra_kb_kwargs["llm_config"] = effective_config
             if op_budget is None:
                 return await _call_llm_async(
                     locked_text,
@@ -1385,12 +1471,14 @@ class SentenceTranslator:
         extra_body: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
         execution_budget: OperationExecutionBudget | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """Run one chat completion under the shared LLM slot and client.
 
         ``timeout_seconds`` replaces the translator's own timeout for this
         request only.
         """
+        effective_config = self._resolve_llm_config(llm_config)
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
             op_budget.check_can_continue()
@@ -1405,6 +1493,11 @@ class SentenceTranslator:
 
             def _post(effective_timeout: float | None) -> Awaitable[str]:
                 """The one POST this method makes, under either timeout rule."""
+                cfg_kwargs: dict[str, Any] = (
+                    {"llm_config": effective_config}
+                    if effective_config is not None
+                    else {}
+                )
                 return llm_transport.post_chat_completion(
                     client,
                     messages,
@@ -1415,6 +1508,7 @@ class SentenceTranslator:
                     extra_body=extra_body,
                     timeout_seconds=effective_timeout,
                     max_transient_retries=self.llm_max_transient_retries,
+                    **cfg_kwargs,
                 )
 
             if op_budget is None:
@@ -1594,7 +1688,9 @@ class SentenceTranslator:
         return self._lockable_bundle().as_source_tuple()
 
 
-def llm_configured() -> bool:
+def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
+    if llm_config is not None:
+        return llm_transport.llm_configured(llm_config=llm_config)
     return llm_transport.llm_configured()
 
 
@@ -1685,7 +1781,11 @@ async def _call_llm_async(
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
     max_transient_retries: int = 0,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> str:
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": llm_config} if llm_config is not None else {}
+    )
     if client is not None:
         # The shared client already carries the translator's own timeout, so the
         # per-request override is sent only when this attempt's bound differs
@@ -1712,6 +1812,7 @@ async def _call_llm_async(
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
             max_transient_retries=max_transient_retries,
+            **cfg_kwargs,
         )
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_seconds), transport=transport
@@ -1735,6 +1836,7 @@ async def _call_llm_async(
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
             max_transient_retries=max_transient_retries,
+            **cfg_kwargs,
         )
 
 
@@ -1765,6 +1867,7 @@ async def _call_llm_async_with_client(
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
     max_transient_retries: int = 0,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
@@ -1813,12 +1916,16 @@ async def _call_llm_async_with_client(
             else DEFAULT_LLM_TIMEOUT_SECONDS
         )
     )
+    cfg_kwargs: dict[str, Any] = (
+        {"llm_config": llm_config} if llm_config is not None else {}
+    )
     policy = (
         resolve_request_policy_from_env(
             timeout_seconds=effective_timeout,
             en_zh_protocol=en_zh_protocol,
             to_chinese=to_chinese,
             logger=LOGGER,
+            **cfg_kwargs,
         )
         if thinking_mode is None
         else RequestPolicy(
@@ -1834,6 +1941,7 @@ async def _call_llm_async_with_client(
         prompt_suffix=prompt_suffix,
         timeout_override=timeout_seconds,
         attempt_kind=attempt_kind,
+        **cfg_kwargs,
     )
     collector = prompt_references.current_collector()
     call_handle = (
@@ -1862,6 +1970,7 @@ async def _call_llm_async_with_client(
                 purpose=spec.purpose,
                 **spec.transport_options(),
                 **retry_kwargs,
+                **cfg_kwargs,
             )
     except BaseException:
         if call_handle is not None:

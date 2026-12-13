@@ -437,3 +437,157 @@ def test_blank_output_without_a_cap_stop_signal_stays_empty_output():
         _post(handler, purpose="translation")
 
     assert excinfo.value.diagnostic.detail == "empty_output"
+
+
+def test_explicit_llm_runtime_config_bypasses_env_and_redacts_api_key(
+    monkeypatch, caplog, sample_db
+):
+    import os
+
+    from wuwaterm import application, semantic_review
+    from wuwaterm.review import ReviewCoverage, ReviewDictionary, ReviewReport
+    from wuwaterm.sentence import SentenceTranslator
+
+    secret = "sk-explicit-secret-token-7777"
+    for key in (
+        "WUWATERM_OPENAI_BASE_URL",
+        "WUWATERM_OPENAI_API_KEY",
+        "WUWATERM_OPENAI_MODEL",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+        "WUWATERM_SEMANTIC_REVIEW_ENABLED",
+        "WUWATERM_SEMANTIC_REVIEW_MODEL",
+        "WUWATERM_SEMANTIC_REVIEW_THINKING",
+        "WUWATERM_SEMANTIC_REVIEW_TIMEOUT_SECONDS",
+        "WUWATERM_TRANSLATION_THINKING_ZH_EN",
+        "WUWATERM_TRANSLATION_THINKING_EN_ZH",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    cfg = lt.LlmRuntimeConfig(
+        base_url="https://explicit.example.invalid/v1/",
+        api_key=secret,
+        model="explicit-translation-model",
+        timeout_seconds=12.5,
+        thinking_zh_en="disabled",
+        semantic_review_model="explicit-review-model",
+        semantic_review_thinking="disabled",
+        semantic_review_timeout_seconds=15.0,
+    )
+    assert secret not in repr(cfg)
+    assert secret not in str(cfg)
+    assert lt.llm_configured() is False
+    assert lt.llm_configured(llm_config=cfg) is True
+    assert application.llm_configured(llm_config=cfg) is True
+    assert lt.resolve_llm_config(llm_config=cfg) == (
+        "https://explicit.example.invalid/v1",
+        secret,
+        "explicit-translation-model",
+    )
+    assert lt.resolve_llm_config(
+        semantic_review.SEMANTIC_MODEL_ENV, llm_config=cfg
+    ) == (
+        "https://explicit.example.invalid/v1",
+        secret,
+        "explicit-review-model",
+    )
+
+    # An explicit empty config stays unconfigured even if env vars appear.
+    empty_cfg = lt.LlmRuntimeConfig(base_url="", api_key="", model="")
+    with monkeypatch.context() as mp:
+        mp.setenv("WUWATERM_OPENAI_BASE_URL", "https://env.example.invalid/v1")
+        mp.setenv("WUWATERM_OPENAI_API_KEY", "env-key")
+        mp.setenv("WUWATERM_OPENAI_MODEL", "env-model")
+        assert lt.llm_configured(llm_config=empty_cfg) is False
+        assert lt.resolve_llm_config(llm_config=cfg)[0] == "https://explicit.example.invalid/v1"
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/chat/completions"):
+            body = json.loads(request.content)
+            if body["model"] == "explicit-review-model":
+                return _completion('{"issues": []}')
+            return _completion("Translated with explicit config.")
+        return httpx.Response(404)
+
+    async def exercise() -> tuple[str, str, str]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            direct = await lt.post_chat_completion(
+                client,
+                [{"role": "user", "content": "hi"}],
+                purpose="translation",
+                llm_config=cfg,
+            )
+            translator = SentenceTranslator(
+                sample_db,
+                llm_transport=httpx.MockTransport(handler),
+                llm_config=cfg,
+            )
+            try:
+                assert translator.llm_timeout_seconds == 12.5
+                assert translator.request_policy(to_chinese=False).configured_thinking_zh_en == "disabled"
+                chat_reply = await translator.complete_chat_async(
+                    [{"role": "user", "content": "hi"}],
+                    purpose="translation",
+                )
+            finally:
+                await translator.aclose()
+
+            ident = application.build_term_service(sample_db).dictionary_identity()
+            dummy_report = ReviewReport(
+                source_revision="src-rev",
+                target_revision="tgt-rev",
+                rule_version="review-v2",
+                dictionary=ReviewDictionary(
+                    schema_version=ident.schema_version,
+                    source_commit=ident.source_commit,
+                    term_count=ident.term_count,
+                    revision=ident.revision,
+                ),
+                coverage=ReviewCoverage(
+                    evaluated=0,
+                    not_evaluated=0,
+                    rules=(),
+                ),
+                findings=(),
+                matcher_revision="a" * 64,
+            )
+            review_res = await semantic_review.review_segment(
+                semantic_review.SemanticReviewJob(
+                    source="今汐来了。",
+                    target="Jinhsi arrived.",
+                    direction="en",
+                    explain_language="zh",
+                ),
+                request_id="req-explicit-1",
+                term_reviewer=lambda _s, _t, _d: dummy_report,
+                llm_config=cfg,
+                client=client,
+            )
+            return direct, chat_reply, review_res.status
+
+    with caplog.at_level(logging.DEBUG, logger=lt.__name__):
+        direct, chat_reply, review_status = asyncio.run(exercise())
+
+    assert direct == "Translated with explicit config."
+    assert chat_reply == "Translated with explicit config."
+    assert review_status == "complete"
+    assert len(seen) == 3
+    for req in seen:
+        assert str(req.url) == "https://explicit.example.invalid/v1/chat/completions"
+        assert req.headers["Authorization"] == f"Bearer {secret}"
+    assert json.loads(seen[2].content)["model"] == "explicit-review-model"
+    assert json.loads(seen[2].content)["thinking"] == {"type": "disabled"}
+    assert all(secret not in record.getMessage() for record in caplog.records)
+    assert "WUWATERM_OPENAI_API_KEY" not in os.environ
+    assert "semantic-review-v1" in application.service_capabilities(llm_config=cfg)
+    assert "semantic-review-v1" not in application.service_capabilities(
+        llm_config=lt.LlmRuntimeConfig(
+            base_url=cfg.base_url,
+            api_key=cfg.api_key,
+            model=cfg.model,
+            semantic_review_enabled=False,
+        )
+    )

@@ -21,7 +21,7 @@ import random
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
@@ -441,8 +441,64 @@ def structured_llm_error_text(response: httpx.Response) -> str:
     return " ".join(parts).casefold()
 
 
-def resolve_llm_config(model_env: str | None = None) -> tuple[str, str, str]:
+@dataclass(frozen=True)
+class LlmRuntimeConfig:
+    """Explicit OpenAI-compatible LLM configuration bypassing ``os.environ``.
+
+    ``api_key`` is omitted from ``repr``/``str`` so credentials never appear in
+    logs, tracebacks, or diagnostic strings.
+    """
+
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str
+    timeout_seconds: float | None = None
+    thinking_zh_en: str | None = None
+    thinking_en_zh: str | None = None
+    thinking_auto_max_effort: str | None = None
+    semantic_review_enabled: bool = True
+    semantic_review_model: str | None = None
+    semantic_review_thinking: str | None = None
+    semantic_review_timeout_seconds: float | None = None
+    semantic_review_json_mode: bool = True
+    semantic_review_attribution_hints: bool = False
+    semantic_review_targeted_triggers: bool = False
+
+    def normalized_base_url(self) -> str:
+        return self.base_url.strip().rstrip("/")
+
+    def normalized_api_key(self) -> str:
+        return self.api_key.strip()
+
+    def normalized_model(self, *, semantic_review: bool = False) -> str:
+        if semantic_review and self.semantic_review_model is not None:
+            override = self.semantic_review_model.strip()
+            if override:
+                return override
+        return self.model.strip()
+
+    def is_configured(self) -> bool:
+        return bool(
+            self.normalized_base_url()
+            and self.normalized_api_key()
+            and self.normalized_model()
+        )
+
+
+def resolve_llm_config(
+    model_env: str | None = None,
+    *,
+    llm_config: LlmRuntimeConfig | None = None,
+) -> tuple[str, str, str]:
     """Return ``(base_url_without_trailing_slash, api_key, model)``."""
+
+    if llm_config is not None:
+        use_semantic = model_env == "WUWATERM_SEMANTIC_REVIEW_MODEL"
+        return (
+            llm_config.normalized_base_url(),
+            llm_config.normalized_api_key(),
+            llm_config.normalized_model(semantic_review=use_semantic),
+        )
 
     base_url = (
         os.getenv("WUWATERM_OPENAI_BASE_URL")
@@ -462,7 +518,9 @@ def resolve_llm_config(model_env: str | None = None) -> tuple[str, str, str]:
     return base_url, api_key, model
 
 
-def llm_configured() -> bool:
+def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
+    if llm_config is not None:
+        return llm_config.is_configured()
     return bool(
         (os.getenv("WUWATERM_OPENAI_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "").strip()
         and (os.getenv("WUWATERM_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
@@ -977,6 +1035,7 @@ async def post_chat_completion(
     timeout_seconds: float | None = None,
     call_metadata: LlmCallMetadata | None = None,
     max_transient_retries: int = 0,
+    llm_config: LlmRuntimeConfig | None = None,
 ) -> str:
     """POST one chat completion and return the message content.
 
@@ -985,7 +1044,14 @@ async def post_chat_completion(
     ``max_transient_retries`` bounds automatic retries on transient upstream
     statuses (502/503/504, transient 429) and connection/protocol errors.
     """
-    base_url, api_key, resolved_model = resolve_llm_config(model_env)
+    if llm_config is not None:
+        base_url, api_key, resolved_model = resolve_llm_config(
+            model_env, llm_config=llm_config
+        )
+        if timeout_seconds is None and llm_config.timeout_seconds is not None:
+            timeout_seconds = max(0.1, float(llm_config.timeout_seconds))
+    else:
+        base_url, api_key, resolved_model = resolve_llm_config(model_env)
     payload: dict[str, Any] = {
         "model": model if model is not None else resolved_model,
         "messages": messages,
