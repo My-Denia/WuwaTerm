@@ -107,6 +107,18 @@ node id:
 python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step
 ```
 
+On a pull request `CI` does not run every job: `scripts/ci_change_routing.py`
+classifies the changed paths and selects the jobs they need, and anything it
+cannot place selects the full set. A documentation-only change runs just the
+docs/hygiene and relative-link check, a product-metadata change runs just the
+release-manifest gate, a consumer pin runs that consumer's contract, and API
+or shared protocol code runs all three consumer contracts. A change under
+`.github/`, anything the table cannot place, and every push to `main` or
+dispatch select the full set, because a workflow change can alter any job and
+the release receipt binds `main` runs; the pull request summary job
+`routed checks` requires every selected job to succeed and allows only
+unselected jobs to be skipped.
+
 The flags below are the script's reference, and the way to reproduce a red CI
 job.
 
@@ -163,14 +175,16 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 
 | Check | Where CI runs it | When |
 |---|---|---|
-| `python scripts/validate.py --suite deploy --parallel=worksteal` — the six static gates plus the deployment subprocess tests | `CI` job `uv locked runtime behavior (py3.11)`, on the locked resolution | every pull request, every `main` push |
-| `python scripts/validate.py --only pytest --suite fast --parallel`, with `--cov` on 3.11 | `CI` jobs `pytest (py3.11)` and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches. The 3.11 leg installs the locked resolution, the others the floating one | every pull request, every `main` push |
-| `uv lock --check` | `CI` job `uv locked runtime behavior (py3.11)` | every pull request, every `main` push |
-| Wheel and sdist build, package audit, clean install | `CI` job `wheel/sdist build, audit, install` (`python-package.yml`) | every pull request, every `main` push |
-| Docker runtime and builder boundary | `CI` job `docker runtime/builder boundary` | every pull request, every `main` push |
-| Web contract: `tests/test_meta_site_contract.py` and the pinned Web `npm run test:contract` | `CI` job `API to Web contract` | every pull request, every `main` push |
-| Windows contract: `tests/test_windows_contract.py` | `CI` job `API to Windows contract` | every pull request, every `main` push |
-| Telegram contract: `tests/test_telegram_contract.py` | `CI` job `API to Telegram contract` | every pull request, every `main` push |
+| `python scripts/validate.py --suite deploy --parallel=worksteal` — the six static gates plus the deployment subprocess tests | `CI` job `uv locked runtime behavior (py3.11)`, on the locked resolution | every `main` push; pull requests that change source, tests, `pyproject.toml`, `uv.lock`, deployment or CI |
+| `python scripts/validate.py --only pytest --suite fast --parallel`, with `--cov` on 3.11 | `CI` jobs `pytest (py3.11)` and `pytest (py3.14)`; `pytest (py3.12)` and `pytest (py3.13)` also run on `main` pushes and dispatches. The 3.11 leg installs the locked resolution, the others the floating one | every `main` push; pull requests that change source, tests, `pyproject.toml`, `uv.lock` or CI |
+| `uv lock --check` | `CI` job `uv locked runtime behavior (py3.11)` | every `main` push; pull requests that change source, tests, `pyproject.toml`, `uv.lock`, deployment or CI |
+| Wheel and sdist build, package audit, clean install | `CI` job `wheel/sdist build, audit, install` (`python-package.yml`) | every `main` push; pull requests that change `pyproject.toml`, `uv.lock`, `MANIFEST.in`, deployment tooling or CI |
+| Docker runtime and builder boundary | `CI` job `docker runtime/builder boundary` | every `main` push; pull requests that change `deploy/**`, `pyproject.toml`, `uv.lock` or CI |
+| Web contract: `tests/test_meta_site_contract.py` and the pinned Web `npm run test:contract` | `CI` job `API to Web contract` | every `main` push; pull requests that change the Web pin, the public API, shared protocol modules, `pyproject.toml` or that contract test |
+| Windows contract: `tests/test_windows_contract.py` | `CI` job `API to Windows contract` | every `main` push; pull requests that change the Windows pin, the public API, shared protocol modules, `pyproject.toml` or that contract test |
+| Telegram contract: `tests/test_telegram_contract.py` | `CI` job `API to Telegram contract` | every `main` push; pull requests that change the Telegram pin, the public API, shared protocol modules, `pyproject.toml` or that contract test |
+| Docs hygiene and relative Markdown links | `CI` job `docs and hygiene` | pull requests that change only documentation |
+| Release manifest convergence | `CI` job `product metadata contract` | pull requests that change only product metadata |
 | Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
 | Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |

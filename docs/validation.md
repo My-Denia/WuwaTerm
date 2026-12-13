@@ -52,6 +52,18 @@ package, the Docker boundary, the contracts against pinned Web and Windows
 checkouts, and the locked dependency set for published advisories. Windows
 build and release validation runs in [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows).
 
+On a pull request the `CI` workflow does not run every job:
+`scripts/ci_change_routing.py` classifies the changed paths and selects the
+jobs they need, with the full set as its fallback for anything it cannot
+place. A documentation-only pull request runs only the docs/hygiene and
+relative-link check, a product-metadata change runs only the release-manifest
+gate, a consumer pin runs that consumer's contract, and API or shared protocol
+code runs all three consumer contracts. Pushes to `main` and
+`workflow_dispatch` runs always select the full set, because that is what the
+`validated source` receipt and `scripts/verify_ci_source.py` bind; on a pull
+request the summary job `routed checks` instead requires every selected job to
+succeed and allows only the unselected ones to be skipped.
+
 `.github/workflows/selfhost-smoke.yml` runs when the pull request changes
 `deploy/**` or [Self-Hosting](self-hosting.md): it follows that guide's
 container path end to end on a clean runner — image build, data refresh,

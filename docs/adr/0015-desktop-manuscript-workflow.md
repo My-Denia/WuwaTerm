@@ -54,6 +54,6 @@ ADR 0013 保留三个独立功能区，并用内联错误取代打断操作的�
 
 ## Evidence
 
-- [客户端说明](../../client/README.md)与 `client/src/wuwaterm_client/ui/manuscript_view.py`
+- [Windows 客户端仓库](https://github.com/My-Denia/WuwaTerm-Windows)与 `client/src/wuwaterm_client/ui/manuscript_view.py`
 - `client/src/wuwaterm_client/manuscript.py` 与 `client/tests/test_manuscript.py`
 - [公共 Web 工作稿格式实现](https://github.com/My-Denia/WuwaTerm-Web/blob/31ab4c985ecf16daf00276e73b863b5ec2e6872f/lib/manuscript.js)
