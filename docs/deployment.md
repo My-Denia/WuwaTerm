@@ -882,9 +882,16 @@ the container:
 |---|---|---|---|
 | Set to a path under `/app/data/...` or `data/...` | Absent, or same path | Yes (configured path) | Yes (`active: true`) |
 | Set to a path under `/app/data/...` or `data/...` | Present with different path | Yes (configured path; path change logged) | Yes (`active: true`) |
-| Unset | Present (e.g. auto-managed by an earlier full update) | Yes (recorded path) | No (`active: false`, API does not load KB) |
+| Unset | Present (e.g. auto-managed by an earlier full update) | Yes (recorded path) | No (`active: false` in the manifest; the API process itself resolves unset to the sibling `knowledge.db`, see the note below) |
 | Unset | Absent (even if a stray `data/knowledge.db` exists on disk) | No | No |
 | Explicitly empty (`WUWATERM_API_KNOWLEDGE_DB_PATH=`) | Present or absent | No | No |
+
+At the API process level, an unset `WUWATERM_API_KNOWLEDGE_DB_PATH` now
+resolves to a `knowledge.db` beside `terms.db`, and `off` or an explicitly
+empty value disables it. The table above remains the updater's manifest
+binding decision: it does not auto-bind a stray `data/knowledge.db` it has
+never verified, so a host running dictionary-only must say so in `.env`
+(`off` or empty) rather than relying on the variable merely being absent.
 
 When a companion `knowledge.db` is bound:
 

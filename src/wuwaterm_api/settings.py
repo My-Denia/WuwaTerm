@@ -343,7 +343,24 @@ class ApiSettings:
     def from_env(cls) -> "ApiSettings":
         state_dir = _env_path("WUWATERM_API_STATE_DIR", DEFAULT_STATE_DIR)
         device_db = os.getenv("WUWATERM_API_DEVICE_DB_PATH")
+        terms_db_path = _env_path("WUWATERM_DB_PATH", DEFAULT_DB_PATH)
         knowledge_db = os.getenv("WUWATERM_API_KNOWLEDGE_DB_PATH")
+        # The companion knowledge database is on by default: an unset
+        # variable resolves to a `knowledge.db` beside `terms.db`, so a
+        # Compose deployment reads `/app/data/knowledge.db` and a source
+        # deployment reads the sibling of its dictionary. An explicitly
+        # empty value, or off/none/disabled in any case, keeps the old
+        # dictionary-only choice some existing `.env` files already made.
+        # A missing or revision-mismatched file still degrades safely in
+        # KnowledgeRuntime; naming the default path never blocks startup.
+        if knowledge_db is None:
+            knowledge_db_path: Path | None = terms_db_path.with_name(
+                "knowledge.db"
+            )
+        elif knowledge_db.strip().lower() in ("", "off", "none", "disabled"):
+            knowledge_db_path = None
+        else:
+            knowledge_db_path = Path(knowledge_db.strip())
         numeric_raw = _ServeNumericRaw(
             port=(os.getenv("WUWATERM_API_PORT") or "").strip(),
             llm_timeout_seconds=(
@@ -381,17 +398,13 @@ class ApiSettings:
             ).strip(),
         )
         return cls(
-            db_path=_env_path("WUWATERM_DB_PATH", DEFAULT_DB_PATH),
+            db_path=terms_db_path,
             device_db_path=(
                 Path(device_db.strip())
                 if device_db and device_db.strip()
                 else state_dir / DEVICE_DB_FILENAME
             ),
-            knowledge_db_path=(
-                Path(knowledge_db.strip())
-                if knowledge_db and knowledge_db.strip()
-                else None
-            ),
+            knowledge_db_path=knowledge_db_path,
             device_db_is_default=not (device_db and device_db.strip()),
             # Deliberately NOT validated here. from_env() is called by EVERY
             # subcommand, including `device revoke` — gating credential
