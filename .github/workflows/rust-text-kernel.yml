@@ -16,7 +16,6 @@ on:
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
-      - "tests/test_benchmark_rust_adoption.py"
       - "contracts/segmentation-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
   pull_request:
@@ -33,7 +32,6 @@ on:
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
-      - "tests/test_benchmark_rust_adoption.py"
       - "contracts/segmentation-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
   workflow_dispatch:

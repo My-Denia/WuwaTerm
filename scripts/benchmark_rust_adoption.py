@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src"
@@ -93,7 +94,6 @@ def _isolated(setup: str, body: str, *, runs: int, extra: str = "") -> dict[str,
 def _cold_import(stmt: str, *, runs: int) -> dict[str, float]:
     row = _isolated("", stmt, runs=runs)
     return {"median_ms": row["ms"], "rss_mib": row["rss_after_mib"]}
-
 
 def _ac_setup(db_path: Path | None) -> str:
     tail = "\nsurfaces = [surface for surface, _ in lockable]"
@@ -169,10 +169,8 @@ def _load_workloads(data_dir: Path | None) -> dict[str, Any]:
             service.close()
     else:
         db_path, lockable = None, _synthetic_surfaces(2000)
-    return {
-        "db_path": db_path, "lockable": lockable,
-        "long_2000": (_synthetic_text(2000, _ZH_UNIT), _synthetic_text(2000, _EN_UNIT)),
-    }
+    return {"db_path": db_path, "lockable": lockable,
+            "long_2000": (_synthetic_text(2000, _ZH_UNIT), _synthetic_text(2000, _EN_UNIT))}
 
 
 def _synthetic_db(path: Path, lockable: tuple[tuple[str, tuple[str, str]], ...]) -> Path:
@@ -273,7 +271,7 @@ def run_benchmark(
         norm = normalize_prose_text(src)
         native_kernel.segment_text(norm, prefer_native=prefer_native)
         _lock(norm, matcher)
-        check_segment_structure(src, tgt)
+        check_segment_structure(src, tgt, prefer_native=prefer_native)
 
     rows: list[tuple[str, Callable[[], Any], Callable[[], Any] | None]] = [
         ("segment_text", lambda: native_kernel.segment_text(src, prefer_native=False),
@@ -285,7 +283,9 @@ def run_benchmark(
          if native_matcher else None),
         ("term_preparation", lambda: _lock(src, py_matcher),
          (lambda: _lock(src, native_matcher)) if native_matcher else None),
-        ("structure_check", lambda: check_segment_structure(src, tgt), None),
+        ("structure_check", lambda: check_segment_structure(src, tgt, prefer_native=False),
+         (lambda: check_segment_structure(src, tgt, prefer_native=True))
+         if native_available and digit_parity else None),
         ("single_request", lambda: _request(py_matcher, False),
          (lambda: _request(native_matcher, True)) if native_matcher and digit_parity else None),
     ]
@@ -305,15 +305,19 @@ def run_benchmark(
 
     with tempfile.TemporaryDirectory(prefix="wuwaterm-bench-") as tmpdir:
         db_path = workloads["db_path"] or _synthetic_db(Path(tmpdir) / "bench.db", lockable)
-        service = TermService(db_path)
-        try:
-            review = _measure(
-                lambda: review_pair(service, src, tgt, "zh", review_version=RULE_VERSION_V2),
-                warmup=w_iters,
-                iterations=max(1, min(n_iters, 10)),
-            )
-        finally:
-            service.close()
+
+        def _review(prefer_native: bool) -> dict[str, float]:
+            service = TermService(db_path)
+            try:
+                env = {} if prefer_native else {"WUWATERM_DISABLE_NATIVE_KERNEL": "1"}
+                with mock.patch.dict(os.environ, env):
+                    return _measure(lambda: review_pair(service, src, tgt, "en",
+                                                        review_version=RULE_VERSION_V2),
+                                    warmup=w_iters, iterations=max(1, min(n_iters, 10)))
+            finally:
+                service.close()
+
+        review = {"python": _review(False), "native": _review(True) if native_available else None}
 
     return {
         "schema_version": "rust-adoption-bench-v2",
@@ -331,8 +335,7 @@ def run_benchmark(
         "product_workflows": {
             "long_2000": {"source_scalars": len(src), "target_scalars": len(tgt),
                           "components": components},
-            "review_v2": {"review_version": RULE_VERSION_V2,
-                          "backend": native_kernel.kernel_backend(), **review},
+            "review_v2": {"review_version": RULE_VERSION_V2, **review},
         },
     }
 
@@ -341,8 +344,7 @@ def format_markdown(report: dict[str, Any]) -> str:
     env = report["environment"]
     lines = [
         f"# Rust / PyO3 Adoption Benchmark ({report['mode']})", "",
-        f"- Python `{env['python_version']}`, `{env['platform']}`, "
-        f"backend `{report['product_workflows']['review_v2']['backend']}`",
+        f"- Python `{env['python_version']}`, `{env['platform']}`",
         f"- native `{env['native_kernel_available']}` (digit parity "
         f"`{env['native_digit_parity_ok']}`)", "",
         "| Metric | Python p50 / p95 (ms) | Rust p50 / p95 (ms) | Speedup |",
@@ -351,13 +353,13 @@ def format_markdown(report: dict[str, Any]) -> str:
 
     def _cell(stats: dict[str, Any] | None) -> str:
         p50 = stats.get("p50_ms", stats.get("build_ms")) if stats else None
-        if p50 is None:
-            return "-"
-        return f"{p50:.4f} / {stats.get('p95_ms', p50):.4f}"
+        return "-" if p50 is None else f"{p50:.4f} / {stats.get('p95_ms', p50):.4f}"
 
     components = report["product_workflows"]["long_2000"]["components"]
     ac = report["cold_start"]["ac_build_isolated"]
-    rows = [("AC build (isolated)", ac["python_only"], ac["native_only"])]
+    review = report["product_workflows"]["review_v2"]
+    rows = [("AC build (isolated)", ac["python_only"], ac["native_only"]),
+            ("review-v2", review["python"], review["native"])]
     rows += [(name, item["python"], item["native"]) for name, item in components.items()]
     for label, py_stats, native_stats in rows:
         py_p50 = (py_stats or {}).get("p50_ms", (py_stats or {}).get("build_ms"))
@@ -365,11 +367,9 @@ def format_markdown(report: dict[str, Any]) -> str:
         speedup = f"{py_p50 / native_p50:.2f}x" if py_p50 and native_p50 else "-"
         lines.append(f"| {label} | {_cell(py_stats)} | {_cell(native_stats)} | {speedup} |")
 
-    review, request = report["product_workflows"]["review_v2"], components["single_request"]
+    request = components["single_request"]
     lines += [
         "",
-        f"- review-v2 (`{review['backend']}`): first `{review['first_ms']}` ms, warm p50 "
-        f"`{review['p50_ms']}` / p95 `{review['p95_ms']}` ms",
         f"- single request first call: Python `{request['python']['first_ms']}` ms, Rust "
         f"`{request['native']['first_ms'] if request['native'] else '-'}` ms", "",
         "Warm p50/p95 is the metric; the combined E2E row is a component sum, not a "
