@@ -51,6 +51,7 @@ from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_classification import generic_speaker_label_sources
 from .term_matching import (
     AhoCorasickAutomaton,
+    OccupiedSpans,
     admissible_nfkc_spellings,
     exact_lockable_source_records,
     spelling_candidates,
@@ -696,15 +697,14 @@ def _select_non_overlapping_spans(spans: list[_TermSpan]) -> list[_TermSpan]:
     if not spans:
         return []
     selected: list[_TermSpan] = []
-    occupied: list[tuple[int, int]] = []
+    occupied = OccupiedSpans()
     for span in sorted(
         spans,
         key=lambda item: (-(item.end - item.start), item.order, item.start, item.source),
     ):
-        if any(span.start < end and start < span.end for start, end in occupied):
+        if not occupied.claim(span.start, span.end):
             continue
         selected.append(span)
-        occupied.append((span.start, span.end))
     selected.sort(key=lambda item: (item.start, -item.end, item.source))
     return selected
 
@@ -1055,12 +1055,20 @@ def _mapped_alignment(
     mention: _TermSpan,
     alignments: Sequence[ReviewAlignment],
 ) -> ReviewAlignment | None:
-    for alignment in alignments:
-        if (
-            alignment.source.start <= mention.start
-            and mention.end <= alignment.source.end
-        ):
-            return alignment
+    """The alignment whose source span holds the whole mention, if any.
+
+    Alignments are validated to be ordered and non-overlapping, so only the
+    last one starting at or before the mention can contain it; one binary
+    search replaces walking every alignment for every mention.
+    """
+    position = bisect.bisect_right(
+        alignments, mention.start, key=lambda alignment: alignment.source.start
+    ) - 1
+    if position < 0:
+        return None
+    alignment = alignments[position]
+    if alignment.source.start <= mention.start and mention.end <= alignment.source.end:
+        return alignment
     return None
 
 
@@ -1130,10 +1138,20 @@ def _paragraph_pairing(source: str, target: str) -> tuple[ReviewAlignment, ...]:
 
 
 def _sentence_index(ranges: Sequence[tuple[int, int]], start: int) -> int | None:
-    for index, (lo, hi) in enumerate(ranges):
+    """Index of the range holding ``start``; ``ranges`` is ordered and disjoint.
+
+    A start exactly at the end of the last range still belongs to it, which is
+    why the binary search falls back to that boundary instead of answering
+    ``None``.
+    """
+    if not ranges:
+        return None
+    position = bisect.bisect_right(ranges, start, key=lambda item: item[0]) - 1
+    if position >= 0:
+        lo, hi = ranges[position]
         if lo <= start < hi:
-            return index
-    if ranges and start == ranges[-1][1]:
+            return position
+    if start == ranges[-1][1]:
         return len(ranges) - 1
     return None
 
@@ -1192,13 +1210,17 @@ def _target_occurrences(
     candidates: Sequence[ReviewCandidate],
     direction: str,
     forms: Sequence[str],
+    *,
+    find: Callable[..., Sequence[tuple[int, int]]] = _find_occurrences_v2,
 ) -> Callable[[str, str], list[tuple[int, int]]]:
     """Return the one qualified-occurrence finder review-v2 uses on a target.
 
     The judge and the repeat guard both read targets through this, so a form
     that counts as an occurrence for one counts for the other. ``forms`` are
     the forms being searched for: a bounded English plural or singular variant
-    that is itself one of them stays exact.
+    that is itself one of them stays exact. ``find`` is the raw occurrence
+    scanner; the occurrence model passes its memoized one so a spelling is
+    located once per request.
     """
     # Restrict compound qualification to actual one-character resonator
     # candidate forms, both automatic and selected and in elsewhere search.
@@ -1249,17 +1271,19 @@ def _target_occurrences(
     }
 
     def occurrences(text: str, form: str) -> list[tuple[int, int]]:
-        found = _find_occurrences_v2(
-            text, form, single_character_name=form in single_character_names
+        # The first hit list is copied because inflections extend it; the
+        # memoized scanner may hand back the same list for the same spelling.
+        found = list(
+            find(text, form, single_character_name=form in single_character_names)
         )
         variants = plural_variants.get(form, ())
         for variant in variants:
-            found.extend(_find_occurrences_v2(text, variant))
+            found.extend(find(text, variant))
         # Running prose keeps an official leading "The" lowercase; only that article is relaxed.
         if direction == "en":
             for spelled in (form, *variants):
                 if spelled.startswith("The "):
-                    found.extend(_find_occurrences_v2(text, "t" + spelled[1:]))
+                    found.extend(find(text, "t" + spelled[1:]))
         return sorted(found)
 
     return occurrences
@@ -1353,9 +1377,16 @@ class _OccurrenceModel:
     ) -> None:
         self._target = target
         self._direction = direction
+        # Every qualified occurrence located for this request, by spelling and
+        # by whether the one-character name rule applied. The three readers
+        # below ask for the same spellings repeatedly, so one scan per spelling
+        # serves them all.
+        self._located: dict[tuple[str, bool], tuple[tuple[int, int], ...]] = {}
         asserted: set[tuple[int, int]] = set()
         for candidates, forms in reserving:
-            finder = _target_occurrences(candidates, direction, forms)
+            finder = _target_occurrences(
+                candidates, direction, forms, find=self._find
+            )
             for form in forms:
                 asserted.update(finder(target, form))
         self._asserted = _ContainmentIndex(asserted)
@@ -1364,6 +1395,23 @@ class _OccurrenceModel:
         self._cache: dict[
             tuple[str, tuple[str, ...], str], list[tuple[int, int]]
         ] = {}
+
+    def _find(
+        self, text: str, needle: str, *, single_character_name: bool = False
+    ) -> tuple[tuple[int, int], ...]:
+        """Qualified occurrences of one spelling, located once per request."""
+        if text is not self._target:
+            raise ValueError("the occurrence model reads only its own target")
+        key = (needle, single_character_name)
+        found = self._located.get(key)
+        if found is None:
+            found = tuple(
+                _find_occurrences_v2(
+                    text, needle, single_character_name=single_character_name
+                )
+            )
+            self._located[key] = found
+        return found
 
     def claimed_by_mention(
         self,
@@ -1392,12 +1440,26 @@ class _OccurrenceModel:
         index = self._own.get(surface)
         if index is None:
             forms = _candidate_forms(candidates, self._direction)
-            finder = _target_occurrences(candidates, self._direction, forms)
+            finder = _target_occurrences(
+                candidates, self._direction, forms, find=self._find
+            )
             index = _ContainmentIndex(
                 span for form in forms for span in finder(self._target, form)
             )
             self._own[surface] = index
         return index
+
+    def qualified(
+        self,
+        candidates: Sequence[ReviewCandidate],
+        forms: Sequence[str],
+        form: str,
+    ) -> list[tuple[int, int]]:
+        """Qualified occurrences of ``form`` under a mention's candidates."""
+        finder = _target_occurrences(
+            candidates, self._direction, forms, find=self._find
+        )
+        return finder(self._target, form)
 
     def occurrences(
         self,
@@ -1406,7 +1468,9 @@ class _OccurrenceModel:
         forms: tuple[str, ...],
     ) -> Callable[[str, str], list[tuple[int, int]]]:
         """Available occurrences of one of ``forms`` for a mention of surface."""
-        qualified = _target_occurrences(candidates, self._direction, forms)
+        qualified = _target_occurrences(
+            candidates, self._direction, forms, find=self._find
+        )
 
         def available(text: str, form: str) -> list[tuple[int, int]]:
             if text is not self._target:
@@ -1932,7 +1996,7 @@ def _judge_mention_v2(
             return finding(VERDICT_NEEDS_REVIEW)
         qualified_spans = [
             span
-            for span in _target_occurrences(candidates, direction, forms)(target, chosen_form)
+            for span in occurrence_model.qualified(candidates, forms, chosen_form)
             if lo <= span[0] and span[1] <= hi
         ]
         if qualified_spans:

@@ -45,6 +45,7 @@ from .term_matching import (
     admissible_nfkc_spellings,
     case_variant_sources,
     exact_lockable_source_records,
+    is_cjk_character,
     is_eligible_lockable,
     model_reference_candidates,
     soft_casing_reference_index,
@@ -246,6 +247,35 @@ class LockableSnapshot:
             return self._extended_matcher_cache[0]
 
 
+class LockableSurfaces(tuple):
+    """Eligible locking surfaces carrying their one-character subset.
+
+    Every consumer already treats the lockable set as an immutable tuple:
+    iteration, unpacking, equality, concatenation and the id-keyed matcher
+    cache all keep working on a tuple subclass. The single-character CJK
+    surfaces are a request-invariant slice of that same sequence, so indexing
+    them once when the dictionary snapshot is built removes a full-dictionary
+    scan from each preparation pass that only cares about one-character
+    names, and the index dies with the snapshot instead of living in a
+    process-wide cache.
+    """
+
+    # A tuple subclass cannot declare nonempty slots, so the index lives in
+    # the instance dict a subclass without ``__slots__`` gets. The annotation
+    # only tells type checkers the attribute exists.
+    single_char_sources: tuple[tuple[str, tuple[str, str]], ...]
+
+    def __new__(
+        cls,
+        items: Sequence[tuple[str, tuple[str, str]]],
+        *,
+        single_char_sources: tuple[tuple[str, tuple[str, str]], ...] = (),
+    ) -> LockableSurfaces:
+        self = tuple.__new__(cls, items)
+        self.single_char_sources = single_char_sources
+        return self
+
+
 def build_lockable_snapshot(
     metadata: Mapping[str, str],
     entries: Sequence[TermEntry],
@@ -275,10 +305,17 @@ def build_lockable_snapshot(
         sources.setdefault(variant, official)
 
     rows = tuple(sources.items())
-    eligible_lockable = tuple(
-        (source, (official[0], official[1]))
-        for source, official in rows
-        if is_eligible_lockable(source, official)
+    eligible_rows: list[tuple[str, tuple[str, str]]] = []
+    single_char_rows: list[tuple[str, tuple[str, str]]] = []
+    for source, official in rows:
+        if not is_eligible_lockable(source, official):
+            continue
+        pair = (official[0], official[1])
+        eligible_rows.append((source, pair))
+        if len(source) == 1 and is_cjk_character(source):
+            single_char_rows.append((source, pair))
+    eligible_lockable = LockableSurfaces(
+        eligible_rows, single_char_sources=tuple(single_char_rows)
     )
     source_categories = MappingProxyType(
         {source: official[2] for source, official in rows}
