@@ -12,6 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_architecture_boundaries.py"
 
 
+# The one shipped-tree guard: the script subprocess below runs every
+# boundary `check()` enforces (classification, API allowlist, build_pinyin
+# importers, script cycles, admission manifest). Per-boundary shipped-tree
+# re-assertions were duplicates of it; the tests after this one probe the
+# guard's own detection logic on synthetic trees.
 def test_architecture_boundary_script_passes_on_shipped_tree():
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
@@ -22,14 +27,6 @@ def test_architecture_boundary_script_passes_on_shipped_tree():
     )
     assert result.returncode == 0, result.stderr or result.stdout
     assert "architecture boundary guard ok" in result.stdout
-
-
-def test_shipped_modules_are_fully_classified():
-    from scripts import check_architecture_boundaries as cab
-
-    modules = set(cab._pkg_modules())
-    assert modules <= cab.ALL_CLASSIFIED
-    assert modules
 
 
 def test_absolute_package_import_normalizes_to_local_stem():
@@ -58,16 +55,6 @@ def test_type_checking_else_import_is_runtime(tmp_path: Path):
     by_name = {name: type_only for name, type_only, _ in events}
     assert by_name.get("models") is True
     assert by_name.get("db") is False
-
-
-def test_build_pinyin_only_from_allowed_importers():
-    from scripts import check_architecture_boundaries as cab
-
-    modules = cab._pkg_modules()
-    for name, path in modules.items():
-        events = cab._iter_import_events(path)
-        if any(imported == "build_pinyin" for imported, *_ in events):
-            assert name in cab.BUILD_PINYIN_ALLOWED_IMPORTERS, name
 
 
 def test_sentence_rejects_any_telegram_sdk_import(tmp_path: Path, monkeypatch):
@@ -149,13 +136,6 @@ def test_duplicate_module_keys_fail_closed(tmp_path: Path, monkeypatch):
     assert any("duplicate module key" in f for f in failures)
 
 
-def test_shipped_api_package_respects_its_narrow_allowlist():
-    from scripts import check_architecture_boundaries as cab
-
-    assert cab.API_PACKAGE.is_dir()
-    assert cab.check_api_package() == []
-
-
 def test_api_package_may_not_reach_past_the_application_layer(tmp_path: Path, monkeypatch):
     from scripts import check_architecture_boundaries as cab
 
@@ -186,15 +166,6 @@ def test_api_package_may_not_reach_past_the_application_layer(tmp_path: Path, mo
     assert "Telegram SDK" in joined
     assert "not the wuwaterm package root" in joined
     assert "wuwaterm.application" not in joined
-
-
-def test_shipped_scripts_report_no_import_cycles():
-    from scripts import check_architecture_boundaries as cab
-
-    assert cab.check_scripts_import_cycles() == []
-    modules = cab._scripts_modules()
-    edges = {name: cab._scripts_local_imports(path, modules) for name, path in modules.items()}
-    assert set(cab._scripts_cycle_components(edges)) == set(cab.KNOWN_SCRIPTS_CYCLES)
 
 
 def test_scripts_cycle_and_one_way_detection(tmp_path: Path, monkeypatch):
@@ -343,12 +314,6 @@ def test_pure_matching_module_importing_db_or_lookup_is_rejected(tmp_path: Path,
     assert "segmentation.py: pure matching module must not import sqlite3" in joined
     assert "text_spans.py: pure matching module must not import storage" in joined
     assert "'review'" in joined
-
-
-def test_shipped_deployment_admission_manifest_is_valid():
-    from scripts import check_architecture_boundaries as cab
-
-    assert cab.check_deployment_admission_manifest() == []
 
 
 def _write_minimal_admission_scripts(

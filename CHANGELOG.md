@@ -5,6 +5,29 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Protected translation now restores locked terms before the paragraph
+  regroup check, as the plain path does, and internal `__WUWA_TERM_...__` /
+  `__WUWA_HTML_...__` placeholders count as one scalar in the line-length
+  heuristic. A short line carrying a lock or markup token no longer reads
+  as several lines long and refuses a blank-line regrouping that the same
+  visible lines accept. `ProtectedText` structure validation is unchanged
+  and still fails closed after regrouping.
+
+- `translate_protected_async` spends the segment's one corrective call on
+  the same bounded lock-placeholder repair as `translate_async` (same
+  segment budget, named offending tokens, guard, timeout and cancellation
+  checks; the frozen `/v1` attempt-kind enum is unchanged), and an
+  HTML-mode request that carries locks now says so in one mandatory-syntax
+  sentence naming both token kinds. Requests without locks keep their
+  previous prompt bytes.
+
+- Test trim: the repository documentation-link test scans the tree once
+  instead of twice, and shipped-tree architecture assertions that
+  re-ran a single `check_architecture_boundaries.py` boundary already
+  covered by the script's own CI run (plus two copies of the same
+  review-import scan) are deleted; the synthetic-tree tests of the
+  guard's detection logic remain.
+
 ## 0.23.0 - 2026-12-13
 
 - The WASM text-kernel build no longer embeds host build paths: both the

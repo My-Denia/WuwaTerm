@@ -976,12 +976,26 @@ class SentenceTranslator:
         """Regroup ``answer`` lines into ``source`` paragraphs.
 
         Shared by the plain and protected paths. The protected path calls it
-        on the placeholder form, before structure is restored.
+        on `protected.for_model()` (the visible source with structural
+        placeholders) against the term-restored answer, before HTML
+        structure is restored, so lock placeholder length never enters the
+        line shares.
         """
         regrouped = _regroup_lines_into_source_paragraphs(source, answer)
         if regrouped != answer:
             request_trace.note_paragraph_regroup()
         return regrouped
+
+    @staticmethod
+    def _restore_protected_structure(
+        protected: ProtectedText, restored_terms: str
+    ) -> ProtectedText:
+        try:
+            return protected.restore(restored_terms)
+        except ProtectedTextIntegrityError as exc:
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
+            ) from exc
 
     @staticmethod
     def _restore_protected(
@@ -992,12 +1006,9 @@ class SentenceTranslator:
         to_en: bool,
     ) -> ProtectedText:
         restored_terms = locked.restore(translated, to_en=to_en)
-        try:
-            return protected.restore(restored_terms)
-        except ProtectedTextIntegrityError as exc:
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
-            ) from exc
+        return SentenceTranslator._restore_protected_structure(
+            protected, restored_terms
+        )
 
     async def translate_async(
         self,
@@ -1602,7 +1613,9 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
+        kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        html_mode: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
         """One bounded retry when the answer lost or doubled a lock placeholder.
@@ -1674,6 +1687,7 @@ class SentenceTranslator:
             retried = await self._call_llm_async_limited(
                 locked.locked_text,
                 locked.locks,
+                html_mode=html_mode,
                 to_chinese=to_chinese,
                 references=locked.references,
                 before_llm_call=before_llm_call,
@@ -1685,6 +1699,7 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 thinking_mode_resolver=_resolve_repair_mode,
                 domain_knowledge_candidates=domain_knowledge_candidates,
+                kb_source_text=kb_source_text,
                 knowledge_revision=knowledge_revision,
                 **request_cfg_kwargs,
             )
@@ -1741,6 +1756,16 @@ class SentenceTranslator:
             context is not None and getattr(context, "domain_knowledge_candidates", ())
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
+        budget = (
+            op_budget.segment_budget(
+                policy_max_corrective_calls=policy.max_corrective_calls
+            )
+            if op_budget is not None
+            else SegmentExecutionBudget(
+                max_corrective_calls=policy.max_corrective_calls
+            )
+        )
+        resolved_initial_modes: list[ConcreteThinkingMode] = []
         translated = await self._call_llm_async_limited(
             locked.locked_text,
             locked.locks,
@@ -1752,17 +1777,59 @@ class SentenceTranslator:
             timeout_seconds=effective_timeout,
             execution_budget=op_budget,
             policy=policy,
+            on_thinking_resolved=resolved_initial_modes.append,
             domain_knowledge_candidates=kb_candidates,
             kb_source_text=visible_text if has_kb else None,
             knowledge_revision=kb_result.knowledge_revision,
             **request_cfg_kwargs,
         )
-        regrouped = self._regroup_answer(
-            locked.locked_text, _require_nonblank_llm_output(translated)
-        )
-        return self._restore_protected(
-            protected, locked, regrouped, to_en=not to_chinese,
-        )
+        translated = _require_nonblank_llm_output(translated)
+        try:
+            restored = locked.restore(translated, to_en=not to_chinese)
+        except LLMTranslationError as exc:
+            thinking_mode = (
+                resolved_initial_modes[0]
+                if resolved_initial_modes
+                else policy.resolve_initial_thinking_mode(
+                    to_chinese=to_chinese,
+                    locked_text=locked.locked_text,
+                    lock_count=len(locked.locks),
+                    references=locked.references,
+                    context=context,
+                    remaining_budget_seconds=(
+                        op_budget.remaining_seconds()
+                        if op_budget is not None
+                        else request_trace.remaining_budget_seconds()
+                    ),
+                )
+            )
+            repaired = await self._retried_placeholder_translation(
+                exc,
+                locked,
+                translated=translated,
+                to_chinese=to_chinese,
+                context=context,
+                before_llm_call=before_llm_call,
+                thinking_mode=thinking_mode,
+                policy=policy,
+                budget=budget,
+                execution_budget=op_budget,
+                domain_knowledge_candidates=kb_candidates,
+                kb_source_text=visible_text if has_kb else None,
+                knowledge_revision=kb_result.knowledge_revision,
+                html_mode=True,
+                **request_cfg_kwargs,
+            )
+            if repaired is None:
+                raise
+            restored = repaired
+        # Regroup the term-restored answer against the visible source, as
+        # the plain path does against its prepared text. Structural
+        # placeholders still ride along on both sides for the restore below,
+        # but `line_scalar_counts` weighs each as one scalar, so neither
+        # placeholder spelling enters the regroup decision.
+        regrouped = self._regroup_answer(protected.for_model(), restored)
+        return self._restore_protected_structure(protected, regrouped)
 
     async def _call_llm_async_limited(
         self,
