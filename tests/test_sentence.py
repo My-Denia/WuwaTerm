@@ -2298,3 +2298,46 @@ def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatc
     assert result.visible_segments == ("", "她出现了。", "")
     # The retry really was consumed: only the rejected second answer is gone.
     assert not answers
+
+
+
+def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders(
+    monkeypatch, sample_db
+):
+    # A hard lock and a demoted reference together: the draft keeps the lock
+    # placeholder but misses the reference's official form. The repair request
+    # carries no term placeholders, so its correct answer must be accepted by
+    # ProtectedText.restore alone instead of being rejected by locked.restore.
+    add_terms(
+        sample_db,
+        [
+            TermRecord("item", "fixture", "77", "77", "锚锁", "Anchorlock"),
+            TermRecord("core_term", "fixture", "78", "78", "测试核心", "Corterm"),
+        ],
+    )
+    enable_llm_env(monkeypatch)
+    calls: list[tuple[str, tuple]] = []
+
+    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
+        calls.append((locked_text, locks))
+        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
+        term_tokens = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", locked_text)
+        if not prompt_suffix:
+            assert len(term_tokens) == 1
+            return f"{tokens[0]}{term_tokens[0]}遇见了那个人。{tokens[1]}"
+        assert term_tokens == [] and locks == ()
+        return f"{tokens[0]}锚锁遇见了测试核心。{tokens[1]}"
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+    translator = SentenceTranslator(
+        sample_db,
+        en_zh_soft_reference_categories=("core_term",),
+        post_verify_repair=True,
+    )
+    result = _translate_protected_opt(
+        translator,
+        _protected_from_markup("<b>Anchorlock meets the Corterm.</b>"),
+        to_chinese=True,
+    )
+    assert result.visible_segments == ("", "锚锁遇见了测试核心。", "")
+    assert len(calls) == 2

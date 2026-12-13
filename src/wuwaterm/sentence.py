@@ -1474,7 +1474,6 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None = None,
         defect_source: str | None = None,
         defect_target: str | None = None,
-        locks: tuple[tuple[str, str, str], ...] = (),
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
@@ -1489,11 +1488,11 @@ class SentenceTranslator:
         place, so a valid draft is never turned into a failure.
 
         The protected path passes its own visible text for the defect check
-        (``defect_source`` / ``defect_target``), the locks the answer must keep,
-        ``html_mode``, and ``render``: the answer reader that turns the raw model
-        retry back into validated visible text, or ``None`` when the retry lost a
-        lock or broke the structure. The returned string is the raw retry; the
-        caller renders the accepted answer again.
+        (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
+        the answer reader that turns the raw model retry back into validated
+        visible text, or ``None`` when the retry broke the structure. The
+        returned string is the raw retry; the caller renders the accepted
+        answer again.
         """
         if not self._post_verify_repair or not to_chinese:
             return None
@@ -1534,7 +1533,7 @@ class SentenceTranslator:
         try:
             retried = await self._call_llm_async_limited(
                 prepared,
-                locks,
+                (),
                 html_mode=html_mode,
                 to_chinese=to_chinese,
                 before_llm_call=before_llm_call,
@@ -1570,7 +1569,6 @@ class SentenceTranslator:
     async def _post_verified_protected(
         self,
         protected: ProtectedText,
-        locked: LockedSentence,
         *,
         draft: ProtectedText,
         draft_model_text: str,
@@ -1584,19 +1582,16 @@ class SentenceTranslator:
         """The en->zh post-verify repair for the protected (HTML) path.
 
         The defect check reads visible text on both sides, exactly like the
-        plain path. A retry is kept only when its term placeholders restore,
-        ``ProtectedText.restore`` accepts the structure, and the defect count
+        plain path. The retry is the model's answer to the visible source, so it
+        carries no term placeholders: it is kept only when
+        ``ProtectedText.restore`` accepts the structure and the defect count
         strictly decreases without a new Layer-1 rule. Anything else returns
         ``None`` so the valid draft is never replaced by a broken answer.
         """
         accepted: list[ProtectedText] = []
 
         def render(raw: str) -> str | None:
-            try:
-                terms = locked.restore(raw, to_en=False)
-            except LLMTranslationError:
-                return None
-            regrouped = self._regroup_answer(protected.for_model(), terms)
+            regrouped = self._regroup_answer(protected.for_model(), raw)
             try:
                 restored = protected.restore(regrouped)
             except ProtectedTextIntegrityError:
@@ -2005,7 +2000,6 @@ class SentenceTranslator:
         if to_chinese:
             verified = await self._post_verified_protected(
                 protected,
-                locked,
                 draft=final,
                 draft_model_text=regrouped,
                 source_visible=visible_text,
