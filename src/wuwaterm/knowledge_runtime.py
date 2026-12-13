@@ -19,7 +19,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -113,6 +113,114 @@ class DomainKnowledgeQueryResult:
     hits: tuple[KnowledgeQueryHit, ...] = ()
     abstained: bool = False
     decision_reason: KnowledgeDecisionReason = "matched"
+
+
+def _cap_context_text(value: str, max_scalars: int) -> tuple[str, bool]:
+    """Scalar-cap one context text the way the wire projection always has.
+
+    Overlong text is cut at ``max_scalars`` Unicode scalars and right-stripped;
+    the flag reports whether the cut happened so the caller can OR it into the
+    snippet's own ``truncated`` flag. Shorter text passes through unchanged.
+    """
+    if len(value) > max_scalars:
+        return value[:max_scalars].rstrip(), True
+    return value, False
+
+
+def project_knowledge_query_result(
+    result: DomainKnowledgeQueryResult, *, request_id: str
+) -> dict[str, Any]:
+    """Project one knowledge query result onto plain dicts and scalars.
+
+    The single projection shared by every consumer of a
+    ``DomainKnowledgeQueryResult``: source provenance, per-hit match reason
+    (channels, matched spans, graph anchors copied verbatim), contexts capped
+    to ``DEFAULT_MAX_CONTEXTS_PER_HIT`` with zh/en scalar caps and the
+    ``truncated`` flag OR-ed with each cap's own cut, and relations capped to
+    ``DEFAULT_MAX_RELATIONS_PER_HIT``. No HTTP, pydantic or byte-budget logic
+    lives here — callers that serialize onto a wire (the API's 48 KiB staged
+    trim) layer their own ceiling on top of this shape. Hit order, scores and
+    every legacy field pass through untouched, and hits are never dropped.
+    """
+    prov = result.source_provenance
+    hits: list[dict[str, Any]] = []
+    for item in result.hits:
+        contexts: list[dict[str, Any]] = []
+        for ctx in item.contexts[:DEFAULT_MAX_CONTEXTS_PER_HIT]:
+            zh_text, zh_trunc = _cap_context_text(
+                ctx.zh_text, DEFAULT_MAX_CONTEXT_ZH_SCALARS
+            )
+            en_text, en_trunc = _cap_context_text(
+                ctx.en_text, DEFAULT_MAX_CONTEXT_EN_SCALARS
+            )
+            contexts.append(
+                {
+                    "context_kind": ctx.context_kind,
+                    "source_file": ctx.source_file,
+                    "text_key": ctx.text_key,
+                    "zh_text": zh_text,
+                    "en_text": en_text,
+                    "truncated": ctx.truncated or zh_trunc or en_trunc,
+                }
+            )
+        relations: list[dict[str, Any]] = [
+            {
+                "relation_type": rel.relation_type,
+                "direction": rel.direction,
+                "related_entity_id": rel.related_entity_id,
+                "related_zh": rel.related_zh,
+                "related_en": rel.related_en,
+                "source_file": rel.source_file,
+                "evidence_key": rel.evidence_key,
+            }
+            for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]
+        ]
+        reason = item.match_reason
+        hits.append(
+            {
+                "entity_id": item.entity_id,
+                "source_surface": item.source_surface,
+                "zh": item.zh,
+                "en": item.en,
+                "entity_type": item.entity_type,
+                "trust_tier": item.trust_tier,
+                "retrieval_channel": item.retrieval_channel,
+                "score": item.score,
+                "context_gloss": item.context_gloss,
+                "source_file": item.source_file,
+                "source_id": item.source_id,
+                "match_reason": {
+                    "primary_channel": reason.primary_channel,
+                    "channels": list(reason.channels),
+                    "evidence_kind": reason.evidence_kind,
+                    "matched_spans": [
+                        {"start": start, "end": end}
+                        for start, end in reason.matched_spans
+                    ],
+                    "graph_boosted": reason.graph_boosted,
+                    "anchor_entity_ids": list(reason.anchor_entity_ids),
+                },
+                "contexts": contexts,
+                "relations": relations,
+                "lock_eligible": False,
+            }
+        )
+    return {
+        "request_id": request_id,
+        "knowledge_revision": result.knowledge_revision,
+        "mode_used": result.mode_used,
+        "source_provenance": {
+            "source_profile": prov.source_profile,
+            "source_commit": prov.source_commit,
+            "source_game_version": prov.source_game_version,
+            "source_resource_version": prov.source_resource_version,
+            "source_changelist": prov.source_changelist,
+            "terms_db_revision": prov.terms_db_revision,
+        },
+        "hits": hits,
+        "abstained": result.abstained,
+        "decision_reason": result.decision_reason,
+    }
 
 
 def _stat_key_from_result(st: os.stat_result) -> tuple[int, int, int, int, int]:

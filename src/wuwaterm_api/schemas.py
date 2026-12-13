@@ -52,12 +52,9 @@ from wuwaterm.application import (
     TARGETED_REVIEW_MAX_SEGMENTS,
     TARGETED_REVIEW_MAX_SIDE_SCALARS,
     TARGETED_REVIEW_REASONS,
-    DEFAULT_MAX_CONTEXT_EN_SCALARS,
-    DEFAULT_MAX_CONTEXT_ZH_SCALARS,
-    DEFAULT_MAX_CONTEXTS_PER_HIT,
-    DEFAULT_MAX_RELATIONS_PER_HIT,
     ContextBefore,
     DomainKnowledgeQueryResult,
+    project_knowledge_query_result,
     KnowledgeDecisionReason,
     Precedent,
     TranslationContext,
@@ -1014,89 +1011,12 @@ def _build_bounded_knowledge_query_response(
     ``context_gloss``, and only as a last resort oversized dynamic fields are
     capped so the wire size never exceeds the budget. Hits are never deleted.
     """
-    prov = result.source_provenance
-    provenance_body = KnowledgeSourceProvenanceBody(
-        source_profile=prov.source_profile,
-        source_commit=prov.source_commit,
-        source_game_version=prov.source_game_version,
-        source_resource_version=prov.source_resource_version,
-        source_changelist=prov.source_changelist,
-        terms_db_revision=prov.terms_db_revision,
-    )
-
-    hit_bodies: list[KnowledgeHitBody] = []
-    for item in result.hits:
-        ctx_bodies: list[KnowledgeContextBody] = []
-        for ctx in item.contexts[:DEFAULT_MAX_CONTEXTS_PER_HIT]:
-            zh_text, zh_trunc = _cap_json_text(
-                ctx.zh_text, max_scalars=DEFAULT_MAX_CONTEXT_ZH_SCALARS
-            )
-            en_text, en_trunc = _cap_json_text(
-                ctx.en_text, max_scalars=DEFAULT_MAX_CONTEXT_EN_SCALARS
-            )
-            ctx_bodies.append(
-                KnowledgeContextBody(
-                    context_kind=ctx.context_kind,
-                    source_file=ctx.source_file,
-                    text_key=ctx.text_key,
-                    zh_text=zh_text,
-                    en_text=en_text,
-                    truncated=ctx.truncated or zh_trunc or en_trunc,
-                )
-            )
-
-        rel_bodies: list[KnowledgeRelationBody] = [
-            KnowledgeRelationBody(
-                relation_type=rel.relation_type,
-                direction=rel.direction,
-                related_entity_id=rel.related_entity_id,
-                related_zh=rel.related_zh,
-                related_en=rel.related_en,
-                source_file=rel.source_file,
-                evidence_key=rel.evidence_key,
-            )
-            for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]
-        ]
-
-        reason = item.match_reason
-        hit_bodies.append(
-            KnowledgeHitBody(
-                entity_id=item.entity_id,
-                source_surface=item.source_surface,
-                zh=item.zh,
-                en=item.en,
-                entity_type=item.entity_type,
-                trust_tier=item.trust_tier,
-                retrieval_channel=item.retrieval_channel,
-                score=item.score,
-                context_gloss=item.context_gloss,
-                source_file=item.source_file,
-                source_id=item.source_id,
-                match_reason=KnowledgeMatchReasonBody(
-                    primary_channel=reason.primary_channel,
-                    channels=list(reason.channels),
-                    evidence_kind=reason.evidence_kind,
-                    matched_spans=[
-                        KnowledgeMatchedSpanBody(start=s, end=e)
-                        for s, e in reason.matched_spans
-                    ],
-                    graph_boosted=reason.graph_boosted,
-                    anchor_entity_ids=list(reason.anchor_entity_ids),
-                ),
-                contexts=ctx_bodies,
-                relations=rel_bodies,
-                lock_eligible=False,
-            )
-        )
-
+    # Field projection (provenance, match reasons, context caps, relation
+    # caps) is the shared layer's job; this HTTP adapter only validates the
+    # projected dict onto the wire models and then layers the 48 KiB staged
+    # trim below on top.
     response = KnowledgeQueryResponseBody(
-        request_id=request_id,
-        knowledge_revision=result.knowledge_revision,
-        mode_used=result.mode_used,
-        source_provenance=provenance_body,
-        hits=hit_bodies,
-        abstained=result.abstained,
-        decision_reason=result.decision_reason,
+        **project_knowledge_query_result(result, request_id=request_id)
     )
 
     if _knowledge_response_wire_bytes(response) <= max_response_bytes:
