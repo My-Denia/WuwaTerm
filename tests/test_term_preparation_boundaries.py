@@ -743,3 +743,59 @@ def test_mixed_single_char_lock_keeps_ordinary_prose_and_compound_mixing():
         assert locks == (("__P_0000__", source, en),), text
         assert locked_text[admitted_at : admitted_at + len(expected)] == expected
         assert references_after == ()
+
+
+def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db: Path) -> None:
+    from wuwaterm.term_matching import TermSpanMatcher, select_term_spans
+
+    bundle = SentenceTranslator(sample_db)._lockable_bundle()
+    protected = ProtectedText(
+        ("Echo ", "Camellya and Echoes ", "use 声骸 ", "in Black Shores"),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>"), ProtectedStructure("&amp;", "&")),
+    )
+    expected_ctx = "Echo Camellya and Echoes use 声骸 &in Black Shores"
+    expected_segs = [("Echo ", 0), ("Camellya and Echoes ", 5), ("use 声骸 ", 25), ("in Black Shores", 33)]
+    py_matcher = TermSpanMatcher.build(bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings, include_plural=True)
+    expected_seg_spans = [
+        select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, matcher=py_matcher)
+        for seg, off in expected_segs
+    ]
+    batch_calls: list[tuple[str, list[tuple[str, int]]]] = []
+    real_native = bundle.matcher._native
+
+    class _NativeProxy:
+        def pattern_count(self) -> int:
+            return real_native.pattern_count() if real_native is not None else py_matcher.pattern_count
+
+        def state_count(self) -> int:
+            return real_native.state_count() if real_native is not None else py_matcher.state_count
+
+        def select_spans(self, *args, **kwargs):
+            raise AssertionError("unexpected per-segment select_spans")
+        def select_spans_batch(self, ctx, segs, allow_plural, want_nfkc, nfkc_filter):
+            batch_calls.append((ctx, list(segs)))
+            if real_native is not None:
+                return real_native.select_spans_batch(ctx, segs, allow_plural, want_nfkc, nfkc_filter)
+            active_nfkc = frozenset(nfkc_filter) if nfkc_filter is not None else (bundle.nfkc_spellings if want_nfkc else frozenset())
+            return [
+                [(sp.start, sp.end, sp.order, sp.source) for sp in py_matcher.select_spans(s, ctx, off, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc)]
+                for s, off in segs
+            ]
+
+    batched_matcher = TermSpanMatcher(
+        lockable=bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings,
+        include_plural=True, automaton=py_matcher._automaton, native=_NativeProxy(),
+    )
+    def _run(matcher: TermSpanMatcher):
+        return prepare_protected_terms(
+            protected, lockable=bundle.eligible_lockable, categories=bundle.source_categories,
+            reference_only=bundle.reference_only_sources, to_chinese=True, allow_plural_inflection=True,
+            placeholder_prefix="__WUWA_TERM_0123456789abcdef_", reference_candidates=bundle.reference_candidates,
+            soft_sources=bundle.soft_sources, context_gated_reference_only=bundle.context_gated_reference_only_sources,
+            matcher=matcher, nfkc_spellings=bundle.nfkc_spellings,
+            extended_lockable=bundle.extended_lockable, soft_casing_index=bundle.soft_casing_index,
+        )
+
+    assert _run(batched_matcher) == _run(py_matcher)
+    assert batch_calls == [(expected_ctx, [(expected_ctx, 0), *expected_segs])]
+    assert batched_matcher.select_spans_batch(expected_ctx, expected_segs, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings) == expected_seg_spans

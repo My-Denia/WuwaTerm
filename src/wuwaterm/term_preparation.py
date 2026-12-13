@@ -38,6 +38,7 @@ from .term_matching import (
     is_cjk_character,
     reference_span_admitted,
     select_term_spans,
+    select_term_spans_batch,
     spelling_candidates,
 )
 
@@ -1468,6 +1469,21 @@ def _lock_mixed_single_char_names_with_deltas(
     return updated_text, tuple(new_locks), tuple(updated_refs), tuple(deltas)
 
 
+def _resolve_extended_lockable(
+    lockable: Lockable,
+    candidates: ReferenceCandidates,
+    soft_sources: frozenset[str],
+    extended_lockable: Lockable | None,
+) -> Lockable:
+    if extended_lockable is not None:
+        return extended_lockable
+    return lockable + tuple(
+        (source, (choices[0][0], choices[0][1]))
+        for source, choices in candidates.items()
+        if source in soft_sources and choices
+    )
+
+
 def prepare_term_segment(
     text: str,
     *,
@@ -1495,6 +1511,8 @@ def prepare_term_segment(
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
+    preselected_spans: Sequence[TermSpan] | None = None,
+    preselected_extended_spans: Sequence[TermSpan] | None = None,
 ) -> PreparedTerms:
     """Prepare one visible segment; offsets refer to its full visible context.
 
@@ -1512,14 +1530,18 @@ def prepare_term_segment(
         else:
             soft_sources = frozenset()
 
-    selected = select_term_spans(
-        text,
-        lockable,
-        context_text,
-        context_offset,
-        allow_plural_inflection=allow_plural_inflection,
-        nfkc_spellings=nfkc_spellings,
-        matcher=matcher,
+    selected = (
+        list(preselected_spans)
+        if preselected_spans is not None
+        else select_term_spans(
+            text,
+            lockable,
+            context_text,
+            context_offset,
+            allow_plural_inflection=allow_plural_inflection,
+            nfkc_spellings=nfkc_spellings,
+            matcher=matcher,
+        )
     )
     if to_chinese is not None:
         selected = [
@@ -1592,24 +1614,18 @@ def prepare_term_segment(
         and official_paragraphs
         and any(source in text for source in soft_sources)
     ):
-        active_extended_lockable = (
-            extended_lockable
-            if extended_lockable is not None
-            else lockable
-            + tuple(
-                (source, (choices[0][0], choices[0][1]))
-                for source, choices in candidates.items()
-                if source in soft_sources and choices
+        if preselected_extended_spans is not None:
+            raw_extended: Sequence[TermSpan] = preselected_extended_spans
+        else:
+            active_extended_lockable = _resolve_extended_lockable(
+                lockable, candidates, soft_sources, extended_lockable
             )
-        )
-        active_extended_matcher = (
-            extended_matcher_factory()
-            if extended_matcher_factory is not None
-            else None
-        )
-        selected = [
-            span
-            for span in select_term_spans(
+            active_extended_matcher = (
+                extended_matcher_factory()
+                if extended_matcher_factory is not None
+                else None
+            )
+            raw_extended = select_term_spans(
                 text,
                 active_extended_lockable,
                 context_text,
@@ -1618,6 +1634,9 @@ def prepare_term_segment(
                 nfkc_spellings=nfkc_spellings,
                 matcher=active_extended_matcher,
             )
+        selected = [
+            span
+            for span in raw_extended
             if reference_span_admitted(span, context_text, context_offset)
             and (
                 span.source not in soft_sources
@@ -1862,6 +1881,7 @@ def prepare_protected_terms(
         and soft_casing_index
         and soft_casing_index.matches(context_text)
     )
+    need_official_paragraphs = False
     if (
         to_chinese is not None and (candidates or context_gated_reference_only)
     ) or soft_casing_hits:
@@ -1878,23 +1898,57 @@ def prepare_protected_terms(
             )
             or soft_casing_hits
         ):
-            para_spans = _paragraph_spans(context_text)
-            official_paragraphs = _paragraphs_with_official_terms(
-                context_text,
-                para_spans,
-                lockable=lockable,
-                single_char_sources=single_char_sources,
-                categories=categories,
-                reference_only=reference_only,
-                allow_plural_inflection=allow_plural_inflection,
-                nfkc_spellings=nfkc_spellings,
-                matcher=matcher,
-            )
+            need_official_paragraphs = True
+
+    need_ambiguous_index = (
+        to_chinese is not None
+        and _has_ambiguous_single_char_candidate(
+            context_text, single_char_sources, categories
+        )
+    )
+
+    segment_pairs = list(zip(segments, offsets, strict=True))
+    need_context_spans = need_official_paragraphs or need_ambiguous_index
+    batch_inputs = (
+        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs
+    )
+    batch_results = select_term_spans_batch(
+        context_text,
+        batch_inputs,
+        lockable,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+        matcher=matcher,
+    )
+    context_primary: list[TermSpan] | None = None
+    if need_context_spans:
+        context_primary = [
+            span
+            for span in batch_results[0]
+            if reference_span_admitted(span, context_text, 0)
+        ]
+        segment_primary_spans = batch_results[1:]
+    else:
+        segment_primary_spans = batch_results
+
+    if need_official_paragraphs:
+        para_spans = _paragraph_spans(context_text)
+        official_paragraphs = _paragraphs_with_official_terms(
+            context_text,
+            para_spans,
+            lockable=lockable,
+            single_char_sources=single_char_sources,
+            categories=categories,
+            reference_only=reference_only,
+            allow_plural_inflection=allow_plural_inflection,
+            nfkc_spellings=nfkc_spellings,
+            preselected=context_primary,
+            preselected_offset=0,
+            matcher=matcher,
+        )
 
     ambiguous_index: RequestContextIndex | None = None
-    if to_chinese is not None and _has_ambiguous_single_char_candidate(
-        context_text, single_char_sources, categories
-    ):
+    if need_ambiguous_index:
         ambiguous_index = _ambiguous_context_index(
             context_text,
             para_spans if para_spans is not None else _paragraph_spans(context_text),
@@ -1904,8 +1958,40 @@ def prepare_protected_terms(
             reference_only=reference_only,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
+            preselected=context_primary,
             matcher=matcher,
         )
+
+    segment_extended_spans: list[list[TermSpan] | None] = [None] * len(segments)
+    if (
+        to_chinese is not None
+        and resolved_soft_sources
+        and official_paragraphs
+    ):
+        soft_indices = [
+            idx
+            for idx, segment in enumerate(segments)
+            if any(source in segment for source in resolved_soft_sources)
+        ]
+        if soft_indices:
+            active_extended_lockable = _resolve_extended_lockable(
+                lockable, candidates, resolved_soft_sources, extended_lockable
+            )
+            active_extended_matcher = (
+                extended_matcher_factory()
+                if extended_matcher_factory is not None
+                else None
+            )
+            extended_batch = select_term_spans_batch(
+                context_text,
+                [(segments[idx], offsets[idx]) for idx in soft_indices],
+                active_extended_lockable,
+                allow_plural_inflection=allow_plural_inflection,
+                nfkc_spellings=nfkc_spellings,
+                matcher=active_extended_matcher,
+            )
+            for idx, spans in zip(soft_indices, extended_batch, strict=True):
+                segment_extended_spans[idx] = spans
 
     locked_segments: list[str] = []
     locks: list[Lock] = []
@@ -1914,7 +2000,7 @@ def prepare_protected_terms(
     index_by_key: dict[tuple[str, str, str, str], int] = {}
     model_offset = 0
     placeholder_lengths = protected.placeholder_lengths
-    for segment_index, (segment, offset) in enumerate(zip(segments, offsets, strict=True)):
+    for segment_index, (segment, offset) in enumerate(segment_pairs):
         # Protected segments are not normalized like prepared plain text.
         prepared = prepare_term_segment(
             segment,
@@ -1941,6 +2027,8 @@ def prepare_protected_terms(
             extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
             soft_casing_index=soft_casing_index,
+            preselected_spans=segment_primary_spans[segment_index],
+            preselected_extended_spans=segment_extended_spans[segment_index],
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)
