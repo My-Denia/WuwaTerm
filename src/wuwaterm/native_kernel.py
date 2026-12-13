@@ -9,11 +9,10 @@ bridges in ``native_gate`` keep their pure-Python fallback under
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal, cast
 
 from . import native_gate as _native_gate
-from . import segmentation as _segmentation
 from . import structural_checks as _structural_checks
 from . import text_spans as _text_spans
 from .segmentation import (
@@ -23,6 +22,9 @@ from .segmentation import (
     SEGMENT_LIMIT as SEGMENT_LIMIT,
     Segment as Segment,
     SegmentPair as SegmentPair,
+    pair_segments as pair_segments,
+    pair_segments_with_gaps as pair_segments_with_gaps,
+    segment_text as segment_text,
 )
 from .structural_checks import (
     STRUCTURE_CHECK_VERSION as STRUCTURE_CHECK_VERSION,
@@ -101,40 +103,6 @@ def review_sentence_ranges_v2(
     """Review-v2 sentence ranges (also keeps list markers attached)."""
     _native_gate.require_native_module(prefer_native=prefer_native)
     return _text_spans.review_sentence_ranges_v2(text)
-
-
-def segment_text(
-    text: str, limit: int = SEGMENT_LIMIT, *, prefer_native: bool = True
-) -> list[Segment]:
-    """Cut ``text`` into ``segmentation-v1`` segments of at most ``limit`` core scalars."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _segmentation.segment_text(text, limit)
-
-
-def pair_segments(
-    source: str,
-    target: str,
-    limit: int = SEGMENT_LIMIT,
-    alignments: Sequence[Mapping[str, object]] | None = None,
-    *,
-    prefer_native: bool = True,
-) -> list[SegmentPair]:
-    """Pair ``source`` and ``target`` text per ``segmentation-v1``."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _segmentation.pair_segments(source, target, limit, alignments)
-
-
-def pair_segments_with_gaps(
-    source: str,
-    target: str,
-    limit: int = SEGMENT_LIMIT,
-    alignments: Sequence[Mapping[str, object]] | None = None,
-    *,
-    prefer_native: bool = True,
-) -> tuple[list[SegmentPair], str]:
-    """Gap-tolerant bilingual pairing returning ``(pairs, version)``."""
-    _native_gate.require_native_module(prefer_native=prefer_native)
-    return _segmentation.pair_segments_with_gaps(source, target, limit, alignments)
 
 
 def check_segment_structure(
