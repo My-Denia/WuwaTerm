@@ -32,6 +32,17 @@ jobs:
       manuscript_interop: ${{ steps.epoch.outputs.manuscript_interop }}
       web_revision: ${{ steps.epoch.outputs.web_revision }}
       windows_revision: ${{ steps.epoch.outputs.windows_revision }}
+      route_mode: ${{ steps.route.outputs.mode }}
+      route_native: ${{ steps.route.outputs.native }}
+      route_test: ${{ steps.route.outputs.test }}
+      route_lock: ${{ steps.route.outputs.lock }}
+      route_web: ${{ steps.route.outputs.web }}
+      route_windows: ${{ steps.route.outputs.windows }}
+      route_telegram: ${{ steps.route.outputs.telegram }}
+      route_package: ${{ steps.route.outputs.package }}
+      route_deploy: ${{ steps.route.outputs.deploy }}
+      route_docs: ${{ steps.route.outputs.docs }}
+      route_metadata: ${{ steps.route.outputs.metadata }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -81,6 +92,38 @@ jobs:
           for key in source_epoch telegram_mode telegram_optional manuscript_interop web_revision windows_revision; do
             printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" 'if .[$key] == null then "" else .[$key] | tostring end' "$RUNNER_TEMP/epoch.json")" >> "$GITHUB_OUTPUT"
           done
+      # pull_request only: classify the changed paths into the jobs they need.
+      # push and workflow_dispatch always select the full set, which is what
+      # the release receipt binds. scripts/ci_change_routing.py is the one
+      # table, and its fallback is the full set: an unrecognised path, an
+      # unreadable diff or an empty diff never narrows the run.
+      - name: Classify changed paths
+        id: route
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          SOURCE: ${{ steps.resolve.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          routed=''
+          if [ "$EVENT" != pull_request ]; then
+            routed=$(python3 scripts/ci_change_routing.py --full) || routed=''
+          elif [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+            if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE" || true
+            fi
+            if git diff --no-renames --name-only "$BASE" "$SOURCE" > "$RUNNER_TEMP/changed-paths.txt"; then
+              routed=$(python3 scripts/ci_change_routing.py < "$RUNNER_TEMP/changed-paths.txt") || routed=''
+            fi
+          fi
+          if [ -z "$routed" ]; then
+            echo "::warning::change routing unavailable; selecting the full job set"
+            routed='{"mode":"full","native":true,"test":true,"lock":true,"web":true,"windows":true,"telegram":true,"package":true,"deploy":true,"docs":false,"metadata":false}'
+          fi
+          echo "routing: $routed"
+          for key in mode native test lock web windows telegram package deploy docs metadata; do
+            printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" '.[$key] // false' <<< "$routed")" >> "$GITHUB_OUTPUT"
+          done
       - uses: actions/checkout@v7
         with:
           ref: ${{ steps.resolve.outputs.source_commit }}
@@ -103,6 +146,7 @@ jobs:
   native-wheel:
     name: native wheel (cp311-abi3)
     needs: source
+    if: needs.source.outputs.route_native == 'true'
     runs-on: ubuntu-latest
     outputs:
       present: ${{ steps.check.outputs.present }}
@@ -177,6 +221,7 @@ jobs:
 
   test:
     needs: [source, native-wheel]
+    if: needs.source.outputs.route_test == 'true'
     name: pytest (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
@@ -297,6 +342,7 @@ jobs:
 
   lock:
     needs: [source, native-wheel]
+    if: needs.source.outputs.route_lock == 'true'
     name: uv locked runtime behavior (py3.11)
     runs-on: ubuntu-latest
     steps:
@@ -366,6 +412,7 @@ jobs:
 
   web-contract:
     needs: [source, native-wheel]
+    if: needs.source.outputs.route_web == 'true'
     name: API to Web contract
     runs-on: ubuntu-latest
     # Runs the dispatched commit read-only: the source job already proved it is
@@ -382,7 +429,7 @@ jobs:
           test "$revision" = "${{ needs.source.outputs.web_revision }}"
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "Backend source: $(git rev-parse HEAD)"
+          echo "contract binding: producer=My-Denia/WuwaTerm@$(git rev-parse HEAD) consumer=My-Denia/WuwaTerm-Web@$revision"
       - uses: actions/checkout@v7
         with:
           repository: My-Denia/WuwaTerm-Web
@@ -470,7 +517,7 @@ jobs:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
 
   windows-contract:
-    if: needs.source.outputs.source_epoch == 'split'
+    if: needs.source.outputs.source_epoch == 'split' && needs.source.outputs.route_windows == 'true'
     needs: [source, native-wheel]
     name: API to Windows contract
     runs-on: ubuntu-latest
@@ -513,6 +560,7 @@ jobs:
           test "$revision" = "${{ needs.source.outputs.windows_revision }}"
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "contract binding: producer=My-Denia/WuwaTerm@$(git rev-parse HEAD) consumer=My-Denia/WuwaTerm-Windows@$revision"
       - uses: actions/checkout@v7
         with:
           repository: My-Denia/WuwaTerm-Windows
@@ -559,6 +607,7 @@ jobs:
   # historical commit producing the same receipt it always did.
   telegram-contract:
     needs: [source, native-wheel]
+    if: needs.source.outputs.route_telegram == 'true'
     name: API to Telegram contract
     runs-on: ubuntu-latest
     steps:
@@ -578,7 +627,7 @@ jobs:
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "present=true" >> "$GITHUB_OUTPUT"
-          echo "Backend source: $(git rev-parse HEAD)"
+          echo "contract binding: producer=My-Denia/WuwaTerm@$(git rev-parse HEAD) consumer=My-Denia/WuwaTerm-Telegram@$revision"
       - uses: actions/checkout@v7
         if: steps.telegram.outputs.present == 'true'
         with:
@@ -635,6 +684,7 @@ jobs:
   package:
     name: wheel/sdist build, audit, install
     needs: [source, native-wheel]
+    if: needs.source.outputs.route_package == 'true'
     uses: ./.github/workflows/python-package.yml
     with:
       source_commit: ${{ needs.source.outputs.source_commit }}
@@ -652,6 +702,7 @@ jobs:
 
   deploy-boundary:
     needs: [source, native-wheel]
+    if: needs.source.outputs.route_deploy == 'true'
     name: docker runtime/builder boundary
     runs-on: ubuntu-latest
     steps:
@@ -754,6 +805,64 @@ jobs:
                   f"runtime dual-DB Docker acceptance did not run cleanly: {report}"
               )
           PYDUALDB
+
+  # A pull request that only touches documentation runs no code job at all:
+  # no wheel, matrix, lock, contract, package or container build. Both scripts
+  # here are standard library, so this gate needs no Rust, Docker or extras.
+  docs-check:
+    name: docs and hygiene
+    needs: source
+    if: github.event_name == 'pull_request' && needs.source.outputs.route_docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.source_commit }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Repository hygiene
+        run: python scripts/check_repo_hygiene.py
+      - name: Relative Markdown links resolve
+        run: python scripts/check_doc_links.py
+
+  # Product metadata (contracts/products.json, docs/products.md, the manifest
+  # gate itself) needs the convergence check, not the code suite: no wheel,
+  # no Docker image, no second Python.
+  metadata-check:
+    name: product metadata contract
+    needs: source
+    if: github.event_name == 'pull_request' && needs.source.outputs.route_metadata == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.source_commit }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Release manifest converges
+        run: python scripts/check_release_manifest.py
+      - name: Repository hygiene
+        run: python scripts/check_repo_hygiene.py
+
+  # The pull request summary. `validated source` stays bound to push and
+  # workflow_dispatch runs; here every routed job must be successful, and a
+  # job the routing skipped is allowed to be skipped. The needs context is
+  # handed over as JSON so scripts/ci_pr_gate.py owns the comparison.
+  pr-gate:
+    name: routed checks
+    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, historical-windows, package, deploy-boundary, docs-check, metadata-check]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+      - name: Require every routed job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_pr_gate.py
 
   receipt:
     name: validated source
