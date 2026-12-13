@@ -77,7 +77,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### 自建部署
 
-[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。在终端运行 `./deploy/setup.sh` 时，若 `.env` 的模型设置为空，会有一个简短向导：选服务商（推荐 DeepSeek）、以隐藏输入填写 API Key（写入权限 0600 的 `.env`，不打印），或选择只启用查词与审校；脚本场景加 `--non-interactive`，缺必填值仍立即失败。安装默认同时构建轻量知识库 `data/knowledge.db`，在 `.env` 设 `WUWATERM_API_KNOWLEDGE_DB_PATH=off` 可关闭。每个 Core tag 记录的 Telegram/Web 版本见[支持矩阵](docs/support-matrix.md#historical-tag-compatibility)。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品（或用 `--telegram-dir` 准备一份它的检出），不再启动本检出里的旧 bot。
+[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。在终端运行 `./deploy/setup.sh` 时，若 `.env` 的模型设置为空，会有一个简短向导：选服务商（推荐 DeepSeek）、以隐藏输入填写 API Key（写入权限 0600 的 `.env`，不打印），或选择只启用查词与审校；脚本场景加 `--non-interactive`，缺必填值仍立即失败。安装默认同时构建轻量知识库 `data/knowledge.db`，在 `.env` 设 `WUWATERM_API_KNOWLEDGE_DB_PATH=off` 可关闭。每个 Core tag 记录的 Telegram/Web 版本见[支持矩阵](docs/support-matrix.md#historical-tag-compatibility)。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品，不再启动本检出里的旧 bot。
 
 ### Windows 客户端
 

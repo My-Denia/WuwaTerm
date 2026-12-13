@@ -470,13 +470,125 @@ def test_interactive_wizard_dictionary_only_choice_skips_model(install_root):
     assert (install_root / "data" / "terms.db").exists()
 
 
-def product_checkout(root: pathlib.Path) -> pathlib.Path:
-    """The shape deploy/setup.sh needs to recognise a WuwaTerm-Telegram checkout."""
-    product = root / "product"
-    (product / "deploy").mkdir(parents=True)
-    (product / "deploy" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
-    (product / "core-lock.json").write_text('{"version": "0.8.0"}\n', encoding="utf-8")
-    return product
+def test_wizard_fills_only_the_missing_key_and_keeps_endpoint_and_model(install_root):
+    (install_root / ".env").write_text(
+        "# model settings\n"
+        "WUWATERM_OPENAI_BASE_URL=https://custom.invalid/v1\n"
+        "WUWATERM_OPENAI_API_KEY=\n"
+        "WUWATERM_OPENAI_MODEL=custom-model\n"
+        "\n"
+        "WUWATERM_API_PORT=8788\n"
+        "WUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    secret = "wizard-key-only-456"
+    returncode, text = _drive_wizard(install_root, [(b"(input hidden)", f"{secret}\n".encode())])
+
+    assert returncode == 0, text[-2000:]
+    # Only the key was missing, so the provider menu must not run at all.
+    assert "choice [1]:" not in text
+    values = env_values(install_root / ".env")
+    assert values["WUWATERM_OPENAI_BASE_URL"] == "https://custom.invalid/v1"
+    assert values["WUWATERM_OPENAI_MODEL"] == "custom-model"
+    assert values["WUWATERM_OPENAI_API_KEY"] == secret
+
+
+def test_wizard_single_quotes_dollar_values_and_reads_them_back(install_root):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    base = "https://model.invalid/$HOME/v1"
+    model = "model-$TIER"
+    secret = "sk-$HOME-${PATH}-secret"
+    returncode, text = _drive_wizard(
+        install_root,
+        [
+            (b"choice [1]:", b"3\n"),
+            (b"Base URL (for example", f"{base}\n".encode()),
+            (b"Model name: ", f"{model}\n".encode()),
+            (b"(input hidden)", f"{secret}\n".encode()),
+        ],
+    )
+
+    assert returncode == 0, text[-2000:]
+    raw = (install_root / ".env").read_text(encoding="utf-8")
+    # Compose interpolates unquoted and double-quoted values; single quotes are
+    # its literal form, so the API receives these values unchanged.
+    assert f"WUWATERM_OPENAI_BASE_URL='{base}'" in raw
+    assert f"WUWATERM_OPENAI_MODEL='{model}'" in raw
+    assert f"WUWATERM_OPENAI_API_KEY='{secret}'" in raw
+
+    # Read back through the script's own parser: emptying the key re-enters the
+    # wizard, which prints the endpoint and model it kept.
+    (install_root / ".env").write_text(
+        raw.replace(f"WUWATERM_OPENAI_API_KEY='{secret}'", "WUWATERM_OPENAI_API_KEY="),
+        encoding="utf-8",
+    )
+    returncode, text = _drive_wizard(install_root, [(b"(input hidden)", b'"second-$KEY\n')])
+    assert returncode == 0, text[-2000:]
+    assert f"setup: base URL {base}" in text
+    assert f"setup: model {model}" in text
+    # A value that starts with a double quote is still wrapped in single quotes:
+    # Compose then strips only those, so the double quote is not lost.
+    expected_key_line = """WUWATERM_OPENAI_API_KEY='"second-$KEY'"""
+    assert expected_key_line in (install_root / ".env").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad_key", ["'leading-quote", "\"mixed-'quote"])
+def test_wizard_refuses_a_key_it_cannot_store_in_env(install_root, bad_key):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    returncode, text = _drive_wizard(
+        install_root,
+        [(b"choice [1]:", b"1\n"), (b"(input hidden)", f"{bad_key}\n".encode())],
+    )
+
+    assert returncode == 1
+    assert "cannot store a value" in text
+    # Nothing was written: the write happens only after every value serializes.
+    assert "WUWATERM_OPENAI_API_KEY=\n" in (install_root / ".env").read_text(encoding="utf-8")
+
+
+def test_env_value_ignores_an_unquoted_trailing_comment(install_root):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1\n"
+        "WUWATERM_OPENAI_API_KEY= # fill me in\n"
+        "WUWATERM_OPENAI_MODEL=stub-model\n",
+        encoding="utf-8",
+    )
+    result = run_setup(install_root)
+
+    assert result.returncode == 1
+    assert "WUWATERM_OPENAI_API_KEY is empty" in result.stderr
+    assert not (install_root / "data" / "terms.db").exists()
+
+
+def test_export_prefixed_env_line_is_updated_in_place(install_root):
+    (install_root / ".env").write_text(
+        "export WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1\n"
+        "export WUWATERM_OPENAI_MODEL=stub-model\n"
+        "export WUWATERM_OPENAI_API_KEY=\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    secret = "wizard-export-secret"
+    returncode, text = _drive_wizard(install_root, [(b"(input hidden)", f"{secret}\n".encode())])
+
+    assert returncode == 0, text[-2000:]
+    # The export lines already carry values, so the provider menu is skipped.
+    assert "choice [1]:" not in text
+    lines = (install_root / ".env").read_text(encoding="utf-8").splitlines()
+    for key in ("WUWATERM_OPENAI_BASE_URL", "WUWATERM_OPENAI_MODEL", "WUWATERM_OPENAI_API_KEY"):
+        matching = [line for line in lines if re.match(rf"\s*(export\s+)?{key}=", line)]
+        assert len(matching) == 1, (key, matching)
+    assert "export WUWATERM_OPENAI_BASE_URL=https://model.invalid/v1" in lines
+    assert "export WUWATERM_OPENAI_MODEL=stub-model" in lines
+    assert f"export WUWATERM_OPENAI_API_KEY={secret}" in lines
 
 
 def env_values(path: pathlib.Path) -> dict[str, str]:
@@ -572,7 +684,7 @@ def test_with_telegram_and_with_all_fail_closed_on_older_v061(install_root):
     tg_only = run_setup(install_root, "--with-telegram", env={"WUWATERM_TELEGRAM_VERSION": "v0.6.1"})
     assert tg_only.returncode == 1
     assert "v0.6.1 does not include the HTTP Core backend" in tg_only.stderr
-    assert "latest is v0.6.1" not in tg_only.stderr and ">= v0.7.0" in tg_only.stderr and "--telegram-dir" in tg_only.stderr
+    assert "latest is v0.6.1" not in tg_only.stderr and ">= v0.7.0" in tg_only.stderr
     assert not (install_root / "data" / "terms.db").exists() and not (install_root / "curl.log").exists()
     assert "run -d --name wuwaterm-telegram" not in docker_log(install_root)
 
@@ -739,15 +851,6 @@ def test_with_all_combines_all_clients_with_isolated_tokens_and_state(install_ro
     assert (install_root / "state-telegram" / "device.token").read_text(encoding="utf-8").strip() == tg_tok
 
 
-def test_telegram_steps_pin_the_compose_project_name(install_root):
-    write_env(install_root, telegram_token="123456:stub-token")
-    result = run_setup(install_root, "--telegram-dir", str(product_checkout(install_root)))
-    assert result.returncode == 0, result.stderr
-    assert "`<project>-<service>-1`" in result.stdout and "so the container is `wuwaterm-telegram`" not in result.stdout
-    assert "WUWATERM_POLL_HEALTH=1 docker compose -p wuwaterm-telegram -f deploy/docker-compose.yml up --build -d" in result.stdout
-    assert "docker compose -p wuwaterm-telegram -f deploy/docker-compose.yml exec -T wuwaterm-telegram" in result.stdout
-
-
 @pytest.mark.parametrize(("args", "check_v0160"), [
     (["--with-legacy-bot"], True),
     (["--with-telegram", "--with-legacy-bot"], False),
@@ -761,44 +864,12 @@ def test_with_legacy_bot_is_rejected_as_retired(install_root, args, check_v0160)
     assert docker_log(install_root) == ""
 
 
-def test_telegram_dir_gets_the_database_and_only_the_bots_settings(install_root):
+def test_telegram_dir_is_rejected_as_retired(install_root):
     write_env(install_root, telegram_token="123456:stub-token")
-    with (install_root / ".env").open("a", encoding="utf-8") as handle:
-        handle.write(
-            "OWNER_USER_ID=42\nWUWATERM_API_STATE_DIR=state-api\n"
-            "WUWATERM_API_WEB_EDGE_SECRET=do-not-copy\nWUWATERM_SITE_DEVICE_TOKEN=wtd1.dev123.secret\n"
-        )
-    product = product_checkout(install_root)
-    result = run_setup(install_root, "--telegram-dir", str(product))
-    assert result.returncode == 0, result.stderr
-    product_env = product / ".env"
-    assert mode_of(product_env) == 0o600
-    values = env_values(product_env)
-    assert values["TELEGRAM_BOT_TOKEN"] == "123456:stub-token" and values["OWNER_USER_ID"] == "42"
-    assert values["WUWATERM_OPENAI_MODEL"] == "stub-model"
-    assert not [key for key in values if key.startswith(("WUWATERM_API_", "WUWATERM_SITE_"))]
-    assert "do-not-copy" not in product_env.read_text(encoding="utf-8")
-    assert (product / "data" / "terms.db").read_bytes() == (install_root / "data" / "terms.db").read_bytes()
-    assert mode_of(product / "state") == 0o700
-    assert f"copied the database to {product}/data/terms.db" in result.stdout
-    assert f"wrote {product}/.env (mode 0600)" in result.stdout
-    assert not re.search(r"(build|pull|up -d --no-build) wuwaterm$", docker_log(install_root), re.MULTILINE)
-
-    (product / "data" / "terms.db").write_text("older fixture", encoding="utf-8")
-    again = run_setup(install_root, "--telegram-dir", str(product))
-    assert again.returncode == 0 and "already present; keeping it" in again.stdout
-    assert (product / "data" / "terms.db").read_text(encoding="utf-8") == "older fixture"
-
-
-def test_telegram_dir_must_be_a_product_checkout(install_root):
-    write_env(install_root, telegram_token="123456:stub-token")
-    empty = install_root / "not-a-product"
-    empty.mkdir()
-    refused = run_setup(install_root, "--telegram-dir", str(empty))
-    assert refused.returncode == 1 and "not a WuwaTerm-Telegram checkout" in refused.stderr
-    itself = run_setup(install_root, "--telegram-dir", str(install_root))
-    assert itself.returncode == 1 and "never share a directory" in itself.stderr
-    assert not (install_root / "data" / "terms.db").exists()
+    for args in (("--telegram-dir", "/tmp/checkout"), ("--telegram-dir=/tmp/checkout",)):
+        refused = run_setup(install_root, *args)
+        assert refused.returncode == 2 and "--telegram-dir has been removed" in refused.stderr
+    assert docker_log(install_root) == ""
 
 
 def test_with_web_without_a_package_stops_before_building_data(install_root):
@@ -1035,17 +1106,17 @@ def test_telegram_release_tag_from_snapshot_or_constant(install_root, with_snaps
         shutil.copy2(ROOT / "contracts" / "products.json", install_root / "contracts" / "products.json")
     write_env(install_root, telegram_token="1:stub-token")
     tag = _recorded_tags()["telegram"]
-    result = run_setup(install_root, "--telegram-dir", str(product_checkout(install_root)))
-    assert result.returncode == 0, result.stderr
-    assert f"release {tag}" in result.stdout
-    assert f"wuwaterm_telegram-{tag.lstrip('v')}-py3-none-any.whl" in result.stdout
-    if with_snapshot:
-        (install_root / "curl.log").unlink()
-        older = run_setup(install_root, "--with-telegram", env={"WUWATERM_TELEGRAM_VERSION": "v0.6.1"})
-        assert older.returncode == 1 and "v0.6.1 does not include the HTTP Core backend" in older.stderr
-        assert not (install_root / "curl.log").exists()
-        assert run_setup(install_root, "--with-telegram").returncode == 1
-        assert f"/releases/download/{tag}/SHA256SUMS" in (install_root / "curl.log").read_text(encoding="utf-8")
+    # The curl stub returns empty release files, so the run stops at the
+    # checksum lookup; the release tag it asked for is the point here.
+    result = run_setup(install_root, "--with-telegram")
+    assert result.returncode == 1
+    assert f"/releases/download/{tag}/SHA256SUMS" in (install_root / "curl.log").read_text(encoding="utf-8")
+    assert not (install_root / "data" / "terms.db").exists()
+
+    (install_root / "curl.log").unlink()
+    older = run_setup(install_root, "--with-telegram", env={"WUWATERM_TELEGRAM_VERSION": "v0.6.1"})
+    assert older.returncode == 1 and "v0.6.1 does not include the HTTP Core backend" in older.stderr
+    assert not (install_root / "curl.log").exists()
 
 
 @pytest.mark.parametrize(("version", "expected"), [
