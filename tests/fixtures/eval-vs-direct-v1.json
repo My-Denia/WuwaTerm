@@ -1,0 +1,439 @@
+{
+  "schema": "eval-vs-direct-v1",
+  "version": 1,
+  "description": "Frozen 48-sample bilingual evaluation set (24 zh->en, 24 en->zh across 6 categories) for comparing direct baseline vs WuwaTerm default.",
+  "samples": [
+    {
+      "id": "zh-en-term-01",
+      "category": "official_terms",
+      "direction": "zh->en",
+      "source": "今汐与长离在今州议事厅会面，商讨共鸣技能的配合时机。",
+      "expected_terms": ["Jinhsi", "Changli", "Jinzhou", "Resonance Skill"],
+      "forbidden_terms": [],
+      "notes": "Official resonator, city, and core skill terminology."
+    },
+    {
+      "id": "zh-en-term-02",
+      "category": "official_terms",
+      "direction": "zh->en",
+      "source": "守岸人提醒漂泊者，在黑海岸使用共鸣解放前先确认声骸共鸣效果。",
+      "expected_terms": ["Shorekeeper", "Rover", "The Black Shores", "Resonance Liberation", "Echo"],
+      "forbidden_terms": [],
+      "notes": "Shorekeeper, Rover, Black Shores, Resonance Liberation, and Echo."
+    },
+    {
+      "id": "zh-en-term-03",
+      "category": "official_terms",
+      "direction": "zh->en",
+      "source": "忌炎装备纹秋后施放变奏技能，随后切换吟霖触发彻空冥雷套装效果。",
+      "expected_terms": ["Jiyan", "Autumntrace", "Intro Skill", "Yinlin", "Void Thunder"],
+      "forbidden_terms": [],
+      "notes": "Resonator, weapon, Intro Skill, and Sonata Effect names."
+    },
+    {
+      "id": "zh-en-term-04",
+      "category": "official_terms",
+      "direction": "zh->en",
+      "source": "维里奈搭配隐世回光声骸与奇幻变奏，可为全队提供稳定的治疗与延奏技能增益。",
+      "expected_terms": ["Verina", "Rejuvenating Glow", "Echo", "Variation", "Outro Skill"],
+      "forbidden_terms": [],
+      "notes": "Support resonator, weapon, sonata set, and Outro Skill."
+    },
+    {
+      "id": "en-zh-term-01",
+      "category": "official_terms",
+      "direction": "en->zh",
+      "source": "Carlotta and Phoebe investigated the ruins in Rinascita before activating a Resonance Skill.",
+      "expected_terms": ["珂莱塔", "菲比", "黎那汐塔", "共鸣技能"],
+      "forbidden_terms": [],
+      "notes": "Rinascita resonator names, region, and skill term."
+    },
+    {
+      "id": "en-zh-term-02",
+      "category": "official_terms",
+      "direction": "en->zh",
+      "source": "Brant cast his Resonance Liberation while Zani prepared an Intro Skill follow-up.",
+      "expected_terms": ["布兰特", "共鸣解放", "赞妮", "变奏技能"],
+      "forbidden_terms": [],
+      "notes": "Combat rotation with official resonators and skill types."
+    },
+    {
+      "id": "en-zh-term-03",
+      "category": "official_terms",
+      "direction": "en->zh",
+      "source": "Xiangli Yao paired Void Thunder Echoes with Calcharo for a dual-Electro rotation.",
+      "expected_terms": ["相里要", "彻空冥雷", "声骸", "卡卡罗"],
+      "forbidden_terms": [],
+      "notes": "Electro resonators with sonata set and Echo."
+    },
+    {
+      "id": "en-zh-term-04",
+      "category": "official_terms",
+      "direction": "en->zh",
+      "source": "Zhezhi equipped Freezing Frost and triggered her Outro Skill to buff her teammate.",
+      "expected_terms": ["折枝", "凝夜白霜", "延奏技能"],
+      "forbidden_terms": [],
+      "notes": "Glacio support setup with official sonata and Outro Skill."
+    },
+    {
+      "id": "zh-en-schar-01",
+      "category": "single_char_disambiguation",
+      "direction": "zh->en",
+      "source": "椿在黑海岸的花园里等待漂泊者归来，并演示了她的共鸣技能。",
+      "expected_terms": ["Camellya", "The Black Shores", "Rover", "Resonance Skill"],
+      "forbidden_terms": [],
+      "notes": "Single-character resonator 椿 in authentic game context."
+    },
+    {
+      "id": "zh-en-schar-02",
+      "category": "single_char_disambiguation",
+      "direction": "zh->en",
+      "source": "清明前后刚采摘的香椿嫩芽拌豆腐十分爽口，做菜时只要用心掌握火候就行。",
+      "expected_terms": [],
+      "forbidden_terms": ["Camellya", "Hsin"],
+      "notes": "Negative sample: 香椿 (toona shoots) and 用心 must not false-lock to Camellya or Hsin."
+    },
+    {
+      "id": "zh-en-schar-03",
+      "category": "single_char_disambiguation",
+      "direction": "zh->en",
+      "source": "共鸣者心在本次演练中担任先锋，她的共鸣解放可以强化导电伤害。",
+      "expected_terms": ["Resonator", "Hsin", "Resonance Liberation"],
+      "forbidden_terms": [],
+      "notes": "Single-character resonator 心 in explicit Resonator combat context."
+    },
+    {
+      "id": "zh-en-schar-04",
+      "category": "single_char_disambiguation",
+      "direction": "zh->en",
+      "source": "无论遇到什么困难，保持一颗善良而平静的心比什么都重要。",
+      "expected_terms": [],
+      "forbidden_terms": ["Hsin", "Camellya"],
+      "notes": "Negative sample: everyday 心 (heart) must not lock to Hsin."
+    },
+    {
+      "id": "en-zh-schar-01",
+      "category": "single_char_disambiguation",
+      "direction": "en->zh",
+      "source": "Camellya waited by the cliffside at The Black Shores to spar with Rover.",
+      "expected_terms": ["椿", "黑海岸", "漂泊者"],
+      "forbidden_terms": [],
+      "notes": "English Camellya must map to single-character official name 椿."
+    },
+    {
+      "id": "en-zh-schar-02",
+      "category": "single_char_disambiguation",
+      "direction": "en->zh",
+      "source": "The red camellia flowers in the old courtyard bloomed early after the spring rain.",
+      "expected_terms": [],
+      "forbidden_terms": ["椿", "心"],
+      "notes": "Negative sample: botanical camellia flower must translate as 山茶花, never 椿."
+    },
+    {
+      "id": "en-zh-schar-03",
+      "category": "single_char_disambiguation",
+      "direction": "en->zh",
+      "source": "Hsin adjusted her Echo loadout before entering the simulation training room.",
+      "expected_terms": ["心", "声骸"],
+      "forbidden_terms": [],
+      "notes": "English Hsin in Echo context must map to 心."
+    },
+    {
+      "id": "en-zh-schar-04",
+      "category": "single_char_disambiguation",
+      "direction": "en->zh",
+      "source": "A calm and focused approach matters most when solving difficult engineering bugs.",
+      "expected_terms": [],
+      "forbidden_terms": ["心", "椿"],
+      "notes": "Negative sample: general engineering sentence must not emit single-char resonator names."
+    },
+    {
+      "id": "zh-en-lore-01",
+      "category": "polysemy_and_lore",
+      "direction": "zh->en",
+      "source": "今州令尹今汐与老师长离一同前往乘霄山，调查岁主岁光的共鸣异常。",
+      "expected_terms": ["Jinhsi", "Changli", "Jinzhou", "Jué"],
+      "forbidden_terms": [],
+      "notes": "Lore relationship between Jinzhou Magistrate Jinhsi, Changli, and Sentinel Jué."
+    },
+    {
+      "id": "zh-en-lore-02",
+      "category": "polysemy_and_lore",
+      "direction": "zh->en",
+      "source": "黑海岸的守岸人记录了每一次谐度破坏数据，并将结果同步给漂泊者。",
+      "expected_terms": ["The Black Shores", "Shorekeeper", "Tune Break", "Rover"],
+      "forbidden_terms": [],
+      "notes": "Black Shores lore plus Tune Break combat mechanic."
+    },
+    {
+      "id": "zh-en-lore-03",
+      "category": "polysemy_and_lore",
+      "direction": "zh->en",
+      "source": "空旷的石窟里不断传来清晰的回声，那位背井离乡的旅人驻足聆听了许久。",
+      "expected_terms": [],
+      "forbidden_terms": ["Echo", "Rover"],
+      "notes": "Polysemy negative: acoustic 回声 and ordinary traveler must not become Echo/Rover."
+    },
+    {
+      "id": "zh-en-lore-04",
+      "category": "polysemy_and_lore",
+      "direction": "zh->en",
+      "source": "坎特蕾拉在黎那汐塔的家族秘闻中与卡提希娅有着千丝万缕的联系。",
+      "expected_terms": ["Cantarella", "Rinascita", "Cartethyia"],
+      "forbidden_terms": [],
+      "notes": "Rinascita story arc characters and region lore."
+    },
+    {
+      "id": "en-zh-lore-01",
+      "category": "polysemy_and_lore",
+      "direction": "en->zh",
+      "source": "In Huanglong, Jiyan coordinated the defense perimeter while Baizhi analyzed the field samples.",
+      "expected_terms": ["瑝珑", "忌炎", "白芷"],
+      "forbidden_terms": [],
+      "notes": "Huanglong military and Academy lore pairing."
+    },
+    {
+      "id": "en-zh-lore-02",
+      "category": "polysemy_and_lore",
+      "direction": "en->zh",
+      "source": "The Shorekeeper archived the Tune Break telemetry inside The Black Shores vault for Rover.",
+      "expected_terms": ["守岸人", "谐度破坏", "黑海岸", "漂泊者"],
+      "forbidden_terms": [],
+      "notes": "Shorekeeper and Tune Break lore in English to Chinese."
+    },
+    {
+      "id": "en-zh-lore-03",
+      "category": "polysemy_and_lore",
+      "direction": "en->zh",
+      "source": "A distant thunderclap rumbled across the canyon while the solitary traveler walked past.",
+      "expected_terms": [],
+      "forbidden_terms": ["声骸", "漂泊者"],
+      "notes": "Polysemy negative: non-game traveler and natural sound must not lock game terms."
+    },
+    {
+      "id": "en-zh-lore-04",
+      "category": "polysemy_and_lore",
+      "direction": "en->zh",
+      "source": "Cantarella and Mortefi compared historical resonance logs collected across Rinascita.",
+      "expected_terms": ["坎特蕾拉", "莫特斐", "黎那汐塔"],
+      "forbidden_terms": [],
+      "notes": "Cross-region researcher and Rinascita lore context."
+    },
+    {
+      "id": "zh-en-num-01",
+      "category": "numbers_and_tags",
+      "direction": "zh->en",
+      "source": "今汐施放共鸣技能后，衍射伤害提升{0}%，攻击力加成+24.5%，持续12秒。",
+      "expected_terms": ["Jinhsi", "Resonance Skill"],
+      "forbidden_terms": [],
+      "notes": "Placeholder {0}%, signed percentage +24.5%, and duration 12."
+    },
+    {
+      "id": "zh-en-num-02",
+      "category": "numbers_and_tags",
+      "direction": "zh->en",
+      "source": "<color=#FFD700>椿</color>的共鸣解放倍率提高35%，消耗{0}点协奏能量，冷却时间减少-2.5秒。",
+      "expected_terms": ["Camellya", "Resonance Liberation"],
+      "forbidden_terms": [],
+      "notes": "Paired <color> tag, {0} placeholder, percentage, and negative delta -2.5."
+    },
+    {
+      "id": "zh-en-num-03",
+      "category": "numbers_and_tags",
+      "direction": "zh->en",
+      "source": "装备<color=#4FC3F7>凝夜白霜</color>5件套时，冷凝伤害提升10%，持续15秒，最多叠加3层。",
+      "expected_terms": ["Freezing Frost"],
+      "forbidden_terms": [],
+      "notes": "Color tag around sonata name with 5-piece, 10%, 15s, and 3 stacks."
+    },
+    {
+      "id": "zh-en-num-04",
+      "category": "numbers_and_tags",
+      "direction": "zh->en",
+      "source": "本次版本更新预计耗费1800 MB存储空间，共鸣者等级上限开放至90级（+10级）。",
+      "expected_terms": ["Resonator"],
+      "forbidden_terms": [],
+      "notes": "Units (1800 MB), cap 90, and signed increment +10."
+    },
+    {
+      "id": "en-zh-num-01",
+      "category": "numbers_and_tags",
+      "direction": "en->zh",
+      "source": "After Changli casts her Intro Skill, Fusion DMG rises by {0}% and CRIT Rate gains +18.5% for 14s.",
+      "expected_terms": ["长离", "变奏技能"],
+      "forbidden_terms": [],
+      "notes": "Placeholder {0}%, signed +18.5%, and duration 14s."
+    },
+    {
+      "id": "en-zh-num-02",
+      "category": "numbers_and_tags",
+      "direction": "en->zh",
+      "source": "<color=#9C27B0>Yinlin</color> boosts Outro Skill scaling by 42%, costs {0} energy, and cuts delay by -1.5s.",
+      "expected_terms": ["吟霖", "延奏技能"],
+      "forbidden_terms": [],
+      "notes": "Color tag around Yinlin, {0} placeholder, 42%, and -1.5s."
+    },
+    {
+      "id": "en-zh-num-03",
+      "category": "numbers_and_tags",
+      "direction": "en->zh",
+      "source": "Equipping the 2-piece <color=#FF7043>Molten Rift</color> set grants +10% Fusion DMG for 20s across 4 waves.",
+      "expected_terms": ["熔山裂谷"],
+      "forbidden_terms": [],
+      "notes": "Color tag around Molten Rift with 2-piece, +10%, 20s, 4 waves."
+    },
+    {
+      "id": "en-zh-num-04",
+      "category": "numbers_and_tags",
+      "direction": "en->zh",
+      "source": "Server maintenance lasts 420 minutes and rewards 300 Astrite plus 60000 Shell Credits.",
+      "expected_terms": ["星声", "贝币"],
+      "forbidden_terms": [],
+      "notes": "Exact currency names and numeric reward quantities."
+    },
+    {
+      "id": "zh-en-dlg-01",
+      "category": "long_dialogue_consistency",
+      "direction": "zh->en",
+      "source": "秧秧：漂泊者，前面就是今州的哨塔了，先检查一下声骸吧。\n\n漂泊者：明白。刚才忌炎也传讯过来，说今汐正在议事厅等我们。",
+      "expected_terms": ["Yangyang", "Rover", "Jinzhou", "Echo", "Jiyan", "Jinhsi"],
+      "forbidden_terms": [],
+      "notes": "Two-paragraph speaker dialogue preserving paragraph breaks and character names."
+    },
+    {
+      "id": "zh-en-dlg-02",
+      "category": "long_dialogue_consistency",
+      "direction": "zh->en",
+      "source": "守岸人：黑海岸的监测阵列捕捉到了新的异常频率。\n\n椿：听起来很有趣呢，我也想看看漂泊者这次打算怎么应对。",
+      "expected_terms": ["Shorekeeper", "The Black Shores", "Camellya", "Rover"],
+      "forbidden_terms": [],
+      "notes": "Cross-turn consistency with Shorekeeper, Camellya, and Rover."
+    },
+    {
+      "id": "zh-en-dlg-03",
+      "category": "long_dialogue_consistency",
+      "direction": "zh->en",
+      "source": "长离：折枝，这幅画卷里的纹路与瑝珑古籍记载的完全一致。\n\n折枝：是的，我正打算带回去请维里奈和白芷一起鉴定。",
+      "expected_terms": ["Changli", "Zhezhi", "Huanglong", "Verina", "Baizhi"],
+      "forbidden_terms": [],
+      "notes": "Multi-character Huanglong dialogue keeping all five proper names consistent."
+    },
+    {
+      "id": "zh-en-dlg-04",
+      "category": "long_dialogue_consistency",
+      "direction": "zh->en",
+      "source": "珂莱塔：在黎那汐塔行动时，务必留意菲比提供的线索。\n\n赞妮：放心，布兰特已经在港口接应我们了。",
+      "expected_terms": ["Carlotta", "Rinascita", "Phoebe", "Zani", "Brant"],
+      "forbidden_terms": [],
+      "notes": "Multi-turn Rinascita dialogue with four playable resonators."
+    },
+    {
+      "id": "en-zh-dlg-01",
+      "category": "long_dialogue_consistency",
+      "direction": "en->zh",
+      "source": "Chixia: Rover, the supply convoy reached Jinzhou ahead of schedule.\n\nRover: Great news. Ask Aalto and Taoqi to inspect the crates before nightfall.",
+      "expected_terms": ["炽霞", "漂泊者", "今州", "秋水", "桃祈"],
+      "forbidden_terms": [],
+      "notes": "Two-paragraph dialogue preserving speaker prefixes and Huanglong names."
+    },
+    {
+      "id": "en-zh-dlg-02",
+      "category": "long_dialogue_consistency",
+      "direction": "en->zh",
+      "source": "Sanhua: Lady Jinhsi, the snowstorm outside has blocked the northern pass.\n\nJinhsi: Understood. Inform Danjin and Lingyang to patrol the inner gate instead.",
+      "expected_terms": ["散华", "今汐", "丹瑾", "凌阳"],
+      "forbidden_terms": [],
+      "notes": "Dialogue addressing Jinhsi across speaker lines with consistent character names."
+    },
+    {
+      "id": "en-zh-dlg-03",
+      "category": "long_dialogue_consistency",
+      "direction": "en->zh",
+      "source": "Encore: Calcharo said the Vanguard Junrock Echoes are unusually restless today.\n\nVerina: Let us check their frequency reading before Yuanwu arrives.",
+      "expected_terms": ["安可", "卡卡罗", "先锋幼岩", "声骸", "维里奈", "渊武"],
+      "forbidden_terms": [],
+      "notes": "Multi-speaker exchange mixing resonators and an Echo name."
+    },
+    {
+      "id": "en-zh-dlg-04",
+      "category": "long_dialogue_consistency",
+      "direction": "en->zh",
+      "source": "Roccia: Ciaccona left a fresh melody note near the stage in Rinascita.\n\nLupa: Keep it safe until Cantarella finishes reviewing the guest list.",
+      "expected_terms": ["洛可可", "夏空", "黎那汐塔", "露帕", "坎特蕾拉"],
+      "forbidden_terms": [],
+      "notes": "Rinascita cast multi-paragraph dialogue."
+    },
+    {
+      "id": "zh-en-gen-01",
+      "category": "general_non_domain",
+      "direction": "zh->en",
+      "source": "今天早上下了一场小雨，街道两侧的梧桐树叶显得格外翠绿。",
+      "expected_terms": [],
+      "forbidden_terms": ["Camellya", "Jinhsi", "Echo", "Rover", "Resonator"],
+      "notes": "Ordinary weather sentence; verifies zero domain over-intervention."
+    },
+    {
+      "id": "zh-en-gen-02",
+      "category": "general_non_domain",
+      "direction": "zh->en",
+      "source": "请在提交财务报表前核对第三季度的差旅发票和税率明细。",
+      "expected_terms": [],
+      "forbidden_terms": ["Jinzhou", "The Black Shores", "Echo"],
+      "notes": "Ordinary finance sentence; verifies zero game term leakage."
+    },
+    {
+      "id": "zh-en-gen-03",
+      "category": "general_non_domain",
+      "direction": "zh->en",
+      "source": "图书馆三楼的自习室每周五晚上九点准时关闭，请提前整理好个人物品。",
+      "expected_terms": [],
+      "forbidden_terms": ["Resonator", "Shorekeeper", "Rover"],
+      "notes": "Ordinary campus notice; zero domain injection."
+    },
+    {
+      "id": "zh-en-gen-04",
+      "category": "general_non_domain",
+      "direction": "zh->en",
+      "source": "把土豆切成均匀的薄片后冷水浸泡十分钟，炒出来会更加脆爽。",
+      "expected_terms": [],
+      "forbidden_terms": ["Camellya", "Hsin", "Echo"],
+      "notes": "Ordinary cooking instruction; zero false locks."
+    },
+    {
+      "id": "en-zh-gen-01",
+      "category": "general_non_domain",
+      "direction": "en->zh",
+      "source": "A light rain fell early this morning, leaving the plane trees along the avenue bright green.",
+      "expected_terms": [],
+      "forbidden_terms": ["椿", "今汐", "声骸", "漂泊者", "共鸣者"],
+      "notes": "Ordinary English weather prose; zero game term injection."
+    },
+    {
+      "id": "en-zh-gen-02",
+      "category": "general_non_domain",
+      "direction": "en->zh",
+      "source": "Please double-check the third-quarter travel receipts and tax breakdown before submitting the report.",
+      "expected_terms": [],
+      "forbidden_terms": ["今州", "黑海岸", "声骸"],
+      "notes": "Ordinary business English; zero domain over-intervention."
+    },
+    {
+      "id": "en-zh-gen-03",
+      "category": "general_non_domain",
+      "direction": "en->zh",
+      "source": "The reading room on the third floor closes promptly at 9 PM every Friday evening.",
+      "expected_terms": [],
+      "forbidden_terms": ["共鸣者", "守岸人", "漂泊者"],
+      "notes": "Ordinary library notice; zero game terms."
+    },
+    {
+      "id": "en-zh-gen-04",
+      "category": "general_non_domain",
+      "direction": "en->zh",
+      "source": "Slice the potatoes evenly and soak them in cold water for ten minutes before stir-frying.",
+      "expected_terms": [],
+      "forbidden_terms": ["椿", "心", "声骸"],
+      "notes": "Ordinary recipe step; zero domain injection."
+    }
+  ]
+}

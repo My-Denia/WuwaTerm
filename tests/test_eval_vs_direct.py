@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts import eval_vs_direct as ev
+from wuwaterm.constants import get_source_profile
+from wuwaterm.data_source import SourceProvenance
+from wuwaterm.db import create_database
+from wuwaterm.lookup import TermService
+from wuwaterm.models import TermRecord
+
+DATASET_PATH = Path(__file__).resolve().parent / "fixtures" / "eval-vs-direct-v1.json"
+
+
+def test_frozen_dataset_schema_balance_and_uniqueness(tmp_path: Path) -> None:
+    samples = ev.load_dataset(DATASET_PATH)
+    assert len(samples) == 48
+    assert sum(1 for s in samples if s.direction == "zh->en") == 24
+    assert sum(1 for s in samples if s.direction == "en->zh") == 24
+
+    by_cat: dict[str, dict[str, int]] = {}
+    for s in samples:
+        counts = by_cat.setdefault(s.category, {"zh->en": 0, "en->zh": 0})
+        counts[s.direction] += 1
+    assert len(by_cat) == 6
+    for category, counts in by_cat.items():
+        assert counts == {"zh->en": 4, "en->zh": 4}, f"imbalanced category {category}"
+
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text(
+        json.dumps([
+            {"id": "dup", "category": "c", "direction": "zh->en", "source": "今汐", "forbidden_terms": [], "notes": ""},
+            {"id": "dup", "category": "c", "direction": "en->zh", "source": "Jinhsi", "forbidden_terms": [], "notes": ""},
+        ]),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        ev.load_dataset(bad_file)
+
+
+def test_dry_run_cli_produces_valid_reports_and_blind_export(tmp_path: Path) -> None:
+    json_out = tmp_path / "report.json"
+    md_out = tmp_path / "report.md"
+    blind_out = tmp_path / "blind.json"
+    blind_key_out = tmp_path / "blind-key.json"
+
+    rc = ev.main([
+        "--dataset", str(DATASET_PATH),
+        "--dry-run",
+        "--max-requests", "120",
+        "--seed", "7",
+        "--json-out", str(json_out),
+        "--md-out", str(md_out),
+        "--blind-out", str(blind_out),
+        "--blind-key-out", str(blind_key_out),
+    ])
+    assert rc == 0
+
+    report = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["schema"] == "eval-vs-direct-report-v1"
+    assert report["meta"]["dry_run"] is True
+    assert report["meta"]["sample_count"] == 48
+    assert report["meta"]["total_requests"] == 96
+    assert len(report["samples"]) == 48
+    for arm in ev.ARMS:
+        overall = report["arms"][arm]["overall"]
+        assert overall["samples"] == 48
+        assert overall["requests"] == 48
+        assert overall["total_tokens"] > 0
+        assert overall["latency_ms_p95"] >= overall["latency_ms_p50"] >= 0.0
+    assert report["arms"]["wuwaterm_default"]["overall"]["term_accuracy"] == 1.0
+    assert report["arms"]["wuwaterm_default"]["overall"]["forbidden_hit_rate"] == 0.0
+    assert report["arms"]["wuwaterm_default"]["overall"]["structure_pass_rate"] == 1.0
+    assert report["paired_diff"]["wins"] > 0
+    assert report["paired_diff"]["losses"] == 0
+
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "| Metric | Direct Baseline | WuwaTerm Default | Delta (B - A) |" in md_text
+    assert "| zh->en | wuwaterm_default |" in md_text
+    assert "| en->zh | wuwaterm_default |" in md_text
+
+    blind_items = json.loads(blind_out.read_text(encoding="utf-8"))
+    blind_keys = json.loads(blind_key_out.read_text(encoding="utf-8"))
+    assert len(blind_items) == 48
+    assert len(blind_keys) == 48
+    assert all("direct_baseline" not in json.dumps(item) and "wuwaterm_default" not in json.dumps(item) for item in blind_items)
+    by_id = {s["id"]: s for s in report["samples"]}
+    for item, key in zip(blind_items, blind_keys, strict=True):
+        assert item["blind_id"] == key["blind_id"]
+        assert {key["candidate_a_arm"], key["candidate_b_arm"]} == {"direct_baseline", "wuwaterm_default"}
+        sample = by_id[key["sample_id"]]
+        assert item["candidate_a"] == sample[key["candidate_a_arm"]]["output"]
+        assert item["candidate_b"] == sample[key["candidate_b_arm"]]["output"]
+
+
+def test_deterministic_scorer_catches_term_conflict_false_lock_and_number_break(tmp_path: Path) -> None:
+    db_path = tmp_path / "terms.db"
+    prov = SourceProvenance("arikatsu", "https://example.invalid", "0" * 40, "3.7", "1", "1")
+    create_database(
+        db_path,
+        [
+            TermRecord(zh="今汐", en="Jinhsi", category="resonator", source_file="role.json", source_id="1304", text_key="R1"),
+            TermRecord(zh="长离", en="Changli", category="resonator", source_file="role.json", source_id="1205", text_key="R2"),
+            TermRecord(zh="椿", en="Camellya", category="resonator", source_file="role.json", source_id="1603", text_key="R3"),
+            TermRecord(zh="共鸣解放", en="Resonance Liberation", category="core_term", source_file="term.json", source_id="1", text_key="T1"),
+        ],
+        source_profile=get_source_profile("arikatsu"),
+        source_provenance=prov,
+    )
+    service = TermService(db_path)
+
+    term_sample = ev.EvalSample("t1", "official_terms", "zh->en", "今汐与长离同行。", ("Jinhsi", "Changli"), (), "")
+    miss_score = ev._score_sample(service, term_sample, "Changli traveled with Changli.")
+    assert miss_score["review_v2"]["needs_review"] + miss_score["review_v2"]["conflict"] >= 1
+    assert miss_score["expected_hits"] == 1
+
+    neg_sample = ev.EvalSample("n1", "single_char_disambiguation", "zh->en", "清明采摘的香椿嫩芽拌豆腐很好吃。", (), ("Camellya",), "")
+    false_lock_score = ev._score_sample(service, neg_sample, "Fresh Camellya sprouts with tofu taste great.")
+    assert false_lock_score["forbidden_hits"] == ["Camellya"]
+
+    num_sample = ev.EvalSample(
+        "m1", "numbers_and_tags", "zh->en",
+        "<color=#FFD700>椿</color>的共鸣解放倍率提高35%，消耗{0}点能量，冷却-2.5秒。",
+        ("Camellya", "Resonance Liberation"), (), "",
+    )
+    broken_num = ev._score_sample(service, num_sample, "Camellya gains 35% Resonance Liberation scaling, uses 0 energy, cooldown 2.5s.")
+    assert broken_num["structure_pass"] is False
+    assert broken_num["structure_findings"]
+
+    clean_num = ev._score_sample(service, num_sample, "<color=#FFD700>Camellya</color> gains 35% Resonance Liberation scaling, uses {0} energy, cooldown -2.5s.")
+    assert clean_num["structure_pass"] is True
+    assert clean_num["review_v2"]["verified"] >= 2
+
+
+def test_max_requests_hard_budget_fuse_aborts_fail_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    inner_calls = 0
+    orig_factory = ev._build_dry_run_transport
+
+    def counting_factory():
+        inner = orig_factory()
+
+        class CountingTransport(type(inner)):  # type: ignore[misc]
+            pass
+
+        orig_handle = inner.handle_async_request
+
+        async def counted_handle(request):
+            nonlocal inner_calls
+            inner_calls += 1
+            return await orig_handle(request)
+
+        inner.handle_async_request = counted_handle  # type: ignore[method-assign]
+        return inner
+
+    monkeypatch.setattr(ev, "_build_dry_run_transport", counting_factory)
+    assert ev.main(["--dataset", str(DATASET_PATH), "--dry-run", "--max-requests", "5", "--json-out", str(tmp_path / "never.json")]) == 2
+    assert inner_calls == 5
+    assert not (tmp_path / "never.json").exists()
+
+    inner_calls = 0
+    with pytest.raises(ev.BudgetExceededError):
+        ev.run_evaluation(
+            dataset_path=DATASET_PATH, dry_run=True, db_path=None, knowledge_db_path=None,
+            base_url=None, model="deepseek-chat", max_requests=0,
+        )
+    assert inner_calls == 0
