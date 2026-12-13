@@ -34,6 +34,18 @@ WuwaTerm is for anyone who reads or writes about Wuthering Waves across Chinese 
 
 A general-purpose translator sees game names as ordinary words, so an official name can come back paraphrased, or rendered differently from one sentence to the next. WuwaTerm checks a dictionary built from the game's own text data first. When the whole query is a term, you get the dictionary's official string back byte for byte, with no model involved. When it is a sentence, the matching terms are locked before any text reaches a language model and put back unchanged afterwards.
 
+In a live 48-sample same-model paired evaluation using `deepseek-v4.1-flash` (Core `v0.22.0` with `3.8.0` `terms.db` + `knowledge.db`, matched `temperature=0` and reasoning settings; [full report](docs/eval/same-model-deepseek-v4.1-flash-20261213.md)):
+
+| Metric (48 frozen bilingual samples) | Direct `deepseek-v4.1-flash` | WuwaTerm Default |
+| --- | ---: | ---: |
+| Official term hit rate (all 48 / succeeded only) | `81.67%` (`98/120`) | `95.83%` (`115/120`) / `100.0%` (`115/115` on `46/48`) |
+| `review-v2` term accuracy | `81.48%` (`110/135`) | `96.15%` (`125/130`, `46` succeeded samples only) |
+| False locks on negative / non-domain samples | `0%` (`0/14`) | `0%` (`0/14`) |
+| Structure pass / failed samples | `100%` (`48/48`) / `0` | `95.83%` (`46/48`) / `2` (`en->zh` fail-closed placeholder drop) |
+| Total tokens / E2E latency p50 & p95 | `10,773` / `1.99 s` & `4.83 s` | `32,575` (`3.02×`) / `1.95 s` & `10.87 s` |
+
+Paired outcomes: `12` wins, `2` losses (both `en->zh` fail-closed `missing_placeholder` rejections), `34` ties. On `zh->en` (`24` samples, `thinking=disabled`), WuwaTerm reached `100%` (`63/63`) official term recall with `0` failures and matching latency (`p50 1.41 s` vs `1.51 s`); on `en->zh` (`24` samples, `thinking=omit`), E2E p95 increased from `5.73 s` to `21.36 s`.
+
 <p align="center">
   <a href="https://wuwaterm.denia-official.chatgpt.site"><img src="docs/assets/readme/screenshot-workbench.png" alt="The WuwaTerm public beta: looking up 声骸 returns the official English Echo, and translating 今汐装备了声骸 keeps both official names"></a>
   <br>
