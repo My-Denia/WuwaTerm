@@ -5,13 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## [0.23.1] - 2026-12-13
+
 - Protected translation now restores locked terms before the paragraph
   regroup check, as the plain path does, and internal `__WUWA_TERM_...__` /
   `__WUWA_HTML_...__` placeholders count as one scalar in the line-length
   heuristic. A short line carrying a lock or markup token no longer reads
   as several lines long and refuses a blank-line regrouping that the same
   visible lines accept. `ProtectedText` structure validation is unchanged
-  and still fails closed after regrouping.
+  and still fails closed after regrouping (#508).
 
 - `translate_protected_async` spends the segment's one corrective call on
   the same bounded lock-placeholder repair as `translate_async` (same
@@ -19,14 +21,38 @@ does not distribute generated game data or generated SQLite databases.
   checks; the frozen `/v1` attempt-kind enum is unchanged), and an
   HTML-mode request that carries locks now says so in one mandatory-syntax
   sentence naming both token kinds. Requests without locks keep their
-  previous prompt bytes.
+  previous prompt bytes (#508).
 
 - Test trim: the repository documentation-link test scans the tree once
   instead of twice, and shipped-tree architecture assertions that
   re-ran a single `check_architecture_boundaries.py` boundary already
   covered by the script's own CI run (plus two copies of the same
   review-import scan) are deleted; the synthetic-tree tests of the
-  guard's detection logic remain.
+  guard's detection logic remain (#508).
+
+- Record the published Core `v0.23.0` release and its production adoption
+  in `contracts/products.json` and the product and release docs, including
+  the Telegram `v0.11.0` production deployment and the public Web Sites
+  deployment, and refresh the supported-release and release-checklist
+  metadata (#509).
+
+- Converge the retired `hybrid_rag_available` switch: remove the
+  always-off internal switch while keeping the `hybrid-rag-v1` rejection
+  unchanged, correct the same-model ablation attribution, rewrite the
+  API description for independent clients, and update the ADR 0024
+  client status note (#510).
+
+### Release Preparation
+
+- Bump the package to `0.23.1` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps Core's
+  recorded published snapshot at `v0.23.0` until this release is
+  published and its assets and image digests are recorded in a follow-up
+  snapshot PR.
+- Upgrading from `v0.23.0` needs only a runtime update: the pinned game
+  data, the term builder's term set and the database schema are
+  unchanged by #508 through #510, so existing `terms.db` and
+  `knowledge.db` carry over.
 
 ## 0.23.0 - 2026-12-13
 
