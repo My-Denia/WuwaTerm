@@ -256,10 +256,12 @@ _UNICODE_PARITY_RANGES: tuple[tuple[int, int], ...] = (
     (0x2460, 0x24FF),    # Circled/enclosed No numbers
     (0x3000, 0x3300),    # Ideographic space, CJK numerals, compat symbols (㋀)
     (0xFF00, 0xFF60),    # Fullwidth digits/punctuation/letters
+    (0x105B0, 0x105FF),  # Todhri letters (Unicode 16.0 word-char delta)
     (0x10D30, 0x10D50),  # Hanifi Rohingya (14.0) & Garay (16.0) Nd
     (0x116C0, 0x116E0),  # Takri (14.0) & Myanmar Extended-C (16.0) Nd
     (0x11F50, 0x11F60),  # Kawi Nd (15.0 delta over 14.0)
     (0x13430, 0x13445),  # Egyptian Hieroglyph Format Controls Cf (15.0 delta)
+    (0x1CCE0, 0x1CD00),  # Outlined Digits (Unicode 16.0 NFKC delta)
     (0x1D2C0, 0x1D2D8),  # Kaktovik Numerals No (15.0 delta)
     (0x1D7CE, 0x1D800),  # Mathematical Bold/Double-Struck Nd
     (0x1E4F0, 0x1E500),  # Nag Mundari Nd (15.0 delta over 14.0)
@@ -271,38 +273,37 @@ _STRUCTURE_CAT_CODE = {"Cf": 1, "Nd": 2, "No": 3, "Nl": 4}
 
 
 def test_all_1112064_unicode_scalars_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Runtime Unicode parity on isspace/isdigit and structure Cf/Nd/No/Nl categories.
-
-    Runs the full 1,112,064 non-surrogate scan when ``WUWATERM_FULL_UNICODE_PARITY=1``,
-    and a targeted boundary + Unicode 14/15/16 delta sweep by default.
+    """Every non-surrogate Unicode scalar agrees on isspace() and runtime isdigit(),
+    plus structure-check Cf/Nd/No/Nl category parity on boundary/delta ranges
+    (or all 1,112,064 scalars when ``WUWATERM_FULL_UNICODE_PARITY=1``).
     """
     mod = _require_native_module(monkeypatch)
     assert native_kernel._load_digit_safe_native_module(prefer_native=True) is not None
     # Trigger one-time structure Unicode delta configuration on the active runtime.
     native_kernel.check_segment_structure("", "", prefer_native=True)
 
-    full = os.environ.get("WUWATERM_FULL_UNICODE_PARITY") == "1"
-    if full:
-        scalars = [chr(cp) for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
-    else:
-        scalars = [
-            chr(cp)
-            for lo, hi in _UNICODE_PARITY_RANGES
-            for cp in range(lo, hi + 1)
-        ]
-    joined = "".join(scalars)
-    flags = mod.unicode_predicate_flags(joined)
-    assert len(flags) == len(scalars)
-    if full:
-        assert len(scalars) == 1_112_064
+    scalars = [chr(cp) for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
+    joined_all = "".join(scalars)
+    flags = mod.unicode_predicate_flags(joined_all)
+    assert len(flags) == len(scalars) == 1_112_064
     for ch, flag in zip(scalars, flags, strict=True):
         assert bool(flag & 1) == ch.isspace(), f"isspace U+{ord(ch):04X}"
         assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
 
     if hasattr(mod, "structure_category_flags"):
-        cat_flags = mod.structure_category_flags(joined)
-        assert len(cat_flags) == len(scalars)
-        for ch, code in zip(scalars, cat_flags, strict=True):
+        if os.environ.get("WUWATERM_FULL_UNICODE_PARITY") == "1":
+            struct_scalars = scalars
+            struct_text = joined_all
+        else:
+            struct_scalars = [
+                chr(cp)
+                for lo, hi in _UNICODE_PARITY_RANGES
+                for cp in range(lo, hi + 1)
+            ]
+            struct_text = "".join(struct_scalars)
+        cat_flags = mod.structure_category_flags(struct_text)
+        assert len(cat_flags) == len(struct_scalars)
+        for ch, code in zip(struct_scalars, cat_flags, strict=True):
             expected = _STRUCTURE_CAT_CODE.get(unicodedata.category(ch), 0)
             assert code == expected, f"structure cat U+{ord(ch):04X}: {code} != {expected}"
 
@@ -748,6 +749,11 @@ _STRUCTURE_EDGE_PAIRS: tuple[tuple[str, str], ...] = (
     ("9" * 2000, "9" * 2000),
     ("9" * 2000, "亿" * 2000),
     ("持续10分钟", "Lasts 10 mİns"),
+    ("1 million\U000105C0", "1000000"),
+    ("\U0001CCF1", "1"),
+    ("获得1个", "Get \U0001CCF1 item"),
+    ("一点" + "一" * 28, "1." + "1" * 28),
+    ("一点" + "九" * 28, "2"),
 )
 
 

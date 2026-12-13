@@ -11,7 +11,7 @@ name = "wuwaterm_text_kernel"
 path = "src/lib.rs"
 
 [features]
-default = []
+default = ["structure-check"]
 structure-check = [
     "dep:regex",
     "dep:unicode-normalization",

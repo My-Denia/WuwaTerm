@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::Regex;
 use unicode_general_category::{GeneralCategory, UNICODE_VERSION, get_general_category};
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UNICODE_VERSION as NFKC_UNICODE_VERSION, UnicodeNormalization};
 
 use crate::structure_unicode_data::{
     ND_ZERO_BASES, SPECIAL_NUMERIC_FRACS, SPECIAL_NUMERIC_INT_RUNS,
@@ -34,6 +34,7 @@ pub const STRUCTURE_RULES: &[&str] = &[
     "number_unexpected",
 ];
 pub const STRUCTURE_UNICODE_VERSION: (u64, u64, u64) = UNICODE_VERSION;
+pub const STRUCTURE_NFKC_UNICODE_VERSION: (u8, u8, u8) = NFKC_UNICODE_VERSION;
 
 pub const CAT_OTHER: u8 = 0;
 pub const CAT_CF: u8 = 1;
@@ -105,25 +106,53 @@ struct StructureUnicodeOverrides {
     category_overrides: Vec<(u32, u8)>,
     extra_nd_digits: Vec<(u32, u8)>,
     numeric_overrides: Vec<(u32, Option<String>)>,
+    word_extra: Vec<(u32, u32)>,
+    word_removed: Vec<(u32, u32)>,
+    nfkc_overrides: Vec<(u32, String)>,
 }
 
 static STRUCTURE_UNICODE_OVERRIDES: OnceLock<StructureUnicodeOverrides> = OnceLock::new();
 
-/// Install the running Python runtime's `Cf`/`Nd`/`No`/`Nl` & `numeric` delta
-/// over the built-in Unicode 16.0 table. First call wins.
+#[inline]
+fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
+    ranges
+        .binary_search_by(|&(lo, hi)| {
+            if cp < lo {
+                std::cmp::Ordering::Greater
+            } else if cp > hi {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// Install the running Python runtime's `Cf`/`Nd`/`No`/`Nl`, `numeric`, word-char
+/// (`isalnum`/`_`), and single-char NFKC deltas over the built-in Unicode tables.
+/// First call wins.
 pub fn set_structure_unicode_overrides(
     mut category_overrides: Vec<(u32, u8)>,
     mut extra_nd_digits: Vec<(u32, u8)>,
     mut numeric_overrides: Vec<(u32, Option<String>)>,
+    mut word_extra: Vec<(u32, u32)>,
+    mut word_removed: Vec<(u32, u32)>,
+    mut nfkc_overrides: Vec<(u32, String)>,
 ) -> bool {
     category_overrides.sort_unstable_by_key(|&(cp, _)| cp);
     extra_nd_digits.sort_unstable_by_key(|&(cp, _)| cp);
     numeric_overrides.sort_unstable_by_key(|(cp, _)| *cp);
+    word_extra.sort_unstable_by_key(|&(lo, _)| lo);
+    word_removed.sort_unstable_by_key(|&(lo, _)| lo);
+    nfkc_overrides.sort_unstable_by_key(|(cp, _)| *cp);
     STRUCTURE_UNICODE_OVERRIDES
         .set(StructureUnicodeOverrides {
             category_overrides,
             extra_nd_digits,
             numeric_overrides,
+            word_extra,
+            word_removed,
+            nfkc_overrides,
         })
         .is_ok()
 }
@@ -162,14 +191,43 @@ pub fn structure_category_flags(text: &str) -> Vec<u8> {
     text.chars().map(structure_category_code).collect()
 }
 
+pub type StructureUnicodeRanges = (
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+    Vec<(u32, u32)>,
+);
+
+#[inline]
+fn builtin_is_word_char(c: char) -> bool {
+    if c == '_' {
+        return true;
+    }
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric();
+    }
+    matches!(
+        get_general_category(c),
+        GeneralCategory::UppercaseLetter
+            | GeneralCategory::LowercaseLetter
+            | GeneralCategory::TitlecaseLetter
+            | GeneralCategory::ModifierLetter
+            | GeneralCategory::OtherLetter
+            | GeneralCategory::DecimalNumber
+            | GeneralCategory::OtherNumber
+            | GeneralCategory::LetterNumber
+    )
+}
+
 /// Return compressed inclusive `(lo, hi)` ranges for built-in Unicode 16.0
-/// `(Cf, Nd, No, Nl)` so a host runtime can compute its exact delta in < 1 ms.
-pub fn structure_category_ranges()
--> (Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, u32)>, Vec<(u32, u32)>) {
+/// `(Cf, Nd, No, Nl, word)` so a host runtime can compute its exact delta once.
+pub fn structure_unicode_ranges() -> StructureUnicodeRanges {
     let mut cf = Vec::new();
     let mut nd = Vec::new();
     let mut no = Vec::new();
     let mut nl = Vec::new();
+    let mut word = Vec::new();
     let push_cp = |ranges: &mut Vec<(u32, u32)>, cp: u32| {
         if let Some(last) = ranges.last_mut() {
             if cp == last.1 + 1 {
@@ -190,8 +248,53 @@ pub fn structure_category_ranges()
             CAT_NL => push_cp(&mut nl, cp),
             _ => {}
         }
+        if builtin_is_word_char(ch) {
+            push_cp(&mut word, cp);
+        }
     }
-    (cf, nd, no, nl)
+    (cf, nd, no, nl, word)
+}
+
+/// Return all non-ASCII scalars whose built-in `unicode-normalization` NFKC
+/// form differs from the scalar itself, so an older Python runtime can derive
+/// its exact NFKC delta in < 1 ms.
+pub fn structure_nfkc_non_identity() -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    for cp in 0x80u32..=0x10FFFF {
+        if (0xAC00..=0xD7A3).contains(&cp) {
+            continue;
+        }
+        let Some(ch) = char::from_u32(cp) else {
+            continue;
+        };
+        buf.clear();
+        buf.extend(ch.nfkc());
+        let mut chars = buf.chars();
+        let is_identity = chars.next() == Some(ch) && chars.next().is_none();
+        if !is_identity {
+            out.push((cp, buf.clone()));
+        }
+    }
+    out
+}
+
+#[inline]
+fn structure_nfkc_into(c: char, out: &mut String) {
+    out.clear();
+    if let Some(overrides) = STRUCTURE_UNICODE_OVERRIDES.get() {
+        if !overrides.nfkc_overrides.is_empty() {
+            let cp = c as u32;
+            if let Ok(pos) = overrides
+                .nfkc_overrides
+                .binary_search_by_key(&cp, |(k, _)| *k)
+            {
+                out.push_str(&overrides.nfkc_overrides[pos].1);
+                return;
+            }
+        }
+    }
+    out.extend(c.nfkc());
 }
 
 #[inline]
@@ -253,18 +356,16 @@ fn is_py_word_char(c: char) -> bool {
     if c.is_ascii() {
         return c.is_ascii_alphanumeric();
     }
-    let sc = structure_category_code(c);
-    if matches!(sc, CAT_ND | CAT_NO | CAT_NL) {
-        return true;
+    if let Some(overrides) = STRUCTURE_UNICODE_OVERRIDES.get() {
+        let cp = c as u32;
+        if in_ranges(&overrides.word_removed, cp) {
+            return false;
+        }
+        if in_ranges(&overrides.word_extra, cp) {
+            return true;
+        }
     }
-    matches!(
-        get_general_category(c),
-        GeneralCategory::UppercaseLetter
-            | GeneralCategory::LowercaseLetter
-            | GeneralCategory::TitlecaseLetter
-            | GeneralCategory::ModifierLetter
-            | GeneralCategory::OtherLetter
-    )
+    builtin_is_word_char(c)
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +764,120 @@ fn digit_values(token: &str) -> (String, Option<String>) {
     (canonical, Some(plain))
 }
 
+/// Exact equivalent of Python's default 28-significant-digit `ROUND_HALF_EVEN`
+/// addition `Decimal(int_str) + Decimal("0." + frac_digits)` followed by
+/// `format(Context(prec=10_000).normalize(...), "f")`.
+fn canonical_cn_fraction_28(int_str: &str, frac_digits: &str) -> String {
+    const PREC: usize = 28;
+    let i_trim = int_str.trim_start_matches('0');
+    let f_trim = frac_digits.trim_end_matches('0');
+    if i_trim.is_empty() && f_trim.is_empty() {
+        return "0".to_string();
+    }
+    let should_round_up = |kept_last: u8, rem: &[u8]| -> bool {
+        if rem[0] > b'5' {
+            return true;
+        }
+        if rem[0] < b'5' {
+            return false;
+        }
+        rem[1..].iter().any(|&b| b != b'0') || ((kept_last - b'0') % 2 == 1)
+    };
+    if i_trim.is_empty() {
+        let f_nonzero = f_trim.trim_start_matches('0');
+        let mut lz = f_trim.len() - f_nonzero.len();
+        if f_nonzero.len() <= PREC {
+            let mut out = String::with_capacity(2 + f_trim.len());
+            out.push_str("0.");
+            out.push_str(f_trim);
+            return out;
+        }
+        let mut kept: Vec<u8> = f_nonzero.as_bytes()[..PREC].to_vec();
+        let rem = &f_nonzero.as_bytes()[PREC..];
+        if should_round_up(kept[PREC - 1], rem) {
+            let mut carry = true;
+            for d in kept.iter_mut().rev() {
+                if *d == b'9' {
+                    *d = b'0';
+                } else {
+                    *d += 1;
+                    carry = false;
+                    break;
+                }
+            }
+            if carry {
+                if lz > 0 {
+                    lz -= 1;
+                    kept.pop();
+                    kept.insert(0, b'1');
+                } else {
+                    return "1".to_string();
+                }
+            }
+        }
+        while kept.last() == Some(&b'0') {
+            kept.pop();
+        }
+        if kept.is_empty() {
+            return "0".to_string();
+        }
+        let mut out = String::with_capacity(2 + lz + kept.len());
+        out.push_str("0.");
+        for _ in 0..lz {
+            out.push('0');
+        }
+        out.push_str(std::str::from_utf8(&kept).unwrap());
+        return out;
+    }
+
+    let mut int_len = i_trim.len();
+    let total_len = int_len + f_trim.len();
+    if total_len <= PREC {
+        if f_trim.is_empty() {
+            return i_trim.to_string();
+        }
+        let mut out = String::with_capacity(total_len + 1);
+        out.push_str(i_trim);
+        out.push('.');
+        out.push_str(f_trim);
+        return out;
+    }
+    let mut combined = Vec::with_capacity(total_len);
+    combined.extend_from_slice(i_trim.as_bytes());
+    combined.extend_from_slice(f_trim.as_bytes());
+    let mut kept: Vec<u8> = combined[..PREC].to_vec();
+    let rem = &combined[PREC..];
+    if should_round_up(kept[PREC - 1], rem) {
+        let mut carry = true;
+        for d in kept.iter_mut().rev() {
+            if *d == b'9' {
+                *d = b'0';
+            } else {
+                *d += 1;
+                carry = false;
+                break;
+            }
+        }
+        if carry {
+            kept.insert(0, b'1');
+            int_len += 1;
+        }
+    }
+    let int_part = std::str::from_utf8(&kept[..int_len]).unwrap();
+    let frac_part = std::str::from_utf8(&kept[int_len..])
+        .unwrap()
+        .trim_end_matches('0');
+    if frac_part.is_empty() {
+        int_part.to_string()
+    } else {
+        let mut out = String::with_capacity(int_part.len() + 1 + frac_part.len());
+        out.push_str(int_part);
+        out.push('.');
+        out.push_str(frac_part);
+        out
+    }
+}
+
 fn chinese_numeral_value(run: &str) -> Option<String> {
     let (integer, fraction) = match run.split_once('点') {
         Some((i, f)) => (i, Some(f)),
@@ -708,15 +923,13 @@ fn chinese_numeral_value(run: &str) -> Option<String> {
         total.saturating_add(section).saturating_add(number).to_string()
     };
     if let Some(frac) = fraction {
-        let mut combined = String::with_capacity(int_str.len() + 1 + frac.len());
-        combined.push_str(&int_str);
-        combined.push('.');
+        let mut frac_digits = String::with_capacity(frac.len());
         for ch in frac.chars() {
             if let Some(d) = is_cn_digit(ch) {
-                combined.push(char::from(b'0' + d));
+                frac_digits.push(char::from(b'0' + d));
             }
         }
-        Some(canonical_decimal_shifted(&combined, 0))
+        Some(canonical_cn_fraction_28(&int_str, &frac_digits))
     } else {
         Some(canonical_ascii_int(&int_str))
     }
@@ -1538,8 +1751,7 @@ fn build_numeric_view(text: &str, markup: &[MarkupToken]) -> NumericView {
             push_pair(&mut view, &mut fence, &mut byte_to_orig_scalar, ch, ch, orig_scalar);
             continue;
         }
-        folded_buf.clear();
-        folded_buf.extend(ch.nfkc());
+        structure_nfkc_into(ch, &mut folded_buf);
         let digits = extract_ascii_digit_runs(&folded_buf);
         if matches!(cat, CAT_NO | CAT_NL) || !digits.is_empty() {
             let mut vals = digits;
@@ -2265,7 +2477,7 @@ fn number_tokens(
     text: &str,
     markup: &[MarkupToken],
 ) -> (Vec<NumberToken>, Vec<BuildToken>, Vec<Vec<String>>) {
-    let nv = build_numeric_view(text, markup);
+    let mut nv = build_numeric_view(text, markup);
     let mut builds = Vec::new();
     let mut in_build = vec![false; nv.view.len()];
     for (start_b, end_b, s, r) in scan_builds(&nv.fence) {
@@ -2279,7 +2491,7 @@ fn number_tokens(
         }
     }
 
-    let mut excuses = nv.specials;
+    let mut excuses = std::mem::take(&mut nv.specials);
     let mut read: Vec<(usize, usize, Facets, String, Vec<String>, String)> = Vec::new();
     let view_bytes = nv.view.as_bytes();
 
@@ -2951,6 +3163,21 @@ mod tests {
         assert_eq!(canonical_decimal_shifted("12.345", 2), "1234.5");
         let huge = "9".repeat(2000);
         assert_eq!(canonical_decimal_shifted(&huge, 0), huge);
+        // Chinese decimal fraction follows Python's 28-significant-digit ROUND_HALF_EVEN
+        let ones28 = "一".repeat(28);
+        let cn_one_28 = format!("一点{ones28}");
+        let ar_one_28 = format!("1.{}", "1".repeat(28));
+        assert_eq!(
+            chinese_numeral_value(&cn_one_28),
+            Some(format!("1.{}", "1".repeat(27)))
+        );
+        assert_eq!(
+            finding_pairs(&cn_one_28, &ar_one_28),
+            vec![("number_unexpected", Some(ar_one_28.clone()))]
+        );
+        let nines28 = "九".repeat(28);
+        assert_eq!(chinese_numeral_value(&format!("一点{nines28}")), Some("2".to_string()));
+        assert!(finding_pairs(&format!("一点{nines28}"), "2").is_empty());
     }
 
     #[test]

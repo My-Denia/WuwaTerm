@@ -23,12 +23,14 @@ use wuwaterm_text_kernel::segmentation::{
     pair_segments_with_gaps as core_pair_with_gaps, segment_text as core_segment,
 };
 use wuwaterm_text_kernel::structure_check::{
-    STRUCTURE_CHECK_VERSION, STRUCTURE_UNICODE_VERSION, SegmentStructureReport, StructureFinding,
-    StructureSpan, check_segment_structure as core_check_segment_structure,
+    STRUCTURE_CHECK_VERSION, STRUCTURE_NFKC_UNICODE_VERSION, STRUCTURE_UNICODE_VERSION,
+    SegmentStructureReport, StructureFinding, StructureSpan, StructureUnicodeRanges,
+    check_segment_structure as core_check_segment_structure,
     check_segments_batch as core_check_segments_batch,
     set_structure_unicode_overrides as core_set_structure_unicode_overrides,
     structure_category_flags as core_structure_category_flags,
-    structure_category_ranges as core_structure_category_ranges,
+    structure_nfkc_non_identity as core_structure_nfkc_non_identity,
+    structure_unicode_ranges as core_structure_unicode_ranges,
 };
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, is_py_isdigit as core_is_py_isdigit,
@@ -52,12 +54,6 @@ type StructureFindingTuple = (
 );
 type StructureLayoutTuple = (usize, usize, usize, usize);
 type StructureReportTuple = (Vec<StructureFindingTuple>, StructureLayoutTuple);
-type StructureCategoryRangesTuple = (
-    Vec<(u32, u32)>,
-    Vec<(u32, u32)>,
-    Vec<(u32, u32)>,
-    Vec<(u32, u32)>,
-);
 
 const DEFAULT_SEGMENT_LIMIT_ISIZE: isize = SEGMENT_LIMIT as isize;
 
@@ -789,8 +785,13 @@ fn check_segments_batch(
 }
 
 #[pyfunction]
-fn structure_category_ranges(py: Python<'_>) -> StructureCategoryRangesTuple {
-    py.allow_threads(core_structure_category_ranges)
+fn structure_unicode_ranges(py: Python<'_>) -> StructureUnicodeRanges {
+    py.allow_threads(core_structure_unicode_ranges)
+}
+
+#[pyfunction]
+fn structure_nfkc_non_identity(py: Python<'_>) -> Vec<(u32, String)> {
+    py.allow_threads(core_structure_nfkc_non_identity)
 }
 
 #[pyfunction]
@@ -798,8 +799,18 @@ fn set_structure_unicode_overrides(
     category_overrides: Vec<(u32, u8)>,
     extra_nd_digits: Vec<(u32, u8)>,
     numeric_overrides: Vec<(u32, Option<String>)>,
+    word_extra: Vec<(u32, u32)>,
+    word_removed: Vec<(u32, u32)>,
+    nfkc_overrides: Vec<(u32, String)>,
 ) -> bool {
-    core_set_structure_unicode_overrides(category_overrides, extra_nd_digits, numeric_overrides)
+    core_set_structure_unicode_overrides(
+        category_overrides,
+        extra_nd_digits,
+        numeric_overrides,
+        word_extra,
+        word_removed,
+        nfkc_overrides,
+    )
 }
 
 #[pyfunction]
@@ -816,6 +827,10 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("GAP_SEGMENTATION_VERSION", GAP_SEGMENTATION_VERSION)?;
     m.add("STRUCTURE_CHECK_VERSION", STRUCTURE_CHECK_VERSION)?;
     m.add("STRUCTURE_UNICODE_VERSION", STRUCTURE_UNICODE_VERSION)?;
+    m.add(
+        "STRUCTURE_NFKC_UNICODE_VERSION",
+        STRUCTURE_NFKC_UNICODE_VERSION,
+    )?;
     m.add("REVIEW_KIND_EXACT", REVIEW_KIND_EXACT)?;
     m.add("REVIEW_KIND_PLURAL", REVIEW_KIND_PLURAL)?;
     m.add("REVIEW_KIND_NFKC", REVIEW_KIND_NFKC)?;
@@ -848,7 +863,8 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
     m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(structure_category_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(structure_unicode_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(structure_nfkc_non_identity, m)?)?;
     m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
     m.add_function(wrap_pyfunction!(structure_category_flags, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
