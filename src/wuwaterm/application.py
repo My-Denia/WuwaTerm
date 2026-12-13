@@ -108,6 +108,7 @@ from .knowledge_runtime import (
     KnowledgeRuntime as KnowledgeRuntime,
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     KnowledgeUnavailableError as KnowledgeUnavailableError,
+    project_knowledge_query_result as project_knowledge_query_result,
 )
 from .prompt_references import (
     PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES as PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
