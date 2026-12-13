@@ -491,12 +491,13 @@ The 0.8.0 capability checks still apply to this release:
   (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`), the two consumers of the
   `wuwaterm-manuscript-v4` format, which sends
   `X-WuwaTerm-Review-Features: dense-128,reason-v1` and stores the 128-finding
-  page with its reasons. The `split_web_revision` / `split_windows_revision`
-  values in `contracts/ci-source-epochs.json` and the two assertions in
-  `tests/test_ci_source_epoch.py` (lines 128-129) carry the same revisions,
+  page with its reasons. The `web_revision` / `windows_revision`
+  values in `contracts/ci-source-epochs.json` carry the same revisions,
   because `scripts/ci_source_epoch.py resolve` compares the source's pin blob
   to that config and fails the release preflight when the two disagree. A pin
-  move is one commit over all four files. `main` after `v0.10.2` moved them to
+  move updates `contracts/web-ref.txt`, `contracts/windows-ref.txt`,
+  `contracts/ci-source-epochs.json`, and `contracts/products.json` together in
+  one commit. `main` after `v0.10.2` moved them to
   Web `v0.4.2` (`262d715527eeb7c64ee9c6d922b3c34d7722813b`) and Windows `v0.6.2`
   (`f60e14618b60eacf9841c4b1aca5d3e427fa37a0`), and `0.10.3` moved them to the
   two revisions above, together with the installer's default Web release. The
@@ -645,9 +646,11 @@ pass for the exact commit. Windows releases follow their own repository gates.
    or release. Read its `release-assets` artifact before the real run. A run
    dispatched on `main` accepts only a target already on `main`, dry runs
    included. To dry-run a candidate commit, dispatch from its branch with
-   `--ref`; its exact control and target must still satisfy the source epoch
-   ancestry and layout rules. Dry runs require a stable `X.Y.Z` version, skip
-   the receipt gate, and do not prove receipt verification.
+   `--ref`; its exact control and target must still satisfy the source contract
+   rules (the current consumer pins and retired Telegram package layout). Dry
+   runs require a
+   stable `X.Y.Z` version, skip the receipt gate, and do not prove receipt
+   verification.
 3. **Record the registry baseline** using the block below before dispatch.
 4. **The real run** creates a **draft**. It is the only mode that logs in to
    the registry, pushes images, or touches releases, and the two jobs that can
@@ -668,10 +671,10 @@ pass for the exact commit. Windows releases follow their own repository gates.
    gh run view "$release_run_id" --repo My-Denia/WuwaTerm --json status,conclusion,jobs
    ```
 
-   Before any write, the workflow verifies a schema 2 CI receipt for the exact
-   source, trusted main control revision and all common and epoch-selected
-   jobs. The complete run and selected jobs must succeed. Old receipts and
-   failed, skipped or incomplete selected jobs do not qualify. If a source has
+   Before any write, the workflow verifies a schema 3 CI receipt for the exact
+   source, trusted main control revision and all common and contract jobs. The
+   complete run and selected jobs must succeed. Old receipts and failed,
+   skipped or incomplete selected jobs do not qualify. If a source has
    no qualifying receipt, redispatch the current CI on main for that exact
    source, wait for the entire run to complete successfully, then separately
    verify that attempt before passing its run ID to the release:

@@ -200,13 +200,13 @@ def check_manifest(root: Path) -> list[str]:
 
     epochs = _load_json(root / "contracts" / "ci-source-epochs.json")
     consumers = epochs.get("consumers", {})
-    if consumers.get("split_web_revision") != web_ref:
+    if consumers.get("web_revision") != web_ref:
         errors.append(
-            f"ci-source-epochs split_web_revision={consumers.get('split_web_revision')!r} != contracts/web-ref.txt={web_ref!r}"
+            f"ci-source-epochs web_revision={consumers.get('web_revision')!r} != contracts/web-ref.txt={web_ref!r}"
         )
-    if consumers.get("split_windows_revision") != windows_ref:
+    if consumers.get("windows_revision") != windows_ref:
         errors.append(
-            f"ci-source-epochs split_windows_revision={consumers.get('split_windows_revision')!r} != contracts/windows-ref.txt={windows_ref!r}"
+            f"ci-source-epochs windows_revision={consumers.get('windows_revision')!r} != contracts/windows-ref.txt={windows_ref!r}"
         )
 
     products_doc = (root / "docs" / "products.md").read_text(encoding="utf-8")
