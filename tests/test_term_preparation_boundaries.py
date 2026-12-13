@@ -743,3 +743,122 @@ def test_mixed_single_char_lock_keeps_ordinary_prose_and_compound_mixing():
         assert locks == (("__P_0000__", source, en),), text
         assert locked_text[admitted_at : admitted_at + len(expected)] == expected
         assert references_after == ()
+
+
+def test_prepare_protected_terms_batches_visible_segments_in_one_call(
+    sample_db: Path,
+) -> None:
+    from wuwaterm.term_matching import TermSpanMatcher
+
+    translator = SentenceTranslator(sample_db)
+    bundle = translator._lockable_bundle()
+    protected = ProtectedText(
+        ("Echo ", "Camellya and Echoes ", "use 声骸 ", "in Black Shores"),
+        (
+            ProtectedStructure("<b>"),
+            ProtectedStructure("</b>"),
+            ProtectedStructure("<i>"),
+        ),
+    )
+
+    py_matcher = TermSpanMatcher.build(
+        bundle.eligible_lockable,
+        nfkc_spellings=bundle.nfkc_spellings,
+        include_plural=True,
+    )
+    expected = prepare_protected_terms(
+        protected,
+        lockable=bundle.eligible_lockable,
+        categories=bundle.source_categories,
+        reference_only=bundle.reference_only_sources,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
+        reference_candidates=bundle.reference_candidates,
+        soft_sources=bundle.soft_sources,
+        context_gated_reference_only=bundle.context_gated_reference_only_sources,
+        matcher=py_matcher,
+        nfkc_spellings=bundle.nfkc_spellings,
+        extended_lockable=bundle.extended_lockable,
+        soft_casing_index=bundle.soft_casing_index,
+    )
+
+    batch_calls: list[int] = []
+    single_calls: list[int] = []
+    real_native = bundle.matcher._native
+
+    class _CountingNative:
+        def pattern_count(self) -> int:
+            return real_native.pattern_count() if real_native is not None else py_matcher.pattern_count
+
+        def state_count(self) -> int:
+            return real_native.state_count() if real_native is not None else py_matcher.state_count
+
+        def select_spans(self, *args, **kwargs):
+            single_calls.append(1)
+            raise AssertionError("prepare_protected_terms should batch via select_spans_batch")
+
+        def select_spans_batch(
+            self,
+            context_text: str,
+            segments,
+            allow_plural_inflection: bool,
+            want_nfkc: bool,
+            nfkc_filter,
+        ):
+            batch_calls.append(len(segments))
+            if real_native is not None:
+                return real_native.select_spans_batch(
+                    context_text,
+                    segments,
+                    allow_plural_inflection,
+                    want_nfkc,
+                    nfkc_filter,
+                )
+            active_nfkc = (
+                frozenset(nfkc_filter)
+                if nfkc_filter is not None
+                else (bundle.nfkc_spellings if want_nfkc else frozenset())
+            )
+            return [
+                [
+                    (span.start, span.end, span.order, span.source)
+                    for span in py_matcher.select_spans(
+                        seg_text,
+                        context_text,
+                        offset,
+                        allow_plural_inflection=allow_plural_inflection,
+                        nfkc_spellings=active_nfkc,
+                    )
+                ]
+                for seg_text, offset in segments
+            ]
+
+    batched_matcher = TermSpanMatcher(
+        lockable=bundle.eligible_lockable,
+        nfkc_spellings=bundle.nfkc_spellings,
+        include_plural=True,
+        automaton=py_matcher._automaton,
+        native=_CountingNative(),
+    )
+    actual = prepare_protected_terms(
+        protected,
+        lockable=bundle.eligible_lockable,
+        categories=bundle.source_categories,
+        reference_only=bundle.reference_only_sources,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
+        reference_candidates=bundle.reference_candidates,
+        soft_sources=bundle.soft_sources,
+        context_gated_reference_only=bundle.context_gated_reference_only_sources,
+        matcher=batched_matcher,
+        nfkc_spellings=bundle.nfkc_spellings,
+        extended_lockable=bundle.extended_lockable,
+        soft_casing_index=bundle.soft_casing_index,
+    )
+
+    assert len(batch_calls) == 1
+    assert batch_calls[0] == 1 + len(protected.visible_segments)
+    assert single_calls == []
+    assert actual == expected

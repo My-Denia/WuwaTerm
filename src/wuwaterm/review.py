@@ -22,6 +22,7 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
+    native_lexicon_gate,
     single_character_compound_at,
 )
 from .constants import (
@@ -41,7 +42,7 @@ from .lookup import (
     dictionary_revision,
 )
 from .models import TermEntry
-from .native_gate import build_term_automaton
+from .native_gate import build_review_scanner, build_term_automaton
 from .single_char_context import (
     ContextEntity,
     RequestContextIndex,
@@ -530,6 +531,22 @@ def _review_automaton(
     return _NativeReviewAutomaton(patterns, native)
 
 
+def _build_native_review_scanner(
+    patterns: Sequence[tuple[str, _ReviewACPattern]],
+    one_char_modes: Sequence[int],
+) -> Any | None:
+    gate = native_lexicon_gate()
+    if gate is None:
+        return None
+    return build_review_scanner(
+        [
+            (matched_surface, kind, order, surface, one_char_modes[order])
+            for matched_surface, (kind, order, _length, surface, _matched) in patterns
+        ],
+        gate,
+    )
+
+
 class _ReviewIndex:
     """Immutable cached review surface index and Aho-Corasick mention matcher."""
 
@@ -540,6 +557,7 @@ class _ReviewIndex:
         "target_lookup_en",
         "target_lookup_zh",
         "_automaton",
+        "_scanner",
     )
 
     def __init__(
@@ -551,6 +569,7 @@ class _ReviewIndex:
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
         automaton: AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton,
+        scanner: Any = None,
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
@@ -558,6 +577,7 @@ class _ReviewIndex:
         self.target_lookup_en = target_lookup_en
         self.target_lookup_zh = target_lookup_zh
         self._automaton = automaton
+        self._scanner = scanner
 
     @classmethod
     def build(
@@ -573,6 +593,7 @@ class _ReviewIndex:
             else derived_reference_only_sources(entries)
         )
         patterns: list[tuple[str, _ReviewACPattern]] = []
+        one_char_modes: list[int] = []
         single_char: list[tuple[int, str, str]] = []
         # Every candidate spelling is admitted on its own, by the same rule
         # plain translation uses; review passes no case variants and applies
@@ -600,9 +621,17 @@ class _ReviewIndex:
                         ),
                     )
                 )
-            if len(surface) == 1 and _is_cjk_character(surface):
+            if len(surface) != 1:
+                one_char_modes.append(0)
+            else:
                 winner = _winning_entry(surface_entries)
-                if surface == winner.zh and winner.category == "resonator":
+                is_single_char_resonator = (
+                    surface == winner.zh
+                    and winner.category == "resonator"
+                    and _is_cjk_character(surface)
+                )
+                one_char_modes.append(1 if is_single_char_resonator else 2)
+                if is_single_char_resonator:
                     single_char.append((order, surface, winner.en))
             if any(entry.en == surface for entry in surface_entries):
                 for inflected in plural_forms(surface):
@@ -630,6 +659,7 @@ class _ReviewIndex:
                 entry.zh for entry in entries if entry.zh
             ),
             automaton=_review_automaton(patterns),
+            scanner=_build_native_review_scanner(patterns, one_char_modes),
         )
 
     def collect_mentions(
@@ -637,12 +667,45 @@ class _ReviewIndex:
         source: str,
         *,
         eligible: Callable[[int, int, str, Sequence[TermEntry]], bool] | None = None,
+        apply_v2_gates: bool = False,
         allow_plural_inflection: bool = False,
         allow_nfkc_spelling: bool = False,
         excluded_sources: frozenset[str] = frozenset(),
     ) -> list[_TermSpan]:
         if not source or self._automaton.pattern_count == 0:
             return []
+
+        if self._scanner is not None and eligible is None:
+            rows = self._scanner.collect_mentions(
+                source,
+                apply_v2_gates,
+                allow_plural_inflection,
+                allow_nfkc_spelling,
+                set(excluded_sources) if excluded_sources else None,
+            )
+            return [
+                _TermSpan(
+                    start=int(start),
+                    end=int(end),
+                    source=str(surface),
+                    order=int(order),
+                )
+                for start, end, order, surface in rows
+            ]
+
+        active_eligible = eligible
+        if active_eligible is None and apply_v2_gates:
+            def _v2_eligible(
+                start: int,
+                end: int,
+                surface: str,
+                entries: Sequence[TermEntry],
+            ) -> bool:
+                return _v2_one_character_eligible(
+                    source, start, end, surface, entries
+                ) and not crosses_cjk_word_boundary(source, start, end)
+
+            active_eligible = _v2_eligible
 
         surfaces = self.surfaces
         exact_hits: list[tuple[int, int, int, str]] = []
@@ -667,8 +730,8 @@ class _ReviewIndex:
         spans: list[_TermSpan] = []
         for start, end, order, surface in exact_hits:
             allowed = _ascii_word_boundaries_ok(source, start, end, surface)
-            if allowed and eligible is not None:
-                allowed = eligible(start, end, surface, surfaces[surface])
+            if allowed and active_eligible is not None:
+                allowed = active_eligible(start, end, surface, surfaces[surface])
             if allowed:
                 spans.append(
                     _TermSpan(start=start, end=end, source=surface, order=order)
@@ -681,8 +744,8 @@ class _ReviewIndex:
                 or surface in excluded_sources
                 or not _ascii_word_boundaries_ok(source, start, end, matched)
                 or (
-                    eligible is not None
-                    and not eligible(start, end, surface, surfaces[surface])
+                    active_eligible is not None
+                    and not active_eligible(start, end, surface, surfaces[surface])
                 )
             ):
                 continue
@@ -2229,10 +2292,7 @@ def _review_pair_v2(
     )
     mentions = review_index.collect_mentions(
         source,
-        eligible=lambda start, end, surface, entries: (
-            _v2_one_character_eligible(source, start, end, surface, entries)
-            and not crosses_cjk_word_boundary(source, start, end)
-        ),
+        apply_v2_gates=True,
         # The English side of an en->zh review is the source, so that is where
         # a plural English term must still be recognized. The zh->en source is
         # Chinese and its plural gap is on the target side instead.
