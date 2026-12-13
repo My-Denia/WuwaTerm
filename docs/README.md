@@ -60,8 +60,6 @@ design and audit records are in Chinese.
   specific host, with the transactional updater, state migration and smoke
   checks. Self-hosters should start from [Self-Hosting](self-hosting.md)
   instead.
-- [Repository audit](repo-audit.md): a dated, read-only inventory of the tree at
-  one commit. In Chinese.
 - [Shared public beta design](superpowers/specs/2026-09-02-wuwaterm-shared-beta.md):
   the design behind the anonymous, shared-pool public beta.
 - [Repository assets](assets/README.md): where the README images come from and

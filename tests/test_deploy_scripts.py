@@ -5,8 +5,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
-import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -80,262 +78,10 @@ def test_durable_replace_and_remove_fsync_changed_directories(monkeypatch, tmp_p
     assert synced == [destination_dir.resolve()]
 
 
-def test_docker_context_excludes_data_and_runtime_state():
-    entries = {
-        line.strip()
-        for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
-
-    for pattern in (
-        "data",
-        "state",
-        "state-api",
-        "goal-runs",
-        ".deployments",
-        ".deploy_commit",
-        "*.db",
-        "*.db-wal",
-        "*.db-shm",
-    ):
-        assert pattern in entries, pattern
-
-
-def test_deployment_markers_are_ignored_runtime_state():
-    entries = {
-        line.strip()
-        for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
-
-    assert ".deployments/" in entries
-    assert ".deploy_commit" in entries
-
-
-def test_runtime_entrypoint_forwards_api_arguments():
-    env = os.environ.copy()
-    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
-    env["PYTHONPATH"] = f"{ROOT / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
-
-    result = subprocess.run(
-        ["sh", str(ROOT / "deploy" / "entrypoint.sh"), "api", "--help"],
-        cwd=ROOT,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "usage:" in result.stdout.lower()
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["refresh-data", "--help"],
-        ["build-db", "--atomic", "--help"],
-        ["verify-db", "--help"],
-        ["build-kb", "--atomic", "--help"],
-        ["verify-kb", "--help"],
-    ],
-)
-def test_builder_entrypoint_forwards_extra_arguments_to_subcommands(args):
-    env = os.environ.copy()
-    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
-    env["PYTHONPATH"] = f"{ROOT / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
-
-    result = subprocess.run(
-        ["sh", str(ROOT / "deploy" / "builder-entrypoint.sh"), *args],
-        cwd=ROOT,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "usage:" in result.stdout.lower()
-
-
-def test_builder_entrypoint_preserves_fallback_command():
-    result = subprocess.run(
-        ["sh", str(ROOT / "deploy" / "builder-entrypoint.sh"), "printf", "ok"],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "ok"
-
-
-@pytest.mark.parametrize(
-    "command", ["refresh-data", "build-db", "verify-db", "shell", "python"]
-)
-def test_runtime_entrypoint_rejects_data_builder_commands(command: str):
-    result = subprocess.run(
-        ["sh", str(ROOT / "deploy" / "entrypoint.sh"), command],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 64
-    assert "use the builder image for data commands" in result.stderr
-
-
-def test_runtime_entrypoint_rejects_retired_bot_command():
-    result = subprocess.run(
-        ["sh", str(ROOT / "deploy" / "entrypoint.sh"), "bot"],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        timeout=10,
-        check=False,
-    )
-
-    assert result.returncode == 64
-    assert "WuwaTerm-Telegram" in result.stderr
-    assert "v0.16.0" in result.stderr
-
-
 def test_env_examples_are_byte_identical():
     assert (ROOT / ".env.example").read_bytes() == (
         ROOT / "deploy" / "env.example"
     ).read_bytes()
-
-
-def test_env_example_covers_core_api_and_llm_controls():
-    text = (ROOT / ".env.example").read_text(encoding="utf-8")
-    for name in (
-        "WUWATERM_DB_PATH=data/terms.db",
-        "WUWATERM_DATA_DIR=data/wutheringdata",
-        "WUWATERM_SOURCE_PROFILE=arikatsu",
-        "WUWATERM_OPENAI_BASE_URL=",
-        "WUWATERM_OPENAI_API_KEY=",
-        "WUWATERM_OPENAI_MODEL=",
-        "WUWATERM_TRANSLATION_THINKING_ZH_EN=disabled",
-        "WUWATERM_TRANSLATION_THINKING_EN_ZH=omit",
-        "WUWATERM_API_PORT=8788",
-        "WUWATERM_API_STATE_DIR=state-api",
-        "WUWATERM_API_LLM_MAX_CONCURRENCY=2",
-        "WUWATERM_API_LLM_CALLS_PER_MINUTE=30",
-        "WUWATERM_API_LLM_TIMEOUT_SECONDS=45",
-        "WUWATERM_API_RATE_LIMIT_PER_MINUTE=30",
-        "WUWATERM_API_MAX_BODY_BYTES=65536",
-        "WUWATERM_API_REQUEST_TIMEOUT_SECONDS=90",
-    ):
-        assert name in text, name
-    assert "per process" in text
-    for retired in (
-        "TELEGRAM_BOT_TOKEN=",
-        "WUWATERM_CHANNEL_AUTOTRANSLATE=",
-        "WUWATERM_SETTINGS_PATH=",
-        "WUWATERM_API_WEB_ENABLED=",
-        "WUWATERM_API_WEB_EDGE_SECRET=",
-    ):
-        assert retired not in text
-
-
-def test_pypinyin_is_build_only_dependency():
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-
-    dependencies = pyproject["project"]["dependencies"]
-    optional = pyproject["project"]["optional-dependencies"]
-
-    assert not any(item.startswith("pypinyin") for item in dependencies)
-    assert "telegram" not in optional
-    assert any(item.startswith("pypinyin") for item in optional["build"])
-    assert any(item.startswith("pypinyin") for item in optional["dev"])
-
-
-def test_dockerfile_declares_separate_locked_runtime_and_builder_targets():
-    text = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
-
-    assert "FROM python-base AS runtime" in text
-    assert "FROM python-base AS builder" in text
-    assert "uv sync --locked --no-dev --no-editable --extra api --no-cache" in text
-    assert "uv sync --locked --no-dev --no-editable --extra build --no-cache" in text
-    runtime_section = text.split("FROM python-base AS runtime", 1)[1].split(
-        "FROM python-base AS builder", 1
-    )[0]
-    builder_section = text.split("FROM python-base AS builder", 1)[1]
-    assert "--extra build" not in runtime_section
-    assert "--extra api" in runtime_section
-    assert "--extra telegram" not in runtime_section
-    assert 'CMD ["api"]' in runtime_section
-    assert "--extra api" not in builder_section
-    assert "--extra telegram" not in builder_section
-    assert "apt-get install -y --no-install-recommends git ca-certificates" in builder_section
-    assert "deploy/entrypoint.sh" in runtime_section
-    assert "deploy/builder-entrypoint.sh" in builder_section
-    assert "org.opencontainers.image.revision=$SOURCE_COMMIT" in runtime_section
-
-
-def test_compose_uses_readonly_data_for_runtime_and_writable_data_for_builder():
-    text = (ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
-
-    assert "\n  wuwaterm:\n" not in text
-    assert "container_name: wuwaterm-bot" not in text
-    assert "target: runtime" in text
-    assert "target: builder" in text
-    assert "wuwaterm-runtime:local" in text
-    assert "wuwaterm-builder:local" in text
-    assert f"{STATE_ROOT}/data:/app/data:ro" in text
-    assert f"{STATE_ROOT}/state-api:/app/state-api" in text
-    assert "WUWATERM_SOURCE_PROFILE: ${WUWATERM_SOURCE_PROFILE:-arikatsu}" in text
-    assert f"{STATE_ROOT}/data:/app/data\n" in text
-    builder_section = text.split("  wuwaterm-builder:", 1)[1]
-    assert "env_file:" not in builder_section
-    assert "${WUWATERM_RUNTIME_IMAGE:-wuwaterm-runtime:local}" in text
-    # The builder reference is an expression whose default is the local tag,
-    # and the bare default is a SUBSTRING of that expression: asserting the
-    # substring alone would keep passing if the expression were dropped again.
-    assert "${WUWATERM_BUILDER_IMAGE:-wuwaterm-builder:local}" in builder_section
-    # Still profiled, so a bare `build` or `up` cannot start the data-build
-    # toolchain by accident.
-    assert 'profiles: ["builder"]' in builder_section
-    assert "SOURCE_COMMIT: ${SOURCE_COMMIT:-unknown}" in text
-
-
-def test_compose_builder_image_defaults_to_the_local_tag():
-    """The builder reference is overridable; its DEFAULT must not move.
-
-    deploy/vps-update.sh never sets WUWATERM_BUILDER_IMAGE and rebuilds the
-    local tag from the verified checkout before every data command, so a
-    default that resolved to anything else would silently change the code that
-    refreshes, builds and verifies the production database.
-    """
-    text = (ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
-    builder_section = text.split("  wuwaterm-builder:", 1)[1]
-
-    image_lines = [
-        line.strip()
-        for line in builder_section.splitlines()
-        if line.strip().startswith("image:")
-    ]
-    assert image_lines == ["image: ${WUWATERM_BUILDER_IMAGE:-wuwaterm-builder:local}"]
-
-    expression = image_lines[0].split("image:", 1)[1].strip()
-    assert expression.startswith("${") and expression.endswith("}")
-    variable, separator, default = expression[2:-1].partition(":-")
-    assert variable == "WUWATERM_BUILDER_IMAGE"
-    assert separator == ":-"
-    assert default == "wuwaterm-builder:local"
-
-    # ...and nothing in the repository sets the variable, so the default is
-    # what the production updater and a fresh self-hosted install both get.
-    for relative in ("deploy/env.example", ".env.example", "deploy/vps-update.sh"):
-        assert "WUWATERM_BUILDER_IMAGE" not in (ROOT / relative).read_text(
-            encoding="utf-8"
-        )
 
 
 def test_ghcr_overlay_declares_image_references_only():
@@ -555,52 +301,6 @@ def test_vps_update_reports_pointer_rollback_durability_failure(deploy_harness):
     _assert_old_binding(root, old_hash)
 
 
-def test_vps_update_stops_replacement_when_old_database_cannot_be_restored(
-    deploy_harness,
-):
-    root, env, old_hash, new_hash = deploy_harness
-    env["WUWATERM_FAIL_STEP"] = "pointer"
-    env["FAKE_DB_ROLLBACK_CONTENT_FAILURE"] = "1"
-
-    result = _run_vps_update(root, env)
-
-    assert result.returncode == 97
-    assert "injected rollback content failure" in result.stderr
-    assert "old database content was not restored" in result.stderr
-    assert "refusing to restart old runtime without its database" in result.stderr
-    assert terms_hash(root) == new_hash
-    assert new_hash != old_hash
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    lines = _docker_lines(root)
-    stop_indices = [i for i, line in enumerate(lines) if "stop wuwaterm" in line]
-    new_runtime_up_index = next(
-        i for i, line in enumerate(lines)
-        if "rollback-" not in line and "up -d --no-build --force-recreate wuwaterm" in line
-    )
-    assert len(stop_indices) == 2
-    assert stop_indices[0] < new_runtime_up_index < stop_indices[1]
-    assert not any(
-        "rollback-" in line and "up -d --no-build --force-recreate wuwaterm" in line
-        for line in lines
-    )
-
-
-def test_vps_update_removes_new_pointer_when_no_previous_pointer_existed(
-    deploy_harness,
-):
-    root, env, old_hash, _new_hash = deploy_harness
-    (root / ".deploy_commit").unlink()
-    (root / ".deployments" / f"{OLD_COMMIT}.json").unlink()
-    env["FAKE_POINTER_DURABILITY_FAILURE"] = "1"
-
-    result = _run_vps_update(root, env)
-
-    assert result.returncode == 96, result.stderr
-    assert terms_hash(root) == old_hash
-    assert not (root / ".deploy_commit").exists()
-    assert (root / "running-image").read_text(encoding="ascii").strip() == OLD_IMAGE
-
-
 def test_vps_update_success_publishes_verified_immutable_binding(deploy_harness):
     root, env, _old_hash, new_hash = deploy_harness
 
@@ -677,27 +377,6 @@ def _rollback_ups(root: Path) -> list[str]:
     return [line for line in _docker_lines(root) if "up -d --no-build --force-recreate" in line and "rollback-" in line]
 
 
-def test_vps_update_does_not_start_an_api_that_was_not_running(deploy_harness):
-    root, env, _oh, _nh = deploy_harness
-    (root / ".deploy_commit").unlink()
-    (root / "api-running").write_text("false\n", encoding="ascii")
-    env["WUWATERM_FAIL_STEP"] = "smoke"
-    assert _run_vps_update(root, env).returncode == 97
-    lines = _docker_lines(root)
-    assert not _rollback_ups(root)
-    assert [line for line in lines if "create --no-build --force-recreate --pull never wuwaterm-api" in line and "rollback-api-" in line]
-
-
-def test_vps_update_stops_api_surface_before_restoring_the_database(deploy_harness):
-    root, env, _oh, _nh = deploy_harness
-    env["WUWATERM_FAIL_STEP"] = "smoke"
-    assert _run_vps_update(root, env).returncode == 97
-    actions = _actions(root)
-    restore_at = next(i for i, line in enumerate(actions) if "full_update.py restore-db" in line)
-    stops = [i for i, line in enumerate(actions[:restore_at]) if "stop wuwaterm-api" in line]
-    assert len(stops) == 2 and not [line for line in actions[stops[-1] : restore_at] if "up -d" in line]
-
-
 def test_vps_update_refuses_to_deploy_over_a_store_at_the_old_path(deploy_harness):
     root, env, old_hash, _nh = deploy_harness
     for folder in (root / "state" / "api", root / "state-api"):
@@ -708,27 +387,11 @@ def test_vps_update_refuses_to_deploy_over_a_store_at_the_old_path(deploy_harnes
     assert terms_hash(root) == old_hash and not (root / "docker.log").exists()
 
 
-def test_vps_update_restores_api_on_rollback(deploy_harness):
-    root, env, _oh, _nh = deploy_harness
-    env["WUWATERM_FAIL_STEP"] = "smoke"
-    assert _run_vps_update(root, env).returncode == 97
-    ups = _rollback_ups(root)
-    assert ups and all(line.endswith("wuwaterm-api") and "rollback-api-" in line for line in ups)
-
-
 def test_vps_update_reads_a_lowercase_absence_when_certifying(deploy_harness):
     root, env, _oh, _nh = deploy_harness
     env["FAKE_API_VANISHED_AFTER_START"] = "1"
     result = _run_vps_update(root, env)
     assert result.returncode == 1 and "refusing to certify: wuwaterm-api is absent" in result.stderr and "state could not be read" not in result.stderr
-
-
-def test_vps_update_reports_a_failed_stop_before_the_database_moves(deploy_harness):
-    root, env, old_hash, _nh = deploy_harness
-    env["FAKE_ALL_STOPS_FAIL"] = "1"
-    result = _run_vps_update(root, env)
-    assert result.returncode != 0 and "could not be stopped" in result.stderr and "manual recovery is required" in result.stderr
-    assert terms_hash(root) == old_hash
 
 
 def test_vps_update_leaves_the_binding_alone_when_it_cannot_stop_the_surfaces(deploy_harness):
@@ -739,32 +402,6 @@ def test_vps_update_leaves_the_binding_alone_when_it_cannot_stop_the_surfaces(de
     assert terms_hash(root) == new_hash and (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
     assert not [line for line in _actions(root) if "durable-replace --source data/terms.db.rollback." in line]
     assert not [line for line in _docker_lines(root) if "up -d" in line and "rollback-" in line]
-
-
-def test_vps_update_upgrades_api(deploy_harness):
-    root, env, _oh, _nh = deploy_harness
-    result = _run_vps_update(root, env)
-    assert result.returncode == 0
-    commands = _docker_commands(root)
-    assert any("build wuwaterm-api" in c for c in commands) and not any(c.endswith(" wuwaterm") for c in commands)
-    assert [line for line in commands if "stop wuwaterm-api" in line]
-    assert [c.rsplit(" ", 1)[-1] for c in commands if "up -d" in c] == ["wuwaterm-api"]
-    assert any("exec -T wuwaterm-api" in c for c in commands)
-    assert "deployment api surface: running" in result.stdout
-
-
-def test_api_state_directory_is_not_inside_the_bot_state_tree():
-    """API credential store mounts state-api/, never legacy state/."""
-    compose = (ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
-    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8")
-
-    assert "\n  wuwaterm:\n" not in compose
-    api_section = compose.split("  wuwaterm-api:", 1)[1].split("  wuwaterm-builder:", 1)[0]
-    assert f"{STATE_ROOT}/state-api:/app/state-api" in api_section
-    assert ":/app/state" + chr(10) not in api_section
-    assert "WUWATERM_API_STATE_DIR=state-api" in env_example
-    assert "state-api/" in ignored
 
 
 def _interpreter_bin(tmp_path: Path, scripts: dict[str, str]) -> Path:

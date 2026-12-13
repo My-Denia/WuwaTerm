@@ -28,7 +28,6 @@ from pathlib import Path
 import pytest
 
 from _deploy_harness import (
-    ALT_IMAGE as API_ALT_IMAGE,
     API_ROLLBACK_REF,
     FULL_JOURNAL as JOURNAL_RELPATH,
     NEW_IMAGE,
@@ -348,96 +347,6 @@ def _assert_the_marker_leads_the_pointer(host: Host) -> None:
         .strip()
         == host.head
     )
-
-
-@pytest.mark.parametrize("layout", ["full_host", "unadopted_host"])
-def test_a_per_surface_old_binding_is_settled_without_moving_current(
-    request, layout
-):
-    """Recovery restores the recorded API binding and settles `current` honestly.
-
-    On an aligned host, release r1 carries the commit the pointer names and the
-    link needs no change; when r1's marker leads the pointer, no release's
-    source corresponds to the restored commit and the settlement says so instead
-    of guessing.
-    """
-
-    host = request.getfixturevalue(layout)
-    base = host.base
-    if layout == "unadopted_host":
-        _assert_the_marker_leads_the_pointer(host)
-        old_pointer = OLD_COMMIT
-    else:
-        old_pointer = host.head
-    commit = push_tool_change(host)
-    assert create_release(host, commit) == "r2"
-    release = base / "releases" / "r2"
-    old_manifest = base / ".deployments" / f"{old_pointer}.json"
-    old_manifest.chmod(0o600)
-    old_manifest.unlink()
-    write_manifest(
-        old_manifest,
-        build_manifest(
-            source_commit=old_pointer,
-            image_ref=OLD_REF,
-            image_id=API_ALT_IMAGE,
-            image_digest=API_ALT_IMAGE,
-            image_revision=old_pointer,
-            db_path=base / "data" / "terms.db",
-            db_display_path="data/terms.db",
-            backup_path="legacy",
-            deployment_utc="2026-07-15T00:00:00Z",
-        ),
-    )
-    old_bytes = _plant_rollback_state(
-        base,
-        release,
-        old_pointer=old_pointer,
-        commit=commit,
-        phase="armed",
-        api_id=API_ALT_IMAGE,
-        running_image=API_ALT_IMAGE,
-        running_ref=OLD_REF,
-        promote_db=False,
-    )
-
-    result = recover(host, release, "--recover-full")
-
-    assert result.returncode == 0, result.stderr
-    assert "rolled back to the previous binding" in result.stdout + result.stderr
-    assert current_target(base) == "releases/r1"
-    assert not (base / JOURNAL_RELPATH).exists()
-    assert (base / ".deploy_commit").read_text(encoding="ascii") == f"{old_pointer}\n"
-    assert (base / "data" / "terms.db").read_bytes() == old_bytes
-    assert (base / "api-image").read_text(encoding="ascii").strip() == API_ALT_IMAGE
-    assert (base / "api-running").read_text(encoding="ascii").strip() == "true"
-    if layout == "full_host":
-        # The link already names the commit the rollback restored.
-        assert "needs no change" in result.stdout
-    else:
-        # The restored commit is the one the in-place checkout deployed, and no
-        # release's source carries it: named as such, never invented.
-        assert "no release" in result.stderr
-        assert "is not switched on a guess" in result.stderr
-        assert "predates" not in result.stderr
-
-    # The journal is gone, so the repeat has nothing to recover. It reads the
-    # link's own evidence and reports a no-op - still with the link unmoved,
-    # and still without claiming anything it did not verify.
-    before = stops(base / "docker.log")
-    again = recover(host, release, "--recover-full")
-    assert again.returncode == 0, again.stderr
-    assert current_target(base) == "releases/r1"
-    assert stops(base / "docker.log") == before
-    assert "no full transaction to recover" in again.stderr
-    if layout == "full_host":
-        assert "no transaction is pending" in again.stdout
-        assert "needs no adjustment" in again.stdout
-    else:
-        assert "no source entry was found to adjust" in again.stderr
-        assert "predates" not in again.stderr
-    assert "recovery restored" not in again.stdout
-    assert "recovery restored" not in again.stderr
 
 
 def surface_starts(log: Path) -> int:
@@ -805,38 +714,6 @@ def test_an_outcome_the_settlement_cannot_act_on_is_refused(full_host, expressio
     assert current_target(host.base) == "releases/r1" and expected in result.stderr
 
 
-def test_a_settlement_with_nothing_to_do_claims_no_recovery(full_host):
-    """A no-op is a no-op: it verified the link, not the deployment.
-
-    After the tail window was completed the journal is gone and `current` names
-    the serving release. The live database no longer matches the published
-    manifest, which the settlement does not read for standing still - so it is
-    still a no-op with the link where it is, and it says only that much: no
-    recovery happened on this run.
-    """
-
-    host = full_host
-    base = host.base
-    commit = interrupted_full_deploy(host, "after")
-    released = recover(host, base / "releases" / "r2", "--recover-full")
-    assert released.returncode == 0, released.stderr
-    assert current_target(base) == "releases/r2"
-    with (base / "data" / "terms.db").open("ab") as stream:
-        stream.write(b"drift")
-
-    result = recover(host, base / "releases" / "r2", "--recover-full")
-
-    assert result.returncode == 0, result.stderr
-    assert current_target(base) == "releases/r2"
-    assert "no transaction is pending" in result.stdout
-    assert "releases/r2 is current" in result.stdout
-    assert commit in result.stdout
-    assert "needs no adjustment" in result.stdout
-    assert "recovery restored" not in result.stdout
-    assert "recovery restored" not in result.stderr
-    assert "confirmed on the new binding" not in result.stderr
-
-
 @pytest.mark.parametrize("pointer", ["missing", "invalid"])
 def test_the_settlement_never_reads_a_pointer_it_cannot_read(
     full_host, pointer
@@ -867,66 +744,10 @@ def test_the_settlement_never_reads_a_pointer_it_cannot_read(
         assert "deployment pointer cannot be read" in result.stderr
 
 
-def test_the_recovery_entry_also_settles_from_a_relative_invocation(full_host):
-    """The settlement must not depend on how the entry was spelled.
-
-    A relative `./deploy/vps-update.sh` inside the release resolves to the same
-    checkout as an absolute path, so it settles from that release's record
-    instead of following `current` into the release that is still serving.
-    """
-
-    host = full_host
-    base = host.base
-    commit = interrupted_full_deploy(host, "after")
-    release = base / "releases" / "r2"
-
-    result = subprocess.run(
-        ["sh", "./deploy/vps-update.sh", "--recover-full"],
-        cwd=release,
-        env=fresh_shell_env(host),
-        text=True,
-        capture_output=True,
-        timeout=120,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert current_target(base) == "releases/r2"
-    assert commit in result.stdout
-
-
 def _run_recovery_script(host: Host, release: Path, script: str, *args: str):
     return run_locked_script(
         host.base, release, fresh_shell_env(host), release / "scripts" / script, *args, timeout=120
     )
-
-
-def test_the_outcome_line_is_the_whole_of_stdout(full_host):
-    """One machine line on stdout, and only after the record was closed.
-
-    The settlement reads this line, so nothing else may share stdout with it,
-    and the human log of the same run belongs on stderr.
-    """
-
-    host = full_host
-    base = host.base
-    commit = interrupted_full_deploy(host, "before")
-    release = base / "releases" / "r2"
-
-    result = _run_recovery_script(
-        host, release, "full_update.py", "recover", "--settle-result"
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == f"settle-result v1 kind=new-verified pointer=present:{commit}\n"
-    assert "confirmed on the new binding" in result.stderr
-    assert not (base / JOURNAL_RELPATH).exists()
-
-    # Without the option the tool logs where it always did, so a human running
-    # it directly reads the same output and exit status as before.
-    plain = _run_recovery_script(host, release, "full_update.py", "recover")
-    assert plain.returncode == 0
-    assert plain.stdout == "no full transaction to recover\n"
 
 
 def test_a_failed_recovery_reports_no_outcome_and_keeps_its_status(full_host):

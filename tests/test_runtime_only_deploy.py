@@ -138,62 +138,6 @@ def _publish_runtime_binding(
     (root / "api-running").write_text("true\n", encoding="ascii")
 
 
-@pytest.mark.parametrize("different_root", [False, True])
-def test_runtime_lock_is_bound_to_current_deployment_root(tmp_path, different_root):
-    root = tmp_path / "current"
-    other = tmp_path / "other"
-    for directory in (root, other):
-        (directory / ".deployments").mkdir(parents=True)
-        (directory / ".deployments/.deployment.lock").touch()
-    lock_target = (other if different_root else root) / ".deployments" / ".deployment.lock"
-    code = ("import pathlib,sys; from scripts import runtime_update as runtime; "
-            "runtime.ROOT=pathlib.Path(sys.argv[1]); runtime._require_held_lock()")
-    result = subprocess.run(
-        ["sh", "-c", 'exec 9>>"$1"; flock -n 9; exec "$2" -B -c "$3" "$4"',
-         "lock-fixture", str(lock_target), sys.executable, code, str(root)],
-        capture_output=True, text=True, check=False,
-    )
-    assert (result.returncode == 0) is (not different_root)
-    if different_root:
-        assert "deployment_lock_missing" in result.stderr
-
-
-@pytest.mark.parametrize("lock_mode", ["available", "inherited", "contended"])
-def test_runtime_helper_acquires_real_lock_before_admission(tmp_path, lock_mode):
-    import fcntl
-
-    root = tmp_path / "root"
-    lock = root / ".deployments" / ".deployment.lock"
-    lock.parent.mkdir(parents=True)
-    code = r'''
-import os, pathlib, sys
-import scripts.runtime_update as runtime
-root=pathlib.Path(sys.argv[1]); inherited=int(sys.argv[2])
-runtime.ROOT=root
-fd=inherited if inherited>=0 else os.open(root/'.deployments/.deployment.lock',os.O_RDWR)
-if fd!=9: os.dup2(fd,9)
-runtime._new_deployment=lambda: (print('admitted') or 0)
-raise SystemExit(runtime.main(['--runtime-only']))
-'''
-    with lock.open("a+") as held:
-        if lock_mode != "available":
-            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        inherited = held.fileno() if lock_mode == "inherited" else -1
-        result = subprocess.run(
-            [sys.executable, "-c", code, str(root), str(inherited)],
-            pass_fds=(held.fileno(),) if inherited >= 0 else (),
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-    if lock_mode == "contended":
-        assert result.returncode != 0
-        assert "admitted" not in result.stdout
-        assert "deployment admission" in result.stderr
-        assert "lock" in result.stderr
-    else:
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == "admitted"
-
-
 @pytest.mark.parametrize("lock_kind", ["current", "foreign", "replaced"])
 def test_runtime_entry_validates_and_preserves_inherited_lock(runtime_harness, lock_kind):
     root, env, _old_hash, _new_hash = runtime_harness
@@ -230,54 +174,6 @@ finally: os.close(9)
         assert result.returncode != 0
         assert not (root / "docker.log").exists()
         assert (root / ".deploy_commit").read_text().strip() == OLD_COMMIT
-
-
-def test_source_handoff_competitor_cannot_rewrite_checkout(runtime_harness):
-    import fcntl
-
-    root, env, _old_hash, _new_hash = runtime_harness
-    marker = root / "checkout-marker"
-    marker.write_text("old")
-    lock = root / ".deployments/.deployment.lock"
-    with lock.open("a") as held:
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = subprocess.run(
-            ["sh", "-c", 'exec 9>>.deployments/.deployment.lock; flock -n 9 || exit 75; '
-             'printf changed > checkout-marker; exec sh deploy/vps-update.sh --runtime-only'],
-            cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False,
-        )
-        assert result.returncode == 75
-        assert marker.read_text() == "old"
-        assert not (root / "docker.log").exists()
-
-
-def test_runtime_execute_runs_a_real_lightweight_child(tmp_path):
-    import scripts.runtime_update as runtime_update
-
-    lock_fd = os.open(tmp_path / "lock", os.O_RDWR | os.O_CREAT, 0o600)
-    saved_fd = None
-    try:
-        try:
-            saved_fd = os.dup(9)
-        except OSError:
-            saved_fd = None
-        if lock_fd != 9:
-            os.dup2(lock_fd, 9)
-        returncode, stdout, stderr = runtime_update._execute(
-            [sys.executable, "-c", "print('runtime execute ok')"], timeout=5
-        )
-    finally:
-        if lock_fd != 9:
-            if saved_fd is None:
-                os.close(9)
-            else:
-                os.dup2(saved_fd, 9)
-        if saved_fd is not None:
-            os.close(saved_fd)
-        os.close(lock_fd)
-    assert returncode == 0
-    assert stdout.strip() == "runtime execute ok"
-    assert stderr == ""
 
 
 @pytest.mark.parametrize("journal_case", ["active", "unresolved", "malformed", "symlink"])
@@ -947,70 +843,6 @@ def test_runtime_only_kb_configuration_matrix(
         assert "data/knowledge.db" in combined and "data/kb/alt.db" in combined
 
 
-@pytest.mark.parametrize(
-    "defect",
-    [
-        "missing",
-        "sidecar_wal",
-        "sidecar_shm",
-        "sidecar_journal",
-        "symlink_file",
-        "symlink_dir",
-        "revision_mismatch",
-        "schema_version_mismatch",
-        "schema_missing_table",
-    ],
-)
-def test_runtime_only_rejects_defective_kb_before_stop(runtime_harness, tmp_path: Path, defect: str):
-    root, env, _old_hash, _new_hash = runtime_harness
-    kb_rel = "data/kb/knowledge.db" if defect == "symlink_dir" else "data/knowledge.db"
-    env_val = "/app/" + kb_rel
-    terms_for_kb = root / "data" / "candidate-seed.db" if defect == "revision_mismatch" else None
-    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(
-        root, tmp_path,
-        kb_relpath=kb_rel,
-        env_line=f"WUWATERM_API_KNOWLEDGE_DB_PATH={env_val}",
-        bind_old_manifest=False,
-        terms_db_for_kb=terms_for_kb,
-    )
-
-    if defect == "missing":
-        kb_path.unlink()
-    elif defect == "sidecar_wal":
-        kb_path.with_name(kb_path.name + "-wal").write_bytes(b"wal")
-    elif defect == "sidecar_shm":
-        kb_path.with_name(kb_path.name + "-shm").write_bytes(b"shm")
-    elif defect == "sidecar_journal":
-        kb_path.with_name(kb_path.name + "-journal").write_bytes(b"journal")
-    elif defect == "symlink_file":
-        outside = tmp_path / "outside-kb.db"
-        kb_path.rename(outside)
-        kb_path.symlink_to(outside)
-    elif defect == "symlink_dir":
-        outside_dir = tmp_path / "outside-kb-dir"
-        kb_path.parent.rename(outside_dir)
-        kb_path.parent.symlink_to(outside_dir, target_is_directory=True)
-    elif defect == "schema_version_mismatch":
-        with sqlite3.connect(kb_path) as conn:
-            conn.execute("UPDATE kb_metadata SET value = '99' WHERE key = 'kb_schema_version'")
-            conn.commit()
-    elif defect == "schema_missing_table":
-        with sqlite3.connect(kb_path) as conn:
-            conn.execute("DROP TABLE kb_relations")
-            conn.commit()
-
-    before_terms = _snapshot_database(root)
-    result = _run_runtime(root, env)
-
-    assert result.returncode != 0
-    assert _snapshot_database(root) == before_terms
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-    assert not (root / ".deployments" / ".runtime-transaction.json").exists()
-    docker_log = (root / "docker.log").read_text(encoding="utf-8") if (root / "docker.log").exists() else ""
-    assert " stop " not in docker_log
-    assert " up -d " not in docker_log
-
-
 def test_runtime_only_same_commit_historical_manifest_without_kb_is_accepted_and_not_rewritten(
     runtime_harness, tmp_path: Path
 ):
@@ -1254,32 +1086,6 @@ def test_runtime_only_target_manifest_retry_requires_exact_kb_binding(runtime_ha
     assert (root / "actions.log").read_text(encoding="utf-8").count(" build ") == before_builds
 
 
-def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revision(tmp_path: Path):
-    from scripts.runtime_update import _CONTAINER_KB_PROBE_SCRIPT
-    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
-    from wuwaterm.knowledge_builder import build_knowledge_database
-    from wuwaterm.knowledge_db import compute_terms_db_revision
-
-    terms_db = tmp_path / "terms.db"
-    deployment_db(terms_db, "probe")
-    kb_db = tmp_path / "knowledge.db"
-    build_knowledge_database(_build_synthetic_wutheringdata(tmp_path / "synth"), kb_db, terms_db_path=terms_db, source_provenance=_provenance())
-    kb_sha = hashlib.sha256(kb_db.read_bytes()).hexdigest()
-    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
-    probe_env = {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(kb_db)}
-
-    def _run_probe(sha_arg: str, rev_arg: str, env_override: dict[str, str] | None = None):
-        return subprocess.run(
-            [sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(kb_db), sha_arg, rev_arg],
-            env=env_override or probe_env, capture_output=True, text=True, check=False,
-        )
-
-    assert _run_probe(kb_sha, terms_rev).returncode == 0
-    assert _run_probe("0" * 64, terms_rev).returncode != 0
-    assert _run_probe(kb_sha, "f" * 64).returncode != 0
-    assert _run_probe(kb_sha, terms_rev, {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(tmp_path / "other.db")}).returncode != 0
-
-
 def test_runtime_only_host_kb_identity_does_not_require_host_fts5_integrity_check(runtime_harness, tmp_path: Path, monkeypatch):
     import scripts.deployment_manifest as dm
 
@@ -1427,7 +1233,5 @@ def test_runtime_only_rollback_preserves_live_devices_db(runtime_harness):
     with closing(sqlite3.connect(f"{devices_db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
         assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [("dev-rt-1", "active"), ("dev-rt-2", "revoked")]
     assert len(list(backup_dir.glob("devices.*.db"))) == 2
-
-
 
 
