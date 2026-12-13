@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import re
 import statistics
 from typing import Literal
+import unicodedata
 
 from . import native_gate as _native_gate
 from .text_spans import WHITESPACE, paragraph_ranges, segment_core
@@ -363,6 +364,11 @@ class SegmentStructureReport:
     layout: StructureLayout
 
 
+def is_blank(text: str) -> bool:
+    """No visible scalar: only WHITESPACE and invisible format characters."""
+    return all(char in WHITESPACE or unicodedata.category(char) == "Cf" for char in text)
+
+
 def _materialize_structure_report(
     raw: tuple[
         Sequence[
@@ -383,21 +389,25 @@ def _materialize_structure_report(
     return SegmentStructureReport(findings=findings, layout=StructureLayout(*raw_layout))
 
 
-def check_segment_structure(source: str, target: str) -> SegmentStructureReport:
+def check_segment_structure(
+    source: str, target: str, *, prefer_native: bool = True
+) -> SegmentStructureReport:
     """Layer 1 deterministic checks for one paired segment (structure-check-v1).
 
     A blank source has nothing to compare and yields no finding. A blank
     target for a non-blank source yields only ``empty_target``: every other
     check would restate it. Delegates directly to ``_wuwaterm_text_kernel``.
     """
-    mod = _native_gate.require_native_module()
+    mod = _native_gate.require_native_module(prefer_native=prefer_native)
     return _materialize_structure_report(mod.check_segment_structure(source, target))
 
 
 def check_segments_batch(
-    segments: Sequence[tuple[str, str]],
+    segments: Sequence[tuple[str, str]], *, prefer_native: bool = True
 ) -> list[SegmentStructureReport]:
     """Batch Layer 1 structure checks across segments in a single FFI call."""
+    if not prefer_native:
+        _native_gate.require_native_module(prefer_native=False)
     if not segments:
         return []
     mod = _native_gate.require_native_module()

@@ -270,11 +270,12 @@ jobs:
   python-package:
     name: wheel/sdist build, audit, install
     if: github.event_name != 'release'
-    needs: preflight
+    needs: [preflight, native-wheels]
     uses: ./.github/workflows/python-package.yml
     with:
       source_commit: ${{ needs.preflight.outputs.source_commit }}
       upload_package: true
+      native_wheel_artifact: native-wheel-linux-abi3
 
   # Native abi3 wheels, built only by maturin on the official hosted runners.
   # One cp311-abi3 wheel per platform covers Python 3.11-3.14. The linux

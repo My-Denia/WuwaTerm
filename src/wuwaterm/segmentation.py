@@ -122,6 +122,20 @@ def pair_segments(
     return _materialize_pairs(mod.pair_segments(source, target, limit, alignments))
 
 
+def alignments_leave_gaps(
+    source: str,
+    target: str,
+    alignments: Sequence[Mapping[str, object]] | None,
+) -> bool:
+    """Return True when explicit alignments leave non-WS text outside every span."""
+    if not alignments:
+        return False
+    if all(ch in WHITESPACE for ch in source) and all(ch in WHITESPACE for ch in target):
+        return False
+    _pairs, version = pair_segments_with_gaps(source, target, SEGMENT_LIMIT, alignments)
+    return version == GAP_SEGMENTATION_VERSION
+
+
 def pair_segments_with_gaps(
     source: str,
     target: str,

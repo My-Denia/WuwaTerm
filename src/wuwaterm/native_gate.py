@@ -90,13 +90,20 @@ def load_native_module() -> ModuleType | None:
     return _import_native_module()
 
 
-def require_native_module() -> ModuleType:
+def require_native_module(*, prefer_native: bool = True) -> ModuleType:
     """Return the compiled ``_wuwaterm_text_kernel`` extension or raise RuntimeError.
 
     Used by modules whose pure-Python implementations have been retired
     (``text_spans``, ``segmentation``, ``structural_checks``). Not disabled by
     ``WUWATERM_DISABLE_NATIVE_KERNEL`` because no Python fallback remains.
+    Passing ``prefer_native=False`` fails closed with ``RuntimeError``.
     """
+    if not prefer_native:
+        raise RuntimeError(
+            "pure-Python fallback for text_spans, segmentation, structural_checks, "
+            "and UTF-16 coordinates has been retired; _wuwaterm_text_kernel is the "
+            "sole implementation."
+        )
     mod = _import_native_module()
     if mod is None:
         raise RuntimeError(
@@ -129,8 +136,7 @@ def configure_native_digit_table(mod: ModuleType) -> None:
     The Rust core freezes Python 3.12's Unicode 15.0.0 table. Python 3.11
     reports Unicode 14.0.0, where Kawi U+11F50..U+11F59 and Nag Mundari
     U+1E4F0..U+1E4F9 are not digits, so the delta is derived from the runtime
-    itself and installed once. Extensions without this hook keep the previous
-    behavior: digit-dependent calls fall back to pure Python.
+    itself and installed once.
     """
     configure = getattr(mod, "set_digit_overrides", None)
     frozen = getattr(mod, "digit_ranges", None)

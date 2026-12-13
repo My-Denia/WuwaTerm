@@ -783,13 +783,14 @@ fn check_segments_batch(
 /// Retained as a no-op stub for older callers; `structure-check-v1` uses the
 /// built-in Unicode 16.0 tables directly.
 #[pyfunction]
+#[allow(unused_variables)]
 fn set_structure_unicode_overrides(
-    _category_overrides: Vec<(u32, u8)>,
-    _extra_nd_digits: Vec<(u32, u8)>,
-    _numeric_overrides: Vec<(u32, Option<String>)>,
-    _word_extra: Vec<(u32, u32)>,
-    _word_removed: Vec<(u32, u32)>,
-    _nfkc_overrides: Vec<(u32, String)>,
+    category_overrides: Vec<(u32, u8)>,
+    extra_nd_digits: Vec<(u32, u8)>,
+    numeric_overrides: Vec<(u32, Option<String>)>,
+    word_extra: Vec<(u32, u32)>,
+    word_removed: Vec<(u32, u32)>,
+    nfkc_overrides: Vec<(u32, String)>,
 ) -> bool {
     false
 }

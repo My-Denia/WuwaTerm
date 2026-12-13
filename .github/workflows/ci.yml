@@ -634,12 +634,13 @@ jobs:
 
   package:
     name: wheel/sdist build, audit, install
-    needs: source
+    needs: [source, native-wheel]
     uses: ./.github/workflows/python-package.yml
     with:
       source_commit: ${{ needs.source.outputs.source_commit }}
       upload_package: true
       candidate_metadata: true
+      native_wheel_artifact: ${{ needs.native-wheel.outputs.present == 'true' && 'native-wheel-cp311-abi3' || '' }}
 
   historical-windows:
     name: Historical bundled Windows validation

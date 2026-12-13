@@ -12,6 +12,9 @@ on:
       candidate_metadata:
         default: false
         type: boolean
+      native_wheel_artifact:
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -21,6 +24,15 @@ jobs:
     name: build and smoke
     runs-on: ubuntu-latest
     steps:
+      # Download any prebuilt Linux cp311-abi3 native wheel BEFORE checking out
+      # candidate source so smoke tests reuse the already-built artifact without
+      # compiling Rust after source checkout.
+      - name: Download prebuilt native abi3 wheel for smoke tests
+        if: inputs.native_wheel_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.native_wheel_artifact }}
+          path: ${{ runner.temp }}/native-wheel
       # The reusable workflow is from CONTROL, even when SOURCE is older and
       # has no epoch resolver. Resolve before replacing the checkout.
       - uses: actions/checkout@v7
@@ -55,20 +67,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: python -m pip install -U pip build twine "maturin==1.16.0"
+      - run: python -m pip install -U pip build twine
       - run: python -m build
       - run: python -m twine check --strict dist/*
       - run: python scripts/check_package_artifacts.py dist/*.whl dist/*.tar.gz
-      - name: Build native abi3 wheel for smoke tests when present
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
-          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ inputs.source_commit }}
-        run: |
-          if [ -f crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' crates/wuwaterm-text-kernel-py/Cargo.toml; then
-            maturin build --locked --release \
-              --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
-              --interpreter python --out "$RUNNER_TEMP/native-wheel"
-          fi
       - name: Install wheel into a clean venv and smoke it
         env:
           TELEGRAM_MODE: ${{ steps.epoch.outputs.telegram_mode }}
@@ -76,8 +78,10 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv-wheel"
           "$RUNNER_TEMP/venv-wheel/bin/pip" install --no-cache-dir dist/*.whl
-          if [ -d "$RUNNER_TEMP/native-wheel" ]; then
-            "$RUNNER_TEMP/venv-wheel/bin/pip" install --no-cache-dir "$RUNNER_TEMP"/native-wheel/*.whl
+          native_wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+          if [ -f "${native_wheels[0]}" ]; then
+            test "${#native_wheels[@]}" -eq 1
+            "$RUNNER_TEMP/venv-wheel/bin/pip" install --no-cache-dir "${native_wheels[0]}"
           fi
           "$RUNNER_TEMP/venv-wheel/bin/python" -c "import wuwaterm"
           "$RUNNER_TEMP/venv-wheel/bin/python" -c "import wuwaterm_api"
@@ -104,8 +108,10 @@ jobs:
           for extra in api build; do
             python -m venv "$RUNNER_TEMP/venv-$extra"
             "$RUNNER_TEMP/venv-$extra/bin/pip" install --no-cache-dir "${wheel[0]}[$extra]"
-            if [ -d "$RUNNER_TEMP/native-wheel" ]; then
-              "$RUNNER_TEMP/venv-$extra/bin/pip" install --no-cache-dir "$RUNNER_TEMP"/native-wheel/*.whl
+            native_wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+            if [ -f "${native_wheels[0]}" ]; then
+              test "${#native_wheels[@]}" -eq 1
+              "$RUNNER_TEMP/venv-$extra/bin/pip" install --no-cache-dir "${native_wheels[0]}"
             fi
             if [ "$TELEGRAM_MODE" = bundled ]; then
               "$RUNNER_TEMP/venv-$extra/bin/python" -c "import telegram"
@@ -129,8 +135,10 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv-sdist"
           "$RUNNER_TEMP/venv-sdist/bin/pip" install --no-cache-dir dist/*.tar.gz
-          if [ -d "$RUNNER_TEMP/native-wheel" ]; then
-            "$RUNNER_TEMP/venv-sdist/bin/pip" install --no-cache-dir "$RUNNER_TEMP"/native-wheel/*.whl
+          native_wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+          if [ -f "${native_wheels[0]}" ]; then
+            test "${#native_wheels[@]}" -eq 1
+            "$RUNNER_TEMP/venv-sdist/bin/pip" install --no-cache-dir "${native_wheels[0]}"
           fi
           "$RUNNER_TEMP/venv-sdist/bin/python" -c "import wuwaterm"
           "$RUNNER_TEMP/venv-sdist/bin/python" -c "import wuwaterm_api"

@@ -1,6 +1,9 @@
 """Consolidated PyO3 native-contract and remaining Wave 3-2 parity suite.
 
 Runs whenever the ``_wuwaterm_text_kernel`` extension is installed. Covers:
+- Unicode scalar predicates (``isspace`` & ``isdigit``): full 1,112,064-scalar
+  sweep under ``WUWATERM_FULL_UNICODE_SWEEP=1`` (CI's Python 3.12 leg), or
+  boundary/delta ranges on 3.11
 - All 40 ``contracts/segmentation-v1.json`` fixtures + ``pair_segments_with_gaps``
 - Multi-pattern Aho-Corasick (overlaps, duplicates, astral emojis, >4096 BTreeMap path)
 - ``GatedTermMatcher`` (single & ``select_spans_batch``) and FST ``LexiconGate`` helpers
@@ -230,6 +233,41 @@ def _full_unicode_sweep() -> bool:
     # One gate for full-plane traversal in this file. CI sets it only on the
     # Python 3.12 leg; other legs sample the boundary ranges instead.
     return os.environ.get("WUWATERM_FULL_UNICODE_SWEEP") == "1"
+
+
+def _sampled_codepoints() -> list[int]:
+    """Representative boundary/delta codepoints covering every parity range."""
+    return [
+        cp
+        for lo, hi in _UNICODE_PARITY_RANGES
+        for cp in range(lo, hi + 1)
+        if not (0xD800 <= cp <= 0xDFFF)
+    ]
+
+
+def test_unicode_scalar_predicates_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``isspace()`` / ``isdigit()`` parity against the active Python runtime.
+
+    The full 1,112,064-scalar sweep runs only when ``_full_unicode_sweep()``
+    is on (CI: the 3.12 leg); otherwise the boundary/delta ranges above stand
+    in for it, so the 3.11 leg still exercises every predicate path.
+    """
+    mod = _require_native_module(monkeypatch)
+    full = _full_unicode_sweep()
+    codepoints = (
+        [cp for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
+        if full
+        else _sampled_codepoints()
+    )
+    scalars = [chr(cp) for cp in codepoints]
+    joined = "".join(scalars)
+    flags = mod.unicode_predicate_flags(joined)
+    assert len(flags) == len(scalars)
+    if full:
+        assert len(scalars) == 1_112_064
+    for ch, flag in zip(scalars, flags, strict=True):
+        assert bool(flag & 1) == ch.isspace(), f"isspace U+{ord(ch):04X}"
+        assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
 
 
 def test_segmentation_contracts_and_gap_pairing_native(monkeypatch: pytest.MonkeyPatch) -> None:

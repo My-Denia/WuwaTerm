@@ -20,6 +20,18 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     ):
         with pytest.raises(RuntimeError, match="wuwaterm-text-kernel"):
             call()
+    for call in (
+        lambda: native_kernel.segment_text("甲。", prefer_native=False),
+        lambda: native_kernel.scalar_to_utf16("hello", 1, prefer_native=False),
+        lambda: structural_checks.check_segment_structure("甲", "A", prefer_native=False),
+        lambda: structural_checks.check_segments_batch([], prefer_native=False),
+    ):
+        with pytest.raises(RuntimeError, match="retired"):
+            call()
+    assert structural_checks.is_blank(" \u200b\u3000") is True
+    assert structural_checks.is_blank("甲") is False
+    assert segmentation.alignments_leave_gaps("   ", "   ", [{"source": {"start": 0, "end": 1, "text": " "}, "target": None}]) is False
+    assert segmentation.alignments_leave_gaps("甲。", "A.", None) is False
     native_kernel.reset_native_kernel_cache()
 
 
@@ -71,6 +83,19 @@ def test_native_coordinates_limit_validation_and_gap_pairing(
     )
     assert gap_version == segmentation.GAP_SEGMENTATION_VERSION
     assert [p.status for p in gap_pairs] == ["ready", "untranslated", "ready"]
+    assert segmentation.alignments_leave_gaps(
+        "甲。\n\n乙。\n\n丙。",
+        "A.\n\nC.",
+        [
+            {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
+            {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
+        ],
+    ) is True
+    assert segmentation.alignments_leave_gaps(
+        "甲。",
+        "A.",
+        [{"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}}],
+    ) is False
     plain_pairs, plain_version = segmentation.pair_segments_with_gaps("甲。", "A.")
     assert plain_version == segmentation.SEGMENTATION_VERSION
     assert len(plain_pairs) == 1
