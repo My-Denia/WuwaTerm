@@ -27,9 +27,9 @@ from . import native_gate as _native_gate
 from . import segmentation as _py_segmentation
 from . import text_spans as _py_text_spans
 from .segmentation import (
-    GAP_SEGMENTATION_VERSION,
+    GAP_SEGMENTATION_VERSION as GAP_SEGMENTATION_VERSION,
     Region,
-    SEGMENTATION_VERSION,
+    SEGMENTATION_VERSION as SEGMENTATION_VERSION,
     SEGMENT_LIMIT,
     Segment,
     SegmentPair,

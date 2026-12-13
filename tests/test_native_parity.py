@@ -151,7 +151,7 @@ def _require_native_gate(monkeypatch: pytest.MonkeyPatch):
     return gate
 
 
-def _discover_data_dir() -> Path | None:
+def _data_dir_candidates() -> list[Path]:
     candidates = [ROOT / "data"]
     try:
         common = subprocess.check_output(
@@ -161,25 +161,34 @@ def _discover_data_dir() -> Path | None:
             stderr=subprocess.DEVNULL,
         ).strip()
         if common:
-            candidates.append((ROOT / common).resolve().parent / "data")
+            primary = (ROOT / common).resolve().parent / "data"
+            if primary != candidates[0]:
+                candidates.append(primary)
     except (OSError, subprocess.SubprocessError):
         pass
-    for cand in candidates:
-        if cand.is_dir():
-            return cand
+    return candidates
+
+
+def _load_real_corpus() -> list[tuple[str, str]]:
+    for data_dir in _data_dir_candidates():
+        corpus_dir = data_dir / "eval-corpus" / "wuwaterm-real-manuscripts-20261110"
+        if not corpus_dir.is_dir():
+            continue
+        files = sorted(corpus_dir.glob("*/*.txt"))
+        if files:
+            return [
+                (f"{path.parent.name}/{path.name}", path.read_text(encoding="utf-8"))
+                for path in files
+            ]
+    return []
+
+
+def _discover_census_db() -> Path | None:
+    for data_dir in _data_dir_candidates():
+        db_path = data_dir / "cjk-census-3.7.db"
+        if db_path.is_file() and db_path.stat().st_size > 0:
+            return db_path
     return None
-
-
-def _load_real_corpus(data_dir: Path | None) -> list[tuple[str, str]]:
-    if data_dir is None:
-        return []
-    corpus_dir = data_dir / "eval-corpus" / "wuwaterm-real-manuscripts-20261110"
-    if not corpus_dir.is_dir():
-        return []
-    return [
-        (f"{path.parent.name}/{path.name}", path.read_text(encoding="utf-8"))
-        for path in sorted(corpus_dir.glob("*/*.txt"))
-    ]
 
 
 def _py_find_all_naive(patterns: list[str], text: str) -> list[tuple[int, int, int]]:
@@ -334,7 +343,7 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
 
 def test_fuzz_text_spans_and_dynamic_pairs_parity(monkeypatch: pytest.MonkeyPatch) -> None:
     _require_native_module(monkeypatch)
-    real_docs = _load_real_corpus(_discover_data_dir())
+    real_docs = _load_real_corpus()
     stress = _build_unicode_stress_cases(seed=20261124, count=200)
     all_texts = [doc for _, doc in real_docs] + stress
     for idx, text in enumerate(all_texts):
@@ -394,10 +403,9 @@ def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.Mon
         assert py_scanner.scan_and_select(text) == naive, text[:40]
 
     # Optional real corpus & dictionary parity against independent naive str.find()
-    data_dir = _discover_data_dir()
-    real_docs = _load_real_corpus(data_dir)
-    db_path = data_dir / "cjk-census-3.7.db" if data_dir is not None else None
-    if db_path is not None and db_path.is_file() and real_docs:
+    real_docs = _load_real_corpus()
+    db_path = _discover_census_db()
+    if db_path is not None and real_docs:
         from wuwaterm.lookup import TermService
 
         lockable = exact_lockable_sources(TermService(db_path).entries())
