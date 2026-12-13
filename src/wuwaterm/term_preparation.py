@@ -1908,16 +1908,20 @@ def prepare_protected_terms(
     )
 
     segment_pairs = list(zip(segments, offsets, strict=True))
+    need_context_spans = need_official_paragraphs or need_ambiguous_index
+    batch_inputs = (
+        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs
+    )
+    batch_results = select_term_spans_batch(
+        context_text,
+        batch_inputs,
+        lockable,
+        allow_plural_inflection=allow_plural_inflection,
+        nfkc_spellings=nfkc_spellings,
+        matcher=matcher,
+    )
     context_primary: list[TermSpan] | None = None
-    if need_official_paragraphs or need_ambiguous_index:
-        batch_results = select_term_spans_batch(
-            context_text,
-            [(context_text, 0), *segment_pairs],
-            lockable,
-            allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-            matcher=matcher,
-        )
+    if need_context_spans:
         context_primary = [
             span
             for span in batch_results[0]
@@ -1925,14 +1929,7 @@ def prepare_protected_terms(
         ]
         segment_primary_spans = batch_results[1:]
     else:
-        segment_primary_spans = select_term_spans_batch(
-            context_text,
-            segment_pairs,
-            lockable,
-            allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-            matcher=matcher,
-        )
+        segment_primary_spans = batch_results
 
     if need_official_paragraphs:
         para_spans = _paragraph_spans(context_text)

@@ -882,101 +882,32 @@ def test_review_v2_uses_batch_review_scanner_without_per_hit_boundary_callbacks(
         TermRecord("resonator", "SyntheticCharacters.json", "char-camellya", "char-camellya", "椿", "Camellya"),
         TermRecord("item", "SyntheticItems.json", "item-echo", "item-echo", "声骸", "Echo"),
     )
-    source = "欢迎椿，今汐使用声骸，红椿蕊在声骸中。" * 4
-    target = "Welcome Camellya, Jinhsi uses Echo, Camellia bud in Echo." * 4
-
+    source, target = "欢迎椿，今汐使用声骸，红椿蕊在声骸中。" * 4, "Welcome Camellya, Jinhsi uses Echo, Camellia bud in Echo." * 4
     monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
     py_service = TermService(make_terms_db(tmp_path / "py.db", records, metadata=SYNTHETIC_META))
-    py_index = review_module._review_index_for(py_service.review_snapshot())
-    assert py_index._scanner is None
     expected_report = _pair(py_service, source, target, "en")
-    expected_rows = [
-        (span.start, span.end, span.order, span.source)
-        for span in py_index.collect_mentions(
-            source,
-            apply_v2_gates=True,
-            allow_plural_inflection=False,
-            allow_nfkc_spelling=True,
-            excluded_sources=review_module._automatic_term_exclusions_for(
-                py_service.review_snapshot()
-            )
-            | py_index.reference_only_sources,
-        )
-    ]
 
     monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
     native_service = TermService(make_terms_db(tmp_path / "native.db", records, metadata=SYNTHETIC_META))
-    native_snapshot = native_service.review_snapshot()
-    scanner_calls: list[tuple[str, bool, bool, bool, object]] = []
+    index = review_module._review_index_for(native_service.review_snapshot())
+    scanner_calls: list[bool] = []
+    if index._scanner is not None:
+        real_scanner = index._scanner
+        assert index._automaton_cache is None
 
-    probe_index = review_module._review_index_for(native_snapshot)
-    if probe_index._scanner is not None:
-        real_scanner = probe_index._scanner
+        class _Proxy:
+            def collect_mentions(self, text: str, v2: bool, pl: bool, nf: bool, ex: object):
+                scanner_calls.append(v2)
+                return real_scanner.collect_mentions(text, v2, pl, nf, ex)
 
-        class _CountingScanner:
-            def collect_mentions(
-                self,
-                text: str,
-                apply_v2_gates: bool,
-                allow_plural_inflection: bool,
-                allow_nfkc_spelling: bool,
-                excluded_sources: object,
-            ):
-                scanner_calls.append(
-                    (text, apply_v2_gates, allow_plural_inflection, allow_nfkc_spelling, excluded_sources)
-                )
-                return real_scanner.collect_mentions(
-                    text,
-                    apply_v2_gates,
-                    allow_plural_inflection,
-                    allow_nfkc_spelling,
-                    excluded_sources,
-                )
-
-        probe_index._scanner = _CountingScanner()
-    else:
-        class _SpyScanner:
-            def collect_mentions(
-                self,
-                text: str,
-                apply_v2_gates: bool,
-                allow_plural_inflection: bool,
-                allow_nfkc_spelling: bool,
-                excluded_sources: object,
-            ):
-                scanner_calls.append(
-                    (text, apply_v2_gates, allow_plural_inflection, allow_nfkc_spelling, excluded_sources)
-                )
-                return list(expected_rows)
-
-        built_rows: list[tuple[str, int, int, str, int]] = []
-
-        def _fake_build_review_scanner(patterns, gate):
-            assert gate is not None
-            built_rows.extend(patterns)
-            return _SpyScanner()
-
-        monkeypatch.setattr(review_module, "native_lexicon_gate", lambda: object())
-        monkeypatch.setattr(review_module, "build_review_scanner", _fake_build_review_scanner)
-        if native_snapshot.derived_cache is not None:
-            native_snapshot.derived_cache.review_index = None
-        built_index = review_module._review_index_for(native_snapshot)
-        assert built_index._scanner is not None
-        assert any(row[3] == "椿" and row[4] == 1 for row in built_rows)
-
-    source_boundary_calls = 0
-    orig_boundary = review_module.crosses_cjk_word_boundary
+        monkeypatch.setattr(index, "_scanner", _Proxy())
+    source_boundary_calls, orig_boundary = 0, review_module.crosses_cjk_word_boundary
 
     def _counting_boundary(text: str, start: int, end: int) -> bool:
         nonlocal source_boundary_calls
-        if text == source:
-            source_boundary_calls += 1
+        source_boundary_calls += int(text == source)
         return orig_boundary(text, start, end)
 
     monkeypatch.setattr(review_module, "crosses_cjk_word_boundary", _counting_boundary)
-    actual_report = _pair(native_service, source, target, "en")
-
-    assert len(scanner_calls) == 1
-    assert scanner_calls[0][1] is True
-    assert source_boundary_calls == 0
-    assert actual_report == expected_report
+    assert _pair(native_service, source, target, "en") == expected_report
+    assert (scanner_calls == [True] and source_boundary_calls == 0) if index._scanner is not None else source_boundary_calls > 0

@@ -12,7 +12,7 @@ import bisect
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -531,6 +531,65 @@ def _review_automaton(
     return _NativeReviewAutomaton(patterns, native)
 
 
+def _build_review_patterns(
+    surfaces: Mapping[str, Sequence[TermEntry]],
+    nfkc_spellings: frozenset[str],
+) -> tuple[
+    list[tuple[str, _ReviewACPattern]],
+    list[int],
+    list[tuple[int, str, str]],
+]:
+    patterns: list[tuple[str, _ReviewACPattern]] = []
+    one_char_modes: list[int] = []
+    single_char: list[tuple[int, str, str]] = []
+    for order, (surface, surface_entries) in enumerate(surfaces.items()):
+        patterns.append(
+            (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
+        )
+        for spelling in spelling_candidates(surface):
+            if spelling not in nfkc_spellings:
+                continue
+            patterns.append(
+                (
+                    spelling,
+                    (
+                        _REVIEW_AC_NFKC,
+                        order,
+                        len(spelling),
+                        surface,
+                        spelling,
+                    ),
+                )
+            )
+        if len(surface) != 1:
+            one_char_modes.append(0)
+        else:
+            winner = _winning_entry(surface_entries)
+            is_single_char_resonator = (
+                surface == winner.zh
+                and winner.category == "resonator"
+                and _is_cjk_character(surface)
+            )
+            one_char_modes.append(1 if is_single_char_resonator else 2)
+            if is_single_char_resonator:
+                single_char.append((order, surface, winner.en))
+        if any(entry.en == surface for entry in surface_entries):
+            for inflected in plural_forms(surface):
+                patterns.append(
+                    (
+                        inflected,
+                        (
+                            _REVIEW_AC_PLURAL,
+                            order,
+                            len(inflected),
+                            surface,
+                            inflected,
+                        ),
+                    )
+                )
+    return patterns, one_char_modes, single_char
+
+
 def _build_native_review_scanner(
     patterns: Sequence[tuple[str, _ReviewACPattern]],
     one_char_modes: Sequence[int],
@@ -556,8 +615,10 @@ class _ReviewIndex:
         "single_char_resonators",
         "target_lookup_en",
         "target_lookup_zh",
-        "_automaton",
         "_scanner",
+        "_automaton_cache",
+        "_nfkc_spellings",
+        "_has_patterns",
     )
 
     def __init__(
@@ -568,16 +629,39 @@ class _ReviewIndex:
         single_char_resonators: tuple[tuple[int, str, str], ...],
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
-        automaton: AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton,
+        automaton: (
+            AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton | None
+        ) = None,
         scanner: Any = None,
+        nfkc_spellings: frozenset[str] = frozenset(),
+        has_patterns: bool | None = None,
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
         self.single_char_resonators = single_char_resonators
         self.target_lookup_en = target_lookup_en
         self.target_lookup_zh = target_lookup_zh
-        self._automaton = automaton
         self._scanner = scanner
+        self._automaton_cache = automaton
+        self._nfkc_spellings = nfkc_spellings
+        self._has_patterns = (
+            bool(automaton.pattern_count)
+            if has_patterns is None and automaton is not None
+            else bool(has_patterns)
+        )
+
+    @property
+    def _automaton(
+        self,
+    ) -> AhoCorasickAutomaton[_ReviewACPattern] | _NativeReviewAutomaton:
+        # Built eagerly only when ReviewScanner is absent; lazily materialized
+        # on direct inspection (e.g. parity tests) so production keeps 1 AC.
+        if self._automaton_cache is None:
+            patterns, _one_char_modes, _single_char = _build_review_patterns(
+                self.surfaces, self._nfkc_spellings
+            )
+            self._automaton_cache = _review_automaton(patterns)
+        return self._automaton_cache
 
     @classmethod
     def build(
@@ -592,61 +676,17 @@ class _ReviewIndex:
             if reference_only_sources is not None
             else derived_reference_only_sources(entries)
         )
-        patterns: list[tuple[str, _ReviewACPattern]] = []
-        one_char_modes: list[int] = []
-        single_char: list[tuple[int, str, str]] = []
         # Every candidate spelling is admitted on its own, by the same rule
         # plain translation uses; review passes no case variants and applies
         # its own per-request exclusions at collection.
         nfkc_spellings = admissible_nfkc_spellings(
             exact_lockable_source_records(entries), [], frozenset()
         )
-
-        for order, (surface, surface_entries) in enumerate(surfaces.items()):
-            patterns.append(
-                (surface, (_REVIEW_AC_EXACT, order, len(surface), surface, surface))
-            )
-            for spelling in spelling_candidates(surface):
-                if spelling not in nfkc_spellings:
-                    continue
-                patterns.append(
-                    (
-                        spelling,
-                        (
-                            _REVIEW_AC_NFKC,
-                            order,
-                            len(spelling),
-                            surface,
-                            spelling,
-                        ),
-                    )
-                )
-            if len(surface) != 1:
-                one_char_modes.append(0)
-            else:
-                winner = _winning_entry(surface_entries)
-                is_single_char_resonator = (
-                    surface == winner.zh
-                    and winner.category == "resonator"
-                    and _is_cjk_character(surface)
-                )
-                one_char_modes.append(1 if is_single_char_resonator else 2)
-                if is_single_char_resonator:
-                    single_char.append((order, surface, winner.en))
-            if any(entry.en == surface for entry in surface_entries):
-                for inflected in plural_forms(surface):
-                    patterns.append(
-                        (
-                            inflected,
-                            (
-                                _REVIEW_AC_PLURAL,
-                                order,
-                                len(inflected),
-                                surface,
-                                inflected,
-                            ),
-                        )
-                    )
+        patterns, one_char_modes, single_char = _build_review_patterns(
+            surfaces, nfkc_spellings
+        )
+        scanner = _build_native_review_scanner(patterns, one_char_modes)
+        automaton = None if scanner is not None else _review_automaton(patterns)
 
         return cls(
             surfaces=surfaces,
@@ -658,8 +698,10 @@ class _ReviewIndex:
             target_lookup_zh=_TargetSurfaceLookup.build(
                 entry.zh for entry in entries if entry.zh
             ),
-            automaton=_review_automaton(patterns),
-            scanner=_build_native_review_scanner(patterns, one_char_modes),
+            automaton=automaton,
+            scanner=scanner,
+            nfkc_spellings=nfkc_spellings if automaton is None else frozenset(),
+            has_patterns=bool(patterns),
         )
 
     def collect_mentions(
@@ -672,7 +714,7 @@ class _ReviewIndex:
         allow_nfkc_spelling: bool = False,
         excluded_sources: frozenset[str] = frozenset(),
     ) -> list[_TermSpan]:
-        if not source or self._automaton.pattern_count == 0:
+        if not source or not self._has_patterns:
             return []
 
         if self._scanner is not None and eligible is None:
