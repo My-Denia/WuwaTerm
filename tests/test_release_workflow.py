@@ -716,7 +716,10 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     assert "native/linux-cp311/wheels" not in assemble_runs
     assert "cp native/wasm/*.tar.gz staging/" in assemble_runs
     # CodeQL cache-poisoning shape: toolchain setup installs precede the
-    # candidate checkout, and no step enables a shared cache.
+    # checkout, the checkout action itself only ever receives the trusted
+    # workflow sha, and the release source is reached only through the
+    # shell step that verifies the ancestor relation and checks out the
+    # exact commit. No step enables a shared cache.
     for job, setup_uses in (
         ("native-wheels", "actions/setup-python@v7"),
         ("wasm-bundle", "actions/setup-node@v7"),
@@ -726,6 +729,20 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
         checkout_at = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/checkout@"))
         assert setup_at < checkout_at, job
         assert all("cache" not in step.get("with", {}) for step in steps), job
+        checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+        assert [c["with"]["ref"] for c in checkouts] == ["${{ github.workflow_sha }}"], job
+        assert [str(c["with"]["fetch-depth"]) for c in checkouts] == ["0"], job
+        source_step = next(s for s in steps if s.get("name") == "Checkout verified release source")
+        assert source_step["env"] == {
+            "SOURCE_COMMIT": "${{ needs.preflight.outputs.source_commit }}",
+            "CONTROL_REF": "${{ github.ref }}",
+        }, job
+        run = source_step["run"]
+        assert '[[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]' in run, job
+        assert "refs/heads/main" in run and "merge-base --is-ancestor" in run and "origin/main" in run, job
+        assert 'git checkout --detach "$SOURCE_COMMIT"' in run, job
+        assert 'test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"' in run, job
+        assert checkout_at < steps.index(source_step), job
     dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "maturin build" in dockerfile
     assert "COPY --from=kernel-wheel /wheels/*.whl" in dockerfile
