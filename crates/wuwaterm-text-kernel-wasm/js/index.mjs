@@ -6,6 +6,8 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
 
+export const SEGMENTATION_VERSION = "segmentation-v1";
+export const GAP_SEGMENTATION_VERSION = "segmentation-v1-gaps";
 export const SEGMENT_LIMIT = 1800;
 
 export class WuwaTermKernelError extends Error {
@@ -19,13 +21,14 @@ export class TermAutomatonHandle {
   /**
    * @param {WuwaTermTextKernel} kernel
    * @param {number} handle
-   * @param {{ pattern_count: number, state_count: number }} stats
+   * @param {{ pattern_count: number, state_count: number, memory_usage?: number }} stats
    */
   constructor(kernel, handle, stats) {
     this._kernel = kernel;
     this._handle = handle;
     this.patternCount = stats.pattern_count;
     this.stateCount = stats.state_count;
+    this.memoryUsage = stats.memory_usage ?? 0;
     this._freed = false;
   }
 
@@ -109,6 +112,16 @@ export class WuwaTermTextKernel {
 
   pairSegments(source, target, limit = SEGMENT_LIMIT, alignments = null, options = {}) {
     return this._callJson("wasm_pair_segments", {
+      source,
+      target,
+      limit,
+      alignments,
+      include_utf16: Boolean(options.includeUtf16),
+    });
+  }
+
+  pairSegmentsWithGaps(source, target, limit = SEGMENT_LIMIT, alignments = null, options = {}) {
+    return this._callJson("wasm_pair_segments_with_gaps", {
       source,
       target,
       limit,

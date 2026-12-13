@@ -10,9 +10,9 @@ description = "Pure-algorithm shared text kernel for WuwaTerm (Core PyO3 and Web
 name = "wuwaterm_text_kernel"
 path = "src/lib.rs"
 
-[[bin]]
-name = "wuwaterm-kernel-cli"
-path = "src/bin/wuwaterm_kernel_cli.rs"
-
-# Pure std-only core library: zero external runtime, network, SQLite, or UI dependencies.
+# Pure-algorithm core library: zero network, SQLite, or UI dependencies;
+# compatible with PyO3 (Linux/Windows) and wasm32-unknown-unknown.
 [dependencies]
+aho-corasick = "1.1"
+fst = { version = "0.4", default-features = false }
+memchr = "2.7"

@@ -34,20 +34,32 @@ def _workspace_version() -> str:
 
 def _target_tags(python: str) -> tuple[str, str, str, str]:
     code = (
-        "import sysconfig;"
-        "print(sysconfig.get_config_var('EXT_SUFFIX'));"
-        "print(sysconfig.get_platform())"
+        "import sys, sysconfig;"
+        "print(sysconfig.get_config_var('EXT_SUFFIX') or '.so');"
+        "print(sysconfig.get_platform());"
+        "print(f'cp{sys.version_info[0]}{sys.version_info[1]}')"
     )
     out = subprocess.run(
         [python, "-c", code], check=True, capture_output=True, text=True
     ).stdout.splitlines()
-    ext_suffix, platform = out[0], out[1]
-    # .cpython-311-x86_64-linux-gnu.so -> cpython-311
-    soabi = ext_suffix.split(".")[1]
-    major_minor = soabi.split("-")[1]
-    py_tag = "cp" + major_minor
+    ext_suffix, platform, py_tag = out[0], out[1], out[2]
     platform_tag = platform.replace("-", "_").replace(".", "_")
     return ext_suffix, py_tag, py_tag, platform_tag
+
+
+def _compiled_extension_path(release_dir: Path) -> Path:
+    candidates = (
+        release_dir / f"lib{MODULE_NAME}.so",
+        release_dir / f"lib{MODULE_NAME}.dylib",
+        release_dir / f"{MODULE_NAME}.dll",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SystemExit(
+        f"cargo did not produce a shared library in {release_dir} "
+        f"(expected one of {[c.name for c in candidates]})"
+    )
 
 
 def _digest(data: bytes) -> str:
@@ -80,9 +92,7 @@ def build(out_dir: Path, *, commit: str, python: str) -> Path:
         env=env,
         check=True,
     )
-    shared = ROOT / "crates" / "target" / "release" / "lib_wuwaterm_text_kernel.so"
-    if not shared.is_file():
-        raise SystemExit(f"cargo did not produce {shared}")
+    shared = _compiled_extension_path(ROOT / "crates" / "target" / "release")
 
     dist_info = f"wuwaterm_text_kernel-{version}.dist-info"
     metadata = (

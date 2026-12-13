@@ -1,9 +1,53 @@
 //! Pure Unicode-scalar sentence, core, paragraph, and coordinate primitives.
 //!
-//! Direct port of `wuwaterm.text_spans` (`docs/segmentation-v1.md`) using
-//! zero external crates. All text span offsets are Unicode scalar indices.
+//! Direct port of `wuwaterm.text_spans` (`docs/segmentation-v1.md`). All text
+//! span offsets are Unicode scalar indices.
 
 use std::sync::OnceLock;
+
+/// Count Unicode scalar values in a valid UTF-8 byte slice without decoding
+/// code points (every scalar starts with a non-continuation byte `>= -64` as `i8`).
+#[inline]
+pub fn count_utf8_scalars(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| (b as i8) >= -64).count()
+}
+
+/// Convert a half-open Unicode scalar span `[start, end)` to UTF-8 byte offsets
+/// without allocating, returning `None` if `start > end` or out of bounds.
+pub fn scalar_span_to_utf8(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    if start > end {
+        return None;
+    }
+    if text.is_ascii() {
+        return (end <= text.len()).then_some((start, end));
+    }
+    let mut start_byte = if start == 0 { Some(0) } else { None };
+    let mut end_byte = if end == 0 { Some(0) } else { None };
+    if let (Some(sb), Some(eb)) = (start_byte, end_byte) {
+        return Some((sb, eb));
+    }
+    let mut scalar = 0usize;
+    for (byte_idx, _) in text.char_indices() {
+        if scalar == start {
+            start_byte = Some(byte_idx);
+        }
+        if scalar == end {
+            end_byte = Some(byte_idx);
+            break;
+        }
+        scalar += 1;
+    }
+    if start_byte.is_none() && scalar == start {
+        start_byte = Some(text.len());
+    }
+    if end_byte.is_none() && scalar == end {
+        end_byte = Some(text.len());
+    }
+    match (start_byte, end_byte) {
+        (Some(sb), Some(eb)) => Some((sb, eb)),
+        _ => None,
+    }
+}
 
 /// Exact 24 Unicode scalar values defined by `docs/segmentation-v1.md` and
 /// `wuwaterm.text_spans.WHITESPACE`.
@@ -308,8 +352,56 @@ pub fn segment_core_chars(chars: &[char], start: usize, end: usize) -> (usize, u
 }
 
 pub fn segment_core(text: &str, start: usize, end: usize) -> (usize, usize) {
-    let chars: Vec<char> = text.chars().collect();
-    segment_core_chars(&chars, start, end)
+    let (clamped_start, clamped_end, start_byte, end_byte) = if text.is_ascii() {
+        let ce = end.min(text.len());
+        let cs = start.min(ce);
+        (cs, ce, cs, ce)
+    } else {
+        let mut scalar = 0usize;
+        let mut sb = None;
+        let mut eb = None;
+        let mut clamped_end = 0usize;
+        for (byte_idx, _) in text.char_indices() {
+            if scalar == start && sb.is_none() {
+                sb = Some(byte_idx);
+            }
+            if scalar == end {
+                eb = Some(byte_idx);
+                clamped_end = scalar;
+                break;
+            }
+            scalar += 1;
+        }
+        let end_byte = match eb {
+            Some(b) => b,
+            None => {
+                clamped_end = scalar;
+                text.len()
+            }
+        };
+        let clamped_start = start.min(clamped_end);
+        let start_byte = if clamped_start == clamped_end {
+            end_byte
+        } else {
+            sb.unwrap_or(end_byte)
+        };
+        (clamped_start, clamped_end, start_byte, end_byte)
+    };
+    if clamped_start == clamped_end {
+        return (clamped_start, clamped_start);
+    }
+    let slice = &text[start_byte..end_byte];
+    let leading_ws = slice.chars().take_while(|&c| is_spec_whitespace(c)).count();
+    let a = clamped_start + leading_ws;
+    if a == clamped_end {
+        return (clamped_start, clamped_start);
+    }
+    let trailing_ws = slice
+        .chars()
+        .rev()
+        .take_while(|&c| is_spec_whitespace(c))
+        .count();
+    (a, clamped_end - trailing_ws)
 }
 
 pub fn paragraph_ranges_chars(chars: &[char]) -> Vec<(usize, usize)> {
@@ -349,8 +441,79 @@ pub fn paragraph_ranges_chars(chars: &[char]) -> Vec<(usize, usize)> {
 }
 
 pub fn paragraph_ranges(text: &str) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    paragraph_ranges_chars(&chars)
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let has_two_newlines = match memchr::memchr(b'\n', bytes) {
+        Some(first) => memchr::memchr(b'\n', &bytes[first + 1..]).is_some(),
+        None => false,
+    };
+    if !has_two_newlines {
+        return if text.chars().any(|c| !is_spec_whitespace(c)) {
+            vec![(0, scalar_len(text))]
+        } else {
+            Vec::new()
+        };
+    }
+
+    let mut cut_bytes: Vec<usize> = Vec::new();
+    let mut last_run_end = 0usize;
+    for nl in memchr::memchr_iter(b'\n', bytes) {
+        if nl < last_run_end {
+            continue;
+        }
+        let mut run_start = nl;
+        for (idx, ch) in text[..nl].char_indices().rev() {
+            if is_spec_whitespace(ch) {
+                run_start = idx;
+            } else {
+                break;
+            }
+        }
+        let mut newlines = 1usize;
+        let mut run_end = nl + 1;
+        for (rel, ch) in text[nl + 1..].char_indices() {
+            if is_spec_whitespace(ch) {
+                if ch == '\n' {
+                    newlines += 1;
+                }
+                run_end = nl + 1 + rel + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        last_run_end = run_end;
+        if run_start == 0 && run_end == text.len() {
+            return Vec::new();
+        }
+        if newlines >= 2 && run_start > 0 && run_end < text.len() {
+            cut_bytes.push(run_end);
+        }
+    }
+
+    let is_ascii = text.is_ascii();
+    let mut ranges = Vec::with_capacity(cut_bytes.len() + 1);
+    let mut cursor_byte = 0usize;
+    let mut cursor_scalar = 0usize;
+    let mut prev_scalar = 0usize;
+    for cut_byte in cut_bytes {
+        if is_ascii {
+            cursor_scalar = cut_byte;
+        } else {
+            cursor_scalar += count_utf8_scalars(&bytes[cursor_byte..cut_byte]);
+            cursor_byte = cut_byte;
+        }
+        ranges.push((prev_scalar, cursor_scalar));
+        prev_scalar = cursor_scalar;
+    }
+    let total_scalars = if is_ascii {
+        text.len()
+    } else {
+        cursor_scalar + count_utf8_scalars(&bytes[cursor_byte..])
+    };
+    ranges.push((prev_scalar, total_scalars));
+    ranges
 }
 
 /// Number of Unicode scalar values in `text`.
@@ -359,7 +522,7 @@ pub fn scalar_len(text: &str) -> usize {
     if text.is_ascii() {
         text.len()
     } else {
-        text.chars().count()
+        count_utf8_scalars(text.as_bytes())
     }
 }
 

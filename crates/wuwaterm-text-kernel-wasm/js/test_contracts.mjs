@@ -12,7 +12,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { WuwaTermKernelError, loadKernel } from "./index.mjs";
+import {
+  GAP_SEGMENTATION_VERSION,
+  SEGMENTATION_VERSION,
+  WuwaTermKernelError,
+  loadKernel,
+} from "./index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..", "..");
@@ -150,7 +155,26 @@ assert.deepEqual(spans.review_sentences_v2, [
   [26, 30],
 ]);
 
-// 6. wasm32 32-bit overflow & raw ABI allocation boundary regression checks
+// 6. Gap-tolerant pairing (pairSegmentsWithGaps) contract checks
+const gapRes = kernel.pairSegmentsWithGaps(
+  "甲。\n\n乙。\n\n丙。",
+  "A.\n\nC.",
+  limit,
+  [
+    { source: { start: 0, end: 2, text: "甲。" }, target: { start: 0, end: 2, text: "A." } },
+    { source: { start: 8, end: 10, text: "丙。" }, target: { start: 4, end: 6, text: "C." } },
+  ],
+);
+assert.equal(gapRes.version, GAP_SEGMENTATION_VERSION);
+assert.deepEqual(
+  gapRes.pairs.map((p) => p.status),
+  ["ready", "untranslated", "ready"],
+);
+const coveredRes = kernel.pairSegmentsWithGaps("甲。", "A.", limit, null);
+assert.equal(coveredRes.version, SEGMENTATION_VERSION);
+assert.equal(coveredRes.pairs.length, 1);
+
+// 7. wasm32 32-bit overflow & raw ABI allocation boundary regression checks
 assert.throws(
   () =>
     kernel.pairSegments("a", "b", limit, [

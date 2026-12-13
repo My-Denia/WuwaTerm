@@ -1,7 +1,9 @@
-//! Reference `segmentation-v1` implementation in pure Rust (`std`-only).
+//! Reference `segmentation-v1` (and gap-tolerant `segmentation-v1-gaps`)
+//! implementation in pure Rust.
 //!
-//! Direct port of `wuwaterm.segmentation` (`docs/segmentation-v1.md`). All
-//! offsets are Unicode scalar indices.
+//! Direct port of `wuwaterm.segmentation` (`docs/segmentation-v1.md`) and the
+//! Web/Windows gap-tolerant pairing contract (`manuscript-v5`). All offsets are
+//! Unicode scalar indices.
 
 use std::error::Error;
 use std::fmt;
@@ -10,6 +12,8 @@ use crate::text_spans::{
     is_spec_whitespace, paragraph_ranges_chars, segment_core_chars, sentence_ranges_v2_chars,
 };
 
+pub const SEGMENTATION_VERSION: &str = "segmentation-v1";
+pub const GAP_SEGMENTATION_VERSION: &str = "segmentation-v1-gaps";
 pub const SEGMENT_LIMIT: usize = 1800;
 pub const HARD_CUT_WINDOW: usize = 200;
 
@@ -305,13 +309,16 @@ fn has_non_ws(chars: &[char], start: usize, end: usize) -> bool {
         .any(|&ch| !is_spec_whitespace(ch))
 }
 
-fn alignment_region_pairs(
+type SpanBounds = (usize, usize);
+type AlignmentSpanLists = (Vec<SpanBounds>, Vec<Option<SpanBounds>>);
+
+fn alignment_spans(
     src_chars: &[char],
     tgt_chars: &[char],
     alignments: &[AlignmentItem],
-) -> Result<Option<Vec<(usize, usize, usize, usize)>>, SegError> {
-    let mut src_spans: Vec<(usize, usize)> = Vec::with_capacity(alignments.len());
-    let mut tgt_spans: Vec<Option<(usize, usize)>> = Vec::with_capacity(alignments.len());
+) -> Result<AlignmentSpanLists, SegError> {
+    let mut src_spans: Vec<SpanBounds> = Vec::with_capacity(alignments.len());
+    let mut tgt_spans: Vec<Option<SpanBounds>> = Vec::with_capacity(alignments.len());
     let mut prev_s = 0usize;
     let mut prev_t = 0usize;
 
@@ -338,42 +345,55 @@ fn alignment_region_pairs(
         src_spans.push(s_span);
         tgt_spans.push(t_span);
     }
+    Ok((src_spans, tgt_spans))
+}
 
+fn spans_leave_gaps(
+    src_chars: &[char],
+    tgt_chars: &[char],
+    src_spans: &[SpanBounds],
+    tgt_spans: &[Option<SpanBounds>],
+) -> bool {
     let mut pos = 0usize;
-    for &(start, end) in &src_spans {
+    for &(start, end) in src_spans {
         if has_non_ws(src_chars, pos, start) {
-            return Ok(None);
+            return true;
         }
         pos = end;
     }
     if has_non_ws(src_chars, pos, src_chars.len()) {
-        return Ok(None);
+        return true;
     }
 
     pos = 0;
-    for &t_span in &tgt_spans {
+    for &t_span in tgt_spans {
         let Some((start, end)) = t_span else {
             continue;
         };
         if has_non_ws(tgt_chars, pos, start) {
-            return Ok(None);
+            return true;
         }
         pos = end;
     }
-    if has_non_ws(tgt_chars, pos, tgt_chars.len()) {
-        return Ok(None);
-    }
+    has_non_ws(tgt_chars, pos, tgt_chars.len())
+}
 
-    let n = alignments.len();
+fn build_aligned_regions(
+    src_len: usize,
+    tgt_len: usize,
+    src_spans: &[SpanBounds],
+    tgt_spans: &[Option<SpanBounds>],
+) -> Vec<(usize, usize, usize, usize)> {
+    let n = src_spans.len();
     let mut s_bounds = Vec::with_capacity(n + 1);
     s_bounds.push(0usize);
     for span in src_spans.iter().skip(1) {
         s_bounds.push(span.0);
     }
-    s_bounds.push(src_chars.len());
+    s_bounds.push(src_len);
 
     let mut t_bounds = vec![0usize; n + 1];
-    t_bounds[n] = tgt_chars.len();
+    t_bounds[n] = tgt_len;
     for i in (1..n).rev() {
         t_bounds[i] = match tgt_spans[i] {
             Some((start, _)) => start,
@@ -381,10 +401,26 @@ fn alignment_region_pairs(
         };
     }
 
-    let out = (0..n)
+    (0..n)
         .map(|i| (s_bounds[i], s_bounds[i + 1], t_bounds[i], t_bounds[i + 1]))
-        .collect();
-    Ok(Some(out))
+        .collect()
+}
+
+fn alignment_region_pairs(
+    src_chars: &[char],
+    tgt_chars: &[char],
+    alignments: &[AlignmentItem],
+) -> Result<Option<Vec<(usize, usize, usize, usize)>>, SegError> {
+    let (src_spans, tgt_spans) = alignment_spans(src_chars, tgt_chars, alignments)?;
+    if spans_leave_gaps(src_chars, tgt_chars, &src_spans, &tgt_spans) {
+        return Ok(None);
+    }
+    Ok(Some(build_aligned_regions(
+        src_chars.len(),
+        tgt_chars.len(),
+        &src_spans,
+        &tgt_spans,
+    )))
 }
 
 fn drop_empty_pairs(
@@ -613,6 +649,63 @@ fn validate_pairs(src_len: usize, tgt_len: usize, pairs: &[SegmentPair], limit: 
     check_partition(&t_bounds, tgt_len, "target");
 }
 
+fn finish_pairs(
+    src_chars: &[char],
+    tgt_chars: &[char],
+    pairs: Vec<RawPair>,
+    limit: usize,
+) -> Vec<SegmentPair> {
+    let mut merged: Vec<RawPair> = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        if let Some(prev) = merged.last_mut()
+            && prev.status == PairStatus::Ready
+            && pair.status == PairStatus::Ready
+            && !prev.hard_cut
+            && !pair.hard_cut
+        {
+            let (s_a, _) = segment_core_chars(src_chars, prev.s_start, prev.s_end);
+            let (_, s_b) = segment_core_chars(src_chars, pair.s_start, pair.s_end);
+            let (t_a, _) = segment_core_chars(tgt_chars, prev.t_start, prev.t_end);
+            let (_, t_b) = segment_core_chars(tgt_chars, pair.t_start, pair.t_end);
+            if s_b - s_a <= limit && t_b - t_a <= limit {
+                prev.s_end = pair.s_end;
+                prev.t_end = pair.t_end;
+                continue;
+            }
+        }
+        merged.push(pair);
+    }
+
+    let result: Vec<SegmentPair> = merged
+        .into_iter()
+        .enumerate()
+        .map(|(index, p)| {
+            let (s_cs, s_ce) = segment_core_chars(src_chars, p.s_start, p.s_end);
+            let (t_cs, t_ce) = segment_core_chars(tgt_chars, p.t_start, p.t_end);
+            SegmentPair {
+                index,
+                status: p.status,
+                hard_cut: p.hard_cut,
+                source: Region {
+                    start: p.s_start,
+                    end: p.s_end,
+                    core_start: s_cs,
+                    core_end: s_ce,
+                },
+                target: Region {
+                    start: p.t_start,
+                    end: p.t_end,
+                    core_start: t_cs,
+                    core_end: t_ce,
+                },
+            }
+        })
+        .collect();
+
+    validate_pairs(src_chars.len(), tgt_chars.len(), &result, limit);
+    result
+}
+
 pub fn pair_segments(
     source: &str,
     target: &str,
@@ -680,55 +773,224 @@ pub fn pair_chars(
         }
     }
 
-    let mut merged: Vec<RawPair> = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        if let Some(prev) = merged.last_mut()
-            && prev.status == PairStatus::Ready
-            && pair.status == PairStatus::Ready
-            && !prev.hard_cut
-            && !pair.hard_cut
-        {
-            let (s_a, _) = segment_core_chars(src_chars, prev.s_start, prev.s_end);
-            let (_, s_b) = segment_core_chars(src_chars, pair.s_start, pair.s_end);
-            let (t_a, _) = segment_core_chars(tgt_chars, prev.t_start, prev.t_end);
-            let (_, t_b) = segment_core_chars(tgt_chars, pair.t_start, pair.t_end);
-            if s_b - s_a <= limit && t_b - t_a <= limit {
-                prev.s_end = pair.s_end;
-                prev.t_end = pair.t_end;
-                continue;
+    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GapItemKind {
+    Aligned,
+    Gap,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GapItem {
+    kind: GapItemKind,
+    s: Option<SpanBounds>,
+    t: Option<SpanBounds>,
+}
+
+#[inline]
+fn gap_extent(chars: &[char], start: usize, end: usize) -> Option<SpanBounds> {
+    has_non_ws(chars, start, end).then(|| segment_core_chars(chars, start, end))
+}
+
+fn gap_items(
+    src_chars: &[char],
+    tgt_chars: &[char],
+    src_spans: &[SpanBounds],
+    tgt_spans: &[Option<SpanBounds>],
+) -> Vec<GapItem> {
+    let n = src_spans.len();
+    let mut items: Vec<GapItem> = Vec::new();
+    let source_gap = |k: usize| -> Option<SpanBounds> {
+        let from = if k > 0 { src_spans[k - 1].1 } else { 0 };
+        let to = if k < n { src_spans[k].0 } else { src_chars.len() };
+        gap_extent(src_chars, from, to)
+    };
+    let anchors: Vec<usize> = tgt_spans
+        .iter()
+        .enumerate()
+        .filter_map(|(i, span)| span.map(|_| i))
+        .collect();
+
+    let mut prev: Option<usize> = None;
+    for b in anchors.into_iter().chain(std::iter::once(n)) {
+        let t_from = match prev {
+            Some(p) => tgt_spans[p].expect("anchor has target").1,
+            None => 0,
+        };
+        let t_to = if b < n {
+            tgt_spans[b].expect("anchor has target").0
+        } else {
+            tgt_chars.len()
+        };
+        let t_gap = gap_extent(tgt_chars, t_from, t_to);
+        let slot_start = prev.map_or(0, |p| p + 1);
+        let null_targets = b - slot_start;
+        let source_gaps: Vec<usize> = (slot_start..=b)
+            .filter(|&k| source_gap(k).is_some())
+            .collect();
+
+        if t_gap.is_none() {
+            for k in slot_start..=b {
+                if let Some(gap) = source_gap(k) {
+                    items.push(GapItem {
+                        kind: GapItemKind::Gap,
+                        s: Some(gap),
+                        t: None,
+                    });
+                }
+                if k < b {
+                    items.push(GapItem {
+                        kind: GapItemKind::Aligned,
+                        s: Some(src_spans[k]),
+                        t: None,
+                    });
+                }
             }
+        } else if null_targets == 0 && source_gaps.len() <= 1 {
+            let s_ext = source_gaps.first().and_then(|&k| source_gap(k));
+            items.push(GapItem {
+                kind: GapItemKind::Gap,
+                s: s_ext,
+                t: t_gap,
+            });
+        } else {
+            let s_from = match prev {
+                Some(p) => src_spans[p].1,
+                None => 0,
+            };
+            let s_to = if b < n { src_spans[b].0 } else { src_chars.len() };
+            items.push(GapItem {
+                kind: GapItemKind::Gap,
+                s: gap_extent(src_chars, s_from, s_to),
+                t: t_gap,
+            });
         }
-        merged.push(pair);
+
+        if b < n {
+            items.push(GapItem {
+                kind: GapItemKind::Aligned,
+                s: Some(src_spans[b]),
+                t: tgt_spans[b],
+            });
+        }
+        prev = Some(b);
+    }
+    items
+}
+
+/// Gap-tolerant bilingual pairing (`manuscript-v5` Web & Windows contract).
+///
+/// Without explicit alignments, or when alignments cover every non-WS scalar,
+/// returns `(pair_segments(...), SEGMENTATION_VERSION)`. When alignments leave
+/// uncovered text, preserves aligned regions and turns uncovered stretches into
+/// gap regions labeled `GAP_SEGMENTATION_VERSION` (`needs_manual_split`,
+/// `untranslated`, or `unpaired_target`; never `ready`).
+pub fn pair_segments_with_gaps(
+    source: &str,
+    target: &str,
+    limit: usize,
+    alignments: Option<&[AlignmentItem]>,
+) -> Result<(Vec<SegmentPair>, &'static str), SegError> {
+    let src_chars: Vec<char> = source.chars().collect();
+    let tgt_chars: Vec<char> = target.chars().collect();
+    pair_chars_with_gaps(&src_chars, &tgt_chars, limit, alignments)
+}
+
+pub fn pair_chars_with_gaps(
+    src_chars: &[char],
+    tgt_chars: &[char],
+    limit: usize,
+    alignments: Option<&[AlignmentItem]>,
+) -> Result<(Vec<SegmentPair>, &'static str), SegError> {
+    if limit == 0 {
+        return Err(SegError("limit must be positive".to_string()));
+    }
+    let non_empty_alignments = alignments.filter(|a| !a.is_empty());
+    let Some(a) = non_empty_alignments else {
+        return Ok((
+            pair_chars(src_chars, tgt_chars, limit, None)?,
+            SEGMENTATION_VERSION,
+        ));
+    };
+    if !has_non_ws(src_chars, 0, src_chars.len()) && !has_non_ws(tgt_chars, 0, tgt_chars.len()) {
+        let _ = alignment_spans(src_chars, tgt_chars, a)?;
+        return Ok((Vec::new(), SEGMENTATION_VERSION));
     }
 
-    let result: Vec<SegmentPair> = merged
-        .into_iter()
-        .enumerate()
-        .map(|(index, p)| {
-            let (s_cs, s_ce) = segment_core_chars(src_chars, p.s_start, p.s_end);
-            let (t_cs, t_ce) = segment_core_chars(tgt_chars, p.t_start, p.t_end);
-            SegmentPair {
-                index,
-                status: p.status,
-                hard_cut: p.hard_cut,
-                source: Region {
-                    start: p.s_start,
-                    end: p.s_end,
-                    core_start: s_cs,
-                    core_end: s_ce,
-                },
-                target: Region {
-                    start: p.t_start,
-                    end: p.t_end,
-                    core_start: t_cs,
-                    core_end: t_ce,
-                },
-            }
+    let (src_spans, tgt_spans) = alignment_spans(src_chars, tgt_chars, a)?;
+    if !spans_leave_gaps(src_chars, tgt_chars, &src_spans, &tgt_spans) {
+        let regions = build_aligned_regions(src_chars.len(), tgt_chars.len(), &src_spans, &tgt_spans);
+        let mut pairs: Vec<RawPair> = Vec::new();
+        for r in drop_empty_pairs(src_chars, tgt_chars, &regions) {
+            pairs.extend(classify_region_pair(src_chars, tgt_chars, r, limit, true));
+        }
+        return Ok((
+            finish_pairs(src_chars, tgt_chars, pairs, limit),
+            SEGMENTATION_VERSION,
+        ));
+    }
+
+    let items = gap_items(src_chars, tgt_chars, &src_spans, &tgt_spans);
+    let m = items.len();
+    let build_bounds = |extract: fn(&GapItem) -> Option<SpanBounds>, length: usize| -> Vec<usize> {
+        let mut out = vec![0usize; m + 1];
+        out[m] = length;
+        for i in (1..m).rev() {
+            out[i] = match extract(&items[i]) {
+                Some((start, _)) => start,
+                None => out[i + 1],
+            };
+        }
+        out
+    };
+    let s_b = build_bounds(|it| it.s, src_chars.len());
+    let t_b = build_bounds(|it| it.t, tgt_chars.len());
+
+    let kept: Vec<(GapItemKind, (usize, usize, usize, usize))> = (0..m)
+        .map(|i| (items[i].kind, (s_b[i], s_b[i + 1], t_b[i], t_b[i + 1])))
+        .filter(|&(_, r)| {
+            core_len(src_chars, r.0, r.1) > 0 || core_len(tgt_chars, r.2, r.3) > 0
         })
         .collect();
 
-    validate_pairs(src_chars.len(), tgt_chars.len(), &result, limit);
-    Ok(result)
+    let mut pairs: Vec<RawPair> = Vec::new();
+    for (k, &(kind, r)) in kept.iter().enumerate() {
+        let last = k + 1 >= kept.len();
+        let region = (
+            if k == 0 { 0 } else { r.0 },
+            if last { src_chars.len() } else { kept[k + 1].1.0 },
+            if k == 0 { 0 } else { r.2 },
+            if last { tgt_chars.len() } else { kept[k + 1].1.2 },
+        );
+        if kind == GapItemKind::Aligned {
+            pairs.extend(classify_region_pair(src_chars, tgt_chars, region, limit, true));
+            continue;
+        }
+        let s_len = core_len(src_chars, region.0, region.1);
+        let t_len = core_len(tgt_chars, region.2, region.3);
+        let status = if s_len > 0 && t_len > 0 {
+            PairStatus::NeedsManualSplit
+        } else if s_len > 0 {
+            PairStatus::Untranslated
+        } else {
+            PairStatus::UnpairedTarget
+        };
+        pairs.push(RawPair {
+            status,
+            hard_cut: false,
+            s_start: region.0,
+            s_end: region.1,
+            t_start: region.2,
+            t_end: region.3,
+        });
+    }
+
+    Ok((
+        finish_pairs(src_chars, tgt_chars, pairs, limit),
+        GAP_SEGMENTATION_VERSION,
+    ))
 }
 
 #[cfg(test)]

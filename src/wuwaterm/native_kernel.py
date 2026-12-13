@@ -1,8 +1,8 @@
 """Optional native Rust text-kernel loader with transparent pure-Python fallback.
 
 This module provides a single pure-algorithm entry point for ``text_spans``,
-``segmentation-v1``, Unicode scalar <-> UTF-16 coordinate conversion, and
-multi-pattern Aho-Corasick term scanning.
+``segmentation-v1`` / ``segmentation-v1-gaps``, Unicode scalar <-> UTF-16
+coordinate conversion, and multi-pattern Aho-Corasick term scanning.
 
 If the optional compiled PyO3 extension ``_wuwaterm_text_kernel`` (built from
 ``crates/wuwaterm-text-kernel-py``) is installed and not disabled via
@@ -20,14 +20,21 @@ The pure-Python Aho-Corasick fallback is the shared
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Literal
+from collections.abc import Callable, Mapping, Sequence
+from typing import Literal, cast
 
+from . import native_gate as _native_gate
 from . import segmentation as _py_segmentation
 from . import text_spans as _py_text_spans
-from .segmentation import Region, SEGMENT_LIMIT, Segment, SegmentPair
+from .segmentation import (
+    GAP_SEGMENTATION_VERSION as GAP_SEGMENTATION_VERSION,
+    Region,
+    SEGMENTATION_VERSION as SEGMENTATION_VERSION,
+    SEGMENT_LIMIT,
+    Segment,
+    SegmentPair,
+)
 from .term_matching import AhoCorasickAutomaton
-from . import native_gate as _native_gate
 
 # Re-exported for the existing adapter API.
 _DIGIT_PARITY_PROBES = _native_gate.DIGIT_PARITY_PROBES
@@ -45,14 +52,13 @@ reset_native_kernel_cache = _native_gate.reset_native_kernel_cache
 BackendName = Literal["native", "python"]
 
 
-
 def scalar_to_utf16(text: str, scalar: int, *, prefer_native: bool = True) -> int:
     """Convert a Unicode scalar offset in ``text`` to a UTF-16 code-unit offset."""
     if scalar < 0:
         raise ValueError("scalar offset must be non-negative")
     mod = _load_native_module() if prefer_native else None
     if mod is not None:
-        return int(mod.scalar_to_utf16(text, scalar))
+        return cast(int, mod.scalar_to_utf16(text, scalar))
     if text.isascii():
         return min(scalar, len(text))
     u16 = 0
@@ -67,7 +73,7 @@ def utf16_to_scalar(text: str, utf16: int, *, prefer_native: bool = True) -> int
         raise ValueError("utf16 offset must be non-negative")
     mod = _load_native_module() if prefer_native else None
     if mod is not None:
-        return int(mod.utf16_to_scalar(text, utf16))
+        return cast(int, mod.utf16_to_scalar(text, utf16))
     if text.isascii():
         return min(utf16, len(text))
     u16_pos = 0
@@ -92,8 +98,7 @@ def segment_core(
     """Core of ``[start, end)`` with spec whitespace trimmed."""
     mod = _load_native_module() if prefer_native else None
     if mod is not None:
-        a, b = mod.segment_core(text, start, end)
-        return int(a), int(b)
+        return cast(tuple[int, int], mod.segment_core(text, start, end))
     return _py_text_spans.segment_core(text, start, end)
 
 
@@ -101,7 +106,7 @@ def paragraph_ranges(text: str, *, prefer_native: bool = True) -> list[tuple[int
     """Paragraph regions; empty when ``text`` has no non-WS scalar."""
     mod = _load_native_module() if prefer_native else None
     if mod is not None:
-        return [(int(a), int(b)) for a, b in mod.paragraph_ranges(text)]
+        return cast(list[tuple[int, int]], mod.paragraph_ranges(text))
     return _py_text_spans.paragraph_ranges(text)
 
 
@@ -109,7 +114,7 @@ def sentence_ranges(text: str, *, prefer_native: bool = True) -> list[tuple[int,
     """V1 sentence ranges splitting on terminators and newlines."""
     mod = _load_native_module() if prefer_native else None
     if mod is not None:
-        return [(int(a), int(b)) for a, b in mod.sentence_ranges(text)]
+        return cast(list[tuple[int, int]], mod.sentence_ranges(text))
     return _py_text_spans.sentence_ranges(text)
 
 
@@ -119,7 +124,7 @@ def sentence_ranges_v2(
     """V2 sentence ranges (segmentation-v1 contract: preserves decimal dots)."""
     mod = _load_digit_safe_native_module(prefer_native=prefer_native)
     if mod is not None:
-        return [(int(a), int(b)) for a, b in mod.sentence_ranges_v2(text)]
+        return cast(list[tuple[int, int]], mod.sentence_ranges_v2(text))
     return _py_text_spans.sentence_ranges_v2(text)
 
 
@@ -129,7 +134,7 @@ def review_sentence_ranges_v2(
     """Review-v2 sentence ranges (also keeps list markers attached)."""
     mod = _load_digit_safe_native_module(prefer_native=prefer_native)
     if mod is not None:
-        return [(int(a), int(b)) for a, b in mod.review_sentence_ranges_v2(text)]
+        return cast(list[tuple[int, int]], mod.review_sentence_ranges_v2(text))
     return _py_text_spans.review_sentence_ranges_v2(text)
 
 
@@ -141,11 +146,21 @@ def segment_text(
         raise ValueError("limit must be positive")
     mod = _load_digit_safe_native_module(prefer_native=prefer_native)
     if mod is not None:
-        return [
-            Segment(int(s), int(e), int(cs), int(ce), bool(hc))
-            for s, e, cs, ce, hc in mod.segment_text(text, limit)
-        ]
+        return [Segment(*row) for row in mod.segment_text(text, limit)]
     return _py_segmentation.segment_text(text, limit)
+
+
+def _materialize_pairs(rows: Sequence[tuple[int, str, bool, tuple[int, int, int, int], tuple[int, int, int, int]]]) -> list[SegmentPair]:
+    return [
+        SegmentPair(
+            index=idx,
+            status=status,
+            hard_cut=hard_cut,
+            source=Region(*src),
+            target=Region(*tgt),
+        )
+        for idx, status, hard_cut, src, tgt in rows
+    ]
 
 
 def pair_segments(
@@ -161,18 +176,27 @@ def pair_segments(
         raise ValueError("limit must be positive")
     mod = _load_digit_safe_native_module(prefer_native=prefer_native)
     if mod is not None:
-        rows = mod.pair_segments(source, target, limit, alignments)
-        return [
-            SegmentPair(
-                index=int(idx),
-                status=str(status),
-                hard_cut=bool(hard_cut),
-                source=Region(int(src[0]), int(src[1]), int(src[2]), int(src[3])),
-                target=Region(int(tgt[0]), int(tgt[1]), int(tgt[2]), int(tgt[3])),
-            )
-            for idx, status, hard_cut, src, tgt in rows
-        ]
+        return _materialize_pairs(mod.pair_segments(source, target, limit, alignments))
     return _py_segmentation.pair_segments(source, target, limit, alignments)
+
+
+def pair_segments_with_gaps(
+    source: str,
+    target: str,
+    limit: int = SEGMENT_LIMIT,
+    alignments: Sequence[Mapping[str, object]] | None = None,
+    *,
+    prefer_native: bool = True,
+) -> tuple[list[SegmentPair], str]:
+    """Gap-tolerant bilingual pairing returning ``(pairs, version)``."""
+    if isinstance(limit, bool) or limit <= 0:
+        raise ValueError("limit must be positive")
+    mod = _load_digit_safe_native_module(prefer_native=prefer_native)
+    native_fn = getattr(mod, "pair_segments_with_gaps", None) if mod is not None else None
+    if native_fn is not None:
+        rows, version = native_fn(source, target, limit, alignments)
+        return _materialize_pairs(rows), str(version)
+    return _py_segmentation.pair_segments_with_gaps(source, target, limit, alignments)
 
 
 # ---------------------------------------------------------------------------
@@ -255,10 +279,15 @@ class TermScanner:
         mod = _load_native_module() if prefer_native else None
         if mod is not None:
             self._backend: BackendName = "native"
-            self._impl: object = mod.TermAutomaton(self._surfaces)
+            impl: object = mod.TermAutomaton(self._surfaces)
         else:
             self._backend = "python"
-            self._impl = _PyTermAutomaton(self._surfaces)
+            impl = _PyTermAutomaton(self._surfaces)
+        self._impl: object = impl
+        self._find_all: Callable[[str], list[tuple[int, int, int]]] = getattr(impl, "find_all")
+        self._scan_and_select: Callable[[str], list[tuple[int, int, int]]] = getattr(
+            impl, "scan_and_select"
+        )
 
     @property
     def backend(self) -> BackendName:
@@ -274,8 +303,8 @@ class TermScanner:
 
     def find_all(self, text: str) -> list[tuple[int, int, int]]:
         """Return every exact overlapping occurrence as ``(start, end, order)``."""
-        return list(getattr(self._impl, "find_all")(text))
+        return self._find_all(text)
 
     def scan_and_select(self, text: str) -> list[tuple[int, int, int]]:
         """Return globally selected longest non-overlapping ``(start, end, order)`` spans."""
-        return list(getattr(self._impl, "scan_and_select")(text))
+        return self._scan_and_select(text)

@@ -1,22 +1,37 @@
-//! Python-compatible term gating over the Aho-Corasick scanner.
+//! Python-compatible term gating over the Aho-Corasick scanner and FST CJK lexicon.
 //!
-//! Ports `wuwaterm.term_matching`'s exact / NFKC / plural admission gates and
-//! `wuwaterm.cjk_span`'s pinned-lexicon boundary rules. The lexicon and policy
-//! sets are data supplied by the Python runtime; this module never imports a
-//! segmenter.
+//! Ports `wuwaterm.term_matching`'s exact / NFKC / plural admission gates,
+//! `wuwaterm.cjk_span`'s pinned-lexicon boundary rules, and `wuwaterm.review`'s
+//! source-side mention collection. The lexicon and policy sets are data supplied
+//! by the Python runtime; this module never imports a segmenter.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::aho_corasick::{AhoCorasick, TermPattern};
+use fst::{Set as FstSet, SetBuilder};
+
+use crate::aho_corasick::{CompactAhoCorasick, select_non_overlapping};
+use crate::text_spans::{count_utf8_scalars, scalar_span_to_utf8, scalar_to_utf8};
 
 pub const KIND_EXACT: u8 = 0;
 pub const KIND_NFKC: u8 = 1;
 pub const KIND_PLURAL: u8 = 2;
 
+/// Review-side AC pattern kind IDs matching `wuwaterm.review` (`_REVIEW_AC_*`).
+/// Note that plural (1) and NFKC (2) are swapped relative to `term_matching`'s
+/// `KIND_NFKC` (1) / `KIND_PLURAL` (2).
+pub const REVIEW_KIND_EXACT: u8 = 0;
+pub const REVIEW_KIND_PLURAL: u8 = 1;
+pub const REVIEW_KIND_NFKC: u8 = 2;
+
 pub const MENTION_ORDINARY: u8 = 0;
 pub const MENTION_NAME: u8 = 1;
 pub const MENTION_AMBIGUOUS: u8 = 2;
+
+pub const ONE_CHAR_NOT_SINGLE: u8 = 0;
+pub const ONE_CHAR_RESONATOR_CJK: u8 = 1;
+pub const ONE_CHAR_REJECT: u8 = 2;
 
 pub const MAX_WORD_LEN: usize = 8;
 
@@ -34,101 +49,68 @@ pub struct GatePattern {
     pub gate_text: String,
 }
 
-/// Character trie over the pinned CJK words: prefix walks replace repeated
-/// string hashing for the 2..8-scalar window scans.
-#[derive(Debug, Clone, Default)]
-struct TrieNode {
-    children: Vec<(char, u32)>,
-    terminal: bool,
+/// One emitted review-index pattern plus precomputed single-char eligibility mode.
+#[derive(Debug, Clone)]
+pub struct ReviewPattern {
+    pub matched_surface: String,
+    pub kind: u8,
+    pub order: usize,
+    pub canonical_surface: String,
+    pub one_char_mode: u8,
 }
 
-#[derive(Debug, Clone, Default)]
-struct WordTrie {
-    nodes: Vec<TrieNode>,
-}
-
-struct TrieWalk<'t, 'c> {
-    trie: &'t WordTrie,
-    chars: &'c [char],
-    pos: usize,
-    node: u32,
-    max: usize,
-}
-
-impl Iterator for TrieWalk<'_, '_> {
-    type Item = (usize, bool);
-
-    fn next(&mut self) -> Option<(usize, bool)> {
-        if self.pos >= self.chars.len() || self.pos >= self.max {
-            return None;
-        }
-        let node = &self.trie.nodes[self.node as usize];
-        let child = node
-            .children
-            .binary_search_by_key(&self.chars[self.pos], |&(ch, _)| ch)
-            .ok()
-            .map(|idx| node.children[idx].1)?;
-        self.node = child;
-        self.pos += 1;
-        Some((self.pos, self.trie.nodes[child as usize].terminal))
+fn build_fst_set<'a>(mut words: Vec<&'a str>) -> FstSet<Vec<u8>> {
+    words.retain(|w| !w.is_empty());
+    words.sort_unstable();
+    words.dedup();
+    let mut builder = SetBuilder::memory();
+    for word in words {
+        builder
+            .insert(word.as_bytes())
+            .expect("sorted deduplicated UTF-8 keys must insert into memory FST");
     }
+    builder.into_set()
 }
 
-impl WordTrie {
-    fn build<I: IntoIterator<Item = String>>(words: I) -> Self {
-        let mut trie = Self {
-            nodes: vec![TrieNode::default()],
-        };
-        for word in words {
-            let mut cur = 0usize;
-            for ch in word.chars() {
-                let next = trie.nodes[cur]
-                    .children
-                    .binary_search_by_key(&ch, |&(c, _)| c)
-                    .ok()
-                    .map(|idx| trie.nodes[cur].children[idx].1 as usize);
-                let idx = match next {
-                    Some(idx) => idx,
-                    None => {
-                        let idx = trie.nodes.len();
-                        let pos = trie.nodes[cur]
-                            .children
-                            .partition_point(|&(c, _)| c < ch);
-                        trie.nodes[cur].children.insert(pos, (ch, idx as u32));
-                        trie.nodes.push(TrieNode::default());
-                        idx
-                    }
-                };
-                cur = idx;
-            }
-            trie.nodes[cur].terminal = true;
+/// Step forward from the start of `slice` through `set`'s raw FST up to
+/// `max_chars` Unicode scalars, invoking `on_final(char_len)` at each terminal
+/// state and returning `true` on the first match accepted by `on_final`.
+#[inline]
+fn walk_fst_chars<F>(set: &FstSet<Vec<u8>>, slice: &str, max_chars: usize, mut on_final: F) -> bool
+where
+    F: FnMut(usize) -> bool,
+{
+    let fst = set.as_fst();
+    let mut node = fst.root();
+    let bytes = slice.as_bytes();
+    let mut byte_pos = 0usize;
+    let mut char_len = 0usize;
+    for ch in slice.chars() {
+        if char_len >= max_chars {
+            break;
         }
-        trie
-    }
-
-    fn walk<'t, 'c>(&'t self, chars: &'c [char], max: usize) -> TrieWalk<'t, 'c> {
-        TrieWalk {
-            trie: self,
-            chars,
-            pos: 0,
-            node: 0,
-            max,
+        let next_byte = byte_pos + ch.len_utf8();
+        for &b in &bytes[byte_pos..next_byte] {
+            let Some(trans_idx) = node.find_input(b) else {
+                return false;
+            };
+            node = fst.node(node.transition_addr(trans_idx));
+        }
+        byte_pos = next_byte;
+        char_len += 1;
+        if node.is_final() && on_final(char_len) {
+            return true;
         }
     }
-
-    fn contains(&self, chars: &[char]) -> bool {
-        self.walk(chars, chars.len())
-            .last()
-            .is_some_and(|(length, terminal)| terminal && length == chars.len())
-    }
+    false
 }
 
-/// Pinned CJK word lexicon and the small grammar sets that qualify it.
+/// Pinned CJK word lexicon backed by a single immutable `fst::Set<Vec<u8>>`
+/// plus the small grammar sets that qualify it.
 #[derive(Debug, Clone)]
 pub struct Lexicon {
-    words: WordTrie,
-    single_name_compounds: WordTrie,
-    word_count: usize,
+    words: FstSet<Vec<u8>>,
+    single_name_compounds: FstSet<Vec<u8>>,
     everyday_standalone: HashSet<char>,
     honorifics: Vec<String>,
     particles: HashSet<char>,
@@ -144,11 +126,55 @@ impl Lexicon {
         particles: Vec<String>,
         name_followers: Vec<String>,
     ) -> Self {
-        let word_count = words.len();
+        let word_refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        let compound_refs: Vec<&str> = single_name_compounds.iter().map(String::as_str).collect();
+        Self::from_slices(
+            word_refs,
+            compound_refs,
+            everyday_standalone,
+            honorifics,
+            particles,
+            name_followers,
+        )
+    }
+
+    /// Build directly from newline-delimited lexicon text without materializing
+    /// tens of thousands of owned `String`s across FFI.
+    pub fn from_words_text(
+        words_text: &str,
+        single_name_compounds: Vec<String>,
+        everyday_standalone: Vec<String>,
+        honorifics: Vec<String>,
+        particles: Vec<String>,
+        name_followers: Vec<String>,
+    ) -> Self {
+        let word_refs: Vec<&str> = words_text
+            .lines()
+            .map(|line| line.trim_end_matches('\r'))
+            .filter(|line| !line.is_empty())
+            .collect();
+        let compound_refs: Vec<&str> = single_name_compounds.iter().map(String::as_str).collect();
+        Self::from_slices(
+            word_refs,
+            compound_refs,
+            everyday_standalone,
+            honorifics,
+            particles,
+            name_followers,
+        )
+    }
+
+    fn from_slices(
+        words: Vec<&str>,
+        single_name_compounds: Vec<&str>,
+        everyday_standalone: Vec<String>,
+        honorifics: Vec<String>,
+        particles: Vec<String>,
+        name_followers: Vec<String>,
+    ) -> Self {
         Self {
-            words: WordTrie::build(words),
-            single_name_compounds: WordTrie::build(single_name_compounds),
-            word_count,
+            words: build_fst_set(words),
+            single_name_compounds: build_fst_set(single_name_compounds),
             everyday_standalone: everyday_standalone
                 .into_iter()
                 .filter_map(|s| s.chars().next())
@@ -163,12 +189,30 @@ impl Lexicon {
     }
 
     pub fn word_count(&self) -> usize {
-        self.word_count
+        self.words.len()
     }
 
+    pub fn fst_bytes(&self) -> usize {
+        self.words.as_fst().size()
+    }
+
+    #[inline]
     pub fn contains_word(&self, word: &str) -> bool {
-        let chars: Vec<char> = word.chars().collect();
-        self.words.contains(&chars)
+        !word.is_empty() && self.words.contains(word.as_bytes())
+    }
+
+    #[inline]
+    fn starts_with_honorific(&self, right: &str) -> bool {
+        self.honorifics
+            .iter()
+            .any(|candidate| right.starts_with(candidate.as_str()))
+    }
+
+    #[inline]
+    fn starts_with_name_follower(&self, right: &str) -> bool {
+        self.name_followers
+            .iter()
+            .any(|candidate| right.starts_with(candidate.as_str()))
     }
 }
 
@@ -197,6 +241,7 @@ pub struct SelectedSpan {
     pub source: String,
 }
 
+#[inline]
 fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
     ranges
         .binary_search_by(|&(lo, hi)| {
@@ -217,25 +262,36 @@ fn is_cjk(ch: char) -> bool {
 }
 
 #[inline]
-fn is_ascii_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric()
+fn ascii_alnum_edges(s: &str) -> (bool, bool) {
+    let bytes = s.as_bytes();
+    match (bytes.first(), bytes.last()) {
+        (Some(&first), Some(&last)) => (first.is_ascii_alphanumeric(), last.is_ascii_alphanumeric()),
+        _ => (false, false),
+    }
 }
 
-fn starts_with_any(chars: &[char], pos: usize, candidates: &[String]) -> bool {
-    candidates.iter().any(|candidate| {
-        let mut expected = candidate.chars();
-        let mut actual = chars[pos..].iter().copied();
-        loop {
-            match (expected.next(), actual.next()) {
-                (None, _) => return true,
-                (Some(want), Some(got)) if want == got => continue,
-                _ => return false,
-            }
-        }
-    })
+#[inline]
+fn ascii_boundaries_ok_edges(
+    text: &str,
+    start_byte: usize,
+    end_byte: usize,
+    first_is_ascii_alnum: bool,
+    last_is_ascii_alnum: bool,
+) -> bool {
+    let bytes = text.as_bytes();
+    if first_is_ascii_alnum && start_byte > 0 && bytes[start_byte - 1].is_ascii_alphanumeric() {
+        return false;
+    }
+    if last_is_ascii_alnum && end_byte < bytes.len() && bytes[end_byte].is_ascii_alphanumeric() {
+        return false;
+    }
+    true
 }
 
-/// Standalone gate helpers shared by `cjk_span` and the matcher.
+/// Standalone gate helpers shared by `cjk_span`, `GatedMatcher`, and `ReviewScanner`.
+///
+/// Every predicate operates directly on UTF-8 `&str` windows without collecting
+/// the document into `Vec<char>`.
 pub struct Gates<'a> {
     pub resources: &'a GateResources,
 }
@@ -252,216 +308,382 @@ impl<'a> Gates<'a> {
 
     #[inline]
     pub fn is_latin_word_char(&self, ch: char) -> bool {
-        is_ascii_word_char(ch)
+        ch.is_ascii_alphanumeric()
             || (ch.is_alphabetic() && in_ranges(&self.resources.latin_word_ranges, ch as u32))
     }
 
-    pub fn ascii_word_boundaries_ok(
+    #[inline]
+    fn has_latin_word_boundaries_bytes(
         &self,
-        text: &[char],
-        start: usize,
-        end: usize,
-        source: &str,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
     ) -> bool {
-        let mut chars = source.chars();
-        let Some(first) = chars.next() else {
-            return true;
+        if start_byte > 0 {
+            if let Some(prev) = text[..start_byte].chars().next_back() {
+                if self.is_latin_word_char(prev) {
+                    return false;
+                }
+            }
+        }
+        if end_byte < text.len() {
+            if let Some(next) = text[end_byte..].chars().next() {
+                if self.is_latin_word_char(next) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn single_character_name_context_ok_bytes(
+        &self,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
+    ) -> bool {
+        let prev = text[..start_byte].chars().next_back();
+        let right = &text[end_byte..];
+        let next = right.chars().next();
+        if prev == Some('·') || next == Some('·') {
+            return false;
+        }
+        if let Some(p) = prev {
+            if is_cjk(p) && !"和与让给由是用有".contains(p) {
+                return false;
+            }
+        }
+        match next {
+            None => true,
+            Some(n) => {
+                !is_cjk(n)
+                    || self.lexicon().starts_with_honorific(right)
+                    || self.lexicon().starts_with_name_follower(right)
+            }
+        }
+    }
+
+    fn single_character_compound_at_bytes(
+        &self,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
+    ) -> bool {
+        if !(start_byte < end_byte && end_byte <= text.len()) {
+            return false;
+        }
+        let mut span_chars = text[start_byte..end_byte].chars();
+        let Some(ch) = span_chars.next() else {
+            return false;
         };
-        let last = source.chars().next_back().unwrap_or(first);
-        if is_ascii_word_char(first) && start > 0 && is_ascii_word_char(text[start - 1]) {
-            return false;
-        }
-        if is_ascii_word_char(last) && end < text.len() && is_ascii_word_char(text[end]) {
-            return false;
-        }
-        true
-    }
-
-    pub fn has_latin_word_boundaries(&self, text: &[char], start: usize, end: usize) -> bool {
-        if start > 0 && self.is_latin_word_char(text[start - 1]) {
-            return false;
-        }
-        if end < text.len() && self.is_latin_word_char(text[end]) {
-            return false;
-        }
-        true
-    }
-
-    pub fn single_character_name_context_ok(
-        &self,
-        text: &[char],
-        start: usize,
-        end: usize,
-    ) -> bool {
-        if (start > 0 && text[start - 1] == '·') || (end < text.len() && text[end] == '·') {
-            return false;
-        }
-        if start > 0 && is_cjk(text[start - 1]) && !"和与让给由是用有".contains(text[start - 1])
-        {
-            return false;
-        }
-        end == text.len()
-            || !is_cjk(text[end])
-            || starts_with_any(text, end, &self.lexicon().honorifics)
-            || starts_with_any(text, end, &self.lexicon().name_followers)
-    }
-
-    pub fn single_character_compound_at(&self, text: &[char], start: usize, end: usize) -> bool {
-        if !(start < end && end <= text.len() && end - start == 1) {
-            return false;
-        }
-        if !is_cjk(text[start]) {
+        if span_chars.next().is_some() || !is_cjk(ch) {
             return false;
         }
         let lexicon = self.lexicon();
-        for lo in start.saturating_sub(MAX_WORD_LEN)..=start {
-            let hi_start = (lo + 2).max(end);
-            let hi_end = (lo + MAX_WORD_LEN).min(text.len());
-            if hi_start > hi_end {
-                continue;
-            }
-            for (length, terminal) in lexicon.words.walk(&text[lo..], MAX_WORD_LEN) {
-                if terminal && lo + length >= hi_start && lo + length <= hi_end {
-                    return true;
-                }
-            }
-            for (length, terminal) in lexicon.single_name_compounds.walk(&text[lo..], MAX_WORD_LEN)
+        let mut left_offsets = [0usize; MAX_WORD_LEN];
+        left_offsets[0] = start_byte;
+        let mut left_count = 1usize;
+        for (idx, _) in text[..start_byte]
+            .char_indices()
+            .rev()
+            .take(MAX_WORD_LEN - 1)
+        {
+            left_offsets[left_count] = idx;
+            left_count += 1;
+        }
+        for (d, &lo_byte) in left_offsets[..left_count].iter().enumerate() {
+            let min_len = (d + 1).max(2);
+            let slice = &text[lo_byte..];
+            if walk_fst_chars(&lexicon.words, slice, MAX_WORD_LEN, |len| len >= min_len)
+                || walk_fst_chars(&lexicon.single_name_compounds, slice, MAX_WORD_LEN, |len| {
+                    len >= min_len
+                })
             {
-                if terminal && lo + length >= hi_start && lo + length <= hi_end {
-                    return true;
-                }
+                return true;
             }
         }
         false
     }
 
-    pub fn span_inside_known_word(&self, text: &[char], start: usize, end: usize) -> bool {
-        if !(start < end && end <= text.len()) {
+    fn span_inside_known_word_bytes(
+        &self,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
+    ) -> bool {
+        if !(start_byte < end_byte && end_byte <= text.len()) {
+            return false;
+        }
+        let span_chars = count_utf8_scalars(&text.as_bytes()[start_byte..end_byte]);
+        if span_chars >= MAX_WORD_LEN {
             return false;
         }
         let lexicon = self.lexicon();
-        for left in start.saturating_sub(MAX_WORD_LEN - 1)..=start {
-            let right_max = (left + MAX_WORD_LEN).min(text.len());
-            if right_max < end {
-                continue;
-            }
-            for (length, terminal) in lexicon.words.walk(&text[left..], MAX_WORD_LEN) {
-                let right = left + length;
-                if terminal
-                    && right >= end
-                    && right <= right_max
-                    && (left < start || right > end)
-                {
-                    return true;
-                }
+        let max_left = MAX_WORD_LEN - span_chars;
+        let mut left_offsets = [0usize; MAX_WORD_LEN];
+        left_offsets[0] = start_byte;
+        let mut left_count = 1usize;
+        for (idx, _) in text[..start_byte].char_indices().rev().take(max_left) {
+            left_offsets[left_count] = idx;
+            left_count += 1;
+        }
+        for (d, &lo_byte) in left_offsets[..left_count].iter().enumerate() {
+            let min_len = if d == 0 {
+                span_chars + 1
+            } else {
+                d + span_chars
+            };
+            if walk_fst_chars(&lexicon.words, &text[lo_byte..], MAX_WORD_LEN, |len| {
+                len >= min_len
+            }) {
+                return true;
             }
         }
         false
     }
 
-    pub fn classify_single_character_mention(
+    fn classify_single_character_mention_bytes(
         &self,
-        text: &[char],
-        start: usize,
-        end: usize,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
     ) -> u8 {
-        if start >= end
-            || end - start != 1
-            || end > text.len()
-            || !is_cjk(text[start])
-            || (start > 0 && text[start - 1] == '·')
-            || (end < text.len() && text[end] == '·')
-        {
+        if !(start_byte < end_byte && end_byte <= text.len()) {
             return MENTION_ORDINARY;
         }
-        if self.single_character_compound_at(text, start, end) {
+        let mut span_chars = text[start_byte..end_byte].chars();
+        let Some(ch) = span_chars.next() else {
+            return MENTION_ORDINARY;
+        };
+        if span_chars.next().is_some() || !is_cjk(ch) {
+            return MENTION_ORDINARY;
+        }
+        let prev = text[..start_byte].chars().next_back();
+        let right = &text[end_byte..];
+        let next = right.chars().next();
+        if prev == Some('·') || next == Some('·') {
+            return MENTION_ORDINARY;
+        }
+        if self.single_character_compound_at_bytes(text, start_byte, end_byte) {
             return MENTION_ORDINARY;
         }
         let lexicon = self.lexicon();
-        if lexicon.everyday_standalone.contains(&text[start]) {
-            return if self.single_character_name_context_ok(text, start, end) {
+        if lexicon.everyday_standalone.contains(&ch) {
+            return if self.single_character_name_context_ok_bytes(text, start_byte, end_byte) {
                 MENTION_NAME
             } else {
                 MENTION_AMBIGUOUS
             };
         }
-        if end < text.len() && is_cjk(text[end]) {
-            let right_word = lexicon
-                .words
-                .walk(&text[end..], MAX_WORD_LEN)
-                .any(|(length, terminal)| terminal && length >= 2);
-            if self.single_character_name_context_ok(text, start, end)
-                || lexicon.particles.contains(&text[end])
-                || starts_with_any(text, end, &lexicon.honorifics)
-                || right_word
-            {
-                return MENTION_NAME;
+        if let Some(next_ch) = next {
+            if is_cjk(next_ch) {
+                if self.single_character_name_context_ok_bytes(text, start_byte, end_byte)
+                    || lexicon.particles.contains(&next_ch)
+                    || lexicon.starts_with_honorific(right)
+                    || walk_fst_chars(&lexicon.words, right, MAX_WORD_LEN, |len| len >= 2)
+                {
+                    return MENTION_NAME;
+                }
+                return MENTION_AMBIGUOUS;
             }
-            return MENTION_AMBIGUOUS;
         }
         MENTION_NAME
     }
 
-    pub fn single_character_name_mention_at(
+    fn crosses_cjk_word_boundary_bytes(
         &self,
-        text: &[char],
-        start: usize,
-        end: usize,
+        text: &str,
+        start_byte: usize,
+        end_byte: usize,
     ) -> bool {
-        self.classify_single_character_mention(text, start, end) == MENTION_NAME
-    }
-
-    pub fn crosses_cjk_word_boundary(&self, text: &[char], start: usize, end: usize) -> bool {
-        if end > text.len() || start >= end || end - start < 2 {
+        if !(start_byte < end_byte && end_byte <= text.len()) {
             return false;
         }
-        if !text[start..end].iter().all(|&ch| is_cjk(ch)) {
+        let mut span_chars = 0usize;
+        for ch in text[start_byte..end_byte].chars() {
+            if !is_cjk(ch) {
+                return false;
+            }
+            span_chars += 1;
+        }
+        if span_chars < 2 {
             return false;
         }
         let words = &self.lexicon().words;
-        let window_lo = start.saturating_sub(MAX_WORD_LEN);
-        let window_hi = (end + MAX_WORD_LEN).min(text.len());
+
+        // A word of length 2..=MAX_WORD_LEN crosses `start` iff it starts
+        // `d` chars before `start` (`1 <= d < MAX_WORD_LEN`) with length > d.
         let mut left = false;
-        let mut right = false;
-        for index in window_lo..end {
-            let limit = MAX_WORD_LEN.min(window_hi - index);
-            for (length, terminal) in words.walk(&text[index..], limit) {
-                if length < 2 || !terminal {
-                    continue;
-                }
-                let bound = index + length;
-                if index < start && start < bound {
-                    left = true;
-                }
-                if index < end && end < bound {
-                    right = true;
-                }
-                if left && right {
-                    return true;
-                }
+        for (i, (idx_byte, _)) in text[..start_byte]
+            .char_indices()
+            .rev()
+            .take(MAX_WORD_LEN - 1)
+            .enumerate()
+        {
+            let d = i + 1;
+            if walk_fst_chars(words, &text[idx_byte..], MAX_WORD_LEN, |len| len > d) {
+                left = true;
+                break;
+            }
+        }
+        if !left {
+            return false;
+        }
+
+        // A word crosses `end` iff it starts `r` chars before `end`
+        // (`1 <= r < MAX_WORD_LEN`) with length > r. Since `end >= start + 2`,
+        // `end - (MAX_WORD_LEN - 1) > start - MAX_WORD_LEN` always holds.
+        for (i, (idx_byte, _)) in text[..end_byte]
+            .char_indices()
+            .rev()
+            .take(MAX_WORD_LEN - 1)
+            .enumerate()
+        {
+            let r = i + 1;
+            if walk_fst_chars(words, &text[idx_byte..], MAX_WORD_LEN, |len| len > r) {
+                return true;
             }
         }
         false
     }
+
+    // Public Rust API: always takes Unicode scalar offsets so callers can never
+    // slice mid-character and trigger a UTF-8 boundary panic.
+
+    pub fn ascii_word_boundaries_ok(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        source: &str,
+    ) -> bool {
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        let (first_alnum, last_alnum) = ascii_alnum_edges(source);
+        ascii_boundaries_ok_edges(text, sb, eb, first_alnum, last_alnum)
+    }
+
+    pub fn has_latin_word_boundaries(&self, text: &str, start: usize, end: usize) -> bool {
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        self.has_latin_word_boundaries_bytes(text, sb, eb)
+    }
+
+    pub fn classify_single_character_mention(&self, text: &str, start: usize, end: usize) -> u8 {
+        if end <= start || end - start != 1 {
+            return MENTION_ORDINARY;
+        }
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return MENTION_ORDINARY;
+        };
+        self.classify_single_character_mention_bytes(text, sb, eb)
+    }
+
+    pub fn single_character_name_mention_at(&self, text: &str, start: usize, end: usize) -> bool {
+        self.classify_single_character_mention(text, start, end) == MENTION_NAME
+    }
+
+    pub fn single_character_name_context_ok(&self, text: &str, start: usize, end: usize) -> bool {
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        self.single_character_name_context_ok_bytes(text, sb, eb)
+    }
+
+    pub fn single_character_compound_at(&self, text: &str, start: usize, end: usize) -> bool {
+        if end <= start || end - start != 1 {
+            return false;
+        }
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        self.single_character_compound_at_bytes(text, sb, eb)
+    }
+
+    pub fn span_inside_known_word(&self, text: &str, start: usize, end: usize) -> bool {
+        if start >= end {
+            return false;
+        }
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        self.span_inside_known_word_bytes(text, sb, eb)
+    }
+
+    pub fn crosses_cjk_word_boundary(&self, text: &str, start: usize, end: usize) -> bool {
+        if end <= start || end - start < 2 || text.is_ascii() {
+            return false;
+        }
+        let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
+            return false;
+        };
+        self.crosses_cjk_word_boundary_bytes(text, sb, eb)
+    }
+}
+
+struct CompactGatePattern {
+    order: usize,
+    kind: u8,
+    first_is_ascii_alnum: bool,
+    last_is_ascii_alnum: bool,
+    is_official: bool,
+    gate_is_single_char: bool,
+    span_source: String,
+    nfkc_gate_text: Option<String>,
 }
 
 /// Batch gated span selector: one AC scan, the Python admission rules, then the
-/// global longest non-overlapping selection.
+/// shared O(h log h) / bitmap global longest non-overlapping selection.
 pub struct GatedMatcher {
-    ac: AhoCorasick,
-    patterns: Vec<GatePattern>,
+    ac: CompactAhoCorasick,
+    patterns: Vec<CompactGatePattern>,
     resources: Arc<GateResources>,
 }
 
 impl GatedMatcher {
     pub fn build(patterns: Vec<GatePattern>, resources: Arc<GateResources>) -> Self {
-        let ac_patterns = patterns
-            .iter()
-            .map(|pat| TermPattern::new(pat.surface.clone(), pat.order))
+        let ac = CompactAhoCorasick::build_from_iter(patterns.iter().map(|p| p.surface.as_str()));
+        let compact = patterns
+            .into_iter()
+            .map(|pat| {
+                let (ascii_str, official_str, single_str) = match pat.kind {
+                    KIND_EXACT => (
+                        pat.span_source.as_str(),
+                        pat.span_source.as_str(),
+                        pat.span_source.as_str(),
+                    ),
+                    KIND_NFKC => (
+                        pat.gate_text.as_str(),
+                        pat.gate_text.as_str(),
+                        pat.gate_text.as_str(),
+                    ),
+                    _ => (
+                        pat.span_source.as_str(),
+                        pat.gate_text.as_str(),
+                        pat.gate_text.as_str(),
+                    ),
+                };
+                let (first_is_ascii_alnum, last_is_ascii_alnum) = ascii_alnum_edges(ascii_str);
+                let is_official = official_str == pat.official_zh || official_str == pat.official_en;
+                let gate_is_single_char = count_utf8_scalars(single_str.as_bytes()) <= 1;
+                let nfkc_gate_text = (pat.kind == KIND_NFKC).then_some(pat.gate_text);
+                CompactGatePattern {
+                    order: pat.order,
+                    kind: pat.kind,
+                    first_is_ascii_alnum,
+                    last_is_ascii_alnum,
+                    is_official,
+                    gate_is_single_char,
+                    span_source: pat.span_source,
+                    nfkc_gate_text,
+                }
+            })
             .collect();
         Self {
-            ac: AhoCorasick::build(ac_patterns),
-            patterns,
+            ac,
+            patterns: compact,
             resources,
         }
     }
@@ -474,61 +696,109 @@ impl GatedMatcher {
         self.ac.state_count()
     }
 
-    pub fn select_spans(
+    pub fn memory_usage(&self) -> usize {
+        self.ac.memory_usage()
+    }
+
+    fn select_spans_with_ctx_base(
         &self,
         text: &str,
         context_text: &str,
         context_offset: usize,
+        ctx_base_byte: usize,
         allow_plural_inflection: bool,
         want_nfkc: bool,
         nfkc_filter: Option<&HashSet<String>>,
     ) -> Vec<SelectedSpan> {
-        if text.is_empty() || self.patterns.is_empty() {
+        if text.is_empty() || self.ac.is_empty() {
             return Vec::new();
         }
-        let context: Vec<char> = context_text.chars().collect();
         let gates = Gates::new(&self.resources);
+        let direct_slice = context_text
+            .as_bytes()
+            .get(ctx_base_byte..ctx_base_byte.saturating_add(text.len()))
+            == Some(text.as_bytes());
 
-        let want_plural = allow_plural_inflection;
+        let resolve_ctx_bytes = |sb: usize, eb: usize, ss: usize, es: usize| -> (usize, usize) {
+            if direct_slice {
+                (ctx_base_byte + sb, ctx_base_byte + eb)
+            } else {
+                (
+                    scalar_to_utf8(context_text, context_offset + ss),
+                    scalar_to_utf8(context_text, context_offset + es),
+                )
+            }
+        };
 
-        let mut exact_hits: Vec<(usize, usize, &GatePattern)> = Vec::new();
-        let mut nfkc_hits: Vec<(usize, usize, &GatePattern)> = Vec::new();
-        let mut plural_hits: Vec<(usize, usize, &GatePattern)> = Vec::new();
+        let mut exact_hits: Vec<(usize, usize, usize, usize, &CompactGatePattern)> = Vec::new();
+        let mut nfkc_hits: Vec<(usize, usize, usize, usize, &CompactGatePattern)> = Vec::new();
+        let mut plural_hits: Vec<(usize, usize, usize, usize, &CompactGatePattern)> = Vec::new();
 
-        for raw in self.ac.find_all_matches(text) {
-            let pat = &self.patterns[raw.pattern_idx];
+        self.ac.for_each_match(text, |m| {
+            let pat = &self.patterns[m.pattern_idx];
             match pat.kind {
-                KIND_EXACT => exact_hits.push((raw.start, raw.end, pat)),
+                KIND_EXACT => {
+                    exact_hits.push((m.start_byte, m.end_byte, m.start_scalar, m.end_scalar, pat));
+                }
                 KIND_NFKC => {
                     if want_nfkc {
-                        match nfkc_filter {
-                            Some(filter) if !filter.contains(&pat.gate_text) => {}
-                            _ => nfkc_hits.push((raw.start, raw.end, pat)),
+                        let allowed = match (nfkc_filter, pat.nfkc_gate_text.as_deref()) {
+                            (Some(filter), Some(gt)) => filter.contains(gt),
+                            (Some(_), None) => false,
+                            (None, _) => true,
+                        };
+                        if allowed {
+                            nfkc_hits.push((
+                                m.start_byte,
+                                m.end_byte,
+                                m.start_scalar,
+                                m.end_scalar,
+                                pat,
+                            ));
                         }
                     }
                 }
                 KIND_PLURAL => {
-                    if want_plural {
-                        plural_hits.push((raw.start, raw.end, pat));
+                    if allow_plural_inflection {
+                        plural_hits.push((
+                            m.start_byte,
+                            m.end_byte,
+                            m.start_scalar,
+                            m.end_scalar,
+                            pat,
+                        ));
                     }
                 }
                 _ => {}
             }
-        }
+        });
 
-        let mut spans: Vec<SelectedSpan> = Vec::new();
-        for (start, end, pat) in exact_hits {
-            if gates.ascii_word_boundaries_ok(&context, context_offset + start, context_offset + end, &pat.span_source)
-                && (pat.span_source == pat.official_zh
-                    || pat.span_source == pat.official_en
-                    || gates.has_latin_word_boundaries(&context, context_offset + start, context_offset + end))
-                && (pat.span_source.chars().count() > 1
-                    || gates.single_character_name_context_ok(&context, context_offset + start, context_offset + end))
-                && !gates.crosses_cjk_word_boundary(&context, context_offset + start, context_offset + end)
-            {
+        let check_pattern_gate =
+            |ctx_sb: usize, ctx_eb: usize, pat: &CompactGatePattern| -> bool {
+                ascii_boundaries_ok_edges(
+                    context_text,
+                    ctx_sb,
+                    ctx_eb,
+                    pat.first_is_ascii_alnum,
+                    pat.last_is_ascii_alnum,
+                ) && (pat.is_official
+                    || gates.has_latin_word_boundaries_bytes(context_text, ctx_sb, ctx_eb))
+                    && (!pat.gate_is_single_char
+                        || gates.single_character_name_context_ok_bytes(
+                            context_text,
+                            ctx_sb,
+                            ctx_eb,
+                        ))
+                    && !gates.crosses_cjk_word_boundary_bytes(context_text, ctx_sb, ctx_eb)
+            };
+
+        let mut spans: Vec<SelectedSpan> = Vec::with_capacity(exact_hits.len());
+        for (sb, eb, ss, es, pat) in exact_hits {
+            let (ctx_sb, ctx_eb) = resolve_ctx_bytes(sb, eb, ss, es);
+            if check_pattern_gate(ctx_sb, ctx_eb, pat) {
                 spans.push(SelectedSpan {
-                    start,
-                    end,
+                    start: ss,
+                    end: es,
                     order: pat.order,
                     source: pat.span_source.clone(),
                 });
@@ -538,21 +808,15 @@ impl GatedMatcher {
         if !nfkc_hits.is_empty() {
             let exact_bounds: HashSet<(usize, usize)> =
                 spans.iter().map(|span| (span.start, span.end)).collect();
-            for (start, end, pat) in nfkc_hits {
-                if exact_bounds.contains(&(start, end)) {
+            for (sb, eb, ss, es, pat) in nfkc_hits {
+                if exact_bounds.contains(&(ss, es)) {
                     continue;
                 }
-                if gates.ascii_word_boundaries_ok(&context, context_offset + start, context_offset + end, &pat.gate_text)
-                    && (pat.gate_text == pat.official_zh
-                        || pat.gate_text == pat.official_en
-                        || gates.has_latin_word_boundaries(&context, context_offset + start, context_offset + end))
-                    && (pat.gate_text.chars().count() > 1
-                        || gates.single_character_name_context_ok(&context, context_offset + start, context_offset + end))
-                    && !gates.crosses_cjk_word_boundary(&context, context_offset + start, context_offset + end)
-                {
+                let (ctx_sb, ctx_eb) = resolve_ctx_bytes(sb, eb, ss, es);
+                if check_pattern_gate(ctx_sb, ctx_eb, pat) {
                     spans.push(SelectedSpan {
-                        start,
-                        end,
+                        start: ss,
+                        end: es,
                         order: pat.order,
                         source: pat.span_source.clone(),
                     });
@@ -563,21 +827,15 @@ impl GatedMatcher {
         if !plural_hits.is_empty() {
             let exact_bounds: HashSet<(usize, usize)> =
                 spans.iter().map(|span| (span.start, span.end)).collect();
-            for (start, end, pat) in plural_hits {
-                if exact_bounds.contains(&(start, end)) {
+            for (sb, eb, ss, es, pat) in plural_hits {
+                if exact_bounds.contains(&(ss, es)) {
                     continue;
                 }
-                if gates.ascii_word_boundaries_ok(&context, context_offset + start, context_offset + end, &pat.span_source)
-                    && (pat.gate_text == pat.official_zh
-                        || pat.gate_text == pat.official_en
-                        || gates.has_latin_word_boundaries(&context, context_offset + start, context_offset + end))
-                    && (pat.gate_text.chars().count() > 1
-                        || gates.single_character_name_context_ok(&context, context_offset + start, context_offset + end))
-                    && !gates.crosses_cjk_word_boundary(&context, context_offset + start, context_offset + end)
-                {
+                let (ctx_sb, ctx_eb) = resolve_ctx_bytes(sb, eb, ss, es);
+                if check_pattern_gate(ctx_sb, ctx_eb, pat) {
                     spans.push(SelectedSpan {
-                        start,
-                        end,
+                        start: ss,
+                        end: es,
                         order: pat.order,
                         source: pat.span_source.clone(),
                     });
@@ -585,31 +843,289 @@ impl GatedMatcher {
             }
         }
 
-        if spans.is_empty() {
+        select_selected_spans(spans)
+    }
+
+    pub fn select_spans(
+        &self,
+        text: &str,
+        context_text: &str,
+        context_offset: usize,
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<&HashSet<String>>,
+    ) -> Vec<SelectedSpan> {
+        if text.is_empty() || self.ac.is_empty() {
             return Vec::new();
         }
-        spans.sort_by(|a, b| {
-            (b.end - b.start)
-                .cmp(&(a.end - a.start))
+        let ctx_base_byte = if context_offset == 0 {
+            0
+        } else {
+            scalar_to_utf8(context_text, context_offset)
+        };
+        self.select_spans_with_ctx_base(
+            text,
+            context_text,
+            context_offset,
+            ctx_base_byte,
+            allow_plural_inflection,
+            want_nfkc,
+            nfkc_filter,
+        )
+    }
+
+    /// Batch variant for multi-segment documents sharing one `context_text`:
+    /// crosses FFI once and advances a single UTF-8 cursor across monotonic
+    /// segment offsets without allocating `Vec<char>`.
+    pub fn select_spans_batch(
+        &self,
+        context_text: &str,
+        segments: &[(&str, usize)],
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<&HashSet<String>>,
+    ) -> Vec<Vec<SelectedSpan>> {
+        if segments.is_empty() {
+            return Vec::new();
+        }
+        if self.ac.is_empty() {
+            return vec![Vec::new(); segments.len()];
+        }
+        let ctx_is_ascii = context_text.is_ascii();
+        let mut cursor_scalar = 0usize;
+        let mut cursor_byte = 0usize;
+        let mut results = Vec::with_capacity(segments.len());
+
+        for &(seg_text, context_offset) in segments {
+            if seg_text.is_empty() {
+                results.push(Vec::new());
+                continue;
+            }
+            let ctx_base_byte = if context_offset == 0 {
+                0
+            } else if ctx_is_ascii {
+                context_offset.min(context_text.len())
+            } else if context_offset >= cursor_scalar {
+                let delta = context_offset - cursor_scalar;
+                if delta > 0 {
+                    let rel = scalar_to_utf8(&context_text[cursor_byte..], delta);
+                    cursor_byte += rel;
+                    cursor_scalar = context_offset;
+                }
+                cursor_byte
+            } else {
+                let b = scalar_to_utf8(context_text, context_offset);
+                cursor_scalar = context_offset;
+                cursor_byte = b;
+                b
+            };
+            results.push(self.select_spans_with_ctx_base(
+                seg_text,
+                context_text,
+                context_offset,
+                ctx_base_byte,
+                allow_plural_inflection,
+                want_nfkc,
+                nfkc_filter,
+            ));
+        }
+        results
+    }
+}
+
+struct CompactReviewPattern {
+    kind: u8,
+    order: usize,
+    one_char_mode: u8,
+    first_is_ascii_alnum: bool,
+    last_is_ascii_alnum: bool,
+    canonical_surface: String,
+    nfkc_matched: Option<String>,
+}
+
+/// Batch source-side mention scanner for `wuwaterm.review`.
+///
+/// Executes the full source AC scan, ASCII word boundary checks, v2 single-char
+/// resonator classification, CJK word-boundary veto, `exact_bounds` priority,
+/// and longest non-overlapping selection in one native call.
+pub struct ReviewMatcher {
+    ac: CompactAhoCorasick,
+    patterns: Vec<CompactReviewPattern>,
+    resources: Arc<GateResources>,
+}
+
+impl ReviewMatcher {
+    pub fn build(patterns: Vec<ReviewPattern>, resources: Arc<GateResources>) -> Self {
+        let ac = CompactAhoCorasick::build_from_iter(
+            patterns.iter().map(|p| p.matched_surface.as_str()),
+        );
+        let compact = patterns
+            .into_iter()
+            .map(|pat| {
+                let (first_is_ascii_alnum, last_is_ascii_alnum) = if pat.kind == KIND_EXACT {
+                    ascii_alnum_edges(&pat.canonical_surface)
+                } else {
+                    ascii_alnum_edges(&pat.matched_surface)
+                };
+                let nfkc_matched = (pat.kind == KIND_NFKC).then_some(pat.matched_surface);
+                CompactReviewPattern {
+                    kind: pat.kind,
+                    order: pat.order,
+                    one_char_mode: pat.one_char_mode,
+                    first_is_ascii_alnum,
+                    last_is_ascii_alnum,
+                    canonical_surface: pat.canonical_surface,
+                    nfkc_matched,
+                }
+            })
+            .collect();
+        Self {
+            ac,
+            patterns: compact,
+            resources,
+        }
+    }
+
+    pub fn pattern_count(&self) -> usize {
+        self.ac.non_empty_count()
+    }
+
+    pub fn state_count(&self) -> usize {
+        self.ac.state_count()
+    }
+
+    pub fn memory_usage(&self) -> usize {
+        self.ac.memory_usage()
+    }
+
+    pub fn collect_mentions(
+        &self,
+        source: &str,
+        apply_v2_gates: bool,
+        allow_plural_inflection: bool,
+        allow_nfkc_spelling: bool,
+        excluded_sources: Option<&HashSet<String>>,
+    ) -> Vec<SelectedSpan> {
+        if source.is_empty() || self.ac.is_empty() {
+            return Vec::new();
+        }
+        let gates = Gates::new(&self.resources);
+        let is_excluded = |s: &str| excluded_sources.is_some_and(|set| set.contains(s));
+
+        let mut exact_hits: Vec<(usize, usize, usize, usize, &CompactReviewPattern)> = Vec::new();
+        let mut variant_hits: Vec<(usize, usize, usize, usize, &CompactReviewPattern)> = Vec::new();
+
+        self.ac.for_each_match(source, |m| {
+            let pat = &self.patterns[m.pattern_idx];
+            match pat.kind {
+                KIND_EXACT => {
+                    exact_hits.push((m.start_byte, m.end_byte, m.start_scalar, m.end_scalar, pat));
+                }
+                KIND_NFKC => {
+                    if allow_nfkc_spelling
+                        && !pat
+                            .nfkc_matched
+                            .as_deref()
+                            .is_some_and(is_excluded)
+                        && !is_excluded(&pat.canonical_surface)
+                    {
+                        variant_hits.push((
+                            m.start_byte,
+                            m.end_byte,
+                            m.start_scalar,
+                            m.end_scalar,
+                            pat,
+                        ));
+                    }
+                }
+                KIND_PLURAL => {
+                    if allow_plural_inflection {
+                        variant_hits.push((
+                            m.start_byte,
+                            m.end_byte,
+                            m.start_scalar,
+                            m.end_scalar,
+                            pat,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        });
+
+        let v2_eligible = |sb: usize, eb: usize, pat: &CompactReviewPattern| -> bool {
+            if !apply_v2_gates {
+                return true;
+            }
+            let one_char_ok = match pat.one_char_mode {
+                ONE_CHAR_NOT_SINGLE => true,
+                ONE_CHAR_RESONATOR_CJK => {
+                    gates.classify_single_character_mention_bytes(source, sb, eb) == MENTION_NAME
+                }
+                _ => false,
+            };
+            one_char_ok && !gates.crosses_cjk_word_boundary_bytes(source, sb, eb)
+        };
+
+        let mut spans: Vec<SelectedSpan> = Vec::with_capacity(exact_hits.len());
+        for (sb, eb, ss, es, pat) in exact_hits {
+            if ascii_boundaries_ok_edges(
+                source,
+                sb,
+                eb,
+                pat.first_is_ascii_alnum,
+                pat.last_is_ascii_alnum,
+            ) && v2_eligible(sb, eb, pat)
+            {
+                spans.push(SelectedSpan {
+                    start: ss,
+                    end: es,
+                    order: pat.order,
+                    source: pat.canonical_surface.clone(),
+                });
+            }
+        }
+
+        if !variant_hits.is_empty() {
+            let exact_bounds: HashSet<(usize, usize)> =
+                spans.iter().map(|span| (span.start, span.end)).collect();
+            for (sb, eb, ss, es, pat) in variant_hits {
+                if exact_bounds.contains(&(ss, es))
+                    || is_excluded(&pat.canonical_surface)
+                    || !ascii_boundaries_ok_edges(
+                        source,
+                        sb,
+                        eb,
+                        pat.first_is_ascii_alnum,
+                        pat.last_is_ascii_alnum,
+                    )
+                    || !v2_eligible(sb, eb, pat)
+                {
+                    continue;
+                }
+                spans.push(SelectedSpan {
+                    start: ss,
+                    end: es,
+                    order: pat.order,
+                    source: pat.canonical_surface.clone(),
+                });
+            }
+        }
+
+        select_selected_spans(spans)
+    }
+}
+
+fn select_selected_spans(spans: Vec<SelectedSpan>) -> Vec<SelectedSpan> {
+    select_non_overlapping(
+        spans,
+        |span| (span.start, span.end),
+        |a, b| {
+            Reverse(a.end.saturating_sub(a.start))
+                .cmp(&Reverse(b.end.saturating_sub(b.start)))
                 .then_with(|| a.order.cmp(&b.order))
                 .then_with(|| a.start.cmp(&b.start))
                 .then_with(|| a.source.cmp(&b.source))
-        });
-        let mut selected: Vec<SelectedSpan> = Vec::new();
-        let mut occupied: Vec<(usize, usize)> = Vec::new();
-        for span in spans {
-            if occupied
-                .iter()
-                .any(|&(os, oe)| span.start < oe && os < span.end)
-            {
-                continue;
-            }
-            occupied.push((span.start, span.end));
-            selected.push(span);
-        }
-        selected.sort_by_key(|span| span.start);
-        selected
-    }
-
-
+        },
+    )
 }
