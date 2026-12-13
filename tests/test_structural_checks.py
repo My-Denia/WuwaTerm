@@ -476,6 +476,3 @@ def test_check_segments_batch_matches_single_calls():
     assert check_segments_batch([]) == []
     pairs = [("暴击率 +20%", "CRIT Rate −20%"), ("获得1.5万星声", "Obtain 15,000 Astrite")]
     assert check_segments_batch(pairs) == [check_segment_structure(s, t) for s, t in pairs]
-    assert check_segments_batch(pairs, prefer_native=False) == [
-        check_segment_structure(s, t, prefer_native=False) for s, t in pairs
-    ]

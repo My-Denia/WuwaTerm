@@ -1,63 +1,47 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from wuwaterm import native_gate, native_kernel, segmentation, text_spans
-
-ROOT = Path(__file__).resolve().parents[1]
-FIXTURE_PATH = ROOT / "contracts" / "segmentation-v1.json"
+from wuwaterm import native_gate, native_kernel, segmentation, structural_checks, text_spans
 
 
-def _load_fixture() -> dict[str, object]:
-    return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
-
-
-def test_python_fallback_matches_representative_segmentation_contracts(
+def test_missing_native_kernel_raises_clear_runtime_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The fallback wiring returns the same contract rows as ``segmentation.py``."""
-    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+    """Retired pure-Python modules fail closed with install guidance when the extension is absent."""
+    monkeypatch.setattr(native_gate, "_native_module_cache", None)
+    for call in (
+        lambda: text_spans.paragraph_ranges("甲。"),
+        lambda: segmentation.segment_text("甲。"),
+        lambda: structural_checks.check_segment_structure("甲", "A"),
+        lambda: native_kernel.scalar_to_utf16("hello", 1),
+    ):
+        with pytest.raises(RuntimeError, match="wuwaterm-text-kernel"):
+            call()
+    for call in (
+        lambda: native_kernel.segment_text("甲。", prefer_native=False),
+        lambda: native_kernel.scalar_to_utf16("hello", 1, prefer_native=False),
+        lambda: structural_checks.check_segment_structure("甲", "A", prefer_native=False),
+        lambda: structural_checks.check_segments_batch([], prefer_native=False),
+    ):
+        with pytest.raises(RuntimeError, match="retired"):
+            call()
+    assert structural_checks.is_blank(" \u200b\u3000") is True
+    assert structural_checks.is_blank("甲") is False
+    assert segmentation.alignments_leave_gaps("   ", "   ", [{"source": {"start": 0, "end": 1, "text": " "}, "target": None}]) is False
+    assert segmentation.alignments_leave_gaps("甲。", "A.", None) is False
     native_kernel.reset_native_kernel_cache()
 
-    assert native_kernel.native_kernel_available() is False
-    assert native_kernel.kernel_backend() == "python"
 
-    fixture = _load_fixture()
-    limit = int(fixture["limit"])  # type: ignore[arg-type]
-    segments = list(fixture["segment_cases"])  # type: ignore[arg-type]
-    for name in ("sentence_split_keeps_decimal", "astral_characters_count_as_one"):
-        case = next(item for item in segments if item["name"] == name)
-        got = [s.to_dict() for s in native_kernel.segment_text(case["text"], limit)]
-        assert got == case["segments"], name
-
-    pairs = list(fixture["pair_cases"])  # type: ignore[arg-type]
-    pair = next(
-        item for item in pairs if item["name"] == "unequal_sentences_need_manual_split"
-    )
-    got_pairs = native_kernel.pair_segments(
-        pair["source"], pair["target"], limit, alignments=pair.get("alignments")
-    )
-    assert [p.to_dict() for p in got_pairs] == pair["pairs"], pair["name"]
-
-
-def test_text_spans_and_utf16_coordinates_python_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
+def test_native_coordinates_limit_validation_and_gap_pairing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
     native_kernel.reset_native_kernel_cache()
-
-    sample = "  1. First item. 3.7 和 3²．5。下一句。\n\n乙。  "
-    assert native_kernel.segment_core(sample, 0, len(sample)) == text_spans.segment_core(
-        sample, 0, len(sample)
-    )
-    assert native_kernel.paragraph_ranges(sample) == text_spans.paragraph_ranges(sample)
-    assert native_kernel.sentence_ranges(sample) == text_spans.sentence_ranges(sample)
-    assert native_kernel.sentence_ranges_v2(sample) == text_spans.sentence_ranges_v2(sample)
-    assert native_kernel.review_sentence_ranges_v2(
-        sample
-    ) == text_spans.review_sentence_ranges_v2(sample)
+    if not native_kernel.native_kernel_available():
+        pytest.skip("_wuwaterm_text_kernel extension not installed")
 
     # Astral / surrogate UTF-16 roundtrip
     astral = "🌊椿A🚀"
@@ -82,13 +66,13 @@ def test_text_spans_and_utf16_coordinates_python_fallback(monkeypatch: pytest.Mo
 
     for bad_limit in (0, -1, False):
         with pytest.raises(ValueError, match="limit must be positive"):
-            native_kernel.segment_text("甲。", limit=bad_limit)
+            segmentation.segment_text("甲。", limit=bad_limit)
         with pytest.raises(ValueError, match="limit must be positive"):
-            native_kernel.pair_segments("甲。", "A.", limit=bad_limit)
+            segmentation.pair_segments("甲。", "A.", limit=bad_limit)
         with pytest.raises(ValueError, match="limit must be positive"):
-            native_kernel.pair_segments_with_gaps("甲。", "A.", limit=bad_limit)
+            segmentation.pair_segments_with_gaps("甲。", "A.", limit=bad_limit)
 
-    gap_pairs, gap_version = native_kernel.pair_segments_with_gaps(
+    gap_pairs, gap_version = segmentation.pair_segments_with_gaps(
         "甲。\n\n乙。\n\n丙。",
         "A.\n\nC.",
         1800,
@@ -97,10 +81,23 @@ def test_text_spans_and_utf16_coordinates_python_fallback(monkeypatch: pytest.Mo
             {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
         ],
     )
-    assert gap_version == native_kernel.GAP_SEGMENTATION_VERSION
+    assert gap_version == segmentation.GAP_SEGMENTATION_VERSION
     assert [p.status for p in gap_pairs] == ["ready", "untranslated", "ready"]
-    plain_pairs, plain_version = native_kernel.pair_segments_with_gaps("甲。", "A.")
-    assert plain_version == native_kernel.SEGMENTATION_VERSION
+    assert segmentation.alignments_leave_gaps(
+        "甲。\n\n乙。\n\n丙。",
+        "A.\n\nC.",
+        [
+            {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
+            {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
+        ],
+    ) is True
+    assert segmentation.alignments_leave_gaps(
+        "甲。",
+        "A.",
+        [{"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}}],
+    ) is False
+    plain_pairs, plain_version = segmentation.pair_segments_with_gaps("甲。", "A.")
+    assert plain_version == segmentation.SEGMENTATION_VERSION
     assert len(plain_pairs) == 1
 
 
@@ -127,61 +124,6 @@ def test_term_scanner_overlaps_priority_and_empty_inputs(monkeypatch: pytest.Mon
     assert scanner.scan_and_select(text) == [(3, 7, 1), (8, 11, 4)]
     assert scanner.find_all("") == []
     assert native_kernel.TermScanner([]).find_all(text) == []
-
-
-def test_mismatched_native_digit_table_falls_back_to_python(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """When the native isdigit() table disagrees with the running runtime,
-    digit-dependent segmentation/spans must fall back to pure Python."""
-    monkeypatch.delenv("WUWATERM_DISABLE_NATIVE_KERNEL", raising=False)
-    native_kernel.reset_native_kernel_cache()
-
-    called_native: list[str] = []
-
-    def _boom(name: str):
-        def _fn(*_args, **_kwargs):
-            called_native.append(name)
-            raise AssertionError(f"native {name} should not run on mismatched Unicode runtime")
-
-        return _fn
-
-    def _disagreeing_isdigit(ch: str) -> bool:
-        # Claim the opposite of the running runtime for the Kawi probe, so the
-        # mismatch holds on Unicode 14, 15 and 16 runtimes alike.
-        if ch == "\U00011f50":
-            return not ch.isdigit()
-        return ch.isdigit()
-
-    fake_mod = SimpleNamespace(
-        is_py_isdigit=_disagreeing_isdigit,
-        sentence_ranges_v2=_boom("sentence_ranges_v2"),
-        review_sentence_ranges_v2=_boom("review_sentence_ranges_v2"),
-        segment_text=_boom("segment_text"),
-        pair_segments=_boom("pair_segments"),
-        scalar_to_utf16=lambda t, s: native_kernel.scalar_to_utf16(t, s, prefer_native=False),
-    )
-    monkeypatch.setattr(native_gate, "_native_module_cache", fake_mod)
-    monkeypatch.setattr(native_gate.unicodedata, "unidata_version", "14.0.0")
-    monkeypatch.setattr(native_gate, "_digit_parity_cache", None)
-
-    for sample in ("\U00011f50.1", "\U0001e4f0.1"):
-        assert len(sample) == 3
-        assert native_kernel.sentence_ranges_v2(sample) == text_spans.sentence_ranges_v2(sample)
-        assert native_kernel.review_sentence_ranges_v2(
-            sample
-        ) == text_spans.review_sentence_ranges_v2(sample)
-        assert native_kernel.segment_text(sample, limit=2) == segmentation.segment_text(
-            sample, limit=2
-        )
-        assert native_kernel.pair_segments(sample, sample, limit=2) == segmentation.pair_segments(
-            sample, sample, limit=2
-        )
-    assert called_native == []
-    # Non-isdigit operations still use native module normally.
-    assert native_kernel.scalar_to_utf16("🌊A", 1) == 2
-
-    native_kernel.reset_native_kernel_cache()
 
 
 def test_legacy_wheel_adapter_compatibility(monkeypatch: pytest.MonkeyPatch) -> None:

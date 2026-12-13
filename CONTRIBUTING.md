@@ -69,6 +69,15 @@ python3 -m venv .venv
 pip install -e ".[dev,api]"
 ```
 
+**Native text kernel.** Runtime segmentation, span, and structure-check paths
+(`wuwaterm.text_spans`, `wuwaterm.segmentation`, `wuwaterm.structural_checks`)
+require the compiled `_wuwaterm_text_kernel` extension. Install a release
+`wuwaterm-text-kernel` `cp311-abi3` wheel or build it locally with
+`maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`
+(see [docs/rust-text-kernel.md](docs/rust-text-kernel.md)). `WUWATERM_DISABLE_NATIVE_KERNEL=1`
+only disables the remaining optional fallback paths (`TermScanner`, `cjk_span`,
+`term_matching`, and `review` gating/scanning).
+
 `--locked` makes uv honour `uv.lock` rather than re-resolving it; CI has a job
 that fails when the lock has drifted from `pyproject.toml`, so do not edit one
 without the other.
@@ -165,7 +174,7 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 | Telegram contract: `tests/test_telegram_contract.py` | `CI` job `API to Telegram contract` | every pull request, every `main` push |
 | Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
-| Rust text kernel: unit tests, WASM build, PyO3 build, differential parity, Python-vs-Rust benchmark | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
+| Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
 
 The full Site suite runs in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
 CI publishes nothing.

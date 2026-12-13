@@ -16,6 +16,7 @@ from wuwaterm.segmentation import (
     pair_segments,
     segment_text,
 )
+from wuwaterm.text_spans import sentence_ranges_v2
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "contracts" / "segmentation-v1.json"
@@ -367,19 +368,6 @@ def test_empty_alignments_fall_back_to_paragraphs():
     assert pair_segments("甲", "乙", L, []) == pair_segments("甲", "乙", L)
 
 
-def test_final_assertion_survives_python_optimise():
-    # The check is an explicit raise, not an assert statement.
-    with pytest.raises(AssertionError):
-        seg._check_partition([(0, 2), (3, 4)], 4, "x")
-    with pytest.raises(AssertionError):
-        seg._check_partition([(0, 2)], 4, "x")
-    bad = seg.SegmentPair(
-        0, "ready", False, seg.Region(0, 1, 0, 1), seg.Region(0, 1, 0, 0)
-    )
-    with pytest.raises(AssertionError):
-        seg._validate_pairs("a", "b", [bad], L)
-
-
 def test_to_dict_key_order():
     s = segment_text("甲", L)[0].to_dict()
     assert list(s) == ["start", "end", "core_start", "core_end", "hard_cut"]
@@ -406,7 +394,7 @@ def test_list_labels_still_end_a_segmentation_sentence():
     manual split instead of being cut into two "ready" segments.
     """
     text = "Intro. 1. " + "a" * 1798 + "."
-    assert seg._sentence_ranges_v2(text) == [(0, 6), (6, 9), (9, 1809)]
+    assert sentence_ranges_v2(text) == [(0, 6), (6, 9), (9, 1809)]
     assert _spans(segment_text(text, L)) == [
         (0, 10, 0, 9, False),
         (10, 1809, 10, 1809, False),
