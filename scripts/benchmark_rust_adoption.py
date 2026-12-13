@@ -158,7 +158,6 @@ def _synthetic_surfaces(count: int = 2000) -> tuple[tuple[str, tuple[str, str]],
 def _synthetic_text(target_scalars: int, unit: str) -> str:
     return (unit * max(1, target_scalars // len(unit) + 2))[:target_scalars]
 
-
 def _load_workloads(data_dir: Path | None) -> dict[str, Any]:
     db_path = data_dir / "cjk-census-3.7.db" if data_dir is not None else None
     if db_path is not None and db_path.is_file():
@@ -182,7 +181,6 @@ def _synthetic_db(path: Path, lockable: tuple[tuple[str, tuple[str, str]], ...])
         conn.executemany("INSERT INTO metadata(key, value) VALUES (?, ?)",
                          [("schema_version", "2"), ("source_commit", "synthetic-bench")])
         insert_records(conn, records)
-        conn.commit()
     return path
 
 
@@ -307,13 +305,19 @@ def run_benchmark(
         db_path = workloads["db_path"] or _synthetic_db(Path(tmpdir) / "bench.db", lockable)
 
         def _review(prefer_native: bool) -> dict[str, float]:
-            service = TermService(db_path)
+            service, iters = TermService(db_path), max(1, min(n_iters, 10))
+            def call() -> Any:
+                return review_pair(service, src, tgt, "en", review_version=RULE_VERSION_V2)
             try:
-                env = {} if prefer_native else {"WUWATERM_DISABLE_NATIVE_KERNEL": "1"}
-                with mock.patch.dict(os.environ, env):
-                    return _measure(lambda: review_pair(service, src, tgt, "en",
-                                                        review_version=RULE_VERSION_V2),
-                                    warmup=w_iters, iterations=max(1, min(n_iters, 10)))
+                if prefer_native:
+                    return _measure(call, warmup=w_iters, iterations=iters)
+                with _pure_python_group() as calls, mock.patch.dict(
+                    os.environ, {"WUWATERM_DISABLE_NATIVE_KERNEL": "1"}
+                ):
+                    stats = _measure(call, warmup=w_iters, iterations=iters)
+                if calls:
+                    raise AssertionError(f"review-v2 pure path dispatched {calls[:3]} to native")
+                return stats
             finally:
                 service.close()
 
@@ -368,13 +372,9 @@ def format_markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {label} | {_cell(py_stats)} | {_cell(native_stats)} | {speedup} |")
 
     request = components["single_request"]
-    lines += [
-        "",
-        f"- single request first call: Python `{request['python']['first_ms']}` ms, Rust "
-        f"`{request['native']['first_ms'] if request['native'] else '-'}` ms", "",
-        "Warm p50/p95 is the metric; the combined E2E row is a component sum, not a "
-        "general translation speedup.",
-    ]
+    lines += ["", f"- single request first call: Python `{request['python']['first_ms']}` ms, "
+              f"Rust `{request['native']['first_ms'] if request['native'] else '-'}` ms",
+              "", "E2E is a component sum; warm p50/p95 is the metric."]
     return "\n".join(lines)
 
 
