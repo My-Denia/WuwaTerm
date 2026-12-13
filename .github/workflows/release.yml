@@ -84,10 +84,10 @@ jobs:
             git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
             git merge-base --is-ancestor "$TARGET" origin/main
           fi
-      - name: Resolve source epoch from workflow control
+      - name: Resolve source contract from workflow control
         env:
           TARGET: ${{ inputs.target_commit }}
-        run: python scripts/ci_source_epoch.py resolve "$TARGET" --workflow .github/workflows/ci.yml
+        run: python scripts/ci_source_epoch.py resolve "$TARGET"
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.target_commit }}

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 import importlib
 from types import ModuleType
-from typing import Any, Literal, cast
+from typing import Any, cast
 import unicodedata
 
 _NATIVE_MODULE_NAME = "_wuwaterm_text_kernel"
@@ -58,8 +58,6 @@ _LATIN_TABLE_UNICODE_VERSION = (15, 0, 0)
 _UNSET = object()
 _native_module_cache: ModuleType | None | object = _UNSET
 _latin_word_ranges_cache: list[tuple[int, int]] | None = None
-
-BackendName = Literal["native"]
 
 
 def load_native_module() -> ModuleType | None:
@@ -258,10 +256,6 @@ class TermScanner:
         self._scan_and_select: Callable[[str], list[tuple[int, int, int]]] = getattr(
             impl, "scan_and_select"
         )
-
-    @property
-    def backend(self) -> BackendName:
-        return "native"
 
     @property
     def pattern_count(self) -> int:

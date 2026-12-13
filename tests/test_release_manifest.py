@@ -204,15 +204,15 @@ def test_release_manifest_gate_rejects_pin_drift(
     assert expected_fragment in captured.err
 
 
-def test_release_manifest_gate_rejects_bad_ci_pins_and_epochs(tmp_path: Path) -> None:
+def test_release_manifest_gate_rejects_bad_ci_pins_and_contracts(tmp_path: Path) -> None:
     root = _copy_manifest_inputs(tmp_path)
     epochs_path = root / "contracts" / "ci-source-epochs.json"
     epochs = json.loads(epochs_path.read_text(encoding="utf-8"))
-    epochs["consumers"]["split_web_revision"] = "a" * 40
+    epochs["consumers"]["web_revision"] = "a" * 40
     epochs_path.write_text(json.dumps(epochs, indent=2) + "\n", encoding="utf-8")
 
     errors = gate.check_manifest(root)
-    assert any("split_web_revision" in err for err in errors), errors
+    assert any("web_revision" in err for err in errors), errors
 
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")

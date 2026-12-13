@@ -258,11 +258,9 @@ uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python --no-deps 
 WUWATERM_TELEGRAM_ROOT="$WUWATERM_TELEGRAM_ROOT" ../wuwaterm-telegram-contract-venv/bin/python -m pytest -m cross_component tests/test_telegram_contract.py
 ```
 
-CI pins that checkout using `contracts/telegram-ref.txt`. A source that predates
-that pin carries no such file; CI recognises the absence, finishes the job
-without the checkout, and issues the same receipt a dispatched historical commit
-always got, because the adapter pin is deliberately not one of the receipt's
-bound fields.
+CI pins that checkout using `contracts/telegram-ref.txt`, which every admitted
+source must carry. The adapter pin is not one of the receipt's bound fields; the
+receipt binds the Web and Windows consumer revisions and the selected job set.
 
 ## What Makes A Pull Request Easy To Accept
 
