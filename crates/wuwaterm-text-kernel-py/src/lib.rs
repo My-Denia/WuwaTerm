@@ -24,13 +24,9 @@ use wuwaterm_text_kernel::segmentation::{
 };
 use wuwaterm_text_kernel::structure_check::{
     STRUCTURE_CHECK_VERSION, STRUCTURE_NFKC_UNICODE_VERSION, STRUCTURE_UNICODE_VERSION,
-    SegmentStructureReport, StructureFinding, StructureSpan, StructureUnicodeRanges,
+    SegmentStructureReport, StructureFinding, StructureSpan,
     check_segment_structure as core_check_segment_structure,
     check_segments_batch as core_check_segments_batch,
-    set_structure_unicode_overrides as core_set_structure_unicode_overrides,
-    structure_category_flags as core_structure_category_flags,
-    structure_nfkc_non_identity as core_structure_nfkc_non_identity,
-    structure_unicode_ranges as core_structure_unicode_ranges,
 };
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, is_py_isdigit as core_is_py_isdigit,
@@ -784,17 +780,10 @@ fn check_segments_batch(
     reports.into_iter().map(format_structure_report).collect()
 }
 
+/// Retained as a no-op stub for older callers; `structure-check-v1` uses the
+/// built-in Unicode 16.0 tables directly.
 #[pyfunction]
-fn structure_unicode_ranges(py: Python<'_>) -> StructureUnicodeRanges {
-    py.allow_threads(core_structure_unicode_ranges)
-}
-
-#[pyfunction]
-fn structure_nfkc_non_identity(py: Python<'_>) -> Vec<(u32, String)> {
-    py.allow_threads(core_structure_nfkc_non_identity)
-}
-
-#[pyfunction]
+#[allow(unused_variables)]
 fn set_structure_unicode_overrides(
     category_overrides: Vec<(u32, u8)>,
     extra_nd_digits: Vec<(u32, u8)>,
@@ -803,20 +792,7 @@ fn set_structure_unicode_overrides(
     word_removed: Vec<(u32, u32)>,
     nfkc_overrides: Vec<(u32, String)>,
 ) -> bool {
-    core_set_structure_unicode_overrides(
-        category_overrides,
-        extra_nd_digits,
-        numeric_overrides,
-        word_extra,
-        word_removed,
-        nfkc_overrides,
-    )
-}
-
-#[pyfunction]
-fn structure_category_flags<'py>(py: Python<'py>, text: &str) -> Bound<'py, PyBytes> {
-    let flags = py.allow_threads(|| core_structure_category_flags(text));
-    PyBytes::new(py, &flags)
+    false
 }
 
 #[pymodule]
@@ -863,10 +839,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
     m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
-    m.add_function(wrap_pyfunction!(structure_unicode_ranges, m)?)?;
-    m.add_function(wrap_pyfunction!(structure_nfkc_non_identity, m)?)?;
     m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
-    m.add_function(wrap_pyfunction!(structure_category_flags, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;

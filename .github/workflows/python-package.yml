@@ -12,6 +12,9 @@ on:
       candidate_metadata:
         default: false
         type: boolean
+      native_wheel_artifact:
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -21,6 +24,15 @@ jobs:
     name: build and smoke
     runs-on: ubuntu-latest
     steps:
+      # Download any prebuilt Linux cp311-abi3 native wheel BEFORE checking out
+      # candidate source so smoke tests reuse the already-built artifact without
+      # compiling Rust after source checkout.
+      - name: Download prebuilt native abi3 wheel for smoke tests
+        if: inputs.native_wheel_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.native_wheel_artifact }}
+          path: ${{ runner.temp }}/native-wheel
       # The reusable workflow is from CONTROL, even when SOURCE is older and
       # has no epoch resolver. Resolve before replacing the checkout.
       - uses: actions/checkout@v7
@@ -66,6 +78,11 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv-wheel"
           "$RUNNER_TEMP/venv-wheel/bin/pip" install --no-cache-dir dist/*.whl
+          native_wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+          if [ -f "${native_wheels[0]}" ]; then
+            test "${#native_wheels[@]}" -eq 1
+            "$RUNNER_TEMP/venv-wheel/bin/pip" install --no-cache-dir "${native_wheels[0]}"
+          fi
           "$RUNNER_TEMP/venv-wheel/bin/python" -c "import wuwaterm"
           "$RUNNER_TEMP/venv-wheel/bin/python" -c "import wuwaterm_api"
           if [ "$TELEGRAM_MODE" = bundled ]; then
@@ -91,6 +108,11 @@ jobs:
           for extra in api build; do
             python -m venv "$RUNNER_TEMP/venv-$extra"
             "$RUNNER_TEMP/venv-$extra/bin/pip" install --no-cache-dir "${wheel[0]}[$extra]"
+            native_wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+            if [ -f "${native_wheels[0]}" ]; then
+              test "${#native_wheels[@]}" -eq 1
+              "$RUNNER_TEMP/venv-$extra/bin/pip" install --no-cache-dir "${native_wheels[0]}"
+            fi
             if [ "$TELEGRAM_MODE" = bundled ]; then
               "$RUNNER_TEMP/venv-$extra/bin/python" -c "import telegram"
             else
@@ -113,6 +135,11 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv-sdist"
           "$RUNNER_TEMP/venv-sdist/bin/pip" install --no-cache-dir dist/*.tar.gz
+          native_wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+          if [ -f "${native_wheels[0]}" ]; then
+            test "${#native_wheels[@]}" -eq 1
+            "$RUNNER_TEMP/venv-sdist/bin/pip" install --no-cache-dir "${native_wheels[0]}"
+          fi
           "$RUNNER_TEMP/venv-sdist/bin/python" -c "import wuwaterm"
           "$RUNNER_TEMP/venv-sdist/bin/python" -c "import wuwaterm_api"
           if [ "$TELEGRAM_MODE" = bundled ]; then

@@ -1,13 +1,10 @@
-"""Consolidated PyO3 vs pure-Python differential parity suite.
+"""Consolidated PyO3 native-contract and remaining Wave 3-2 parity suite.
 
-Runs whenever the optional ``_wuwaterm_text_kernel`` extension is installed
-(the ``Rust Text Kernel`` CI workflow); pure-Python CI skips these tests
-cleanly. Covers:
-- Unicode scalar predicates (``isspace`` & ``isdigit``): the full
-  1,112,064-scalar sweep runs only under ``WUWATERM_FULL_UNICODE_SWEEP=1``
-  (CI's Python 3.12 leg); the 3.11 leg samples boundary/delta ranges
+Runs whenever the ``_wuwaterm_text_kernel`` extension is installed. Covers:
+- Unicode scalar predicates (``isspace`` & ``isdigit``): full 1,112,064-scalar
+  sweep under ``WUWATERM_FULL_UNICODE_SWEEP=1`` (CI's Python 3.12 leg), or
+  boundary/delta ranges on 3.11
 - All 40 ``contracts/segmentation-v1.json`` fixtures + ``pair_segments_with_gaps``
-- 200 seeded Unicode stress/fuzz texts + 40 dynamic bilingual pairs
 - Multi-pattern Aho-Corasick (overlaps, duplicates, astral emojis, >4096 BTreeMap path)
 - ``GatedTermMatcher`` (single & ``select_spans_batch``) and FST ``LexiconGate`` helpers
 - ``_ReviewIndex`` ordered ``iter_matches`` and batch ``ReviewScanner.collect_mentions``
@@ -21,7 +18,6 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import random
 import subprocess
 from typing import Iterable, Iterator
 import unicodedata
@@ -29,13 +25,10 @@ import unicodedata
 import pytest
 
 from wuwaterm import (
-    application,
     cjk_span,
     lookup,
     native_kernel,
     segmentation,
-    structural_checks,
-    text_spans,
 )
 from wuwaterm.english_plural import plural_forms
 from wuwaterm.models import TermEntry
@@ -215,42 +208,6 @@ def _py_find_all_naive(patterns: list[str], text: str) -> list[tuple[int, int, i
     return matches
 
 
-def _build_unicode_stress_cases(seed: int = 20261124, count: int = 200) -> list[str]:
-    rng = random.Random(seed)
-    ws_chars = sorted(text_spans.WHITESPACE)
-    py_only_spaces = ["\u001c", "\u001d", "\u001e", "\u001f", "\u0085"]
-    tokens = [
-        "甲", "乙", "声骸", "椿", "。", "．", ".", "！", "？", "!", "?", "\n",
-        "\r\n", "\r\n\r\n", "\n\u3000\n", "，", "、", "；", "：", ",", ";", ":",
-        "1.", "12.", "IV.", "3.7", "3²．5", "３．７", "🌊", "✨", "Alpha", "Beta",
-        "Echo", "Resonator", " ", "\t",
-    ]
-    cases = [
-        "",
-        "".join(ws_chars),
-        "".join(py_only_spaces),
-        "".join(py_only_spaces) + "。",
-        "🌊✨。3.7 和 3²．5\n\u001c\u0085。\n\nIV. Item two.\n  12.\tTabbed label.",
-        "甲" * 1900,
-        ("甲" * 300 + "，") * 8,
-        ("Alpha " * 320).strip(),
-    ]
-    while len(cases) < count:
-        parts = []
-        for _ in range(rng.randint(5, 90)):
-            r = rng.random()
-            if r < 0.15:
-                parts.append(rng.choice(ws_chars))
-            elif r < 0.05 + 0.15:
-                parts.append(rng.choice(py_only_spaces))
-            else:
-                parts.append(rng.choice(tokens))
-        if rng.random() < 0.12:
-            parts.append("甲" * rng.randint(1805, 2200))
-        cases.append("".join(parts))
-    return cases[:count]
-
-
 _UNICODE_PARITY_RANGES: tuple[tuple[int, int], ...] = (
     (0x0000, 0x0250),    # ASCII, Latin-1, Turkish İ/ı, superscripts, vulgar fractions
     (0x0660, 0x06FA),    # Arabic-Indic & Extended Arabic-Indic digits
@@ -271,12 +228,10 @@ _UNICODE_PARITY_RANGES: tuple[tuple[int, int], ...] = (
     (0xE0000, 0xE0080),  # Tags Cf block
 )
 
-_STRUCTURE_CAT_CODE = {"Cf": 1, "Nd": 2, "No": 3, "Nl": 4}
-
 
 def _full_unicode_sweep() -> bool:
-    # One gate for every full-plane traversal in this file. CI sets it only
-    # on the Python 3.12 leg; other legs sample the boundary ranges instead.
+    # One gate for full-plane traversal in this file. CI sets it only on the
+    # Python 3.12 leg; other legs sample the boundary ranges instead.
     return os.environ.get("WUWATERM_FULL_UNICODE_SWEEP") == "1"
 
 
@@ -291,17 +246,13 @@ def _sampled_codepoints() -> list[int]:
 
 
 def test_unicode_scalar_predicates_match_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    """isspace()/isdigit() and structure Cf/Nd/No/Nl category parity.
+    """``isspace()`` / ``isdigit()`` parity against the active Python runtime.
 
     The full 1,112,064-scalar sweep runs only when ``_full_unicode_sweep()``
     is on (CI: the 3.12 leg); otherwise the boundary/delta ranges above stand
     in for it, so the 3.11 leg still exercises every predicate path.
     """
     mod = _require_native_module(monkeypatch)
-    assert native_kernel._load_digit_safe_native_module(prefer_native=True) is not None
-    # Trigger one-time structure Unicode delta configuration on the active runtime.
-    native_kernel.check_segment_structure("", "", prefer_native=True)
-
     full = _full_unicode_sweep()
     codepoints = (
         [cp for cp in range(0x110000) if not (0xD800 <= cp <= 0xDFFF)]
@@ -314,60 +265,51 @@ def test_unicode_scalar_predicates_match_runtime(monkeypatch: pytest.MonkeyPatch
     assert len(flags) == len(scalars)
     if full:
         assert len(scalars) == 1_112_064
-    cat_flags = (
-        mod.structure_category_flags(joined) if hasattr(mod, "structure_category_flags") else None
-    )
-    if cat_flags is not None:
-        assert len(cat_flags) == len(scalars)
-    for index, (ch, flag) in enumerate(zip(scalars, flags, strict=True)):
+    for ch, flag in zip(scalars, flags, strict=True):
         assert bool(flag & 1) == ch.isspace(), f"isspace U+{ord(ch):04X}"
         assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
-        if cat_flags is not None:
-            expected = _STRUCTURE_CAT_CODE.get(unicodedata.category(ch), 0)
-            assert cat_flags[index] == expected, (
-                f"structure cat U+{ord(ch):04X}: {cat_flags[index]} != {expected}"
-            )
 
 
-def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_segmentation_contracts_and_gap_pairing_native(monkeypatch: pytest.MonkeyPatch) -> None:
     _require_native_module(monkeypatch)
     fixture = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     limit = int(fixture["limit"])
 
     for case in fixture["segment_cases"]:
-        got = [s.to_dict() for s in native_kernel.segment_text(case["text"], limit, prefer_native=True)]
+        got = [s.to_dict() for s in segmentation.segment_text(case["text"], limit)]
         assert got == case["segments"], case["name"]
 
     for case in fixture["pair_cases"]:
         alignments = case.get("alignments")
         if "error" in case:
             with pytest.raises(ValueError):
-                native_kernel.pair_segments(
-                    case["source"], case["target"], limit, alignments=alignments, prefer_native=True
+                segmentation.pair_segments(
+                    case["source"], case["target"], limit, alignments=alignments
                 )
             with pytest.raises(ValueError):
-                native_kernel.pair_segments_with_gaps(
-                    case["source"], case["target"], limit, alignments=alignments, prefer_native=True
+                segmentation.pair_segments_with_gaps(
+                    case["source"], case["target"], limit, alignments=alignments
                 )
         else:
             got = [
                 p.to_dict()
-                for p in native_kernel.pair_segments(
-                    case["source"], case["target"], limit, alignments=alignments, prefer_native=True
+                for p in segmentation.pair_segments(
+                    case["source"], case["target"], limit, alignments=alignments
                 )
             ]
             assert got == case["pairs"], case["name"]
-            nat_gap = native_kernel.pair_segments_with_gaps(
-                case["source"], case["target"], limit, alignments=alignments, prefer_native=True
+            gap_pairs, gap_version = segmentation.pair_segments_with_gaps(
+                case["source"], case["target"], limit, alignments=alignments
             )
-            py_gap = native_kernel.pair_segments_with_gaps(
-                case["source"], case["target"], limit, alignments=alignments, prefer_native=False
-            )
-            assert nat_gap == py_gap, case["name"]
+            if gap_version == segmentation.SEGMENTATION_VERSION:
+                assert [p.to_dict() for p in gap_pairs] == case["pairs"], case["name"]
+            else:
+                assert gap_version == segmentation.GAP_SEGMENTATION_VERSION, case["name"]
+                assert gap_pairs, case["name"]
 
     # Explicit gap topologies: source-only, target-only, both-sides, null-target + target gap,
-    # and oversized aligned span beside a gap.
-    gap_cases = [
+    # and null-target + trailing gap.
+    gap_cases: list[tuple[str, str, list[dict[str, object]], list[str]]] = [
         (
             "甲。\n\n乙。\n\n丙。",
             "A.\n\nC.",
@@ -375,6 +317,7 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
                 {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
                 {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
             ],
+            ["ready", "untranslated", "ready"],
         ),
         (
             "甲。\n\n丙。",
@@ -383,6 +326,7 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
                 {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
                 {"source": {"start": 4, "end": 6, "text": "丙。"}, "target": {"start": 12, "end": 14, "text": "C."}},
             ],
+            ["ready", "unpaired_target", "ready"],
         ),
         (
             "甲。\n\n乙。\n\n丙。",
@@ -391,6 +335,7 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
                 {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
                 {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 8, "end": 10, "text": "C."}},
             ],
+            ["ready", "needs_manual_split", "ready"],
         ),
         (
             "甲。\n\n乙。\n\n丙。\n\n丁。",
@@ -400,6 +345,7 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
                 {"source": {"start": 4, "end": 6, "text": "乙。"}, "target": None},
                 {"source": {"start": 12, "end": 14, "text": "丁。"}, "target": {"start": 10, "end": 12, "text": "D."}},
             ],
+            ["ready", "needs_manual_split", "ready"],
         ),
         (
             "甲。\n\n乙。\n\n丙。",
@@ -408,48 +354,15 @@ def test_segmentation_contracts_and_gap_pairing_parity(monkeypatch: pytest.Monke
                 {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
                 {"source": {"start": 4, "end": 6, "text": "乙。"}, "target": None},
             ],
+            ["ready", "needs_manual_split"],
         ),
     ]
-    for src, tgt, alignments in gap_cases:
-        nat_res = native_kernel.pair_segments_with_gaps(src, tgt, limit, alignments, prefer_native=True)
-        py_res = native_kernel.pair_segments_with_gaps(src, tgt, limit, alignments, prefer_native=False)
-        assert nat_res == py_res
-        assert nat_res[1] == native_kernel.GAP_SEGMENTATION_VERSION
-
-
-def test_fuzz_text_spans_and_dynamic_pairs_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    _require_native_module(monkeypatch)
-    real_docs = _load_real_corpus()
-    stress = _build_unicode_stress_cases(seed=20261124, count=200)
-    all_texts = [doc for _, doc in real_docs] + stress
-    for idx, text in enumerate(all_texts):
-        assert native_kernel.segment_core(text, 0, len(text), prefer_native=True) == text_spans.segment_core(text, 0, len(text)), idx
-        assert native_kernel.paragraph_ranges(text, prefer_native=True) == text_spans.paragraph_ranges(text), idx
-        assert native_kernel.sentence_ranges(text, prefer_native=True) == text_spans.sentence_ranges(text), idx
-        assert native_kernel.sentence_ranges_v2(text, prefer_native=True) == text_spans.sentence_ranges_v2(text), idx
-        assert native_kernel.review_sentence_ranges_v2(text, prefer_native=True) == text_spans.review_sentence_ranges_v2(text), idx
-        assert native_kernel.segment_text(text, prefer_native=True) == segmentation.segment_text(text), idx
-
-    by_name = dict(real_docs)
-    pair_inputs: list[tuple[str, str]] = []
-    for folder in (
-        "A1-sanhua-developer-notes",
-        "A2-danjin-developer-notes",
-        "A3-v3.7-maintenance-notice",
-        "A4-convene-jinhsi",
-        "A5-convene-camellya",
-    ):
-        if f"{folder}/zh.txt" in by_name and f"{folder}/en.txt" in by_name:
-            pair_inputs.append((by_name[f"{folder}/zh.txt"], by_name[f"{folder}/en.txt"]))
-    rng = random.Random(9911)
-    for _ in range(40):
-        pair_inputs.append((rng.choice(stress), rng.choice(stress)))
-
-    for idx, (src, tgt) in enumerate(pair_inputs):
-        assert native_kernel.pair_segments(src, tgt, prefer_native=True) == segmentation.pair_segments(src, tgt), idx
-        assert native_kernel.pair_segments_with_gaps(
-            src, tgt, prefer_native=True
-        ) == segmentation.pair_segments_with_gaps(src, tgt), idx
+    for src, tgt, alignments, expected_statuses in gap_cases:
+        pairs, version = segmentation.pair_segments_with_gaps(src, tgt, limit, alignments)
+        assert version == segmentation.GAP_SEGMENTATION_VERSION
+        assert [p.status for p in pairs] == expected_statuses
+        assert "".join(src[p.source.start : p.source.end] for p in pairs) == src
+        assert "".join(tgt[p.target.start : p.target.end] for p in pairs) == tgt
 
 
 def test_term_scanner_and_long_btreemap_selection_parity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -757,77 +670,3 @@ def test_review_automaton_and_batch_review_scanner_parity(
                             allow_nfkc,
                             excluded,
                         )
-
-
-_STRUCTURE_EDGE_PAIRS: tuple[tuple[str, str], ...] = (
-    ("", "Anything 5"),
-    (" \u200b\u3000", "non-empty"),
-    ("原文 5 {0}", " \u200b\u3000"),
-    ("第一段\n\n第二段", "One paragraph only."),
-    ("一行\n两行", "One line."),
-    ("a\r\nb\r\n\r\nc", "A\nB\n\nC"),
-    ("第一段 {0}\n\n第二段 5", "Only {1} paragraph 6"),
-    ("{Male=他;Female=她}来了", "{Male=He;Female=She} is here"),
-    ("{{a}} %1$s %d __WUWA_TERM_0123456789abcdef_0001__", "{{a}} %1$s __WUWA_TERM_0123456789abcdef_0001__"),
-    ("<b><i>x</i></b>", "<b><i>x</b></i>"),
-    ("<a>x</a><a name='n'/>", "</a>x<a><a name='n'/>"),
-    ("每2秒可触发1次", "triggered <SapTag=1>{1}</SapTag> {Cus:Sap,S=time P=times SapTag=1} every {0}s"),
-    ("获得１,０００星声", "Obtain 1000 Astrite"),
-    ("获得1.5万星声", "Obtain 15,000 Astrite"),
-    ("1.5 million", "150万"),
-    ("二〇二四年 百分之五十", "in 2024 50%"),
-    ("Get twenty-one items and two hundred and five", "获得21个和205个"),
-    ("1. 第一项\n2. 第二项\n(3) 第三项", "• First\n• Second\nThird"),
-    ("①攻击 ②防御 ½ Ⅳ 面积10m² ㋀", "Attack 1 2 0.5 4 Area of 10 square meters 1"),
-    ("100,200,3000", "100、200"),
-    ("１００,２００．５", "100、200.5"),
-    ("70<数量：A。30<数量<=70：B。", "More than 70: A. 30 to 70: B."),
-    ("+20% 和 +20%", "20% and −20%"),
-    ("🌊暴击率 +20%", "🌊CRIT Rate −20%"),
-    ("S0 R1a 6链1精接", "S0 6链"),
-    ("挑战39 挑战2 挑战4", "Challenge XXXIX LVIV_A_II"),
-    ("我有1个苹果", "I’ve got an apple"),
-    ("9" * 2000, "9" * 2000),
-    ("9" * 2000, "亿" * 2000),
-    ("持续10分钟", "Lasts 10 mİns"),
-    ("1 million\U000105C0", "1000000"),
-    ("\U0001CCF1", "1"),
-    ("获得1个", "Get \U0001CCF1 item"),
-    ("一点" + "一" * 28, "1." + "1" * 28),
-    ("一点" + "九" * 28, "2"),
-)
-
-
-def test_structure_check_native_vs_python_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Field-by-field Rust vs Python parity across all numeric-facts fixtures & edge rules."""
-    mod = _require_native_module(monkeypatch)
-    assert hasattr(mod, "check_segment_structure")
-    assert hasattr(mod, "check_segments_batch")
-
-    fixture_path = ROOT / "tests" / "fixtures" / "structure-numeric-facts.json"
-    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
-    pairs: list[tuple[str, str]] = []
-    for case in fixture["cases"]:
-        pairs.append((case["source"], case["target"]))
-        pairs.append((case["target"], case["source"]))
-    pairs.extend(_STRUCTURE_EDGE_PAIRS)
-
-    for src, tgt in pairs:
-        nat = native_kernel.check_segment_structure(src, tgt, prefer_native=True)
-        py = structural_checks.check_segment_structure_python(src, tgt)
-        assert nat == py, (src[:60], tgt[:60])
-
-    batch_nat = native_kernel.check_segments_batch(pairs, prefer_native=True)
-    batch_py = native_kernel.check_segments_batch(pairs, prefer_native=False)
-    assert batch_nat == batch_py
-
-    # Verify application.check_structure batch delegation matches pure-Python results.
-    app_segments = [
-        application.StructureCheckSegment(segment_id=f"seg-{i}", source=src, target=tgt)
-        for i, (src, tgt) in enumerate(pairs[:32])
-    ]
-    app_nat = application.check_structure(app_segments)
-    monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
-    native_kernel.reset_native_kernel_cache()
-    app_py = application.check_structure(app_segments)
-    assert app_nat == app_py

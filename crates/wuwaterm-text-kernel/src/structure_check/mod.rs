@@ -4,7 +4,7 @@
 //! with exact arbitrary-precision decimal normalization (pure ASCII digit/dot
 //! shifting, zero floating-point approximation), linear-time scanning
 //! (`aho-corasick`, `regex`, and single-character boundary slices with zero
-//! catastrophic backtracking), and Unicode category parity with Python 3.11–3.14.
+//! catastrophic backtracking) backed by the built-in Unicode 16.0 tables.
 
 mod markup;
 mod matching;
@@ -17,9 +17,7 @@ use crate::text_spans::{is_spec_whitespace, paragraph_ranges};
 
 pub use unicode::{
     CAT_CF, CAT_ND, CAT_NL, CAT_NO, CAT_OTHER, STRUCTURE_NFKC_UNICODE_VERSION,
-    STRUCTURE_UNICODE_VERSION, StructureUnicodeRanges, set_structure_unicode_overrides,
-    structure_category_code, structure_category_flags, structure_nfkc_non_identity,
-    structure_unicode_ranges,
+    STRUCTURE_UNICODE_VERSION, structure_category_code,
 };
 
 pub const STRUCTURE_CHECK_VERSION: &str = "structure-check-v1";

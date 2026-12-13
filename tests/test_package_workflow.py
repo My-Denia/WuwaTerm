@@ -244,7 +244,7 @@ def test_package_resolves_at_control_before_checking_out_source():
     assert 'test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"' in steps[epoch]["run"]
     assert 'python scripts/ci_source_epoch.py resolve "$SOURCE_COMMIT"' in steps[epoch]["run"]
     assert set(_workflow("python-package.yml")["on"]["workflow_call"]["inputs"]) == {
-        "source_commit", "upload_package", "candidate_metadata"
+        "source_commit", "upload_package", "candidate_metadata", "native_wheel_artifact"
     }
 
 
