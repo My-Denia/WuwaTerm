@@ -85,7 +85,7 @@ jobs:
           # Strip the runner's own build paths from the shipped module (the
           # Web self-host packaging rejects a payload that embeds them).
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-          RUSTFLAGS="--remap-path-prefix=${cargo_home}=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/src --remap-path-prefix=${HOME}=/home ${RUSTFLAGS:-}"
+          RUSTFLAGS="--remap-path-prefix=${HOME%/}=/home --remap-path-prefix=${GITHUB_WORKSPACE%/}=/src --remap-path-prefix=${cargo_home%/}=/cargo ${RUSTFLAGS:-}"
           export RUSTFLAGS
           cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
       - name: Assert the WASM module embeds no private build paths
@@ -99,10 +99,12 @@ jobs:
 
           data = Path(sys.argv[1]).read_bytes()
           home = os.environ["HOME"].rstrip("/")
+          cargo_home = (os.environ.get("CARGO_HOME") or home + "/.cargo").rstrip("/")
           needles = sorted({
               "/home/runner",
+              "/home/.cargo",
               home,
-              os.environ.get("CARGO_HOME") or home + "/.cargo",
+              cargo_home,
               os.environ["GITHUB_WORKSPACE"].rstrip("/"),
           })
           hits = [needle for needle in needles if needle and needle.encode() in data]
