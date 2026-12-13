@@ -307,7 +307,13 @@ def test_long_text_carries_established_renderings_across_segments():
                 return (("心", "Hsin"),)
             return ()
 
-    text = "心0链开启了旅程。\n\n心再次开口说话。\n\n第三段继续讲述旅程。"
+    text = "\n\n".join(
+        [
+            "心0链开启了旅程，心出现在队伍前方。" * 40,
+            "心再次开口说话，心站在队伍前方。" * 40,
+            "第三段继续讲述旅程，队伍继续向前进发。" * 40,
+        ]
+    )
     outcome = asyncio.run(
         app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False)  # type: ignore[arg-type]
     )

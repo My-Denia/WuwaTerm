@@ -963,6 +963,9 @@ def _candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool
     )
 
 
+candidate_needs_domain_context = _candidate_needs_domain_context
+
+
 def _candidate_sort_key(
     item: DomainKnowledgeCandidate,
 ) -> tuple[float, int, str, str]:

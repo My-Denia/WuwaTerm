@@ -30,7 +30,7 @@ from . import request_trace
 from .document_anchor import bounded_anchor_parts
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
-    _candidate_needs_domain_context,
+    candidate_needs_domain_context,
     prepare_prompt_domain_knowledge_candidates,
 )
 from .prompt_references import (
@@ -1990,7 +1990,7 @@ def _format_selected_domain_knowledge_block(
         ambiguous = (
             len({c.entity_id for c in group}) > 1
             or len(values) > 1
-            or any(_candidate_needs_domain_context(c) for c in group)
+            or any(candidate_needs_domain_context(c) for c in group)
         )
         if ambiguous:
             # Short sense cue only for contested surfaces; unambiguous
@@ -2406,6 +2406,20 @@ def build_translation_prompt(
             system_content += (
                 prefix + templates.scoped_reference_header + "\n".join(scoped_lines)
             )
+    # Register routing sits before the ambiguous-mention block so the
+    # exposure-on prompt stays exactly the exposure-off prompt plus that
+    # block; ``general`` registers (and no explicit override) append nothing.
+    explicit_register = (
+        getattr(plan.context, "register", None) if plan.context is not None else None
+    )
+    register: TranslationRegister = (
+        explicit_register  # type: ignore[assignment]
+        if explicit_register in _REGISTER_INSTRUCTIONS or explicit_register == "general"
+        else detect_register(plan.source_text)
+    )
+    register_instruction = _REGISTER_INSTRUCTIONS.get(register, "")
+    if register_instruction:
+        system_content += register_instruction
     if ambiguous_mention_exposure == "scoped_alternative" and plan.ambiguous:
         ambiguous_lines = format_ambiguous_mention_lines(
             plan.locked_text, plan.ambiguous, to_chinese=plan.to_chinese
@@ -2484,17 +2498,6 @@ def build_translation_prompt(
             )
             if kb_block:
                 system_content += "\n" + kb_block
-    explicit_register = (
-        getattr(plan.context, "register", None) if plan.context is not None else None
-    )
-    register: TranslationRegister = (
-        explicit_register  # type: ignore[assignment]
-        if explicit_register in _REGISTER_INSTRUCTIONS or explicit_register == "general"
-        else detect_register(plan.source_text)
-    )
-    register_instruction = _REGISTER_INSTRUCTIONS.get(register, "")
-    if register_instruction:
-        system_content += register_instruction
     if prompt_suffix:
         system_content += prompt_suffix
 
