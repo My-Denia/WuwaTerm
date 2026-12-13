@@ -552,12 +552,13 @@ class TimeoutMiddleware:
 OPENAPI_DESCRIPTION = """
 Read-only translation surface for the Wuthering Waves terminology service.
 
-This API uses the application pipeline also used by Telegram command routes
-and the in-process private web layer: official dictionary hit first, then a
-trusted pinyin hit, then a dictionary-guided model call with official terms
-supplied as contextual references. Linked-channel
-auto-translation has specialized channel orchestration and is not part of this
-API contract. Responses are plain text; rich-text markup is never part of this
+This API is the Core HTTP surface consumed by independent clients in their
+own repositories (Web, Windows desktop, and the standalone Telegram bot):
+official dictionary hit first, then a trusted pinyin hit, then a
+dictionary-guided model call with official terms supplied as contextual
+references. Linked-channel auto-translation has specialized channel
+orchestration and is not part of this API contract. Responses are plain
+text; rich-text markup is never part of this
 contract.
 
 Authentication is a bearer device token issued by the operator. There is no

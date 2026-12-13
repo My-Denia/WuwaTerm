@@ -3,9 +3,16 @@
 This record measures four cumulative configurations of WuwaTerm against the
 same language model (`deepseek-v4.1-flash`) and the same frozen 48-sample
 dataset used by the [paired evaluation](same-model-deepseek-v4.1-flash-20261213.md)
-(`G0`, pull request #500). Every arm calls the same model at `temperature=0`
-with the same seed, so a difference between groups is a difference in the
-WuwaTerm request, not in the model.
+(`G0`, pull request #500). Every arm calls the same model
+(`deepseek-v4.1-flash`) with `temperature=0` requested. The harness `seed`
+does not control cloud-side sampling: in `scripts/eval_vs_direct.py` it is
+passed only to `build_blind_packets`, where it shuffles the blind-review
+candidate order, and `--wuwa-only` skips blind-packet building entirely
+(the seed is then only recorded in the report metadata). A difference
+between groups is therefore a difference in the WuwaTerm request
+construction (prompt, knowledge injection, soft/hard locks, post-verify
+repair, and — for `G3`/`G4` — the `en->zh` thinking setting), not a
+seeded identical sampling draw from the model.
 
 ## Setup and Reproducibility
 
@@ -19,8 +26,8 @@ WuwaTerm request, not in the model.
 | Companion KB | `knowledge.db` built from the same data (`3,111` entities, `2,039` aliases, `6,014` contexts, `3,719` relations) |
 | Model | `deepseek-v4.1-flash` (OpenAI-compatible `/chat/completions`, `temperature=0`) |
 | Native kernel | `wuwaterm_text_kernel 0.1.0` (`cp311-abi3` manylinux wheel from the `v0.22.0` release) |
-| Request budget & seed | `--max-requests 110 --seed 20261213`; each group made exactly `48` HTTP requests, `48/48` HTTP `200`, no retries |
-| Direct baseline | Reused from `G0` ([#500](same-model-deepseek-v4.1-flash-20261213.md)): no Direct arm was re-run. The reference prompt is Direct (`3,790`); the reference completion is the `G0` WuwaTerm default (`13,263`). Direct completion was `6,983` (total `10,773`, against `G4`'s `11,905` = `1.11x`) |
+| Request budget & seed | `--max-requests 110 --seed 20261213`; each group made exactly `48` HTTP requests, `48/48` HTTP `200`, no retries. The `--seed` value does not seed the cloud model: it only feeds the blind-packet shuffle in `build_blind_packets`, which `--wuwa-only` skips, so under `--wuwa-only` it is recorded in the report metadata and otherwise unused |
+| Direct baseline | Reused from `G0` ([#500](same-model-deepseek-v4.1-flash-20261213.md)): no Direct arm was re-run. The reference prompt is Direct (`3,790`); the reference completion is the `G0` WuwaTerm default (`13,263`). Direct completion was `6,983` (total `10,773`, against `G4`'s `11,905` = `1.11x`). The historical Direct baseline is **not** in the same thinking configuration as `G4`: in `G0`, Direct used `zh->en thinking=disabled` and `en->zh` thinking omitted (provider-default reasoning active), whereas `G4` uses `en->zh thinking=disabled`. `G4`-vs-Direct completion and latency deltas therefore combine the WuwaTerm request changes with that `en->zh` thinking-mode change; they do not isolate either one alone |
 
 Each group is a full 48-sample pass of the WuwaTerm arm:
 
@@ -115,8 +122,10 @@ Direct, every group is far below the target (`0.55x`–`0.66x`).
 - **The post-verify repair never fired** (`0` corrective calls in G2–G4): the
   deterministic checker found no high-confidence defect in any of the 48
   answers. It is therefore measured as free (no false positives, no added
-  latency) but its benefit is not demonstrated by this run; the behaviour tests
-  in `tests/test_post_verify_repair.py` cover the triggering cases.
+  latency) but its independent benefit is not demonstrated by this run and
+  remains to be verified on natural defect samples where the repair actually
+  triggers; the behaviour tests in `tests/test_post_verify_repair.py` cover
+  the triggering cases synthetically, which is not a live benefit measurement.
 - **The prompt is smaller but not small enough.** Compression took the prompt
   from `19,312` to `10,575` (`-45%`) with the same quality. The remaining
   tokens are mostly the source text and the term references the model needs.

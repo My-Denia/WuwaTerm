@@ -609,7 +609,6 @@ class KnowledgeRuntime:
         top_k: int = 5,
         mode: KnowledgeQueryMode = "lexical",
         categories: Sequence[str] | None = None,
-        hybrid_rag_available: bool = False,
     ) -> DomainKnowledgeQueryResult:
         """Run a read-only domain knowledge query with strict fail-closed semantics.
 
@@ -624,7 +623,7 @@ class KnowledgeRuntime:
             raise ValueError(f"top_k must be between 1 and {_QUERY_MAX_TOP_K}")
         if mode not in ("lexical", "hybrid"):
             raise ValueError("mode must be 'lexical' or 'hybrid'")
-        if mode == "hybrid" and not hybrid_rag_available:
+        if mode == "hybrid":
             raise ValueError("hybrid-rag-v1 capability is not enabled")
 
         category_filter: frozenset[str] | None = None
