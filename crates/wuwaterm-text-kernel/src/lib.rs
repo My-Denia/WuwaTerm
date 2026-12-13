@@ -1,12 +1,14 @@
 //! Pure-algorithm shared text kernel for WuwaTerm.
 //!
-//! Zero external runtime dependencies (`std` only): deterministic Unicode
-//! coordinate mapping, Python-compatible whitespace/digit predicates (the digit
-//! table follows the running Python runtime when one installs its delta),
-//! `segmentation-v1`
-//! (`segment_text`, `pair_segments`, `paragraph_ranges`, `sentence_ranges`,
-//! `sentence_ranges_v2`, `review_sentence_ranges_v2`), and UTF-8 Aho–Corasick
-//! multi-pattern term scanning with WuwaTerm exact overlap/priority semantics.
+//! Pure Rust with zero network, SQLite, or UI dependencies (powered by
+//! `aho-corasick`, `fst`, and `memchr`): deterministic Unicode coordinate
+//! mapping, Python-compatible whitespace/digit predicates (the digit table
+//! follows the running Python runtime when one installs its delta),
+//! `segmentation-v1` & `segmentation-v1-gaps` (`segment_text`, `pair_segments`,
+//! `pair_segments_with_gaps`, `paragraph_ranges`, `sentence_ranges`,
+//! `sentence_ranges_v2`, `review_sentence_ranges_v2`), UTF-8 Aho–Corasick
+//! multi-pattern term scanning with WuwaTerm exact overlap/priority semantics,
+//! and FST-backed CJK lexicon gating.
 //!
 //! Shared across Core (PyO3 via `wuwaterm-text-kernel-py`) and Web/Workers
 //! (WASM via `wuwaterm-text-kernel-wasm`).
@@ -32,8 +34,14 @@ mod tests {
     use crate::aho_corasick::{
         AhoCorasick, TermPattern, find_all_naive, select_longest_non_overlapping,
     };
+    use crate::gating::{
+        GatePattern, GateResources, GatedMatcher, KIND_EXACT, KIND_PLURAL, Lexicon,
+        MENTION_AMBIGUOUS, MENTION_NAME, MENTION_ORDINARY, ONE_CHAR_NOT_SINGLE,
+        ONE_CHAR_RESONATOR_CJK, ReviewMatcher, ReviewPattern,
+    };
     use crate::segmentation::{
-        AlignmentItem, AlignmentSpan, PairStatus, SEGMENT_LIMIT, pair_segments, segment_text,
+        AlignmentItem, AlignmentSpan, GAP_SEGMENTATION_VERSION, PairStatus, SEGMENT_LIMIT,
+        SEGMENTATION_VERSION, pair_segments, pair_segments_with_gaps, segment_text,
     };
     use crate::text_spans::{
         build_byte_to_scalar_map, build_scalar_to_utf16_map, build_utf16_to_scalar_map,
@@ -194,6 +202,10 @@ mod tests {
         let triples: Vec<(usize, usize, usize)> =
             got_ac.iter().map(|m| (m.start, m.end, m.order)).collect();
         assert_eq!(triples, vec![(3, 7, 1), (8, 11, 4)]);
+        // Exact UTF-8 trie states for unique non-empty surfaces ["ab", "bab", "声骸", "声骸技能", "技能"]:
+        // root(1) + 2 + 3 + 6 + (12-6) + 6 = 24.
+        assert_eq!(ac.state_count(), 24);
+        assert!(ac.memory_usage() > 0);
     }
 
     #[test]
@@ -212,5 +224,133 @@ mod tests {
         let triples: Vec<(usize, usize, usize)> =
             got_ac.iter().map(|m| (m.start, m.end, m.order)).collect();
         assert_eq!(triples, vec![(0, 9, 3), (20, 30, 1), (35, 39, 0)]);
+    }
+
+    #[test]
+    fn interval_selector_matches_across_bitmap_and_btreemap_paths() {
+        let patterns = vec![
+            TermPattern::new("声骸".into(), 0),
+            TermPattern::new("声骸技能".into(), 1),
+            TermPattern::new("技能".into(), 2),
+        ];
+        let ac = AhoCorasick::build(patterns.clone());
+        // Prefix > 4096 scalars forces the BTreeMap fallback path.
+        let mut long_text = "甲".repeat(4200);
+        long_text.push_str("声骸技能和声骸");
+        let got_ac = ac.scan_and_select(&long_text);
+        let got_naive = select_longest_non_overlapping(find_all_naive(&patterns, &long_text), &patterns);
+        assert_eq!(got_ac, got_naive);
+        let triples: Vec<(usize, usize, usize)> =
+            got_ac.iter().map(|m| (m.start, m.end, m.order)).collect();
+        assert_eq!(triples, vec![(4200, 4204, 1), (4205, 4207, 0)]);
+    }
+
+    #[test]
+    fn pair_segments_with_gaps_handles_covered_and_gapped_alignments() {
+        let src = "甲。\n\n乙。\n\n丙。";
+        let tgt = "A.\n\nC.";
+        // Alignment covers 甲->A and 丙->C, leaving 乙 as a source-only gap.
+        let alignments = vec![
+            AlignmentItem {
+                source: AlignmentSpan { start: 0, end: 2, text: "甲。".into() },
+                target: Some(AlignmentSpan { start: 0, end: 2, text: "A.".into() }),
+            },
+            AlignmentItem {
+                source: AlignmentSpan { start: 8, end: 10, text: "丙。".into() },
+                target: Some(AlignmentSpan { start: 4, end: 6, text: "C.".into() }),
+            },
+        ];
+        let (pairs, version) =
+            pair_segments_with_gaps(src, tgt, SEGMENT_LIMIT, Some(&alignments)).expect("gap pair");
+        assert_eq!(version, GAP_SEGMENTATION_VERSION);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs[0].status, PairStatus::Ready);
+        assert_eq!(pairs[1].status, PairStatus::Untranslated);
+        assert_eq!(pairs[2].status, PairStatus::Ready);
+
+        // When no alignments are provided, label stays segmentation-v1.
+        let (plain_pairs, plain_ver) =
+            pair_segments_with_gaps("甲。", "A.", SEGMENT_LIMIT, None).expect("plain pair");
+        assert_eq!(plain_ver, SEGMENTATION_VERSION);
+        assert_eq!(plain_pairs.len(), 1);
+    }
+
+    #[test]
+    fn fst_lexicon_gated_batch_and_review_matcher_work() {
+        use std::sync::Arc;
+        let lexicon = Lexicon::from_words_text(
+            "回声\n骸骨\n欢迎\n来到\n心情\n",
+            vec!["香椿".into()],
+            vec!["心".into()],
+            vec!["大人".into()],
+            vec!["的".into(), "却".into()],
+            vec!["的".into()],
+        );
+        assert_eq!(lexicon.word_count(), 5);
+        assert!(lexicon.contains_word("回声"));
+        assert!(!lexicon.contains_word("声骸"));
+        let resources = Arc::new(GateResources::new(lexicon, vec![(0x41, 0x5A), (0x61, 0x7A)]));
+        let gates = crate::gating::Gates::new(&resources);
+        assert!(gates.crosses_cjk_word_boundary("回声骸骨", 1, 3));
+        assert!(!gates.crosses_cjk_word_boundary("使用声骸", 2, 4));
+        assert_eq!(gates.classify_single_character_mention("欢迎椿来到", 2, 3), MENTION_NAME);
+        assert_eq!(gates.classify_single_character_mention("香椿", 1, 2), MENTION_ORDINARY);
+        assert_eq!(gates.classify_single_character_mention("心很重要", 0, 1), MENTION_AMBIGUOUS);
+        // Out-of-bounds scalar spans fail closed without panicking on UTF-8 boundaries.
+        assert!(!gates.crosses_cjk_word_boundary("椿", 0, 99));
+        assert_eq!(gates.classify_single_character_mention("椿", 5, 6), MENTION_ORDINARY);
+
+        let matcher = GatedMatcher::build(
+            vec![
+                GatePattern {
+                    surface: "声骸".into(),
+                    order: 0,
+                    kind: KIND_EXACT,
+                    match_len: 2,
+                    span_source: "声骸".into(),
+                    official_zh: "声骸".into(),
+                    official_en: "Echo".into(),
+                    gate_text: "声骸".into(),
+                },
+            ],
+            Arc::clone(&resources),
+        );
+        let ctx = "回声骸骨 使用声骸";
+        let batch = matcher.select_spans_batch(ctx, &[("回声骸骨", 0), ("使用声骸", 5)], false, false, None);
+        assert_eq!(batch.len(), 2);
+        assert!(batch[0].is_empty());
+        assert_eq!(batch[1].len(), 1);
+        assert_eq!((batch[1][0].start, batch[1][0].end), (2, 4));
+
+        let review = ReviewMatcher::build(
+            vec![
+                ReviewPattern {
+                    matched_surface: "椿".into(),
+                    kind: KIND_EXACT,
+                    order: 0,
+                    canonical_surface: "椿".into(),
+                    one_char_mode: ONE_CHAR_RESONATOR_CJK,
+                },
+                ReviewPattern {
+                    matched_surface: "Echo".into(),
+                    kind: KIND_EXACT,
+                    order: 1,
+                    canonical_surface: "Echo".into(),
+                    one_char_mode: ONE_CHAR_NOT_SINGLE,
+                },
+                ReviewPattern {
+                    matched_surface: "Echoes".into(),
+                    kind: KIND_PLURAL,
+                    order: 1,
+                    canonical_surface: "Echo".into(),
+                    one_char_mode: ONE_CHAR_NOT_SINGLE,
+                },
+            ],
+            resources,
+        );
+        let mentions = review.collect_mentions("欢迎椿来到，香椿不是Echoes", true, true, false, None);
+        assert_eq!(mentions.len(), 2);
+        assert_eq!((mentions[0].start, mentions[0].end, mentions[0].source.as_str()), (2, 3, "椿"));
+        assert_eq!((mentions[1].start, mentions[1].end, mentions[1].source.as_str()), (10, 16, "Echo"));
     }
 }

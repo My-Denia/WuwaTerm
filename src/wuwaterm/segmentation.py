@@ -20,6 +20,8 @@ from .text_spans import (
     sentence_ranges_v2 as _sentence_ranges_v2,
 )
 
+SEGMENTATION_VERSION = "segmentation-v1"
+GAP_SEGMENTATION_VERSION = "segmentation-v1-gaps"
 SEGMENT_LIMIT = 1800
 HARD_CUT_WINDOW = 200
 BOUNDARY_PUNCTUATION = "，、；：,;:"
@@ -234,10 +236,9 @@ def _has_non_ws(text: str, start: int, end: int) -> bool:
     return any(ch not in WHITESPACE for ch in text[start:end])
 
 
-def _alignment_region_pairs(
+def _alignment_spans(
     source: str, target: str, alignments: Sequence[Mapping]
-) -> list[tuple[int, int, int, int]] | None:
-    """Region pairs from alignments; None when non-WS text lies outside them."""
+) -> tuple[list[tuple[int, int]], list[tuple[int, int] | None]]:
     src_spans: list[tuple[int, int]] = []
     tgt_spans: list[tuple[int, int] | None] = []
     prev_s = 0
@@ -258,23 +259,39 @@ def _alignment_region_pairs(
             prev_t = t_span[1]
         src_spans.append(s_span)
         tgt_spans.append(t_span)
+    return src_spans, tgt_spans
 
-    # Non-WS scalars outside every span make the whole alignment untrustworthy.
+
+def _spans_leave_gaps(
+    source: str,
+    target: str,
+    src_spans: Sequence[tuple[int, int]],
+    tgt_spans: Sequence[tuple[int, int] | None],
+) -> bool:
     pos = 0
     for start, end in src_spans:
         if _has_non_ws(source, pos, start):
-            return None
+            return True
         pos = end
     if _has_non_ws(source, pos, len(source)):
-        return None
+        return True
     pos = 0
     for t_span in tgt_spans:
         if t_span is None:
             continue
         if _has_non_ws(target, pos, t_span[0]):
-            return None
+            return True
         pos = t_span[1]
-    if _has_non_ws(target, pos, len(target)):
+    return _has_non_ws(target, pos, len(target))
+
+
+def _alignment_region_pairs(
+    source: str, target: str, alignments: Sequence[Mapping]
+) -> list[tuple[int, int, int, int]] | None:
+    """Region pairs from alignments; None when non-WS text lies outside them."""
+    src_spans, tgt_spans = _alignment_spans(source, target, alignments)
+    # Non-WS scalars outside every span make the whole alignment untrustworthy.
+    if _spans_leave_gaps(source, target, src_spans, tgt_spans):
         return None
 
     n = len(alignments)
@@ -409,6 +426,48 @@ def _validate_pairs(
     _check_partition([(p.target.start, p.target.end) for p in pairs], len(target), "target")
 
 
+def _finish_pairs(
+    source: str, target: str, pairs: Sequence[_Pair], limit: int
+) -> list[SegmentPair]:
+    # Greedy merge of adjacent ready, non-hard pairs.
+    merged: list[_Pair] = []
+    for pair in pairs:
+        prev = merged[-1] if merged else None
+        if (
+            prev is not None
+            and prev.status == STATUS_READY
+            and pair.status == STATUS_READY
+            and not prev.hard_cut
+            and not pair.hard_cut
+        ):
+            s_a, _ = _core(source, prev.s_start, prev.s_end)
+            _, s_b = _core(source, pair.s_start, pair.s_end)
+            t_a, _ = _core(target, prev.t_start, prev.t_end)
+            _, t_b = _core(target, pair.t_start, pair.t_end)
+            if s_b - s_a <= limit and t_b - t_a <= limit:
+                merged[-1] = _Pair(
+                    STATUS_READY, False, prev.s_start, pair.s_end, prev.t_start, pair.t_end
+                )
+                continue
+        merged.append(pair)
+
+    result: list[SegmentPair] = []
+    for index, p in enumerate(merged):
+        s_core = _core(source, p.s_start, p.s_end)
+        t_core = _core(target, p.t_start, p.t_end)
+        result.append(
+            SegmentPair(
+                index=index,
+                status=p.status,
+                hard_cut=p.hard_cut,
+                source=Region(p.s_start, p.s_end, *s_core),
+                target=Region(p.t_start, p.t_end, *t_core),
+            )
+        )
+    _validate_pairs(source, target, result, limit)
+    return result
+
+
 def pair_segments(
     source: str,
     target: str,
@@ -448,40 +507,133 @@ def pair_segments(
             aligned = False
             pairs = _classify_region_pair(source, target, whole, limit, aligned)
 
-    # Greedy merge of adjacent ready, non-hard pairs.
-    merged: list[_Pair] = []
-    for pair in pairs:
-        prev = merged[-1] if merged else None
-        if (
-            prev is not None
-            and prev.status == STATUS_READY
-            and pair.status == STATUS_READY
-            and not prev.hard_cut
-            and not pair.hard_cut
-        ):
-            s_a, _ = _core(source, prev.s_start, prev.s_end)
-            _, s_b = _core(source, pair.s_start, pair.s_end)
-            t_a, _ = _core(target, prev.t_start, prev.t_end)
-            _, t_b = _core(target, pair.t_start, pair.t_end)
-            if s_b - s_a <= limit and t_b - t_a <= limit:
-                merged[-1] = _Pair(
-                    STATUS_READY, False, prev.s_start, pair.s_end, prev.t_start, pair.t_end
-                )
-                continue
-        merged.append(pair)
+    return _finish_pairs(source, target, pairs, limit)
 
-    result: list[SegmentPair] = []
-    for index, p in enumerate(merged):
-        s_core = _core(source, p.s_start, p.s_end)
-        t_core = _core(target, p.t_start, p.t_end)
-        result.append(
-            SegmentPair(
-                index=index,
-                status=p.status,
-                hard_cut=p.hard_cut,
-                source=Region(p.s_start, p.s_end, *s_core),
-                target=Region(p.t_start, p.t_end, *t_core),
-            )
+
+def alignments_leave_gaps(
+    source: str, target: str, alignments: Sequence[Mapping] | None
+) -> bool:
+    """Return True when explicit alignments leave non-WS text outside every span."""
+    if not alignments:
+        return False
+    if not _has_non_ws(source, 0, len(source)) and not _has_non_ws(target, 0, len(target)):
+        return False
+    return _alignment_region_pairs(source, target, alignments) is None
+
+
+def _gap_extent(text: str, start: int, end: int) -> tuple[int, int] | None:
+    return _core(text, start, end) if _has_non_ws(text, start, end) else None
+
+
+def _gap_items(
+    source: str,
+    target: str,
+    src_spans: Sequence[tuple[int, int]],
+    tgt_spans: Sequence[tuple[int, int] | None],
+) -> list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]]:
+    n = len(src_spans)
+    items: list[tuple[str, tuple[int, int] | None, tuple[int, int] | None]] = []
+
+    def source_gap(k: int) -> tuple[int, int] | None:
+        return _gap_extent(
+            source,
+            src_spans[k - 1][1] if k > 0 else 0,
+            src_spans[k][0] if k < n else len(source),
         )
-    _validate_pairs(source, target, result, limit)
-    return result
+
+    anchors = [i for i, span in enumerate(tgt_spans) if span is not None]
+    prev = -1
+    for b in [*anchors, n]:
+        prev_tgt = tgt_spans[prev] if prev >= 0 else None
+        b_tgt = tgt_spans[b] if b < n else None
+        t_from = prev_tgt[1] if prev_tgt is not None else 0
+        t_to = b_tgt[0] if b_tgt is not None else len(target)
+        t_gap = _gap_extent(target, t_from, t_to)
+        slots = list(range(prev + 1, b + 1))
+        source_gaps = [k for k in slots if source_gap(k) is not None]
+        null_targets = b - prev - 1
+        if t_gap is None:
+            for k in slots:
+                gap = source_gap(k)
+                if gap is not None:
+                    items.append(("gap", gap, None))
+                if k < b:
+                    items.append(("aligned", src_spans[k], None))
+        elif null_targets == 0 and len(source_gaps) <= 1:
+            items.append(("gap", source_gap(source_gaps[0]) if source_gaps else None, t_gap))
+        else:
+            items.append(
+                (
+                    "gap",
+                    _gap_extent(
+                        source,
+                        src_spans[prev][1] if prev >= 0 else 0,
+                        src_spans[b][0] if b < n else len(source),
+                    ),
+                    t_gap,
+                )
+            )
+        if b < n:
+            items.append(("aligned", src_spans[b], tgt_spans[b]))
+        prev = b
+    return items
+
+
+def pair_segments_with_gaps(
+    source: str,
+    target: str,
+    limit: int = SEGMENT_LIMIT,
+    alignments: Sequence[Mapping] | None = None,
+) -> tuple[list[SegmentPair], str]:
+    """Gap-tolerant bilingual pairing returning ``(pairs, version)``."""
+    if alignments is not None and (
+        not isinstance(alignments, Sequence)
+        or isinstance(alignments, (str, bytes, bytearray))
+    ):
+        raise ValueError("alignments must be an array")
+    if not alignments_leave_gaps(source, target, alignments):
+        return pair_segments(source, target, limit, alignments), SEGMENTATION_VERSION
+
+    assert alignments is not None
+    src_spans, tgt_spans = _alignment_spans(source, target, alignments)
+    items = _gap_items(source, target, src_spans, tgt_spans)
+    m = len(items)
+
+    def _bounds(extents: Sequence[tuple[int, int] | None], length: int) -> list[int]:
+        out = [0] * (m + 1)
+        out[m] = length
+        for i in range(m - 1, 0, -1):
+            extent = extents[i]
+            out[i] = extent[0] if extent is not None else out[i + 1]
+        return out
+
+    s_b = _bounds([it[1] for it in items], len(source))
+    t_b = _bounds([it[2] for it in items], len(target))
+    kept = [
+        (items[i][0], (s_b[i], s_b[i + 1], t_b[i], t_b[i + 1]))
+        for i in range(m)
+        if _core_len(source, s_b[i], s_b[i + 1]) or _core_len(target, t_b[i], t_b[i + 1])
+    ]
+    pairs: list[_Pair] = []
+    for k, (kind, r) in enumerate(kept):
+        last = k + 1 >= len(kept)
+        region = (
+            0 if k == 0 else r[0],
+            len(source) if last else kept[k + 1][1][0],
+            0 if k == 0 else r[2],
+            len(target) if last else kept[k + 1][1][2],
+        )
+        if kind == "aligned":
+            pairs.extend(_classify_region_pair(source, target, region, limit, True))
+            continue
+        s_len = _core_len(source, region[0], region[1])
+        t_len = _core_len(target, region[2], region[3])
+        status = (
+            STATUS_NEEDS_MANUAL_SPLIT
+            if s_len and t_len
+            else STATUS_UNTRANSLATED
+            if s_len
+            else STATUS_UNPAIRED_TARGET
+        )
+        pairs.append(_Pair(status, False, *region))
+    return _finish_pairs(source, target, pairs, limit), GAP_SEGMENTATION_VERSION
