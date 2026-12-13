@@ -334,7 +334,7 @@ def test_promotion_download_resolves_repository_without_a_checkout(tmp_path):
 
 
 def test_build_jobs_skip_the_release_event():
-    for job in ("preflight", "python-package", "images", "assemble"):
+    for job in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble"):
         block = _job_block(job)
         condition = [line for line in block.splitlines() if line.strip().startswith("if:")]
         assert condition, f"{job} has no if: and would rebuild on release published"
@@ -635,6 +635,59 @@ def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
     assert result.returncode == 0, result.stderr
     assert len((tmp_path / "SHA256SUMS").read_text().splitlines()) == 2
     assert "startsWith(github.event.release.tag_name, 'v')" in _job_block("promote-images")
+
+
+def test_native_wheels_matrix_covers_linux_and_windows_cp312():
+    workflow = _workflow_config()
+    legs = workflow["jobs"]["native-wheels"]["strategy"]["matrix"]["include"]
+    found = {(leg["os"], leg["python-version"], leg["builder"]) for leg in legs}
+    assert found == {
+        ("ubuntu-latest", "3.11", "docker"),
+        ("ubuntu-latest", "3.12", "maturin"),
+        ("windows-latest", "3.12", "maturin"),
+    }
+    assert "self-hosted" not in _workflow_text()
+    needs = workflow["jobs"]["assemble"]["needs"]
+    assert "native-wheels" in needs and "wasm-bundle" in needs
+
+
+def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_path):
+    import hashlib
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    payloads = {
+        "wuwaterm-0.6.1-py3-none-any.whl": b"python wheel",
+        "wuwaterm-0.6.1.tar.gz": b"sdist",
+        "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl": b"linux cp311",
+        "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_36_x86_64.whl": b"linux cp312",
+        "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl": b"windows cp312",
+        "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": b"wasm bundle",
+    }
+    for name, body in payloads.items():
+        (staging / name).write_bytes(body)
+    (staging / "SHA256SUMS").write_text("".join(
+        f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in payloads.items()
+    ))
+    (staging / "release-manifest.json").write_text("{}")
+    guard = _step_run(_job_block("assemble"), "The staged set is exactly the four release assets and verifies")
+    result = _bash(staging, guard)
+    assert result.returncode == 0, result.stderr
+    (staging / "wuwaterm-text-kernel-wasm-0.6.1.tar.gz").write_bytes(b"tampered")
+    result = _bash(staging, guard)
+    assert result.returncode != 0
+
+
+def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
+    for job in ("images", "push-images"):
+        block = _job_block(job)
+        assert "native-wheel-linux-cp311" in block, job
+        assert "--build-context" in block and "kernel-wheel=" in block, job
+    dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    assert "maturin build" in dockerfile
+    assert "COPY --from=kernel-wheel /wheels/*.whl" in dockerfile
+    assert "build_native_wheel" not in dockerfile
+    assert not (ROOT / "scripts" / "build_native_wheel.py").exists()
 
 
 def _checklist_bash(marker):

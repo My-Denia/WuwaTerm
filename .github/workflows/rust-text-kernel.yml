@@ -13,7 +13,6 @@ on:
       - "src/wuwaterm/text_spans.py"
       - "src/wuwaterm/segmentation.py"
       - "src/wuwaterm/review.py"
-      - "scripts/build_native_wheel.py"
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
@@ -31,7 +30,6 @@ on:
       - "src/wuwaterm/text_spans.py"
       - "src/wuwaterm/segmentation.py"
       - "src/wuwaterm/review.py"
-      - "scripts/build_native_wheel.py"
       - "scripts/benchmark_rust_adoption.py"
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
@@ -96,22 +94,37 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install test tools
-        run: python -m pip install --upgrade pip pytest httpx
+        run: python -m pip install --upgrade pip pytest httpx "maturin==1.16.0"
       - name: Build and install delivery PyO3 wheel once
         id: build_wheel
+        env:
+          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ github.sha }}
         run: |
-          wheel=$(python scripts/build_native_wheel.py --out crates/target/wheels \
-            --commit "$GITHUB_SHA" --python python)
-          echo "wheel=$wheel" >> "$GITHUB_OUTPUT"
-          python -m pip install --force-reinstall "$wheel"
+          set -euo pipefail
+          maturin build --locked --release \
+            --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter python --out crates/target/wheels
+          wheel=(crates/target/wheels/*.whl)
+          test "${#wheel[@]}" -eq 1
+          echo "wheel=${wheel[0]}" >> "$GITHUB_OUTPUT"
+          python -m pip install --force-reinstall "${wheel[0]}"
       - name: Verify native extension, source commit, and full Python/Rust parity
         env:
           PYTHONPATH: src
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
+          set -euo pipefail
           python -c "import _wuwaterm_text_kernel as k; from wuwaterm import native_kernel; assert native_kernel.native_kernel_available(), 'native extension not loaded'; assert k.SOURCE_COMMIT == '$GITHUB_SHA', k.SOURCE_COMMIT"
-          python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py
+          # The full 1,112,064-scalar traversal runs once per workflow run, on
+          # the 3.12 leg; the 3.11 leg keeps every other parity test.
+          if [ "$PYTHON_VERSION" = "3.12" ]; then
+            python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py
+          else
+            python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py \
+              -k "not test_all_1112064_unicode_scalars_match_runtime"
+          fi
       - name: Benchmark the current Python path against the Rust kernel
-        if: matrix.python-version == '3.12'
+        if: github.event_name == 'workflow_dispatch' && matrix.python-version == '3.12'
         env:
           PYTHONPATH: src
           BENCH_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_mode || 'quick' }}
@@ -127,7 +140,7 @@ jobs:
             | tee crates/target/bench/rust-adoption-bench.md
           cat crates/target/bench/rust-adoption-bench.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload benchmark report
-        if: matrix.python-version == '3.12'
+        if: github.event_name == 'workflow_dispatch' && matrix.python-version == '3.12'
         uses: actions/upload-artifact@v7
         with:
           name: rust-adoption-benchmark
