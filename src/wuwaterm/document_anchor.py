@@ -42,6 +42,35 @@ _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _QUOTED_SPAN_RE = re.compile(r"[《「『“]([^《》「」『』“”\n]{1,40})[》」』”]")
 _LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
+# A capitalized English function word is capitalized because it starts a
+# sentence, not because it names anything. Counting them would make ``The`` or
+# ``This`` the most active "entity" of any prose document, ahead of the actual
+# names, so they are not candidates at all. Casefolded: ``The`` and ``the`` are
+# the same word. Quoted spans are never filtered; the author marked those.
+_ENGLISH_FUNCTION_WORDS = frozenset(
+    {
+        "a", "about", "across", "after", "again", "against", "all", "along",
+        "also", "although", "among", "an", "and", "another", "any", "are",
+        "around", "as", "at", "be", "because", "before", "behind", "being",
+        "below", "beside", "between", "beyond", "both", "but", "by", "can",
+        "could", "despite", "did", "do", "does", "during", "each", "either",
+        "else", "even", "every", "except", "far", "few", "for", "from",
+        "further", "had", "has", "have", "he", "her", "here", "hers",
+        "herself", "him", "himself", "his", "how", "however", "i", "if",
+        "in", "inside", "into", "is", "it", "its", "itself", "just", "may",
+        "me", "might", "more", "most", "much", "must", "my", "myself",
+        "neither", "no", "nor", "not", "now", "of", "off", "on", "once",
+        "only", "or", "other", "our", "ours", "ourselves", "out", "outside",
+        "over", "own", "same", "she", "should", "since", "so", "some",
+        "still", "such", "than", "that", "the", "their", "theirs", "them",
+        "themselves", "then", "there", "these", "they", "this", "those",
+        "though", "through", "thus", "to", "today", "too", "toward", "towards",
+        "under", "unless", "until", "up", "upon", "us", "very", "was", "we",
+        "were", "what", "when", "where", "whether", "which", "while", "who",
+        "whom", "why", "will", "with", "within", "without", "would", "yet",
+        "you", "your", "yours", "yourself", "yourselves",
+    }
+)
 
 
 def _has_isolated_surrogate(text: str) -> bool:
@@ -229,6 +258,8 @@ def _active_entities(segments: Sequence[str]) -> tuple[str, ...]:
                 position += 1
         for match in _LATIN_NAME_RE.finditer(segment):
             token = match.group(0)
+            if token.casefold() in _ENGLISH_FUNCTION_WORDS:
+                continue
             counts[token] = counts.get(token, 0) + 1
             order.setdefault(token, position)
             position += 1

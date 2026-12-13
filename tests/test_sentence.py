@@ -2089,3 +2089,51 @@ def test_sentence_llm_callers_expose_no_runtime_reflection_bridge():
     params = inspect.signature(sentence_module._call_llm_async).parameters
     for required in ("thinking_mode", "prompt_suffix", "client", "en_zh_protocol", "references", "context", "provider_profile", "attempt_kind"):
         assert required in params
+
+
+# --------------------------------------------------------------------------
+# One bounded repair when a lock placeholder was lost or duplicated
+# --------------------------------------------------------------------------
+
+
+def _add_placeholder_repair_term(db_path):
+    add_terms(db_path, [TermRecord("core_term", "Synthetic.json", "90", "S_placeholder_repair", "测试锁词", "Testlock")])
+
+
+def test_a_lost_lock_placeholder_gets_one_named_repair(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    _add_placeholder_repair_term(sample_db)
+    posts: list[dict] = []
+
+    def responder(_req, body, idx):
+        posts.append(body)
+        # The first answer drops the opaque token; the retry answers with the
+        # locked text unchanged, which carries it exactly once.
+        return "这里出现了锁词。" if idx == 0 else body["messages"][-1]["content"]
+
+    llm = ScriptedLlm(responder=responder)
+    translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
+    out = _translate_opt(translator, "Testlock appears here.", None, to_chinese=True)
+    assert out == "测试锁词 appears here."
+    assert len(posts) == 2
+    placeholder = re.search(
+        r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", posts[0]["messages"][-1]["content"]
+    ).group(0)
+    assert posts[1]["messages"][0]["content"] == (
+        posts[0]["messages"][0]["content"]
+        + "\nKeep every opaque term placeholder exactly once: copy each of these "
+        "tokens verbatim, unchanged, and do not translate, remove, split or "
+        f"duplicate them: {placeholder}."
+    )
+    assert posts[1]["messages"][-1]["content"] == posts[0]["messages"][-1]["content"]
+
+
+def test_a_failed_placeholder_repair_keeps_the_original_failure(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    _add_placeholder_repair_term(sample_db)
+    llm = ScriptedLlm("这里出现了锁词。", "还是没有占位符。")
+    translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
+    with pytest.raises(LLMTranslationError) as caught:
+        _translate_opt(translator, "Testlock appears here.", None, to_chinese=True)
+    assert caught.value.diagnostic.detail == "missing_placeholder"
+    assert llm.calls == 2

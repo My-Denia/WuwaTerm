@@ -364,56 +364,6 @@ def test_dynamic_auto_reasoning_escalates_on_complexity_and_respects_ceiling_and
     assert spec_explicit.reasoning_decision is not None and spec_explicit.reasoning_decision.reasons == ("explicit_override",)
 
 
-def test_ambiguous_encore_contexts_provide_non_locking_candidates_and_escalate_effort(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify '安可使用了共鸣技能。' vs 'The audience demanded an encore.' end-to-end."""
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "auto")
-    monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "auto")
-
-    llm = ScriptedLlm(
-        responder=lambda _req, body, _idx: "Encore used her Resonance Skill." if "安可" in body["messages"][-1]["content"] else "观众要求返场。"
-    )
-    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_transport=llm.transport)
-
-    async def scenario(t: SentenceTranslator):
-        exact_a, plan_a = t.plan_translation("安可使用了共鸣技能。", to_chinese=False)
-        assert exact_a is None and plan_a is not None and plan_a.locks == ()
-        meta_a = plan_a.term_planning_metadata()
-        assert meta_a.has_ambiguous_candidates is True and meta_a.lock_candidate_collisions == ()
-        assert any(c.source == "安可" for c in meta_a.ambiguous_candidates)
-        spec_a = t.build_request_spec(plan_a)
-        assert (spec_a.thinking_mode, spec_a.effective_effort) == ("high", "high")
-        assert "安可 = Encore (resonator)" in spec_a.system_prompt and "__WUWA_TERM_" not in spec_a.user_prompt
-        assert await t.translate_async("安可使用了共鸣技能。", to_chinese=False) == "Encore used her Resonance Skill."
-
-        exact_b1, plan_b1 = t.plan_translation("The audience shouted Encore after the show.", to_chinese=True)
-        assert exact_b1 is None and plan_b1 is not None and plan_b1.locks == () and plan_b1.has_ambiguous_candidates is True
-        assert await t.translate_async("The audience shouted Encore after the show.", to_chinese=True) == "观众要求返场。"
-
-        exact_b2, plan_b2 = t.plan_translation("The audience demanded an encore.", to_chinese=True)
-        assert exact_b2 is None and plan_b2 is not None and plan_b2.locks == () and "__WUWA_TERM_" not in plan_b2.locked_text
-        explicit_candidate_plan = TranslationPlan(
-            source_text=plan_b2.source_text,
-            prepared_text=plan_b2.prepared_text,
-            locked_text=plan_b2.locked_text,
-            locks=(),
-            references=(TermReference("encore", "安可", "Encore", "resonator"),),
-            to_chinese=True,
-        )
-        meta_b2 = explicit_candidate_plan.term_planning_metadata()
-        assert meta_b2.has_ambiguous_candidates is True and meta_b2.guidance_mode == "contextual_candidates" and meta_b2.lock_candidate_collisions == ()
-        spec_b2 = t.build_request_spec(explicit_candidate_plan)
-        assert (spec_b2.thinking_mode, spec_b2.effective_effort) == ("high", "high")
-        assert "ordinary English word" in spec_b2.system_prompt and "encore = 安可 (resonator)" in spec_b2.system_prompt
-        assert "__WUWA_TERM_" not in spec_b2.user_prompt
-
-    _, records, _ = _run_with_translator(translator, scenario)
-    assert llm.calls == 2
-    for body in llm.bodies:
-        assert body["thinking"] == {"type": "enabled"} and body["reasoning_effort"] == "high"
-        assert "__WUWA_TERM_" not in body["messages"][-1]["content"]
-    assert [(r.requested_effort, r.effective_effort) for r in records] == [("high", "high"), ("high", "high")]
 
 
 def test_demote_ambiguous_locks_rescues_erroneous_ambiguous_placeholder() -> None:
@@ -450,90 +400,8 @@ def test_demote_ambiguous_locks_rescues_erroneous_ambiguous_placeholder() -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_auto_high_timeout_falls_back_to_disabled_and_records_redacted_metadata(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "auto")
-    llm = ScriptedLlm(
-        responder=lambda req, _body, idx: httpx.ReadTimeout("first attempt timed out", request=req)
-        if idx == 0
-        else "Encore used Resonance Skill."
-    )
-    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_timeout_seconds=45.0, llm_transport=llm.transport)
-    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
-        out, records, trace = _run_with_translator(
-            translator, lambda t: t.translate_async("安可使用了共鸣技能。", to_chinese=False), with_trace=True
-        )
-
-    assert out == "Encore used Resonance Skill." and llm.calls == 2
-    assert llm.body(0)["reasoning_effort"] == "high"
-    assert llm.body(1)["thinking"] == {"type": "disabled"} and "reasoning_effort" not in llm.body(1)
-
-    assert (records[0].outcome, records[0].requested_effort, records[0].effective_effort, records[0].attempt_kind, records[0].timeout_seconds, records[0].cancelled) == (
-        "timeout", "high", "high", "initial", 45.0, False
-    )
-    assert (records[1].outcome, records[1].requested_effort, records[1].effective_effort, records[1].attempt_kind, records[1].timeout_seconds, records[1].cancelled) == (
-        "ok", "disabled", "disabled", "timeout_fallback", 20.0, False
-    )
-    assert trace is not None
-    assert (trace.configured_thinking, trace.initial_thinking_mode, trace.provider_profile, trace.timeout_fallback_attempts, trace.timeout_fallback_succeeded) == (
-        "auto", "high", "openai_compatible_deepseek", 1, 1
-    )
-    dumped = caplog.text
-    for forbidden in (TEST_API_KEY, "mock-gateway.invalid", "安可", "Encore used Resonance Skill"):
-        assert forbidden not in dumped
 
 
-@pytest.mark.parametrize("use_budget_cancel", [False, True], ids=["task-cancel", "cooperative-budget-cancel"])
-def test_inflight_cancel_propagates_releases_slot_and_never_retries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_budget_cancel: bool
-) -> None:
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "auto")
-    entered = asyncio.Event()
-    transport_cancelled = 0
-    post_count = 0
-
-    async def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal transport_cancelled, post_count
-        post_count += 1
-        if post_count == 1:
-            entered.set()
-            try:
-                await asyncio.sleep(10.0)
-            except asyncio.CancelledError:
-                transport_cancelled += 1
-                raise
-        return llm_json_response("Recovered ok.")
-
-    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_max_concurrency=1, llm_transport=httpx.MockTransport(handler))
-
-    async def scenario(t: SentenceTranslator) -> str:
-        budget = OperationExecutionBudget.for_segments(1) if use_budget_cancel else None
-        task = asyncio.create_task(
-            t.translate_async("安可使用了共鸣技能。", to_chinese=False, propagate_errors=use_budget_cancel, execution_budget=budget)
-        )
-        await entered.wait()
-        if use_budget_cancel:
-            assert budget is not None
-            budget.cancel("user_cancelled")
-            with pytest.raises(llm_transport.LLMTranslationError) as caught:
-                await task
-            assert caught.value.reason == "cancelled"
-        else:
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        assert t._current_llm_slots().locked() is False
-        return await t.translate_async("你好世界。", to_chinese=False)
-
-    recovered, records, trace = _run_with_translator(translator, scenario, with_trace=not use_budget_cancel)
-    assert recovered == "Recovered ok." and transport_cancelled == 1 and post_count == 2
-    if not use_budget_cancel:
-        assert trace is not None and trace.cancelled is True
-        assert (records[0].requested_effort, records[0].effective_effort) == ("high", "high")
-    else:
-        assert records[0].cancel_reason == "user_cancelled"
-    assert (records[0].outcome, records[0].cancelled, records[1].outcome, records[1].cancelled) == ("cancelled", True, "ok", False)
 
 
 def test_cancel_after_initial_timeout_does_not_retry_or_mask_cancel_reason(
@@ -581,39 +449,6 @@ def test_env_auto_ceiling_and_execution_metadata_dict(monkeypatch: pytest.Monkey
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("queued_drain", [False, True], ids=["client-18s", "post-slot-18s"])
-def test_post_slot_budget_and_client_timeout_align_effort_and_recorded_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued_drain: bool
-) -> None:
-    """Finding 1A: auto effort & recorded timeout must match actual post-slot budget."""
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "auto")
-    db_path = _make_encore_db(tmp_path)
-    llm = ScriptedLlm("Encore used Resonance Skill.")
-    now = [100.0]
-    budget = OperationExecutionBudget.for_segments(1, timeout_seconds=40.0, clock=lambda: now[0]) if queued_drain else None
-    translator = SentenceTranslator(
-        db_path,
-        llm_timeout_seconds=45.0 if queued_drain else 18.0,
-        llm_max_concurrency=1 if queued_drain else 4,
-        llm_transport=llm.transport,
-    )
-
-    async def scenario(t: SentenceTranslator) -> None:
-        if queued_drain:
-            slots = t._current_llm_slots()
-            await slots.acquire()
-            task = asyncio.create_task(t.translate_async("安可使用了共鸣技能。", to_chinese=False, execution_budget=budget))
-            await asyncio.sleep(0)
-            now[0] = 122.0
-            slots.release()
-            await task
-        else:
-            await t.translate_async("安可使用了共鸣技能。", to_chinese=False)
-
-    _, records, _ = _run_with_translator(translator, scenario)
-    assert llm.body(0)["reasoning_effort"] == "low"
-    assert llm.read_timeouts[0] == pytest.approx(18.0)
-    assert records[0].requested_effort == "low" and records[0].timeout_seconds == pytest.approx(18.0)
 
 
 @pytest.mark.parametrize("ceiling", ["disabled", "minimal"])
@@ -801,33 +636,6 @@ def test_profile_without_disable_thinking_skips_timeout_fallback(
     assert caught_err.reason == "timeout" and llm.calls == 1
 
 
-def test_paragraph_repair_downgrades_high_to_low_when_remaining_window_is_tight(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Follow-up 1: paragraph repair applies its own post-slot remaining timeout window."""
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "auto")
-    now = [100.0]
-    budget = OperationExecutionBudget.for_segments(1, timeout_seconds=45.0, clock=lambda: now[0])
-
-    def responder(_req: httpx.Request, _body: dict[str, Any], idx: int) -> str:
-        if idx == 0:
-            now[0] = 125.0
-            return "Encore used Resonance Skill in one merged paragraph."
-        return "Encore arrived.\n\nShe used Resonance Skill."
-
-    llm = ScriptedLlm(responder=responder)
-    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_timeout_seconds=45.0, llm_transport=llm.transport)
-    out, records, _ = _run_with_translator(
-        translator,
-        lambda t: t.translate_async("安可来了。\n\n她使用了共鸣技能。", to_chinese=False, context=TranslationContext(), execution_budget=budget),
-    )
-
-    assert out == "Encore arrived.\n\nShe used Resonance Skill." and llm.calls == 2
-    assert (llm.body(0)["reasoning_effort"], llm.body(1)["reasoning_effort"]) == ("high", "low")
-    assert llm.read_timeouts[1] == pytest.approx(18.0)
-    assert (records[0].attempt_kind, records[0].requested_effort) == ("initial", "high")
-    assert (records[1].attempt_kind, records[1].requested_effort) == ("paragraph_repair", "low")
-    assert records[1].timeout_seconds == pytest.approx(18.0)
 
 
 def test_cooperative_cancel_during_truncated_response_records_cancelled_in_log(
@@ -972,3 +780,197 @@ def test_max_reasoning_effort_disabled_preserves_requested_effort(
     if base_profile == "deepseek":
         spec = build_translation_request_spec(_plain_plan("你好世界。"), policy=RequestPolicy(configured_thinking_zh_en="high"), provider_profile=capped, model=TEST_MODEL)
         assert (spec.requested_effort, spec.effective_effort, spec.extra_body) == ("high", "disabled", expected_extra)
+
+
+# ---------------------------------------------------------------------------
+# Restored regressions, driven by the `en->zh` `auto` that remains
+# ---------------------------------------------------------------------------
+
+
+def test_ambiguous_encore_contexts_provide_non_locking_candidates_and_escalate_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify 'The audience shouted Encore after the show.' end-to-end."""
+    monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "auto")
+
+    llm = ScriptedLlm(responder=lambda _req, _body, _idx: "观众要求返场。")
+    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_transport=llm.transport)
+
+    async def scenario(t: SentenceTranslator):
+        exact_b1, plan_b1 = t.plan_translation("The audience shouted Encore after the show.", to_chinese=True)
+        assert exact_b1 is None and plan_b1 is not None and plan_b1.locks == () and plan_b1.has_ambiguous_candidates is True
+        assert await t.translate_async("The audience shouted Encore after the show.", to_chinese=True) == "观众要求返场。"
+
+        exact_b2, plan_b2 = t.plan_translation("The audience demanded an encore.", to_chinese=True)
+        assert exact_b2 is None and plan_b2 is not None and plan_b2.locks == () and "__WUWA_TERM_" not in plan_b2.locked_text
+        explicit_candidate_plan = TranslationPlan(
+            source_text=plan_b2.source_text,
+            prepared_text=plan_b2.prepared_text,
+            locked_text=plan_b2.locked_text,
+            locks=(),
+            references=(TermReference("encore", "安可", "Encore", "resonator"),),
+            to_chinese=True,
+        )
+        meta_b2 = explicit_candidate_plan.term_planning_metadata()
+        assert meta_b2.has_ambiguous_candidates is True and meta_b2.guidance_mode == "contextual_candidates" and meta_b2.lock_candidate_collisions == ()
+        spec_b2 = t.build_request_spec(explicit_candidate_plan)
+        assert (spec_b2.thinking_mode, spec_b2.effective_effort) == ("high", "high")
+        assert "ordinary English word" in spec_b2.system_prompt and "encore = 安可 (resonator)" in spec_b2.system_prompt
+        assert "__WUWA_TERM_" not in spec_b2.user_prompt
+
+    _, records, _ = _run_with_translator(translator, scenario)
+    assert llm.calls == 1
+    for body in llm.bodies:
+        assert body["thinking"] == {"type": "enabled"} and body["reasoning_effort"] == "high"
+        assert "__WUWA_TERM_" not in body["messages"][-1]["content"]
+    assert [(r.requested_effort, r.effective_effort) for r in records] == [("high", "high")]
+
+
+def test_auto_high_timeout_falls_back_to_disabled_and_records_redacted_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "auto")
+    llm = ScriptedLlm(
+        responder=lambda req, _body, idx: httpx.ReadTimeout("first attempt timed out", request=req)
+        if idx == 0
+        else "观众要求返场。"
+    )
+    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_timeout_seconds=45.0, llm_transport=llm.transport)
+    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
+        out, records, trace = _run_with_translator(
+            translator, lambda t: t.translate_async("The audience shouted Encore after the show.", to_chinese=True), with_trace=True
+        )
+
+    assert out == "观众要求返场。" and llm.calls == 2
+    assert llm.body(0)["reasoning_effort"] == "high"
+    assert llm.body(1)["thinking"] == {"type": "disabled"} and "reasoning_effort" not in llm.body(1)
+
+    assert (records[0].outcome, records[0].requested_effort, records[0].effective_effort, records[0].attempt_kind, records[0].timeout_seconds, records[0].cancelled) == (
+        "timeout", "high", "high", "initial", 45.0, False
+    )
+    assert (records[1].outcome, records[1].requested_effort, records[1].effective_effort, records[1].attempt_kind, records[1].timeout_seconds, records[1].cancelled) == (
+        "ok", "disabled", "disabled", "timeout_fallback", 20.0, False
+    )
+    assert trace is not None
+    assert (trace.configured_thinking, trace.initial_thinking_mode, trace.provider_profile, trace.timeout_fallback_attempts, trace.timeout_fallback_succeeded) == (
+        "auto", "high", "openai_compatible_deepseek", 1, 1
+    )
+    dumped = caplog.text
+    for forbidden in (TEST_API_KEY, "mock-gateway.invalid", "Encore", "观众要求返场"):
+        assert forbidden not in dumped
+
+
+@pytest.mark.parametrize("use_budget_cancel", [False, True], ids=["task-cancel", "cooperative-budget-cancel"])
+def test_inflight_cancel_propagates_releases_slot_and_never_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_budget_cancel: bool
+) -> None:
+    monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "auto")
+    entered = asyncio.Event()
+    transport_cancelled = 0
+    post_count = 0
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal transport_cancelled, post_count
+        post_count += 1
+        if post_count == 1:
+            entered.set()
+            try:
+                await asyncio.sleep(10.0)
+            except asyncio.CancelledError:
+                transport_cancelled += 1
+                raise
+        return llm_json_response("Recovered ok.")
+
+    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_max_concurrency=1, llm_transport=httpx.MockTransport(handler))
+
+    async def scenario(t: SentenceTranslator) -> str:
+        budget = OperationExecutionBudget.for_segments(1) if use_budget_cancel else None
+        task = asyncio.create_task(
+            t.translate_async("The audience shouted Encore after the show.", to_chinese=True, propagate_errors=use_budget_cancel, execution_budget=budget)
+        )
+        await entered.wait()
+        if use_budget_cancel:
+            assert budget is not None
+            budget.cancel("user_cancelled")
+            with pytest.raises(llm_transport.LLMTranslationError) as caught:
+                await task
+            assert caught.value.reason == "cancelled"
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert t._current_llm_slots().locked() is False
+        return await t.translate_async("Another English line.", to_chinese=True)
+
+    recovered, records, trace = _run_with_translator(translator, scenario, with_trace=not use_budget_cancel)
+    assert recovered == "Recovered ok." and transport_cancelled == 1 and post_count == 2
+    if not use_budget_cancel:
+        assert trace is not None and trace.cancelled is True
+        assert (records[0].requested_effort, records[0].effective_effort) == ("high", "high")
+    else:
+        assert records[0].cancel_reason == "user_cancelled"
+    assert (records[0].outcome, records[0].cancelled, records[1].outcome, records[1].cancelled) == ("cancelled", True, "ok", False)
+
+
+@pytest.mark.parametrize("queued_drain", [False, True], ids=["client-18s", "post-slot-18s"])
+def test_post_slot_budget_and_client_timeout_align_effort_and_recorded_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued_drain: bool
+) -> None:
+    """Finding 1A: auto effort & recorded timeout must match actual post-slot budget."""
+    monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "auto")
+    db_path = _make_encore_db(tmp_path)
+    llm = ScriptedLlm("观众要求返场。")
+    now = [100.0]
+    budget = OperationExecutionBudget.for_segments(1, timeout_seconds=40.0, clock=lambda: now[0]) if queued_drain else None
+    translator = SentenceTranslator(
+        db_path,
+        llm_timeout_seconds=45.0 if queued_drain else 18.0,
+        llm_max_concurrency=1 if queued_drain else 4,
+        llm_transport=llm.transport,
+    )
+
+    async def scenario(t: SentenceTranslator) -> None:
+        if queued_drain:
+            slots = t._current_llm_slots()
+            await slots.acquire()
+            task = asyncio.create_task(t.translate_async("The audience shouted Encore after the show.", to_chinese=True, execution_budget=budget))
+            await asyncio.sleep(0)
+            now[0] = 122.0
+            slots.release()
+            await task
+        else:
+            await t.translate_async("The audience shouted Encore after the show.", to_chinese=True)
+
+    _, records, _ = _run_with_translator(translator, scenario)
+    assert llm.body(0)["reasoning_effort"] == "low"
+    assert llm.read_timeouts[0] == pytest.approx(18.0)
+    assert records[0].requested_effort == "low" and records[0].timeout_seconds == pytest.approx(18.0)
+
+
+def test_paragraph_repair_downgrades_high_to_low_when_remaining_window_is_tight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Follow-up 1: paragraph repair applies its own post-slot remaining timeout window."""
+    monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "auto")
+    now = [100.0]
+    budget = OperationExecutionBudget.for_segments(1, timeout_seconds=45.0, clock=lambda: now[0])
+
+    def responder(_req: httpx.Request, _body: dict[str, Any], idx: int) -> str:
+        if idx == 0:
+            now[0] = 125.0
+            return "观众要求返场，他们鼓掌了。"
+        return "观众要求返场。\n\n他们鼓掌了。"
+
+    llm = ScriptedLlm(responder=responder)
+    translator = SentenceTranslator(_make_encore_db(tmp_path), llm_timeout_seconds=45.0, llm_transport=llm.transport)
+    out, records, _ = _run_with_translator(
+        translator,
+        lambda t: t.translate_async("The audience shouted Encore after the show.\n\nThey clapped loudly.", to_chinese=True, context=TranslationContext(), execution_budget=budget),
+    )
+
+    assert out == "观众要求返场。\n\n他们鼓掌了。" and llm.calls == 2
+    assert (llm.body(0)["reasoning_effort"], llm.body(1)["reasoning_effort"]) == ("high", "low")
+    assert llm.read_timeouts[1] == pytest.approx(18.0)
+    assert (records[0].attempt_kind, records[0].requested_effort) == ("initial", "high")
+    assert (records[1].attempt_kind, records[1].requested_effort) == ("paragraph_repair", "low")
+    assert records[1].timeout_seconds == pytest.approx(18.0)

@@ -173,6 +173,11 @@ When `include_prompt_references` is `true`, the response includes:
 
 - `calls[]`: `{index, attempt_kind, outcome, knowledge_revision}`
   - `attempt_kind` is `"initial" | "timeout_fallback" | "paragraph_repair"`.
+    A bounded lock-placeholder repair retry (after `LockedSentence.restore`
+    rejects a missing or duplicated `__WUWA_TERM_...__` token, judged by the
+    same fail-closed restore) reports `"paragraph_repair"` on the frozen `/v1`
+    wire contract while internal `request_trace` / `RuntimeMetrics` keep their
+    own `placeholder_repair` counter.
   - `outcome` is `"response_received"` (the transport returned content; this
     does **not** claim post-validation passed or that the output was adopted) or
     `"failed"` (transport raised an exception, timed out, or was cancelled,

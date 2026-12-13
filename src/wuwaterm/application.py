@@ -150,9 +150,7 @@ from .translation_cache import (
     build_translation_cache_key as build_translation_cache_key,
 )
 from .translation_plan import OperationExecutionBudget as OperationExecutionBudget
-from .termbase import TermbaseEntry as TermbaseEntry
 from .termbase import UserGlossaryReference as UserGlossaryReference
-from .termbase import parse_termbase as parse_termbase
 from .translation_policy import LLM_FAILURE_NOTICES, LLM_INPUT_CHAR_LIMIT
 
 
@@ -912,31 +910,46 @@ async def _translate_long_plain_text(
     Output is ``Σ (leading_i + translate(core_i) + trailing_i)`` over the
     segmentation-v1 segments of ``text``. Each segment is sent with the one
     before it (at most 400 scalars per side, the end nearest this segment) as
-    read-only context; nothing else crosses segments. A request's explicit
-    context seeds the first segment and its precedents go with every one.
+    read-only context. A multi-segment document also carries a bounded
+    document anchor per segment (ADR 0021 Companion Design 2) unless the
+    caller supplied one; a single-segment request carries none. A request's
+    explicit context seeds the first segment and its precedents go with every
+    one.
     """
     segments = _segment_text(text)
-    non_empty_segments = sum(
-        1 for segment in segments if segment.core_start < segment.core_end
+    segment_cores = [text[s.core_start : s.core_end] for s in segments]
+    non_empty_segments = sum(1 for core in segment_cores if core)
+    # A caller's explicit anchor always wins. Otherwise a document of more than
+    # one non-empty segment derives one per segment from the segments before
+    # it, so a long guide keeps its heading, topic and names after the first
+    # segment. A single-segment request stays byte-for-byte what it was: there
+    # is no earlier segment to derive an anchor from and none is injected.
+    explicit_document_anchor = (
+        context.document_anchor if context is not None else None
     )
+    derive_document_anchor = explicit_document_anchor is None and non_empty_segments > 1
     op_budget = execution_budget or OperationExecutionBudget.for_segments(
         non_empty_segments
     )
     pieces: list[str] = []
     before = context.before if context is not None else None
     precedents = context.precedents if context is not None else ()
-    document_anchor = context.document_anchor if context is not None else None
     glossary = context.user_glossary_references if context is not None else ()
     domain_knowledge = (
         context.domain_knowledge_candidates if context is not None else ()
     )
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
     with op_budget.activate():
-        for segment in segments:
-            core = text[segment.core_start : segment.core_end]
+        for index, segment in enumerate(segments):
+            core = segment_cores[index]
             if not core:
                 pieces.append(text[segment.start : segment.end])
                 continue
+            document_anchor = (
+                extract_document_anchor(segment_cores, index)
+                if derive_document_anchor and index > 0
+                else explicit_document_anchor
+            )
             refusal_reason = _deadline_refusal(op_budget)
             if refusal_reason is not None:
                 return _llm_failure_outcome(

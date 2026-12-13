@@ -256,6 +256,35 @@ def test_long_text_keeps_every_separator_and_sends_the_previous_segment(monkeypa
     assert seen[0][1].before is None and seen[1][1].before.source == "甲" * 400 and seen[1][1].before.target == "T1"
 
 
+def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeypatch, sample_db):
+    import wuwaterm.application as app_mod
+
+    service, translator = build_pair(sample_db)
+    enable_llm_env(monkeypatch)
+    seen: list[object] = []
+
+    async def fake_call(locked_text, _locks, html_mode=False, to_chinese=False, timeout_seconds=30.0, transport=None, references=(), context=None):
+        seen.append(context)
+        return "T"
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+
+    asyncio.run(app_mod._translate_long_plain_text(translator, "Jinhsi appears in Nimbus Sanctum.", to_chinese=False))
+    assert [ctx.document_anchor for ctx in seen] == [None]
+
+    seen.clear()
+    text = "\n\n".join([
+        "The guide opens. " + "Jinhsi meets Jinhsi here. " * 40,
+        "Jinhsi returns. " * 60,
+        "Rinascita waits. " * 60,
+    ])
+    asyncio.run(app_mod._translate_long_plain_text(translator, text, to_chinese=False))
+    anchors = [ctx.document_anchor for ctx in seen]
+    assert len(anchors) == 3 and anchors[0] is None
+    assert anchors[1] is not None and "Jinhsi" in anchors[1].active_entities
+    assert anchors[2] is not None
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------
