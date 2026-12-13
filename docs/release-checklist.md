@@ -13,12 +13,18 @@ release. That boundary has not moved.
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
   published tag. The latest published Core release is `v0.23.1` (changes and
-  upgrade guidance in the `## 0.23.1` section of `CHANGELOG.md`). Its
-  predecessor is `v0.23.0`, which restores locked terms before the protected
-  regroup check, spends the protected segment's one corrective call on the
-  bounded lock-placeholder repair, records the v0.23.0 production adoption,
-  and converges the retired hybrid switch (#508, #509, #510); upgrading from
-  `v0.23.0` needs only a runtime update. Before it is `v0.22.0`, which maps review-v2 term mentions across
+  upgrade guidance in the `## 0.23.1` section of `CHANGELOG.md`), which
+  restores locked terms before the protected regroup check, spends the
+  protected segment's one corrective call on the bounded lock-placeholder
+  repair, records the v0.23.0 production adoption, and converges the retired
+  hybrid switch (#508, #509, #510, #511); upgrading from `v0.23.0` needs only
+  a runtime update. Its predecessor is `v0.23.0`, which makes the Rust text
+  kernel the single implementation of the deterministic text paths with no
+  pure-Python fallback, supports `--prebuilt-image` runtime updates, spends
+  one corrective call on bounded lock-placeholder repair, routes
+  pull-request CI by changed paths, and ships smaller conditional
+  translation prompts (#494–#507); upgrading from `v0.22.0` needs only a
+  runtime update. Before it is `v0.22.0`, which maps review-v2 term mentions across
   blank-line-only paragraph differences, pins ten official TextMap labels,
   restores the shared Rust text kernel, enables the knowledge database by
   default and ships one abi3 native wheel per platform (#468, #470, #471,
@@ -303,8 +309,8 @@ release. That boundary has not moved.
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` and the `v0.23.1` tag record and use `v0.12.0` (pinning Core `v0.23.1` with pure HTTP Core
-  mode); the `v0.23.0` tag records and uses `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
+  `docs/self-hosting.md` name the same published release: `main` records and uses `v0.12.0` (pinning Core `v0.23.1` with pure HTTP Core
+  mode); the `v0.23.1` and `v0.23.0` tags record and use `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
   Core mode), the `v0.17.0` tag records and uses `v0.7.0` (pinning Core
@@ -517,10 +523,10 @@ The 0.8.0 capability checks still apply to this release:
   (`ce6c97d2a0bfc1a0ab38373970025e939c6c6778`) tags pin
   Web `v0.10.0` (`ba9337e998ec8a78f32ba3911f88b832665c710b`) and Windows
   `v0.13.0` (`d1e0f52825d24cd3f97c495b08d4a3e44ac27010`), and the
-  `v0.23.0` (`42c113a4a90bc3582a7a8d428fd315bf776b25e5`) tag pinned
+  `v0.23.0` (`42c113a4a90bc3582a7a8d428fd315bf776b25e5`) and `v0.23.1`
+  (`8f320d5a9dc5102175bb268a2b454a4431e54d02`) tags pinned
   Web `v0.11.0` (`65ecf3b505105e435beefe5ee75701f06aa16e23`) and Windows
-  `v0.14.0` (`ed14004bdf353cba75f8311310e06ecc8c3805c8`), and the
-  `v0.23.1` (`8f320d5a9dc5102175bb268a2b454a4431e54d02`) tag and `main` pin
+  `v0.14.0` (`ed14004bdf353cba75f8311310e06ecc8c3805c8`), and `main` pins
   Web `v0.11.0` (`65ecf3b505105e435beefe5ee75701f06aa16e23`) and Windows
   `v0.15.0` (`6d92b8cc58456d6eb63610f1eb263e3a7b3d281e`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
