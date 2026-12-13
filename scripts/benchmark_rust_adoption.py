@@ -15,11 +15,11 @@ import platform
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -30,9 +30,8 @@ if str(SRC_DIR) not in sys.path:
 
 from wuwaterm import native_gate, native_kernel  # noqa: E402
 from wuwaterm.cjk_span import native_lexicon_gate  # noqa: E402
-from wuwaterm.db import connect, initialize, insert_records  # noqa: E402
-from wuwaterm.lookup import TermService  # noqa: E402
-from wuwaterm.models import TermRecord  # noqa: E402
+from wuwaterm.lookup import ReviewSnapshot, ReviewSnapshotCache, TermService  # noqa: E402
+from wuwaterm.models import TermEntry  # noqa: E402
 from wuwaterm.native_gate import build_gated_matcher  # noqa: E402
 from wuwaterm.normalize import normalize_prose_text  # noqa: E402
 from wuwaterm.review import RULE_VERSION_V2, review_pair  # noqa: E402
@@ -172,16 +171,11 @@ def _load_workloads(data_dir: Path | None) -> dict[str, Any]:
             "long_2000": (_synthetic_text(2000, _ZH_UNIT), _synthetic_text(2000, _EN_UNIT))}
 
 
-def _synthetic_db(path: Path, lockable: tuple[tuple[str, tuple[str, str]], ...]) -> Path:
+def _review_entries(lockable: tuple[tuple[str, tuple[str, str]], ...]) -> tuple[TermEntry, ...]:
+    """Dictionary rows for review-v2 without SQLite or the pinyin builder."""
     unique = dict.fromkeys((zh, en) for _, (zh, en) in lockable if zh and en)
-    records = [TermRecord("term", "bench/synthetic.json", str(index), f"k{index}", zh, en)
-               for index, (zh, en) in enumerate(list(unique)[:300])]
-    with connect(path) as conn:
-        initialize(conn)
-        conn.executemany("INSERT INTO metadata(key, value) VALUES (?, ?)",
-                         [("schema_version", "2"), ("source_commit", "synthetic-bench")])
-        insert_records(conn, records)
-    return path
+    return tuple(TermEntry(i, "term", "bench/synthetic.json", str(i), f"k{i}", zh, en, "", "")
+                 for i, (zh, en) in enumerate(list(unique)[:300]))
 
 
 @contextmanager
@@ -301,27 +295,33 @@ def run_benchmark(
         for name, _, native_fn in rows
     }
 
-    with tempfile.TemporaryDirectory(prefix="wuwaterm-bench-") as tmpdir:
-        db_path = workloads["db_path"] or _synthetic_db(Path(tmpdir) / "bench.db", lockable)
-
-        def _review(prefer_native: bool) -> dict[str, float]:
-            service, iters = TermService(db_path), max(1, min(n_iters, 10))
-            def call() -> Any:
-                return review_pair(service, src, tgt, "en", review_version=RULE_VERSION_V2)
+    @contextmanager
+    def _review_service() -> Iterator[Any]:
+        if (db := workloads["db_path"]) is not None:
+            service = TermService(db)
             try:
-                if prefer_native:
-                    return _measure(call, warmup=w_iters, iterations=iters)
-                with _pure_python_group() as calls, mock.patch.dict(
-                    os.environ, {"WUWATERM_DISABLE_NATIVE_KERNEL": "1"}
-                ):
-                    stats = _measure(call, warmup=w_iters, iterations=iters)
-                if calls:
-                    raise AssertionError(f"review-v2 pure path dispatched {calls[:3]} to native")
-                return stats
+                yield service
             finally:
                 service.close()
+        else:
+            snap = ReviewSnapshot({}, _review_entries(lockable), derived_cache=ReviewSnapshotCache())
+            yield SimpleNamespace(review_snapshot=lambda: snap)
 
-        review = {"python": _review(False), "native": _review(True) if native_available else None}
+    def _review(prefer_native: bool) -> dict[str, float]:
+        with _review_service() as service:
+            def call() -> Any:
+                return review_pair(service, src, tgt, "en", review_version=RULE_VERSION_V2)
+            if prefer_native:
+                return _measure(call, warmup=w_iters, iterations=max(1, min(n_iters, 10)))
+            with _pure_python_group() as calls, mock.patch.dict(
+                os.environ, {"WUWATERM_DISABLE_NATIVE_KERNEL": "1"}
+            ):
+                stats = _measure(call, warmup=w_iters, iterations=max(1, min(n_iters, 10)))
+            if calls:
+                raise AssertionError(f"review-v2 pure path dispatched {calls[:3]} to native")
+            return stats
+
+    review = {"python": _review(False), "native": _review(True) if native_available else None}
 
     return {
         "schema_version": "rust-adoption-bench-v2",
