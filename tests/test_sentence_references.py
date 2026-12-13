@@ -780,6 +780,11 @@ _ZH_EN_PLACEHOLDER_PROTOCOL = (
     "below.\n"
 )
 _PLAIN_PLACEHOLDER_SENTENCE = "Keep all placeholders exactly unchanged. "
+_HTML_LOCK_PLACEHOLDER_PROTOCOL = (
+    "Placeholder tokens (__WUWA_TERM_...__ and __WUWA_HTML_...__) are mandatory "
+    "syntax: copy each exactly once, byte-for-byte; never replace one with "
+    "the term listed below.\n"
+)
 _PLACEHOLDER_TOKEN_RE = re.compile(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__")
 
 
@@ -821,15 +826,18 @@ def test_zh_en_without_locked_spans_keeps_the_plain_prompt(tmp_path):
 
 
 def test_zh_en_html_mode_keeps_its_structural_placeholder_instruction(tmp_path):
-    # Markup requests already carry the structural-placeholder sentence; the
-    # plain-text protocol sentence would only compete with it.
+    # Markup requests carry the structural-placeholder sentence, which alone
+    # governs HTML token order; with locks present they additionally carry
+    # the HTML lock sentence naming both token kinds. The plain-text zh->en
+    # protocol sentence (with its parenthesised-formula wording) is not used.
     translator = _service(tmp_path, (_record("椿", "Camellya"),))
 
     locked = _lock(translator, "椿的红椿蕊很强。", to_chinese=False)
     prompt = _prompt(locked, html_mode=True)
 
+    assert _HTML_LOCK_PLACEHOLDER_PROTOCOL in prompt
     assert _ZH_EN_PLACEHOLDER_PROTOCOL not in prompt
-    assert _PLAIN_PLACEHOLDER_SENTENCE in prompt
+    assert _PLAIN_PLACEHOLDER_SENTENCE not in prompt
     assert "copy every structural placeholder exactly once" in prompt
 
 

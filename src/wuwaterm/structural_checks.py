@@ -91,10 +91,23 @@ def paragraph_line_counts(text: str) -> list[int]:
     ]
 
 
+# Internal opaque tokens are never visible text. Their fixed 35-character
+# spelling must not distort the merged/split line-length heuristic, which
+# compares lines by share of the segment: a short line carrying a lock or a
+# structural placeholder would otherwise read as several lines long. Each
+# token counts as one scalar, whatever term or markup it stands for.
+_INTERNAL_PLACEHOLDER_PATTERN = r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__"
+_INTERNAL_PLACEHOLDER_RE = re.compile(_INTERNAL_PLACEHOLDER_PATTERN)
+
+
 def line_scalar_counts(text: str) -> list[int]:
     """Non-whitespace scalars of each non-empty line, in reading order."""
     return [
-        sum(1 for char in line if char not in WHITESPACE)
+        sum(
+            1
+            for char in _INTERNAL_PLACEHOLDER_RE.sub("\ufffd", line)
+            if char not in WHITESPACE
+        )
         for line in text.split("\n")
         if has_text(line)
     ]
@@ -316,7 +329,7 @@ _TAG_RE = re.compile(
     r"<(/?)(?!SapTag(?=[=>/\s]))([A-Za-z][A-Za-z0-9_-]{0,31})(?:[ =/][^<>\n]{0,96})?>"
 )
 _MARKUP_RE = re.compile(
-    r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__"
+    rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
     r"|\{\{[^{}\s]{1,64}\}\}"
     rf"|{_GENDER_SWITCH_RE.pattern}"
     r"|\{[^{}\s]{1,64}\}"

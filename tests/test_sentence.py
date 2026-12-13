@@ -1730,6 +1730,33 @@ def test_regrouping_accepts_faithful_and_rejects_crossing_layouts():
     assert [line.strip() for line in out_lines.split("\n") if line.strip()] == [line.strip() for line in ans_lines.split("\n") if line.strip()]
 
 
+def test_regrouping_decision_ignores_internal_placeholder_spelling():
+    # The first line carries a locked term inside markup. In the locked form
+    # its scalar count is 116 against a visible 19 (two 35-char structural
+    # tokens plus the 35-char lock token replacing an 8-char surface), which
+    # used to flip the merged/split guard and refuse a regrouping the same
+    # lines regroup cleanly in visible form.
+    from wuwaterm.sentence import _paragraph_line_counts, _regroup_lines_into_source_paragraphs
+
+    term = "__WUWA_TERM_" + "0" * 16 + "_0000__"
+    html = "__WUWA_HTML_" + "0" * 16 + "_0000__"
+    visible_source = "T" * 8 + "a" * 11 + "\n" + "b" * 19 + "\n\n" + "c" * 14 + "\n" + "d" * 16
+    visible_answer = "U" * 8 + "A" * 5 + "\n" + "B" * 26 + "\n" + "C" * 8 + "\n" + "D" * 14
+    locked_source = term + html + html + "a" * 11 + "\n" + "b" * 19 + "\n\n" + "c" * 14 + "\n" + "d" * 16
+    locked_answer = term + html + html + "A" * 5 + "\n" + "B" * 26 + "\n" + "C" * 8 + "\n" + "D" * 14
+
+    visible_regrouped = _regroup_lines_into_source_paragraphs(visible_source, visible_answer)
+    assert visible_regrouped != visible_answer
+    assert _paragraph_line_counts(visible_regrouped) == [2, 2]
+
+    locked_regrouped = _regroup_lines_into_source_paragraphs(locked_source, locked_answer)
+    assert locked_regrouped != locked_answer
+    assert _paragraph_line_counts(locked_regrouped) == [2, 2]
+    assert [line for line in locked_regrouped.split("\n") if line.strip()] == [
+        line for line in locked_answer.split("\n") if line.strip()
+    ]
+
+
 def _paragraph_model(monkeypatch, sample_db, answer_for):
     enable_llm_env(monkeypatch)
     sent: list[str] = []
@@ -2135,5 +2162,71 @@ def test_a_failed_placeholder_repair_keeps_the_original_failure(monkeypatch, sam
     translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
     with pytest.raises(LLMTranslationError) as caught:
         _translate_opt(translator, "Testlock appears here.", None, to_chinese=True)
+    assert caught.value.diagnostic.detail == "missing_placeholder"
+    assert llm.calls == 2
+
+
+def _translate_protected_opt(translator, protected, *, to_chinese=False):
+    async def run():
+        try:
+            return await translator.translate_protected_async(protected, to_chinese=to_chinese)
+        finally:
+            await translator.aclose()
+
+    return asyncio.run(run())
+
+
+def test_a_lost_lock_placeholder_in_protected_text_gets_one_named_repair(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    _add_placeholder_repair_term(sample_db)
+    posts: list[dict] = []
+
+    def responder(_req, body, idx):
+        posts.append(body)
+        user = body["messages"][-1]["content"]
+        # The first answer expands the lock token instead of copying it; the
+        # retry answers with the locked text unchanged, placeholders intact.
+        if idx == 0:
+            return re.sub(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", "Testlock", user)
+        return user
+
+    llm = ScriptedLlm(responder=responder)
+    translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
+    out = _translate_protected_opt(
+        translator, _protected_from_markup("<b>Testlock appears here.</b>"), to_chinese=True
+    )
+    assert out.render() == "<b>测试锁词 appears here.</b>"
+    assert len(posts) == 2
+    placeholder = re.search(
+        r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", posts[0]["messages"][-1]["content"]
+    ).group(0)
+    first_system = posts[0]["messages"][0]["content"]
+    assert "__WUWA_TERM_...__ and __WUWA_HTML_...__" in first_system
+    assert "Opaque placeholders represent source structure" in first_system
+    assert posts[1]["messages"][0]["content"] == (
+        first_system
+        + "\nKeep every opaque term placeholder exactly once: copy each of these "
+        "tokens verbatim, unchanged, and do not translate, remove, split or "
+        f"duplicate them: {placeholder}."
+    )
+    assert posts[1]["messages"][-1]["content"] == posts[0]["messages"][-1]["content"]
+
+
+def test_a_failed_placeholder_repair_in_protected_text_keeps_the_original_failure(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    _add_placeholder_repair_term(sample_db)
+
+    def responder(_req, body, idx):
+        user = body["messages"][-1]["content"]
+        if idx == 0:
+            return re.sub(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", "Testlock", user)
+        return "这里没有占位符。"
+
+    llm = ScriptedLlm(responder=responder)
+    translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
+    with pytest.raises(LLMTranslationError) as caught:
+        _translate_protected_opt(
+            translator, _protected_from_markup("<b>Testlock appears here.</b>"), to_chinese=True
+        )
     assert caught.value.diagnostic.detail == "missing_placeholder"
     assert llm.calls == 2

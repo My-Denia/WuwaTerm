@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import os
@@ -133,20 +132,6 @@ def test_words_longer_than_the_window_do_not_veto(monkeypatch):
         native_kernel.build_lexicon_gate(covered),
     )
     assert crosses_cjk_word_boundary(covered, 3, 5) is True
-
-
-def test_review_does_not_import_sentence():
-    source = (ROOT / "src" / "wuwaterm" / "review.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    imported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
-        elif isinstance(node, ast.Import):
-            imported.update(item.name for item in node.names)
-    assert "wuwaterm.sentence" not in imported
-    assert "sentence" not in imported
-    assert "cjk_span" in imported
 
 
 def _locked_zh(translator: SentenceTranslator, text: str) -> set[str]:

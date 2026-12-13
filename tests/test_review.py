@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 from pathlib import Path
 
@@ -40,9 +39,6 @@ from wuwaterm.review import (
 )
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
 def _service(sample_db) -> TermService:
     return TermService(sample_db)
 
@@ -70,28 +66,6 @@ def _resolved_echo(service, source: str, target: str, resolutions):
 JINHSI_ECHO = "今汐拿到了声骸。"
 JINHSI_ECHO_EN = "Jinhsi got an Echo."
 JINHSI_NO_ECHO = "Jinhsi got something."
-
-
-def test_review_module_source_does_not_import_sentence():
-    source = (ROOT / "src" / "wuwaterm" / "review.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    imported: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if module == "sentence" or module.endswith(".sentence"):
-                imported.append(module)
-            for imported_name in node.names:
-                if imported_name.name == "sentence":
-                    imported.append(imported_name.name)
-        elif isinstance(node, ast.Import):
-            for imported_name in node.names:
-                if imported_name.name == "sentence" or imported_name.name.endswith(".sentence"):
-                    imported.append(imported_name.name)
-    assert imported == []
-    assert "from .sentence" not in source
-    assert "wuwaterm.sentence" not in source
-    assert "SentenceTranslator" not in source
 
 
 def test_domain_core_sentence_import_machine_check_fails(tmp_path, monkeypatch):

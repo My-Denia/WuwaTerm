@@ -261,7 +261,10 @@ def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, mod
         asyncio.run(run())
     assert failure.value.reason == "invalid_response"
     assert failure.value.diagnostic.reason == "invalid_response"
-    assert len(model_server.requests) == 1
+    # A lost lock token now spends the one bounded placeholder-repair call
+    # (still fail-closed when the retry loses it too); an empty answer is
+    # rejected before restore and gets no retry.
+    assert len(model_server.requests) == (2 if mode == "term" else 1)
 
 
 def test_protected_input_is_immutable_and_rejects_invalid_shapes():
