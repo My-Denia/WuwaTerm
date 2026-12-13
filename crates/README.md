@@ -44,4 +44,4 @@ PYTHONPATH=src python -m pytest tests/test_native_kernel.py tests/test_native_pa
 
 The `extension-module` feature enables PyO3's `abi3-py311`, so a build under any Python 3.11+ interpreter produces the single `cp311-abi3` wheel the release and CI workflows ship and test.
 
-All three targets (core unit tests, WASM + Node.js contracts, PyO3 delivery wheel + 1.1M Unicode scalar / contract / fuzz / gating / review parity + benchmark) run automatically on GitHub Actions via [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml).
+All three targets (core unit tests, WASM + Node.js contracts, PyO3 delivery wheel + 1.1M Unicode scalar / contract / fuzz / gating / review parity) run automatically on GitHub Actions via [`.github/workflows/rust-text-kernel.yml`](../.github/workflows/rust-text-kernel.yml). The former `scripts/benchmark_rust_adoption.py` benchmark script and its test were retired with the duplicate pure-Python paths (#496), and the workflow has no benchmark step.
