@@ -308,9 +308,11 @@ jobs:
             builder: maturin
             artifact: native-wheel-windows-cp312
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+      # Toolchain setup and installs run BEFORE the candidate checkout:
+      # a poisonable (cache-writing) step must never follow the privileged
+      # checkout of the release source on a default-branch context
+      # (CodeQL actions/cache-poisoning). No step here enables a shared
+      # cache (`cache:` inputs stay unset; there is no cargo/pip cache).
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -322,6 +324,9 @@ jobs:
         uses: dtolnay/rust-toolchain@1.98.1
       - uses: docker/setup-buildx-action@v4
         if: matrix.builder == 'docker'
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.source_commit }}
       - name: Build wheel in the runtime image environment
         if: matrix.builder == 'docker'
         env:
@@ -352,12 +357,14 @@ jobs:
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
         run: |
           set -euo pipefail
-          if [ "${{ matrix.builder }}" = "docker" ]; then
-            wheel_dir=dist-native/wheels
-          else
-            wheel_dir=dist-native
+          # The docker leg's wheel lands in dist-native/wheels/; flatten it
+          # into dist-native/ so every leg uploads a flat artifact root
+          # (wheel + .sha256 sidecar) that downstream jobs download as-is.
+          if [ -d dist-native/wheels ]; then
+            mv dist-native/wheels/*.whl dist-native/
+            rmdir dist-native/wheels
           fi
-          wheels=("$wheel_dir"/*.whl)
+          wheels=(dist-native/*.whl)
           test "${#wheels[@]}" -eq 1
           python -m pip install --force-reinstall "${wheels[0]}"
           python - <<'PY'
@@ -367,15 +374,13 @@ jobs:
           print("native wheel imports, SOURCE_COMMIT ok")
           PY
           wheel_name="$(basename "${wheels[0]}")"
-          (cd "$wheel_dir" && sha256sum "$wheel_name" > "$wheel_name.sha256")
+          (cd dist-native && sha256sum "$wheel_name" > "$wheel_name.sha256")
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |
             dist-native/*.whl
             dist-native/*.sha256
-            dist-native/wheels/*.whl
-            dist-native/wheels/*.sha256
           if-no-files-found: error
 
   wasm-bundle:
@@ -386,15 +391,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+      # As in native-wheels: setup installs before the candidate checkout,
+      # and no shared cache is enabled anywhere in this job.
       - name: Set up Node.js 22
         uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Add wasm32-unknown-unknown target
         run: rustup target add wasm32-unknown-unknown
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.source_commit }}
       - name: Build WASM release module
         working-directory: crates
         run: cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
@@ -721,7 +728,7 @@ jobs:
           cp native/linux-cp311/*.whl native/linux-cp312/*.whl native/windows-cp312/*.whl staging/
           cp native/wasm/*.tar.gz staging/
           ls -l staging
-      - name: Checksums over the two downloadable build outputs
+      - name: Checksums over the six downloadable build outputs
         working-directory: staging
         run: |
           set -euo pipefail
@@ -822,7 +829,7 @@ jobs:
           Path("staging/release-manifest.json").write_text(text, encoding="utf-8")
           print(text)
           PY
-      - name: The staged set is exactly the four release assets and verifies
+      - name: The staged set is exactly the eight release assets and verifies
         working-directory: staging
         run: |
           set -euo pipefail
@@ -842,8 +849,8 @@ jobs:
           expected = payload | {"SHA256SUMS", "release-manifest.json"}
           if files != expected:
               raise SystemExit(f"staged set {sorted(files)} != expected {sorted(expected)}")
-          if len(payload) < 2:
-              raise SystemExit("SHA256SUMS covers fewer than the python package outputs")
+          if len(payload) != 6:
+              raise SystemExit(f"expected 6 payloads in SHA256SUMS, found {len(payload)}")
           PY
           sha256sum -c SHA256SUMS
       - name: Publish the manifest and checksums to the run summary

@@ -22,8 +22,8 @@ pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Core source commit the native extension was built from.
 ///
-/// `scripts/build_native_wheel.py` sets it; a plain `cargo build` reports
-/// `unknown`.
+/// Wheel builds set it via the `WUWATERM_KERNEL_SOURCE_COMMIT`
+/// environment variable; a plain `cargo build` reports `unknown`.
 pub const SOURCE_COMMIT: &str = match option_env!("WUWATERM_KERNEL_SOURCE_COMMIT") {
     Some(commit) => commit,
     None => "unknown",

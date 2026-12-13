@@ -629,7 +629,7 @@ def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
         (tmp_path / name).write_bytes(b"synthetic artifact")
     result = subprocess.run(
         ["bash", "-c", _step_run(_job_block("assemble"),
-         "Checksums over the two downloadable build outputs")],
+         "Checksums over the six downloadable build outputs")],
         cwd=tmp_path, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
@@ -670,7 +670,7 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
         f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in payloads.items()
     ))
     (staging / "release-manifest.json").write_text("{}")
-    guard = _step_run(_job_block("assemble"), "The staged set is exactly the four release assets and verifies")
+    guard = _step_run(_job_block("assemble"), "The staged set is exactly the eight release assets and verifies")
     result = _bash(staging, guard)
     assert result.returncode == 0, result.stderr
     (staging / "wuwaterm-text-kernel-wasm-0.6.1.tar.gz").write_bytes(b"tampered")
@@ -679,10 +679,53 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
 
 
 def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
+    jobs = _workflow_config()["jobs"]
+    # Upload side: the artifact root is flat (wheel + sidecar), which the
+    # docker leg guarantees by flattening dist-native/wheels/ first. A
+    # nested wheels/ pattern here would break every download consumer.
+    upload = next(
+        step for step in jobs["native-wheels"]["steps"]
+        if step.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    patterns = [line.strip() for line in upload["with"]["path"].splitlines() if line.strip()]
+    assert patterns == ["dist-native/*.whl", "dist-native/*.sha256"]
+    verify_runs = [step.get("run", "") for step in jobs["native-wheels"]["steps"]]
+    assert any(
+        "mv dist-native/wheels/*.whl dist-native/" in run and "rmdir dist-native/wheels" in run
+        for run in verify_runs
+    )
+    # The artifact name consumers download is the matrix leg's artifact.
+    legs = jobs["native-wheels"]["strategy"]["matrix"]["include"]
+    cp311_artifact = next(leg["artifact"] for leg in legs if leg["label"] == "linux-cp311")
+    assert cp311_artifact == "native-wheel-linux-cp311"
     for job in ("images", "push-images"):
-        block = _job_block(job)
-        assert "native-wheel-linux-cp311" in block, job
-        assert "--build-context" in block and "kernel-wheel=" in block, job
+        downloads = [
+            (step.get("with", {}).get("name"), step.get("with", {}).get("path"))
+            for step in jobs[job]["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        ]
+        assert (cp311_artifact, "prebuilt-wheel") in downloads, job
+        runs = "\n".join(step.get("run", "") for step in jobs[job]["steps"])
+        # Flat download dir: sidecar and wheel sit beside each other there.
+        assert "cd prebuilt-wheel" in runs
+        assert "sha256sum -c *.sha256" in runs
+        assert 'cp ./*.whl "$RUNNER_TEMP/prebuilt/wheels/"' in runs
+        assert "--build-context" in runs and "kernel-wheel=${RUNNER_TEMP}/prebuilt" in runs
+    assemble_runs = "\n".join(step.get("run", "") for step in jobs["assemble"]["steps"])
+    assert "cp native/linux-cp311/*.whl" in assemble_runs
+    assert "native/linux-cp311/wheels" not in assemble_runs
+    assert "cp native/wasm/*.tar.gz staging/" in assemble_runs
+    # CodeQL cache-poisoning shape: toolchain setup installs precede the
+    # candidate checkout, and no step enables a shared cache.
+    for job, setup_uses in (
+        ("native-wheels", "actions/setup-python@v7"),
+        ("wasm-bundle", "actions/setup-node@v7"),
+    ):
+        steps = jobs[job]["steps"]
+        setup_at = next(i for i, s in enumerate(steps) if s.get("uses") == setup_uses)
+        checkout_at = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/checkout@"))
+        assert setup_at < checkout_at, job
+        assert all("cache" not in step.get("with", {}) for step in steps), job
     dockerfile = (ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
     assert "maturin build" in dockerfile
     assert "COPY --from=kernel-wheel /wheels/*.whl" in dockerfile
@@ -707,7 +750,7 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
            "id": 123, "name": tag, "tag_name": tag, "draft": True,
            "prerelease": case == "audited_prerelease",
            "target_commitish": source, "body": "Reviewed release notes", "assets": []}
-    for index, name in enumerate(["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz", "SHA256SUMS", "release-manifest.json"], 1):
+    for index, name in enumerate(["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz", "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_39_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl", "wuwaterm-text-kernel-wasm-0.6.1.tar.gz", "SHA256SUMS", "release-manifest.json"], 1):
         doc["assets"].append({"id": index, "name": name, "size": 10, "state": "uploaded", "digest": "sha256:" + "b" * 64})
     audited = tmp_path / "audited-release.json"
     audited.write_text(json.dumps(doc))
@@ -793,11 +836,16 @@ def test_published_readback_downloads_fresh_bytes_and_preserves_draft(tmp_path, 
     source = "a" * 40
     data = {
         "wuwaterm-0.6.1-py3-none-any.whl": "wheel bytes", "wuwaterm-0.6.1.tar.gz": "sdist bytes",
+        "wuwaterm_text_kernel-0.1.0-cp311-cp311-manylinux_2_36_x86_64.whl": "linux cp311 wheel bytes",
+        "wuwaterm_text_kernel-0.1.0-cp312-cp312-manylinux_2_39_x86_64.whl": "linux cp312 wheel bytes",
+        "wuwaterm_text_kernel-0.1.0-cp312-cp312-win_amd64.whl": "windows cp312 wheel bytes",
+        "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": "wasm bundle bytes",
         "release-manifest.json": json.dumps({"tag": "v0.6.1", "source_commit": source, "dry_run": False}),
     }
+    payload_names = [name for name in data if name != "release-manifest.json"]
     data["SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data[name].encode()).hexdigest()}  {name}\n"
-        for name in ["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz"])
+        for name in payload_names)
     for name, body in data.items():
         (tmp_path / name).write_text(body)
     (tmp_path / "audited-release.json").write_text(json.dumps({
