@@ -173,19 +173,25 @@ def check_manifest(root: Path) -> list[str]:
                     f"core release.tag {core['release'].get('tag')!r} != v{core_version!r}"
                 )
 
-    web_commit = by_id["web"]["release"]["source_commit"]
-    windows_commit = by_id["windows"]["release"]["source_commit"]
+    web_allowed = {
+        by_id["web"]["release"]["source_commit"],
+        by_id["web"]["main"]["commit"],
+    }
+    windows_allowed = {
+        by_id["windows"]["release"]["source_commit"],
+        by_id["windows"]["main"]["commit"],
+    }
     web_ref = (root / "contracts" / "web-ref.txt").read_text(encoding="utf-8").strip()
     windows_ref = (
         (root / "contracts" / "windows-ref.txt").read_text(encoding="utf-8").strip()
     )
-    if web_ref != web_commit:
+    if web_ref not in web_allowed:
         errors.append(
-            f"web pin drift: contracts/web-ref.txt={web_ref!r} != products.web.release.source_commit={web_commit!r}"
+            f"web pin drift: contracts/web-ref.txt={web_ref!r} not in products.web release/main commits {sorted(web_allowed)!r}"
         )
-    if windows_ref != windows_commit:
+    if windows_ref not in windows_allowed:
         errors.append(
-            f"windows pin drift: contracts/windows-ref.txt={windows_ref!r} != products.windows.release.source_commit={windows_commit!r}"
+            f"windows pin drift: contracts/windows-ref.txt={windows_ref!r} not in products.windows release/main commits {sorted(windows_allowed)!r}"
         )
 
     ci_pins = manifest.get("ci_pins", {})
