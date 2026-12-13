@@ -5,14 +5,71 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- `deploy/setup.sh` no longer overwrites an operator's model endpoint or
-  model when only the API key is missing, writes values containing `$` or
-  `#` as single-quoted `.env` literals so Docker Compose stops interpolating
-  them, and reads `.env` through one parser that strips outer quotes, an
-  unquoted trailing comment and an optional `export ` prefix everywhere. The
-  retired `--telegram-dir` checkout-prep mode is removed: `--with-telegram`
-  orchestrates standalone WuwaTerm-Telegram, whose own repository owns its
-  database copy and `.env`.
+## 0.22.0 - 2026-12-13
+
+- Review-v2 without alignments now also maps term mentions when the target's
+  paragraph count differs only because the model added or dropped blank lines
+  over the same non-empty lines (the pair the translation path regroups);
+  regions are offsets into the submitted target. Any other paragraph-count
+  mismatch still maps nothing (#468).
+- The matcher label moves to `wuwaterm-cjk-matcher-v12` (`MATCHER_REVISION =
+  475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3`) with the
+  `v11` matcher inputs, because the same review request can now give a
+  different report: stored `v11` resolution contexts and saved manuscript
+  segment results go stale and are re-reviewed, and translation cache keys
+  change with the revision (#468).
+
+- Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
+  `paragraph_repair_enabled`: no production path ever set either to false, so
+  the regroup and repair paths now always run when their other conditions hold
+  (repair still needs a translation context). Their entries leave the policy
+  identity payload, so **identity hashes change**: `policy_sha256` and the
+  in-memory translation cache keys are recomputed.
+  Nothing persisted is keyed by them, so a deploy needs no migration.
+  `_paragraph_pairing` also stops returning
+  its guarded source ranges, which no caller read; review behaviour is
+  unchanged (#470).
+
+- Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
+  specs do not register, so names come from the game rather than a model
+  guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /
+  New Federation, 寒尽觉春生 / Thawborn Renewal, 梦构狐像 / Dream Fox Statue,
+  衍世千瓣 / Thousandfold Petals and 回音频段 / Waveband (previously read as
+  the substring 回音). Upgrading needs a full update that rebuilds `terms.db`
+  and `knowledge.db`, not `--runtime-only` (#471).
+
+- Generic speaker labels are split by use: review-v2 no longer asserts any
+  label from the curated `_GENERIC_SPEAKER_LABELS` list (`视界`, `主角`,
+  `公告`), while translation references withhold only its system/interface
+  subset (`公告`, `终端`, `视界`) through
+  `generic_speaker_system_label_sources`. A surface is withheld only when
+  every dictionary record for it is a `speaker` row; a speaker name that is
+  also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its reference
+  and a role label keeps its soft reference. Exact whole-input lookup and
+  the plain-text speaker-prefix rewrite are unchanged; the no-model path no
+  longer substitutes the three system/interface labels locally, and an HTML
+  label line such as `视界：` loses its hint. The matcher label moves to
+  `wuwaterm-cjk-matcher-v15`
+  (`MATCHER_REVISION = 0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca`)
+  with the `v12` inputs, together with the middle-dot spellings above, so
+  cached translations, stored `v12` resolution contexts and saved manuscript
+  results go stale (#473).
+
+- Middle-dot spellings and a lowercase leading article no longer miss in term
+  matching. The pure NFKC spelling keeps matching, and a surface that stores
+  `·` also matches the same string written with `・` or halfwidth `･`, once
+  for the raw surface and once for its NFKC spelling; plain translation,
+  protected HTML translation and review-v2's source side all read those
+  spellings, each admitted on its own. Review also accepts `the Black Shores`
+  for an official `The Black Shores`. The submitted text is never rewritten
+  and exclusion and ambiguity rules are unchanged (#474).
+
+- Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
+  re-export), plus the `TranslationPlan`/`TranslationRequestSpec` fields that
+  only fed it: they only served the offline evaluation scripts retired in #415
+  and had no production caller; `RequestIdentity` and the translation cache key
+  carry the production identity now (#475).
+
 - Restore and enable the shared Rust text kernel after #417 retired it with
   the No-Go vector RAG stack: `crates/`, `wuwaterm.native_kernel`,
   `scripts/benchmark_rust_adoption.py` and its tests, the `Rust Text Kernel`
@@ -30,68 +87,109 @@ does not distribute generated game data or generated SQLite databases.
   The Rust digit predicate accepts the running Python's `str.isdigit()` delta
   instead of disabling the native path on Python 3.11 (Unicode 14.0.0), and
   the Python Aho-Corasick fallback is the shared
-  `term_matching.AhoCorasickAutomaton`.
+  `term_matching.AhoCorasickAutomaton` (#477).
 
-- Remove dead `OperationIdentity` / `operation_identity()` (and its `sentence`
-  re-export), plus the `TranslationPlan`/`TranslationRequestSpec` fields that
-  only fed it: they only served the offline evaluation scripts retired in #415
-  and had no production caller; `RequestIdentity` and the translation cache key
-  carry the production identity now.
+- The knowledge database is on by default: an unset
+  `WUWATERM_API_KNOWLEDGE_DB_PATH` resolves beside `terms.db` in the API
+  settings and to `data/knowledge.db` in `deploy/setup.sh`, so a fresh
+  install builds and verifies the companion database right after the
+  dictionary. An explicit empty or `off`/`none`/`disabled` value keeps the
+  previous dictionary-only choice of existing `.env` files, and a missing
+  or revision-mismatched file keeps the existing degradation to
+  dictionary-only mode (#479).
+- In a terminal, `deploy/setup.sh` offers provider presets or
+  dictionary-only mode when the model settings are empty, reads the API
+  key with echo off and writes it atomically to the mode-0600 `.env`
+  without printing it, and after `/readyz` runs an offline authenticated
+  self-check with first lookup and translation examples;
+  `--non-interactive` and non-terminal stdin keep the previous fail-closed
+  behaviour. The historical tag compatibility record moves from
+  `README.md` to `docs/support-matrix.md` (#479).
 
-- Middle-dot spellings and a lowercase leading article no longer miss in term
-  matching. The pure NFKC spelling keeps matching, and a surface that stores
-  `·` also matches the same string written with `・` or halfwidth `･`, once
-  for the raw surface and once for its NFKC spelling; plain translation,
-  protected HTML translation and review-v2's source side all read those
-  spellings, each admitted on its own. Review also accepts `the Black Shores`
-  for an official `The Black Shores`. The submitted text is never rewritten
-  and exclusion and ambiguity rules are unchanged.
+- Add an offline harness that compares direct model translation with the
+  wuwaterm pipeline over a frozen dataset, enforcing reasoning parity, a
+  knowledge-base guard, gzip-safe loading and a neutral dry run (#480).
 
-- Remove two dead `RequestPolicy` switches, `paragraph_regroup_enabled` and
-  `paragraph_repair_enabled`: no production path ever set either to false, so
-  the regroup and repair paths now always run when their other conditions hold
-  (repair still needs a translation context). Their entries leave the policy
-  identity payload, so **identity hashes change**: `policy_sha256` and the
-  in-memory translation cache keys are recomputed.
-  Nothing persisted is keyed by them, so a deploy needs no migration.
-  `_paragraph_pairing` also stops returning
-  its guarded source ranges, which no caller read; review behaviour is
-  unchanged.
+- Adopt `aho-corasick`, `fst` and `memchr` in the Rust text kernel, add
+  batch FFI entry points and gap pairing, and slim the kernel CI (#481).
 
-- Review-v2 without alignments now also maps term mentions when the target's
-  paragraph count differs only because the model added or dropped blank lines
-  over the same non-empty lines (the pair the translation path regroups);
-  regions are offsets into the submitted target. Any other paragraph-count
-  mismatch still maps nothing.
-- The matcher label moves to `wuwaterm-cjk-matcher-v12` (`MATCHER_REVISION =
-  475dd2ad239dccf54cd676ad630532911ff7870ed0852d2b2ceff2ae10c17be3`) with the
-  `v11` matcher inputs, because the same review request can now give a
-  different report: stored `v11` resolution contexts and saved manuscript
-  segment results go stale and are re-reviewed, and translation cache keys
-  change with the revision.
-- Generic speaker labels are split by use: review-v2 no longer asserts any
-  label from the curated `_GENERIC_SPEAKER_LABELS` list (`视界`, `主角`,
-  `公告`), while translation references withhold only its system/interface
-  subset (`公告`, `终端`, `视界`) through
-  `generic_speaker_system_label_sources`. A surface is withheld only when
-  every dictionary record for it is a `speaker` row; a speaker name that is
-  also an ordinary word (`伤痕` = Scar, `白莲` = Baizhi) keeps its reference
-  and a role label keeps its soft reference. Exact whole-input lookup and
-  the plain-text speaker-prefix rewrite are unchanged; the no-model path no
-  longer substitutes the three system/interface labels locally, and an HTML
-  label line such as `视界：` loses its hint. The matcher label moves to
-  `wuwaterm-cjk-matcher-v15`
-  (`MATCHER_REVISION = 0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca`)
-  with the `v12` inputs, together with the middle-dot spellings above, so
-  cached translations, stored `v12` resolution contexts and saved manuscript
-  results go stale.
-- Pin ten official TextMap labels in `CORE_TERM_KEYS` that the BinData
-  specs do not register, so names come from the game rather than a model
-  guess: the four enemy difficulty classes, 共鸣效率 / Energy Regen, 新联邦 /
-  New Federation, 寒尽觉春生 / Thawborn Renewal, 梦构狐像 / Dream Fox Statue,
-  衍世千瓣 / Thousandfold Petals and 回音频段 / Waveband (previously read as
-  the substring 回音). Upgrading needs a full update that rebuilds `terms.db`
-  and `knowledge.db`, not `--runtime-only`.
+- Remove duplicate dictionary scans from term preparation and review: the
+  dictionary snapshot indexes its one-character CJK subset once, paragraph
+  and delta lookups are binary searches, review memoizes qualified
+  occurrences and maps alignments and sentences with bisect, and review and
+  term matching share one sorted occupancy structure. Every selection key,
+  boundary rule, fallback and containment decision is preserved (#482).
+
+- Build the release native wheels and the versioned WASM bundle with
+  maturin, cover every payload with `SHA256SUMS` and
+  `release-manifest.json`, and reuse the sha256-verified Linux cp311 wheel
+  in the image jobs so Rust compiles once per release run; the full
+  Unicode parity traversal runs only on the 3.12 CI leg and the benchmark
+  only on workflow dispatch (#483).
+
+- Wire the batch `ReviewScanner` and `select_spans_batch` FFI paths into
+  Core and stop `ReviewIndex` from building a second Aho-Corasick
+  automaton (#484).
+
+- Port structure check v1 to Rust with PyO3 bindings and WASM batch APIs,
+  unifying the Unicode word and NFKC overrides and matching 28-digit
+  Chinese decimals (#485).
+
+- Consolidate on `scripts/benchmark_rust_adoption.py` as the single
+  benchmark entry point: isolated cold-import and AC-build RSS, first-call
+  and warm p50/p95 rows for segment, gated select, term preparation,
+  structure check, review-v2 and the combined request, plus a pure-Python
+  negative control that asserts zero native dispatch.
+  `scripts/benchmark_core_perf.py` is deleted as fully superseded (#486).
+
+- Drive the benchmark's review-v2 arm from an in-memory `ReviewSnapshot`
+  with a pinned synthetic revision, so the lightweight PyO3 runner needs
+  neither SQLite nor pypinyin and warm iterations measure review work
+  instead of a re-hash (#487).
+
+- Rust text kernel CI now triggers on the coupled sources
+  (`structural_checks.py`, `term_preparation.py`, `application.py`), gates
+  every full-plane Unicode traversal behind `WUWATERM_FULL_UNICODE_SWEEP`
+  on the 3.12 leg only, and trims the release workflow tests to executed
+  behaviour while keeping semantic writer-gate checks (#488).
+
+- Split `structure_check.rs` into focused submodules and shrink the WASM
+  release: an optimized `[profile.release]` (opt-level `s`, LTO, one
+  codegen unit, strip), regex without unused Unicode property tables, one
+  linear-time markup parser and shared cursor, boundary and rounding
+  helpers, with 100% behaviour parity (#489).
+
+- Ship one cp311-abi3 native wheel per platform (PyO3 `abi3-py311`)
+  covering Python 3.11-3.14 instead of three wheels, so release assets go
+  from eight files to seven, and add a Core CI native-wheel job that the
+  pytest, locked-runtime and contract jobs install and verify before
+  running (#490).
+
+- `deploy/setup.sh` no longer overwrites an operator's model endpoint or
+  model when only the API key is missing, writes values containing `$` or
+  `#` as single-quoted `.env` literals so Docker Compose stops interpolating
+  them, and reads `.env` through one parser that strips outer quotes, an
+  unquoted trailing comment and an optional `export ` prefix everywhere. The
+  retired `--telegram-dir` checkout-prep mode is removed: `--with-telegram`
+  orchestrates standalone WuwaTerm-Telegram, whose own repository owns its
+  database copy and `.env` (#491).
+
+### Release Preparation
+
+- Upgrading from `v0.21.0` needs a full update that rebuilds `terms.db` and
+  `knowledge.db` (`deploy/vps-update.sh` without `--runtime-only`): the term
+  builder pins ten more official TextMap labels (#471), which an existing
+  database does not contain, and no schema change accompanies it.
+- Bump the package to `0.22.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`; the regenerated OpenAPI document differs from the
+  `0.21.0` one only in `info.version`. `contracts/products.json` keeps
+  Core's recorded published snapshot at `v0.21.0` until this release is
+  published and its assets and image digests are recorded in a follow-up
+  snapshot PR, which `scripts/check_release_manifest.py` allows.
+- Telegram `0.10.0`'s accepted Core version range
+  (`wuwaterm>=0.16.0,<1.0` in its `pyproject.toml`) includes `0.22.0`; its
+  `core-lock.json` still pins the published Core `0.20.0` wheel until
+  WuwaTerm-Telegram moves its lock.
 
 ## 0.21.0 - 2026-12-11
 
