@@ -1345,6 +1345,28 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
     )
     assert explicit.returncode == 0
 
+    # Rollback into an older image whose knowledge_db module predates
+    # KB_BUILDER_VERSION/compute_kb_feature_fingerprint: with the host-passed
+    # identity the probe must not import those names at all, so it still
+    # verifies the bound artifact instead of dying with ImportError.
+    probe_argv = [
+        "-c", str(kb_db), kb_sha, terms_rev,
+        KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
+    ]
+    old_module_wrapper = (
+        "import sys\n"
+        "import wuwaterm.knowledge_db as kb_module\n"
+        "kb_module.__dict__.pop('KB_BUILDER_VERSION', None)\n"
+        "kb_module.__dict__.pop('compute_kb_feature_fingerprint', None)\n"
+        f"sys.argv = {probe_argv!r}\n"
+        f"exec(compile({_CONTAINER_KB_PROBE_SCRIPT!r}, '<probe>', 'exec'))\n"
+    )
+    old_module = subprocess.run(
+        [sys.executable, "-c", old_module_wrapper],
+        env=probe_env, capture_output=True, text=True, check=False,
+    )
+    assert old_module.returncode == 0, old_module.stderr
+
 
 @pytest.mark.parametrize(
     ("defect", "value"),

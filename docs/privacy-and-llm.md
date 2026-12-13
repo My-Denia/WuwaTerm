@@ -100,25 +100,34 @@ bounded, and read-only prompt background for that one request:
   (source, target) renderings from earlier segments (at most 60 scalars per
   side), for a 420-scalar total. It never locks a term.
 - `user_glossary_references`: at most 16 entries from a client-local
-  termbase (source at most 120 scalars, target at most 160, note at most
-  160), sent as non-binding preferences. An entry whose source collides
-  with an official dictionary term is dropped before the prompt is built,
-  so official data always wins.
+  termbase, each an `id` (at most 64 scalars), a source (at most 120
+  scalars), a target (at most 160), a direction (`en` or `zh`), a kind
+  (`community_term`, `preferred_term` or `do_not_translate`) and an
+  optional note (at most 160), sent as non-binding preferences. An entry
+  whose source collides with an official term lock or reference already
+  carried by the current segment is dropped before the prompt is built,
+  so official data always wins for that segment.
 - `memory_references`: at most 3 confirmed translation-memory pairs
   (source and target each at most 400 scalars, with a `similar`,
   `normalized` or `masked` match kind), as style and phrasing reference
   only. A memory match never skips the model and never overrides an
   official term.
 
-The server uses these fields only to build the prompt for the request that
-carried them: it does not persist them, write them to disk or log them, and
-a request that sends none of them sends exactly the bytes it sent before.
-They still reach the configured model as part of that prompt, like the
-segment itself. Sending them is the client's decision, per request: a
-client sends personal glossary entries or memory pairs only when the
-server lists `user-memory-context-v1` and the user has explicitly turned
-the feature on — both are off by default, and neither is ever sent on the
-user's behalf without that authorization.
+On the server these fields stay inside the one request, in three places:
+they help build that request's prompt; a SHA-256 digest of the serialized
+context (not the texts themselves) joins the translation cache key, so
+cached answers never leak across different preferences; and when a request
+explicitly sets `include_prompt_references`, the selected glossary and
+memory items are echoed back to that same client in the response's
+`prompt_references`. The server does not persist the texts, write them to
+disk, or log them (or the personal entries in them), and a request that
+sends none of them sends exactly the bytes it sent before. They still reach
+the configured model as part of that prompt, like the segment itself.
+Sending them is the client's decision, per request: a client sends
+personal glossary entries or memory pairs only when the server lists
+`user-memory-context-v1` and the user has explicitly turned the feature
+on — both are off by default, and neither is ever sent on the user's
+behalf without that authorization.
 
 Every HTTP attempt to the model gateway, from any path, writes one log line
 with its purpose (`translation` or `semantic_review`), outcome class, HTTP

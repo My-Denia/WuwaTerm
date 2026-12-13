@@ -64,11 +64,8 @@ class KnowledgeIdentity:
     sha256: str
     stat: dict[str, int]
     terms_db_revision: str
-    # Builder identity recorded in kb_metadata, carried so callers can bind a
-    # transaction to the exact artifact they admitted. Defaults keep the
-    # four-field construction working for callers that never read it back.
-    kb_builder_version: str = ""
-    kb_feature_fingerprint: str = ""
+    kb_builder_version: str
+    kb_feature_fingerprint: str
 
 
 @dataclass(frozen=True)

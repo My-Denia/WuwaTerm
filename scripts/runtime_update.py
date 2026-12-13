@@ -104,22 +104,31 @@ from contextlib import closing
 from pathlib import Path
 from wuwaterm.knowledge_db import (
     EXPECTED_KB_ALL_TABLES,
-    KB_BUILDER_VERSION,
     KB_SCHEMA_VERSION,
     KnowledgeBaseReader,
-    compute_kb_feature_fingerprint,
 )
 
 expected_path_raw, expected_sha, expected_rev = sys.argv[1], sys.argv[2], sys.argv[3]
 # The caller passes the builder identity it admitted the artifact under, so
 # a rollback into an older container still verifies the artifact that was
 # bound, not the older container's own builder contract (which the runtime
-# only warns about). Standalone calls fall back to this container's
-# constants, which is the same identity for a forward health check.
-expected_builder = sys.argv[4] if len(sys.argv) > 4 else KB_BUILDER_VERSION
-expected_fingerprint = (
-    sys.argv[5] if len(sys.argv) > 5 else compute_kb_feature_fingerprint()
-)
+# only warns about). Only a standalone call without those arguments falls
+# back to this container's constants — imported lazily, because an older
+# rollback image predates KB_BUILDER_VERSION/compute_kb_feature_fingerprint
+# and must not fail this probe with ImportError before the caller-passed
+# identity is even compared.
+expected_builder = sys.argv[4] if len(sys.argv) > 4 else None
+expected_fingerprint = sys.argv[5] if len(sys.argv) > 5 else None
+if expected_builder is None or expected_fingerprint is None:
+    from wuwaterm.knowledge_db import (
+        KB_BUILDER_VERSION,
+        compute_kb_feature_fingerprint,
+    )
+
+    if expected_builder is None:
+        expected_builder = KB_BUILDER_VERSION
+    if expected_fingerprint is None:
+        expected_fingerprint = compute_kb_feature_fingerprint()
 env_raw = (os.environ.get("WUWATERM_API_KNOWLEDGE_DB_PATH") or "").strip()
 if not env_raw:
     raise SystemExit(2)
