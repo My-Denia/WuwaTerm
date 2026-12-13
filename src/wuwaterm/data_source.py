@@ -152,8 +152,44 @@ def _validate_redirect_url(current_url: str, location: str) -> str:
     return resolved
 
 
+def _validate_http_source_metadata_payload(
+    metadata_path: Path,
+) -> dict[str, Any]:
+    """Parse and structurally validate ``.wuwaterm-source.json``."""
+    try:
+        raw_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DataSourceError(
+            f"cannot read HTTP source metadata {metadata_path}: {exc}"
+        ) from exc
+    if not isinstance(raw_meta, dict):
+        raise DataSourceError(f"invalid HTTP source metadata in {metadata_path}")
+    if (
+        raw_meta.get("format_version") != HTTP_SOURCE_METADATA_FORMAT_VERSION
+        or raw_meta.get("fetch_method") != "http"
+    ):
+        raise DataSourceError(f"unsupported HTTP source metadata in {metadata_path}")
+    profile_name = raw_meta.get("profile")
+    if not isinstance(profile_name, str) or not profile_name.strip():
+        raise DataSourceError(f"HTTP source metadata missing profile in {metadata_path}")
+    repo_url = raw_meta.get("repo_url")
+    if not isinstance(repo_url, str) or not repo_url.strip():
+        raise DataSourceError(f"HTTP source metadata missing repo_url in {metadata_path}")
+    _validate_commit_sha(str(raw_meta.get("commit", "")))
+    files_obj = raw_meta.get("files")
+    if not isinstance(files_obj, dict) or not files_obj:
+        raise DataSourceError(f"HTTP source metadata {metadata_path} has no files map")
+    for rel_path, expected_sha in files_obj.items():
+        _validate_relative_source_path(rel_path)
+        if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
+            raise DataSourceError(
+                f"invalid sha256 digest for {rel_path!r} in {metadata_path}"
+            )
+    return raw_meta
+
+
 def _ensure_replaceable_http_dest(dest_path: Path) -> None:
-    """Allow replacing only absent, empty, or HTTP-managed destination dirs."""
+    """Allow replacing only absent, empty, or strictly HTTP-managed dirs."""
     if dest_path.is_symlink():
         raise DataSourceError(
             f"refusing to overwrite symlink destination: {dest_path}"
@@ -168,12 +204,47 @@ def _ensure_replaceable_http_dest(dest_path: Path) -> None:
         raise DataSourceError(
             f"refusing to overwrite Git checkout at {dest_path}"
         )
-    if (dest_path / HTTP_SOURCE_METADATA_FILENAME).is_file():
+    if not any(dest_path.iterdir()):
         return
-    if any(dest_path.iterdir()):
+
+    metadata_path = dest_path / HTTP_SOURCE_METADATA_FILENAME
+    if metadata_path.is_symlink() or not metadata_path.is_file():
         raise DataSourceError(
             f"refusing to overwrite unmanaged non-empty directory: {dest_path}"
         )
+    raw_meta = _validate_http_source_metadata_payload(metadata_path)
+    files_obj: dict[str, str] = raw_meta["files"]
+    allowed_files = {HTTP_SOURCE_METADATA_FILENAME} | set(files_obj.keys())
+    allowed_dirs: set[str] = set()
+    for rel in files_obj:
+        parts = rel.split("/")[:-1]
+        for idx in range(1, len(parts) + 1):
+            allowed_dirs.add("/".join(parts[:idx]))
+
+    for dirpath_str, dirnames, filenames in os.walk(dest_path, followlinks=False):
+        dirpath = Path(dirpath_str)
+        for name in dirnames:
+            entry = dirpath / name
+            rel = entry.relative_to(dest_path).as_posix()
+            if entry.is_symlink():
+                raise DataSourceError(
+                    f"refusing to overwrite directory containing symlink: {rel}"
+                )
+            if rel not in allowed_dirs:
+                raise DataSourceError(
+                    f"refusing to overwrite directory with unmanaged subdirectory: {rel}"
+                )
+        for name in filenames:
+            entry = dirpath / name
+            rel = entry.relative_to(dest_path).as_posix()
+            if entry.is_symlink():
+                raise DataSourceError(
+                    f"refusing to overwrite directory containing symlink: {rel}"
+                )
+            if rel not in allowed_files:
+                raise DataSourceError(
+                    f"refusing to overwrite directory with unmanaged file: {rel}"
+                )
 
 
 def _default_raw_base_url_prefix(repo_url: str) -> str:
@@ -236,29 +307,17 @@ def _inspect_http_source_dir(
     source_commit: str | None,
     metadata_path: Path,
 ) -> SourceProvenance:
-    try:
-        raw_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise DataSourceError(
-            f"cannot read HTTP source metadata {metadata_path}: {exc}"
-        ) from exc
-    if not isinstance(raw_meta, dict):
-        raise DataSourceError(f"invalid HTTP source metadata in {metadata_path}")
-    if (
-        raw_meta.get("format_version") != HTTP_SOURCE_METADATA_FORMAT_VERSION
-        or raw_meta.get("fetch_method") != "http"
-    ):
-        raise DataSourceError(f"unsupported HTTP source metadata in {metadata_path}")
-    if raw_meta.get("profile") != profile.name:
+    raw_meta = _validate_http_source_metadata_payload(metadata_path)
+    if raw_meta["profile"] != profile.name:
         raise DataSourceError(
             f"expected source profile {profile.name}, got {raw_meta.get('profile')!r}"
         )
-    actual_repo = raw_meta.get("repo_url")
+    actual_repo = raw_meta["repo_url"]
     if actual_repo != expected_repo:
         raise DataSourceError(
             f"expected origin {expected_repo}, got {actual_repo}"
         )
-    actual_commit = _validate_commit_sha(str(raw_meta.get("commit", "")))
+    actual_commit = _validate_commit_sha(str(raw_meta["commit"]))
     if actual_commit != profile.pinned_commit:
         raise DataSourceError(
             f"expected {profile.pinned_commit}, got HTTP source {actual_commit}"
@@ -268,9 +327,7 @@ def _inspect_http_source_dir(
             f"expected source_commit {source_commit}, got HTTP source {actual_commit}"
         )
 
-    files_obj = raw_meta.get("files")
-    if not isinstance(files_obj, dict) or not files_obj:
-        raise DataSourceError(f"HTTP source metadata {metadata_path} has no files map")
+    files_obj: dict[str, str] = raw_meta["files"]
 
     if profile.layout == "arikatsu_textmaps":
         missing_manifest = [
@@ -283,11 +340,6 @@ def _inspect_http_source_dir(
 
     root_resolved = root.resolve(strict=False)
     for rel_path, expected_sha in files_obj.items():
-        _validate_relative_source_path(rel_path)
-        if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
-            raise DataSourceError(
-                f"invalid sha256 digest for {rel_path!r} in {metadata_path}"
-            )
         target = root / rel_path
         if target.is_symlink() or not target.is_file():
             raise DataSourceError(f"missing HTTP source file: {target}")

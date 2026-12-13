@@ -596,7 +596,9 @@ def test_explicit_llm_runtime_config_bypasses_env_and_redacts_api_key(
 def test_effective_timeout_precedence_consistent_across_policy_cache_and_transport(
     monkeypatch, sample_db
 ):
-    from wuwaterm.sentence import SentenceTranslator
+    from wuwaterm import native_kernel, translation_plan
+    from wuwaterm.protected_text import ProtectedStructure, ProtectedText
+    from wuwaterm.sentence import LockedSentence, SentenceTranslator
     from wuwaterm.translation_cache import build_translation_cache_key
 
     for key in (
@@ -613,18 +615,24 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
         api_key="sk-timeout-test-1",
         model="timeout-model",
         timeout_seconds=30.0,
+        thinking_zh_en="disabled",
     )
     req_cfg = lt.LlmRuntimeConfig(
         base_url="https://explicit.example.invalid/v1",
         api_key="sk-timeout-test-1",
         model="timeout-model",
         timeout_seconds=20.0,
+        thinking_zh_en="disabled",
     )
     seen_read_timeouts: list[float | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         timeout_ext = request.extensions.get("timeout", {})
         seen_read_timeouts.append(timeout_ext.get("read"))
+        body = json.loads(request.content)
+        user_msg = body["messages"][-1]["content"]
+        if "__WUWA_HTML_" in user_msg:
+            return _completion(user_msg)
         return _completion("ok")
 
     # Explicit constructor timeout (10.0) beats bound llm_config.timeout_seconds (30.0),
@@ -635,6 +643,24 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
         llm_transport=httpx.MockTransport(handler),
         llm_config=bound_cfg,
     )
+    if not native_kernel.native_kernel_available():
+        # Bypass only native text-kernel scans when running on a host without
+        # the compiled Rust wheel; policy, cache key, budget, and HTTP transport
+        # still execute through the real translate_async / translate_protected_async path.
+        monkeypatch.setattr(
+            translator,
+            "_lock_terms_with_references",
+            lambda prepared, **_kw: LockedSentence(prepared, ()),
+        )
+        monkeypatch.setattr(
+            translator,
+            "_lock_protected_terms_with_references",
+            lambda protected, **_kw: LockedSentence(protected.for_model(), ()),
+        )
+        monkeypatch.setattr(translator, "_regroup_answer", lambda _src, ans: ans)
+        monkeypatch.setattr(
+            translation_plan, "paragraph_line_counts", lambda _text: (1,)
+        )
     try:
         assert translator.llm_timeout_seconds == 10.0
         assert translator.effective_timeout_seconds() == 10.0
@@ -663,7 +689,18 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
         )
         assert key_constructor != key_per_request
 
+        protected = ProtectedText(("测试", "句子"), (ProtectedStructure(""),))
+
         async def _exercise() -> None:
+            # Plain translate_async: bound 30s + constructor 10s + no request config -> 10.0
+            assert await translator.translate_async("测试句子。") == "ok"
+            # Plain translate_async: per-request 20s -> 20.0
+            assert await translator.translate_async("测试句子。", llm_config=req_cfg) == "ok"
+            # Protected translate_protected_async: bound 30s + constructor 10s -> 10.0
+            await translator.translate_protected_async(protected)
+            # Protected translate_protected_async: per-request 20s -> 20.0
+            await translator.translate_protected_async(protected, llm_config=req_cfg)
+            # Direct complete_chat_async: 10.0 and 20.0
             await translator.complete_chat_async(
                 [{"role": "user", "content": "a"}],
                 purpose="translation",
@@ -678,4 +715,4 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
     finally:
         asyncio.run(translator.aclose())
 
-    assert seen_read_timeouts == [10.0, 20.0]
+    assert seen_read_timeouts == [10.0, 20.0, 10.0, 20.0, 10.0, 20.0]

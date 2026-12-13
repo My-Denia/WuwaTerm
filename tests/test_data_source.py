@@ -460,7 +460,7 @@ def test_fetch_pinned_source_http_and_non_git_builds(monkeypatch, tmp_path):
         )
     assert (unmanaged_dir / "notes.txt").read_text(encoding="utf-8") == "do-not-delete"
 
-    # Empty dir and HTTP-managed dir (with .wuwaterm-source.json) may be cleanly replaced.
+    # Empty dir and clean HTTP-managed dir (valid .wuwaterm-source.json, zero extra files) may be replaced.
     empty_dir = tmp_path / "empty-dest"
     empty_dir.mkdir()
     assert fetch_pinned_source_http(
@@ -474,25 +474,72 @@ def test_fetch_pinned_source_http_and_non_git_builds(monkeypatch, tmp_path):
         transport=httpx.MockTransport(ok_handler),
     ) == provenance
 
-    # 7. Streaming byte limit enforced for both internal and injected clients (no Content-Length)
+    # Empty/corrupt .wuwaterm-source.json or any extra user file beside valid metadata is refused untouched.
+    corrupt_meta_dir = tmp_path / "corrupt-meta-dest"
+    corrupt_meta_dir.mkdir()
+    (corrupt_meta_dir / HTTP_SOURCE_METADATA_FILENAME).write_text("", encoding="utf-8")
+    (corrupt_meta_dir / "keep.txt").write_text("keep-corrupt-dir", encoding="utf-8")
+    with pytest.raises(DataSourceError, match="cannot read HTTP source metadata"):
+        fetch_pinned_source_http(
+            corrupt_meta_dir,
+            commit=commit,
+            transport=httpx.MockTransport(ok_handler),
+        )
+    assert (corrupt_meta_dir / "keep.txt").read_text(encoding="utf-8") == "keep-corrupt-dir"
+
+    (empty_dir / "notes.txt").write_text("user-file-must-survive", encoding="utf-8")
+    with pytest.raises(DataSourceError, match="unmanaged file: notes.txt"):
+        fetch_pinned_source_http(
+            empty_dir,
+            commit=commit,
+            transport=httpx.MockTransport(ok_handler),
+        )
+    assert (empty_dir / "notes.txt").read_text(encoding="utf-8") == "user-file-must-survive"
+    (empty_dir / "notes.txt").unlink()
+
+    extra_subdir = empty_dir / "user_extra"
+    extra_subdir.mkdir()
+    with pytest.raises(DataSourceError, match="unmanaged subdirectory: user_extra"):
+        fetch_pinned_source_http(
+            empty_dir,
+            commit=commit,
+            transport=httpx.MockTransport(ok_handler),
+        )
+    assert extra_subdir.is_dir()
+
+    # 7. Streaming byte limit enforced during iter_bytes() (all normal fixtures stay strictly below limit)
+    max_normal_bytes = max(len(data) for data in payloads.values())
+    stream_limit = max_normal_bytes + 64
+    assert all(len(data) < stream_limit for data in payloads.values())
+    stream_chunks_yielded = 0
+
     def oversized_stream_handler(request: httpx.Request) -> httpx.Response:
         if str(request.url).endswith("BinData/role/roleinfo.json"):
             class _BigStream(httpx.SyncByteStream):
                 def __iter__(self):
-                    yield b"[" + (b" " * 80) + b"]"
+                    nonlocal stream_chunks_yielded
+                    chunk_size = (stream_limit // 2) + 32
+                    for idx in range(5):
+                        stream_chunks_yielded += 1
+                        yield (b"[" if idx == 0 else b" ") + (b" " * (chunk_size - 1))
 
-            return httpx.Response(200, stream=_BigStream())
+            resp = httpx.Response(200, stream=_BigStream())
+            assert "content-length" not in resp.headers
+            return resp
         return ok_handler(request)
 
     oversized_dir = tmp_path / "oversized"
     with httpx.Client(transport=httpx.MockTransport(oversized_stream_handler)) as injected_client:
-        with pytest.raises(DataSourceError, match="exceeds max file size"):
+        with pytest.raises(
+            DataSourceError, match=r"BinData/role/roleinfo\.json exceeds max file size"
+        ):
             fetch_pinned_source_http(
                 oversized_dir,
                 commit=commit,
-                max_file_bytes=64,
+                max_file_bytes=stream_limit,
                 client=injected_client,
             )
+    assert stream_chunks_yielded == 2
     assert not oversized_dir.exists()
 
     # 8. Hop-by-hop redirect validation: HTTPS redirect allowed, HTTP downgrade refused before follow
