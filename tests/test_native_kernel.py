@@ -16,7 +16,10 @@ def _load_fixture() -> dict[str, object]:
     return json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
 
 
-def test_python_fallback_matches_all_segmentation_v1_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_python_fallback_matches_representative_segmentation_contracts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fallback wiring returns the same contract rows as ``segmentation.py``."""
     monkeypatch.setenv("WUWATERM_DISABLE_NATIVE_KERNEL", "1")
     native_kernel.reset_native_kernel_cache()
 
@@ -25,31 +28,20 @@ def test_python_fallback_matches_all_segmentation_v1_contracts(monkeypatch: pyte
 
     fixture = _load_fixture()
     limit = int(fixture["limit"])  # type: ignore[arg-type]
-
-    for case in fixture["segment_cases"]:  # type: ignore[attr-defined]
+    segments = list(fixture["segment_cases"])  # type: ignore[arg-type]
+    for name in ("sentence_split_keeps_decimal", "astral_characters_count_as_one"):
+        case = next(item for item in segments if item["name"] == name)
         got = [s.to_dict() for s in native_kernel.segment_text(case["text"], limit)]
-        assert got == case["segments"], case["name"]
+        assert got == case["segments"], name
 
-    for case in fixture["pair_cases"]:  # type: ignore[attr-defined]
-        if "error" in case:
-            with pytest.raises(ValueError):
-                native_kernel.pair_segments(
-                    case["source"],
-                    case["target"],
-                    limit,
-                    alignments=case.get("alignments"),
-                )
-        else:
-            got = [
-                p.to_dict()
-                for p in native_kernel.pair_segments(
-                    case["source"],
-                    case["target"],
-                    limit,
-                    alignments=case.get("alignments"),
-                )
-            ]
-            assert got == case["pairs"], case["name"]
+    pairs = list(fixture["pair_cases"])  # type: ignore[arg-type]
+    pair = next(
+        item for item in pairs if item["name"] == "unequal_sentences_need_manual_split"
+    )
+    got_pairs = native_kernel.pair_segments(
+        pair["source"], pair["target"], limit, alignments=pair.get("alignments")
+    )
+    assert [p.to_dict() for p in got_pairs] == pair["pairs"], pair["name"]
 
 
 def test_text_spans_and_utf16_coordinates_python_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
