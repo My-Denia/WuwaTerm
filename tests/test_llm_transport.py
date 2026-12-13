@@ -591,3 +591,91 @@ def test_explicit_llm_runtime_config_bypasses_env_and_redacts_api_key(
             semantic_review_enabled=False,
         )
     )
+
+
+def test_effective_timeout_precedence_consistent_across_policy_cache_and_transport(
+    monkeypatch, sample_db
+):
+    from wuwaterm.sentence import SentenceTranslator
+    from wuwaterm.translation_cache import build_translation_cache_key
+
+    for key in (
+        "WUWATERM_OPENAI_BASE_URL",
+        "WUWATERM_OPENAI_API_KEY",
+        "WUWATERM_OPENAI_MODEL",
+        "OPENAI_BASE_URL",
+        "OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    bound_cfg = lt.LlmRuntimeConfig(
+        base_url="https://explicit.example.invalid/v1",
+        api_key="sk-timeout-test-1",
+        model="timeout-model",
+        timeout_seconds=30.0,
+    )
+    req_cfg = lt.LlmRuntimeConfig(
+        base_url="https://explicit.example.invalid/v1",
+        api_key="sk-timeout-test-1",
+        model="timeout-model",
+        timeout_seconds=20.0,
+    )
+    seen_read_timeouts: list[float | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeout_ext = request.extensions.get("timeout", {})
+        seen_read_timeouts.append(timeout_ext.get("read"))
+        return _completion("ok")
+
+    # Explicit constructor timeout (10.0) beats bound llm_config.timeout_seconds (30.0),
+    # and per-request llm_config.timeout_seconds (20.0) beats constructor timeout (10.0).
+    translator = SentenceTranslator(
+        sample_db,
+        llm_timeout_seconds=10.0,
+        llm_transport=httpx.MockTransport(handler),
+        llm_config=bound_cfg,
+    )
+    try:
+        assert translator.llm_timeout_seconds == 10.0
+        assert translator.effective_timeout_seconds() == 10.0
+        assert translator.effective_timeout_seconds(req_cfg) == 20.0
+        assert translator.request_policy(to_chinese=False).timeout_seconds == 10.0
+        assert translator.request_policy(to_chinese=False, llm_config=req_cfg).timeout_seconds == 20.0
+
+        key_constructor = build_translation_cache_key(
+            translator,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text="测试文本",
+            prepared_text="测试文本",
+        )
+        key_per_request = build_translation_cache_key(
+            translator,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text="测试文本",
+            prepared_text="测试文本",
+            llm_config=req_cfg,
+        )
+        assert key_constructor != key_per_request
+
+        async def _exercise() -> None:
+            await translator.complete_chat_async(
+                [{"role": "user", "content": "a"}],
+                purpose="translation",
+            )
+            await translator.complete_chat_async(
+                [{"role": "user", "content": "b"}],
+                purpose="translation",
+                llm_config=req_cfg,
+            )
+
+        asyncio.run(_exercise())
+    finally:
+        asyncio.run(translator.aclose())
+
+    assert seen_read_timeouts == [10.0, 20.0]

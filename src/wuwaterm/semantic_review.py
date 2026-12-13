@@ -944,23 +944,17 @@ def resolve_semantic_review_request_options(
     active_logger = LOGGER if logger is None else logger
     if llm_config is not None:
         raw_thinking = (llm_config.semantic_review_thinking or "").strip() or SEMANTIC_THINKING_DEFAULT
-        try:
-            max_tokens, extra_body = thinking_request_options(raw_thinking)
-        except ValueError:
-            active_logger.warning(
-                "unknown %s; using %s", SEMANTIC_THINKING_ENV, SEMANTIC_THINKING_DEFAULT
-            )
-            max_tokens, extra_body = thinking_request_options(SEMANTIC_THINKING_DEFAULT)
         raw_timeout = (
             str(llm_config.semantic_review_timeout_seconds)
             if llm_config.semantic_review_timeout_seconds is not None
             else None
         )
-        timeout_seconds = semantic_timeout_seconds(raw_timeout)
-        response_format = SEMANTIC_RESPONSE_FORMAT if llm_config.semantic_review_json_mode else None
-        return max_tokens, extra_body, timeout_seconds, response_format
+        json_mode = llm_config.semantic_review_json_mode
+    else:
+        raw_thinking = os.getenv(SEMANTIC_THINKING_ENV, "").strip() or SEMANTIC_THINKING_DEFAULT
+        raw_timeout = os.getenv(SEMANTIC_TIMEOUT_ENV)
+        json_mode = os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
 
-    raw_thinking = os.getenv(SEMANTIC_THINKING_ENV, "").strip() or SEMANTIC_THINKING_DEFAULT
     try:
         max_tokens, extra_body = thinking_request_options(raw_thinking)
     except ValueError:
@@ -968,8 +962,7 @@ def resolve_semantic_review_request_options(
             "unknown %s; using %s", SEMANTIC_THINKING_ENV, SEMANTIC_THINKING_DEFAULT
         )
         max_tokens, extra_body = thinking_request_options(SEMANTIC_THINKING_DEFAULT)
-    timeout_seconds = semantic_timeout_seconds(os.getenv(SEMANTIC_TIMEOUT_ENV))
-    json_mode = os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
+    timeout_seconds = semantic_timeout_seconds(raw_timeout)
     response_format = SEMANTIC_RESPONSE_FORMAT if json_mode else None
     return max_tokens, extra_body, timeout_seconds, response_format
 

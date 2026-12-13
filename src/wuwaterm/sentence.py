@@ -49,6 +49,7 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
     LlmRuntimeConfig,
     log_llm_failure,
     require_nonblank_llm_output as _require_nonblank_llm_output,
+    resolve_effective_timeout_seconds,
     safe_llm_failure_diagnostic,
 )
 from .lookup import (
@@ -273,16 +274,13 @@ class SentenceTranslator:
     ):
         self.service = TermService(db_path) if service is None else service
         self._llm_config = llm_config
-        resolved_timeout = (
-            llm_timeout_seconds
-            if llm_timeout_seconds is not None
-            else (
-                llm_config.timeout_seconds
-                if llm_config is not None and llm_config.timeout_seconds is not None
-                else DEFAULT_LLM_TIMEOUT_SECONDS
-            )
+        resolved_timeout = resolve_effective_timeout_seconds(
+            explicit_timeout_seconds=llm_timeout_seconds,
+            bound_llm_config=llm_config,
+            default_timeout_seconds=DEFAULT_LLM_TIMEOUT_SECONDS,
         )
-        self.llm_timeout_seconds = max(0.1, float(resolved_timeout))
+        assert resolved_timeout is not None
+        self.llm_timeout_seconds = resolved_timeout
         self.llm_max_concurrency = max(1, int(llm_max_concurrency))
         self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
@@ -344,6 +342,18 @@ class SentenceTranslator:
         self, llm_config: LlmRuntimeConfig | None
     ) -> LlmRuntimeConfig | None:
         return self._llm_config if llm_config is None else llm_config
+
+    def effective_timeout_seconds(
+        self, llm_config: LlmRuntimeConfig | None = None
+    ) -> float:
+        """Resolve effective timeout for a call with optional per-request ``llm_config``."""
+        resolved = resolve_effective_timeout_seconds(
+            request_llm_config=llm_config,
+            explicit_timeout_seconds=self.llm_timeout_seconds,
+            default_timeout_seconds=DEFAULT_LLM_TIMEOUT_SECONDS,
+        )
+        assert resolved is not None
+        return resolved
 
     def knowledge_base_status(self) -> KnowledgeBaseStatus:
         """Return live revision-verified companion ``knowledge.db`` status."""
@@ -473,7 +483,7 @@ class SentenceTranslator:
             {"llm_config": effective_config} if effective_config is not None else {}
         )
         return resolve_request_policy_from_env(
-            timeout_seconds=self.llm_timeout_seconds,
+            timeout_seconds=self.effective_timeout_seconds(llm_config),
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
@@ -1348,7 +1358,7 @@ class SentenceTranslator:
                 if inspect.isawaitable(guarded):
                     await guarded
             attempt_timeout = (
-                self.llm_timeout_seconds
+                self.effective_timeout_seconds(llm_config)
                 if timeout_seconds is None
                 else timeout_seconds
             )
@@ -1511,16 +1521,29 @@ class SentenceTranslator:
                     **cfg_kwargs,
                 )
 
+            base_timeout = self.effective_timeout_seconds(llm_config)
+            config_timeout = (
+                max(0.1, float(effective_config.timeout_seconds))
+                if effective_config is not None
+                and effective_config.timeout_seconds is not None
+                else None
+            )
+            default_override = (
+                base_timeout
+                if base_timeout != self.llm_timeout_seconds
+                or (config_timeout is not None and config_timeout != base_timeout)
+                else None
+            )
             if op_budget is None:
-                return await _post(timeout_seconds)
-            effective_timeout = timeout_seconds
+                return await _post(
+                    timeout_seconds if timeout_seconds is not None else default_override
+                )
+            effective_timeout = (
+                timeout_seconds if timeout_seconds is not None else default_override
+            )
             own_rem = op_budget.own_remaining_seconds()
             if own_rem is not None:
-                base = (
-                    self.llm_timeout_seconds
-                    if timeout_seconds is None
-                    else timeout_seconds
-                )
+                base = base_timeout if timeout_seconds is None else timeout_seconds
                 effective_timeout = min(base, max(0.05, own_rem))
             with _maybe_activate_budget(op_budget), op_budget.call_attempt():
                 return await _post(effective_timeout)
@@ -1786,13 +1809,21 @@ async def _call_llm_async(
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
     )
+    config_timeout = (
+        max(0.1, float(llm_config.timeout_seconds))
+        if llm_config is not None and llm_config.timeout_seconds is not None
+        else None
+    )
     if client is not None:
-        # The shared client already carries the translator's own timeout, so the
-        # per-request override is sent only when this attempt's bound differs
-        # from it: an ordinary POST then keeps the exact call it always made,
-        # and a corrective call can still be shorter than the client's bound.
+        # The shared client already carries the translator's own timeout, so
+        # omit the per-request override only when this attempt matches both
+        # the client read timeout and any llm_config.timeout_seconds (so
+        # post_chat_completion never falls back to a different bound timeout).
         attempt_timeout = (
-            None if timeout_seconds == client.timeout.read else timeout_seconds
+            None
+            if timeout_seconds == client.timeout.read
+            and (config_timeout is None or config_timeout == timeout_seconds)
+            else timeout_seconds
         )
         return await _call_llm_async_with_client(
             client,
@@ -1814,6 +1845,11 @@ async def _call_llm_async(
             max_transient_retries=max_transient_retries,
             **cfg_kwargs,
         )
+    scoped_attempt_timeout = (
+        None
+        if config_timeout is None or config_timeout == timeout_seconds
+        else timeout_seconds
+    )
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(timeout_seconds), transport=transport
     ) as scoped_client:
@@ -1826,8 +1862,7 @@ async def _call_llm_async(
             references=references,
             en_zh_protocol=en_zh_protocol,
             context=context,
-            # This client already holds exactly this timeout, so the request
-            # keeps the fields it always sent.
+            timeout_seconds=scoped_attempt_timeout,
             thinking_mode=thinking_mode,
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,

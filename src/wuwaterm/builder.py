@@ -1032,7 +1032,7 @@ def _clear_sidecars_fail_closed(
 
 
 def _prepare_and_replace_target(tmp_path: Path, target: Path) -> None:
-    """Drain WAL, hold exclusive SQLite + publish locks across ``os.replace``, and fsync.
+    """Drain WAL and serialize publication. Hold the SQLite lock through replacement on POSIX and close the target connection first on Windows.
 
     Never opens ``target`` with raw ``open()`` / ``os.open()`` so closing a raw
     file descriptor can never drop POSIX ``fcntl`` locks held by another

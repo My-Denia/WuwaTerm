@@ -485,6 +485,34 @@ class LlmRuntimeConfig:
         )
 
 
+def resolve_effective_timeout_seconds(
+    *,
+    request_llm_config: LlmRuntimeConfig | None = None,
+    explicit_timeout_seconds: float | None = None,
+    bound_llm_config: LlmRuntimeConfig | None = None,
+    default_timeout_seconds: float | None = None,
+) -> float | None:
+    """Resolve effective LLM timeout with one consistent precedence order.
+
+    Precedence: per-request ``request_llm_config.timeout_seconds`` >
+    explicit caller/constructor ``explicit_timeout_seconds`` >
+    bound ``bound_llm_config.timeout_seconds`` > ``default_timeout_seconds``.
+    """
+    for candidate in (
+        request_llm_config.timeout_seconds
+        if request_llm_config is not None
+        else None,
+        explicit_timeout_seconds,
+        bound_llm_config.timeout_seconds
+        if bound_llm_config is not None
+        else None,
+        default_timeout_seconds,
+    ):
+        if candidate is not None:
+            return max(0.1, float(candidate))
+    return None
+
+
 def resolve_llm_config(
     model_env: str | None = None,
     *,
@@ -1048,8 +1076,10 @@ async def post_chat_completion(
         base_url, api_key, resolved_model = resolve_llm_config(
             model_env, llm_config=llm_config
         )
-        if timeout_seconds is None and llm_config.timeout_seconds is not None:
-            timeout_seconds = max(0.1, float(llm_config.timeout_seconds))
+        timeout_seconds = resolve_effective_timeout_seconds(
+            explicit_timeout_seconds=timeout_seconds,
+            bound_llm_config=llm_config,
+        )
     else:
         base_url, api_key, resolved_model = resolve_llm_config(model_env)
     payload: dict[str, Any] = {

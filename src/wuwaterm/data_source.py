@@ -11,13 +11,10 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
-
-import httpx
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urljoin, urlsplit
 
 from .constants import (
     ARIKATSU_REQUIRED_SOURCE_FILES as ARIKATSU_REQUIRED_SOURCE_FILES,
@@ -26,11 +23,17 @@ from .constants import (
     get_source_profile,
 )
 
+if TYPE_CHECKING:
+    import httpx
+
 HTTP_SOURCE_METADATA_FILENAME = ".wuwaterm-source.json"
 HTTP_SOURCE_METADATA_FORMAT_VERSION = 1
 DEFAULT_RAW_BASE_URL_PREFIX = (
     "https://raw.githubusercontent.com/Arikatsu/WutheringWaves_Data"
 )
+DEFAULT_HTTP_MAX_FILE_BYTES = 128 * 1024 * 1024
+MAX_HTTP_REDIRECTS = 5
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?$")
@@ -129,6 +132,48 @@ def _validate_base_url_prefix(base_url_prefix: str) -> str:
             f"base_url_prefix must not contain path traversal segments: {base_url_prefix!r}"
         )
     return cleaned
+
+
+def _validate_redirect_url(current_url: str, location: str) -> str:
+    if not isinstance(location, str) or not location.strip():
+        raise DataSourceError("redirect response has empty Location header")
+    resolved = urljoin(current_url, location.strip())
+    parsed = urlsplit(resolved)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise DataSourceError(
+            f"refusing redirect to non-HTTPS URL: {resolved!r}"
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise DataSourceError("refusing redirect to URL containing credentials")
+    if any(seg in (".", "..") for seg in parsed.path.split("/") if seg):
+        raise DataSourceError(
+            f"refusing redirect with path traversal segments: {resolved!r}"
+        )
+    return resolved
+
+
+def _ensure_replaceable_http_dest(dest_path: Path) -> None:
+    """Allow replacing only absent, empty, or HTTP-managed destination dirs."""
+    if dest_path.is_symlink():
+        raise DataSourceError(
+            f"refusing to overwrite symlink destination: {dest_path}"
+        )
+    if not dest_path.exists():
+        return
+    if not dest_path.is_dir():
+        raise DataSourceError(
+            f"destination path exists and is not a directory: {dest_path}"
+        )
+    if (dest_path / ".git").exists():
+        raise DataSourceError(
+            f"refusing to overwrite Git checkout at {dest_path}"
+        )
+    if (dest_path / HTTP_SOURCE_METADATA_FILENAME).is_file():
+        return
+    if any(dest_path.iterdir()):
+        raise DataSourceError(
+            f"refusing to overwrite unmanaged non-empty directory: {dest_path}"
+        )
 
 
 def _default_raw_base_url_prefix(repo_url: str) -> str:
@@ -443,32 +488,40 @@ def fetch_pinned_source_http(
     base_url_prefix: str | None = None,
     max_concurrency: int = 4,
     timeout_seconds: float = 60.0,
+    max_file_bytes: int = DEFAULT_HTTP_MAX_FILE_BYTES,
     transport: httpx.BaseTransport | None = None,
     client: httpx.Client | None = None,
-    files: Sequence[str] | None = None,
 ) -> SourceProvenance:
     """Fetch pinned WutheringData manifest files over HTTPS without ``git``.
 
-    Downloads into a sibling staging directory with atomic per-file replacement,
-    validates UTF-8/JSON structure and ``README.md`` version metadata, writes
-    ``.wuwaterm-source.json`` with per-file SHA-256 digests, and promotes into
-    ``dest_dir`` only after every file succeeds (fail-closed; no partial tree).
+    Streams each required file with a per-file byte ceiling and hop-by-hop HTTPS
+    redirect validation into a sibling staging directory, validates the staged
+    tree via :func:`inspect_data_source`, and promotes into ``dest_dir`` only
+    after full verification passes (fail-closed; never deletes unmanaged dirs).
     """
+    import httpx
 
     profile = get_source_profile(profile_name)
-    if files is None and profile.layout != "arikatsu_textmaps":
+    if profile.layout != "arikatsu_textmaps":
         raise DataSourceError(
             f"HTTP pinned source fetch is not supported for profile {profile.name!r}"
         )
     target_commit = _validate_commit_sha(
         profile.pinned_commit if commit is None else commit.strip()
     )
+    if target_commit != profile.pinned_commit:
+        raise DataSourceError(
+            f"expected pinned commit {profile.pinned_commit}, got {target_commit}"
+        )
     if isinstance(max_concurrency, bool) or int(max_concurrency) < 1:
         raise DataSourceError("max_concurrency must be a positive integer")
     effective_concurrency = min(16, int(max_concurrency))
     if isinstance(timeout_seconds, bool) or float(timeout_seconds) <= 0:
         raise DataSourceError("timeout_seconds must be positive")
     effective_timeout = float(timeout_seconds)
+    if isinstance(max_file_bytes, bool) or int(max_file_bytes) < 1:
+        raise DataSourceError("max_file_bytes must be a positive integer")
+    effective_max_file_bytes = int(max_file_bytes)
 
     prefix = _validate_base_url_prefix(
         _default_raw_base_url_prefix(profile.repo_url)
@@ -476,9 +529,7 @@ def fetch_pinned_source_http(
         else base_url_prefix
     )
 
-    manifest = tuple(ARIKATSU_REQUIRED_SOURCE_FILES if files is None else files)
-    if not manifest:
-        raise DataSourceError("HTTP source manifest must not be empty")
+    manifest = ARIKATSU_REQUIRED_SOURCE_FILES
     seen_paths: set[str] = set()
     for rel_path in manifest:
         _validate_relative_source_path(rel_path)
@@ -491,8 +542,7 @@ def fetch_pinned_source_http(
         )
 
     dest_path = Path(dest_dir)
-    if dest_path.exists() and not dest_path.is_dir():
-        raise DataSourceError(f"destination path exists and is not a directory: {dest_path}")
+    _ensure_replaceable_http_dest(dest_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     staging_dir = Path(
         tempfile.mkdtemp(
@@ -503,22 +553,65 @@ def fetch_pinned_source_http(
     stop_event = threading.Event()
 
     def _fetch_one(active_client: httpx.Client, rel_path: str) -> tuple[str, str]:
-        if stop_event.is_set():
-            raise DataSourceError("fetch aborted due to earlier failure")
-        url = f"{prefix}/{target_commit}/{rel_path}"
-        try:
-            response = active_client.get(url)
-        except httpx.HTTPError as exc:
-            raise DataSourceError(f"HTTP error fetching {rel_path}: {exc}") from exc
-        if response.url.scheme != "https":
-            raise DataSourceError(
-                f"refusing non-HTTPS response URL for {rel_path}"
-            )
-        if response.status_code != 200:
-            raise DataSourceError(
-                f"HTTP {response.status_code} fetching {rel_path}"
-            )
-        raw_bytes = response.content
+        current_url = f"{prefix}/{target_commit}/{rel_path}"
+        raw_bytes: bytes | None = None
+        for hop in range(MAX_HTTP_REDIRECTS + 1):
+            if stop_event.is_set():
+                raise DataSourceError("fetch aborted due to earlier failure")
+            try:
+                with active_client.stream(
+                    "GET", current_url, follow_redirects=False
+                ) as response:
+                    if response.status_code in _REDIRECT_STATUS_CODES:
+                        if hop >= MAX_HTTP_REDIRECTS:
+                            raise DataSourceError(
+                                f"too many redirects fetching {rel_path}"
+                            )
+                        location = response.headers.get("location")
+                        if not location:
+                            raise DataSourceError(
+                                f"redirect missing Location header for {rel_path}"
+                            )
+                        current_url = _validate_redirect_url(
+                            str(response.url), location
+                        )
+                        continue
+                    if response.url.scheme != "https":
+                        raise DataSourceError(
+                            f"refusing non-HTTPS response URL for {rel_path}"
+                        )
+                    if response.status_code != 200:
+                        raise DataSourceError(
+                            f"HTTP {response.status_code} fetching {rel_path}"
+                        )
+                    content_length_raw = response.headers.get("content-length")
+                    if content_length_raw is not None:
+                        try:
+                            declared = int(content_length_raw.strip())
+                        except ValueError:
+                            declared = -1
+                        if declared > effective_max_file_bytes:
+                            raise DataSourceError(
+                                f"{rel_path} exceeds max file size "
+                                f"({declared} > {effective_max_file_bytes} bytes)"
+                            )
+                    chunks = bytearray()
+                    for chunk in response.iter_bytes():
+                        if stop_event.is_set():
+                            raise DataSourceError("fetch aborted due to earlier failure")
+                        if len(chunks) + len(chunk) > effective_max_file_bytes:
+                            raise DataSourceError(
+                                f"{rel_path} exceeds max file size "
+                                f"({effective_max_file_bytes} bytes)"
+                            )
+                        chunks.extend(chunk)
+                    raw_bytes = bytes(chunks)
+                    break
+            except httpx.HTTPError as exc:
+                raise DataSourceError(f"HTTP error fetching {rel_path}: {exc}") from exc
+        if raw_bytes is None:
+            raise DataSourceError(f"failed to fetch {rel_path}")
+
         if rel_path.endswith(".json"):
             try:
                 parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -526,7 +619,7 @@ def fetch_pinned_source_http(
                 raise DataSourceError(
                     f"invalid JSON in {rel_path}: {exc}"
                 ) from exc
-            if profile.layout == "arikatsu_textmaps" and not isinstance(parsed, list):
+            if not isinstance(parsed, list):
                 raise DataSourceError(
                     f"expected JSON array in {rel_path}, got {type(parsed).__name__}"
                 )
@@ -541,7 +634,7 @@ def fetch_pinned_source_http(
         active_client = (
             httpx.Client(
                 trust_env=True,
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=httpx.Timeout(effective_timeout),
                 limits=httpx.Limits(
                     max_connections=max(4, effective_concurrency),
@@ -580,11 +673,6 @@ def fetch_pinned_source_http(
             if own_client:
                 active_client.close()
 
-        game_version, resource_version, changelist = _validate_profile_version(
-            staging_dir,
-            profile,
-            enforce_expected=(target_commit == profile.pinned_commit),
-        )
         metadata_payload: dict[str, Any] = {
             "format_version": HTTP_SOURCE_METADATA_FORMAT_VERSION,
             "fetch_method": "http",
@@ -599,6 +687,15 @@ def fetch_pinned_source_http(
         ).encode("utf-8")
         _write_bytes_atomic(staging_dir / HTTP_SOURCE_METADATA_FILENAME, metadata_bytes)
 
+        # Validate the complete staged tree with the exact same provenance gate
+        # that database builders enforce before publishing to dest_dir.
+        provenance = inspect_data_source(
+            staging_dir,
+            profile.name,
+            source_commit=target_commit,
+        )
+
+        _ensure_replaceable_http_dest(dest_path)
         if not dest_path.exists():
             os.replace(staging_dir, dest_path)
         else:
@@ -614,14 +711,7 @@ def fetch_pinned_source_http(
                 raise
             shutil.rmtree(backup_dir, ignore_errors=True)
 
-        return SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=target_commit,
-            game_version=game_version,
-            resource_version=resource_version,
-            changelist=changelist,
-        )
+        return provenance
     finally:
         if staging_dir.exists():
             shutil.rmtree(staging_dir, ignore_errors=True)

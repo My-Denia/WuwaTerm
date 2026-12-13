@@ -398,7 +398,7 @@ def test_fetch_pinned_source_http_and_non_git_builds(monkeypatch, tmp_path):
         )
     assert not failed_json_dir.exists()
 
-    # 4. Unsafe mirror prefixes and path-traversal manifest entries are rejected fail-closed
+    # 4. Unsafe mirror prefixes, non-pinned commits, and path-traversal entries are rejected fail-closed
     for bad_prefix in (
         "http://insecure.example.invalid/ww",
         "https://user:pass@mirror.example.invalid/ww",
@@ -412,16 +412,20 @@ def test_fetch_pinned_source_http_and_non_git_builds(monkeypatch, tmp_path):
                 base_url_prefix=bad_prefix,
                 transport=httpx.MockTransport(ok_handler),
             )
+    with pytest.raises(DataSourceError, match="expected pinned commit"):
+        fetch_pinned_source_http(
+            tmp_path / "wrong-commit",
+            commit="0" * 40,
+            transport=httpx.MockTransport(ok_handler),
+        )
+
+    from wuwaterm.data_source import _validate_relative_source_path
+
     for bad_rel in ("../escape.json", "/etc/passwd", "BinData\\role.json", "BinData/../README.md"):
         with pytest.raises(DataSourceError, match="unsafe source file path"):
-            fetch_pinned_source_http(
-                tmp_path / "bad-path",
-                commit=commit,
-                files=("README.md", bad_rel),
-                transport=httpx.MockTransport(ok_handler),
-            )
+            _validate_relative_source_path(bad_rel)
 
-    # 5. Tampering an HTTP-fetched file fails inspect_data_source
+    # 5. Tampering an HTTP-fetched file or metadata fails inspect_data_source
     tampered_dir = tmp_path / "tampered"
     fetch_pinned_source_http(
         tampered_dir,
@@ -431,6 +435,110 @@ def test_fetch_pinned_source_http_and_non_git_builds(monkeypatch, tmp_path):
     (tampered_dir / "BinData/role/roleinfo.json").write_text("[]\n", encoding="utf-8")
     with pytest.raises(DataSourceError, match="digest mismatch"):
         inspect_data_source(tampered_dir, "arikatsu")
+
+    # 6. Never overwrite/rmtree a Git checkout or an unmanaged non-empty directory
+    git_dir = tmp_path / "existing-git"
+    git_dir.mkdir()
+    (git_dir / ".git").mkdir()
+    (git_dir / "keep.txt").write_text("precious-git", encoding="utf-8")
+    with pytest.raises(DataSourceError, match="Git checkout"):
+        fetch_pinned_source_http(
+            git_dir,
+            commit=commit,
+            transport=httpx.MockTransport(ok_handler),
+        )
+    assert (git_dir / "keep.txt").read_text(encoding="utf-8") == "precious-git"
+
+    unmanaged_dir = tmp_path / "existing-unmanaged"
+    unmanaged_dir.mkdir()
+    (unmanaged_dir / "notes.txt").write_text("do-not-delete", encoding="utf-8")
+    with pytest.raises(DataSourceError, match="unmanaged non-empty directory"):
+        fetch_pinned_source_http(
+            unmanaged_dir,
+            commit=commit,
+            transport=httpx.MockTransport(ok_handler),
+        )
+    assert (unmanaged_dir / "notes.txt").read_text(encoding="utf-8") == "do-not-delete"
+
+    # Empty dir and HTTP-managed dir (with .wuwaterm-source.json) may be cleanly replaced.
+    empty_dir = tmp_path / "empty-dest"
+    empty_dir.mkdir()
+    assert fetch_pinned_source_http(
+        empty_dir,
+        commit=commit,
+        transport=httpx.MockTransport(ok_handler),
+    ) == provenance
+    assert fetch_pinned_source_http(
+        empty_dir,
+        commit=commit,
+        transport=httpx.MockTransport(ok_handler),
+    ) == provenance
+
+    # 7. Streaming byte limit enforced for both internal and injected clients (no Content-Length)
+    def oversized_stream_handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("BinData/role/roleinfo.json"):
+            class _BigStream(httpx.SyncByteStream):
+                def __iter__(self):
+                    yield b"[" + (b" " * 80) + b"]"
+
+            return httpx.Response(200, stream=_BigStream())
+        return ok_handler(request)
+
+    oversized_dir = tmp_path / "oversized"
+    with httpx.Client(transport=httpx.MockTransport(oversized_stream_handler)) as injected_client:
+        with pytest.raises(DataSourceError, match="exceeds max file size"):
+            fetch_pinned_source_http(
+                oversized_dir,
+                commit=commit,
+                max_file_bytes=64,
+                client=injected_client,
+            )
+    assert not oversized_dir.exists()
+
+    # 8. Hop-by-hop redirect validation: HTTPS redirect allowed, HTTP downgrade refused before follow
+    downgrade_hits: list[str] = []
+
+    def http_redirect_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.scheme == "http":
+            downgrade_hits.append(str(request.url))
+            return httpx.Response(200, content=b"[]\n")
+        if str(request.url).endswith("BinData/role/roleinfo.json"):
+            return httpx.Response(
+                302,
+                headers={"Location": "http://evil.example.invalid/roleinfo.json"},
+            )
+        return ok_handler(request)
+
+    downgrade_dir = tmp_path / "downgrade"
+    with httpx.Client(
+        follow_redirects=True,
+        transport=httpx.MockTransport(http_redirect_handler),
+    ) as redirect_client:
+        with pytest.raises(DataSourceError, match="non-HTTPS"):
+            fetch_pinned_source_http(
+                downgrade_dir,
+                commit=commit,
+                client=redirect_client,
+            )
+    assert downgrade_hits == []
+    assert not downgrade_dir.exists()
+
+    def https_redirect_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "cdn.example.invalid":
+            return httpx.Response(200, content=payloads["BinData/role/roleinfo.json"])
+        if str(request.url).endswith("BinData/role/roleinfo.json"):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://cdn.example.invalid/blobs/roleinfo.json?sig=ok"},
+            )
+        return ok_handler(request)
+
+    cdn_dir = tmp_path / "cdn-ok"
+    assert fetch_pinned_source_http(
+        cdn_dir,
+        commit=commit,
+        transport=httpx.MockTransport(https_redirect_handler),
+    ) == provenance
 
 
 def test_windows_atomic_replace_closes_sqlite_handle_before_replace(monkeypatch, tmp_path):
@@ -484,52 +592,60 @@ def test_windows_atomic_replace_closes_sqlite_handle_before_replace(monkeypatch,
 
     real_connect = sqlite3.connect
     real_replace = os.replace
-    conn_closed_states: list[bool] = []
-    replace_saw_closed: list[bool] = []
+    target_uri_prefix = target_db.resolve(strict=False).as_uri()
+    target_conns: list[TrackingConnection] = []
+    replace_saw_target_closed: list[bool] = []
 
     class TrackingConnection(sqlite3.Connection):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.is_closed = False
+
         def close(self) -> None:
-            conn_closed_states.append(True)
+            self.is_closed = True
             super().close()
 
     def tracked_connect(*args, **kwargs):
         kwargs["factory"] = TrackingConnection
-        return real_connect(*args, **kwargs)
+        conn = real_connect(*args, **kwargs)
+        target_arg = str(args[0]) if args else str(kwargs.get("database", ""))
+        if target_arg == str(target_db) or target_arg.startswith(target_uri_prefix):
+            target_conns.append(conn)
+        return conn
 
     def intercepted_replace(src, dst):
         if Path(dst) == target_db:
-            replace_saw_closed.append(bool(conn_closed_states))
-            if not conn_closed_states:
-                raise PermissionError(13, "WinError 32: file still open")
+            assert len(target_conns) == 1, f"expected 1 target connection, got {len(target_conns)}"
+            replace_saw_target_closed.append(target_conns[0].is_closed)
+            if not target_conns[0].is_closed:
+                raise PermissionError(13, "WinError 32: target handle still open")
         real_replace(src, dst)
 
     monkeypatch.setattr(builder_mod.sqlite3, "connect", tracked_connect)
     monkeypatch.setattr(builder_mod.os, "replace", intercepted_replace)
 
     assert builder_mod.build_database_atomic(tmp_path, target_db) == 1
-    assert replace_saw_closed == [True]
+    assert replace_saw_target_closed == [True]
     with connect(target_db) as conn:
         assert [row["zh"] for row in conn.execute("SELECT zh FROM terms")] == ["新词"]
 
-    # Also verify knowledge_builder closes its sqlite connection before os.replace.
+    # Also verify knowledge_builder closes its specific tmp SQLite connection before os.replace.
     kb_target = tmp_path / "knowledge.db"
-    kb_closed: list[bool] = []
+    kb_conns: list[TrackingConnection] = []
     kb_replace_saw_closed: list[bool] = []
 
-    class KbTrackingConnection(sqlite3.Connection):
-        def close(self) -> None:
-            kb_closed.append(True)
-            super().close()
+    def kb_tracked_connect(*args, **kwargs):
+        kwargs["factory"] = TrackingConnection
+        conn = real_connect(*args, **kwargs)
+        kb_conns.append(conn)
+        return conn
 
-    monkeypatch.setattr(
-        kb_mod.sqlite3,
-        "connect",
-        lambda *a, **kw: real_connect(*a, factory=KbTrackingConnection, **kw),
-    )
+    monkeypatch.setattr(kb_mod.sqlite3, "connect", kb_tracked_connect)
 
     def kb_intercepted_replace(src, dst):
         if Path(dst) == kb_target:
-            kb_replace_saw_closed.append(bool(kb_closed))
+            assert len(kb_conns) == 1, f"expected 1 kb connection, got {len(kb_conns)}"
+            kb_replace_saw_closed.append(kb_conns[0].is_closed)
         real_replace(src, dst)
 
     monkeypatch.setattr(kb_mod.os, "replace", kb_intercepted_replace)
