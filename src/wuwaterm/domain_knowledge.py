@@ -957,7 +957,7 @@ def _is_isolated_single_token_partial_mismatch(
     return not (phrase_words & unmatched_content)
 
 
-def _candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
+def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
     return candidate.requires_domain_context or is_homograph_risk_surface(
         candidate.source_surface
     )
@@ -1046,7 +1046,7 @@ def _evaluate_tier_admission(
         return "evidence"
 
     if tier in ("exact_surface", "exact_alias"):
-        if not _candidate_needs_domain_context(candidate):
+        if not candidate_needs_domain_context(candidate):
             return "admit"
         # Single-character resonator names already vetted by cjk_span's strict
         # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
@@ -1292,7 +1292,7 @@ def evaluate_knowledge_admission(
             continue
 
         is_exact_tier = candidate.evidence_tier in ("exact_surface", "exact_alias")
-        is_plain_exact = is_exact_tier and not _candidate_needs_domain_context(candidate)
+        is_plain_exact = is_exact_tier and not candidate_needs_domain_context(candidate)
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
         en_norm = normalize_text(candidate.en)

@@ -851,9 +851,30 @@ def extract_knowledge_records(
 
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     valid_ids = set(entities)
+    # Upstream RoleInfo NickName fields can point at another role's text
+    # (a copy error in the source data). A derived nickname that is exactly
+    # another entity's canonical name would hang that name on the wrong
+    # entity, so drop it here where every canonical name is known.
+    canonical_owners: dict[str, set[str]] = {}
+    for spec in entities.values():
+        for canonical in (spec.zh, spec.en):
+            norm = normalize_text(canonical)
+            if norm:
+                canonical_owners.setdefault(norm, set()).add(spec.entity_id)
+    guarded_aliases: list[AliasSpec] = []
+    skipped_nickname_collisions = 0
+    for alias in aliases:
+        if alias.alias_kind == "nickname":
+            owners = canonical_owners.get(normalize_text(alias.alias_surface), set())
+            if owners - {alias.entity_id}:
+                skipped_nickname_collisions += 1
+                continue
+        guarded_aliases.append(alias)
+    if stats_out is not None and skipped_nickname_collisions:
+        stats_out["skipped_nickname_collisions"] = skipped_nickname_collisions
     return (
         entity_list,
-        [a for a in aliases if a.entity_id in valid_ids],
+        [a for a in guarded_aliases if a.entity_id in valid_ids],
         [c for c in contexts if c.entity_id in valid_ids],
         [r for r in relations if r.src_entity_id in valid_ids and r.dst_entity_id in valid_ids],
     )
