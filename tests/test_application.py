@@ -338,6 +338,149 @@ def test_long_text_carries_established_renderings_across_segments():
         assert len(renderings) <= 6
 
 
+def test_segment_register_inherits_only_weak_segments():
+    import wuwaterm.application as app_mod
+
+    neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
+    dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
+    assert app_mod._segment_register(neutral, explicit=None, document="dialogue") == "dialogue"
+    # A segment with its own signal keeps it, and no document register (or an
+    # explicit one) leaves the plan's derivation untouched.
+    assert app_mod._segment_register(dialogue, explicit=None, document="dialogue") is None
+    assert app_mod._segment_register(neutral, explicit="guide", document="dialogue") == "guide"
+    assert app_mod._segment_register(neutral, explicit=None, document="general") is None
+
+
+def test_official_pair_replaces_an_earlier_auto_harvest():
+    import wuwaterm.application as app_mod
+
+    accumulated = [("洛宁", "Loning"), ("心", "Hsin")]
+    assert app_mod._prefer_official_renderings(
+        accumulated, [("洛宁", "Luoning")]
+    ) == [("洛宁", "Luoning"), ("心", "Hsin")]
+    # No confirmed official pair for a source: the harvest is untouched.
+    assert app_mod._prefer_official_renderings(accumulated, []) == accumulated
+    assert app_mod._prefer_official_renderings(
+        accumulated, [("今汐", "Jinhsi")]
+    ) == accumulated
+
+
+def test_routine_official_surfaces_never_take_anchor_slots():
+    import wuwaterm.application as app_mod
+    from wuwaterm.sentence import ConfirmedOfficialTerms
+
+    six = ("今汐", "守岸人", "长离", "声骸", "共鸣链", "折枝")
+    seen_anchors: list[object] = []
+    first_reply = "\n".join(
+        [
+            "The team gathers.",
+            "Jinxi: depart.",
+            "Shorekeeper: wait.",
+            "Changli: arrive.",
+            "Echo: resonate.",
+            "Resonance Chain: activate.",
+            "Zhezhi: bloom.",
+            "Hsin: arrived.",
+            "Loning: open the gate.",
+        ]
+    )
+    filler = "The tide sounds far away, and the traveler walks along the road."
+    calls = 0
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            nonlocal calls
+            seen_anchors.append(kwargs.get("context").document_anchor)
+            reply = first_reply if calls == 0 else filler
+            calls += 1
+            return reply
+
+        def confirmed_official_terms(self, text, translated, *, to_chinese):
+            # The opener's dictionary has not confirmed its routine terms yet,
+            # so their first-pass harvest is established; the next segment
+            # confirms them.
+            if "洛宁" in text:
+                return ConfirmedOfficialTerms(
+                    context_sensitive=(("心", "Hsin"),)
+                )
+            return ConfirmedOfficialTerms(routine_surfaces=six)
+
+    source_filler = "潮声在远处回响，旅人沿山路前行。"
+    # The opener is padded to just under one segment so it cannot merge with
+    # the next paragraph: segment 0 must be exactly the opener, line for line.
+    opener = "\n".join(
+        [
+            "队伍集合。" + source_filler * 108,
+            "今汐：出发。",
+            "守岸人：等候。",
+            "长离：前来。",
+            "声骸：共鸣。",
+            "共鸣链：激活。",
+            "折枝：盛开。",
+            "心：来了。",
+            "洛宁：开门。",
+        ]
+    )
+    text = "\n\n".join(
+        [
+            opener,
+            "今汐、守岸人、长离、声骸、共鸣链、折枝在海岸等候。" + source_filler * 120,
+            source_filler * 120,
+        ]
+    )
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
+    # Before the confirmation: the six routine official terms fill every slot
+    # and squeeze the non-official name out, and one of them was harvested
+    # from a first-pass wrong target.
+    first = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
+    assert ("今汐", "Jinxi") in first
+    assert ("洛宁", "Loning") not in first
+    # After it: the routine surfaces are cleared from the carried renderings,
+    # so the non-official name and the sensitive official pair keep the slots.
+    second = seen_anchors[2].established_renderings  # type: ignore[attr-defined]
+    assert ("今汐", "Jinxi") not in second
+    assert ("洛宁", "Loning") in second
+    assert ("心", "Hsin") in second
+    assert not any(source in six for source, _target in second)
+
+
+def test_long_text_register_inheritance_wiring():
+    import wuwaterm.application as app_mod
+    from wuwaterm.application import TranslationContext
+    from wuwaterm.translation_plan import detect_register
+
+    calls: list[tuple[str, str | None]] = []
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            calls.append((text, kwargs.get("context").register))
+            return "译文。"
+
+    dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
+    neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
+    text = "\n\n".join([dialogue * 200, neutral * 200, dialogue * 200])
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
+    # Only segments without a strong local signal inherit; the rest keep
+    # deriving their own register (None).
+    assert {reg for core, reg in calls if detect_register(core) == "general"} == {"dialogue"}
+    assert all(reg is None for core, reg in calls if detect_register(core) != "general")
+
+    calls.clear()
+    asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(),
+            text,
+            to_chinese=False,
+            context=TranslationContext(register="guide"),
+        )
+    )
+    assert {reg for _core, reg in calls} == {"guide"}
+
+    calls.clear()
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), neutral * 5, to_chinese=False))  # type: ignore[arg-type]
+    assert {reg for _core, reg in calls} == {None}
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------

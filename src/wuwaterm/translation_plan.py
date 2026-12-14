@@ -73,7 +73,12 @@ from .term_preparation import (
     partition_references,
     references_need_scope_instruction,
 )
-from .termbase import UserGlossaryReference, select_prompt_references
+from .termbase import (
+    UserGlossaryReference,
+    collides_with_official,
+    official_collision_keys,
+    select_prompt_references,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -211,6 +216,15 @@ EN_ZH_NATURALNESS_INSTRUCTION = (
 DOCUMENT_ANCHOR_INSTRUCTION = (
     "Document background (read-only; do not translate, repeat, or force pronoun "
     "binding):\n"
+)
+# Rendered only beside established renderings: they come from earlier model
+# output, so the prompt must say what they are not before the model reads them.
+DOCUMENT_ANCHOR_RENDERINGS_INSTRUCTION = (
+    "Established renderings are this manuscript's own earlier wording for "
+    "non-official names and forms of address, not official terms. They are the "
+    "weakest reference here: official game terms and user preference references "
+    "outrank them, and an early speaker label or title may be a first-pass "
+    "guess that this segment's context should correct.\n"
 )
 # ADR 0021 §3.1/§3.4: a user termbase entry is a preference, not a lock, and its
 # fields are untrusted data. The wording says both, because a model reading a
@@ -531,6 +545,36 @@ def detect_register(text: str) -> TranslationRegister:
     if speaker_lines >= 2 or quote_lines >= 3:
         return "dialogue"
     return "general"
+
+
+def detect_document_register(segments: Sequence[str]) -> TranslationRegister:
+    """The register a whole document is written in, one vote per segment.
+
+    A long document's segments are not independent texts: a neutral transition
+    paragraph between two dialogue scenes still belongs to the same story, and
+    a per-segment :func:`detect_register` flips it to ``general`` and back.
+    Each segment votes with its own detected register and ``general`` abstains
+    -- it is exactly the segment with no strong signal of its own, the one that
+    must inherit instead of switching. Two agreeing segments make a winner; a
+    lone vote only counts when it is the document's opening segment, which is
+    where a document declares its genre (a patch-note header, a guide title).
+    Ties go to the class seen first. Pure and deterministic over ``segments``.
+    """
+    votes: dict[TranslationRegister, int] = {}
+    first_seen: dict[TranslationRegister, int] = {}
+    opener: TranslationRegister = "general"
+    for index, segment in enumerate(segments):
+        register = detect_register(segment)
+        if register == "general":
+            continue
+        if index == 0:
+            opener = register
+        votes[register] = votes.get(register, 0) + 1
+        first_seen.setdefault(register, len(first_seen))
+    if not votes:
+        return "general"
+    winner = max(votes, key=lambda name: (votes[name], -first_seen[name]))
+    return winner if votes[winner] >= 2 else opener
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -2110,6 +2154,28 @@ def _render_domain_knowledge_block(
     )
 
 
+def non_official_renderings(
+    renderings: Sequence[tuple[str, str]], official_surfaces: Sequence[str]
+) -> tuple[tuple[str, str], ...]:
+    """Drop established renderings that name an official surface of this segment.
+
+    An established rendering is earlier segments' own wording, not a dictionary
+    fact. When its source is a surface this segment's official data already
+    owns, the official pair wins and the rendering must not reach the prompt --
+    the same collision gate user termbase references pass (ADR 0021 §3.2).
+    Without it, one early mistranslation of an official term would be broadcast
+    to every later segment through the document anchor.
+    """
+    if not renderings or not official_surfaces:
+        return tuple(renderings)
+    official = official_collision_keys(official_surfaces)
+    return tuple(
+        (source, target)
+        for source, target in renderings
+        if not collides_with_official(source, official)
+    )
+
+
 def render_context_instruction(
     context: TranslationContextProtocol,
     *,
@@ -2127,9 +2193,10 @@ def render_context_instruction(
 
     ``official_surfaces`` are the segment's official dictionary surfaces. A user
     termbase reference that names one of them is dropped before it can reach the
-    prompt, so the official pair always wins (ADR 0021 §3.2). A caller that
-    cannot name them passes nothing and the collision check falls back to the
-    render-time bounds only.
+    prompt, and so is an established rendering from the document anchor, so the
+    official pair always wins (ADR 0021 §3.2). A caller that cannot name them
+    passes nothing and the collision check falls back to the render-time bounds
+    only.
     """
     text = templates.context_rules
     if not to_chinese:
@@ -2166,6 +2233,7 @@ def render_context_instruction(
     anchor = getattr(context, "document_anchor", None)
     if anchor is not None:
         topic, heading, entities, renderings = bounded_anchor_parts(anchor)
+        renderings = non_official_renderings(renderings, official_surfaces)
         if topic or heading or entities or renderings:
             anchor_payload: dict[str, object] = {
                 "topic": topic,
@@ -2176,7 +2244,10 @@ def render_context_instruction(
                 anchor_payload["established_renderings"] = [
                     {"source": src, "target": tgt} for src, tgt in renderings
                 ]
-            text += templates.document_background + json.dumps(
+            text += templates.document_background
+            if renderings:
+                text += DOCUMENT_ANCHOR_RENDERINGS_INSTRUCTION
+            text += json.dumps(
                 anchor_payload,
                 ensure_ascii=False,
             ) + "\n"
@@ -2238,9 +2309,10 @@ def official_source_surfaces(
 ) -> tuple[str, ...]:
     """The segment's official surfaces in the request's own source language.
 
-    Used as the collision set for user termbase references: a lock and a
-    reference already own their surface, so a user preference for the same
-    string must not appear beside them.
+    Used as the collision set for user termbase references and for the
+    document anchor's established renderings: a lock and a reference already
+    own their surface, so a user preference or an earlier segment's wording
+    for the same string must not appear beside them.
 
     The set is deliberately wider than the official pair. ``reference.source``
     is the surface the dictionary actually matched (a derived ``Resonators``
@@ -2701,7 +2773,9 @@ def build_translation_prompt(
         if anchor is not None:
             untrusted_pairs.extend(
                 (source, target)
-                for source, target in bounded_anchor_parts(anchor)[3]
+                for source, target in non_official_renderings(
+                    bounded_anchor_parts(anchor)[3], official_surfaces
+                )
                 if source and target
             )
         sense_lines = _short_surface_sense_lines(
