@@ -1,6 +1,8 @@
 export const SEGMENTATION_VERSION: "segmentation-v1";
 export const GAP_SEGMENTATION_VERSION: "segmentation-v1-gaps";
 export const STRUCTURE_CHECK_VERSION: "structure-check-v1";
+export const CONSISTENCY_LQA_VERSION: "consistency-lqa-v1";
+export const DOCUMENT_ANCHOR_EXTRACT_VERSION: "document-anchor-extract-v1";
 export const STRUCTURED_FORMATS_VERSION: "structured-formats-v1";
 export const SEGMENT_LIMIT: number;
 
@@ -318,9 +320,65 @@ export interface Rfc4180FormatRowsData {
   content: string;
 }
 
+export type RenderingPair = [string, string];
+export interface AnchorSegment {
+  source_text: string;
+  target_text: string;
+  official_pairs?: RenderingPair[];
+  already_established?: RenderingPair[];
+}
+export interface AnchorHarvest {
+  headings: [number, string][];
+  renderings: RenderingPair[];
+  bounded: RenderingPair[];
+}
+export interface LqaSnapshot {
+  direction: "en" | "zh";
+  segments: { source: string; target: string; protected?: boolean; ignored?: boolean }[];
+  terms?: {
+    direction: "en" | "zh";
+    source: string;
+    target: string;
+    kind: "prefer" | "avoid" | "do_not_translate";
+  }[];
+  official_pairs?: RenderingPair[];
+  truncated?: boolean;
+}
+export interface LqaReport {
+  direction: "en" | "zh";
+  variants: Record<string, Record<string, { target: string; count: number; first_segment: number }>>;
+  drifts: Record<string, number[]>;
+  collisions: number[];
+  truncated: boolean;
+}
+export interface LqaPlanRequest {
+  snapshot: LqaSnapshot;
+  source: string;
+  replacement: string;
+  segment_indices: number[];
+}
+export type LqaSkipReason = "truncated" | "ignored" | "protected" | "official_collision"
+  | "empty_replacement" | "stale_selection" | "not_applicable" | "not_found"
+  | "ambiguous" | "already_matches" | "overlap";
+export interface LqaPlan {
+  truncated: boolean;
+  patches: {
+    segment_index: number;
+    expected_target: string;
+    start: number;
+    end: number;
+    expected_slice: string;
+    replacement: string;
+  }[];
+  skipped: { segment_index: number; reason: LqaSkipReason }[];
+}
+export type ReviewResult<T> = { ok: true; data: T } | { ok: false; error: { code: string } };
+
 export interface KernelVersionInfo {
   version: string;
   segment_limit: number;
+  consistency_lqa_version: "consistency-lqa-v1";
+  document_anchor_extract_version: "document-anchor-extract-v1";
   structured_formats_version: "structured-formats-v1";
   capabilities: string[];
 }
@@ -335,6 +393,9 @@ export class TermAutomatonHandle {
 
 export class WuwaTermTextKernel {
   version(): KernelVersionInfo;
+  anchorExtract(request: { segments: AnchorSegment[] }): ReviewResult<AnchorHarvest[]>;
+  lqaScan(request: LqaSnapshot): ReviewResult<LqaReport>;
+  lqaPlan(request: LqaPlanRequest): ReviewResult<LqaPlan>;
   textSpans(text: string): TextSpansResult;
   segmentText(text: string, limit?: number, options?: CoordinateOptions): Segment[];
   pairSegments(

@@ -14,6 +14,8 @@
 //! (WASM via `wuwaterm-text-kernel-wasm`).
 
 pub mod aho_corasick;
+pub mod anchor;
+pub mod consistency_lqa;
 pub mod formats;
 pub mod gating;
 pub mod segmentation;
@@ -24,6 +26,8 @@ mod structure_unicode_data;
 pub mod text_spans;
 
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CONSISTENCY_LQA_VERSION: &str = "consistency-lqa-v1";
+pub const DOCUMENT_ANCHOR_EXTRACT_VERSION: &str = "document-anchor-extract-v1";
 pub const STRUCTURED_FORMATS_VERSION: &str = formats::STRUCTURED_FORMATS_VERSION;
 
 #[cfg(feature = "structure-check")]
@@ -32,6 +36,8 @@ pub const KERNEL_CAPABILITIES: &[&str] = &[
     segmentation::GAP_SEGMENTATION_VERSION,
     structure_check::STRUCTURE_CHECK_VERSION,
     formats::STRUCTURED_FORMATS_VERSION,
+    CONSISTENCY_LQA_VERSION,
+    DOCUMENT_ANCHOR_EXTRACT_VERSION,
 ];
 
 #[cfg(not(feature = "structure-check"))]
@@ -39,6 +45,8 @@ pub const KERNEL_CAPABILITIES: &[&str] = &[
     segmentation::SEGMENTATION_VERSION,
     segmentation::GAP_SEGMENTATION_VERSION,
     formats::STRUCTURED_FORMATS_VERSION,
+    CONSISTENCY_LQA_VERSION,
+    DOCUMENT_ANCHOR_EXTRACT_VERSION,
 ];
 
 /// Core source commit the native extension was built from.
