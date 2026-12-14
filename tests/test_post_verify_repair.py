@@ -111,11 +111,12 @@ def test_number_defects_name_the_value_and_excess(tmp_path):
 
 def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
     # Fewer defects overall, but one Layer-1 rule now fires more often: the
-    # retry restored two missing numbers and duplicated one of them. Only the
-    # per-rule guard can reject it; a plain total-count check would keep it.
-    source = "Deal 350 damage and gain 20% ATK."
-    draft = "造成伤害并获得攻击力。"
-    retry = "造成350点伤害，350点伤害，并获得20%攻击力。"
+    # retry restored two missing numbers and duplicated the extra one. The
+    # rule id was already present, so only the per-rule count guard can reject
+    # it; both a plain total-count check and the old rule-id set check keep it.
+    source = "Deal 350 damage, gain 20% ATK, and restore 15 HP."
+    draft = "造成伤害，获得攻击力，恢复15点生命，15点。"
+    retry = "造成350点伤害，获得20%攻击力，恢复15点生命，15点，15点。"
     translator, calls = _translator(tmp_path, (), (draft, retry))
 
     baseline = translator._deterministic_translation_defects(
@@ -124,10 +125,11 @@ def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
     after = translator._deterministic_translation_defects(
         source, retry, to_chinese=True
     )
-    assert len(after) < len(baseline)
-    assert sum(item.rule_id == "number_unexpected" for item in after) > sum(
-        item.rule_id == "number_unexpected" for item in baseline
-    )
+    assert (len(baseline), len(after)) == (3, 2)
+    assert (
+        sum(item.rule_id == "number_unexpected" for item in baseline),
+        sum(item.rule_id == "number_unexpected" for item in after),
+    ) == (1, 2)
 
     assert _translate(translator, source) == draft
     assert len(calls) == 2

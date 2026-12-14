@@ -2417,14 +2417,14 @@ def _short_surface_sense_lines(
     """One line per curated short surface that also stands alone in the text.
 
     ``trusted_pairs`` are official ``(source surface, rendering)`` pairs from
-    this request's locks, dictionary references and admitted knowledge
-    candidates; only they may be echoed in the instruction.
-    ``untrusted_pairs`` (caller glossary entries and document-anchor
-    renderings) are caller text: they only help decide that a longer term is
-    in play and are never copied into the prompt. A short surface is shadowed
-    when a longer surface starts with it as a whole word -- singular, plural
-    or any whitespace spelling -- and the text writes the short surface outside
-    every occurrence of the longer one. A text that never writes the bare word
+    this request's locks and dictionary references; only they may be echoed in
+    the instruction. ``untrusted_pairs`` (admitted knowledge candidates,
+    caller glossary entries and document-anchor renderings) are caller text:
+    they only help decide that a longer term is in play and are never copied
+    into the prompt. A short surface is shadowed when a longer surface starts
+    with it as a whole word -- singular, plural or any whitespace spelling --
+    and the text writes the short surface outside every occurrence of the
+    longer one. A text that never writes the bare word
     keeps its prompt bytes, and every line is bounded by
     ``MAX_SHADOWING_LONGER_TERMS``.
     """
@@ -2668,11 +2668,12 @@ def build_translation_prompt(
                 system_content += "\n" + kb_block
     # A short word that is also the head of a longer official term keeps its own
     # official senses: the longer term's name must not spread to the bare word
-    # (Forte is not 共鸣回路; that is Forte Circuit). Official channels are
-    # re-read after filtering -- locks, renderable references, admitted knowledge
-    # -- and the document anchor goes through bounded_anchor_parts. Caller text
-    # (glossary entries, anchor renderings) may only trigger the guard; it is
-    # never echoed into the trusted instruction.
+    # (Forte is not 共鸣回路; that is Forte Circuit). Only the official channels
+    # re-read after filtering -- locks and renderable references -- may be
+    # echoed; everything else is caller text: admitted knowledge candidates
+    # (DOMAIN_KNOWLEDGE_INSTRUCTION calls them untrusted), glossary entries and
+    # anchor renderings (read through bounded_anchor_parts) can trigger the
+    # guard but never enter the trusted instruction.
     if plan.to_chinese:
         trusted_pairs: list[tuple[str, str]] = [
             (lock[2], lock[1])
@@ -2682,16 +2683,16 @@ def build_translation_prompt(
         trusted_pairs.extend(
             (ref.en, ref.zh) for ref in renderable_refs if ref.en and ref.zh
         )
-        trusted_pairs.extend(
+        untrusted_pairs: list[tuple[str, str]] = [
             (candidate.source_surface, candidate.zh)
             for candidate in renderable_kb
             if candidate.source_surface and candidate.zh
-        )
-        untrusted_pairs: list[tuple[str, str]] = [
+        ]
+        untrusted_pairs.extend(
             (reference.source, reference.target)
             for reference in selected_user_glossary
             if reference.source and reference.target
-        ]
+        )
         anchor = (
             getattr(plan.context, "document_anchor", None)
             if plan.context is not None

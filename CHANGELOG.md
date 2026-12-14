@@ -17,9 +17,10 @@ does not distribute generated game data or generated SQLite databases.
   keeps its own official senses in the prompt: when `Forte` stands alone beside
   `Forte Circuit = 共鸣回路`, the prompt says
   `Forte (alone)=共鸣能力 / 共鸣天赋 / 技能` and, for trusted official pairs
-  only, that the longer term applies only as the full phrase. Caller glossary
-  and document-anchor text can trigger the guard but is never echoed; every
-  prompt without the bare word stays byte-identical.
+  only, that the longer term applies only as the full phrase. Caller text
+  (knowledge candidates, glossary entries, document-anchor renderings) can
+  trigger the guard but is never echoed; every prompt without the bare word
+  stays byte-identical.
 
 ## 0.24.0 - 2026-12-14
 
