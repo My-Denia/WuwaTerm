@@ -15,7 +15,8 @@ use serde_json::Value;
 use wuwaterm_text_kernel::aho_corasick::{AhoCorasick, RawMatch, TermPattern};
 use wuwaterm_text_kernel::consistency_lqa::LqaSession;
 use wuwaterm_text_kernel::formats::{
-    FormatsDocument, formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
+    FormatsDocument, formats_export_proofsheet_v1_json, formats_export_v1_json,
+    formats_parse_v1_json, formats_srt_qa_v1_json, formats_validate_slots_v1_json,
     rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
 };
 use wuwaterm_text_kernel::segmentation::{
@@ -869,6 +870,14 @@ pub fn handle_formats_validate_slots_v1_json(input: &str) -> Result<String, Stri
     Ok(formats_validate_slots_v1_json(input))
 }
 
+pub fn handle_formats_srt_qa_v1_json(input: &str) -> Result<String, String> {
+    Ok(formats_srt_qa_v1_json(input))
+}
+
+pub fn handle_formats_export_proofsheet_v1_json(input: &str) -> Result<String, String> {
+    Ok(formats_export_proofsheet_v1_json(input))
+}
+
 pub fn handle_rfc4180_parse_rows_v1_json(input: &str) -> Result<String, String> {
     Ok(rfc4180_parse_rows_v1_json(input))
 }
@@ -984,6 +993,16 @@ pub unsafe extern "C" fn wasm_formats_export_v1(ptr: *const u8, len: usize) -> u
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_formats_validate_slots_v1(ptr: *const u8, len: usize) -> u32 {
     unsafe { dispatch_json(ptr, len, handle_formats_validate_slots_v1_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_srt_qa_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_formats_srt_qa_v1_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_export_proofsheet_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_formats_export_proofsheet_v1_json) }
 }
 
 #[unsafe(no_mangle)]
@@ -1215,6 +1234,50 @@ pub unsafe extern "C" fn wasm_formats_reconfigure_csv_handle(
         Err(err) => return set_error(err),
     };
     match FORMAT_DOCUMENTS.with(|table| table.with_mut(handle, |document| document.reconfigure_json(input))) {
+        Ok(envelope) => {
+            set_result_bytes(envelope.into_bytes());
+            0
+        }
+        Err(err) => set_error(err.message("formats document")),
+    }
+}
+
+/// Run `subtitle-qa-v1` against a cached document. Input is the
+/// `formats_srt_qa_v1` target-side selection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_srt_qa_handle(
+    handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => return set_error(err),
+    };
+    match FORMAT_DOCUMENTS.with(|table| table.with(handle, |document| document.srt_qa_json(input))) {
+        Ok(envelope) => {
+            set_result_bytes(envelope.into_bytes());
+            0
+        }
+        Err(err) => set_error(err.message("formats document")),
+    }
+}
+
+/// Build the `proofsheet-export-v1` sheet for a cached document. Input is the
+/// `formats_export_proofsheet_v1` target-side selection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_export_proofsheet_handle(
+    handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => return set_error(err),
+    };
+    match FORMAT_DOCUMENTS
+        .with(|table| table.with(handle, |document| document.proofsheet_json(input)))
+    {
         Ok(envelope) => {
             set_result_bytes(envelope.into_bytes());
             0
@@ -1627,6 +1690,82 @@ mod tests {
         });
         assert_eq!(wasm_ac_free(stale_ac), 1);
         assert_eq!(wasm_ac_free(fresh_ac), 0);
+    }
+
+    #[test]
+    fn srt_qa_and_proofsheet_handles_match_stateless_calls() {
+        let raw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:03,000 --> 00:00:04,000\n长离\n";
+        let open = serde_json::json!({ "raw": raw, "filename": "ep01.srt" }).to_string();
+        let handle = with_input(&open, |ptr, len| unsafe { wasm_formats_open(ptr, len) });
+        assert!(handle > 0, "{}", read_result_string());
+
+        let qa = r#"{"target":"Jinhsi\n\nChangli","preset":"cjk_standard"}"#;
+        let handled = with_input(qa, |ptr, len| {
+            assert_eq!(unsafe { wasm_formats_srt_qa_handle(handle, ptr, len) }, 0);
+            read_result_string()
+        });
+        let stateless = with_input(
+            &serde_json::json!({
+                "raw": raw,
+                "filename": "ep01.srt",
+                "target": "Jinhsi\n\nChangli",
+                "preset": "cjk_standard",
+            })
+            .to_string(),
+            |ptr, len| {
+                assert_eq!(unsafe { wasm_formats_srt_qa_v1(ptr, len) }, 0);
+                read_result_string()
+            },
+        );
+        assert_eq!(handled, stateless);
+        let qa_envelope: Value = serde_json::from_str(&handled).unwrap();
+        assert_eq!(qa_envelope["data"]["qa_version"], "subtitle-qa-v1");
+        assert_eq!(qa_envelope["data"]["summary"]["translated_count"], 2);
+
+        let sheet = r#"{"target":"Jinhsi\n\nChangli","eol":"\n","include_bom":false}"#;
+        let handled_sheet = with_input(sheet, |ptr, len| {
+            assert_eq!(
+                unsafe { wasm_formats_export_proofsheet_handle(handle, ptr, len) },
+                0
+            );
+            read_result_string()
+        });
+        let stateless_sheet = with_input(
+            &serde_json::json!({
+                "raw": raw,
+                "filename": "ep01.srt",
+                "target": "Jinhsi\n\nChangli",
+                "eol": "\n",
+                "include_bom": false,
+            })
+            .to_string(),
+            |ptr, len| {
+                assert_eq!(unsafe { wasm_formats_export_proofsheet_v1(ptr, len) }, 0);
+                read_result_string()
+            },
+        );
+        assert_eq!(handled_sheet, stateless_sheet);
+        let sheet_envelope: Value = serde_json::from_str(&handled_sheet).unwrap();
+        assert_eq!(
+            sheet_envelope["data"]["proofsheet_version"],
+            "proofsheet-export-v1"
+        );
+
+        assert_eq!(wasm_formats_free(handle), 0);
+        for (payload, call) in [
+            (
+                qa,
+                wasm_formats_srt_qa_handle as unsafe extern "C" fn(u32, *const u8, usize) -> u32,
+            ),
+            (
+                sheet,
+                wasm_formats_export_proofsheet_handle
+                    as unsafe extern "C" fn(u32, *const u8, usize) -> u32,
+            ),
+        ] {
+            with_input(payload, |ptr, len| assert_eq!(unsafe { call(handle, ptr, len) }, 1));
+            assert!(read_result_string().contains("not found"));
+        }
     }
 
     #[test]

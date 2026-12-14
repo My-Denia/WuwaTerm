@@ -14,9 +14,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   GAP_SEGMENTATION_VERSION,
+  PROOFSHEET_EXPORT_VERSION,
   SEGMENTATION_VERSION,
   STRUCTURE_CHECK_VERSION,
   STRUCTURED_FORMATS_VERSION,
+  SUBTITLE_QA_VERSION,
   WuwaTermKernelError,
   loadKernel,
 } from "./index.mjs";
@@ -303,6 +305,71 @@ runFormatsSuite("validate", formatsFixture.validate_cases, (req) => kernel.forma
 runFormatsSuite("rfc4180_parse", formatsFixture.rfc4180_parse_cases, (req) => kernel.rfc4180ParseRows(req));
 runFormatsSuite("rfc4180_format", formatsFixture.rfc4180_format_cases, (req) => kernel.rfc4180FormatRows(req));
 
+// 9b. subtitle-qa-v1 and proofsheet-export-v1 golden contract fixtures
+const qaFixturePath = path.join(
+  repoRoot,
+  "contracts",
+  "structured-formats-v1",
+  "qa_cases.json",
+);
+const qaFixture = JSON.parse(fs.readFileSync(qaFixturePath, "utf-8"));
+assert.equal(qaFixture.version, SUBTITLE_QA_VERSION);
+assert.equal(qaFixture.proofsheet_version, PROOFSHEET_EXPORT_VERSION);
+assert.ok(ver.capabilities.includes(SUBTITLE_QA_VERSION));
+assert.ok(ver.capabilities.includes(PROOFSHEET_EXPORT_VERSION));
+
+let qaPassed = 0;
+function runVersionedSuite(suiteName, cases, fn, versionKey, version) {
+  for (const c of cases) {
+    const res = fn(c.request);
+    if (Object.prototype.hasOwnProperty.call(c, "expect_error")) {
+      assert.equal(res.ok, false, `${suiteName}/${c.name}: expected error, got ${JSON.stringify(res)}`);
+      assertExpectedFields(`${suiteName}/${c.name}`, res.error, c.expect_error);
+    } else {
+      assert.equal(res.ok, true, `${suiteName}/${c.name}: expected ok, got ${JSON.stringify(res)}`);
+      assert.equal(res.data[versionKey], version);
+      assertExpectedFields(`${suiteName}/${c.name}`, res.data, c.expect);
+    }
+    qaPassed += 1;
+  }
+}
+
+runVersionedSuite("qa", qaFixture.qa_cases, (req) => kernel.formatsSrtQa(req), "qa_version", SUBTITLE_QA_VERSION);
+runVersionedSuite(
+  "proofsheet",
+  qaFixture.proofsheet_cases,
+  (req) => kernel.formatsExportProofsheet(req),
+  "proofsheet_version",
+  PROOFSHEET_EXPORT_VERSION,
+);
+
+// The cached document answers exactly like the stateless endpoint, and QA
+// refuses a non-SRT document instead of pretending.
+const qaDocRaw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
+const qaDoc = kernel.openFormatsDocument({ raw: qaDocRaw, filename: "ep01.srt" });
+const qaSelection = { target: "Jinhsi", preset: "cjk_standard" };
+assert.deepEqual(
+  qaDoc.srtQa(qaSelection),
+  kernel.formatsSrtQa({ raw: qaDocRaw, filename: "ep01.srt", ...qaSelection }),
+);
+const sheetSelection = { target: "Jinhsi", eol: "\n", include_bom: false };
+assert.deepEqual(
+  qaDoc.exportProofsheet(sheetSelection),
+  kernel.formatsExportProofsheet({ raw: qaDocRaw, filename: "ep01.srt", ...sheetSelection }),
+);
+qaDoc.free();
+assert.throws(() => qaDoc.srtQa(qaSelection), WuwaTermKernelError);
+assert.throws(() => qaDoc.exportProofsheet(sheetSelection), WuwaTermKernelError);
+
+const qaCsvDoc = kernel.openFormatsDocument({ raw: "src\n甲\n", filename: "table.csv" });
+const qaRejected = qaCsvDoc.srtQa(qaSelection);
+assert.equal(qaRejected.ok, false);
+assert.equal(qaRejected.error.code, "structured_unsupported_type");
+const csvSheet = qaCsvDoc.exportProofsheet({ target: "A" });
+assert.equal(csvSheet.ok, true);
+assert.equal(csvSheet.data.column_count, 5);
+qaCsvDoc.free();
+
 const readContract = file => JSON.parse(fs.readFileSync(path.join(repoRoot, "contracts", file), "utf8"));
 const review = readContract("consistency-lqa-v1/cases.json");
 assert.equal(ver.consistency_lqa_version, review.version);
@@ -419,6 +486,6 @@ console.log(
   `WASM_CONTRACTS PASS: segment=${segPassed}/${fixture.segment_cases.length} ` +
     `pair=${pairPassed}/${fixture.pair_cases.length} ` +
     `structure=${numericFixture.cases.length} ` +
-    `formats=${formatsPassed} review=${review.cases.length} anchors=${established.length} ` +
+    `formats=${formatsPassed} qa=${qaPassed} review=${review.cases.length} anchors=${established.length} ` +
     `wasm_bytes=${wasmBytes.length} version=${ver.version}`,
 );

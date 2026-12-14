@@ -46,6 +46,7 @@ FIXTURE_PATH = ROOT / "contracts" / "segmentation-v1.json"
 STRUCTURED_FORMATS_FIXTURE_PATH = (
     ROOT / "contracts" / "structured-formats-v1" / "cases.json"
 )
+SUBTITLE_QA_FIXTURE_PATH = ROOT / "contracts" / "structured-formats-v1" / "qa_cases.json"
 
 LOCKABLE = (
     ("声骸", ("声骸", "Echo")),
@@ -556,6 +557,66 @@ def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
         "ok": False,
         "error": {"code": "structured_invalid_srt"},
     }
+
+
+def test_subtitle_qa_and_proofsheet_pyo3_contract() -> None:
+    """Verify `subtitle-qa-v1` and `proofsheet-export-v1` golden fixtures."""
+    mod = _require_native_module()
+    assert mod.SUBTITLE_QA_VERSION == "subtitle-qa-v1"
+    assert mod.PROOFSHEET_EXPORT_VERSION == "proofsheet-export-v1"
+    assert "subtitle-qa-v1" in mod.KERNEL_CAPABILITIES
+    assert "proofsheet-export-v1" in mod.KERNEL_CAPABILITIES
+    assert mod.PROOFSHEET_SRT_COLUMNS == 12
+    assert mod.PROOFSHEET_SLOT_COLUMNS == 5
+    assert mod.MAX_SEGMENT_NOTES == 512
+    assert mod.MAX_SEGMENT_NOTE_BYTES == 1024
+    assert mod.SUBTITLE_QA_RULES[0] == "invalid_duration"
+    assert "untranslated_cue" in mod.SUBTITLE_QA_RULES
+
+    fixture = json.loads(SUBTITLE_QA_FIXTURE_PATH.read_text(encoding="utf-8"))
+    assert fixture["version"] == mod.SUBTITLE_QA_VERSION
+    assert fixture["proofsheet_version"] == mod.PROOFSHEET_EXPORT_VERSION
+
+    suites = (
+        (
+            "qa",
+            fixture["qa_cases"],
+            mod.formats_srt_qa_v1,
+            "qa_version",
+            mod.SUBTITLE_QA_VERSION,
+        ),
+        (
+            "proofsheet",
+            fixture["proofsheet_cases"],
+            mod.formats_export_proofsheet_v1,
+            "proofsheet_version",
+            mod.PROOFSHEET_EXPORT_VERSION,
+        ),
+    )
+    for suite_name, cases, fn, version_key, version in suites:
+        for case in cases:
+            case_label = f"{suite_name}/{case['name']}"
+            request = json.dumps(case["request"], ensure_ascii=False)
+            resp = json.loads(fn(request))
+            if "expect_error" in case:
+                assert resp["ok"] is False, (case_label, resp)
+                for key, exp_val in case["expect_error"].items():
+                    assert resp["error"].get(key) == exp_val, (case_label, key, resp)
+            else:
+                assert resp["ok"] is True, (case_label, resp)
+                assert resp["data"][version_key] == version, (case_label, resp)
+                for key, exp_val in case["expect"].items():
+                    assert resp["data"].get(key) == exp_val, (case_label, key, resp)
+
+    # Both endpoints stay raw-text-free on failure.
+    sentinel = "PYO3_QA_SECRET_SENTINEL_4391"
+    for handler, request in (
+        (mod.formats_srt_qa_v1, {"raw": sentinel, "preset": "cjk_standard", "target": ""}),
+        (mod.formats_export_proofsheet_v1, {"raw": sentinel, "target": ""}),
+    ):
+        response = handler(json.dumps(request))
+        assert sentinel not in response, response
+        assert json.loads(response)["ok"] is False
 
 
 def test_native_document_review_contracts() -> None:

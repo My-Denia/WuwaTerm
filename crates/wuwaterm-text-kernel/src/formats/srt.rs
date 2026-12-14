@@ -282,15 +282,17 @@ fn match_srt_html_tag(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Count visible Unicode scalars on a single SRT line, excluding recognized
-/// SubRip HTML tags (`<i>`, `<b>`, `<u>`, `<s>`, `<font ...>`) and ASS/SSA
-/// override tags (`{\...}`), while keeping spaces and non-style placeholders
-/// such as `{0}` or `{PlayerName}`.
-pub(crate) fn visible_line_scalars(line: &str) -> usize {
+/// Visit every scalar of a single SRT line that is not part of a recognized
+/// SubRip HTML tag (`<i>`, `<b>`, `<u>`, `<s>`, `<font ...>`) or an ASS/SSA
+/// override tag (`{\...}`), calling `visit` in order until it returns `false`.
+/// Returns `false` when the scan stopped early, `true` when the line ended.
+///
+/// Non-style placeholders such as `{0}` or `{PlayerName}` are ordinary visible
+/// scalars and are still visited.
+pub(crate) fn visit_visible_scalars(line: &str, mut visit: impl FnMut(char) -> bool) -> bool {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
-    let mut visible = 0usize;
     while i < len {
         if bytes[i] == b'{' && i + 1 < len && bytes[i + 1] == b'\\' {
             if let Some(rel_close) = memchr::memchr(b'}', &bytes[i + 2..]) {
@@ -304,9 +306,23 @@ pub(crate) fn visible_line_scalars(line: &str) -> usize {
             }
         }
         let ch = line[i..].chars().next().expect("valid utf8 boundary");
-        visible += 1;
+        if !visit(ch) {
+            return false;
+        }
         i += ch.len_utf8();
     }
+    true
+}
+
+/// Count visible Unicode scalars on a single SRT line, excluding recognized
+/// SubRip HTML tags and ASS/SSA override tags, while keeping spaces and
+/// non-style placeholders such as `{0}` or `{PlayerName}`.
+pub(crate) fn visible_line_scalars(line: &str) -> usize {
+    let mut visible = 0usize;
+    visit_visible_scalars(line, |_| {
+        visible += 1;
+        true
+    });
     visible
 }
 

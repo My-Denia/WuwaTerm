@@ -12,6 +12,8 @@ export const STRUCTURE_CHECK_VERSION = "structure-check-v1";
 export const CONSISTENCY_LQA_VERSION = "consistency-lqa-v1";
 export const DOCUMENT_ANCHOR_EXTRACT_VERSION = "document-anchor-extract-v1";
 export const STRUCTURED_FORMATS_VERSION = "structured-formats-v1";
+export const SUBTITLE_QA_VERSION = "subtitle-qa-v1";
+export const PROOFSHEET_EXPORT_VERSION = "proofsheet-export-v1";
 export const SEGMENT_LIMIT = 1800;
 
 export class WuwaTermKernelError extends Error {
@@ -141,6 +143,26 @@ export class FormatsDocumentHandle {
       this.parsed = result.data;
     }
     return result;
+  }
+
+  /**
+   * Run `subtitle-qa-v1` against the cached document.
+   *
+   * @param {object} request
+   */
+  srtQa(request) {
+    this._assertLive();
+    return this._kernel._srtQaFormatsHandle(this._handle, request);
+  }
+
+  /**
+   * Build the `proofsheet-export-v1` sheet for the cached document.
+   *
+   * @param {object} request
+   */
+  exportProofsheet(request) {
+    this._assertLive();
+    return this._kernel._exportProofsheetFormatsHandle(this._handle, request);
   }
 
   free() {
@@ -498,6 +520,35 @@ export class WuwaTermTextKernel {
    */
   formatsValidateSlots(request) {
     return this._callJson("wasm_formats_validate_slots_v1", request);
+  }
+
+  /**
+   * Run the deterministic `subtitle-qa-v1` pass over an SRT document with an
+   * explicit preset. Untranslated cues are counted, never measured against the
+   * source text.
+   *
+   * @param {object} request
+   */
+  formatsSrtQa(request) {
+    return this._callJson("wasm_formats_srt_qa_v1", request);
+  }
+
+  /**
+   * Build the `proofsheet-export-v1` bilingual LQA sheet for an SRT, CSV, TSV
+   * or JSON document.
+   *
+   * @param {object} request
+   */
+  formatsExportProofsheet(request) {
+    return this._callJson("wasm_formats_export_proofsheet_v1", request);
+  }
+
+  _srtQaFormatsHandle(handle, request) {
+    return this._callHandle("wasm_formats_srt_qa_handle", handle, request);
+  }
+
+  _exportProofsheetFormatsHandle(handle, request) {
+    return this._callHandle("wasm_formats_export_proofsheet_handle", handle, request);
   }
 
   /**

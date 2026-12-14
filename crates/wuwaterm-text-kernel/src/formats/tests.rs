@@ -1,13 +1,18 @@
 use serde_json::Value;
 
 use crate::formats::{
-    FormatsDocument, MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, STRUCTURED_FORMATS_VERSION,
-    formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
-    rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
+    FormatsDocument, MAX_SEGMENT_NOTE_BYTES, MAX_SEGMENT_NOTES, MAX_STRUCTURED_FILE_BYTES,
+    MAX_STRUCTURED_SEGMENTS, PROOFSHEET_EXPORT_VERSION, PROOFSHEET_SLOT_COLUMNS,
+    PROOFSHEET_SRT_COLUMNS, STRUCTURED_FORMATS_VERSION, SUBTITLE_QA_VERSION,
+    formats_export_proofsheet_v1_json, formats_export_v1_json, formats_parse_v1_json,
+    formats_srt_qa_v1_json, formats_validate_slots_v1_json, rfc4180_format_rows_v1_json,
+    rfc4180_parse_rows_v1_json,
 };
 
 const CASES_JSON: &str =
     include_str!("../../../../contracts/structured-formats-v1/cases.json");
+const QA_CASES_JSON: &str =
+    include_str!("../../../../contracts/structured-formats-v1/qa_cases.json");
 
 fn assert_expected_fields(case_name: &str, actual: &Value, expected: &Value) {
     let exp_obj = expected.as_object().expect("expect must be object");
@@ -45,6 +50,42 @@ fn run_case_suite(cases: &[Value], handler: fn(&str) -> String, suite: &str) {
             assert_eq!(
                 resp["data"]["format_version"], STRUCTURED_FORMATS_VERSION,
                 "{suite}/{name}: format_version mismatch"
+            );
+            assert_expected_fields(name, &resp["data"], &case["expect"]);
+        }
+    }
+}
+
+/// Same golden-vector runner for the endpoints that carry their own contract
+/// version field (`qa_version`, `proofsheet_version`).
+fn run_versioned_suite(
+    cases: &[Value],
+    handler: fn(&str) -> String,
+    suite: &str,
+    version_key: &str,
+    version: &str,
+) {
+    for case in cases {
+        let name = case["name"].as_str().expect("case name");
+        let req_str = serde_json::to_string(&case["request"]).expect("serialize request");
+        let raw_out = handler(&req_str);
+        let resp: Value = serde_json::from_str(&raw_out)
+            .unwrap_or_else(|e| panic!("{suite}/{name}: invalid json response {e}: {raw_out}"));
+
+        if let Some(exp_err) = case.get("expect_error") {
+            assert_eq!(
+                resp["ok"], false,
+                "{suite}/{name}: expected error {exp_err}, got {resp}"
+            );
+            assert_expected_fields(name, &resp["error"], exp_err);
+        } else {
+            assert_eq!(
+                resp["ok"], true,
+                "{suite}/{name}: expected ok, got {resp}"
+            );
+            assert_eq!(
+                resp["data"][version_key], version,
+                "{suite}/{name}: {version_key} mismatch"
             );
             assert_expected_fields(name, &resp["data"], &case["expect"]);
         }
@@ -313,4 +354,162 @@ fn cached_document_reconfigures_columns_without_the_raw_text() {
         serde_json::from_str(&srt.reconfigure_json(r#"{"columns":{"source":0}}"#)).unwrap();
     assert_eq!(rejected["ok"], false);
     assert_eq!(rejected["error"]["code"], "structured_invalid_request");
+}
+
+/// Drop the fields that describe the document itself, leaving the target-side
+/// selection a cached handle accepts.
+fn without_document_fields(request: &Value) -> Value {
+    let mut selection = request.as_object().expect("request object").clone();
+    for key in ["raw", "kind", "filename", "columns"] {
+        selection.remove(key);
+    }
+    Value::Object(selection)
+}
+
+#[test]
+fn golden_subtitle_qa_and_proofsheet_contract_fixtures() {
+    let fixture: Value = serde_json::from_str(QA_CASES_JSON).expect("valid qa_cases.json");
+    assert_eq!(fixture["version"], SUBTITLE_QA_VERSION);
+    assert_eq!(fixture["proofsheet_version"], PROOFSHEET_EXPORT_VERSION);
+
+    run_versioned_suite(
+        fixture["qa_cases"].as_array().expect("qa_cases"),
+        formats_srt_qa_v1_json,
+        "qa",
+        "qa_version",
+        SUBTITLE_QA_VERSION,
+    );
+    run_versioned_suite(
+        fixture["proofsheet_cases"]
+            .as_array()
+            .expect("proofsheet_cases"),
+        formats_export_proofsheet_v1_json,
+        "proofsheet",
+        "proofsheet_version",
+        PROOFSHEET_EXPORT_VERSION,
+    );
+}
+
+#[test]
+fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
+    let raw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:03,000 --> 00:00:05,000\n长离\n";
+    let document = FormatsDocument::open(
+        &serde_json::json!({ "raw": raw, "filename": "ep01.srt" }).to_string(),
+    )
+    .expect("open srt");
+
+    let qa = serde_json::json!({
+        "raw": raw,
+        "filename": "ep01.srt",
+        "target": "Jinhsi\n\nChangli",
+        "preset": "cjk_standard",
+        "report_untranslated": true,
+    });
+    let qa_selection = without_document_fields(&qa);
+    let stateless: Value = serde_json::from_str(&formats_srt_qa_v1_json(&qa.to_string())).unwrap();
+    let cached: Value = serde_json::from_str(&document.srt_qa_json(&qa_selection.to_string()))
+        .expect("cached qa envelope");    assert_eq!(cached, stateless);
+    assert_eq!(stateless["data"]["summary"]["translated_count"], 2);
+
+    let sheet = serde_json::json!({
+        "raw": raw,
+        "filename": "ep01.srt",
+        "target": "Jinhsi\n\nChangli",
+        "eol": "\n",
+        "include_bom": false,
+        "segment_notes": { "1": "check" },
+    });
+    let sheet_selection = without_document_fields(&sheet);
+    let stateless: Value =
+        serde_json::from_str(&formats_export_proofsheet_v1_json(&sheet.to_string())).unwrap();
+    let cached: Value =
+        serde_json::from_str(&document.proofsheet_json(&sheet_selection.to_string())).unwrap();
+    assert_eq!(cached, stateless);
+    assert_eq!(stateless["data"]["column_count"], PROOFSHEET_SRT_COLUMNS);
+
+    // QA is SubRip-only, while the slot sheet accepts the other formats.
+    let csv = FormatsDocument::open(
+        &serde_json::json!({ "raw": "src\n甲\n", "filename": "table.csv" }).to_string(),
+    )
+    .expect("open csv");
+    let rejected: Value = serde_json::from_str(&csv.srt_qa_json(&qa_selection.to_string())).unwrap();
+    assert_eq!(rejected["error"]["code"], "structured_unsupported_type");
+    let slot_sheet: Value =
+        serde_json::from_str(&csv.proofsheet_json(r#"{"target":"A"}"#)).unwrap();
+    assert_eq!(slot_sheet["ok"], true);
+    assert_eq!(slot_sheet["data"]["column_count"], PROOFSHEET_SLOT_COLUMNS);
+
+    // Error envelopes never echo user raw text.
+    let sentinel = "SECRET_QA_SENTINEL_51829";
+    for response in [
+        formats_srt_qa_v1_json(
+            &serde_json::json!({ "raw": sentinel, "preset": "cjk_standard", "target": "" })
+                .to_string(),
+        ),
+        formats_export_proofsheet_v1_json(
+            &serde_json::json!({ "raw": sentinel, "target": "" }).to_string(),
+        ),
+    ] {
+        assert!(
+            !response.contains(sentinel),
+            "error response leaked raw text: {response}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap()["ok"],
+            false
+        );
+    }
+}
+
+#[test]
+fn proofsheet_reviewer_note_ceilings_fail_closed() {
+    let raw = "1\n00:00:01,000 --> 00:00:02,000\n今汐\n";
+
+    let mut too_many = serde_json::Map::new();
+    for index in 0..=MAX_SEGMENT_NOTES {
+        too_many.insert(index.to_string(), Value::String(format!("note {index}")));
+    }
+    let overflow: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
+        &serde_json::json!({
+            "raw": raw,
+            "target": "Jinhsi",
+            "segment_notes": Value::Object(too_many),
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(overflow["error"]["code"], "structured_invalid_request");
+
+    let oversized = "x".repeat(MAX_SEGMENT_NOTE_BYTES + 1);
+    let too_long: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
+        &serde_json::json!({
+            "raw": raw,
+            "target": "Jinhsi",
+            "segment_notes": { "0": oversized },
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(too_long["error"]["code"], "structured_invalid_request");
+
+    // The coordinated slot index is bounded by the document, not by the map.
+    let orphan: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
+        &serde_json::json!({ "raw": raw, "target": "Jinhsi", "segment_notes": { "3": "x" } })
+            .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(orphan["error"]["code"], "structured_invalid_request");
+
+    let at_ceiling = "x".repeat(MAX_SEGMENT_NOTE_BYTES);
+    let accepted: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
+        &serde_json::json!({
+            "raw": raw,
+            "target": "Jinhsi",
+            "segment_notes": { "0": at_ceiling },
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(accepted["ok"], true);
+    assert_eq!(accepted["data"]["row_count"], 1);
 }

@@ -6,7 +6,7 @@
 //! (`aho-corasick`, `regex`, and single-character boundary slices with zero
 //! catastrophic backtracking) backed by the built-in Unicode 16.0 tables.
 
-mod markup;
+pub(crate) mod markup;
 mod matching;
 mod numbers;
 mod unicode;
