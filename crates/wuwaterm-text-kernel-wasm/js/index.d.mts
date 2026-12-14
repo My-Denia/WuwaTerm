@@ -1,6 +1,7 @@
 export const SEGMENTATION_VERSION: "segmentation-v1";
 export const GAP_SEGMENTATION_VERSION: "segmentation-v1-gaps";
 export const STRUCTURE_CHECK_VERSION: "structure-check-v1";
+export const STRUCTURED_FORMATS_VERSION: "structured-formats-v1";
 export const SEGMENT_LIMIT: number;
 
 export type SegmentationVersion = "segmentation-v1" | "segmentation-v1-gaps";
@@ -157,6 +158,173 @@ export interface StructureBatchOptions {
   includeUtf16?: boolean;
 }
 
+export type StructuredFormatKind = "srt" | "csv" | "tsv" | "json";
+export type BilingualOrder = "target-first" | "source-first";
+
+export type StructuredFormatErrorCode =
+  | "structured_unsupported_type"
+  | "structured_empty_file"
+  | "structured_binary_content"
+  | "structured_too_large"
+  | "structured_too_many_segments"
+  | "structured_too_deep"
+  | "structured_invalid_srt"
+  | "structured_invalid_csv"
+  | "structured_invalid_json"
+  | "structured_no_segments"
+  | "structured_reserved_wuwaterm_json"
+  | "structured_forbidden_key"
+  | "structured_alignments_unrepresentable"
+  | "structured_export_alignment_mismatch"
+  | "structured_srt_blank_line"
+  | "structured_invalid_request";
+
+export interface StructuredError {
+  code: StructuredFormatErrorCode;
+  line?: number;
+  slot_index?: number;
+  cue_index?: number;
+}
+
+export type FormatsResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: StructuredError };
+
+export interface ColumnSelection {
+  source: number;
+  target?: number | null;
+}
+
+export interface SrtCueMetric {
+  cue_index: number;
+  slot_start: number | null;
+  slot_count: number;
+  translatable: boolean;
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+  invalid_duration: boolean;
+  line_count: number;
+  visible_chars: number;
+  max_line_chars: number;
+  cps: number | null;
+}
+
+export interface FormatsParseRequest {
+  raw: string;
+  kind?: StructuredFormatKind;
+  filename?: string;
+  columns?: ColumnSelection | null;
+  include_srt_metrics?: boolean;
+}
+
+export interface FormatsParseData {
+  format_version: "structured-formats-v1";
+  kind: StructuredFormatKind;
+  filename: string;
+  has_bom: boolean;
+  eol: "\r\n" | "\n";
+  segment_count: number;
+  slot_count: number;
+  source: string;
+  target: string;
+  alignments: AlignmentItem[] | null;
+  raw_sha256: string;
+  source_slots_sha256: string;
+  columns: { source: number; target: number | null } | null;
+  headers: string[] | null;
+  appended_target_header: string | null;
+  srt_metrics: SrtCueMetric[] | null;
+}
+
+export interface FormatsExportRequest {
+  raw: string;
+  kind?: StructuredFormatKind;
+  filename?: string;
+  columns?: ColumnSelection | null;
+  source?: string | null;
+  target: string;
+  alignments?: AlignmentItem[] | null;
+  bilingual?: boolean;
+  bilingual_order?: BilingualOrder;
+  include_srt_metrics?: boolean;
+}
+
+export interface FormatsExportData {
+  format_version: "structured-formats-v1";
+  filename: string;
+  content: string;
+  mime_type: string;
+  exported_count: number;
+  total_count: number;
+  untranslated_count: number;
+  srt_metrics: SrtCueMetric[] | null;
+}
+
+export interface FormatsValidateSlotsRequest {
+  raw: string;
+  kind?: StructuredFormatKind;
+  filename?: string;
+  columns?: ColumnSelection | null;
+  source?: string | null;
+  target: string;
+  alignments?: AlignmentItem[] | null;
+  expected_raw_sha256?: string | null;
+  expected_source_slots_sha256?: string | null;
+}
+
+export interface FormatsValidateSlotsData {
+  format_version: "structured-formats-v1";
+  valid: boolean;
+  slot_count: number;
+  segment_count: number;
+  translated_count: number;
+  untranslated_count: number;
+  raw_sha256: string;
+  source_slots_sha256: string;
+}
+
+export interface Rfc4180ParseRowsRequest {
+  raw: string;
+  delimiter: "," | "\t";
+  strip_bom?: boolean;
+  max_bytes?: number | null;
+}
+
+export interface Rfc4180Row {
+  values: string[];
+  start_line: number;
+  row_eol: "\r\n" | "\n" | "\r" | "";
+  is_blank: boolean;
+}
+
+export interface Rfc4180ParseRowsData {
+  format_version: "structured-formats-v1";
+  has_bom: boolean;
+  has_trailing_newline: boolean;
+  rows: Rfc4180Row[];
+}
+
+export interface Rfc4180FormatRowsRequest {
+  rows: string[][];
+  delimiter: "," | "\t";
+  eol?: "\r\n" | "\n";
+  include_bom?: boolean;
+  trailing_newline?: boolean;
+}
+
+export interface Rfc4180FormatRowsData {
+  format_version: "structured-formats-v1";
+  content: string;
+}
+
+export interface KernelVersionInfo {
+  version: string;
+  segment_limit: number;
+  structured_formats_version: "structured-formats-v1";
+  capabilities: string[];
+}
+
 export class TermAutomatonHandle {
   readonly patternCount: number;
   readonly stateCount: number;
@@ -166,7 +334,7 @@ export class TermAutomatonHandle {
 }
 
 export class WuwaTermTextKernel {
-  version(): { version: string; segment_limit: number };
+  version(): KernelVersionInfo;
   textSpans(text: string): TextSpansResult;
   segmentText(text: string, limit?: number, options?: CoordinateOptions): Segment[];
   pairSegments(
@@ -192,6 +360,13 @@ export class WuwaTermTextKernel {
     segments: StructureBatchSegmentInput[],
     options?: StructureBatchOptions,
   ): StructureBatchResult;
+  formatsParse(request: FormatsParseRequest): FormatsResult<FormatsParseData>;
+  formatsExport(request: FormatsExportRequest): FormatsResult<FormatsExportData>;
+  formatsValidateSlots(
+    request: FormatsValidateSlotsRequest,
+  ): FormatsResult<FormatsValidateSlotsData>;
+  rfc4180ParseRows(request: Rfc4180ParseRowsRequest): FormatsResult<Rfc4180ParseRowsData>;
+  rfc4180FormatRows(request: Rfc4180FormatRowsRequest): FormatsResult<Rfc4180FormatRowsData>;
 }
 
 export function loadKernel(

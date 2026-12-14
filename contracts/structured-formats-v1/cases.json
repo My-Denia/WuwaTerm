@@ -1,0 +1,1018 @@
+{
+  "version": "structured-formats-v1",
+  "parse_cases": [
+    {
+      "name": "srt_bom_crlf_coords_multiline",
+      "request": {
+        "raw": "\ufeff1\r\n00:00:01,000 --> 00:00:03,500 X1:100 X2:600 Y1:400 Y2:480\r\n今汐站在今州城头，\r\n遥望远方的残象潮。\r\n\r\n2\r\n00:00:04,250 --> 00:00:06,000\r\n「天光已明。」\r\n",
+        "filename": "pv-ep01.srt"
+      },
+      "expect": {
+        "kind": "srt",
+        "filename": "pv-ep01.srt",
+        "has_bom": true,
+        "eol": "\r\n",
+        "segment_count": 2,
+        "slot_count": 2,
+        "source": "今汐站在今州城头，\n遥望远方的残象潮。\n\n「天光已明。」",
+        "target": "",
+        "alignments": null,
+        "columns": null,
+        "headers": null,
+        "appended_target_header": null,
+        "srt_metrics": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 1000,
+            "end_ms": 3500,
+            "duration_ms": 2500,
+            "invalid_duration": false,
+            "line_count": 2,
+            "visible_chars": 18,
+            "max_line_chars": 9,
+            "cps": 7.2
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 4250,
+            "end_ms": 6000,
+            "duration_ms": 1750,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 7,
+            "max_line_chars": 7,
+            "cps": 4.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "srt_style_tags_and_invalid_durations",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n<i>Jinhsi</i> <font color=\"#fff\">1</font>\n\n2\n00:00:02,000 --> 00:00:02,000\n{\\an8}{0} 伤害\n\n3\n00:00:05,000 --> 00:00:03,000\n\n\n4\n00:00:06,000 --> 00:00:04,000\n负时长\n",
+        "kind": "srt"
+      },
+      "expect": {
+        "kind": "srt",
+        "filename": "subtitles.srt",
+        "has_bom": false,
+        "eol": "\n",
+        "segment_count": 3,
+        "slot_count": 3,
+        "source": "<i>Jinhsi</i> <font color=\"#fff\">1</font>\n\n{\\an8}{0} 伤害\n\n负时长",
+        "target": "",
+        "alignments": null,
+        "srt_metrics": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 1000,
+            "end_ms": 2000,
+            "duration_ms": 1000,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 8,
+            "max_line_chars": 8,
+            "cps": 8.0
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 2000,
+            "end_ms": 2000,
+            "duration_ms": 0,
+            "invalid_duration": true,
+            "line_count": 1,
+            "visible_chars": 6,
+            "max_line_chars": 6,
+            "cps": null
+          },
+          {
+            "cue_index": 2,
+            "slot_start": null,
+            "slot_count": 0,
+            "translatable": false,
+            "start_ms": 5000,
+            "end_ms": 3000,
+            "duration_ms": -2000,
+            "invalid_duration": true,
+            "line_count": 0,
+            "visible_chars": 0,
+            "max_line_chars": 0,
+            "cps": null
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 2,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 6000,
+            "end_ms": 4000,
+            "duration_ms": -2000,
+            "invalid_duration": true,
+            "line_count": 1,
+            "visible_chars": 3,
+            "max_line_chars": 3,
+            "cps": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "csv_bom_rfc4180_internal_blank_lines",
+      "request": {
+        "raw": "\ufeffid,speaker,source,target,note\r\n101,\"今汐, 令尹\",\"她说：\"\"欢迎来到今州，\r\n请随我来。\"\"\",\"\",\"开场, 带逗号\"\r\n102,忌炎,\"第一段\r\n\r\n第二段\",\"\",\"含空行\"\r\n103,系统,\"\",\"\",\"空原文行\"\r\n",
+        "filename": "dialogue.csv"
+      },
+      "expect": {
+        "kind": "csv",
+        "filename": "dialogue.csv",
+        "has_bom": true,
+        "eol": "\r\n",
+        "segment_count": 2,
+        "slot_count": 3,
+        "source": "她说：\"欢迎来到今州，\n请随我来。\"\n\n第一段\n\n第二段",
+        "target": "",
+        "alignments": null,
+        "columns": {
+          "source": 2,
+          "target": 3
+        },
+        "headers": ["id", "speaker", "source", "target", "note"],
+        "appended_target_header": "translation",
+        "srt_metrics": null
+      }
+    },
+    {
+      "name": "csv_explicit_column_switch",
+      "request": {
+        "raw": "id,speaker,zh,timestamp\n1,今汐,\"你好, 漂泊者\",00:01\n2,长离,幸会,00:05\n",
+        "filename": "lines.csv",
+        "columns": {
+          "source": 1,
+          "target": null
+        }
+      },
+      "expect": {
+        "kind": "csv",
+        "filename": "lines.csv",
+        "has_bom": false,
+        "eol": "\n",
+        "segment_count": 2,
+        "slot_count": 2,
+        "source": "今汐\n\n长离",
+        "target": "",
+        "alignments": null,
+        "columns": {
+          "source": 1,
+          "target": null
+        },
+        "headers": ["id", "speaker", "zh", "timestamp"],
+        "appended_target_header": "target",
+        "srt_metrics": null
+      }
+    },
+    {
+      "name": "tsv_partial_alignments_unicode_scalars",
+      "request": {
+        "raw": "id\toriginal\ttranslated\tnote\n1\t🌊今汐\t🌊Jinhsi\t主角\n2\t声骸\t\t术语\n3\t忌炎\tJiyan\t将军\n",
+        "filename": "/tmp/dir/terms.tsv"
+      },
+      "expect": {
+        "kind": "tsv",
+        "filename": "terms.tsv",
+        "has_bom": false,
+        "eol": "\n",
+        "segment_count": 3,
+        "slot_count": 3,
+        "source": "🌊今汐\n\n声骸\n\n忌炎",
+        "target": "🌊Jinhsi\n\nJiyan",
+        "alignments": [
+          {
+            "source": { "start": 0, "end": 3, "text": "🌊今汐" },
+            "target": { "start": 0, "end": 7, "text": "🌊Jinhsi" }
+          },
+          {
+            "source": { "start": 5, "end": 7, "text": "声骸" },
+            "target": null
+          },
+          {
+            "source": { "start": 9, "end": 11, "text": "忌炎" },
+            "target": { "start": 9, "end": 14, "text": "Jiyan" }
+          }
+        ],
+        "columns": {
+          "source": 1,
+          "target": 2
+        },
+        "headers": ["id", "original", "translated", "note"],
+        "appended_target_header": "target",
+        "srt_metrics": null
+      }
+    },
+    {
+      "name": "json_nested_bigints_floats_and_surrogate_pair",
+      "request": {
+        "raw": "{\r\n  \"meta\": {\"id64\": 9007199254740993, \"id30\": 123456789012345678901234567890, \"ratio\": 1.00, \"active\": true, \"note\": null},\r\n  \"ui\": {\"emoji\": \"今汐\\uD83D\\uDE00\", \"multiline\": \"第一行\\n\\t第二行\\r\\n第三行\"}\r\n}\r\n",
+        "filename": "dialog.json"
+      },
+      "expect": {
+        "kind": "json",
+        "filename": "dialog.json",
+        "has_bom": false,
+        "eol": "\r\n",
+        "segment_count": 2,
+        "slot_count": 2,
+        "source": "今汐😀\n\n第一行\n\t第二行\n第三行",
+        "target": "",
+        "alignments": null,
+        "columns": null,
+        "headers": null,
+        "appended_target_header": null,
+        "srt_metrics": null
+      }
+    },
+    {
+      "name": "json_depth_64_accepted",
+      "request": {
+        "raw": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":\"ok\"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "kind": "json"
+      },
+      "expect": {
+        "kind": "json",
+        "segment_count": 1,
+        "slot_count": 1,
+        "source": "ok",
+        "target": ""
+      }
+    },
+    {
+      "name": "json_empty_object_at_depth_64_accepted",
+      "request": {
+        "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"x\",{}]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "kind": "json"
+      },
+      "expect": {
+        "kind": "json",
+        "segment_count": 1,
+        "slot_count": 1,
+        "source": "x",
+        "target": ""
+      }
+    },
+    {
+      "name": "err_unsupported_extension",
+      "request": { "raw": "今汐", "filename": "notes.txt" },
+      "expect_error": { "code": "structured_unsupported_type" }
+    },
+    {
+      "name": "err_empty_srt",
+      "request": { "raw": "   \n\t  ", "kind": "srt" },
+      "expect_error": { "code": "structured_empty_file" }
+    },
+    {
+      "name": "err_bom_only",
+      "request": { "raw": "\ufeff", "kind": "csv" },
+      "expect_error": { "code": "structured_empty_file" }
+    },
+    {
+      "name": "err_raw_nul_srt",
+      "request": { "raw": "1\n00:00:01,000 --> 00:00:02,000\nhello\u0000world", "kind": "srt" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_invalid_srt",
+      "request": { "raw": "not an srt file at all", "kind": "srt" },
+      "expect_error": { "code": "structured_invalid_srt" }
+    },
+    {
+      "name": "err_no_segments_srt",
+      "request": { "raw": "1\n00:00:01,000 --> 00:00:02,000\n   ", "kind": "srt" },
+      "expect_error": { "code": "structured_no_segments" }
+    },
+    {
+      "name": "err_invalid_csv_unclosed_quote",
+      "request": { "raw": "source,target\n\"unclosed quote,foo", "kind": "csv" },
+      "expect_error": { "code": "structured_invalid_csv", "line": 2 }
+    },
+    {
+      "name": "err_invalid_csv_trailing_junk",
+      "request": { "raw": "source,target\n\"abc\"junk,foo", "kind": "csv" },
+      "expect_error": { "code": "structured_invalid_csv", "line": 2 }
+    },
+    {
+      "name": "err_csv_no_segments",
+      "request": { "raw": "source,target\n", "kind": "csv" },
+      "expect_error": { "code": "structured_no_segments" }
+    },
+    {
+      "name": "err_csv_same_source_target_column",
+      "request": { "raw": "source,target\nA,B\n", "kind": "csv", "columns": { "source": 0, "target": 0 } },
+      "expect_error": { "code": "structured_invalid_csv" }
+    },
+    {
+      "name": "err_csv_partial_multi_paragraph_unrepresentable",
+      "request": { "raw": "source,target\n\"第一段\n\n第二段\",A\ny,\n", "kind": "csv" },
+      "expect_error": { "code": "structured_alignments_unrepresentable" }
+    },
+    {
+      "name": "err_csv_filled_target_paragraph_mismatch_unrepresentable",
+      "request": { "raw": "source,target\nA,\"B\n\nC\"\nD,E\n", "kind": "csv" },
+      "expect_error": { "code": "structured_alignments_unrepresentable" }
+    },
+    {
+      "name": "err_json_invalid_syntax",
+      "request": { "raw": "{bad json", "kind": "json" },
+      "expect_error": { "code": "structured_invalid_json" }
+    },
+    {
+      "name": "err_json_bare_string",
+      "request": { "raw": "\"bare string\"", "kind": "json" },
+      "expect_error": { "code": "structured_invalid_json" }
+    },
+    {
+      "name": "err_json_leading_zero_number",
+      "request": { "raw": "{\"n\": 01, \"a\": \"hi\"}", "kind": "json" },
+      "expect_error": { "code": "structured_invalid_json" }
+    },
+    {
+      "name": "err_json_no_segments",
+      "request": { "raw": "{\"count\": 1, \"empty\": \"  \"}", "kind": "json" },
+      "expect_error": { "code": "structured_no_segments" }
+    },
+    {
+      "name": "err_json_forbidden_proto",
+      "request": { "raw": "{\"__proto__\": {\"a\": \"b\"}, \"ok\": \"hi\"}", "kind": "json" },
+      "expect_error": { "code": "structured_forbidden_key" }
+    },
+    {
+      "name": "err_json_forbidden_escaped_proto",
+      "request": { "raw": "{\"\\u005f\\u005fproto\\u005f\\u005f\": \"x\", \"ok\": \"hi\"}", "kind": "json" },
+      "expect_error": { "code": "structured_forbidden_key" }
+    },
+    {
+      "name": "err_json_forbidden_constructor",
+      "request": { "raw": "{\"constructor\": \"x\"}", "kind": "json" },
+      "expect_error": { "code": "structured_forbidden_key" }
+    },
+    {
+      "name": "err_json_forbidden_prototype",
+      "request": { "raw": "{\"prototype\": \"x\"}", "kind": "json" },
+      "expect_error": { "code": "structured_forbidden_key" }
+    },
+    {
+      "name": "err_json_reserved_manuscript",
+      "request": { "raw": "{\"format\": \"wuwaterm-manuscript-v5\", \"source\": \"今汐\"}", "kind": "json" },
+      "expect_error": { "code": "structured_reserved_wuwaterm_json" }
+    },
+    {
+      "name": "err_json_reserved_termbase",
+      "request": { "raw": "{\"format\": \"wuwaterm-termbase-v1\", \"entries\": []}", "kind": "json" },
+      "expect_error": { "code": "structured_reserved_wuwaterm_json" }
+    },
+    {
+      "name": "err_json_escaped_nul",
+      "request": { "raw": "{\"dialogue\": \"今汐\\u0000你好\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_lone_high_surrogate",
+      "request": { "raw": "{\"k\": \"\\ud800\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_lone_low_surrogate",
+      "request": { "raw": "{\"k\": \"\\udfff\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_reversed_surrogates",
+      "request": { "raw": "{\"k\": \"\\udc00\\ud800\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_c0_soh",
+      "request": { "raw": "{\"k\": \"\\u0001\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_c0_bs",
+      "request": { "raw": "{\"k\": \"a\\bb\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_c0_vt",
+      "request": { "raw": "{\"k\": \"\\u000b\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_c0_ff",
+      "request": { "raw": "{\"k\": \"\\u000c\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_escaped_c0_us",
+      "request": { "raw": "{\"k\": \"a\\u001fb\"}", "kind": "json" },
+      "expect_error": { "code": "structured_binary_content" }
+    },
+    {
+      "name": "err_json_depth_65_rejected",
+      "request": {
+        "raw": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":\"too-deep\"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "kind": "json"
+      },
+      "expect_error": { "code": "structured_too_deep" }
+    },
+    {
+      "name": "err_json_empty_object_at_depth_65_rejected",
+      "request": {
+        "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"x\",{}]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "kind": "json"
+      },
+      "expect_error": { "code": "structured_too_deep" }
+    },
+    {
+      "name": "err_json_empty_array_at_depth_65_rejected",
+      "request": {
+        "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"x\",[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "kind": "json"
+      },
+      "expect_error": { "code": "structured_too_deep" }
+    },
+    {
+      "name": "err_srt_rejects_columns",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "columns": { "source": 0, "target": null }
+      },
+      "expect_error": { "code": "structured_invalid_request" }
+    }
+  ],
+  "export_cases": [
+    {
+      "name": "srt_bom_crlf_untouched_byte_exact",
+      "request": {
+        "raw": "\ufeff1\r\n00:00:01,000 --> 00:00:03,500 X1:100 X2:600 Y1:400 Y2:480\r\n今汐站在今州城头，\r\n遥望远方的残象潮。\r\n\r\n2\r\n00:00:04,250 --> 00:00:06,000\r\n「天光已明。」\r\n",
+        "filename": "pv-ep01.srt",
+        "target": "今汐站在今州城头，\n遥望远方的残象潮。\n\n「天光已明。」"
+      },
+      "expect": {
+        "filename": "pv-ep01-translated.srt",
+        "mime_type": "application/x-subrip;charset=utf-8",
+        "content": "\ufeff1\r\n00:00:01,000 --> 00:00:03,500 X1:100 X2:600 Y1:400 Y2:480\r\n今汐站在今州城头，\r\n遥望远方的残象潮。\r\n\r\n2\r\n00:00:04,250 --> 00:00:06,000\r\n「天光已明。」\r\n",
+        "exported_count": 2,
+        "total_count": 2,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "srt_bom_crlf_bilingual_target_first",
+      "request": {
+        "raw": "\ufeff1\r\n00:00:01,000 --> 00:00:03,500 X1:100 X2:600 Y1:400 Y2:480\r\n今汐站在今州城头，\r\n遥望远方的残象潮。\r\n\r\n2\r\n00:00:04,250 --> 00:00:06,000\r\n「天光已明。」\r\n",
+        "filename": "pv-ep01.srt",
+        "target": "Jinhsi stands atop Jinzhou,\ngazing at the distant Tacet Discord outbreak.\n\n\"Dawn has broken.\"",
+        "bilingual": true,
+        "bilingual_order": "target-first"
+      },
+      "expect": {
+        "filename": "pv-ep01-bilingual.srt",
+        "mime_type": "application/x-subrip;charset=utf-8",
+        "content": "\ufeff1\r\n00:00:01,000 --> 00:00:03,500 X1:100 X2:600 Y1:400 Y2:480\r\nJinhsi stands atop Jinzhou,\r\ngazing at the distant Tacet Discord outbreak.\r\n今汐站在今州城头，\r\n遥望远方的残象潮。\r\n\r\n2\r\n00:00:04,250 --> 00:00:06,000\r\n\"Dawn has broken.\"\r\n「天光已明。」\r\n",
+        "exported_count": 2,
+        "total_count": 2,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "srt_mixed_eol_preserved_on_translation",
+      "request": {
+        "raw": "1\r\n00:00:01,000 --> 00:00:02,000\n今汐\r\n\r\n2\n00:00:03,000 --> 00:00:04,000\r\n天光已明\n",
+        "filename": "mixed.srt",
+        "target": "Jinhsi\n\nDawn",
+        "include_srt_metrics": true
+      },
+      "expect": {
+        "filename": "mixed-translated.srt",
+        "mime_type": "application/x-subrip;charset=utf-8",
+        "content": "1\r\n00:00:01,000 --> 00:00:02,000\nJinhsi\r\n\r\n2\n00:00:03,000 --> 00:00:04,000\r\nDawn\n",
+        "exported_count": 2,
+        "total_count": 2,
+        "untranslated_count": 0,
+        "srt_metrics": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 1000,
+            "end_ms": 2000,
+            "duration_ms": 1000,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 6,
+            "max_line_chars": 6,
+            "cps": 6.0
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 3000,
+            "end_ms": 4000,
+            "duration_ms": 1000,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 4,
+            "max_line_chars": 4,
+            "cps": 4.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "srt_timing_only_cue_stays_verbatim",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n\n\n2\n00:00:03,000 --> 00:00:04,000\n有词\n",
+        "filename": "gap.srt",
+        "target": "word"
+      },
+      "expect": {
+        "filename": "gap-translated.srt",
+        "content": "1\n00:00:01,000 --> 00:00:02,000\n\n\n2\n00:00:03,000 --> 00:00:04,000\nword\n",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_bom_crlf_translated_with_internal_blank_lines",
+      "request": {
+        "raw": "\ufeffid,speaker,source,target,note\r\n101,\"今汐, 令尹\",\"她说：\"\"欢迎来到今州，\r\n请随我来。\"\"\",\"\",\"开场, 带逗号\"\r\n102,忌炎,\"第一段\r\n\r\n第二段\",\"\",\"含空行\"\r\n103,系统,\"\",\"\",\"空原文行\"\r\n",
+        "filename": "dialogue.csv",
+        "target": "She said: \"Welcome to Jinzhou,\nplease follow me.\"\n\nParagraph one, translated\n\nParagraph two"
+      },
+      "expect": {
+        "filename": "dialogue-translated.csv",
+        "mime_type": "text/csv;charset=utf-8",
+        "content": "\ufeffid,speaker,source,target,note\r\n101,\"今汐, 令尹\",\"她说：\"\"欢迎来到今州，\r\n请随我来。\"\"\",\"She said: \"\"Welcome to Jinzhou,\r\nplease follow me.\"\"\",\"开场, 带逗号\"\r\n102,忌炎,\"第一段\r\n\r\n第二段\",\"Paragraph one, translated\r\n\r\nParagraph two\",\"含空行\"\r\n103,系统,\"\",\"\",\"空原文行\"\r\n",
+        "exported_count": 2,
+        "total_count": 2,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_untouched_quoted_padding_preserved",
+      "request": {
+        "raw": "source,target\nA,\" B \"\n",
+        "filename": "pad.csv",
+        "source": "A",
+        "target": "B"
+      },
+      "expect": {
+        "filename": "pad-translated.csv",
+        "content": "source,target\nA,\" B \"\n",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_changed_cell_keeps_padding",
+      "request": {
+        "raw": "source,target\nA,\" B \"\n",
+        "filename": "pad.csv",
+        "target": " See "
+      },
+      "expect": {
+        "filename": "pad-translated.csv",
+        "content": "source,target\nA, See \n",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_ragged_sparse_untouched_no_spurious_commas",
+      "request": {
+        "raw": "source,target\nA\nB,b\n\nC",
+        "filename": "ragged.csv",
+        "source": "A\n\nB\n\nC",
+        "target": "b",
+        "alignments": [
+          { "source": { "start": 0, "end": 1, "text": "A" }, "target": null },
+          { "source": { "start": 3, "end": 4, "text": "B" }, "target": { "start": 0, "end": 1, "text": "b" } },
+          { "source": { "start": 6, "end": 7, "text": "C" }, "target": null }
+        ]
+      },
+      "expect": {
+        "filename": "ragged-translated.csv",
+        "content": "source,target\nA\nB,b\n\nC",
+        "exported_count": 1,
+        "total_count": 3,
+        "untranslated_count": 2
+      }
+    },
+    {
+      "name": "csv_ragged_append_column_preserves_metadata_and_blank_line",
+      "request": {
+        "raw": "source\nA,metadata\n\nB",
+        "filename": "ragged.csv",
+        "target": "AA\n\nBB"
+      },
+      "expect": {
+        "filename": "ragged-translated.csv",
+        "content": "source,,target\nA,metadata,AA\n\nB,,BB",
+        "exported_count": 2,
+        "total_count": 2,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_bare_cr_unquoted_lossless_roundtrip",
+      "request": {
+        "raw": "source,target\rA,B\r",
+        "filename": "mac.csv",
+        "target": "B"
+      },
+      "expect": {
+        "filename": "mac-translated.csv",
+        "content": "source,target\rA,B\r",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_bare_cr_quoted_lossless_roundtrip",
+      "request": {
+        "raw": "\"source\",\"target\"\r\"A\",\"B\"\r",
+        "filename": "mac-quoted.csv",
+        "target": "B"
+      },
+      "expect": {
+        "filename": "mac-quoted-translated.csv",
+        "content": "\"source\",\"target\"\r\"A\",\"B\"\r",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "json_mixed_eol_untouched_preserves_raw_literal",
+      "request": {
+        "raw": "{\"k\":\"A\\nB\\r\\nC\"}",
+        "filename": "mixed-eol.json",
+        "target": "A\nB\nC"
+      },
+      "expect": {
+        "filename": "mixed-eol-translated.json",
+        "content": "{\"k\":\"A\\nB\\r\\nC\"}",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "json_nested_bigints_and_floats_lossless_splice",
+      "request": {
+        "raw": "{\r\n  \"meta\": {\"id64\": 9007199254740993, \"id30\": 123456789012345678901234567890, \"ratio\": 1.00},\r\n  \"ui\": {\"emoji\": \"今汐\\uD83D\\uDE00\", \"title\": \"今州城\"}\r\n}\r\n",
+        "filename": "dialog.json",
+        "target": "今汐😀\n\nJinzhou City"
+      },
+      "expect": {
+        "filename": "dialog-translated.json",
+        "mime_type": "application/json;charset=utf-8",
+        "content": "{\r\n  \"meta\": {\"id64\": 9007199254740993, \"id30\": 123456789012345678901234567890, \"ratio\": 1.00},\r\n  \"ui\": {\"emoji\": \"今汐\\uD83D\\uDE00\", \"title\": \"Jinzhou City\"}\r\n}\r\n",
+        "exported_count": 2,
+        "total_count": 2,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "json_explicit_partial_alignments",
+      "request": {
+        "raw": "{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\"}",
+        "filename": "abc.json",
+        "target": "AA\n\nCC",
+        "alignments": [
+          { "source": { "start": 0, "end": 1, "text": "A" }, "target": { "start": 0, "end": 2, "text": "AA" } },
+          { "source": { "start": 3, "end": 4, "text": "B" }, "target": null },
+          { "source": { "start": 6, "end": 7, "text": "C" }, "target": { "start": 4, "end": 6, "text": "CC" } }
+        ]
+      },
+      "expect": {
+        "filename": "abc-translated.json",
+        "content": "{\"a\": \"AA\", \"b\": \"B\", \"c\": \"CC\"}",
+        "exported_count": 2,
+        "total_count": 3,
+        "untranslated_count": 1
+      }
+    },
+    {
+      "name": "err_export_slot_count_mismatch",
+      "request": {
+        "raw": "{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\"}",
+        "kind": "json",
+        "target": "AA\n\nCC"
+      },
+      "expect_error": { "code": "structured_export_alignment_mismatch" }
+    },
+    {
+      "name": "err_export_source_identity_mismatch",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:03,000 --> 00:00:04,000\nB\n\n3\n00:00:05,000 --> 00:00:06,000\nC\n",
+        "kind": "srt",
+        "source": "A\n\nX\n\nC",
+        "target": "AA\n\nBB\n\nCC"
+      },
+      "expect_error": { "code": "structured_export_alignment_mismatch", "slot_index": 1 }
+    },
+    {
+      "name": "err_export_unaligned_extra_target_text",
+      "request": {
+        "raw": "{\"a\": \"A\", \"b\": \"B\", \"c\": \"C\"}",
+        "kind": "json",
+        "target": "AA\n\nCC\n\nDD",
+        "alignments": [
+          { "source": { "start": 0, "end": 1, "text": "A" }, "target": { "start": 0, "end": 2, "text": "AA" } },
+          { "source": { "start": 3, "end": 4, "text": "B" }, "target": null },
+          { "source": { "start": 6, "end": 7, "text": "C" }, "target": { "start": 4, "end": 6, "text": "CC" } }
+        ]
+      },
+      "expect_error": { "code": "structured_export_alignment_mismatch" }
+    },
+    {
+      "name": "err_export_half_multi_paragraph_refused",
+      "request": {
+        "raw": "source,target\n\"第一段\n\n第二段\",\n",
+        "kind": "csv",
+        "target": "\n\n第二段译文"
+      },
+      "expect_error": { "code": "structured_export_alignment_mismatch" }
+    },
+    {
+      "name": "err_export_srt_illegal_blank_line_via_alignment",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "source": "今汐",
+        "target": "Line 1\n\nLine 2",
+        "alignments": [
+          {
+            "source": { "start": 0, "end": 2, "text": "今汐" },
+            "target": { "start": 0, "end": 14, "text": "Line 1\n\nLine 2" }
+          }
+        ]
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "err_export_srt_whitespace_blank_line_via_alignment",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "source": "今汐",
+        "target": "Line 1\n  \nLine 2",
+        "alignments": [
+          {
+            "source": { "start": 0, "end": 2, "text": "今汐" },
+            "target": { "start": 0, "end": 16, "text": "Line 1\n  \nLine 2" }
+          }
+        ]
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "err_export_srt_leading_newline_without_alignments",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "\nHello"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "err_export_srt_trailing_newline_without_alignments",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "Hello\n"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "err_export_target_binary_nul_refused",
+      "request": {
+        "raw": "{\"a\": \"今汐\"}",
+        "kind": "json",
+        "target": "Jin\u0000hsi"
+      },
+      "expect_error": { "code": "structured_binary_content" }
+    }
+  ],
+  "validate_cases": [
+    {
+      "name": "validate_srt_ok",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n\n2\n00:00:03,000 --> 00:00:04,000\n忌炎\n",
+        "kind": "srt",
+        "source": "今汐\n\n忌炎",
+        "target": "Jinhsi\n\nJiyan"
+      },
+      "expect": {
+        "valid": true,
+        "slot_count": 2,
+        "segment_count": 2,
+        "translated_count": 2,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "validate_srt_blank_line_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "source": "今汐",
+        "target": "A\n\nB",
+        "alignments": [
+          {
+            "source": { "start": 0, "end": 2, "text": "今汐" },
+            "target": { "start": 0, "end": 4, "text": "A\n\nB" }
+          }
+        ]
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "validate_srt_leading_newline_without_alignments_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "\nHello"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "validate_srt_trailing_newline_without_alignments_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "Hello\n"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "validate_digest_mismatch_rejected",
+      "request": {
+        "raw": "{\"a\": \"今汐\"}",
+        "kind": "json",
+        "target": "Jinhsi",
+        "expected_raw_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect_error": { "code": "structured_export_alignment_mismatch" }
+    }
+  ],
+  "rfc4180_parse_cases": [
+    {
+      "name": "rfc4180_bom_multiline_physical_line_numbers",
+      "request": {
+        "raw": "\ufeffsource,target,note\r\n\"line1\r\nline2\",val,\"a \"\"q\"\"\"\r\n\r\ntail,end",
+        "delimiter": ",",
+        "strip_bom": true
+      },
+      "expect": {
+        "has_bom": true,
+        "has_trailing_newline": false,
+        "rows": [
+          { "values": ["source", "target", "note"], "start_line": 1, "row_eol": "\r\n", "is_blank": false },
+          { "values": ["line1\r\nline2", "val", "a \"q\""], "start_line": 2, "row_eol": "\r\n", "is_blank": false },
+          { "values": [""], "start_line": 4, "row_eol": "\r\n", "is_blank": true },
+          { "values": ["tail", "end"], "start_line": 5, "row_eol": "", "is_blank": false }
+        ]
+      }
+    },
+    {
+      "name": "rfc4180_trailing_delimiter_creates_empty_cell",
+      "request": {
+        "raw": "a,b,",
+        "delimiter": ","
+      },
+      "expect": {
+        "has_bom": false,
+        "has_trailing_newline": false,
+        "rows": [
+          { "values": ["a", "b", ""], "start_line": 1, "row_eol": "", "is_blank": false }
+        ]
+      }
+    },
+    {
+      "name": "rfc4180_bare_cr_quoted_and_unquoted",
+      "request": {
+        "raw": "\"a\",\"b\"\rc,d\r",
+        "delimiter": ","
+      },
+      "expect": {
+        "has_bom": false,
+        "has_trailing_newline": true,
+        "rows": [
+          { "values": ["a", "b"], "start_line": 1, "row_eol": "\r", "is_blank": false },
+          { "values": ["c", "d"], "start_line": 2, "row_eol": "\r", "is_blank": false }
+        ]
+      }
+    },
+    {
+      "name": "err_rfc4180_unclosed_quote_reports_open_line",
+      "request": {
+        "raw": "h1,h2\n\"line2\nline3",
+        "delimiter": ","
+      },
+      "expect_error": { "code": "structured_invalid_csv", "line": 2 }
+    },
+    {
+      "name": "err_rfc4180_quote_inside_unquoted_cell",
+      "request": {
+        "raw": "h1,h2\na,b\nc,d\"e\n",
+        "delimiter": ","
+      },
+      "expect_error": { "code": "structured_invalid_csv", "line": 3 }
+    },
+    {
+      "name": "err_rfc4180_junk_after_closing_quote",
+      "request": {
+        "raw": "h1,h2\n\"ok\"junk,b\n",
+        "delimiter": ","
+      },
+      "expect_error": { "code": "structured_invalid_csv", "line": 2 }
+    },
+    {
+      "name": "err_rfc4180_invalid_delimiter",
+      "request": {
+        "raw": "a;b\n",
+        "delimiter": ";"
+      },
+      "expect_error": { "code": "structured_invalid_request" }
+    }
+  ],
+  "rfc4180_format_cases": [
+    {
+      "name": "rfc4180_format_csv_bom_crlf",
+      "request": {
+        "rows": [
+          ["source", "target", "note"],
+          ["今汐, 令尹", "Jinhsi", "she said \"hi\"\nline2"]
+        ],
+        "delimiter": ",",
+        "eol": "\r\n",
+        "include_bom": true,
+        "trailing_newline": true
+      },
+      "expect": {
+        "content": "\ufeffsource,target,note\r\n\"今汐, 令尹\",Jinhsi,\"she said \"\"hi\"\"\nline2\"\r\n"
+      }
+    },
+    {
+      "name": "rfc4180_format_tsv_lf_no_trailing_newline",
+      "request": {
+        "rows": [
+          ["a", "b"],
+          ["x\ty", "z"]
+        ],
+        "delimiter": "\t",
+        "eol": "\n",
+        "include_bom": false,
+        "trailing_newline": false
+      },
+      "expect": {
+        "content": "a\tb\n\"x\ty\"\tz"
+      }
+    },
+    {
+      "name": "rfc4180_format_single_empty_field_record_preserved",
+      "request": {
+        "rows": [
+          ["a"],
+          [""]
+        ],
+        "delimiter": ",",
+        "eol": "\r\n",
+        "include_bom": false,
+        "trailing_newline": false
+      },
+      "expect": {
+        "content": "a\r\n\"\""
+      }
+    }
+  ]
+}

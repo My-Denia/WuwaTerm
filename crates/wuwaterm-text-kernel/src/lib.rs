@@ -14,6 +14,7 @@
 //! (WASM via `wuwaterm-text-kernel-wasm`).
 
 pub mod aho_corasick;
+pub mod formats;
 pub mod gating;
 pub mod segmentation;
 #[cfg(feature = "structure-check")]
@@ -23,6 +24,22 @@ mod structure_unicode_data;
 pub mod text_spans;
 
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const STRUCTURED_FORMATS_VERSION: &str = formats::STRUCTURED_FORMATS_VERSION;
+
+#[cfg(feature = "structure-check")]
+pub const KERNEL_CAPABILITIES: &[&str] = &[
+    segmentation::SEGMENTATION_VERSION,
+    segmentation::GAP_SEGMENTATION_VERSION,
+    structure_check::STRUCTURE_CHECK_VERSION,
+    formats::STRUCTURED_FORMATS_VERSION,
+];
+
+#[cfg(not(feature = "structure-check"))]
+pub const KERNEL_CAPABILITIES: &[&str] = &[
+    segmentation::SEGMENTATION_VERSION,
+    segmentation::GAP_SEGMENTATION_VERSION,
+    formats::STRUCTURED_FORMATS_VERSION,
+];
 
 /// Core source commit the native extension was built from.
 ///
