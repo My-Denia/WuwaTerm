@@ -5,6 +5,55 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.26.0 - 2026-12-14
+
+- The shared Rust text kernel gains the lossless `structured-formats-v1`
+  engine for SRT, CSV/TSV and key-value JSON. SubRip keeps the BOM, per-line
+  mixed terminators, timing suffixes and trailing gaps, fails closed on
+  translated blank lines, and reports per-cue timing, line and CPS metrics.
+  The RFC 4180 reader records byte ranges and physical line numbers, keeps
+  ragged rows, blank lines and untouched cell quoting verbatim, supports
+  column detection and switching, and fails closed when a partial target
+  alignment cannot be represented. The iterative bounded-depth JSON
+  scanner splices only translatable string literals and preserves numbers,
+  key order, indentation and unchanged escapes. Half-open slot validation
+  and FIPS 180-4 SHA-256 digests support the `.wuwaterm` v6 envelope. PyO3
+  and WASM expose the same five JSON endpoints and advertise their
+  capabilities, and `contracts/structured-formats-v1/` holds the spec and
+  81 golden cases (43 parse, 23 export, 5 slot-validation, 7 RFC 4180
+  parse, 3 RFC 4180 format) run from Rust, Python and Node.js tests (#529).
+
+- Document anchors and consistency review are shared across PyO3 and
+  WASM: `anchor_extract_v1_json`, `lqa_scan_v1_json` and `lqa_plan_v1_json`
+  (JS `anchorExtract`, `lqaScan`, `lqaPlan`) add batch anchor extraction, a
+  zero-LLM directional consistency scan and read-only patch planning. The
+  scan groups variants per source, reports official-source collisions and
+  term drifts, and judges `do_not_translate` against the original source
+  only, so a note holding a former translation cannot establish
+  compliance. Planning recomputes local evidence and skips ambiguous,
+  protected, overlapping, incomplete or known official conflicts, returning
+  the expected target and a half-open Unicode scalar slice for client
+  revalidation; it never writes the draft. The Rust workspace and the PyO3
+  wheel both move to `0.3.0`, and `contracts/consistency-lqa-v1/` holds the
+  shared ABI spec with 18 LQA and 3 anchor cases run in Rust, Python and
+  Node.js (#530).
+
+### Release Preparation
+
+- Bump the package to `0.26.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps Core's recorded
+  published snapshot at `v0.24.0` until the published `v0.25.0` and this
+  release are recorded with their assets and image digests in a follow-up
+  snapshot PR.
+- This is a backwards-compatible minor release: the kernel additions are
+  new modules, endpoints and capabilities, and no Core application source
+  changes. Upgrading from `v0.25.0` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`): the pinned game data, the knowledge builder contract
+  and the database schema are unchanged, so existing `terms.db` and
+  `knowledge.db` carry over. The release publishes the `wasm-bundle` and
+  the `cp311-abi3` native wheel built from kernel `0.3.0`.
+
 ## 0.25.0 - 2026-12-14
 
 - Record the published Core `v0.24.0`, Web `v0.13.0`, Telegram `v0.13.0`
