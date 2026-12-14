@@ -33,6 +33,7 @@ with_telegram=0
 telegram_package=
 with_web=0
 web_prefix=
+web_prefix_set=0
 web_package=
 web_package_backup=
 web_origin=
@@ -61,8 +62,12 @@ add any combination of client surfaces.
                         GitHub release assets (manifest-{root|prefix}.json and
                         SHA256SUMS-{root|prefix}) or --web-package.
   --web-prefix PATH     URL prefix of the Web build (for example /private).
-                        Empty, the default, needs the root-path package. On a
-                        re-run, a different value updates state-web/web.env.
+                        Defaults to the value already stored in
+                        state-web/web.env, otherwise empty (the root path,
+                        needing the root-path package). Pass --web-prefix / or
+                        --web-prefix "" to return a prefixed install to the
+                        root path; a different value updates
+                        state-web/web.env and needs the matching package.
   --web-package PATH    Use a local Web package instead of a release: a
                         directory holding bundle/start.mjs (with or without a
                         manifest), or a .tar.gz/.tgz archive.
@@ -166,8 +171,8 @@ while [ "$#" -gt 0 ]; do
         --telegram-package=*) telegram_package=${1#--telegram-package=} ;;
         --with-web) with_web=1 ;;
         --web-prefix)
-            need_value "$@"; web_prefix=$2; shift ;;
-        --web-prefix=*) web_prefix=${1#--web-prefix=} ;;
+            need_value "$@"; web_prefix=$2; web_prefix_set=1; shift ;;
+        --web-prefix=*) web_prefix=${1#--web-prefix=}; web_prefix_set=1 ;;
         --web-package)
             need_value "$@"; web_package=$2; shift ;;
         --web-package=*) web_package=${1#--web-package=} ;;
@@ -197,8 +202,8 @@ case "$web_prefix" in
     /*) web_prefix=${web_prefix%/} ;;
     *) usage_error "--web-prefix must start with /" ;;
 esac
-# Asking for a Web package or a prefix is asking for the Web surface.
-if [ -n "$web_package" ] || [ -n "$web_prefix" ]; then
+# Asking for a Web package or a prefix flag is asking for the Web surface.
+if [ -n "$web_package" ] || [ "$web_prefix_set" = 1 ] || [ -n "$web_prefix" ]; then
     with_web=1
 fi
 # Passing a local OCI package asks for Telegram.
@@ -682,6 +687,7 @@ validate_config() {
     fi
     if [ "$with_web" = 1 ]; then
         resolve_web_origin
+        resolve_web_prefix
     fi
     if [ "$with_windows" = 1 ]; then
         case "$windows_product_release" in
@@ -711,6 +717,22 @@ resolve_web_origin() {
     host=${web_origin#https://}
     case "$host" in
         ""|*/*|*'?'*|*'#'*|*@*|*' '*) fail "--web-origin must be an origin only: no path, trailing slash, query, fragment or credentials" ;;
+    esac
+}
+
+# The URL prefix selects the Web package variant and is stored in
+# state-web/web.env. Re-running --with-web without --web-prefix keeps the
+# prefix already stored there, so an origin-only change or adding another
+# surface does not silently turn a /private install into a root one. Clearing
+# the prefix takes an explicit --web-prefix / (or --web-prefix "").
+resolve_web_prefix() {
+    if [ "$web_prefix_set" = 0 ]; then
+        web_prefix=$(file_value "$code_root/state-web/web.env" WUWATERM_WEB_BASE_PATH || true)
+    fi
+    case "$web_prefix" in
+        "") ;;
+        /*) web_prefix=${web_prefix%/} ;;
+        *) fail "WUWATERM_WEB_BASE_PATH in $code_root/state-web/web.env must start with /, not: $web_prefix" ;;
     esac
 }
 
@@ -1499,7 +1521,7 @@ commit_web_package() {
         fi
     fi
     if ! mv "$staged_package" "$cwp_target"; then
-        if [ -n "$cwp_prev" ] && [ -e "$cwp_prev/package" ]; then
+        if [ -n "$cwp_prev" ] && { [ -e "$cwp_prev/package" ] || [ -L "$cwp_prev/package" ]; }; then
             if mv "$cwp_prev/package" "$cwp_target"; then
                 rmdir "$cwp_prev" 2>/dev/null || true
             else
@@ -1690,6 +1712,9 @@ update_web_env_config() {
     uwe_env=$1
     uwe_origin=$2
     uwe_prefix=$3
+    if [ -L "$uwe_env" ]; then
+        fail "$uwe_env must not be a symlink while updating Web configuration; use a regular file (mode 0600) instead"
+    fi
     uwe_current_origin=$(file_value "$uwe_env" WUWATERM_WEB_ORIGIN || true)
     uwe_current_prefix=$(file_value "$uwe_env" WUWATERM_WEB_BASE_PATH || true)
     uwe_update_origin=0
@@ -1766,6 +1791,9 @@ enable_web() {
     data_dir="$code_root/state-web/data"
     mkdir -p "$data_dir"
     chmod 700 "$data_dir"
+    if [ -L "$web_env" ]; then
+        fail "$web_env must not be a symlink while setup writes Web configuration; use a regular file (mode 0600) instead"
+    fi
     if [ ! -f "$web_env" ]; then
         # The runtime accepts 32-128 letters, digits, underscores or hyphens, so
         # a base64 secret with '+' or '/' would be refused at startup.

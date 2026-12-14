@@ -323,9 +323,12 @@ reverse proxy serves, without the prefix. The Web process issues a `Secure`
 session cookie and accepts unsafe requests only from that origin, so it cannot
 derive one itself; the value is reused from `state-web/web.env` on later runs,
 and the `WUWATERM_WEB_ORIGIN` environment variable is accepted instead. It is
-not read from `.env`, which belongs to the Core services. On a re-run, a
-different `--web-origin` or a `--web-prefix` with a matching package that
-switches between root and a prefixed build atomically updates
+not read from `.env`, which belongs to the Core services. On a re-run,
+`--web-prefix` defaults to the value already stored in `state-web/web.env`, so
+changing only `--web-origin` or re-running `--with-web`/`--with-all` keeps a
+`/private` install prefixed; passing `--web-prefix /` or `--web-prefix ""`
+explicitly returns it to the root path with a matching root package. A
+different `--web-origin` or prefix atomically updates
 `WUWATERM_WEB_ORIGIN`/`WUWATERM_WEB_BASE_PATH` in the existing
 `state-web/web.env` (preserving its file mode and every other line, including
 the edge secret, device token and Web auth credentials) after the package is

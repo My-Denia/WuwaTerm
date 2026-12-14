@@ -1129,15 +1129,32 @@ def test_web_reinstall_updates_origin_and_prefix_and_keeps_credentials(install_r
     assert "http://127.0.0.1:3000/private/" in curl_log
     assert "http://127.0.0.1:3000/private/api/pool" in curl_log
 
-    # Switching back from /private to the root path updates web.env again and
-    # keeps the same credentials.
+    # Re-running without --web-prefix inherits /private from web.env and keeps
+    # the installed prefix package, so an origin-only change stays prefixed.
+    (install_root / "curl.log").unlink()
+    origin_only = run_setup(
+        install_root, "--with-web", "--web-origin", "https://origin.example",
+    )
+    assert origin_only.returncode == 0, origin_only.stderr
+    origin_expected = expected_prefix.replace(
+        "WUWATERM_WEB_ORIGIN=https://new.example\n",
+        "WUWATERM_WEB_ORIGIN=https://origin.example\n",
+    )
+    assert env_path.read_text(encoding="utf-8") == origin_expected
+    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
+    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert "http://127.0.0.1:3000/private/" in curl_log
+    assert "http://127.0.0.1:3000/private/api/pool" in curl_log
+
+    # Switching back from /private to the root path requires an explicit
+    # --web-prefix / (or "") with a matching root package.
     third = run_setup(
         install_root, "--with-web", "--web-package", str(root_archive),
-        "--web-origin", "https://final.example",
+        "--web-prefix", "/", "--web-origin", "https://final.example",
     )
     assert third.returncode == 0, third.stderr
-    final_expected = expected_prefix.replace(
-        "WUWATERM_WEB_ORIGIN=https://new.example\n",
+    final_expected = origin_expected.replace(
+        "WUWATERM_WEB_ORIGIN=https://origin.example\n",
         "WUWATERM_WEB_ORIGIN=https://final.example\n",
     ).replace(
         "WUWATERM_WEB_BASE_PATH=/private\n",
@@ -1149,6 +1166,50 @@ def test_web_reinstall_updates_origin_and_prefix_and_keeps_credentials(install_r
     assert final_values["WUWATERM_WEB_EDGE_SECRET"] == old_values["WUWATERM_WEB_EDGE_SECRET"]
     assert final_values["WUWATERM_WEB_AUTH_SECRET"] == "existing-auth-secret-value"
     assert list(state.glob(".package-*")) == []
+
+    # The empty-string spelling also clears the prefix explicitly.
+    fourth = run_setup(
+        install_root, "--with-web", "--web-package", str(prefix_archive),
+        "--web-prefix", "/private", "--web-origin", "https://final.example",
+    )
+    assert fourth.returncode == 0, fourth.stderr
+    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
+    fifth = run_setup(
+        install_root, "--with-web", "--web-package", str(root_archive),
+        "--web-prefix", "", "--web-origin", "https://final.example",
+    )
+    assert fifth.returncode == 0, fifth.stderr
+    assert env_path.read_text(encoding="utf-8") == final_expected
+    assert mode_of(env_path) == 0o640
+    assert list(state.glob(".package-*")) == []
+
+
+def test_symlinked_web_env_is_refused_without_rewriting(install_root):
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    state = install_root / "state-web"
+    state.mkdir()
+    real_env = install_root / "real-web.env"
+    original = (
+        "WUWATERM_RUNTIME_MODE=selfhost\n"
+        "WUWATERM_WEB_ORIGIN=https://old.example\n"
+        f"WUWATERM_WEB_EDGE_SECRET={'b' * 64}\n"
+        "WUWATERM_WEB_BASE_PATH=\n"
+    )
+    real_env.write_text(original, encoding="utf-8")
+    real_env.chmod(0o600)
+    (state / "web.env").symlink_to(real_env)
+
+    result = run_setup(
+        install_root, "--with-web", "--web-package", str(package),
+        "--web-origin", "https://new.example",
+    )
+
+    assert result.returncode == 1 and "must not be a symlink" in result.stderr
+    assert "run -d --name wuwaterm-web" not in docker_log(install_root)
+    assert (state / "web.env").is_symlink()
+    assert real_env.read_text(encoding="utf-8") == original
+    assert list(state.glob("web.env.*")) == []
 
 
 def test_web_upgrade_never_deletes_an_existing_recovery_backup(install_root):
