@@ -11,6 +11,19 @@ pub(super) struct Request {
     source: String,
     replacement: String,
     segment_indices: Vec<usize>,
+    #[serde(default)]
+    omit_expected_target: bool,
+}
+
+/// Plan request for an already-opened session: the snapshot is cached.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SessionRequest {
+    source: String,
+    replacement: String,
+    segment_indices: Vec<usize>,
+    #[serde(default)]
+    omit_expected_target: bool,
 }
 
 #[derive(Serialize)]
@@ -29,7 +42,8 @@ struct Skip {
 #[derive(Serialize)]
 struct Patch {
     segment_index: usize,
-    expected_target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_target: Option<String>,
     start: usize,
     end: usize,
     expected_slice: String,
@@ -130,7 +144,7 @@ impl Selection<'_> {
         let offset = target[..start].chars().count();
         Ok(Patch {
             segment_index: index,
-            expected_target: target.clone(),
+            expected_target: Some(target.clone()),
             start: offset,
             end: offset + old.chars().count(),
             expected_slice: target[start..end].into(),
@@ -139,20 +153,70 @@ impl Selection<'_> {
     }
 }
 
-pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
-    let doc = &req.snapshot;
-    if req.segment_indices.len() > SEGMENTS
-        || req.source.trim().is_empty()
-        || req.source.len() > 512
-        || req.replacement.len() > 512
-        || req.replacement.contains(['\r', '\n', '\0'])
+fn selected_indices(
+    doc: &Snapshot,
+    source: &str,
+    replacement: &str,
+    segment_indices: Vec<usize>,
+) -> Result<BTreeSet<usize>, &'static str> {
+    if segment_indices.len() > SEGMENTS
+        || source.trim().is_empty()
+        || source.len() > 512
+        || replacement.len() > 512
+        || replacement.contains(['\r', '\n', '\0'])
     {
         return Err("invalid_selection");
     }
-    let indices: BTreeSet<_> = req.segment_indices.into_iter().collect();
+    let indices: BTreeSet<_> = segment_indices.into_iter().collect();
     if indices.last().is_some_and(|&i| i >= doc.segments.len()) {
         return Err("invalid_index");
     }
+    Ok(indices)
+}
+
+pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
+    let indices = selected_indices(
+        &req.snapshot,
+        &req.source,
+        &req.replacement,
+        req.segment_indices,
+    )?;
+    let analysis = analyze(&req.snapshot)?;
+    plan_analyzed(
+        &req.snapshot,
+        &analysis,
+        &req.source,
+        &req.replacement,
+        indices,
+        req.omit_expected_target,
+    )
+}
+
+/// Plan against a cached analysis: no snapshot re-transfer or re-analysis.
+pub(super) fn plan_session(
+    doc: &Snapshot,
+    analysis: &Analysis,
+    req: SessionRequest,
+) -> Result<Plan, &'static str> {
+    let indices = selected_indices(doc, &req.source, &req.replacement, req.segment_indices)?;
+    plan_analyzed(
+        doc,
+        analysis,
+        &req.source,
+        &req.replacement,
+        indices,
+        req.omit_expected_target,
+    )
+}
+
+fn plan_analyzed(
+    doc: &Snapshot,
+    analysis: &Analysis,
+    source: &str,
+    replacement: &str,
+    indices: BTreeSet<usize>,
+    omit_expected_target: bool,
+) -> Result<Plan, &'static str> {
     let truncated = || Plan {
         truncated: true,
         patches: vec![],
@@ -164,11 +228,10 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
             })
             .collect(),
     };
-    let analysis = analyze(doc)?;
     if analysis.report.truncated {
         return Ok(truncated());
     }
-    let key = source_key(&req.source);
+    let key = source_key(source);
     let rule = doc
         .terms
         .iter()
@@ -177,14 +240,14 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
         .find(|(_, r)| r.direction == doc.direction && source_key(&r.source) == key);
     let live =
         match rule {
-            Some((_, r)) => r.kind != Kind::Avoid && r.expected() == req.replacement,
+            Some((_, r)) => r.kind != Kind::Avoid && r.expected() == replacement,
             None => analysis.report.variants.get(&key).is_some_and(|v| {
-                v.len() > 1 && v.values().any(|item| item.target == req.replacement)
+                v.len() > 1 && v.values().any(|item| item.target == replacement)
             }),
         };
     // Deduplicate with the same folding as the automaton. Otherwise
     // case variants emit duplicate matches for a single occurrence.
-    let protected: BTreeSet<_> = std::iter::once(req.replacement.as_str())
+    let protected: BTreeSet<_> = std::iter::once(replacement)
         .chain(
             doc.official_pairs
                 .iter()
@@ -205,9 +268,9 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
     let surfaces = automaton(protected)?;
     let selection = Selection {
         key,
-        replacement: &req.replacement,
+        replacement,
         rule: rule.map(|(i, _)| i),
-        official: analysis.official.contains(&collision_key(&req.source)),
+        official: analysis.official.contains(&collision_key(source)),
         live,
         surfaces,
     };
@@ -218,13 +281,18 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
     };
     let mut budget = RAW_HITS;
     for &index in &indices {
-        match selection.locate(index, &doc.segments[index], &analysis, &mut budget) {
+        match selection.locate(index, &doc.segments[index], analysis, &mut budget) {
             Err("truncated") => return Ok(truncated()),
             Ok(patch) => result.patches.push(patch),
             Err(reason) => result.skipped.push(Skip {
                 segment_index: index,
                 reason,
             }),
+        }
+    }
+    if omit_expected_target {
+        for patch in &mut result.patches {
+            patch.expected_target = None;
         }
     }
     Ok(result)

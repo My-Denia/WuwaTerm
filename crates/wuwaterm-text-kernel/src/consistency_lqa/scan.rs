@@ -5,21 +5,37 @@ use crate::anchor::candidates;
 use aho_corasick::AhoCorasick;
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub(super) struct Variant {
     pub target: String,
     count: usize,
     first_segment: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub(super) struct Report {
     direction: Direction,
     pub variants: BTreeMap<String, BTreeMap<String, Variant>>,
     drifts: BTreeMap<usize, Vec<usize>>,
     collisions: Vec<usize>,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    anchor_renderings: Option<AnchorRenderings>,
 }
+
+/// Display renderings observed for source keys that have more than one target
+/// variant. `bounded` mirrors the anchor ledger budget (12 pairs, 720 scalars)
+/// so a client can replace its second cross-boundary `anchorExtract` call.
+#[derive(Serialize, Clone)]
+pub(super) struct AnchorRenderings {
+    renderings: Vec<Pair>,
+    bounded: Vec<Pair>,
+    truncated: bool,
+}
+
+const ANCHOR_RENDERINGS: usize = 512;
+const ANCHOR_BOUNDED_PAIRS: usize = 12;
+const ANCHOR_BOUNDED_SCALARS: usize = 720;
 
 pub(super) struct Analysis {
     pub report: Report,
@@ -68,6 +84,7 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
             || doc.segments.len() > SEGMENTS
             || doc.terms.len() > TERMS
             || doc.official_pairs.len() > TERMS,
+        anchor_renderings: None,
     };
     let official: HashSet<_> = doc
         .official_pairs
@@ -170,4 +187,57 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
         official,
         applicable,
     })
+}
+
+fn conflict_renderings(analysis: &Analysis) -> AnchorRenderings {
+    let mut seen = HashSet::new();
+    let mut renderings: Vec<Pair> = Vec::new();
+    let mut truncated = false;
+    for pairs in &analysis.local {
+        for (source, target) in pairs {
+            let key = source_key(source);
+            let Some(variants) = analysis.report.variants.get(&key) else {
+                continue;
+            };
+            if variants.len() < 2 || !seen.insert((key, target_key(target))) {
+                continue;
+            }
+            if renderings.len() >= ANCHOR_RENDERINGS {
+                truncated = true;
+                break;
+            }
+            renderings.push((source.clone(), target.clone()));
+        }
+        if truncated {
+            break;
+        }
+    }
+    let mut used = 0usize;
+    let bounded = renderings
+        .iter()
+        .take(ANCHOR_BOUNDED_PAIRS)
+        .take_while(|(source, target)| {
+            used += source.chars().count() + target.chars().count();
+            used <= ANCHOR_BOUNDED_SCALARS
+        })
+        .cloned()
+        .collect();
+    AnchorRenderings {
+        renderings,
+        bounded,
+        truncated,
+    }
+}
+
+pub(super) fn scan(doc: &Snapshot, include_anchor_renderings: bool) -> Result<Report, &'static str> {
+    let analysis = analyze(doc)?;
+    Ok(scan_with_analysis(&analysis, include_anchor_renderings))
+}
+
+pub(super) fn scan_with_analysis(analysis: &Analysis, include_anchor_renderings: bool) -> Report {
+    let mut report = analysis.report.clone();
+    if include_anchor_renderings {
+        report.anchor_renderings = Some(conflict_renderings(analysis));
+    }
+    report
 }

@@ -13,8 +13,9 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wuwaterm_text_kernel::aho_corasick::{AhoCorasick, RawMatch, TermPattern};
+use wuwaterm_text_kernel::consistency_lqa::LqaSession;
 use wuwaterm_text_kernel::formats::{
-    formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
+    FormatsDocument, formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
     rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
 };
 use wuwaterm_text_kernel::segmentation::{
@@ -33,10 +34,103 @@ use wuwaterm_text_kernel::{KERNEL_CAPABILITIES, KERNEL_VERSION, STRUCTURED_FORMA
 
 thread_local! {
     static RESULT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static AUTOMATONS: RefCell<Vec<Option<AhoCorasick>>> = const { RefCell::new(Vec::new()) };
+    static AUTOMATONS: HandleTable<AhoCorasick> = HandleTable::new(MAX_AUTOMATON_SLOTS);
+    static LQA_SESSIONS: HandleTable<LqaSession> = HandleTable::new(MAX_DOCUMENT_SLOTS);
+    static FORMAT_DOCUMENTS: HandleTable<FormatsDocument> =
+        HandleTable::new(MAX_DOCUMENT_SLOTS);
     // Tracks every live guest allocation: base ptr address -> requested byte length.
     // The actual allocator layout size is always `requested_len.max(1)` with alignment 1.
     static LIVE_ALLOCS: RefCell<HashMap<usize, usize>> = RefCell::new(HashMap::new());
+}
+
+/// Slots per handle table. A handle that is never freed caps the table, so a
+/// forgotten `free` fails loudly instead of growing WASM memory without bound.
+/// Automata keep a generous cap (they shipped uncapped); review sessions and
+/// format documents hold whole documents, so their cap stays tight.
+const MAX_AUTOMATON_SLOTS: usize = 64;
+const MAX_DOCUMENT_SLOTS: usize = 16;
+
+enum HandleError {
+    Invalid,
+    NotFound,
+    Full(usize),
+}
+
+impl HandleError {
+    fn message(&self, label: &str, handle: u32) -> String {
+        match self {
+            Self::Invalid => format!("invalid {label} handle 0"),
+            Self::NotFound => format!("{label} handle {handle} not found"),
+            Self::Full(slots) => format!("{label} handle table is full ({slots} slots)"),
+        }
+    }
+}
+
+/// 1-based slot table: handles are `index + 1`, free slots are reused, and a
+/// full table rejects the new value so the caller can drop it.
+struct HandleTable<T> {
+    capacity: usize,
+    slots: RefCell<Vec<Option<T>>>,
+}
+
+impl<T> HandleTable<T> {
+    const fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            slots: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn insert(&self, value: T) -> Result<u32, HandleError> {
+        let mut slots = self.slots.borrow_mut();
+        for (index, slot) in slots.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(value);
+                return Ok((index + 1) as u32);
+            }
+        }
+        if slots.len() >= self.capacity {
+            return Err(HandleError::Full(self.capacity));
+        }
+        slots.push(Some(value));
+        Ok(slots.len() as u32)
+    }
+
+    fn with<R>(&self, handle: u32, run: impl FnOnce(&T) -> R) -> Result<R, HandleError> {
+        let index = handle
+            .checked_sub(1)
+            .map(|value| value as usize)
+            .ok_or(HandleError::Invalid)?;
+        let slots = self.slots.borrow();
+        match slots.get(index) {
+            Some(Some(value)) => Ok(run(value)),
+            _ => Err(HandleError::NotFound),
+        }
+    }
+
+    fn with_mut<R>(&self, handle: u32, run: impl FnOnce(&mut T) -> R) -> Result<R, HandleError> {
+        let index = handle
+            .checked_sub(1)
+            .map(|value| value as usize)
+            .ok_or(HandleError::Invalid)?;
+        let mut slots = self.slots.borrow_mut();
+        match slots.get_mut(index) {
+            Some(Some(value)) => Ok(run(value)),
+            _ => Err(HandleError::NotFound),
+        }
+    }
+
+    fn remove(&self, handle: u32) -> Result<(), HandleError> {
+        let index = handle
+            .checked_sub(1)
+            .map(|value| value as usize)
+            .ok_or(HandleError::Invalid)?;
+        let mut slots = self.slots.borrow_mut();
+        match slots.get_mut(index) {
+            Some(slot) if slot.take().is_some() => Ok(()),
+            _ => Err(HandleError::NotFound),
+        }
+    }
 }
 
 fn set_result_bytes(bytes: Vec<u8>) {
@@ -891,17 +985,13 @@ pub unsafe extern "C" fn wasm_ac_create(ptr: *const u8, len: usize) -> u32 {
         "state_count": ac.state_count(),
         "memory_usage": ac.memory_usage(),
     });
-    let handle = AUTOMATONS.with(|slot| {
-        let mut table = slot.borrow_mut();
-        for (idx, entry) in table.iter_mut().enumerate() {
-            if entry.is_none() {
-                *entry = Some(ac);
-                return (idx + 1) as u32;
-            }
+    let handle = match AUTOMATONS.insert(ac) {
+        Ok(handle) => handle,
+        Err(err) => {
+            set_result_bytes(err.message("automaton", 0).into_bytes());
+            return 0;
         }
-        table.push(Some(ac));
-        table.len() as u32
-    });
+    };
     let _ = set_ok_json(&stats);
     handle
 }
@@ -916,14 +1006,7 @@ pub unsafe extern "C" fn wasm_ac_scan_terms(handle: u32, ptr: *const u8, len: us
         Ok(r) => r,
         Err(err) => return set_error(err.to_string()),
     };
-    let Some(idx) = handle.checked_sub(1).map(|v| v as usize) else {
-        return set_error("invalid automaton handle 0");
-    };
-    AUTOMATONS.with(|slot| {
-        let table = slot.borrow();
-        let Some(Some(ac)) = table.get(idx) else {
-            return set_error(format!("automaton handle {handle} not found"));
-        };
+    match AUTOMATONS.with(handle, |ac| {
         let matches = if req.select {
             ac.scan_and_select(&req.text)
         } else {
@@ -931,24 +1014,187 @@ pub unsafe extern "C" fn wasm_ac_scan_terms(handle: u32, ptr: *const u8, len: us
         };
         let out = format_matches(matches, &req.text, req.include_utf16);
         set_ok_json(&out)
-    })
+    }) {
+        Ok(status) => status,
+        Err(err) => set_error(err.message("automaton", handle)),
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_ac_free(handle: u32) -> u32 {
-    let Some(idx) = handle.checked_sub(1).map(|v| v as usize) else {
-        return set_error("invalid automaton handle 0");
-    };
-    AUTOMATONS.with(|slot| {
-        let mut table = slot.borrow_mut();
-        if let Some(entry) = table.get_mut(idx) {
-            if entry.take().is_some() {
-                set_result_bytes(Vec::new());
-                return 0;
-            }
+    match AUTOMATONS.remove(handle) {
+        Ok(()) => {
+            set_result_bytes(Vec::new());
+            0
         }
-        set_error(format!("automaton handle {handle} not found"))
-    })
+        Err(err) => set_error(err.message("automaton", handle)),
+    }
+}
+
+fn code_error(code: &str) -> String {
+    serde_json::json!({"ok":false,"error":{"code":code}}).to_string()
+}
+
+/// Open a consistency-review session: parse the snapshot and run the analysis
+/// once. Returns a 1-based handle, or `0` with an error envelope in the result
+/// buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_lqa_open(ptr: *const u8, len: usize) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => {
+            set_result_bytes(err.into_bytes());
+            return 0;
+        }
+    };
+    let session = match LqaSession::open(input) {
+        Ok(session) => session,
+        Err(code) => {
+            set_result_bytes(code_error(code).into_bytes());
+            return 0;
+        }
+    };
+    match LQA_SESSIONS.insert(session) {
+        Ok(handle) => {
+            set_result_bytes(Vec::new());
+            handle
+        }
+        Err(err) => {
+            set_result_bytes(err.message("LQA session", 0).into_bytes());
+            0
+        }
+    }
+}
+
+/// Scan with a cached session. Input is `{ "include_anchor_renderings": bool }`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_lqa_scan_handle(handle: u32, ptr: *const u8, len: usize) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => return set_error(err),
+    };
+    match LQA_SESSIONS.with(handle, |session| session.scan_json(input)) {
+        Ok(envelope) => {
+            set_result_bytes(envelope.into_bytes());
+            0
+        }
+        Err(err) => set_error(err.message("LQA session", handle)),
+    }
+}
+
+/// Plan with a cached session. Input is
+/// `{ source, replacement, segment_indices, omit_expected_target? }`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_lqa_plan_handle(handle: u32, ptr: *const u8, len: usize) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => return set_error(err),
+    };
+    match LQA_SESSIONS.with(handle, |session| session.plan_json(input)) {
+        Ok(envelope) => {
+            set_result_bytes(envelope.into_bytes());
+            0
+        }
+        Err(err) => set_error(err.message("LQA session", handle)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_lqa_free(handle: u32) -> u32 {
+    match LQA_SESSIONS.remove(handle) {
+        Ok(()) => {
+            set_result_bytes(Vec::new());
+            0
+        }
+        Err(err) => set_error(err.message("LQA session", handle)),
+    }
+}
+
+/// Open a structured-format document: parse the raw text once and keep it.
+/// Returns a 1-based handle (or `0`) and the `formats_parse` envelope in the
+/// result buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_open(ptr: *const u8, len: usize) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => {
+            set_result_bytes(err.into_bytes());
+            return 0;
+        }
+    };
+    let document = match FormatsDocument::open(input) {
+        Ok(document) => document,
+        Err(err) => {
+            set_result_bytes(
+                serde_json::json!({"ok":false,"error":err})
+                    .to_string()
+                    .into_bytes(),
+            );
+            return 0;
+        }
+    };
+    let envelope = document.parse_envelope();
+    match FORMAT_DOCUMENTS.insert(document) {
+        Ok(handle) => {
+            set_result_bytes(envelope.into_bytes());
+            handle
+        }
+        Err(err) => {
+            set_result_bytes(err.message("formats document", 0).into_bytes());
+            0
+        }
+    }
+}
+
+/// Export a cached document with only the target-side fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_export_handle(
+    handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => return set_error(err),
+    };
+    match FORMAT_DOCUMENTS.with(handle, |document| document.export_json(input)) {
+        Ok(envelope) => {
+            set_result_bytes(envelope.into_bytes());
+            0
+        }
+        Err(err) => set_error(err.message("formats document", handle)),
+    }
+}
+
+/// Re-scan a cached CSV/TSV document with `{ "columns": { source, target? } }`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_reconfigure_csv_handle(
+    handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(s) => s,
+        Err(err) => return set_error(err),
+    };
+    match FORMAT_DOCUMENTS.with_mut(handle, |document| document.reconfigure_json(input)) {
+        Ok(envelope) => {
+            set_result_bytes(envelope.into_bytes());
+            0
+        }
+        Err(err) => set_error(err.message("formats document", handle)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_formats_free(handle: u32) -> u32 {
+    match FORMAT_DOCUMENTS.remove(handle) {
+        Ok(()) => {
+            set_result_bytes(Vec::new());
+            0
+        }
+        Err(err) => set_error(err.message("formats document", handle)),
+    }
 }
 
 #[cfg(test)]
@@ -1187,5 +1433,134 @@ mod tests {
         assert_eq!(fmt["data"]["content"], "source,target\r\n\"今汐, 令尹\",Jinhsi\r\n");
 
         assert_eq!(unsafe { wasm_formats_parse_v1(std::ptr::null(), 4) }, 1);
+    }
+
+    fn with_input<T>(payload: &str, run: impl FnOnce(*const u8, usize) -> T) -> T {
+        let ptr = wasm_alloc(payload.len());
+        assert!(!ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr, payload.len());
+        }
+        let out = run(ptr, payload.len());
+        unsafe { wasm_dealloc(ptr, payload.len()) };
+        out
+    }
+
+    #[test]
+    fn lqa_session_handle_lifecycle_and_equivalence() {
+        let snapshot = r#"{"direction":"en","segments":[{"source":"心：来了。","target":"Heart: Here."},{"source":"心：走了。","target":"Hsin: Gone."}]}"#;
+        let handle = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
+        assert!(handle > 0, "{}", read_result_string());
+
+        let stateless_scan = with_input(snapshot, |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_scan_v1(ptr, len) }, 0);
+            read_result_string()
+        });
+        let handle_scan = with_input("{}", |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_scan_handle(handle, ptr, len) }, 0);
+            read_result_string()
+        });
+        assert_eq!(handle_scan, stateless_scan);
+
+        let anchored = with_input(r#"{"include_anchor_renderings":true}"#, |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_scan_handle(handle, ptr, len) }, 0);
+            read_result_string()
+        });
+        let anchored: Value = serde_json::from_str(&anchored).unwrap();
+        assert_eq!(
+            anchored["data"]["anchor_renderings"]["renderings"],
+            serde_json::json!([["心", "Heart"], ["心", "Hsin"]])
+        );
+
+        let plan_request = r#"{"source":"心","replacement":"Hsin","segment_indices":[0]}"#;
+        let stateless_plan = with_input(
+            &format!(
+                r#"{{"snapshot":{snapshot},"source":"心","replacement":"Hsin","segment_indices":[0]}}"#
+            ),
+            |ptr, len| {
+                assert_eq!(unsafe { wasm_lqa_plan_v1(ptr, len) }, 0);
+                read_result_string()
+            },
+        );
+        let handle_plan = with_input(plan_request, |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_plan_handle(handle, ptr, len) }, 0);
+            read_result_string()
+        });
+        assert_eq!(handle_plan, stateless_plan);
+
+        assert_eq!(wasm_lqa_free(handle), 0);
+        with_input(plan_request, |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_plan_handle(handle, ptr, len) }, 1);
+        });
+        assert!(read_result_string().contains("not found"));
+        assert_eq!(wasm_lqa_free(handle), 1);
+        with_input("{}", |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_scan_handle(0, ptr, len) }, 1);
+        });
+        assert!(read_result_string().contains("invalid LQA session handle 0"));
+    }
+
+    #[test]
+    fn handle_tables_reject_overflow_and_reuse_freed_slots() {
+        let snapshot = r#"{"direction":"en","segments":[]}"#;
+        let mut handles = Vec::new();
+        for _ in 0..MAX_DOCUMENT_SLOTS {
+            let handle = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
+            assert!(handle > 0, "{}", read_result_string());
+            handles.push(handle);
+        }
+        let overflow = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
+        assert_eq!(overflow, 0);
+        assert!(read_result_string().contains("full"));
+
+        assert_eq!(wasm_lqa_free(handles[0]), 0);
+        let reused = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
+        assert_eq!(reused, 1);
+        for handle in handles.into_iter().skip(1) {
+            assert_eq!(wasm_lqa_free(handle), 0);
+        }
+        assert_eq!(wasm_lqa_free(reused), 0);
+    }
+
+    #[test]
+    fn formats_document_handle_matches_stateless_export() {
+        let raw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
+        let open = serde_json::json!({ "raw": raw, "filename": "ep01.srt" }).to_string();
+        let handle = with_input(&open, |ptr, len| unsafe { wasm_formats_open(ptr, len) });
+        assert!(handle > 0, "{}", read_result_string());
+        let parse_envelope: Value = serde_json::from_str(&read_result_string()).unwrap();
+        assert_eq!(parse_envelope["data"]["source"], "今汐");
+
+        let export = r#"{"target":"Jinhsi"}"#;
+        let handled = with_input(export, |ptr, len| {
+            assert_eq!(unsafe { wasm_formats_export_handle(handle, ptr, len) }, 0);
+            read_result_string()
+        });
+        let stateless = with_input(
+            &serde_json::json!({ "raw": raw, "filename": "ep01.srt", "target": "Jinhsi" })
+                .to_string(),
+            |ptr, len| {
+                assert_eq!(unsafe { wasm_formats_export_v1(ptr, len) }, 0);
+                read_result_string()
+            },
+        );
+        assert_eq!(handled, stateless);
+
+        // Column switching only applies to delimited documents.
+        let rejected = with_input(r#"{"columns":{"source":0}}"#, |ptr, len| {
+            assert_eq!(
+                unsafe { wasm_formats_reconfigure_csv_handle(handle, ptr, len) },
+                0
+            );
+            read_result_string()
+        });
+        let rejected: Value = serde_json::from_str(&rejected).unwrap();
+        assert_eq!(rejected["error"]["code"], "structured_invalid_request");
+
+        assert_eq!(wasm_formats_free(handle), 0);
+        with_input(export, |ptr, len| {
+            assert_eq!(unsafe { wasm_formats_export_handle(handle, ptr, len) }, 1);
+        });
+        assert!(read_result_string().contains("not found"));
     }
 }

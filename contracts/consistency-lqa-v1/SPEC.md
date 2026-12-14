@@ -9,6 +9,11 @@ and returns strings. The JS wrapper takes and returns objects.
 | `lqa_scan_v1_json` | `wasm_lqa_scan_v1` | `lqaScan` |
 | `lqa_plan_v1_json` | `wasm_lqa_plan_v1` | `lqaPlan` |
 
+A cached session (WASM only, `wasm_lqa_open` / `wasm_lqa_scan_handle` /
+`wasm_lqa_plan_handle` / `wasm_lqa_free`, JS `openLqaSession`) reuses one
+parsed snapshot and one analysis instead of re-sending and re-analysing it.
+The stateless operations above remain the contract of record.
+
 Responses are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"..."}}`.
 Malformed JSON, unknown fields and invalid enum values yield
 `invalid_request`. The encoded request limit is 8 MiB (`request_limit`).
@@ -51,6 +56,16 @@ including Ⅰ, Ⅱ, ① and ❷, stay distinct. Only official collision keys use
 NFKC before source normalization. `collisions` lists personal term indices
 blocked by a known official source. An empty list says nothing about
 official terms outside this session.
+
+The scan request accepts an optional `include_anchor_renderings` flag
+(default `false`). When false the response is byte-identical to the plain
+report. When true the response adds `anchor_renderings`: `renderings` lists
+the observed [source, target] display pairs, in document order and deduplicated
+by normalized source and target key, for every source key that has more than
+one target variant; `bounded` keeps the prefix fitting 12 pairs and 720
+combined scalars (the anchor ledger budget); `truncated` reports whether the
+512-pair cap dropped any. The list is derived from the same bounded analysis,
+so it never exceeds the scan's own observation budget.
 
 `drifts` maps term indices (decimal object keys) to ascending segment
 indices. Only matching directions participate. Empty required surfaces
@@ -98,3 +113,22 @@ Before applying, revalidate the document revision, direction, term identity
 and contents, official snapshot, protection, structural slot, full target
 and slice. Convert to UTF-16 only at the editor boundary. Apply accepted
 changes as one undo step and leave history alone when none apply.
+
+The plan request also accepts `omit_expected_target` (default `false`). When
+true each patch omits `expected_target`; the client already holds the document
+and must revalidate the full target from its own copy.
+
+## Cached session (WASM)
+
+`wasm_lqa_open(snapshot) -> handle` parses the same strict snapshot as the
+scan and runs the analysis once; it returns a 1-based handle, or `0` with an
+error envelope. `wasm_lqa_scan_handle(handle, {include_anchor_renderings?})`
+and `wasm_lqa_plan_handle(handle, {source, replacement, segment_indices,
+omit_expected_target?})` answer with the same envelopes as the stateless
+operations, and `wasm_lqa_free(handle)` releases the slot. Sessions share a
+16-slot table: a freed slot is reused, and opening a 17th live session fails
+with a "handle table is full" message instead of growing WASM memory.
+`wasm_lqa_plan_handle` never re-parses the snapshot or re-runs `analyze`, and
+`wasm_lqa_scan_handle` returns the analysis already computed at open. The JS
+wrapper exposes this as `kernel.openLqaSession(snapshot)` returning an
+`LqaSessionHandle` with `scan`, `plan` and `free`.

@@ -117,3 +117,23 @@ GIL) and WASM (`wasm_<name>` via `WuwaTermTextKernel` methods in `js/index.mjs`)
 - Rust unit tests (`cargo test --locked -p wuwaterm-text-kernel`)
 - WASM Node.js contract tests (`node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs`)
 - Python PyO3 parity tests (`tests/test_native_parity.py`)
+
+## Cached Document (WASM)
+
+`wasm_formats_open(request) -> handle` accepts a `formats_parse_v1` request
+(`raw`, optional `kind`, `filename`, `columns`, `include_srt_metrics`), parses the
+document once and keeps it. It returns a 1-based handle and the
+`formats_parse_v1` envelope for that document, or `0` with an error envelope.
+`wasm_formats_export_handle(handle, request)` accepts only the target-side
+fields (`target`, optional `source`, `alignments`, `bilingual`,
+`bilingual_order`, `include_srt_metrics`) and answers with the same envelope as
+`formats_export_v1`. `wasm_formats_reconfigure_csv_handle(handle,
+{"columns": {"source": ..., "target": ...}})` re-scans a cached CSV/TSV document
+with a different column selection (raw text stays in the handle) and returns the
+new `formats_parse_v1` envelope; it rejects SRT/JSON with
+`structured_invalid_request`. `wasm_formats_free(handle)` releases the slot.
+Documents share a 16-slot table: a freed slot is reused, and opening a 17th live
+document fails with a "handle table is full" message instead of growing WASM
+memory. The JS wrapper exposes `kernel.openFormatsDocument(request)` returning a
+`FormatsDocumentHandle` with `parsed`, `export`, `reconfigureCsv` and `free`.
+The stateless endpoints above are unchanged and remain the contract of record.

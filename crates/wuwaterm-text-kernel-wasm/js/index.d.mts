@@ -344,18 +344,37 @@ export interface LqaSnapshot {
   official_pairs?: RenderingPair[];
   truncated?: boolean;
 }
+export interface LqaAnchorRenderings {
+  renderings: RenderingPair[];
+  bounded: RenderingPair[];
+  truncated: boolean;
+}
 export interface LqaReport {
   direction: "en" | "zh";
   variants: Record<string, Record<string, { target: string; count: number; first_segment: number }>>;
   drifts: Record<string, number[]>;
   collisions: number[];
   truncated: boolean;
+  anchor_renderings?: LqaAnchorRenderings;
+}
+export interface LqaScanRequest extends LqaSnapshot {
+  include_anchor_renderings?: boolean;
+}
+export interface LqaScanOptions {
+  includeAnchorRenderings?: boolean;
 }
 export interface LqaPlanRequest {
   snapshot: LqaSnapshot;
   source: string;
   replacement: string;
   segment_indices: number[];
+  omitExpectedTarget?: boolean;
+}
+export interface LqaPlanSelection {
+  source: string;
+  replacement: string;
+  segment_indices: number[];
+  omitExpectedTarget?: boolean;
 }
 export type LqaSkipReason = "truncated" | "ignored" | "protected" | "official_collision"
   | "empty_replacement" | "stale_selection" | "not_applicable" | "not_found"
@@ -364,7 +383,7 @@ export interface LqaPlan {
   truncated: boolean;
   patches: {
     segment_index: number;
-    expected_target: string;
+    expected_target?: string;
     start: number;
     end: number;
     expected_slice: string;
@@ -391,10 +410,34 @@ export class TermAutomatonHandle {
   free(): void;
 }
 
+export class LqaSessionHandle {
+  scan(options?: LqaScanOptions): ReviewResult<LqaReport>;
+  plan(request: LqaPlanSelection): ReviewResult<LqaPlan>;
+  free(): void;
+}
+
+export interface FormatsHandleExportRequest {
+  target: string;
+  source?: string | null;
+  alignments?: AlignmentItem[] | null;
+  bilingual?: boolean;
+  bilingual_order?: "target-first" | "source-first";
+  include_srt_metrics?: boolean;
+}
+
+export class FormatsDocumentHandle {
+  readonly parsed: FormatsParseData;
+  export(request: FormatsHandleExportRequest): FormatsResult<FormatsExportData>;
+  reconfigureCsv(request: {
+    columns: { source: number; target?: number | null };
+  }): FormatsResult<FormatsParseData>;
+  free(): void;
+}
+
 export class WuwaTermTextKernel {
   version(): KernelVersionInfo;
   anchorExtract(request: { segments: AnchorSegment[] }): ReviewResult<AnchorHarvest[]>;
-  lqaScan(request: LqaSnapshot): ReviewResult<LqaReport>;
+  lqaScan(request: LqaScanRequest): ReviewResult<LqaReport>;
   lqaPlan(request: LqaPlanRequest): ReviewResult<LqaPlan>;
   textSpans(text: string): TextSpansResult;
   segmentText(text: string, limit?: number, options?: CoordinateOptions): Segment[];
@@ -422,6 +465,8 @@ export class WuwaTermTextKernel {
     options?: StructureBatchOptions,
   ): StructureBatchResult;
   formatsParse(request: FormatsParseRequest): FormatsResult<FormatsParseData>;
+  openFormatsDocument(request: FormatsParseRequest): FormatsDocumentHandle;
+  openLqaSession(snapshot: LqaSnapshot): LqaSessionHandle;
   formatsExport(request: FormatsExportRequest): FormatsResult<FormatsExportData>;
   formatsValidateSlots(
     request: FormatsValidateSlotsRequest,

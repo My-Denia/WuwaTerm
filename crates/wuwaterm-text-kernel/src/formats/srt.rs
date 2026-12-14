@@ -19,15 +19,15 @@ use crate::text_spans::segment_core_chars;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SrtCue<'a> {
-    pub index_line: Option<&'a str>,
-    pub index_term: &'a str,
-    pub timing_line: &'a str,
-    pub timing_term: &'a str,
+    pub index_line: Option<Cow<'a, str>>,
+    pub index_term: Cow<'a, str>,
+    pub timing_line: Cow<'a, str>,
+    pub timing_term: Cow<'a, str>,
     pub start_ms: u64,
     pub end_ms: u64,
     pub original_text: String,
     pub original_body: String,
-    pub body_terms: Vec<&'a str>,
+    pub body_terms: Vec<Cow<'a, str>>,
     pub translatable: bool,
     pub slot_start: Option<usize>,
     pub slot_meta: Option<SlotMeta>,
@@ -42,6 +42,42 @@ pub(crate) struct ParsedSrt<'a> {
     pub cues: Vec<SrtCue<'a>>,
     pub source_slots: Vec<String>,
     pub segment_count: usize,
+}
+
+impl ParsedSrt<'_> {
+    /// Detach from the input buffer so the parse can be cached across calls.
+    pub(crate) fn into_owned(self) -> ParsedSrt<'static> {
+        ParsedSrt {
+            has_bom: self.has_bom,
+            eol: self.eol,
+            trailing_gap: self.trailing_gap,
+            cues: self
+                .cues
+                .into_iter()
+                .map(|cue| SrtCue {
+                    index_line: cue.index_line.map(|v| Cow::Owned(v.into_owned())),
+                    index_term: Cow::Owned(cue.index_term.into_owned()),
+                    timing_line: Cow::Owned(cue.timing_line.into_owned()),
+                    timing_term: Cow::Owned(cue.timing_term.into_owned()),
+                    start_ms: cue.start_ms,
+                    end_ms: cue.end_ms,
+                    original_text: cue.original_text,
+                    original_body: cue.original_body,
+                    body_terms: cue
+                        .body_terms
+                        .into_iter()
+                        .map(|term| Cow::Owned(term.into_owned()))
+                        .collect(),
+                    translatable: cue.translatable,
+                    slot_start: cue.slot_start,
+                    slot_meta: cue.slot_meta,
+                    leading_gap: cue.leading_gap,
+                })
+                .collect(),
+            source_slots: self.source_slots,
+            segment_count: self.segment_count,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,12 +213,12 @@ pub(crate) fn has_srt_blank_line(text: &str) -> bool {
     normalized.split('\n').any(is_spec_blank)
 }
 
-fn join_srt_lines(text: &str, terms: &[&str], eol: &str) -> String {
+fn join_srt_lines(text: &str, terms: &[Cow<'_, str>], eol: &str) -> String {
     let (normalized, _) = normalize_newlines(text);
     let mut out = String::with_capacity(normalized.len() + 8);
     for (idx, line) in normalized.split('\n').enumerate() {
         if idx > 0 {
-            let term = terms.get(idx - 1).copied().unwrap_or(eol);
+            let term = terms.get(idx - 1).map(|term| term.as_ref()).unwrap_or(eol);
             out.push_str(term);
         }
         out.push_str(line);
@@ -354,13 +390,19 @@ pub(crate) fn parse_srt<'a>(raw: &'a str) -> Result<ParsedSrt<'a>, StructuredErr
 
         let (index_line, index_term, timing_idx, start_ms, end_ms) =
             if let Some((s, e)) = parse_timing_line(block[0].0) {
-                (None, "", 0usize, s, e)
+                (None, Cow::Borrowed(""), 0usize, s, e)
             } else if block.len() >= 2 {
                 if let Some((s, e)) = parse_timing_line(block[1].0) {
                     if !is_srt_index_line(block[0].0) {
                         return Err(StructuredError::new("structured_invalid_srt"));
                     }
-                    (Some(block[0].0), block[0].1, 1usize, s, e)
+                    (
+                        Some(Cow::Borrowed(block[0].0)),
+                        Cow::Borrowed(block[0].1),
+                        1usize,
+                        s,
+                        e,
+                    )
                 } else {
                     return Err(StructuredError::new("structured_invalid_srt"));
                 }
@@ -368,7 +410,10 @@ pub(crate) fn parse_srt<'a>(raw: &'a str) -> Result<ParsedSrt<'a>, StructuredErr
                 return Err(StructuredError::new("structured_invalid_srt"));
             };
 
-        let (timing_line, timing_term) = block[timing_idx];
+        let (timing_line, timing_term) = (
+            Cow::Borrowed(block[timing_idx].0),
+            Cow::Borrowed(block[timing_idx].1),
+        );
         let body_lines = &block[timing_idx + 1..];
 
         let mut raw_cue_text = String::new();
@@ -382,7 +427,7 @@ pub(crate) fn parse_srt<'a>(raw: &'a str) -> Result<ParsedSrt<'a>, StructuredErr
             original_body.push_str(line_text);
             if i + 1 < body_lines.len() {
                 original_body.push_str(line_term);
-                body_terms.push(line_term);
+                body_terms.push(Cow::Borrowed(line_term));
             }
         }
 
@@ -565,11 +610,11 @@ pub(crate) fn export_srt(
 
     for (cue_idx, cue) in parsed.cues.iter().enumerate() {
         out.push_str(&cue.leading_gap);
-        if let Some(idx_line) = cue.index_line {
-            out.push_str(idx_line);
-            out.push_str(cue.index_term);
+        if let Some(idx_line) = &cue.index_line {
+            out.push_str(idx_line.as_ref());
+            out.push_str(cue.index_term.as_ref());
         }
-        out.push_str(cue.timing_line);
+        out.push_str(cue.timing_line.as_ref());
 
         if !cue.translatable {
             if let Some(list) = &mut metrics {
@@ -624,7 +669,7 @@ pub(crate) fn export_srt(
             }
         };
 
-        out.push_str(cue.timing_term);
+        out.push_str(cue.timing_term.as_ref());
         out.push_str(&body_cow);
 
         if let Some(list) = &mut metrics {
