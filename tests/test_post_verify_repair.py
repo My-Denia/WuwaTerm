@@ -76,6 +76,65 @@ def _translate(translator, text: str, *, to_chinese: bool = True) -> str:
     return asyncio.run(run())
 
 
+def test_number_defects_name_the_value_and_excess(tmp_path):
+    # The event-announcement shape: the source states each rarity once, the
+    # draft restates it before and inside the list. Layer 1 flags one extra
+    # occurrence per value, and each stays its own defect (not one deduped
+    # "number_unexpected" line), so fixing only one of them is still a strict
+    # decrease and the partial fix is kept.
+    source = "5-Star Resonator and 4-Star Resonator: available now."
+    draft = "5星共鸣者及4星共鸣者的5星共鸣者，4星共鸣者"
+    retry = "5星共鸣者及4星共鸣者的4星共鸣者"
+    translator, calls = _translator(tmp_path, (), (draft, retry))
+
+    baseline = translator._deterministic_translation_defects(
+        source, draft, to_chinese=True
+    )
+    after = translator._deterministic_translation_defects(
+        source, retry, to_chinese=True
+    )
+    assert [item.rule_id for item in baseline] == [
+        "number_unexpected",
+        "number_unexpected",
+    ]
+    assert len(after) == 1
+
+    assert _translate(translator, source) == retry
+    assert len(calls) == 2
+    repair_system = calls[1]["messages"][0]["content"]
+    # The repair line names the number and the kernel's exact excess instead
+    # of only the rule id, and it never claims a total it cannot know.
+    assert "number_unexpected" in repair_system
+    assert "「5」 appears 1 time more in the draft than in the source" in repair_system
+    assert "「4」 appears 1 time more in the draft than in the source" in repair_system
+
+
+def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
+    # Fewer defects overall, but one Layer-1 rule now fires more often: the
+    # retry restored two missing numbers and duplicated the extra one. The
+    # rule id was already present, so only the per-rule count guard can reject
+    # it; both a plain total-count check and the old rule-id set check keep it.
+    source = "Deal 350 damage, gain 20% ATK, and restore 15 HP."
+    draft = "造成伤害，获得攻击力，恢复15点生命，15点。"
+    retry = "造成350点伤害，获得20%攻击力，恢复15点生命，15点，15点。"
+    translator, calls = _translator(tmp_path, (), (draft, retry))
+
+    baseline = translator._deterministic_translation_defects(
+        source, draft, to_chinese=True
+    )
+    after = translator._deterministic_translation_defects(
+        source, retry, to_chinese=True
+    )
+    assert (len(baseline), len(after)) == (3, 2)
+    assert (
+        sum(item.rule_id == "number_unexpected" for item in baseline),
+        sum(item.rule_id == "number_unexpected" for item in after),
+    ) == (1, 2)
+
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(
     ("source", "draft"),
     [

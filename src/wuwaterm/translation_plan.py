@@ -33,6 +33,7 @@ from .domain_knowledge import (
     candidate_needs_domain_context,
     prepare_prompt_domain_knowledge_candidates,
 )
+from .english_plural import plural_forms
 from .prompt_references import (
     PromptReferenceRecord,
     RenderedPromptReferences,
@@ -249,6 +250,25 @@ DOMAIN_KNOWLEDGE_INSTRUCTION = (
     "win.\n"
 )
 DOMAIN_KNOWLEDGE_HEADER = "Extra game terms (reference only):\n"
+
+# A short English surface that is also the head of a longer official term can
+# be read as that longer term's name, and the model then applies the longer
+# rendering to the bare word: Forte -> 共鸣回路, which is Forte Circuit's name.
+# These are the official renderings of the short surface on its own, verified
+# against the pinned bilingual TextMap. They are guidance only; the longer term
+# keeps its exact rendering wherever the full phrase appears.
+#   Forte: profile and lore prose -> 共鸣能力; the aptitude sense ("Lacking in
+#   Forte") -> 共鸣天赋; the character skill-page tab (UiDynamicTab_*_TabName)
+#   -> 技能.
+OFFICIAL_SHORT_SURFACE_SENSES: dict[str, tuple[str, ...]] = {
+    "Forte": ("共鸣能力", "共鸣天赋", "技能"),
+}
+SHORT_SURFACE_SENSES_INSTRUCTION = (
+    "Short surface senses (a longer term shares the first word; the longer "
+    "term's name does not apply to the bare word):\n"
+)
+# The line goes into a prompt, so the longer terms it names are bounded.
+MAX_SHADOWING_LONGER_TERMS = 3
 
 _TERM_PLACEHOLDER_RE = re.compile(r"__WUWA_TERM_[0-9a-f]{16}_([0-9]{4,}__)")
 _NORMALIZED_PLACEHOLDER = r"__WUWA_TERM_0000000000000000_\1"
@@ -2350,6 +2370,102 @@ def _format_reference_lines(
     return "\n".join(lines)
 
 
+def _latin_surface_pattern(surface: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(surface)}(?![A-Za-z0-9])", re.IGNORECASE
+    )
+
+
+def _phrase_patterns(phrase: str) -> tuple[re.Pattern[str], ...]:
+    """The phrase's own spellings, with any whitespace run between words.
+
+    A dictionary surface carries single spaces, but a text may repeat it with a
+    line break or a double space, and its bounded plural is the same term
+    (``Forte Circuits``). Every such spelling is the longer term for the
+    bare-word guard, so none of them may read as a standalone head word.
+    """
+    patterns: list[re.Pattern[str]] = []
+    for form in (phrase, *plural_forms(phrase)):
+        words = form.split()
+        if not words:
+            continue
+        body = r"\s+".join(re.escape(word) for word in words)
+        patterns.append(
+            re.compile(rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])", re.IGNORECASE)
+        )
+    return tuple(patterns)
+
+
+def _spans_outside(
+    text: str, surface: str, covered: Sequence[tuple[int, int]]
+) -> tuple[tuple[int, int], ...]:
+    """Whole-word occurrences of ``surface`` in ``text`` outside ``covered``."""
+    return tuple(
+        match.span()
+        for match in _latin_surface_pattern(surface).finditer(text)
+        if not any(
+            start <= match.start() and match.end() <= end for start, end in covered
+        )
+    )
+
+
+def _short_surface_sense_lines(
+    source_text: str,
+    trusted_pairs: Sequence[tuple[str, str]],
+    untrusted_pairs: Sequence[tuple[str, str]] = (),
+) -> tuple[str, ...]:
+    """One line per curated short surface that also stands alone in the text.
+
+    ``trusted_pairs`` are official ``(source surface, rendering)`` pairs from
+    this request's locks and dictionary references; only they may be echoed in
+    the instruction. ``untrusted_pairs`` (admitted knowledge candidates,
+    caller glossary entries and document-anchor renderings) are caller text:
+    they only help decide that a longer term is in play and are never copied
+    into the prompt. A short surface is shadowed when a longer surface starts
+    with it as a whole word -- singular, plural or any whitespace spelling --
+    and the text writes the short surface outside every occurrence of the
+    longer one. A text that never writes the bare word
+    keeps its prompt bytes, and every line is bounded by
+    ``MAX_SHADOWING_LONGER_TERMS``.
+    """
+    if not source_text or not (trusted_pairs or untrusted_pairs):
+        return ()
+    lines: list[str] = []
+    for surface in sorted(OFFICIAL_SHORT_SURFACE_SENSES):
+        head = surface.casefold() + " "
+        trusted: list[tuple[str, str]] = []
+        for source, target in trusted_pairs:
+            if not source or not target or not source.casefold().startswith(head):
+                continue
+            if (source, target) not in trusted:
+                trusted.append((source, target))
+        longer = list(trusted)
+        for source, target in untrusted_pairs:
+            if not source or not target or not source.casefold().startswith(head):
+                continue
+            if (source, target) not in longer:
+                longer.append((source, target))
+        if not longer:
+            continue
+        covered = [
+            match.span()
+            for longer_source, _target in longer
+            for pattern in _phrase_patterns(longer_source)
+            for match in pattern.finditer(source_text)
+        ]
+        if not _spans_outside(source_text, surface, covered):
+            continue
+        line = f"{surface} (alone)={' / '.join(OFFICIAL_SHORT_SURFACE_SENSES[surface])}"
+        if trusted:
+            phrase = " / ".join(
+                f"{source}={target}"
+                for source, target in trusted[:MAX_SHADOWING_LONGER_TERMS]
+            )
+            line += f"; {phrase} only as the full phrase"
+        lines.append(line)
+    return tuple(lines)
+
+
 def build_translation_prompt(
     plan: TranslationPlan,
     *,
@@ -2550,6 +2666,54 @@ def build_translation_prompt(
             )
             if kb_block:
                 system_content += "\n" + kb_block
+    # A short word that is also the head of a longer official term keeps its own
+    # official senses: the longer term's name must not spread to the bare word
+    # (Forte is not 共鸣回路; that is Forte Circuit). Only the official channels
+    # re-read after filtering -- locks and renderable references -- may be
+    # echoed; everything else is caller text: admitted knowledge candidates
+    # (DOMAIN_KNOWLEDGE_INSTRUCTION calls them untrusted), glossary entries and
+    # anchor renderings (read through bounded_anchor_parts) can trigger the
+    # guard but never enter the trusted instruction.
+    if plan.to_chinese:
+        trusted_pairs: list[tuple[str, str]] = [
+            (lock[2], lock[1])
+            for lock in plan.locks
+            if len(lock) > 2 and lock[2] and lock[1]
+        ]
+        trusted_pairs.extend(
+            (ref.en, ref.zh) for ref in renderable_refs if ref.en and ref.zh
+        )
+        untrusted_pairs: list[tuple[str, str]] = [
+            (candidate.source_surface, candidate.zh)
+            for candidate in renderable_kb
+            if candidate.source_surface and candidate.zh
+        ]
+        untrusted_pairs.extend(
+            (reference.source, reference.target)
+            for reference in selected_user_glossary
+            if reference.source and reference.target
+        )
+        anchor = (
+            getattr(plan.context, "document_anchor", None)
+            if plan.context is not None
+            else None
+        )
+        if anchor is not None:
+            untrusted_pairs.extend(
+                (source, target)
+                for source, target in bounded_anchor_parts(anchor)[3]
+                if source and target
+            )
+        sense_lines = _short_surface_sense_lines(
+            plan.source_text, trusted_pairs, untrusted_pairs
+        )
+        if sense_lines:
+            system_content += (
+                "\n"
+                + SHORT_SURFACE_SENSES_INSTRUCTION
+                + "\n".join(sense_lines)
+                + "\n"
+            )
     if prompt_suffix:
         system_content += prompt_suffix
 
