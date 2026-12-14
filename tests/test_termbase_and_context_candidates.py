@@ -511,6 +511,56 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
     assert "Wide=宽 / 广 [term]" in overlong
 
 
+# --------------------------------------------------------------------------
+# Short surface senses: a longer term sharing the head word
+# --------------------------------------------------------------------------
+
+_FORTE_LOCK = "__WUWA_TERM_0000000000000001_0000__"
+
+
+def test_bare_head_word_keeps_its_official_senses_beside_the_longer_term():
+    # The model used to read the locked Forte Circuit = 共鸣回路 as the name of
+    # the bare word Forte. The bare word now carries its own official senses.
+    plan = _plan(
+        "Sanhua's Forte of ice manipulation is powerful.",
+        to_chinese=True,
+        locked_text=f"Sanhua's {_FORTE_LOCK} of ice manipulation is powerful.",
+        locks=((_FORTE_LOCK, "共鸣回路", "Forte Circuit"),),
+    )
+    prompt = _prompt(plan)
+    assert "Forte (alone)=共鸣能力 / 共鸣天赋 / 技能" in prompt
+    assert "Forte Circuit=共鸣回路 only as the full phrase" in prompt
+
+
+def test_head_word_inside_the_full_phrase_is_not_shadowed():
+    plan = _plan(
+        "Forte Circuit deals damage.",
+        to_chinese=True,
+        locked_text=f"{_FORTE_LOCK} deals damage.",
+        locks=((_FORTE_LOCK, "共鸣回路", "Forte Circuit"),),
+    )
+    assert "Short surface senses" not in _prompt(plan)
+
+
+def test_bare_head_word_without_the_longer_term_keeps_prompt_bytes():
+    plan = _plan("Sanhua's Forte of ice manipulation is powerful.", to_chinese=True)
+    assert "Short surface senses" not in _prompt(plan)
+
+
+def test_head_word_sense_follows_anchor_established_rendering():
+    # The longer term was established by an earlier segment, so only the
+    # anchor carries it into this one.
+    anchor = DocumentAnchor(established_renderings=(("Forte Circuit", "共鸣回路"),))
+    plan = _plan(
+        "Her Forte is ice manipulation.",
+        to_chinese=True,
+        context=TranslationContext(document_anchor=anchor),
+    )
+    prompt = _prompt(plan)
+    assert "Forte (alone)=共鸣能力 / 共鸣天赋 / 技能" in prompt
+    assert "Forte Circuit=共鸣回路 only as the full phrase" in prompt
+
+
 def test_byte_identity_without_opt_in_and_custom_templates():
     context = TranslationContext(
         before=ContextBefore(source="前置段落", target="Before"),

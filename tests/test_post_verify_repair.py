@@ -76,6 +76,44 @@ def _translate(translator, text: str, *, to_chinese: bool = True) -> str:
     return asyncio.run(run())
 
 
+def test_number_defects_name_the_value_and_both_counts(tmp_path):
+    # The event-announcement shape: the source states each rarity once, the
+    # draft restates it before and inside the list. Layer 1 flags one extra
+    # occurrence per value, and each stays its own defect (not one deduped
+    # "number_unexpected" line) so a partial fix is a strict decrease.
+    source = "5-Star Resonator and 4-Star Resonator: available now."
+    draft = "5星共鸣者及4星共鸣者的5星共鸣者，4星共鸣者"
+    retry = "5星共鸣者及4星共鸣者"
+    translator, calls = _translator(tmp_path, (), (draft, retry))
+
+    baseline = translator._deterministic_translation_defects(
+        source, draft, to_chinese=True
+    )
+    assert [item.rule_id for item in baseline] == [
+        "number_unexpected",
+        "number_unexpected",
+    ]
+
+    assert _translate(translator, source) == retry
+    assert len(calls) == 2
+    repair_system = calls[1]["messages"][0]["content"]
+    # The repair line names the number and the counts it was flagged with,
+    # instead of only the rule id.
+    assert "number_unexpected" in repair_system
+    assert "「5」 appears 2 times in the draft but 1 time in the source" in repair_system
+    assert "「4」 appears 2 times in the draft but 1 time in the source" in repair_system
+
+
+def test_number_repair_that_adds_more_repetition_is_reverted(tmp_path):
+    source = "Get a 5-Star Weapon."
+    draft = "获得一把5星武器，5星武器"
+    retry = "获得一把5星武器，5星武器，5星武器"
+    translator, calls = _translator(tmp_path, (), (draft, retry))
+
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+
 @pytest.mark.parametrize(
     ("source", "draft"),
     [
