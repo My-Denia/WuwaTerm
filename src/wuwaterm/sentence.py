@@ -70,7 +70,6 @@ from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     StructureFinding,
     check_segment_structure,
-    extract_placeholders,
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
 )
@@ -308,33 +307,6 @@ def _times(count: int) -> str:
     return f"{count} time" if count == 1 else f"{count} times"
 
 
-def _number_count_text(text: str) -> str:
-    """``text`` with opaque placeholders blanked, so their digits are not counted."""
-    if not text:
-        return text
-    for token in extract_placeholders(text):
-        text = text.replace(token, " ")
-    return text
-
-
-def _literal_occurrences(text: str, value: str) -> int:
-    """Count ``value`` in ``text`` at digit boundaries, for defect wording only.
-
-    This is a plain literal count, not the kernel's number reader: it is used
-    only to phrase a repair line, and only when it agrees with the kernel's
-    own verdict, so a formatted or spelled-out number falls back to the
-    kernel's exact excess instead of a guessed count.
-    """
-    if not value or not text:
-        return 0
-    pattern = re.escape(value)
-    if value[0].isdigit():
-        pattern = r"(?<![0-9])" + pattern
-    if value[-1].isdigit():
-        pattern += r"(?![0-9])"
-    return len(re.findall(pattern, text))
-
-
 def _structure_message(finding: StructureFinding) -> str:
     """The repair line for one non-number Layer-1 finding."""
     rule = finding.rule_id
@@ -358,20 +330,18 @@ def _structure_message(finding: StructureFinding) -> str:
     return rule
 
 
-def _structure_defects(
-    findings: Sequence[StructureFinding], source: str, target: str
-) -> list[_AnswerDefect]:
+def _structure_defects(findings: Sequence[StructureFinding]) -> list[_AnswerDefect]:
     """Turn Layer-1 findings into repair lines that name what to fix.
 
     The number rules report the unmatched side of a pair with its span, so a
-    line can carry the number itself and, when the plain literal count agrees
-    with the kernel's verdict (``draft - source == extra``), both counts. When
-    they disagree the kernel's exact excess is stated, never a guessed count.
-    Each finding stays one defect: the repair is accepted only on a strict
-    decrease, so two extras of one value must not collapse into one entry.
+    line can carry the number itself and the exact excess the kernel found:
+    one finding is one unmatched occurrence, and equal values are aggregated.
+    No total is inferred by re-counting the text here -- a plain regex count
+    disagrees with the kernel on spellings like ``2.5`` and would lie to the
+    model. Each finding stays one defect: the repair is accepted only on a
+    strict decrease, so two extras of one value must not collapse into one
+    entry.
     """
-    source_text = _number_count_text(source)
-    target_text = _number_count_text(target)
     grouped: dict[tuple[str, str], int] = {}
     for finding in findings:
         if finding.rule_id not in ("number_missing", "number_unexpected"):
@@ -386,31 +356,17 @@ def _structure_defects(
             grouped[key] = grouped.get(key, 0) + 1
     messages: dict[tuple[str, str], str] = {}
     for (rule, value), count in grouped.items():
-        in_source = _literal_occurrences(source_text, value)
-        in_target = _literal_occurrences(target_text, value)
         if rule == "number_unexpected":
-            if in_target - in_source == count:
-                detail = (
-                    f"appears {_times(in_target)} in the draft but "
-                    f"{_times(in_source)} in the source"
-                )
-            else:
-                detail = f"appears {_times(count)} more in the draft than in the source"
             messages[(rule, value)] = (
-                f"number_unexpected: the number 「{value}」 {detail}; keep it "
-                "only as often as the source needs it and do not repeat the "
-                "qualifier it belongs to"
+                f"number_unexpected: the number 「{value}」 appears "
+                f"{_times(count)} more in the draft than in the source; keep "
+                "it only as often as the source needs it and do not repeat "
+                "the qualifier it belongs to"
             )
         else:
-            if in_source - in_target == count:
-                detail = (
-                    f"appears {_times(in_source)} in the source but "
-                    f"{_times(in_target)} in the draft"
-                )
-            else:
-                detail = f"is missing {_times(count)} from the draft"
             messages[(rule, value)] = (
-                f"number_missing: the number 「{value}」 {detail}; restore it"
+                f"number_missing: the number 「{value}」 is missing "
+                f"{_times(count)} from the draft; restore it"
             )
     defects: list[_AnswerDefect] = []
     for finding in findings:
@@ -1604,8 +1560,9 @@ class SentenceTranslator:
         entries, so a repair that fixes one of them is a strict decrease.
         """
         defects = _structure_defects(
-            check_segment_structure(source, target).findings, source, target
+            check_segment_structure(source, target).findings
         )
+        seen_term_defects: set[str] = set()
         try:
             report = _review_pair(
                 self.service,
@@ -1660,12 +1617,13 @@ class SentenceTranslator:
                 if _has_en_zh_game_context(source, surface) and _contains_latin_word(
                     target, surface
                 ):
-                    defects.append(
-                        _AnswerDefect(
-                            "untranslated_term",
-                            f"untranslated game term {surface}{official_note}",
-                        )
-                    )
+                    # A term defect is one whole-sentence verdict per surface:
+                    # repeated mentions must not inflate the count and let a
+                    # retry trade one duplicate for several different terms.
+                    message = f"untranslated game term {surface}{official_note}"
+                    if message not in seen_term_defects:
+                        seen_term_defects.add(message)
+                        defects.append(_AnswerDefect("untranslated_term", message))
                 continue
             if (
                 key in _POST_VERIFY_ORDINARY_SURFACES
@@ -1674,11 +1632,10 @@ class SentenceTranslator:
                 continue
             if any(_contains_term(value, target) for value in official_targets):
                 continue
-            defects.append(
-                _AnswerDefect(
-                    "missing_term", f"missing official term {surface}{official_note}"
-                )
-            )
+            message = f"missing official term {surface}{official_note}"
+            if message not in seen_term_defects:
+                seen_term_defects.add(message)
+                defects.append(_AnswerDefect("missing_term", message))
         return tuple(defects)
 
     async def _post_verified_translation(

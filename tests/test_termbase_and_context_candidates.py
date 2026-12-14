@@ -532,9 +532,20 @@ def test_bare_head_word_keeps_its_official_senses_beside_the_longer_term():
     assert "Forte Circuit=共鸣回路 only as the full phrase" in prompt
 
 
-def test_head_word_inside_the_full_phrase_is_not_shadowed():
-    plan = _plan(
+@pytest.mark.parametrize(
+    "text",
+    (
         "Forte Circuit deals damage.",
+        "Forte Circuits deal damage.",
+        "Forte  Circuit deals damage.",
+    ),
+)
+def test_head_word_inside_the_full_phrase_is_not_shadowed(text):
+    # The plural and a doubled space are the same longer term, so neither may
+    # turn the bare-word guard on: a prompt without the bare word stays
+    # byte-identical.
+    plan = _plan(
+        text,
         to_chinese=True,
         locked_text=f"{_FORTE_LOCK} deals damage.",
         locks=((_FORTE_LOCK, "共鸣回路", "Forte Circuit"),),
@@ -547,9 +558,11 @@ def test_bare_head_word_without_the_longer_term_keeps_prompt_bytes():
     assert "Short surface senses" not in _prompt(plan)
 
 
-def test_head_word_sense_follows_anchor_established_rendering():
+def test_untrusted_anchor_triggers_the_sense_line_without_echoing_its_text():
     # The longer term was established by an earlier segment, so only the
-    # anchor carries it into this one.
+    # anchor carries it into this one. Anchor renderings are caller text: they
+    # may say that a longer term is in play, but they are never copied into
+    # the trusted instruction.
     anchor = DocumentAnchor(established_renderings=(("Forte Circuit", "共鸣回路"),))
     plan = _plan(
         "Her Forte is ice manipulation.",
@@ -558,7 +571,7 @@ def test_head_word_sense_follows_anchor_established_rendering():
     )
     prompt = _prompt(plan)
     assert "Forte (alone)=共鸣能力 / 共鸣天赋 / 技能" in prompt
-    assert "Forte Circuit=共鸣回路 only as the full phrase" in prompt
+    assert "Forte Circuit=共鸣回路 only as the full phrase" not in prompt
 
 
 def test_byte_identity_without_opt_in_and_custom_templates():

@@ -76,39 +76,58 @@ def _translate(translator, text: str, *, to_chinese: bool = True) -> str:
     return asyncio.run(run())
 
 
-def test_number_defects_name_the_value_and_both_counts(tmp_path):
+def test_number_defects_name_the_value_and_excess(tmp_path):
     # The event-announcement shape: the source states each rarity once, the
     # draft restates it before and inside the list. Layer 1 flags one extra
     # occurrence per value, and each stays its own defect (not one deduped
-    # "number_unexpected" line) so a partial fix is a strict decrease.
+    # "number_unexpected" line), so fixing only one of them is still a strict
+    # decrease and the partial fix is kept.
     source = "5-Star Resonator and 4-Star Resonator: available now."
     draft = "5星共鸣者及4星共鸣者的5星共鸣者，4星共鸣者"
-    retry = "5星共鸣者及4星共鸣者"
+    retry = "5星共鸣者及4星共鸣者的4星共鸣者"
     translator, calls = _translator(tmp_path, (), (draft, retry))
 
     baseline = translator._deterministic_translation_defects(
         source, draft, to_chinese=True
     )
+    after = translator._deterministic_translation_defects(
+        source, retry, to_chinese=True
+    )
     assert [item.rule_id for item in baseline] == [
         "number_unexpected",
         "number_unexpected",
     ]
+    assert len(after) == 1
 
     assert _translate(translator, source) == retry
     assert len(calls) == 2
     repair_system = calls[1]["messages"][0]["content"]
-    # The repair line names the number and the counts it was flagged with,
-    # instead of only the rule id.
+    # The repair line names the number and the kernel's exact excess instead
+    # of only the rule id, and it never claims a total it cannot know.
     assert "number_unexpected" in repair_system
-    assert "「5」 appears 2 times in the draft but 1 time in the source" in repair_system
-    assert "「4」 appears 2 times in the draft but 1 time in the source" in repair_system
+    assert "「5」 appears 1 time more in the draft than in the source" in repair_system
+    assert "「4」 appears 1 time more in the draft than in the source" in repair_system
 
 
-def test_number_repair_that_adds_more_repetition_is_reverted(tmp_path):
-    source = "Get a 5-Star Weapon."
-    draft = "获得一把5星武器，5星武器"
-    retry = "获得一把5星武器，5星武器，5星武器"
+def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
+    # Fewer defects overall, but one Layer-1 rule now fires more often: the
+    # retry restored two missing numbers and duplicated one of them. Only the
+    # per-rule guard can reject it; a plain total-count check would keep it.
+    source = "Deal 350 damage and gain 20% ATK."
+    draft = "造成伤害并获得攻击力。"
+    retry = "造成350点伤害，350点伤害，并获得20%攻击力。"
     translator, calls = _translator(tmp_path, (), (draft, retry))
+
+    baseline = translator._deterministic_translation_defects(
+        source, draft, to_chinese=True
+    )
+    after = translator._deterministic_translation_defects(
+        source, retry, to_chinese=True
+    )
+    assert len(after) < len(baseline)
+    assert sum(item.rule_id == "number_unexpected" for item in after) > sum(
+        item.rule_id == "number_unexpected" for item in baseline
+    )
 
     assert _translate(translator, source) == draft
     assert len(calls) == 2

@@ -6,19 +6,20 @@ does not distribute generated game data or generated SQLite databases.
 ## Unreleased
 
 - The post-verify repair now lists each Layer-1 defect with its span text and
-  counts (`number_unexpected: the number 「5」 appears 2 times in the draft but
-  1 time in the source`) instead of a bare rule id, and keeps one entry per
-  finding. A retry is accepted only on a strict defect decrease that does not
-  increase any Layer-1 rule's count, so fixing one of two repeated numbers is
-  now a measurable improvement and a worsened retry is still reverted.
+  the kernel's exact excess (`number_unexpected: the number 「5」 appears 1 time
+  more in the draft than in the source`) instead of a bare rule id, and keeps
+  one entry per finding. A retry is accepted only on a strict defect decrease
+  that does not increase any Layer-1 rule's count, so fixing one of two
+  repeated numbers is now a measurable improvement and a worsened retry is
+  still reverted. Repeated term defects of one surface are deduplicated.
 
 - A short English surface that is also the head of a longer official term
   keeps its own official senses in the prompt: when `Forte` stands alone beside
   `Forte Circuit = 共鸣回路`, the prompt says
-  `Forte (alone)=共鸣能力 / 共鸣天赋 / 技能` and that the longer term applies
-  only as the full phrase. The guard reads locks, references, knowledge
-  candidates, glossary/memory references and document anchor renderings, and
-  leaves every prompt without the bare word byte-identical.
+  `Forte (alone)=共鸣能力 / 共鸣天赋 / 技能` and, for trusted official pairs
+  only, that the longer term applies only as the full phrase. Caller glossary
+  and document-anchor text can trigger the guard but is never echoed; every
+  prompt without the bare word stays byte-identical.
 
 ## 0.24.0 - 2026-12-14
 
