@@ -828,13 +828,13 @@ def test_candidate_tiers_dedupe_raw_rows_before_counting_the_limit(tmp_path):
     records = tuple(
         TermRecord(
             "core_term", "repeat.json", str(index), f"Repeat_{index}", "重复", "Repeat",
-            localizations=(("ja", "重複"), ("ko", "중복")),
+            localizations=(("ja", "重複語"), ("ko", "중복어")),
         )
         for index in range(6)
     ) + (
         TermRecord(
             "core_term", "repeat.json", "99", "Repeat_99", "重复语", "Repeat Tail",
-            localizations=(("ja", "重複語"), ("ko", "중복어")),
+            localizations=(("ja", "重複語尾"), ("ko", "중복어끝")),
         ),
     )
     service = TermService(_candidate_db(tmp_path, records))
@@ -901,10 +901,13 @@ def test_candidates_default_and_explicit_exact_keep_the_original_body(client):
 
     assert default.status_code == 200, default.text
     assert explicit.status_code == 200, explicit.text
-    assert default.json() == explicit.json()
-    body = default.json()
-    assert set(body) == {"query", "source_lang", "matches", "request_id"}
-    assert set(body["matches"][0]) == {"zh", "en", "ja", "ko", "category"}
+    default_body = default.json()
+    explicit_body = explicit.json()
+    assert default_body.pop("request_id")
+    assert explicit_body.pop("request_id")
+    assert default_body == explicit_body
+    assert set(default_body) == {"query", "source_lang", "matches"}
+    assert set(default_body["matches"][0]) == {"zh", "en", "ja", "ko", "category"}
 
 
 def test_candidates_match_mode_returns_typed_candidates(client):
