@@ -42,7 +42,7 @@ function assertFiniteQaThresholds(thresholds, label) {
     if (value === undefined || value === null) {
       continue;
     }
-    if (typeof value !== "number" || !Number.isFinite(value)) {
+    if (typeof value === "number" && !Number.isFinite(value)) {
       throw new WuwaTermKernelError(
         `${label}: thresholds.${key} must be a finite number or null`,
       );
@@ -186,7 +186,6 @@ export class FormatsDocumentHandle {
    */
   srtQa(request) {
     this._assertLive();
-    assertFiniteQaThresholds(request?.thresholds, "FormatsDocumentHandle.srtQa");
     return this._kernel._srtQaFormatsHandle(this._handle, request);
   }
 
@@ -197,10 +196,6 @@ export class FormatsDocumentHandle {
    */
   exportProofsheet(request) {
     this._assertLive();
-    assertFiniteQaThresholds(
-      request?.qa_config?.thresholds,
-      "FormatsDocumentHandle.exportProofsheet",
-    );
     return this._kernel._exportProofsheetFormatsHandle(this._handle, request);
   }
 

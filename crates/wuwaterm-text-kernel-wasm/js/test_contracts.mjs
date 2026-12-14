@@ -436,6 +436,18 @@ const disabledThreshold = kernel.formatsSrtQa({
 assert.equal(disabledThreshold.ok, true);
 assert.equal(disabledThreshold.data.thresholds.max_cps, null);
 
+// A wrong type is not a JavaScript serialization problem: it still reaches the
+// kernel and comes back as an error envelope.
+const typeMismatch = kernel.formatsSrtQa({
+  raw: qaThresholdRaw,
+  filename: "ep01.srt",
+  target: "Jinhsi",
+  preset: "cjk_standard",
+  thresholds: { max_cps: "40" },
+});
+assert.equal(typeMismatch.ok, false);
+assert.equal(typeMismatch.error.code, "structured_invalid_request");
+
 const readContract = file => JSON.parse(fs.readFileSync(path.join(repoRoot, "contracts", file), "utf8"));
 const review = readContract("consistency-lqa-v1/cases.json");
 assert.equal(ver.consistency_lqa_version, review.version);
