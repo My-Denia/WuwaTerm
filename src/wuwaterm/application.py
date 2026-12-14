@@ -151,6 +151,7 @@ from .sentence import (
     ProviderProfile,
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE as TRANSLATION_UNAVAILABLE_NOTICE,
+    ConfirmedOfficialTerms,
     llm_configured as _llm_configured,
     log_llm_failure,
     resolve_provider_profile_from_env,
@@ -173,6 +174,7 @@ from .translation_plan import (
     OperationExecutionBudget as OperationExecutionBudget,
     detect_document_register,
     detect_register,
+    non_official_renderings,
 )
 from .termbase import (
     MAX_TERMBASE_ID_SCALARS as MAX_TERMBASE_ID_SCALARS,
@@ -937,6 +939,19 @@ def _store_protected_outcome(
     return outcome
 
 
+def _confirmed_official_terms(
+    translator: object, text: str, translated: str, *, to_chinese: bool
+) -> ConfirmedOfficialTerms:
+    """Official terms the segment confirmed, tolerating translators without it."""
+    confirmed = getattr(translator, "confirmed_official_terms", None)
+    if not callable(confirmed):
+        return ConfirmedOfficialTerms()
+    try:
+        return confirmed(text, translated, to_chinese=to_chinese)
+    except Exception:
+        return ConfirmedOfficialTerms()
+
+
 def _prefer_official_renderings(
     accumulated: Sequence[tuple[str, str]],
     official: Sequence[tuple[str, str]],
@@ -1120,27 +1135,33 @@ async def _translate_long_plain_text(
                 return _llm_failure_outcome(exc, to_chinese)
             translated = _strip_separators(translated)
             if derive_document_anchor and index < len(segments) - 1:
-                official_pairs: tuple[tuple[str, str], ...] = ()
-                confirmed = getattr(
-                    translator, "confirmed_official_renderings", None
+                official = _confirmed_official_terms(
+                    translator, core, translated, to_chinese=to_chinese
                 )
-                if callable(confirmed):
-                    try:
-                        official_pairs = tuple(
-                            confirmed(core, translated, to_chinese=to_chinese)
-                        )
-                    except Exception:
-                        official_pairs = ()
+                # A routine official surface re-locks in every later segment it
+                # appears in: an anchor entry naming it is redundant at best
+                # and an earlier mistranslation at worst, so it never takes a
+                # slot. Context-sensitive official pairs are the exception and
+                # still correct an earlier harvest.
+                accumulated_renderings = list(
+                    non_official_renderings(
+                        accumulated_renderings, official.routine_surfaces
+                    )
+                )
                 accumulated_renderings = _prefer_official_renderings(
-                    accumulated_renderings, official_pairs
+                    accumulated_renderings, official.context_sensitive
                 )
                 new_renderings = extract_established_renderings(
                     core,
                     translated,
-                    official_pairs=official_pairs,
+                    official_pairs=official.context_sensitive,
                     already_established=tuple(accumulated_renderings),
                 )
-                accumulated_renderings.extend(new_renderings)
+                accumulated_renderings.extend(
+                    non_official_renderings(
+                        new_renderings, official.routine_surfaces
+                    )
+                )
             if on_segment is not None:
                 on_segment(segment, translated)
             pieces.append(

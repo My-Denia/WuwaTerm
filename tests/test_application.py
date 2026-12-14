@@ -365,6 +365,112 @@ def test_official_pair_replaces_an_earlier_auto_harvest():
     ) == accumulated
 
 
+def test_routine_official_surfaces_never_take_anchor_slots():
+    import wuwaterm.application as app_mod
+    from wuwaterm.sentence import ConfirmedOfficialTerms
+
+    six = ("今汐", "守岸人", "长离", "声骸", "共鸣链", "椿")
+    seen_anchors: list[object] = []
+    first_reply = "\n".join(
+        [
+            "The team gathers.",
+            "Jinxi: depart.",
+            "Shorekeeper: wait.",
+            "Changli: arrive.",
+            "Echo: resonate.",
+            "Resonance Chain: activate.",
+            "Camellya: bloom.",
+            "Hsin: arrived.",
+            "Loning: open the gate.",
+        ]
+    )
+    filler = "The tide sounds far away, and the traveler walks along the road."
+    calls = 0
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            nonlocal calls
+            seen_anchors.append(kwargs.get("context").document_anchor)
+            reply = first_reply if calls == 0 else filler
+            calls += 1
+            return reply
+
+        def confirmed_official_terms(self, text, translated, *, to_chinese):
+            if "洛宁" in text:
+                return ConfirmedOfficialTerms(
+                    context_sensitive=(("心", "Hsin"),), routine_surfaces=six
+                )
+            return ConfirmedOfficialTerms(routine_surfaces=six)
+
+    source_filler = "潮声在远处回响，旅人沿山路前行。"
+    # The opener is padded to just under one segment so it cannot merge with
+    # the next paragraph: segment 0 must be exactly the opener, line for line.
+    opener = "\n".join(
+        [
+            "队伍集合。" + source_filler * 108,
+            "今汐：出发。",
+            "守岸人：等候。",
+            "长离：前来。",
+            "声骸：共鸣。",
+            "共鸣链：激活。",
+            "椿：盛开。",
+            "心：来了。",
+            "洛宁：开门。",
+        ]
+    )
+    text = "\n\n".join(
+        [
+            opener,
+            "今汐、守岸人、长离、声骸、共鸣链、椿在海岸等候。" + source_filler * 120,
+            source_filler * 120,
+        ]
+    )
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
+    renderings = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
+    # Six routine official surfaces would fill every slot and then be stripped
+    # at render time; the non-official name and the sensitive official pair stay.
+    assert ("洛宁", "Loning") in renderings
+    assert ("心", "Hsin") in renderings
+    assert not any(source in six for source, _target in renderings)
+
+
+def test_long_text_register_inheritance_wiring():
+    import wuwaterm.application as app_mod
+    from wuwaterm.application import TranslationContext
+    from wuwaterm.translation_plan import detect_register
+
+    calls: list[tuple[str, str | None]] = []
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            calls.append((text, kwargs.get("context").register))
+            return "译文。"
+
+    dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
+    neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
+    text = "\n\n".join([dialogue * 200, neutral * 200, dialogue * 200])
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
+    # Only segments without a strong local signal inherit; the rest keep
+    # deriving their own register (None).
+    assert {reg for core, reg in calls if detect_register(core) == "general"} == {"dialogue"}
+    assert all(reg is None for core, reg in calls if detect_register(core) != "general")
+
+    calls.clear()
+    asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(),
+            text,
+            to_chinese=False,
+            context=TranslationContext(register="guide"),
+        )
+    )
+    assert {reg for _core, reg in calls} == {"guide"}
+
+    calls.clear()
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), neutral * 5, to_chinese=False))  # type: ignore[arg-type]
+    assert {reg for _core, reg in calls} == {None}
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------

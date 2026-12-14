@@ -15,12 +15,14 @@ does not distribute generated game data or generated SQLite databases.
 - Established renderings can no longer outrank official terminology. A
   rendering whose source collides with the segment's official surfaces is
   stripped before the document-anchor prompt, through the same collision gate
-  user termbase references pass; `confirmed_official_renderings()` now returns
-  multi-character official pairs too (context-sensitive pairs first), so a
-  confirmed official pair replaces an earlier auto harvest that first-wins
-  would have kept forever; and the anchor wording states that established
-  renderings are the manuscript's own non-official wording with the lowest
-  authority. A prompt without established renderings keeps its bytes.
+  user termbase references pass; that gate now also folds whitespace and
+  bounded English plurals (`Forte  Circuit`, `Yinlins`). Routine official
+  surfaces never enter the anchor at all: they are dropped from the carried
+  renderings, while context-sensitive official pairs still correct an
+  earlier harvest that first-wins would have kept. The anchor wording states
+  that established renderings are the manuscript's own non-official wording
+  with the lowest authority. A prompt without established renderings keeps
+  its bytes.
 
 - The post-verify repair now lists each Layer-1 defect with its span text and
   the kernel's exact excess (`number_unexpected: the number 「5」 appears 1 time

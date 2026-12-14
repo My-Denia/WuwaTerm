@@ -2154,7 +2154,7 @@ def _render_domain_knowledge_block(
     )
 
 
-def _non_official_renderings(
+def non_official_renderings(
     renderings: Sequence[tuple[str, str]], official_surfaces: Sequence[str]
 ) -> tuple[tuple[str, str], ...]:
     """Drop established renderings that name an official surface of this segment.
@@ -2233,7 +2233,7 @@ def render_context_instruction(
     anchor = getattr(context, "document_anchor", None)
     if anchor is not None:
         topic, heading, entities, renderings = bounded_anchor_parts(anchor)
-        renderings = _non_official_renderings(renderings, official_surfaces)
+        renderings = non_official_renderings(renderings, official_surfaces)
         if topic or heading or entities or renderings:
             anchor_payload: dict[str, object] = {
                 "topic": topic,
@@ -2773,7 +2773,7 @@ def build_translation_prompt(
         if anchor is not None:
             untrusted_pairs.extend(
                 (source, target)
-                for source, target in _non_official_renderings(
+                for source, target in non_official_renderings(
                     bounded_anchor_parts(anchor)[3], official_surfaces
                 )
                 if source and target

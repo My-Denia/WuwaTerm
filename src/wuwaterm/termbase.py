@@ -27,9 +27,12 @@ Pure: standard library only, no storage, no matcher, no transport.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
+
+from .english_plural import plural_forms
 
 MAX_TERMBASE_ID_SCALARS = 64
 MAX_TERMBASE_SOURCE_SCALARS = 120
@@ -47,6 +50,7 @@ TERMBASE_KINDS: tuple[TermbaseKind, ...] = (
     "do_not_translate",
 )
 USER_GLOSSARY_ORIGIN = "user_glossary"
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
 
 
 @dataclass(frozen=True)
@@ -96,11 +100,31 @@ def _contains_non_whitespace(text: str) -> bool:
 def _collision_key(surface: str) -> str:
     """The identity two surfaces are compared by, for precedence and de-duplication.
 
-    Surrounding whitespace is not part of a surface: without the strip, a
-    termbase entry written ``" 今汐 "`` would not collide with the official
-    ``今汐`` and would slip past the official-precedence gate.
+    Whitespace is not part of a surface: without the normalization, a termbase
+    entry written ``" 今汐 "`` or ``"Forte  Circuit"`` would not collide with
+    the official ``今汐`` / ``Forte Circuit`` and would slip past the
+    official-precedence gate.
     """
-    return surface.strip().casefold()
+    return _WHITESPACE_RUN_RE.sub(" ", surface).strip().casefold()
+
+
+def _collision_variants(surface: str) -> tuple[str, ...]:
+    """Every spelling ``surface`` claims for official precedence.
+
+    A bounded English plural is the same term (see :mod:`english_plural`), so
+    official ``Yinlin`` also claims ``Yinlins`` and an official ``Yinlins``
+    still claims ``Yinlin``. Chinese surfaces have no plural rule and stay
+    exact.
+    """
+    key = _collision_key(surface)
+    if not key:
+        return ()
+    variants = [key]
+    for form in plural_forms(surface):
+        variant = _collision_key(form)
+        if variant not in variants:
+            variants.append(variant)
+    return tuple(variants)
 
 
 def official_collision_keys(surfaces: Iterable[str]) -> frozenset[str]:
@@ -110,12 +134,15 @@ def official_collision_keys(surfaces: Iterable[str]) -> frozenset[str]:
     the user termbase below and the document-anchor renderings rendered by
     :mod:`wuwaterm.translation_plan`. Empty surfaces claim nothing.
     """
-    return frozenset(_collision_key(surface) for surface in surfaces if surface)
+    keys: set[str] = set()
+    for surface in surfaces:
+        keys.update(_collision_variants(surface))
+    return frozenset(keys)
 
 
 def collides_with_official(surface: str, official_keys: frozenset[str]) -> bool:
     """Whether ``surface`` names one of the official surfaces in ``official_keys``."""
-    return _collision_key(surface) in official_keys
+    return any(variant in official_keys for variant in _collision_variants(surface))
 
 
 def select_prompt_references(

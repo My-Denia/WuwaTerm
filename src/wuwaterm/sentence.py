@@ -549,6 +549,24 @@ def resolve_translation_repair_defaults() -> tuple[bool, bool]:
     )
 
 
+@dataclass(frozen=True)
+class ConfirmedOfficialTerms:
+    """Official terms one segment's locking confirmed, split by anchor value.
+
+    ``context_sensitive`` pairs are the ones later segments cannot re-lock
+    reliably -- single-character sources and single-character name mentions --
+    so the document anchor carries them. ``routine_surfaces`` are the source
+    surfaces of routine multi-character official terms this segment locks or
+    references: the dictionary re-locks them in every later segment they
+    appear in, so an anchor entry naming one is redundant at best and an
+    earlier mistranslation at worst. They are excluded from the anchor, never
+    carried into it.
+    """
+
+    context_sensitive: tuple[tuple[str, str], ...] = ()
+    routine_surfaces: tuple[str, ...] = ()
+
+
 class SentenceTranslator:
     def __init__(
         self,
@@ -928,27 +946,41 @@ class SentenceTranslator:
     def confirmed_official_renderings(
         self, text: str, translated: str, *, to_chinese: bool
     ) -> tuple[tuple[str, str], ...]:
-        """Official (source, target) pairs this segment's locking actually used.
+        """Context-sensitive official (source, target) pairs this segment used.
 
         Locks and references are recomputed with the same preparation and
         locking options as the model path, then kept only when the source
         surface occurs in the prepared source and the target surface occurs
-        in the finished translation. Every confirmed pair is returned, not
-        just the context-sensitive ones: an official pair also settles a
-        conflict with an earlier auto harvest, which the anchor's first-wins
-        rule would otherwise keep forever even after the dictionary confirms
-        the correct target.
+        in the finished translation. Only context-sensitive official pairs
+        are returned -- single-character sources and single-character name
+        mentions -- because routine multi-character terms are re-locked or
+        re-referenced by the dictionary in every later segment anyway and
+        must not crowd the six-slot anchor budget ahead of a fragile pair
+        like ``心 -> Hsin``. :meth:`confirmed_official_terms` returns the
+        routine surfaces too, in the same single locking pass. First pair per
+        source wins.
+        """
+        return self.confirmed_official_terms(
+            text, translated, to_chinese=to_chinese
+        ).context_sensitive
 
-        Context-sensitive pairs come first -- single-character sources and
-        single-character name mentions -- because they are the pairs later
-        segments cannot re-lock reliably and the anchor's six-pair budget must
-        not lose them to a routine multi-character term. Routine multi-character
-        terms are re-locked or re-referenced by the dictionary in every later
-        segment anyway. First pair per source wins.
+    def confirmed_official_terms(
+        self, text: str, translated: str, *, to_chinese: bool
+    ) -> ConfirmedOfficialTerms:
+        """Official terms the segment confirmed, from one locking pass.
+
+        Same preparation, locking options and both-sides requirement as
+        :meth:`confirmed_official_renderings` for ``context_sensitive``.
+        Routine multi-character official terms contribute their source
+        surface to ``routine_surfaces`` whenever the segment carries that
+        surface -- whether or not the model rendered the official target --
+        because a caller drops them from a document anchor instead of
+        spending its slots on terms the dictionary re-locks anyway. First
+        surface or pair per source wins in both channels.
         """
         prepared = self.prepare_text(text)
         if not prepared or not translated:
-            return ()
+            return ConfirmedOfficialTerms()
         locked = self._lock_terms_with_references(
             prepared,
             to_chinese=to_chinese,
@@ -956,23 +988,21 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
         )
         sensitive_pairs: list[tuple[str, str]] = []
-        routine_pairs: list[tuple[str, str]] = []
+        routine_surfaces: list[str] = []
         seen: set[str] = set()
+        seen_routine: set[str] = set()
 
         def keep(source: str, target: str, *, sensitive: bool) -> None:
-            if (
-                source
-                and target
-                and source != target
-                and source in prepared
-                and target in translated
-            ):
-                key = source.casefold()
-                if key not in seen:
+            if not source or not target or source == target or source not in prepared:
+                return
+            key = source.casefold()
+            if sensitive:
+                if target in translated and key not in seen:
                     seen.add(key)
-                    (sensitive_pairs if sensitive else routine_pairs).append(
-                        (source, target)
-                    )
+                    sensitive_pairs.append((source, target))
+            elif key not in seen_routine:
+                seen_routine.add(key)
+                routine_surfaces.append(source)
 
         for _placeholder, zh, en in locked.locks:
             if to_chinese:
@@ -990,7 +1020,10 @@ class SentenceTranslator:
                 keep(reference.en, reference.zh, sensitive=len(reference.en) == 1)
             else:
                 keep(reference.zh, reference.en, sensitive=len(reference.zh) == 1)
-        return tuple(sensitive_pairs) + tuple(routine_pairs)
+        return ConfirmedOfficialTerms(
+            context_sensitive=tuple(sensitive_pairs),
+            routine_surfaces=tuple(routine_surfaces),
+        )
 
     def _lock_terms(
         self,

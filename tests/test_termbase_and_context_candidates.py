@@ -28,6 +28,8 @@ from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.termbase import (
     MAX_USER_GLOSSARY_REFERENCES,
     UserGlossaryReference,
+    collides_with_official,
+    official_collision_keys,
     select_prompt_references,
 )
 from wuwaterm.translation_plan import (
@@ -129,6 +131,29 @@ def test_official_precedence_rules_and_render_gate():
     padded = _ref("  今汐  ", "Jinxi")
     assert select_prompt_references(_glossary(padded), direction="en", official_surfaces=("今汐",)) == ()
     assert ZH_EN_GLOSSARY not in _prompt(_plan("  今汐  ", context=TranslationContext(user_glossary_references=_glossary(padded)), references=(official,)))
+
+
+@pytest.mark.parametrize(
+    ("surface", "official"),
+    [
+        ("Yinlins", "Yinlin"),
+        ("Forte  Circuit", "Forte Circuit"),
+        ("yinlin", "Yinlin"),
+    ],
+)
+def test_official_collision_keys_cover_plurals_and_whitespace(surface, official):
+    keys = official_collision_keys((official,))
+    assert collides_with_official(surface, keys)
+    # The same term in the other direction: an official plural claims its
+    # singular too.
+    assert collides_with_official(official, official_collision_keys((surface,)))
+
+
+def test_official_collision_keys_stay_exact_without_a_plural_rule():
+    keys = official_collision_keys(("今汐",))
+    assert collides_with_official(" 今汐 ", keys)
+    assert not collides_with_official("今汐s", keys)
+    assert not collides_with_official("Yin", official_collision_keys(("Yinlin",)))
 
     glossary20 = _glossary(*_refs(*((f"词条{i}", f"term {i}", "") for i in range(20))))
     ctx = TranslationContext(
@@ -428,12 +453,19 @@ def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
         "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
         to_chinese=False,
     )
-    # Context-sensitive pairs come first: they are the ones later segments
-    # cannot re-lock, so the anchor budget must not lose them.
-    assert got[0] == ("心", "Hsin")
-    # Multi-character official terms are confirmed too: an official pair
-    # settles an earlier auto harvest, which first-wins would otherwise keep.
-    assert ("今汐", "Jinhsi") in got
+    # Context-sensitive pairs are the ones later segments cannot re-lock; the
+    # anchor carries them.
+    assert ("心", "Hsin") in got
+    # Routine multi-character terms are re-locked by the dictionary in every
+    # segment; they must not occupy the six-slot anchor budget.
+    assert ("今汐", "Jinhsi") not in got
+    terms = translator.confirmed_official_terms(
+        "心大人来了。\n\n心加入了队伍，今汐也在。",
+        "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
+        to_chinese=False,
+    )
+    assert terms.context_sensitive[0] == ("心", "Hsin")
+    assert "今汐" in terms.routine_surfaces and "心" not in terms.routine_surfaces
     assert translator.confirmed_official_renderings("心大人来了。", "She has come.", to_chinese=False) == ()
 
 
