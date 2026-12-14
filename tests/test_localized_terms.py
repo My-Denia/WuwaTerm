@@ -619,3 +619,33 @@ def test_build_manifest_admits_a_schema_2_database_only_when_asked(tmp_path):
     payload = build_manifest(**kwargs, allow_legacy_schema=True)
 
     assert payload["database"]["provenance"]["schema_version"] == "2"
+
+
+def test_review_basis_is_independent_of_the_storage_schema(tmp_path, localized_db):
+    """Schema 3 must not move the review identity a manuscript is keyed on.
+
+    The review report carries the served dictionary's `schema_version`, so that
+    one string changes. `dictionary.revision` (the SHA-256 of the term rows),
+    both submitted-side revisions and the resolution context built from them
+    must not: a saved review basis has to stay valid across the schema upgrade.
+    """
+    from wuwaterm.application import review_pair
+
+    source = "今汐、椿姐、守岸人一起出发。"
+    target = "Jinhsi, Camellya and the Shorekeeper set out."
+    schema_3 = review_pair(
+        TermService(localized_db), source, target, "en", review_version="review-v2"
+    )
+    legacy = tmp_path / "legacy-review.db"
+    legacy.write_bytes(localized_db.read_bytes())
+    with sqlite3.connect(legacy) as conn:
+        conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+    schema_2 = review_pair(
+        TermService(legacy), source, target, "en", review_version="review-v2"
+    )
+
+    assert schema_3.dictionary.schema_version == SCHEMA_VERSION
+    assert schema_2.dictionary.schema_version == "2"
+    assert schema_3.dictionary.revision == schema_2.dictionary.revision
+    assert schema_3.source_revision == schema_2.source_revision
+    assert schema_3.target_revision == schema_2.target_revision
