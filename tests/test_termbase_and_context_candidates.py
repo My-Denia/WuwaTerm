@@ -17,6 +17,7 @@ from wuwaterm.document_anchor import (
     MAX_DOCUMENT_ANCHOR_ENTITIES,
     MAX_DOCUMENT_ANCHOR_SCALARS,
     DocumentAnchor,
+    EstablishedRendering,
     bounded_anchor_fields,
     build_document_anchor,
     extract_document_anchor,
@@ -401,8 +402,12 @@ def test_established_renderings_annotated_bracket_connectors():
 def test_extract_document_anchor_carries_established_renderings():
     segments = ["# 声骸指南\n\n开场提到心。", "心再次出现，心行动。", "第三段内容在这里。"]
     carried = extract_document_anchor(segments, 2, established_renderings=(("心", "Hsin"),))
-    assert carried.established_renderings == (("心", "Hsin"),)
-    assert carried.as_prompt_dict()["established_renderings"] == [{"source": "心", "target": "Hsin"}]
+    # A bare pair stays valid input and means what it always meant: earlier
+    # model output, so its authority is ``auto``.
+    assert carried.established_renderings == (EstablishedRendering("心", "Hsin"),)
+    assert carried.as_prompt_dict()["established_renderings"] == [
+        {"source": "心", "target": "Hsin", "authority": "auto"}
+    ]
     assert extract_document_anchor(segments, 2).established_renderings == ()
 
 

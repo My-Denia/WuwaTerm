@@ -15,8 +15,10 @@ from tests.conftest import get, post
 from tests.test_api import bearer, build_settings, call, disable_llm, issue_device, run
 from wuwaterm import data_source
 from wuwaterm.application import (
+    CAPABILITY_LONG_DOC_LEDGER,
     CAPABILITY_USER_MEMORY_CONTEXT,
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
+    MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES,
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_SCALARS,
     MAX_MEMORY_REFERENCE_SIDE_SCALARS,
@@ -39,6 +41,9 @@ from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_preparation import TermReference
 from wuwaterm.translation_plan import (
     DEFAULT_PROMPT_TEMPLATES,
+    DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER,
+    DOCUMENT_ANCHOR_ENTITY_PROFILES_INSTRUCTION,
+    DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER,
     MEMORY_REFERENCE_HEADER,
     MEMORY_REFERENCE_INSTRUCTION,
     UNTRUSTED_SOURCE_INSTRUCTION,
@@ -154,7 +159,11 @@ def test_user_glossary_official_collision_stripped_end_to_end(
     assert "Jinhsi" in sys_prompt
     assert USER_GLOSSARY_HEADER in sys_prompt
     assert "main DPS" in sys_prompt
-    assert '"established_renderings": [{"source": "速切", "target": "quick-swap"}]' in sys_prompt
+    # The anchor's renderings render as one graded group, never as a flat list
+    # beside the topic: a bare pair is earlier model output, so `auto`.
+    assert DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER in sys_prompt
+    assert '[{"source": "速切", "target": "quick-swap", "authority": "auto"}]' in sys_prompt
+    assert DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER not in sys_prompt
     assert "__WUWA_TERM_" not in user_prompt  # established_renderings & glossary never lock
 
     pr_items = body["prompt_references"]["items"]
@@ -479,7 +488,9 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
 
     clamped = build_document_anchor(
         topic="t" * 50,
-        established_renderings=tuple((f"s{i}", f"t{i}") for i in range(10)),
+        established_renderings=tuple(
+            (f"s{i}", f"t{i}") for i in range(MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS + 4)
+        ),
     )
     assert len(clamped.established_renderings) == MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
     assert clamped.scalar_count <= MAX_DOCUMENT_ANCHOR_SCALARS
@@ -589,7 +600,46 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
                     ]
                 }
             },
-            id="more-than-6-established-renderings",
+            id="more-established-renderings-than-the-cap",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "section_path": ["a", "b", "c", "d"],
+                }
+            },
+            id="section-path-too-many-levels",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "section_path": ["标" * 60, "题" * 61],
+                }
+            },
+            id="section-path-exceeds-120-scalars",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "entity_profiles": [
+                        {
+                            "name": f"角色{i}",
+                            "rendering": "Name" * 5,
+                            "address": "a" * 20,
+                        }
+                        for i in range(MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES)
+                    ]
+                }
+            },
+            id="entity-profiles-exceed-180-scalars",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "entity_profiles": [{"name": "角色", "pronoun": "xe"}],
+                }
+            },
+            id="entity-profile-pronoun-not-in-the-enum",
         ),
         pytest.param(
             {
@@ -607,12 +657,12 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
                     "topic": "a" * 120,
                     "section_heading": "b" * 120,
                     "established_renderings": [
-                        {"source": "s" * 50, "target": "t" * 50},
-                        {"source": "u" * 41, "target": "v" * 40},
+                        {"source": "s" * 40, "target": "t" * 40}
+                        for _ in range(MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS)
                     ],
                 }
             },
-            id="document-anchor-total-exceeds-420",
+            id="document-anchor-total-exceeds-720",
         ),
         pytest.param(
             {
@@ -649,16 +699,88 @@ def test_http_translation_context_wire_validation(
     assert resp.json()["error"]["code"] == "invalid_request"
 
 
+def test_long_doc_ledger_fields_reach_the_prompt_end_to_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Wire `long-doc-ledger-v1` fields map to the anchor and the prompt.
+
+    One request exercises all three additions at once, because the failure mode
+    this guards is a field that validates on the wire and then silently never
+    reaches a prompt: a breadcrumb that stays a flat heading, a confirmed
+    rendering listed as a tentative one, or a pronoun that never renders.
+    """
+    db_path = make_terms_db(tmp_path / "terms.db", TERMS_RECORDS)
+    _configure_llm(monkeypatch)
+    seen_prompts: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_prompts.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Suoming waits."}}]}
+        )
+
+    app, token = _build_api_app(tmp_path, db_path, handler)
+    resp = post(
+        app,
+        "/v1/translations",
+        {
+            "text": "锁暝在等。",
+            "to": "en",
+            "context": {
+                "document_anchor": {
+                    "topic": "潮汐之下",
+                    "section_path": ["第三章 潮汐之下", "二、黑海岸会面"],
+                    "active_entities": ["锁暝"],
+                    "established_renderings": [
+                        {"source": "洛宁", "target": "Luoning"},
+                        {"source": "锁暝", "target": "Suoming", "authority": "human"},
+                    ],
+                    "entity_profiles": [
+                        {
+                            "name": "锁暝",
+                            "rendering": "Suoming",
+                            "pronoun": "she",
+                            "address": "师姐",
+                        }
+                    ],
+                }
+            },
+        },
+        token=token,
+    )
+    assert resp.status_code == 200, resp.text
+    system_prompt = seen_prompts[0]["messages"][0]["content"]
+    assert '"section_path": ["第三章 潮汐之下", "二、黑海岸会面"]' in system_prompt
+    # The leaf of the breadcrumb is the heading; rendering both spends the base
+    # budget twice on one place in the document.
+    assert "section_heading" not in system_prompt
+    confirmed_line = system_prompt.split(
+        DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER, 1
+    )[1].split("\n", 1)[0]
+    assert '"source": "锁暝"' in confirmed_line
+    assert "Luoning" not in confirmed_line
+    tentative_line = system_prompt.split(
+        DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER, 1
+    )[1].split("\n", 1)[0]
+    assert "Luoning" in tentative_line
+    assert DOCUMENT_ANCHOR_ENTITY_PROFILES_INSTRUCTION in system_prompt
+    assert '"pronoun": "she"' in system_prompt
+    assert '"address": "师姐"' in system_prompt
+
+
 def test_capabilities_advertises_user_memory_context_v1_when_llm_configured(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     db_path = make_terms_db(tmp_path / "terms.db", TERMS_RECORDS)
     disable_llm(monkeypatch)
     assert CAPABILITY_USER_MEMORY_CONTEXT == "user-memory-context-v1"
+    assert CAPABILITY_LONG_DOC_LEDGER == "long-doc-ledger-v1"
     assert CAPABILITY_USER_MEMORY_CONTEXT not in service_capabilities()
+    assert CAPABILITY_LONG_DOC_LEDGER not in service_capabilities()
 
     _configure_llm(monkeypatch)
     assert CAPABILITY_USER_MEMORY_CONTEXT in service_capabilities()
+    assert CAPABILITY_LONG_DOC_LEDGER in service_capabilities()
 
     app, token = _build_api_app(
         tmp_path, db_path, lambda _req: httpx.Response(200, json={})
@@ -666,12 +788,14 @@ def test_capabilities_advertises_user_memory_context_v1_when_llm_configured(
     resp = get(app, "/v1/capabilities", token=token)
     assert resp.status_code == 200
     assert CAPABILITY_USER_MEMORY_CONTEXT in resp.json()["capabilities"]
+    assert CAPABILITY_LONG_DOC_LEDGER in resp.json()["capabilities"]
 
     openapi = app.openapi()
     cap_enum = openapi["components"]["schemas"]["CapabilitiesResponseBody"][
         "properties"
     ]["capabilities"]["items"]["enum"]
     assert CAPABILITY_USER_MEMORY_CONTEXT in cap_enum
+    assert CAPABILITY_LONG_DOC_LEDGER in cap_enum
     pr_kind_enum = openapi["components"]["schemas"]["PromptReferenceItemBody"][
         "properties"
     ]["kind"]["enum"]
@@ -679,7 +803,13 @@ def test_capabilities_advertises_user_memory_context_v1_when_llm_configured(
     assert "memory_reference" in pr_kind_enum
     anchor_props = openapi["components"]["schemas"]["DocumentAnchorBody"]["properties"]
     assert anchor_props["active_entities"]["items"]["maxLength"] == 60
-    assert "420" in anchor_props["active_entities"]["description"]
+    assert "720" in anchor_props["active_entities"]["description"]
+    assert anchor_props["section_path"]["maxItems"] == 3
+    assert anchor_props["entity_profiles"]["maxItems"] == 6
+    authority_enum = openapi["components"]["schemas"][
+        "DocumentAnchorRenderingBody"
+    ]["properties"]["authority"]["enum"]
+    assert sorted(authority_enum) == ["auto", "human"]
 
 
 # --------------------------------------------------------------------------

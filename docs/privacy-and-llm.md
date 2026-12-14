@@ -95,10 +95,14 @@ Three further members ride the same opt-in `context` as
 bounded, and read-only prompt background for that one request:
 
 - `document_anchor`: document topic (at most 120 scalars), active section
-  heading (at most 120) and at most 8 active entities (at most 60 scalars
-  each), together at most 280 scalars; plus at most 6 established
-  (source, target) renderings from earlier segments (at most 60 scalars per
-  side), for a 420-scalar total. It never locks a term.
+  heading (at most 120) or a three-level heading breadcrumb (at most 120 in
+  total), and at most 8 active entities (at most 60 scalars each), together at
+  most 280 scalars; plus at most 12 established (source, target) renderings
+  from earlier segments (at most 60 scalars per side, one per source, each
+  marked `human` or `auto`), and at most 6 character profiles (name,
+  rendering, pronoun, form of address; at most 180 scalars between them), for
+  a 720-scalar total. It never locks a term, and a profile's rendering loses
+  to an official term like any other rendering does.
 - `user_glossary_references`: at most 16 entries from a client-local
   termbase, each an `id` (at most 64 scalars), a source (at most 120
   scalars), a target (at most 160), a direction (`en` or `zh`), a kind

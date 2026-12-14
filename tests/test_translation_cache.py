@@ -14,6 +14,9 @@ from wuwaterm.application import (
     KIND_DICTIONARY_FALLBACK,
     KIND_ERROR,
     KIND_LLM,
+    DocumentAnchor,
+    EntityProfile,
+    EstablishedRendering,
     LlmCallBudget,
     ProtectedStructure,
     ProtectedTranslationJob,
@@ -471,6 +474,64 @@ def test_cache_key_dimensions_and_privacy_invariants(
         )
         != base_key
     )
+
+
+def test_cache_key_separates_long_doc_ledger_anchor_fields(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A breadcrumb, an authority and a character card each change the key.
+
+    The anchor enters the key through its dataclass shape, so a field that is
+    not part of that shape would silently share a cache entry between two
+    requests whose prompts differ. The two rendering variants differ only in
+    `authority`, which is the narrowest case of that risk.
+    """
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    source = "锁暝在等。"
+    prepared = translator.prepare_text(source)
+
+    def key(anchor: DocumentAnchor) -> str:
+        return build_translation_cache_key(
+            translator,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=TranslationContext(document_anchor=anchor),
+        )
+
+    path = ("第三章 潮汐之下", "二、黑海岸会面")
+    anchors = [
+        DocumentAnchor(topic="潮汐之下", section_path=path),
+        DocumentAnchor(topic="潮汐之下", section_heading="二、黑海岸会面"),
+        DocumentAnchor(topic="潮汐之下", section_path=path[:1]),
+        DocumentAnchor(
+            topic="潮汐之下",
+            section_path=path,
+            established_renderings=(EstablishedRendering("锁暝", "Suoming"),),
+        ),
+        DocumentAnchor(
+            topic="潮汐之下",
+            section_path=path,
+            established_renderings=(
+                EstablishedRendering("锁暝", "Suoming", "human"),
+            ),
+        ),
+        DocumentAnchor(
+            topic="潮汐之下",
+            section_path=path,
+            entity_profiles=(EntityProfile("锁暝", "Suoming", "she"),),
+        ),
+    ]
+    keys = [key(anchor) for anchor in anchors]
+    assert len(set(keys)) == len(keys)
+    # The same context hashes the same twice. Anchor identity is deterministic.
+    assert key(anchors[0]) == keys[0]
 
 
 def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(

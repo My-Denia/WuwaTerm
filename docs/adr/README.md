@@ -31,5 +31,6 @@ records are intentionally absent.
 | [0023](0023-local-translation-memory.md) | Local sentence translation memory (`wuwaterm-tm-v1`) and incremental re-translation | Partially implemented (Windows SQLite TM, Public Web in-memory import/export, three-state freshness, trusted reuse, incremental skip, Core `GET /v1/dictionary`, and self-hosted Web `tm.sqlite3` merged on respective `main` branches; awaiting next release) |
 | [0024](0024-diagnose-then-repair-targeted-review.md) | Diagnose-then-repair layered review with targeted second-pass verification | Proposed (Layer 1 accepted under 0022; candidate reader, opt-in hint gate and the deterministic `targeted-review-v1` / `targeted-repair-v1` endpoints implemented; `My-Denia/WuwaTerm-Windows` and `My-Denia/WuwaTerm-Web` now call them) |
 | [0025](0025-knowledge-evidence-and-prompt-references.md) | Knowledge query evidence and prompt references | Accepted (query evidence on `POST /v1/knowledge/query` and opt-in `prompt-references-v1` on `POST /v1/translations`) |
+| [0026](0026-long-document-ledger-anchor.md) | Long-document anchor: heading breadcrumb, graded renderings, character profiles (`long-doc-ledger-v1`) | Accepted (wire contract and Core engine; client ledger is separate work) |
 
 Maintainer map: [Architecture](../architecture.md).

@@ -22,12 +22,18 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wuwaterm.application import (
+    ENTITY_PROFILE_PRONOUNS,
     KNOWLEDGE_RETRIEVAL_MODES,
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES,
+    MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS,
+    MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES,
     MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
+    MAX_DOCUMENT_ANCHOR_PATH_LEVELS,
+    MAX_DOCUMENT_ANCHOR_PATH_SCALARS,
+    MAX_DOCUMENT_ANCHOR_PROFILE_ADDRESS_SCALARS,
     MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
     MAX_DOCUMENT_ANCHOR_SCALARS,
     MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
@@ -41,6 +47,7 @@ from wuwaterm.application import (
     MEMORY_REFERENCE_MATCH_KINDS,
     PROTECTED_MAX_STRUCTURES,
     PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
+    RENDERING_AUTHORITIES,
     SEMANTIC_CATEGORIES,
     SEMANTIC_CONFIDENCES,
     SEMANTIC_EXPLAIN_LANGUAGES,
@@ -73,6 +80,8 @@ from wuwaterm.application import (
     ContextBefore,
     DocumentAnchor,
     DomainKnowledgeQueryResult,
+    EntityProfile,
+    EstablishedRendering,
     project_knowledge_query_result,
     KnowledgeDecisionReason,
     MemoryReference,
@@ -660,6 +669,7 @@ CapabilityName = Literal[
     "dictionary-identity-v1",
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
+    "long-doc-ledger-v1",
     "long-text-translation-v1",
     "prompt-references-v1",
     "protected-translation-v1",
@@ -812,6 +822,14 @@ class DocumentAnchorRenderingBody(BaseModel):
         max_length=MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
         description="Established target rendering (read-only consistency hint).",
     )
+    authority: Literal[RENDERING_AUTHORITIES] = Field(  # type: ignore[valid-type]
+        default="auto",
+        description=(
+            "Who stands behind this rendering: `human` for one a translator "
+            "confirmed, `auto` for one earlier model output established (the "
+            "default, and what every pair sent before this field meant)."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_fields(self) -> "DocumentAnchorRenderingBody":
@@ -826,12 +844,58 @@ class DocumentAnchorRenderingBody(BaseModel):
         return self
 
 
+class DocumentAnchorEntityProfileBody(BaseModel):
+    """One character's rendering, pronoun and form of address (long-doc-ledger-v1)."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(
+        min_length=1,
+        max_length=MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
+        description="Source-language name of the character (1..60 scalars).",
+    )
+    rendering: str = Field(
+        default="",
+        max_length=MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
+        description=(
+            "Target-language rendering the manuscript uses (0..60 scalars). "
+            "Dropped from the prompt when an official term owns the surface; "
+            "the pronoun and the address still render."
+        ),
+    )
+    pronoun: Literal[ENTITY_PROFILE_PRONOUNS] = Field(  # type: ignore[valid-type]
+        default="",
+        description=(
+            "Pronoun the manuscript uses for this character: `he`, `she`, "
+            "`it`, `they`, or the empty string for not stated."
+        ),
+    )
+    address: str = Field(
+        default="",
+        max_length=MAX_DOCUMENT_ANCHOR_PROFILE_ADDRESS_SCALARS,
+        description="Form-of-address or honorific hint (0..24 scalars).",
+    )
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "DocumentAnchorEntityProfileBody":
+        for field_name in ("name", "rendering", "address"):
+            value = getattr(self, field_name)
+            if _has_isolated_surrogate(value) or _has_control_nul(value):
+                raise ValueError(
+                    f"entity_profiles {field_name} contains an isolated surrogate or NUL"
+                )
+        if not self.name.strip():
+            raise ValueError("entity_profiles name must not be blank")
+        return self
+
+
 class DocumentAnchorBody(BaseModel):
     """Bounded read-only document background for one request (ADR 0021).
 
-    Base budget: ``topic`` + ``section_heading`` + ``active_entities`` <= 280
-    Unicode scalars. Total budget including ``established_renderings`` <= 420
-    Unicode scalars.
+    Base budget: ``topic`` + ``section_heading`` (or ``section_path``) +
+    ``active_entities`` <= 280 Unicode scalars. Total budget including
+    ``established_renderings`` and ``entity_profiles`` <= 720 Unicode scalars.
+    A body without the ``long-doc-ledger-v1`` fields is byte-identical to the
+    one this model accepted before them.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -840,7 +904,7 @@ class DocumentAnchorBody(BaseModel):
         max_length=MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
         description=(
             "Document title or topic (0..120 Unicode scalars; shares the 280-scalar "
-            "base anchor budget with section_heading and active_entities)."
+            "base anchor budget with section_heading, section_path and active_entities)."
         ),
     )
     section_heading: str = Field(
@@ -848,7 +912,20 @@ class DocumentAnchorBody(BaseModel):
         max_length=MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
         description=(
             "Active Markdown section heading (0..120 Unicode scalars; shares the "
-            "280-scalar base anchor budget with topic and active_entities)."
+            "280-scalar base anchor budget with topic, section_path and "
+            "active_entities). Ignored for rendering when `section_path` is set."
+        ),
+    )
+    section_path: list[
+        Annotated[str, Field(max_length=MAX_DOCUMENT_ANCHOR_HEADING_SCALARS)]
+    ] = Field(
+        default_factory=list,
+        max_length=MAX_DOCUMENT_ANCHOR_PATH_LEVELS,
+        description=(
+            "long-doc-ledger-v1, optional. Heading breadcrumb from the top of the "
+            "document down to this segment (at most 3 levels, 120 scalars in "
+            "total, within the 280-scalar base anchor budget). Replaces "
+            "`section_heading` when set; omitted keeps the pre-ledger behaviour."
         ),
     )
     active_entities: list[
@@ -858,8 +935,8 @@ class DocumentAnchorBody(BaseModel):
         max_length=MAX_DOCUMENT_ANCHOR_ENTITIES,
         description=(
             "Recently active entity mentions (at most 8 items, each <= 60 scalars; "
-            "shares the 280-scalar base anchor budget with topic and section_heading, "
-            "within the 420-scalar total anchor budget)."
+            "shares the 280-scalar base anchor budget with topic, section_heading "
+            "and section_path, within the 720-scalar total anchor budget)."
         ),
     )
     established_renderings: list[DocumentAnchorRenderingBody] = Field(
@@ -867,14 +944,32 @@ class DocumentAnchorBody(BaseModel):
         max_length=MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
         description=(
             "Optional read-only established (source, target) renderings from earlier "
-            "segments (at most 6 pairs, each side <= 60 scalars; shares the 420-scalar "
-            "total anchor budget; never creates term locks)."
+            "segments (at most 12 pairs, each side <= 60 scalars, one per source; "
+            "shares the 720-scalar total anchor budget; never creates term locks). "
+            "Send only the pairs this segment or the one before it needs."
+        ),
+    )
+    entity_profiles: list[DocumentAnchorEntityProfileBody] = Field(
+        default_factory=list,
+        max_length=MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES,
+        description=(
+            "long-doc-ledger-v1, optional. Character cards (at most 6 items, 180 "
+            "scalars in total) carrying a name, a rendering, a pronoun and a form "
+            "of address. Background for pronoun and address consistency only; "
+            "never a term lock, and an official term always wins."
         ),
     )
 
     @model_validator(mode="after")
     def validate_bounds(self) -> "DocumentAnchorBody":
-        for value in (self.topic, self.section_heading, *self.active_entities):
+        for value in (
+            self.topic,
+            self.section_heading,
+            *self.section_path,
+            *self.active_entities,
+            *(item.rendering for item in self.entity_profiles),
+            *(item.address for item in self.entity_profiles),
+        ):
             if _has_isolated_surrogate(value) or _has_control_nul(value):
                 raise ValueError("document_anchor contains an isolated surrogate or NUL")
         if any(
@@ -884,19 +979,42 @@ class DocumentAnchorBody(BaseModel):
             raise ValueError(
                 f"document_anchor entity exceeds {MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS} scalars"
             )
+        if any(not level.strip() for level in self.section_path):
+            raise ValueError("document_anchor section_path levels must not be blank")
+        if sum(len(level) for level in self.section_path) > (
+            MAX_DOCUMENT_ANCHOR_PATH_SCALARS
+        ):
+            raise ValueError(
+                "document_anchor section_path exceeds "
+                f"{MAX_DOCUMENT_ANCHOR_PATH_SCALARS} scalars in total"
+            )
         base_scalars = (
             len(self.topic)
             + len(self.section_heading)
+            + sum(len(level) for level in self.section_path)
             + sum(len(entity) for entity in self.active_entities)
         )
         if base_scalars > MAX_DOCUMENT_ANCHOR_BASE_SCALARS:
             raise ValueError(
-                "document_anchor topic, section_heading, and active_entities exceed "
-                f"{MAX_DOCUMENT_ANCHOR_BASE_SCALARS} scalars in total"
+                "document_anchor topic, section_heading, section_path, and "
+                f"active_entities exceed {MAX_DOCUMENT_ANCHOR_BASE_SCALARS} scalars in total"
             )
-        total_scalars = base_scalars + sum(
-            len(pair.source) + len(pair.target)
-            for pair in self.established_renderings
+        profile_scalars = sum(
+            len(item.name) + len(item.rendering) + len(item.pronoun) + len(item.address)
+            for item in self.entity_profiles
+        )
+        if profile_scalars > MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS:
+            raise ValueError(
+                "document_anchor entity_profiles exceed "
+                f"{MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS} scalars in total"
+            )
+        total_scalars = (
+            base_scalars
+            + profile_scalars
+            + sum(
+                len(pair.source) + len(pair.target)
+                for pair in self.established_renderings
+            )
         )
         if total_scalars > MAX_DOCUMENT_ANCHOR_SCALARS:
             raise ValueError(
@@ -968,7 +1086,8 @@ class TranslationContextBody(BaseModel):
         default=None,
         description=(
             "user-memory-context-v1, opt-in. Bounded read-only document background "
-            "(topic, section heading, active entities, optional established renderings)."
+            "(topic, section heading or breadcrumb, active entities, optional "
+            "established renderings and character profiles)."
         ),
     )
     memory_references: list[MemoryReferenceBody] = Field(
@@ -1033,8 +1152,22 @@ def _translation_context(body: TranslationContextBody | None) -> TranslationCont
             section_heading=body.document_anchor.section_heading,
             active_entities=tuple(body.document_anchor.active_entities),
             established_renderings=tuple(
-                (pair.source, pair.target)
+                EstablishedRendering(
+                    source=pair.source,
+                    target=pair.target,
+                    authority=pair.authority,
+                )
                 for pair in body.document_anchor.established_renderings
+            ),
+            section_path=tuple(body.document_anchor.section_path),
+            entity_profiles=tuple(
+                EntityProfile(
+                    name=profile.name,
+                    rendering=profile.rendering,
+                    pronoun=profile.pronoun,
+                    address=profile.address,
+                )
+                for profile in body.document_anchor.entity_profiles
             ),
         )
     )

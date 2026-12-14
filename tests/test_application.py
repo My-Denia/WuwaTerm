@@ -33,8 +33,10 @@ from wuwaterm.application import (
     KIND_FUZZY,
     KIND_LLM,
     KIND_NOOP,
+    MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     TRANSLATION_ERROR_CODES,
     DictionaryIdentity,
+    EstablishedRendering,
     MarkupTranslation,
     ServiceMetadata,
     SlidingWindowRateLimiter,
@@ -334,8 +336,8 @@ def test_long_text_carries_established_renderings_across_segments():
     assert seen_anchors[0] is None
     for anchor in seen_anchors[1:]:
         renderings = anchor.established_renderings  # type: ignore[attr-defined]
-        assert renderings[0] == ("心", "Hsin")
-        assert len(renderings) <= 6
+        assert renderings[0] == EstablishedRendering("心", "Hsin")
+        assert len(renderings) <= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
 
 
 def test_segment_register_inherits_only_weak_segments():
@@ -354,10 +356,16 @@ def test_segment_register_inherits_only_weak_segments():
 def test_official_pair_replaces_an_earlier_auto_harvest():
     import wuwaterm.application as app_mod
 
-    accumulated = [("洛宁", "Loning"), ("心", "Hsin")]
+    accumulated = [
+        EstablishedRendering("洛宁", "Loning"),
+        EstablishedRendering("心", "Hsin"),
+    ]
     assert app_mod._prefer_official_renderings(
         accumulated, [("洛宁", "Luoning")]
-    ) == [("洛宁", "Luoning"), ("心", "Hsin")]
+    ) == [
+        EstablishedRendering("洛宁", "Luoning"),
+        EstablishedRendering("心", "Hsin"),
+    ]
     # No confirmed official pair for a source: the harvest is untouched.
     assert app_mod._prefer_official_renderings(accumulated, []) == accumulated
     assert app_mod._prefer_official_renderings(
@@ -433,15 +441,15 @@ def test_routine_official_surfaces_never_take_anchor_slots():
     # and squeeze the non-official name out, and one of them was harvested
     # from a first-pass wrong target.
     first = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
-    assert ("今汐", "Jinxi") in first
-    assert ("洛宁", "Loning") not in first
+    assert EstablishedRendering("今汐", "Jinxi") in first
+    assert EstablishedRendering("洛宁", "Loning") not in first
     # After it: the routine surfaces are cleared from the carried renderings,
     # so the non-official name and the sensitive official pair keep the slots.
     second = seen_anchors[2].established_renderings  # type: ignore[attr-defined]
-    assert ("今汐", "Jinxi") not in second
-    assert ("洛宁", "Loning") in second
-    assert ("心", "Hsin") in second
-    assert not any(source in six for source, _target in second)
+    assert EstablishedRendering("今汐", "Jinxi") not in second
+    assert EstablishedRendering("洛宁", "Loning") in second
+    assert EstablishedRendering("心", "Hsin") in second
+    assert not any(rendering.source in six for rendering in second)
 
 
 def test_long_text_register_inheritance_wiring():
