@@ -549,6 +549,24 @@ def resolve_translation_repair_defaults() -> tuple[bool, bool]:
     )
 
 
+@dataclass(frozen=True)
+class ConfirmedOfficialTerms:
+    """Official terms one segment's locking confirmed, split by anchor value.
+
+    ``context_sensitive`` pairs are the ones later segments cannot re-lock
+    reliably -- single-character sources and single-character name mentions --
+    so the document anchor carries them. ``routine_surfaces`` are the source
+    surfaces of routine multi-character official terms this segment locks or
+    references: the dictionary re-locks them in every later segment they
+    appear in, so an anchor entry naming one is redundant at best and an
+    earlier mistranslation at worst. They are excluded from the anchor, never
+    carried into it.
+    """
+
+    context_sensitive: tuple[tuple[str, str], ...] = ()
+    routine_surfaces: tuple[str, ...] = ()
+
+
 class SentenceTranslator:
     def __init__(
         self,
@@ -928,7 +946,7 @@ class SentenceTranslator:
     def confirmed_official_renderings(
         self, text: str, translated: str, *, to_chinese: bool
     ) -> tuple[tuple[str, str], ...]:
-        """Official (source, target) pairs this segment's locking actually used.
+        """Context-sensitive official (source, target) pairs this segment used.
 
         Locks and references are recomputed with the same preparation and
         locking options as the model path, then kept only when the source
@@ -938,33 +956,57 @@ class SentenceTranslator:
         mentions -- because routine multi-character terms are re-locked or
         re-referenced by the dictionary in every later segment anyway and
         must not crowd the six-slot anchor budget ahead of a fragile pair
-        like ``心 -> Hsin``. First pair per source wins.
+        like ``心 -> Hsin``. :meth:`confirmed_official_terms` returns the
+        routine surfaces too, in the same single locking pass. First pair per
+        source wins.
+        """
+        return self.confirmed_official_terms(
+            text, translated, to_chinese=to_chinese
+        ).context_sensitive
+
+    def confirmed_official_terms(
+        self, text: str, translated: str, *, to_chinese: bool
+    ) -> ConfirmedOfficialTerms:
+        """Official terms the segment confirmed, from one locking pass.
+
+        Same preparation, locking options and both-sides requirement as
+        :meth:`confirmed_official_renderings` for ``context_sensitive``.
+        Routine multi-character official terms contribute their source
+        surface to ``routine_surfaces`` whenever the segment carries that
+        surface -- whether or not the model rendered the official target --
+        because a caller drops them from a document anchor instead of
+        spending its slots on terms the dictionary re-locks anyway. First
+        surface or pair per source wins in both channels.
         """
         prepared = self.prepare_text(text)
         if not prepared or not translated:
-            return ()
+            return ConfirmedOfficialTerms()
         locked = self._lock_terms_with_references(
             prepared,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
         )
-        pairs: list[tuple[str, str]] = []
+        sensitive_pairs: list[tuple[str, str]] = []
+        routine_surfaces: list[str] = []
         seen: set[str] = set()
+        seen_routine: set[str] = set()
 
         def keep(source: str, target: str, *, sensitive: bool) -> None:
-            if (
-                sensitive
-                and source
-                and target
-                and source != target
-                and source in prepared
-                and target in translated
-            ):
-                key = source.casefold()
-                if key not in seen:
-                    seen.add(key)
-                    pairs.append((source, target))
+            if not source or not target or source == target:
+                return
+            key = source.casefold()
+            if not sensitive:
+                # The dictionary matched the surface in some spelling (case or
+                # spacing may differ from the canonical form), so it is
+                # recorded as is; the collision key normalizes later.
+                if key not in seen_routine:
+                    seen_routine.add(key)
+                    routine_surfaces.append(source)
+                return
+            if source in prepared and target in translated and key not in seen:
+                seen.add(key)
+                sensitive_pairs.append((source, target))
 
         for _placeholder, zh, en in locked.locks:
             if to_chinese:
@@ -982,7 +1024,10 @@ class SentenceTranslator:
                 keep(reference.en, reference.zh, sensitive=len(reference.en) == 1)
             else:
                 keep(reference.zh, reference.en, sensitive=len(reference.zh) == 1)
-        return tuple(pairs)
+        return ConfirmedOfficialTerms(
+            context_sensitive=tuple(sensitive_pairs),
+            routine_surfaces=tuple(routine_surfaces),
+        )
 
     def _lock_terms(
         self,

@@ -5,6 +5,25 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Long documents keep one dominant register. `detect_document_register`
+  aggregates one vote per segment (with `general` abstaining) and the
+  long-text path lets a segment with no strong local signal inherit it, while
+  a segment with its own evidence keeps it. Adjacent segments no longer flip
+  between `general` and `dialogue`/`guide`/`announcement`; a single-segment
+  request is unchanged.
+
+- Established renderings can no longer outrank official terminology. A
+  rendering whose source collides with the segment's official surfaces is
+  stripped before the document-anchor prompt, through the same collision gate
+  user termbase references pass; that gate now also folds whitespace and
+  bounded English plurals (`Forte  Circuit`, `Yinlins`). Routine official
+  surfaces never enter the anchor at all: they are dropped from the carried
+  renderings, while context-sensitive official pairs still correct an
+  earlier harvest that first-wins would have kept. The anchor wording states
+  that established renderings are the manuscript's own non-official wording
+  with the lowest authority. A prompt without established renderings keeps
+  its bytes.
+
 - The post-verify repair now lists each Layer-1 defect with its span text and
   the kernel's exact excess (`number_unexpected: the number 「5」 appears 1 time
   more in the draft than in the source`) instead of a bare rule id, and keeps
