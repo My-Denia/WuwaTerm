@@ -5,48 +5,60 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- A long manuscript keeps its chapter, not just its last heading. The document
-  anchor accepts `section_path`, a three-level heading breadcrumb inside the
-  same 280-scalar base budget, and the long-text pipeline maintains it from one
-  heading stack fed as segments finish, so a chapter name survives long after
-  `ANCHOR_SEGMENT_WINDOW` has moved past it. A request that sends no breadcrumb
-  renders the previous prompt bytes; a request that carries no `document_anchor`
-  at all keeps its previous cache key too. See
-  [ADR 0026](docs/adr/0026-long-document-ledger-anchor.md).
+## 0.25.0 - 2026-12-14
 
-- Established renderings now say who stands behind them. Each pair carries an
-  optional `authority` (`human` for a rendering a translator confirmed, `auto`
-  for one earlier model output established, which is the default and what every
-  pair sent before this field meant). The prompt lists the two groups apart:
-  confirmed renderings are followed unless the meaning differs, tentative ones
-  are to be verified against context and official terms. One source has one
-  rendering -- a `human` entry replaces an `auto` entry instead of standing
-  beside it -- and the anchor cap rises from 6 to 12 pairs. Old `v0.24.0` request
-  bodies remain valid and keep their meaning: a pair with no authority is
-  `auto`. A prompt that carries no renderings is byte-identical to before.
+- Record the published Core `v0.24.0`, Web `v0.13.0`, Telegram `v0.13.0`
+  and Windows `v0.16.0` releases with their assets, SHA-256 values, image
+  digests, CI runs and production adoption in `contracts/products.json` and
+  the product docs, archive the displaced records, advance the Web, Telegram
+  and Windows contract pins, and align the `deploy/setup.sh` defaults (#520).
 
-- The anchor can carry character profiles: at most 6 entries of `name`,
-  `rendering`, `pronoun` (`he`/`she`/`it`/`they`/unstated) and a form of address,
-  at most 180 scalars between them, so a person keeps their pronoun and their
-  register across chapters. A profile's rendering is stripped when it collides
-  with the segment's official surfaces, through the same gate established
-  renderings and user termbase entries pass; the pronoun and the address stay,
-  and a card left with nothing but a name is dropped instead of rendered. The
-  total anchor budget rises from 420 to 720 scalars, the base budget is
-  unchanged, and the normalized cache key covers every new field.
+- A runtime-only update refuses a `knowledge.db` whose builder identity is
+  stale. The shared identity reader verifies `kb_builder_version` and
+  `kb_feature_fingerprint` against the current builder contract and reports
+  `knowledge_database_builder_drift` with the old and new identity plus the
+  coordinated-rebuild step, instead of admitting a same-revision artifact an
+  older builder produced; the idempotent path keeps that code distinct, and
+  the container KB probe verifies the identity the host admitted so a
+  rollback image still checks the bound artifact. `docs/privacy-and-llm.md`
+  now documents `user-memory-context-v1` exactly (#521).
 
-- `GET /v1/capabilities` lists `long-doc-ledger-v1` when a model is configured,
-  beside `user-memory-context-v1`. Core cannot put a third "auto, corroborated"
-  tier on the wire, so a harvest that recurs across finished segments is
-  recorded as a cap-survival tier instead: when 12 slots must be chosen, a name
-  that recurs beats a one-off guess that is not in this segment.
+- Add the language-agnostic `established-renderings-v1` contract fixture, and
+  extend `scripts/summarize_runtime_metrics.py` with a channel funnel
+  (incoming updates, skips by reason, deliveries, delivery and LLM failures,
+  peak pending) counted from logged stage/reason events. An optional
+  `--channel-samples` JSONL file contributes line and valid-record counts
+  only; sample text and identifiers never reach the output (#522).
+
+- The document anchor keeps lowercase connectors inside annotated Latin
+  names, so `City of Echoes（回音城）` contributes the whole name instead of
+  its tail word, and strips sentence-initial function words before validating
+  a strict Title Case name (#523).
+
+- The post-verify repair now lists each Layer-1 defect with its span text and
+  the kernel's exact excess (`number_unexpected: the number 「5」 appears 1 time
+  more in the draft than in the source`) instead of a bare rule id, and keeps
+  one entry per finding. A retry is accepted only on a strict defect decrease
+  that does not increase any Layer-1 rule's count, so fixing one of two
+  repeated numbers is now a measurable improvement and a worsened retry is
+  still reverted. Repeated term defects of one surface are deduplicated
+  (#524).
+
+- A short English surface that is also the head of a longer official term
+  keeps its own official senses in the prompt: when `Forte` stands alone beside
+  `Forte Circuit = 共鸣回路`, the prompt says
+  `Forte (alone)=共鸣能力 / 共鸣天赋 / 技能` and, for trusted official pairs
+  only, that the longer term applies only as the full phrase. Caller text
+  (knowledge candidates, glossary entries, document-anchor renderings) can
+  trigger the guard but is never echoed; every prompt without the bare word
+  stays byte-identical (#524).
 
 - Long documents keep one dominant register. `detect_document_register`
   aggregates one vote per segment (with `general` abstaining) and the
   long-text path lets a segment with no strong local signal inherit it, while
   a segment with its own evidence keeps it. Adjacent segments no longer flip
   between `general` and `dialogue`/`guide`/`announcement`; a single-segment
-  request is unchanged.
+  request is unchanged (#525).
 
 - Established renderings can no longer outrank official terminology. A
   rendering whose source collides with the segment's official surfaces is
@@ -58,24 +70,65 @@ does not distribute generated game data or generated SQLite databases.
   earlier harvest that first-wins would have kept. The anchor wording states
   that established renderings are the manuscript's own non-official wording
   with the lowest authority. A prompt without established renderings keeps
-  its bytes.
+  its bytes (#525).
 
-- The post-verify repair now lists each Layer-1 defect with its span text and
-  the kernel's exact excess (`number_unexpected: the number 「5」 appears 1 time
-  more in the draft than in the source`) instead of a bare rule id, and keeps
-  one entry per finding. A retry is accepted only on a strict defect decrease
-  that does not increase any Layer-1 rule's count, so fixing one of two
-  repeated numbers is now a measurable improvement and a worsened retry is
-  still reverted. Repeated term defects of one surface are deduplicated.
+- A long manuscript keeps its chapter, not just its last heading. The document
+  anchor accepts `section_path`, a three-level heading breadcrumb inside the
+  same 280-scalar base budget, and the long-text pipeline maintains it from one
+  heading stack fed as segments finish, so a chapter name survives long after
+  `ANCHOR_SEGMENT_WINDOW` has moved past it. A request that sends no breadcrumb
+  renders the previous prompt bytes; a request that carries no `document_anchor`
+  at all keeps its previous cache key too. See
+  [ADR 0026](docs/adr/0026-long-document-ledger-anchor.md) (#526).
 
-- A short English surface that is also the head of a longer official term
-  keeps its own official senses in the prompt: when `Forte` stands alone beside
-  `Forte Circuit = 共鸣回路`, the prompt says
-  `Forte (alone)=共鸣能力 / 共鸣天赋 / 技能` and, for trusted official pairs
-  only, that the longer term applies only as the full phrase. Caller text
-  (knowledge candidates, glossary entries, document-anchor renderings) can
-  trigger the guard but is never echoed; every prompt without the bare word
-  stays byte-identical.
+- Established renderings now say who stands behind them. Each pair carries an
+  optional `authority` (`human` for a rendering a translator confirmed, `auto`
+  for one earlier model output established, which is the default and what every
+  pair sent before this field meant). The prompt lists the two groups apart:
+  confirmed renderings are followed unless the meaning differs, tentative ones
+  are to be verified against context and official terms. One source has one
+  rendering -- a `human` entry replaces an `auto` entry instead of standing
+  beside it -- and the anchor cap rises from 6 to 12 pairs. Old `v0.24.0` request
+  bodies remain valid and keep their meaning: a pair with no authority is
+  `auto`. A prompt that carries no renderings is byte-identical to before
+  (#526).
+
+- The anchor can carry character profiles: at most 6 entries of `name`,
+  `rendering`, `pronoun` (`he`/`she`/`it`/`they`/unstated) and a form of address,
+  at most 180 scalars between them, so a person keeps their pronoun and their
+  register across chapters. A profile's rendering is stripped when it collides
+  with the segment's official surfaces, through the same gate established
+  renderings and user termbase entries pass; the pronoun and the address stay,
+  and a card left with nothing but a name is dropped instead of rendered. The
+  total anchor budget rises from 420 to 720 scalars, the base budget is
+  unchanged, and the normalized cache key covers every new field (#526).
+
+- `GET /v1/capabilities` lists `long-doc-ledger-v1` when a model is configured,
+  beside `user-memory-context-v1`. Core cannot put a third "auto, corroborated"
+  tier on the wire, so a harvest that recurs across finished segments is
+  recorded as a cap-survival tier instead: when 12 slots must be chosen, a name
+  that recurs beats a one-off guess that is not in this segment (#526).
+
+- The stale-builder warning names every drifted field with its actual and
+  expected value. `kb_builder_identity_mismatches` is the single comparison
+  the reader and the warning share, so a changed alias digest or schema is
+  reported as `kb_feature_fingerprint` drift even when `kb_builder_version`
+  still matches, and an equal field is never printed as drift (#527).
+
+### Release Preparation
+
+- Bump the package to `0.25.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps Core's recorded
+  published snapshot at `v0.24.0` until this release is published and its
+  assets and image digests are recorded in a follow-up snapshot PR.
+- Upgrading from `v0.24.0` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`): the pinned game data, the knowledge builder contract
+  (`kb_builder_version` and its feature fingerprint) and the database schema
+  are unchanged, so existing `terms.db` and `knowledge.db` carry over. The
+  `long-doc-ledger-v1` capability and the widened document anchor are
+  additive: a `v0.24.0` request body keeps its meaning and a prompt without
+  the new fields keeps its bytes.
 
 ## 0.24.0 - 2026-12-14
 
