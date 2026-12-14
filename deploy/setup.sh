@@ -34,6 +34,7 @@ telegram_package=
 with_web=0
 web_prefix=
 web_package=
+web_package_backup=
 web_origin=
 with_windows=0
 build_local=0
@@ -1465,6 +1466,66 @@ check_web_variant() {
         || fail "the Web bundle was built for base path ${recorded:-<root>}, but this install uses ${web_prefix:-<root>}; fetch the $variant package that matches"
 }
 
+# Extract an archive beside the installed package instead of over it. The
+# caller validates the candidate through the same bundle_root/
+# check_web_variant path as any other package, and commit_web_package swaps it
+# in only after that passed, so a truncated archive or a bundle built for
+# another prefix leaves the working installation untouched. The archive may
+# itself sit inside state-web/package, which is why nothing there is removed
+# before the extraction succeeded.
+stage_web_archive() {
+    swa_archive=$1
+    swa_staging=$(mktemp -d "$state/.package-staging.XXXXXX") \
+        || fail "could not create a staging directory under $state"
+    # fail exits the script, so this also cleans up every validation failure.
+    trap 'rm -rf "$swa_staging"' EXIT
+    tar -xzf "$swa_archive" -C "$swa_staging" \
+        || fail "could not extract $swa_archive"
+    package_root="$swa_staging"
+    staged_package="$swa_staging"
+}
+
+# Move the validated candidate into place. The previous package is renamed
+# aside and restored if the rename fails; it is kept until the Web process
+# answers (drop_web_package_backup) so a failed start still leaves the old
+# package on disk.
+commit_web_package() {
+    cwp_target="$state/package"
+    cwp_prev="$state/.package-prev.$$"
+    rm -rf "$cwp_prev"
+    if [ -e "$cwp_target" ] || [ -L "$cwp_target" ]; then
+        mv "$cwp_target" "$cwp_prev" \
+            || fail "could not move the installed Web package aside"
+    fi
+    if ! mv "$staged_package" "$cwp_target"; then
+        if [ -e "$cwp_prev" ]; then
+            mv "$cwp_prev" "$cwp_target" \
+                || fail "could not install the new Web package; the previous one is at $cwp_prev"
+        fi
+        fail "could not install the new Web package"
+    fi
+    trap - EXIT
+    staged_package=
+    package_root="$cwp_target"
+    web_bundle=$(bundle_root "$package_root")
+    if [ -e "$cwp_prev" ]; then
+        web_package_backup="$cwp_prev"
+        trap 'keep_web_package_backup' EXIT
+    fi
+}
+
+keep_web_package_backup() {
+    [ -n "$web_package_backup" ] || return 0
+    printf 'setup: the previous Web package is kept at %s\n' "$web_package_backup" >&2
+}
+
+drop_web_package_backup() {
+    [ -n "$web_package_backup" ] || return 0
+    rm -rf "$web_package_backup"
+    web_package_backup=
+    trap - EXIT
+}
+
 resolve_web_package() {
     command -v python3 >/dev/null 2>&1 \
         || fail "python3 is required to read the Web package manifest"
@@ -1474,6 +1535,7 @@ resolve_web_package() {
     chmod 700 "$state"
     package_root="$state/package"
     manifest="$state/manifest-$variant.json"
+    staged_package=
     if [ -z "$web_package" ] && [ -n "$(bundle_root "$package_root")" ]; then
         # A package installed by an earlier run stays usable without network.
         # Remove state-web/package to install the current release instead.
@@ -1486,10 +1548,7 @@ resolve_web_package() {
                 manifest="$package_root/manifest-$variant.json"
             fi
         elif [ -f "$web_package" ]; then
-            rm -rf "$package_root"
-            mkdir -p "$package_root"
-            tar -xzf "$web_package" -C "$package_root" \
-                || fail "could not extract $web_package"
+            stage_web_archive "$web_package"
         else
             fail "--web-package must be a directory or a .tar.gz/.tgz archive"
         fi
@@ -1535,10 +1594,7 @@ resolve_web_package() {
             [ "$recorded" = "$vse_actual" ] \
                 || fail "the Web manifest archive digest does not match the downloaded package"
         fi
-        rm -rf "$package_root"
-        mkdir -p "$package_root"
-        tar -xzf "$state/$artifact" -C "$package_root" \
-            || fail "could not extract the Web package"
+        stage_web_archive "$state/$artifact"
     fi
     web_bundle=$(bundle_root "$package_root")
     [ -n "$web_bundle" ] \
@@ -1561,6 +1617,11 @@ resolve_web_package() {
     fi
     [ "$web_port" -ge 1 ] && [ "$web_port" -le 65535 ] \
         || fail "the Web manifest port must be 1..65535"
+    # Every check above ran on the candidate directory, so the installed
+    # package is only replaced once the whole package is known to be usable.
+    if [ -n "$staged_package" ]; then
+        commit_web_package
+    fi
 }
 
 # WuwaTerm-Web answers 403 without the edge header that the authenticated
@@ -1674,6 +1735,7 @@ enable_web() {
         || fail "could not start the Web workbench"
     (umask 077; printf '%s\n' "$web_port" >"$code_root/state-web/web.port")
     wait_for_web "$web_port" "$web_prefix" "$edge_secret"
+    drop_web_package_backup
     printf 'setup: Web workbench is running at http://127.0.0.1:%s%s/ behind your authenticated proxy.\n' "$web_port" "$web_prefix"
 }
 
