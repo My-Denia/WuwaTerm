@@ -1,6 +1,6 @@
 # Document anchors and consistency review v1
 
-Kernel 0.3.0 exposes three stateless UTF-8 JSON operations. Python takes
+Kernel 0.4.0 exposes three stateless UTF-8 JSON operations. Python takes
 and returns strings. The JS wrapper takes and returns objects.
 
 | PyO3 | WebAssembly | JS |

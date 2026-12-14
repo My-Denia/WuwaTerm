@@ -40,7 +40,8 @@ primitives across Core (Rust/PyO3) and Web (Rust/WASM).
 
 ## Endpoints
 
-All five endpoints exist with identical JSON request/response contracts on both
+All five stateless format endpoints (plus the two QA/proofsheet endpoints
+described below) exist with identical JSON request/response contracts on both
 PyO3 (`_wuwaterm_text_kernel.<name>(request_json: str) -> str`, releasing the
 GIL) and WASM (`wasm_<name>` via `WuwaTermTextKernel` methods in `js/index.mjs`):
 
@@ -71,6 +72,18 @@ GIL) and WASM (`wasm_<name>` via `WuwaTermTextKernel` methods in `js/index.mjs`)
      and trailing newline. Single empty-field records (`[""]`) are serialized as
      `""` so `rfc4180_parse_rows_v1` recovers them losslessly even when
      `trailing_newline` is `false`.
+6. `formats_srt_qa_v1` (`kernel.formatsSrtQa`), `subtitle-qa-v1`:
+   - Deterministic SubRip QA pass over an explicit preset (see
+     [Subtitle QA](#subtitle-qa-subtitle-qa-v1)).
+7. `formats_export_proofsheet_v1` (`kernel.formatsExportProofsheet`),
+   `proofsheet-export-v1`:
+   - Bilingual LQA proofsheet for SRT, CSV, TSV and JSON documents (see
+     [Proofsheet export](#proofsheet-export-proofsheet-export-v1)).
+
+Endpoints 6 and 7 sit in the crate's `structure-check` feature tier because they
+reuse the shared markup tokenizer and `Cf`-aware blank predicates; the PyO3 and
+WASM crates always enable that feature, and `KERNEL_CAPABILITIES` lists both
+contract versions only where the endpoints exist.
 
 ## Format Rules
 
@@ -111,9 +124,146 @@ GIL) and WASM (`wasm_<name>` via `WuwaTermTextKernel` methods in `js/index.mjs`)
 - Rejects top-level `{"format": "wuwaterm-*"}` documents with
   `structured_reserved_wuwaterm_json`.
 
+## Subtitle QA (`subtitle-qa-v1`)
+
+`formats_srt_qa_v1` is SubRip-only (`structured_unsupported_type` for any other
+kind, `structured_invalid_request` for `columns`) and returns
+`{ qa_version, preset, thresholds, summary, cue_metrics, findings }`. It reuses
+the parser, the fail-closed target-slot resolution and the per-cue metrics of
+`formats_export_v1`, so a report and an export of the same `raw`/`target`
+measure exactly the same text.
+
+### Presets
+
+`preset` is required; nothing is inferred from the text. Every limit can be
+overridden in `thresholds`: an absent field keeps the preset value, an explicit
+`null` disables that one check, and `custom` starts with all five disabled.
+Invalid values fail closed with `structured_invalid_request`: `max_cps <= 0` or
+non-finite, `max_line_chars == 0`, `max_lines == 0`, `min_duration_ms == 0`,
+`max_duration_ms == 0`, or `min_duration_ms > max_duration_ms`. A binding must
+reject a non-finite threshold before serializing: JavaScript stringifies `NaN`
+and `Infinity` as `null`, which the kernel would read as "disabled".
+
+| Preset | `max_cps` | `max_line_chars` | `max_lines` | `min_duration_ms` | `max_duration_ms` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `cjk_standard` | 15 | 20 | 2 | 833 | 7000 |
+| `latin_standard` | 20 | 42 | 2 | 833 | 7000 |
+| `cjk_strict` | 12 | 16 | 2 | 1000 | 6000 |
+| `latin_strict` | 17 | 37 | 2 | 1000 | 6000 |
+| `custom` | — | — | — | — | — |
+
+`thresholds` is echoed back as the effective configuration.
+
+### Rules
+
+Findings are ordered by `(cue_index, severity, rule order)`, where `severity` is
+`error` or `warning`. `observed` and `threshold` are JSON numbers; `detail` is
+present only where the table names one.
+
+| # | `code` | Severity | Condition | `observed` / `threshold` / `detail` |
+| ---: | --- | --- | --- | --- |
+| 1 | `invalid_duration` | error | `duration_ms <= 0` | `duration_ms`; — |
+| 2 | `timing_overlap` | error | `start_ms < previous.end_ms` | `previous.end_ms - start_ms`; `0`; `prev_cue:<index>` |
+| 3 | `duration_too_short` | warning | translated, visible, `min_duration_ms` set, `duration_ms < min_duration_ms` | `duration_ms`; `min_duration_ms` |
+| 4 | `duration_too_long` | warning | translated, visible, `max_duration_ms` set, `duration_ms > max_duration_ms` | `duration_ms`; `max_duration_ms` |
+| 5 | `cps_exceeded` | warning | translated, valid duration, `max_cps` set, `cps > max_cps` | `cps`; `max_cps` |
+| 6 | `line_too_long` | warning | translated, `max_line_chars` set, `max_line_chars > threshold` | `max_line_chars`; threshold |
+| 7 | `too_many_lines` | warning | translated, `max_lines` set, `line_count > threshold` | `line_count`; threshold |
+| 8 | `blank_line_in_target` | error | a translated cue contains a blank line (`\n\n`, whitespace-only line, leading/trailing newline); every offending cue is reported | — |
+| 9 | `empty_target` | error | a translated slot is non-empty but shows no scalar after SRT/ASS tag, whitespace and `Cf` removal, while its source has one | — |
+| 10 | `tag_mismatch` / `placeholder_mismatch` | error | the structure-check markup set differs; HTML/game tags and `{\...}` override tags are `tag_mismatch`, every other token (`{0}`, `%d`, `__WUWA_*__`) is `placeholder_mismatch` | —; —; `missing:<token>` / `unexpected:<token>` / `unbalanced:<token>` |
+| 11 | `untranslated_cue` | warning | `report_untranslated` is set and at least one cue is translated | — |
+
+Rules 3-10 only look at cues whose target slot resolved. A cue without a target
+text (untranslated, or non-translatable) is counted in
+`summary.untranslated_count` when it is translatable and never measured against
+the source text: its `cue_metrics` row keeps `line_count`, `visible_chars` and
+`max_line_chars` at `0` and `cps` at `null`. Without explicit `alignments` a
+blank line at either end of the whole target is reported on the first and the
+last translatable cue (the export endpoints reject the same input with
+`structured_srt_blank_line`), so the pass collects both ends instead of stopping
+at the first. `report_untranslated` defaults to
+`false`, so a partly translated file names its missing cues only on request and a
+file with no translations at all stays silent (the summary already says so). A
+target that cannot be mapped one-to-one onto the document's slots fails closed
+with `structured_export_alignment_mismatch`.
+
+`summary` carries `cue_count`, `translatable_count`, `translated_count`,
+`untranslated_count`, `error_count`, `warning_count` and the effective
+`max_cps` / `max_line_chars` / `max_lines`.
+
+## Proofsheet export (`proofsheet-export-v1`)
+
+`formats_export_proofsheet_v1` accepts the `formats_export_v1` document fields
+plus the sheet options below and returns `{ proofsheet_version, filename,
+content, mime_type, delimiter, header_locale, include_bom, eol, column_count,
+row_count, translated_count, untranslated_count, non_translatable_count }`.
+`content` is assembled by the shared RFC 4180 formatter.
+
+### Columns
+
+SubRip rows are one row per cue, keyed by the same 0-based `cue_index` the QA
+findings use, and own 12 columns: `index`, `start`, `end`, `duration_s`
+(`HH:MM:SS,mmm`, three decimals for the seconds), `source`, `target`, `status`
+(`translated` / `untranslated` / `non_translatable`), `cps`,
+`max_line_chars`, `line_count`, `qa_flags`, `lqa_notes`. An untranslated cue
+leaves `target`, `cps`, `max_line_chars` and `line_count` empty; `cps` and both
+line columns also stay empty when the cue duration is invalid. `source` and
+`target` are the raw slot text: a multi-line cell is quoted, never flattened.
+
+CSV/TSV/JSON rows are one row per slot and own 5 columns: `index` (0-based slot
+index, the key `segment_notes` uses), `source`, `target`, `status`
+(`translated` / `untranslated`), `lqa_notes`. `translated_count`,
+`untranslated_count` and `non_translatable_count` therefore count cues for SRT
+and slots for the other formats.
+
+### Sheet options
+
+- `segment_notes`: optional `Record<slot_index, string>` reviewer notes; at most
+  `512` entries, each at most `1024` UTF-8 bytes, every key inside the
+  document's slot range, and no NUL or other C0 control characters (TAB, CR and
+  LF stay legal and are quoted by RFC 4180). Anything else fails closed with
+  `structured_invalid_request`. An SRT row takes the note of its
+  first slot.
+- `delimiter`: `,` (default, `-proofsheet.csv`, `text/csv;charset=utf-8`) or
+  `\t` (`-proofsheet.tsv`, `text/tab-separated-values;charset=utf-8`).
+- `include_bom`: defaults to `true` for CSV and `false` for TSV; an explicit
+  value wins.
+- `eol`: `\r\n` (default) or `\n`.
+- `header_locale`: `en` (default) or `zh` (`序号`, `开始`, `结束`, `时长(秒)`,
+  `原文`, `译文`, `状态`, `CPS`, `最长行字符数`, `行数`, `QA 标记`, `校对备注`).
+- `qa_config`: optional `{ preset, thresholds }` using the `subtitle-qa-v1`
+  configuration and evaluated in the same single pass, filling `qa_flags` with
+  that cue's finding codes in rule order, `,`-joined without spaces. It is
+  rejected for the 5-column sheets with `structured_invalid_request` because they
+  have no `qa_flags` column.
+
+### Formula neutralization
+
+`neutralize_formulas` (default `true`) guards the free-text columns only
+(`source`, `target`, `qa_flags`, `lqa_notes`): when the first non-space
+character of the cell, after skipping its leading ASCII spaces, is `=`, `+`, `-`
+or `@`, or when its first character is TAB or CR, the cell keeps its content and
+gains a leading ASCII apostrophe `'`. Structured columns (`index`, `start`,
+`end`, `duration_s`, `status`, `cps`, `max_line_chars`, `line_count`) are never
+rewritten. Set the flag to `false` for a byte-exact sheet.
+
+### Cached document (WASM)
+
+`wasm_formats_srt_qa_handle(handle, request)` and
+`wasm_formats_export_proofsheet_handle(handle, request)` take the same
+target-side selection without `raw`, `kind`, `filename` and `columns`
+(`<handle>.srtQa(request)` / `<handle>.exportProofsheet(request)` in
+`js/index.mjs`) and answer with the stateless envelope for the cached document.
+They share the existing 16-slot `wasm_formats_*` table, and QA rejects a
+non-SRT document with `structured_unsupported_type`.
+
 ## Golden Fixtures
 
-[`cases.json`](cases.json) holds the canonical cross-runtime test vectors run by:
+[`cases.json`](cases.json) holds the canonical cross-runtime test vectors for the
+format endpoints and [`qa_cases.json`](qa_cases.json) those for
+`subtitle-qa-v1` and `proofsheet-export-v1` (golden findings, summary, full
+`cue_metrics` and sheet content). Both are run by:
 - Rust unit tests (`cargo test --locked -p wuwaterm-text-kernel`)
 - WASM Node.js contract tests (`node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs`)
 - Python PyO3 parity tests (`tests/test_native_parity.py`)

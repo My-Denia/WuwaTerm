@@ -16,14 +16,32 @@
 
 pub(crate) mod delimited;
 pub(crate) mod json;
+#[cfg(feature = "structure-check")]
+pub(crate) mod proofsheet;
 pub(crate) mod sha256;
 pub(crate) mod slots;
 pub(crate) mod srt;
+#[cfg(feature = "structure-check")]
+pub(crate) mod srt_qa;
 mod session;
 #[cfg(test)]
 mod tests;
 
 pub use session::FormatsDocument;
+
+#[cfg(feature = "structure-check")]
+pub use proofsheet::{
+    FormatsExportProofsheetRequest, FormatsProofsheetData, MAX_SEGMENT_NOTE_BYTES,
+    MAX_SEGMENT_NOTES, PROOFSHEET_SLOT_COLUMNS, PROOFSHEET_SRT_COLUMNS, ProofsheetDelimiter,
+    ProofsheetHeaderLocale, ProofsheetQaConfig, formats_export_proofsheet_v1,
+    formats_export_proofsheet_v1_json,
+};
+#[cfg(feature = "structure-check")]
+pub use srt_qa::{
+    FormatsSrtQaRequest, SUBTITLE_QA_RULES, SrtQaData, SrtQaFinding, SrtQaPreset, SrtQaSeverity,
+    SrtQaSummary, SrtQaThresholdOverrides, SrtQaThresholds, formats_srt_qa_v1,
+    formats_srt_qa_v1_json,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +57,11 @@ use crate::formats::srt::{
 };
 
 pub const STRUCTURED_FORMATS_VERSION: &str = "structured-formats-v1";
+/// Deterministic SubRip QA pass (`subtitle-qa-v1`), gated on `structure-check`
+/// because its markup findings are the shared structure-check tokenizer's.
+pub const SUBTITLE_QA_VERSION: &str = "subtitle-qa-v1";
+/// Bilingual LQA proofsheet export (`proofsheet-export-v1`).
+pub const PROOFSHEET_EXPORT_VERSION: &str = "proofsheet-export-v1";
 pub const MAX_STRUCTURED_FILE_BYTES: usize = 1_048_576;
 pub const MAX_STRUCTURED_SEGMENTS: usize = 512;
 pub const MAX_JSON_DEPTH: usize = 64;

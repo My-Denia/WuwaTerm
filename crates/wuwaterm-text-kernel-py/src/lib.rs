@@ -11,11 +11,16 @@ use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
 use wuwaterm_text_kernel::formats::{
-    MAX_AUTO_ALIGNMENTS, MAX_JSON_DEPTH, MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS,
-    formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
-    rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
+    MAX_AUTO_ALIGNMENTS, MAX_JSON_DEPTH, MAX_SEGMENT_NOTE_BYTES, MAX_SEGMENT_NOTES,
+    MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, PROOFSHEET_SLOT_COLUMNS,
+    PROOFSHEET_SRT_COLUMNS, SUBTITLE_QA_RULES, formats_export_proofsheet_v1_json,
+    formats_export_v1_json, formats_parse_v1_json, formats_srt_qa_v1_json,
+    formats_validate_slots_v1_json, rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
 };
-use wuwaterm_text_kernel::{KERNEL_CAPABILITIES, KERNEL_VERSION, STRUCTURED_FORMATS_VERSION};
+use wuwaterm_text_kernel::{
+    KERNEL_CAPABILITIES, KERNEL_VERSION, PROOFSHEET_EXPORT_VERSION, STRUCTURED_FORMATS_VERSION,
+    SUBTITLE_QA_VERSION,
+};
 use wuwaterm_text_kernel::gating::{
     GatePattern, GateResources, GatedMatcher, Gates, KIND_EXACT, KIND_NFKC, KIND_PLURAL, Lexicon,
     REVIEW_KIND_EXACT, REVIEW_KIND_NFKC, REVIEW_KIND_PLURAL, ReviewMatcher, ReviewPattern,
@@ -826,6 +831,16 @@ fn rfc4180_format_rows_v1(py: Python<'_>, request_json: &str) -> String {
 }
 
 #[pyfunction]
+fn formats_srt_qa_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| formats_srt_qa_v1_json(request_json))
+}
+
+#[pyfunction]
+fn formats_export_proofsheet_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| formats_export_proofsheet_v1_json(request_json))
+}
+
+#[pyfunction]
 fn anchor_extract_v1_json(py: Python<'_>, request_json: &str) -> String {
     py.allow_threads(|| wuwaterm_text_kernel::anchor::anchor_extract_v1_json(request_json))
 }
@@ -854,6 +869,16 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CONSISTENCY_LQA_VERSION", wuwaterm_text_kernel::CONSISTENCY_LQA_VERSION)?;
     m.add("DOCUMENT_ANCHOR_EXTRACT_VERSION", wuwaterm_text_kernel::DOCUMENT_ANCHOR_EXTRACT_VERSION)?;
     m.add("STRUCTURED_FORMATS_VERSION", STRUCTURED_FORMATS_VERSION)?;
+    m.add("SUBTITLE_QA_VERSION", SUBTITLE_QA_VERSION)?;
+    m.add("PROOFSHEET_EXPORT_VERSION", PROOFSHEET_EXPORT_VERSION)?;
+    m.add(
+        "SUBTITLE_QA_RULES",
+        PyTuple::new(m.py(), SUBTITLE_QA_RULES.iter().copied())?,
+    )?;
+    m.add("PROOFSHEET_SRT_COLUMNS", PROOFSHEET_SRT_COLUMNS)?;
+    m.add("PROOFSHEET_SLOT_COLUMNS", PROOFSHEET_SLOT_COLUMNS)?;
+    m.add("MAX_SEGMENT_NOTES", MAX_SEGMENT_NOTES)?;
+    m.add("MAX_SEGMENT_NOTE_BYTES", MAX_SEGMENT_NOTE_BYTES)?;
     m.add("MAX_STRUCTURED_FILE_BYTES", MAX_STRUCTURED_FILE_BYTES)?;
     m.add("MAX_STRUCTURED_SEGMENTS", MAX_STRUCTURED_SEGMENTS)?;
     m.add("MAX_JSON_DEPTH", MAX_JSON_DEPTH)?;
@@ -903,6 +928,8 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(formats_export_v1, m)?)?;
     m.add_function(wrap_pyfunction!(formats_validate_slots_v1, m)?)?;
     m.add_function(wrap_pyfunction!(rfc4180_parse_rows_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(formats_srt_qa_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(formats_export_proofsheet_v1, m)?)?;
     m.add_function(wrap_pyfunction!(rfc4180_format_rows_v1, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<TermAutomaton>()?;
