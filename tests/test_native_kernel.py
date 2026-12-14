@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -62,6 +63,57 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     )
     assert segmentation.alignments_leave_gaps("甲。", "A.", None) is False
     native_kernel.reset_native_kernel_cache()
+
+
+def test_anchor_harvest_bridge_sends_one_segment_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[dict[str, object]] = []
+
+    class FakeKernel:
+        @staticmethod
+        def anchor_extract_v1_json(request_json: str) -> str:
+            requests.append(json.loads(request_json))
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": [
+                        {
+                            "headings": [[2, "配队思路"]],
+                            "renderings": [["心", "Hsin"]],
+                            "bounded": [["心", "Hsin"]],
+                        }
+                    ],
+                }
+            )
+
+    monkeypatch.setattr(native_kernel, "_native_module_cache", FakeKernel())
+    assert native_kernel.harvest_established_renderings(
+        "心：来了。",
+        "Heart: here.",
+        official_pairs=(("心", "Hsin"),),
+        already_established=(("洛宁", "Loning"),),
+    ) == (("心", "Hsin"),)
+    assert requests == [
+        {
+            "segments": [
+                {
+                    "source_text": "心：来了。",
+                    "target_text": "Heart: here.",
+                    "official_pairs": [["心", "Hsin"]],
+                    "already_established": [["洛宁", "Loning"]],
+                }
+            ]
+        }
+    ]
+
+    class LimitKernel:
+        @staticmethod
+        def anchor_extract_v1_json(request_json: str) -> str:
+            return json.dumps({"ok": False, "error": {"code": "anchor_limit"}})
+
+    monkeypatch.setattr(native_kernel, "_native_module_cache", LimitKernel())
+    assert native_kernel.harvest_established_renderings("心", "Heart") is None
 
 
 def test_native_coordinates_limit_validation_and_gap_pairing() -> None:

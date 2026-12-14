@@ -54,6 +54,7 @@ functions `anchor_extract_v1_json`, `lqa_scan_v1_json` and `lqa_plan_v1_json`
 release the GIL. The JS methods are `anchorExtract`, `lqaScan` and `lqaPlan`.
 The [ABI and fixtures](../contracts/consistency-lqa-v1/SPEC.md) cover
 directional term rules, incomplete snapshots and scalar patch preconditions.
-The Python ledger still owns its production extraction path. Native parity
-tests compare its output against the same established-rendering vectors
-before clients migrate.
+Core's `extract_established_renderings` delegates to `anchor_extract_v1_json`,
+so the Python ledger and the WASM client run one implementation of the
+established-rendering rules; `tests/test_native_parity.py` still compares both
+against the shared vectors.
