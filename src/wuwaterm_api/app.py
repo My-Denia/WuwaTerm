@@ -591,13 +591,28 @@ def _apply_openapi_client_limits(
         query_schema = next(p["schema"] for p in parameters if p["name"] == "q")
     except StopIteration as exc:
         raise KeyError("OpenAPI terms query parameter q is missing") from exc
+    # The localized terms endpoint carries the same server-side q limit. It is
+    # looked up leniently so a caller rendering a partial document keeps the
+    # pre-existing behavior.
+    localized_parameters = (
+        document["paths"].get(f"/{API_VERSION}/terms/localized", {})
+        .get("get", {})
+        .get("parameters", [])
+    )
+    localized_query_schema = next(
+        (p["schema"] for p in localized_parameters if p["name"] == "q"), None
+    )
 
-    for schema, limit in (
+    limits = [
         (text_schema, long_text_input_limit),
         (query_schema, TERM_QUERY_MAX_LENGTH),
         (review_properties["source"], REVIEW_MAX_SIDE_SCALARS),
         (review_properties["target"], REVIEW_MAX_SIDE_SCALARS),
-    ):
+    ]
+    if localized_query_schema is not None:
+        limits.append((localized_query_schema, TERM_QUERY_MAX_LENGTH))
+
+    for schema, limit in limits:
         nested = schema.get("json_schema_extra")
         if isinstance(nested, dict) and "maxLength" in nested:
             remaining = {k: v for k, v in nested.items() if k != "maxLength"}

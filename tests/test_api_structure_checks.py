@@ -232,12 +232,18 @@ def test_structure_check_logs_counts_and_never_text(tmp_path, sample_db, caplog)
 # again with matcher v12 (regrouped paragraph pairing), again with matcher v14
 # (NFKC middle-dot spellings and the lowercase leading article), and again with
 # matcher v15 (that admission plus the generic speaker labels).
-# A legitimate change to /v1/reviews updates these together with its own tests.
+# The three successful responses moved once more when the terms database went to
+# schema 3 (localized JA/KO surfaces): the report carries the served
+# dictionary's `schema_version`, so it now says "3". The dictionary revision,
+# the review basis and the review contract below are unchanged - only the
+# informational schema string differs, and the invalid request (no dictionary
+# section) is byte-identical. A legitimate change to /v1/reviews updates these
+# together with its own tests.
 REVIEW_CONTRACT_SHA256 = "cc7bdd22147b44bf73813118d2f2b697a707bed6c4d57de02acec4aaa625886f"
 REVIEW_RESPONSE_SHA256 = {
-    "review-v1": "e05fbb6238692bc470837dc1d138d386b06a293863f1f8cc186be00c1f480b91",
-    "review-v2": "9360a29eef240a97050c7d4f43b1187fca4df20faa1ecda6ee918d1201017e78",
-    "review-v2-basis-features": "f90105f8c657c3ba2f25be5db666b7dc984da4f21571d51bb284615f2b04f822",
+    "review-v1": "d36603462ff8e8e9f5365319894be039f05bc6b67fca13aec7bb39826c4440fe",
+    "review-v2": "a454a18950dd0efb06770f93118b329ac554ce33bca7ceda0af6fdbf03f79544",
+    "review-v2-basis-features": "8c5385b03f31d871806339814143f862d0540ff2eaecf9accba7c247ab045bea",
     "invalid": "ab443ded6062379594904b9c323234d2aecb7a61d422b658c7e6607b6d338b8a",
 }
 _REVIEW_SCHEMAS = (

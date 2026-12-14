@@ -41,6 +41,10 @@ def verified_db(tmp_path):
             text_key=f"{category}_{index}",
             zh="景燃" if category == "resonator" else f"测试{index}",
             en="Jingran" if category == "resonator" else f"Test {index}",
+            localizations=(
+                ("ja", f"テスト{index}"),
+                ("ko", f"테스트{index}"),
+            ),
         )
         for index, category in enumerate(
             (
@@ -362,3 +366,113 @@ def test_verifier_checks_each_exclusion_key_independently(verified_db, tmp_path)
     )
     result = _verify(zh_only, "--require-free-text-zh-exclusions")
     assert result.returncode == 0, result.stderr
+
+
+# Localized (Japanese/Korean) term rows, schema 3.
+def test_verifier_reports_and_requires_localized_terms(verified_db):
+    plain = _verify(verified_db)
+    assert plain.returncode == 0, plain.stderr
+    assert "term_localizations_ja\t8" in plain.stdout
+    assert "term_localizations_ko\t8" in plain.stdout
+    assert "localized_terms_revision\t" in plain.stdout
+
+    required = _verify(verified_db, "--require-localized-terms")
+    assert required.returncode == 0, required.stderr
+
+
+def test_verifier_rejects_tampered_localized_revision(verified_db, tmp_path):
+    candidate = _copy_db(verified_db, tmp_path, "tampered.db")
+    with sqlite3.connect(candidate) as conn:
+        conn.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'localized_terms_revision'",
+            ("0" * 64,),
+        )
+
+    result = _verify(candidate)
+
+    assert result.returncode == 1
+    assert "localized_terms_revision" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        (
+            "DELETE FROM term_localizations WHERE lang = 'ja'",
+            "term_localizations has no ja rows",
+        ),
+        (
+            "INSERT INTO term_localizations(term_id, lang, surface, normalized) "
+            "VALUES (99999, 'ko', '외톨이', '외톨이')",
+            "no term row",
+        ),
+    ],
+)
+def test_verifier_rejects_broken_localized_rows(verified_db, tmp_path, mutation, message):
+    candidate = _copy_db(verified_db, tmp_path, "broken.db")
+    with sqlite3.connect(candidate) as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(mutation)
+        # Keep the recorded revision consistent with the mutated rows so the
+        # failure under test is the coverage/integrity one, not the revision.
+        from wuwaterm.db import compute_localized_terms_revision
+
+        conn.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'localized_terms_revision'",
+            (compute_localized_terms_revision(conn),),
+        )
+
+    result = _verify(candidate, "--require-localized-terms")
+
+    assert result.returncode == 1
+    assert message in result.stderr
+
+
+def test_verifier_rejects_low_localized_coverage(verified_db):
+    result = _verify(
+        verified_db, "--require-localized-terms", "--min-localized-coverage", "1.01"
+    )
+
+    assert result.returncode == 1
+    assert "coverage is 8/8" in result.stderr
+
+
+def test_verifier_accepts_schema_2_only_when_explicitly_allowed(verified_db, tmp_path):
+    candidate = _copy_db(verified_db, tmp_path, "legacy.db")
+    with sqlite3.connect(candidate) as conn:
+        conn.execute("DROP TABLE term_localizations")
+        conn.execute("DELETE FROM metadata WHERE key = 'localized_terms_revision'")
+        conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+
+    default = _verify(candidate)
+    assert default.returncode == 1
+    assert "table set mismatch" in default.stderr
+
+    allowed = _verify(candidate, "--allow-legacy-schema")
+    assert allowed.returncode == 0, allowed.stderr
+    assert "term_localizations\tabsent" in allowed.stdout
+
+
+def test_verifier_rejects_a_schema_version_the_tables_contradict(
+    verified_db, tmp_path
+):
+    version_2_with_table = _copy_db(verified_db, tmp_path, "v2-with-table.db")
+    with sqlite3.connect(version_2_with_table) as conn:
+        conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+
+    result = _verify(version_2_with_table, "--allow-legacy-schema")
+
+    assert result.returncode == 1
+    assert "contradicts the present term_localizations table" in result.stderr
+
+    version_3_without_table = _copy_db(verified_db, tmp_path, "v3-without-table.db")
+    with sqlite3.connect(version_3_without_table) as conn:
+        conn.execute("DROP TABLE term_localizations")
+        conn.execute(
+            "DELETE FROM metadata WHERE key = 'localized_terms_revision'"
+        )
+
+    result = _verify(version_3_without_table, "--allow-legacy-schema")
+
+    assert result.returncode == 1
+    assert "contradicts the missing term_localizations table" in result.stderr

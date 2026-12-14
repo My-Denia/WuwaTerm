@@ -486,8 +486,11 @@ def require_scope(scope: str):
 
 def current_capabilities(app: FastAPI) -> tuple[str, ...]:
     kb_status = app.state.knowledge_runtime.status(app.state.term_service)
+    probe = getattr(app.state.term_service, "localized_terms_available", None)
+    localized_terms = bool(probe()) if callable(probe) else False
     return service_capabilities(
         knowledge_retrieval_available=kb_status.available,
+        localized_terms_available=localized_terms,
     )
 
 

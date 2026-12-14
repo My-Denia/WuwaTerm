@@ -9,15 +9,17 @@ import os
 import sqlite3
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any, Literal
 
 from .constants import (
     CATEGORY_ORDER,
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
+    LOCALIZED_TERM_LANGS,
 )
 from .db import row_to_entry
 from .exclusion_metadata import (
@@ -25,7 +27,7 @@ from .exclusion_metadata import (
     parse_free_text_zh_lock_exclusions,
 )
 from .fuzzy_index import FuzzyIndex, source_priority as _source_priority
-from .models import LookupCandidate, LookupResult, TermEntry
+from .models import LocalizedTermEntry, LookupCandidate, LookupResult, TermEntry
 from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
@@ -49,6 +51,24 @@ from .term_matching import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+# Languages a localized exact lookup may be asked in. Explicit on purpose: a
+# query's script cannot decide it (a Chinese name written in kanji is also a
+# valid Japanese surface), so the caller states which language it typed.
+LocalizedSourceLang = Literal["zh", "en", "ja", "ko"]
+LOCALIZED_SOURCE_LANGS: tuple[LocalizedSourceLang, ...] = ("zh", "en", "ja", "ko")
+# Answer-size ceiling shared by /v1/terms and /v1/terms/localized.
+TERM_MATCH_LIMIT = 5
+
+
+class LocalizedTermsUnavailableError(RuntimeError):
+    """The mounted dictionary has no readable Japanese/Korean surfaces.
+
+    Raised for a database built before schema 3 (no ``term_localizations``
+    table) and for any read failure of that side table. The Chinese/English
+    dictionary is unaffected: callers keep serving it and withdraw only the
+    localized capability.
+    """
 
 
 def preferred_exact_entry(service: TermService, query: str) -> TermEntry | None:
@@ -409,6 +429,7 @@ class DictionarySnapshot:
         "_storage_stamp",
         "_metadata",
         "_entries",
+        "_localized_terms_available",
         "_derived_lock",
         "_dictionary_identity",
         "_exact_index",
@@ -423,10 +444,15 @@ class DictionarySnapshot:
         storage_stamp: tuple[object, ...],
         metadata: Mapping[str, str],
         entries: tuple[TermEntry, ...],
+        localized_terms_available: bool = False,
     ) -> None:
         self._storage_stamp = storage_stamp
         self._metadata: Mapping[str, str] = MappingProxyType(dict(metadata))
         self._entries = entries
+        # Read in the same transaction as everything else on this snapshot, so
+        # one request can never see a table of one revision and terms of
+        # another, and a transient read error is never cached past its read.
+        self._localized_terms_available = localized_terms_available
         self._derived_lock = threading.Lock()
         self._dictionary_identity: DictionaryIdentity | None = None
         self._exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
@@ -449,6 +475,11 @@ class DictionarySnapshot:
     @property
     def term_count(self) -> int:
         return len(self._entries)
+
+    @property
+    def localized_terms_available(self) -> bool:
+        """Whether this revision carries readable Japanese/Korean surfaces."""
+        return self._localized_terms_available
 
     @property
     def dictionary_identity(self) -> DictionaryIdentity:
@@ -647,6 +678,91 @@ def _read_validation_probe(
     raise AssertionError("unreachable")
 
 
+def _has_localized_terms(conn: sqlite3.Connection) -> bool:
+    """Whether the localization table exists and holds at least one row.
+
+    A schema-2 database has no such table and answers False: the dictionary is
+    still complete, only the localized capability is absent.
+    """
+    try:
+        return (
+            conn.execute("SELECT 1 FROM term_localizations LIMIT 1").fetchone()
+            is not None
+        )
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return False
+        raise
+
+
+# Row order shared with the Chinese/English exact index: the stored priority,
+# then the shortest Chinese surface, then fully stable tie-breaks ending on the
+# row id. ``length()`` counts characters, the same unit the index orders by.
+_LOCALIZED_ORDER_BY = (
+    "t.priority, length(t.zh), t.category, t.source_file, t.source_id, t.id"
+)
+
+
+def _localized_lookup_rows(
+    conn: sqlite3.Connection,
+    source_lang: LocalizedSourceLang,
+    normalized: str,
+) -> list[sqlite3.Row]:
+    """Every indexed exact match in one source language, in stable order.
+
+    Deliberately unbounded: one surface can repeat across many source rows, and
+    the caller deduplicates by meaning afterwards. A SQL ``LIMIT`` here would
+    count raw rows instead of distinct meanings and silently drop a different
+    sense that sits behind repeats of an earlier one (one measured surface has
+    53 raw rows).
+    """
+    if source_lang in LOCALIZED_TERM_LANGS:
+        return conn.execute(
+            f"""
+            SELECT t.id, t.zh, t.en, t.category
+            FROM term_localizations AS l
+            JOIN terms AS t ON t.id = l.term_id
+            WHERE l.lang = ? AND l.normalized = ?
+            ORDER BY {_LOCALIZED_ORDER_BY}
+            """,
+            (source_lang, normalized),
+        ).fetchall()
+    surface_column = "zh_norm" if source_lang == "zh" else "en_norm"
+    return conn.execute(
+        f"""
+        SELECT t.id, t.zh, t.en, t.category
+        FROM terms AS t
+        WHERE t.{surface_column} = ?
+        ORDER BY {_LOCALIZED_ORDER_BY}
+        """,
+        (normalized,),
+    ).fetchall()
+
+
+# Bound on host parameters per statement, well under SQLite's historical
+# 999-variable limit, so a surface shared by very many rows still reads.
+_SURFACE_QUERY_CHUNK = 500
+
+
+def _localized_surfaces(
+    conn: sqlite3.Connection, term_ids: Sequence[int]
+) -> dict[int, dict[str, str]]:
+    """Localized surfaces of the already-matched rows, by term id and language."""
+    unique_ids = list(dict.fromkeys(term_ids))
+    surfaces: dict[int, dict[str, str]] = {}
+    for start in range(0, len(unique_ids), _SURFACE_QUERY_CHUNK):
+        chunk = unique_ids[start : start + _SURFACE_QUERY_CHUNK]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT term_id, lang, surface FROM term_localizations "
+            f"WHERE term_id IN ({placeholders})",
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            surfaces.setdefault(int(row[0]), {})[str(row[1])] = str(row[2])
+    return surfaces
+
+
 class TermService:
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
@@ -775,6 +891,7 @@ class TermService:
                 ORDER BY priority, zh_norm, en_norm, category, source_file, source_id
                 """
             ).fetchall()
+            localized_terms_available = _has_localized_terms(conn)
             dv_row = conn.execute("PRAGMA data_version").fetchone()
             data_version = int(dv_row[0]) if dv_row is not None else 0
             conn.execute("COMMIT")
@@ -792,6 +909,7 @@ class TermService:
                 storage_stamp=stamp,
                 metadata=metadata,
                 entries=entries,
+                localized_terms_available=localized_terms_available,
             ),
             journal_mode,
             data_version,
@@ -1061,6 +1179,109 @@ class TermService:
 
     def entries(self) -> list[TermEntry]:
         return list(self.snapshot().entries)
+
+    def localized_terms_available(self) -> bool:
+        """Whether this dictionary carries readable localized surfaces now.
+
+        The answer belongs to the current :class:`DictionarySnapshot`, read in
+        the same transaction as its terms, so it follows the same freshness
+        rules as every other dictionary view and a schema-2 database simply
+        answers False.
+        """
+        return self.snapshot().localized_terms_available
+
+    def lookup_localized(
+        self,
+        query: str,
+        source_lang: LocalizedSourceLang,
+        limit: int = TERM_MATCH_LIMIT,
+    ) -> list[LocalizedTermEntry]:
+        """Exact cross-language term matches for an explicitly typed language.
+
+        Reads through the ``terms`` indexes (Chinese/English) or
+        ``idx_localizations_lookup`` (Japanese/Korean) one query at a time: the
+        localization table is never loaded whole. Every match carries all four
+        official surfaces the row has, with ``None`` for a language the source
+        does not localize, and the order is deterministic (category priority,
+        Chinese length, category, source file, source id, row id) so homonyms
+        stay stable across requests.
+        """
+        if source_lang not in LOCALIZED_SOURCE_LANGS:
+            raise ValueError(
+                "source_lang must be one of " + ", ".join(LOCALIZED_SOURCE_LANGS)
+            )
+        bounded = max(1, min(int(limit), TERM_MATCH_LIMIT))
+        query = query.strip()
+        if not query:
+            return []
+        # An empty or absent side table cannot answer a localized query: say
+        # so instead of an empty result that would read as "no such term".
+        if not self.localized_terms_available():
+            raise LocalizedTermsUnavailableError(
+                "the mounted terms database carries no localized term data"
+            )
+        normalized = normalize_text(query)
+
+        def read(conn: sqlite3.Connection) -> list[LocalizedTermEntry]:
+            rows = _localized_lookup_rows(conn, source_lang, normalized)
+            surfaces = _localized_surfaces(conn, [int(row[0]) for row in rows])
+            matches: list[LocalizedTermEntry] = []
+            seen: set[tuple[str, str, str | None, str | None, str]] = set()
+            for row in rows:
+                term_id = int(row[0])
+                localized = surfaces.get(term_id, {})
+                entry = LocalizedTermEntry(
+                    zh=str(row[1]),
+                    en=str(row[2]),
+                    ja=localized.get("ja"),
+                    ko=localized.get("ko"),
+                    category=str(row[3]),
+                )
+                identity = (entry.zh, entry.en, entry.ja, entry.ko, entry.category)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                matches.append(entry)
+                if len(matches) >= bounded:
+                    break
+            return matches
+
+        return self._read_localized(read)
+
+    def _read_localized(self, reader: Callable[[sqlite3.Connection], Any]) -> Any:
+        """Run one read-only localized read, recovering a hot journal once."""
+        path = self.db_path.resolve(strict=False)
+        for attempt in range(2):
+            try:
+                conn = _connect_readonly(path)
+            except sqlite3.Error as exc:
+                raise LocalizedTermsUnavailableError(str(exc)) from exc
+            try:
+                conn.execute("BEGIN DEFERRED")
+                try:
+                    result = reader(conn)
+                    conn.execute("COMMIT")
+                    return result
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc).lower():
+                    raise LocalizedTermsUnavailableError(
+                        "the mounted terms database has no term_localizations table"
+                    ) from exc
+                if attempt == 0 and _maybe_recover_hot_journal(path, exc):
+                    continue
+                raise LocalizedTermsUnavailableError(str(exc)) from exc
+            except sqlite3.Error as exc:
+                # A corrupt or unreadable side table is an unavailable
+                # capability, not an internal error: the rest of the
+                # dictionary still serves.
+                raise LocalizedTermsUnavailableError(str(exc)) from exc
+            finally:
+                conn.close()
+        raise AssertionError("unreachable")
 
     def metadata(self) -> dict[str, str]:
         """Build-recorded key/value metadata (source repo, pinned commit, ...).

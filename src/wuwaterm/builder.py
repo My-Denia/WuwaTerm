@@ -13,7 +13,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from .constants import (
     FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO,
     FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
     ITEM_TIER_BASE_SOURCE_PREFIX,
+    LOCALIZED_TERM_LANGS,
     OFFICIAL_ANNOUNCEMENT_SOURCE_FILE,
     OFFICIAL_ANNOUNCEMENT_TERMS,
     SourceProfile,
@@ -237,6 +238,70 @@ def load_arikatsu_string_texts(data_dir: Path, lang: str) -> dict[str, str]:
         if text:
             mapping[str(row["Id"])] = text
     return mapping
+
+
+def load_arikatsu_localization_texts(
+    data_dir: Path, lang: str, text_keys: set[str]
+) -> dict[str, str]:
+    """Read one localization language, keeping only the wanted text keys.
+
+    The full upstream array is parsed once and dropped on return: only the
+    matching, cleaned surfaces survive in the result, so loading Japanese and
+    then Korean never keeps two complete TextMaps resident at the same time.
+    A language the checkout does not carry returns nothing rather than
+    failing the build; the provenance manifest is what requires it for a real
+    full build.
+    """
+    path = data_dir / "Textmaps" / lang / "multi_text" / "MultiText.json"
+    if not path.exists():
+        return {}
+    raw = load_json(path)
+    if not isinstance(raw, list):
+        raise BuildError(f"expected array in {path}")
+    mapping: dict[str, str] = {}
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("Id")
+        if key is None or str(key) not in text_keys:
+            continue
+        content = row.get("Content")
+        if not isinstance(content, str):
+            continue
+        text = clean_source_text(content)
+        if text:
+            mapping[str(key)] = text
+    return mapping
+
+
+def attach_arikatsu_localizations(
+    data_dir: Path, records: list[TermRecord]
+) -> list[TermRecord]:
+    """Attach official JA/KO surfaces to records that have an upstream key.
+
+    Every language is read serially and filtered to the keys the Chinese/
+    English extraction already produced, so memory holds one raw TextMap at a
+    time plus small filtered maps. Records whose key has no localized surface
+    (derived ``tier-base:`` rows, fixed announcement pairs, keys upstream does
+    not localize) keep an empty tuple: a missing surface stays missing and is
+    never filled by translating or by matching a same-named row.
+    """
+    text_keys = {record.text_key for record in records}
+    localized = {
+        lang: load_arikatsu_localization_texts(data_dir, lang, text_keys)
+        for lang in LOCALIZED_TERM_LANGS
+    }
+    if not any(localized.values()):
+        return records
+    attached: list[TermRecord] = []
+    for record in records:
+        surfaces = tuple(
+            (lang, surface)
+            for lang in LOCALIZED_TERM_LANGS
+            if (surface := localized[lang].get(record.text_key)) is not None
+        )
+        attached.append(replace(record, localizations=surfaces) if surfaces else record)
+    return attached
 
 
 _PUNCT_DIGIT_NOISE_RE = re.compile(r"^[?？\dP]+$")
@@ -634,6 +699,11 @@ def iter_arikatsu_records(
     records.extend(
         _item_tier_base_records(bin_rows["item/iteminfo.json"], zh_map, en_map, records)
     )
+
+    # Localized surfaces come last: they are keyed by the upstream text key, so
+    # they can only be attached once every record (including derived rows) is
+    # known, and derived rows with a synthetic key correctly stay unlocalized.
+    records = attach_arikatsu_localizations(root, records)
 
     if not records:
         raise BuildError("no term records were extracted")

@@ -26,7 +26,7 @@ sys.path.insert(0, str(CODE_ROOT / "src"))
 
 from scripts import deployment_admission  # noqa: E402
 from wuwaterm.constants import get_source_profile  # noqa: E402
-from wuwaterm.db import SCHEMA_VERSION  # noqa: E402
+from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
     KB_BUILDER_VERSION,
@@ -654,8 +654,19 @@ def _sqlite_ro_uri(path: Path, *, immutable: bool, label: str, code: str | None 
 
 
 def read_db_provenance(
-    path: Path, *, require_active_profile: bool = True, immutable: bool = False
+    path: Path,
+    *,
+    require_active_profile: bool = True,
+    immutable: bool = False,
+    allow_legacy_schema: bool = False,
 ) -> dict[str, str]:
+    """Read and validate the dictionary's recorded provenance.
+
+    ``allow_legacy_schema`` admits a schema-2 database (no localized side
+    table) for callers that keep serving one unchanged, such as a runtime-only
+    update. Every other check stays exact, and a full deployment keeps the
+    default strict schema-3 requirement.
+    """
     uri = _sqlite_ro_uri(path, immutable=immutable, label="database")
     try:
         with closing(sqlite3.connect(uri, uri=True)) as conn:
@@ -684,6 +695,12 @@ def read_db_provenance(
         "wutheringdata_commit": profile.pinned_commit,
     }
     for key, value in expected.items():
+        if (
+            key == "schema_version"
+            and allow_legacy_schema
+            and metadata.get(key) in LEGACY_SCHEMA_VERSIONS
+        ):
+            continue
         if value is None:
             if not metadata.get(key):
                 raise ManifestError(f"database metadata {key} is missing")
@@ -953,7 +970,11 @@ def read_knowledge_identity(
 
 
 def read_data_identity(
-    root: Path, *, kb_relpath: str | None = None, require_active_profile: bool = True
+    root: Path,
+    *,
+    kb_relpath: str | None = None,
+    require_active_profile: bool = True,
+    allow_legacy_schema: bool = False,
 ) -> DataIdentity:
     """Read immutable identities of ``terms.db`` and optional companion ``knowledge.db``."""
     data_root = root / "data"
@@ -966,7 +987,12 @@ def read_data_identity(
         raise ManifestError("terms database sidecar exists", code="database_sidecar")
     try:
         before_stat = file_stat_identity(terms_path)
-        provenance = read_db_provenance(terms_path, require_active_profile=require_active_profile, immutable=True)
+        provenance = read_db_provenance(
+            terms_path,
+            require_active_profile=require_active_profile,
+            immutable=True,
+            allow_legacy_schema=allow_legacy_schema,
+        )
         terms_revision = compute_terms_db_revision(terms_path, immutable=True)
         terms_sha256 = sha256_file(terms_path)
         after_stat = file_stat_identity(terms_path)
@@ -1026,6 +1052,7 @@ def build_manifest(
     kb_path: Path | None = None,
     kb_display_path: str | None = None,
     kb_backup_path: str | None = None,
+    allow_legacy_schema: bool = False,
 ) -> dict[str, Any]:
     if not COMMIT_RE.fullmatch(source_commit):
         raise ManifestError("source commit must be a 40-character lowercase hex SHA")
@@ -1034,7 +1061,9 @@ def build_manifest(
     if not image_ref or not image_id or not image_digest:
         raise ManifestError("image ref, id and digest must be non-empty")
     _validate_timestamp(deployment_utc)
-    metadata = read_db_provenance(db_path, immutable=immutable)
+    metadata = read_db_provenance(
+        db_path, immutable=immutable, allow_legacy_schema=allow_legacy_schema
+    )
     payload: dict[str, Any] = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "source_commit": source_commit,
