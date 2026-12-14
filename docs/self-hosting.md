@@ -283,14 +283,16 @@ What it does, in this order:
    single `wuwaterm-api` container and `data/terms.db`.
 
 Re-running a command is how a surface is added later: existing `.env` values,
-the database, the credential store and `state-web/web.env` are reused, and only
-the missing pieces are created. The Web state a host has to carry over lives in
-four places, all of them under `state-web/`: `web.env` (origin, edge secret,
-prefix, API address), `device.token` (the Core device credential the Web
-process presents), `web.port` (the port the last run started on; the next run
-recomputes it from the package), and `data/pool.sqlite3` (the Web workbench's
-own admission pool). [Backup And Restore](#backup-and-restore) copies all four
-when that flag is installed.
+the database, the credential store and the credentials in `state-web/web.env`
+are reused; its origin/prefix entries are updated when a later run asks for a
+different value, and only the missing pieces are created. The Web state a host
+has to carry over lives in four places, all of them under `state-web/`:
+`web.env` (origin, edge secret, prefix, API address), `device.token` (the Core
+device credential the Web process presents), `web.port` (the port the last run
+started on; the next run recomputes it from the package), and
+`data/pool.sqlite3` (the Web workbench's own admission pool).
+[Backup And Restore](#backup-and-restore) copies all four when that flag is
+installed.
 
 **The Web option installs the published WuwaTerm-Web package.**
 `--with-web` reads `manifest-{root|prefix}.json` and
@@ -307,14 +309,32 @@ another prefix is refused instead of started. `--web-package` accepts an
 extracted directory (with `manifest-{root|prefix}.json`, or just
 `bundle/start.mjs`) or a `.tar.gz`/`.tgz` archive. An archive is unpacked and
 verified beside the installed package first, so a bad archive or a bundle
-built for another prefix leaves the working `state-web/package` untouched.
+built for another prefix leaves the working `state-web/package` untouched. If
+the package directory swap itself fails, the previous package is moved back
+automatically. Once the swap succeeds, the previous package is kept only until
+the new Web container passes its readiness probe and is then deleted; if the
+new container fails to start or become ready, the previous package stays on
+disk under `state-web/.package-prev.*/package`, but the old container has
+already been stopped or replaced — this is a kept package copy, not an
+automatic rollback of the Web service.
 
 `--web-origin https://wuwaterm.example` is the external HTTPS origin the
 reverse proxy serves, without the prefix. The Web process issues a `Secure`
 session cookie and accepts unsafe requests only from that origin, so it cannot
 derive one itself; the value is reused from `state-web/web.env` on later runs,
 and the `WUWATERM_WEB_ORIGIN` environment variable is accepted instead. It is
-not read from `.env`, which belongs to the Core services.
+not read from `.env`, which belongs to the Core services. On a re-run,
+`--web-prefix` defaults to the value already stored in `state-web/web.env`, so
+changing only `--web-origin` or re-running `--with-web`/`--with-all` keeps a
+`/private` install prefixed; passing `--web-prefix /` or `--web-prefix ""`
+explicitly returns it to the root path with a matching root package. A
+different `--web-origin` or prefix atomically updates
+`WUWATERM_WEB_ORIGIN`/`WUWATERM_WEB_BASE_PATH` in the existing
+`state-web/web.env` (preserving its file mode and every other line, including
+the edge secret, device token and Web auth credentials) after the package is
+verified against the new prefix. Switching variants without `--web-package`
+still requires the matching package already installed under
+`state-web/package`.
 Readiness is a real authenticated request: the probe sends `X-WuwaTerm-Edge`
 to `GET /` (or `/<prefix>`), expects the session cookie, then sends
 `GET /api/pool`. The edge secret has to be 32–128 letters, digits,

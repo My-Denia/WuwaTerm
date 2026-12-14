@@ -33,6 +33,7 @@ with_telegram=0
 telegram_package=
 with_web=0
 web_prefix=
+web_prefix_set=0
 web_package=
 web_package_backup=
 web_origin=
@@ -61,7 +62,12 @@ add any combination of client surfaces.
                         GitHub release assets (manifest-{root|prefix}.json and
                         SHA256SUMS-{root|prefix}) or --web-package.
   --web-prefix PATH     URL prefix of the Web build (for example /private).
-                        Empty, the default, needs the root-path package.
+                        Defaults to the value already stored in
+                        state-web/web.env, otherwise empty (the root path,
+                        needing the root-path package). Pass --web-prefix / or
+                        --web-prefix "" to return a prefixed install to the
+                        root path; a different value updates
+                        state-web/web.env and needs the matching package.
   --web-package PATH    Use a local Web package instead of a release: a
                         directory holding bundle/start.mjs (with or without a
                         manifest), or a .tar.gz/.tgz archive.
@@ -70,7 +76,9 @@ add any combination of client surfaces.
                         https://wuwaterm.example). The reverse proxy keeps
                         terminating TLS; the Web process uses this origin for
                         its session cookies. Defaults to WUWATERM_WEB_ORIGIN,
-                        then the value already stored in state-web/web.env.
+                        then the value already stored in state-web/web.env;
+                        a different value updates that file, keeping its
+                        existing credentials and other settings.
   --with-windows        Also issue a dedicated Windows desktop device token
                         (state-api/windows-device.token, mode 0600) and print
                         the verified WuwaTerm-Windows release download, SHA-256
@@ -163,8 +171,8 @@ while [ "$#" -gt 0 ]; do
         --telegram-package=*) telegram_package=${1#--telegram-package=} ;;
         --with-web) with_web=1 ;;
         --web-prefix)
-            need_value "$@"; web_prefix=$2; shift ;;
-        --web-prefix=*) web_prefix=${1#--web-prefix=} ;;
+            need_value "$@"; web_prefix=$2; web_prefix_set=1; shift ;;
+        --web-prefix=*) web_prefix=${1#--web-prefix=}; web_prefix_set=1 ;;
         --web-package)
             need_value "$@"; web_package=$2; shift ;;
         --web-package=*) web_package=${1#--web-package=} ;;
@@ -194,8 +202,8 @@ case "$web_prefix" in
     /*) web_prefix=${web_prefix%/} ;;
     *) usage_error "--web-prefix must start with /" ;;
 esac
-# Asking for a Web package or a prefix is asking for the Web surface.
-if [ -n "$web_package" ] || [ -n "$web_prefix" ]; then
+# Asking for a Web package or a prefix flag is asking for the Web surface.
+if [ -n "$web_package" ] || [ "$web_prefix_set" = 1 ] || [ -n "$web_prefix" ]; then
     with_web=1
 fi
 # Passing a local OCI package asks for Telegram.
@@ -679,6 +687,7 @@ validate_config() {
     fi
     if [ "$with_web" = 1 ]; then
         resolve_web_origin
+        resolve_web_prefix
     fi
     if [ "$with_windows" = 1 ]; then
         case "$windows_product_release" in
@@ -708,6 +717,22 @@ resolve_web_origin() {
     host=${web_origin#https://}
     case "$host" in
         ""|*/*|*'?'*|*'#'*|*@*|*' '*) fail "--web-origin must be an origin only: no path, trailing slash, query, fragment or credentials" ;;
+    esac
+}
+
+# The URL prefix selects the Web package variant and is stored in
+# state-web/web.env. Re-running --with-web without --web-prefix keeps the
+# prefix already stored there, so an origin-only change or adding another
+# surface does not silently turn a /private install into a root one. Clearing
+# the prefix takes an explicit --web-prefix / (or --web-prefix "").
+resolve_web_prefix() {
+    if [ "$web_prefix_set" = 0 ]; then
+        web_prefix=$(file_value "$code_root/state-web/web.env" WUWATERM_WEB_BASE_PATH || true)
+    fi
+    case "$web_prefix" in
+        "") ;;
+        /*) web_prefix=${web_prefix%/} ;;
+        *) fail "WUWATERM_WEB_BASE_PATH in $code_root/state-web/web.env must start with /, not: $web_prefix" ;;
     esac
 }
 
@@ -953,12 +978,13 @@ ensure_api_device() {
     issue_device "setup" "translate,meta" "$token_file"
 }
 
-# The Telegram bot is its own product: its own repository, release, Compose
-# file and state, and its own pinned Core wheel in core-lock.json. It reads a
-# schema-2 database, which this install builds, and nothing else from here.
-# Installing it from this script would mean re-implementing that product's
-# verified-wheel and image-build steps in a second repository, where they would
-# drift, so this script routes to that product's own entry instead.
+# WuwaTerm-Telegram is its own product: its own repository, release, OCI
+# image, Compose file, state and pinned Core wheel in core-lock.json. Its
+# production releases read the schema-3 database this install builds; Core
+# does not embed its bot implementation. --with-telegram orchestrates that
+# standalone product over the Core HTTP API (device token, telegram.env,
+# verified OCI image, labeled container) instead of rebuilding its wheels and
+# image here, which would drift from its own release pipeline.
 telegram_product_repo=https://github.com/My-Denia/WuwaTerm-Telegram
 web_product_repo=https://github.com/My-Denia/WuwaTerm-Web
 windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
@@ -1296,10 +1322,6 @@ wait_for_telegram() {
 
 install_telegram() {
     [ "$with_telegram" = 1 ] || return 0
-    case "$telegram_product_release" in
-        v[0-9]*) ;;
-        *) fail "WUWATERM_TELEGRAM_VERSION must look like $DEFAULT_TELEGRAM_VERSION, not: $telegram_product_release" ;;
-    esac
     preflight_telegram_containers
     [ -f "$code_root/data/terms.db" ] \
         || fail "$code_root/data/terms.db is missing; cannot start wuwaterm-telegram without the dictionary database"
@@ -1370,10 +1392,6 @@ install_telegram() {
 
 enable_windows() {
     [ "$with_windows" = 1 ] || return 0
-    case "$windows_product_release" in
-        v[0-9]*) ;;
-        *) fail "WUWATERM_WINDOWS_VERSION must look like $DEFAULT_WINDOWS_VERSION, not: $windows_product_release" ;;
-    esac
     win_token_file="$code_root/state-api/windows-device.token"
     issue_device "windows" "translate,meta" "$win_token_file"
     win_zip=$(recorded_windows_zip_name "$windows_product_release") \
@@ -1485,22 +1503,30 @@ stage_web_archive() {
     staged_package="$swa_staging"
 }
 
-# Move the validated candidate into place. The previous package is renamed
-# aside and restored if the rename fails; it is kept until the Web process
-# answers (drop_web_package_backup) so a failed start still leaves the old
-# package on disk.
+# Move the validated candidate into place. The previous package is moved into
+# a fresh unique directory under state-web/ created by mktemp -d, so no
+# pre-existing recovery copy (for example one left by an earlier failed run) is
+# ever removed before the swap. It is restored if the swap fails; on success it
+# is kept until the Web process answers (drop_web_package_backup), which only
+# removes the backup created by this run.
 commit_web_package() {
     cwp_target="$state/package"
-    cwp_prev="$state/.package-prev.$$"
-    rm -rf "$cwp_prev"
+    cwp_prev=
     if [ -e "$cwp_target" ] || [ -L "$cwp_target" ]; then
-        mv "$cwp_target" "$cwp_prev" \
-            || fail "could not move the installed Web package aside"
+        cwp_prev=$(mktemp -d "$state/.package-prev.XXXXXX") \
+            || fail "could not create a backup directory for the installed Web package"
+        if ! mv "$cwp_target" "$cwp_prev/package"; then
+            rmdir "$cwp_prev" 2>/dev/null || true
+            fail "could not move the installed Web package aside"
+        fi
     fi
     if ! mv "$staged_package" "$cwp_target"; then
-        if [ -e "$cwp_prev" ]; then
-            mv "$cwp_prev" "$cwp_target" \
-                || fail "could not install the new Web package; the previous one is at $cwp_prev"
+        if [ -n "$cwp_prev" ] && { [ -e "$cwp_prev/package" ] || [ -L "$cwp_prev/package" ]; }; then
+            if mv "$cwp_prev/package" "$cwp_target"; then
+                rmdir "$cwp_prev" 2>/dev/null || true
+            else
+                fail "could not install the new Web package; the previous one is at $cwp_prev/package"
+            fi
         fi
         fail "could not install the new Web package"
     fi
@@ -1508,7 +1534,7 @@ commit_web_package() {
     staged_package=
     package_root="$cwp_target"
     web_bundle=$(bundle_root "$package_root")
-    if [ -e "$cwp_prev" ]; then
+    if [ -n "$cwp_prev" ]; then
         web_package_backup="$cwp_prev"
         trap 'keep_web_package_backup' EXIT
     fi
@@ -1516,7 +1542,7 @@ commit_web_package() {
 
 keep_web_package_backup() {
     [ -n "$web_package_backup" ] || return 0
-    printf 'setup: the previous Web package is kept at %s\n' "$web_package_backup" >&2
+    printf 'setup: the previous Web package is kept at %s/package\n' "$web_package_backup" >&2
 }
 
 drop_web_package_backup() {
@@ -1676,12 +1702,98 @@ web_db_dir() {
     printf '%s' "$db_dir"
 }
 
+# Persist a changed Web origin or URL prefix into an existing
+# state-web/web.env with one same-directory mktemp + mv replacement. Only the
+# key(s) whose effective value changed are replaced (or appended when absent);
+# every other line, including the edge secret, device token, Web auth
+# credentials, comments and unrelated settings, is copied through verbatim,
+# and the file keeps its original permission mode.
+update_web_env_config() {
+    uwe_env=$1
+    uwe_origin=$2
+    uwe_prefix=$3
+    if [ -L "$uwe_env" ]; then
+        fail "$uwe_env must not be a symlink while updating Web configuration; use a regular file (mode 0600) instead"
+    fi
+    uwe_current_origin=$(file_value "$uwe_env" WUWATERM_WEB_ORIGIN || true)
+    uwe_current_prefix=$(file_value "$uwe_env" WUWATERM_WEB_BASE_PATH || true)
+    uwe_update_origin=0
+    uwe_update_prefix=0
+    [ "$uwe_current_origin" = "$uwe_origin" ] || uwe_update_origin=1
+    [ "$uwe_current_prefix" = "$uwe_prefix" ] || uwe_update_prefix=1
+    if [ "$uwe_update_origin" = 0 ] && [ "$uwe_update_prefix" = 0 ]; then
+        return 0
+    fi
+    uwe_origin_rhs=$(env_file_rhs "$uwe_origin")
+    uwe_prefix_rhs=$(env_file_rhs "$uwe_prefix")
+    uwe_mode=$(file_mode "$uwe_env")
+    uwe_tmp=$(mktemp "$uwe_env.XXXXXX") \
+        || fail "could not create a temporary file beside $uwe_env"
+    if ! (umask 077
+        WUWATERM_SYNC_ORIGIN="$uwe_origin_rhs" \
+        WUWATERM_SYNC_PREFIX="$uwe_prefix_rhs" \
+        WUWATERM_SYNC_UPDATE_ORIGIN="$uwe_update_origin" \
+        WUWATERM_SYNC_UPDATE_PREFIX="$uwe_update_prefix" \
+        awk '
+            BEGIN {
+                update_origin = ENVIRON["WUWATERM_SYNC_UPDATE_ORIGIN"] == "1"
+                update_prefix = ENVIRON["WUWATERM_SYNC_UPDATE_PREFIX"] == "1"
+                origin_val = ENVIRON["WUWATERM_SYNC_ORIGIN"]
+                prefix_val = ENVIRON["WUWATERM_SYNC_PREFIX"]
+                replaced_origin = replaced_prefix = 0
+                origin_pat = "^[[:space:]]*(export[[:space:]]+)?" "WUWATERM_WEB_ORIGIN" "[[:space:]]*="
+                prefix_pat = "^[[:space:]]*(export[[:space:]]+)?" "WUWATERM_WEB_BASE_PATH" "[[:space:]]*="
+            }
+            update_origin && $0 ~ origin_pat {
+                if (!replaced_origin) {
+                    pre = ""
+                    if (match($0, /^[[:space:]]*export[[:space:]]+/)) pre = "export "
+                    print pre "WUWATERM_WEB_ORIGIN=" origin_val
+                    replaced_origin = 1
+                }
+                next
+            }
+            update_prefix && $0 ~ prefix_pat {
+                if (!replaced_prefix) {
+                    pre = ""
+                    if (match($0, /^[[:space:]]*export[[:space:]]+/)) pre = "export "
+                    print pre "WUWATERM_WEB_BASE_PATH=" prefix_val
+                    replaced_prefix = 1
+                }
+                next
+            }
+            { print }
+            END {
+                if (update_origin && !replaced_origin)
+                    print "WUWATERM_WEB_ORIGIN=" origin_val
+                if (update_prefix && !replaced_prefix)
+                    print "WUWATERM_WEB_BASE_PATH=" prefix_val
+            }
+        ' "$uwe_env" >"$uwe_tmp"); then
+        rm -f "$uwe_tmp"
+        fail "could not prepare updated $uwe_env"
+    fi
+    if [ -n "$uwe_mode" ] && [ "$uwe_mode" != "?" ]; then
+        chmod "$uwe_mode" "$uwe_tmp" \
+            || { rm -f "$uwe_tmp"; fail "could not preserve the mode of $uwe_env"; }
+    else
+        chmod 600 "$uwe_tmp" \
+            || { rm -f "$uwe_tmp"; fail "could not set the mode of $uwe_env"; }
+    fi
+    mv -f "$uwe_tmp" "$uwe_env" \
+        || { rm -f "$uwe_tmp"; fail "could not update $uwe_env"; }
+    printf 'setup: updated the Web origin/prefix in %s (kept existing credentials).\n' "$uwe_env"
+}
+
 enable_web() {
     [ "$with_web" = 1 ] || return 0
     web_env="$code_root/state-web/web.env"
     data_dir="$code_root/state-web/data"
     mkdir -p "$data_dir"
     chmod 700 "$data_dir"
+    if [ -L "$web_env" ]; then
+        fail "$web_env must not be a symlink while setup writes Web configuration; use a regular file (mode 0600) instead"
+    fi
     if [ ! -f "$web_env" ]; then
         # The runtime accepts 32-128 letters, digits, underscores or hyphens, so
         # a base64 secret with '+' or '/' would be refused at startup.
@@ -1705,6 +1817,8 @@ enable_web() {
         )
         chmod 600 "$web_env"
         printf 'setup: wrote Web credentials to %s (mode 600).\n' "$web_env"
+    else
+        update_web_env_config "$web_env" "$web_origin" "$web_prefix"
     fi
     edge_secret=$(file_value "$web_env" WUWATERM_WEB_EDGE_SECRET || true)
     case "$edge_secret" in
