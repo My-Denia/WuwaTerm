@@ -14,6 +14,7 @@ import inspect
 import logging
 import os
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,7 +68,7 @@ from .protected_text import ProtectedText, ProtectedTextIntegrityError
 from .review import ReviewRequestError, review_pair as _review_pair
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
-    STRUCTURE_RULES,
+    StructureFinding,
     check_segment_structure,
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
@@ -280,8 +281,114 @@ POST_VERIFY_REPAIR_INSTRUCTION = (
     "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
     "Draft: {draft}\n"
     "Return only the corrected translation of the source: fix exactly these "
-    "defects and change nothing else."
+    "defects and change nothing else. Write every number exactly as often as "
+    "the source writes it: never restate a qualifier (a rarity, a stat, a "
+    "unit) that the source states once."
 )
+
+
+@dataclass(frozen=True)
+class _AnswerDefect:
+    """One deterministic defect of an answer, with the line the repair shows.
+
+    ``rule_id`` is the stable identity used to compare the draft with the
+    retry: a Layer-1 rule id, or ``missing_term`` / ``untranslated_term``.
+    ``message`` carries the span text and the counts that make the line
+    actionable. ``layer1`` marks the deterministic structure rules, whose
+    counts must never grow after a repair.
+    """
+
+    rule_id: str
+    message: str
+    layer1: bool = False
+
+
+def _times(count: int) -> str:
+    return f"{count} time" if count == 1 else f"{count} times"
+
+
+def _structure_message(finding: StructureFinding) -> str:
+    """The repair line for one non-number Layer-1 finding."""
+    rule = finding.rule_id
+    span = finding.source_span or finding.target_span
+    detail = f" 「{span.text}」" if span is not None and span.text else ""
+    if rule == "empty_target":
+        return "empty_target: the draft is empty; translate the whole source"
+    if rule == "paragraph_count_mismatch":
+        return "paragraph_count_mismatch: keep the source's paragraph count and blank lines"
+    if rule == "line_count_mismatch":
+        return "line_count_mismatch: keep the source's line count"
+    if rule == "placeholder_missing":
+        return f"placeholder_missing: the draft lost the placeholder{detail}; copy it exactly once"
+    if rule == "placeholder_unexpected":
+        return (
+            f"placeholder_unexpected: the draft invented or duplicated the "
+            f"placeholder{detail}; keep each exactly once"
+        )
+    if rule == "tag_unbalanced":
+        return f"tag_unbalanced: fix the markup around{detail}"
+    return rule
+
+
+def _structure_defects(findings: Sequence[StructureFinding]) -> list[_AnswerDefect]:
+    """Turn Layer-1 findings into repair lines that name what to fix.
+
+    The number rules report the unmatched side of a pair with its span, so a
+    line can carry the number itself and the exact excess the kernel found:
+    one finding is one unmatched occurrence, and equal values are aggregated.
+    No total is inferred by re-counting the text here -- a plain regex count
+    disagrees with the kernel on spellings like ``2.5`` and would lie to the
+    model. Each finding stays one defect: the repair is accepted only on a
+    strict decrease, so two extras of one value must not collapse into one
+    entry.
+    """
+    grouped: dict[tuple[str, str], int] = {}
+    for finding in findings:
+        if finding.rule_id not in ("number_missing", "number_unexpected"):
+            continue
+        span = (
+            finding.source_span
+            if finding.rule_id == "number_missing"
+            else finding.target_span
+        )
+        if span is not None and span.text:
+            key = (finding.rule_id, span.text)
+            grouped[key] = grouped.get(key, 0) + 1
+    messages: dict[tuple[str, str], str] = {}
+    for (rule, value), count in grouped.items():
+        if rule == "number_unexpected":
+            messages[(rule, value)] = (
+                f"number_unexpected: the number 「{value}」 appears "
+                f"{_times(count)} more in the draft than in the source; keep "
+                "it only as often as the source needs it and do not repeat "
+                "the qualifier it belongs to"
+            )
+        else:
+            messages[(rule, value)] = (
+                f"number_missing: the number 「{value}」 is missing "
+                f"{_times(count)} from the draft; restore it"
+            )
+    defects: list[_AnswerDefect] = []
+    for finding in findings:
+        if finding.rule_id in ("number_missing", "number_unexpected"):
+            span = (
+                finding.source_span
+                if finding.rule_id == "number_missing"
+                else finding.target_span
+            )
+            if span is None or not span.text:
+                defects.append(_AnswerDefect(finding.rule_id, finding.rule_id, True))
+            else:
+                defects.append(
+                    _AnswerDefect(
+                        finding.rule_id, messages[(finding.rule_id, span.text)], True
+                    )
+                )
+            continue
+        defects.append(_AnswerDefect(finding.rule_id, _structure_message(finding), True))
+    return defects
+
+
 # English surfaces that are also everyday words or game homographs. A
 # review-v2 disagreement about one of them is not proof that a term is missing.
 _POST_VERIFY_ORDINARY_SURFACES = (
@@ -1440,18 +1547,22 @@ class SentenceTranslator:
 
     def _deterministic_translation_defects(
         self, source: str, target: str, *, to_chinese: bool
-    ) -> tuple[str, ...]:
+    ) -> tuple[_AnswerDefect, ...]:
         """Deterministic defects for one answer: Layer-1 structure plus real term misses.
 
         A ``review-v2`` disagreement alone is not a defect. It becomes one only
         when the surface is not an everyday word or game homograph and no
         official candidate for it already appears in the answer, or when a
         multi-sense game word was left in English inside a game context.
+
+        Each finding stays its own entry, carrying the span text and counts the
+        repair prompt needs to act on it; two defects of one rule are two
+        entries, so a repair that fixes one of them is a strict decrease.
         """
-        defects: list[str] = [
-            finding.rule_id
-            for finding in check_segment_structure(source, target).findings
-        ]
+        defects = _structure_defects(
+            check_segment_structure(source, target).findings
+        )
+        seen_term_defects: set[str] = set()
         try:
             report = _review_pair(
                 self.service,
@@ -1464,7 +1575,7 @@ class SentenceTranslator:
             # A pair the reviewer refuses (too many scalars, a lone surrogate)
             # is not a translation defect: keep the structure findings and skip
             # term review rather than fail an otherwise valid answer.
-            return tuple(dict.fromkeys(defects))
+            return tuple(defects)
         for finding in report.findings:
             if finding.verdict != "needs_review":
                 continue
@@ -1506,9 +1617,13 @@ class SentenceTranslator:
                 if _has_en_zh_game_context(source, surface) and _contains_latin_word(
                     target, surface
                 ):
-                    defects.append(
-                        f"untranslated game term {surface}{official_note}"
-                    )
+                    # A term defect is one whole-sentence verdict per surface:
+                    # repeated mentions must not inflate the count and let a
+                    # retry trade one duplicate for several different terms.
+                    message = f"untranslated game term {surface}{official_note}"
+                    if message not in seen_term_defects:
+                        seen_term_defects.add(message)
+                        defects.append(_AnswerDefect("untranslated_term", message))
                 continue
             if (
                 key in _POST_VERIFY_ORDINARY_SURFACES
@@ -1517,8 +1632,11 @@ class SentenceTranslator:
                 continue
             if any(_contains_term(value, target) for value in official_targets):
                 continue
-            defects.append(f"missing official term {surface}{official_note}")
-        return tuple(dict.fromkeys(defects))
+            message = f"missing official term {surface}{official_note}"
+            if message not in seen_term_defects:
+                seen_term_defects.add(message)
+                defects.append(_AnswerDefect("missing_term", message))
+        return tuple(defects)
 
     async def _post_verified_translation(
         self,
@@ -1542,9 +1660,9 @@ class SentenceTranslator:
         that a non-ordinary, genuinely missing official term is a real defect.
         The retry carries the source, the draft and the defect list only -- no
         references or knowledge base -- and it is accepted only when the defect
-        count strictly decreases without a new Layer-1 structure error.
-        Every other outcome returns ``None`` and leaves the first answer in
-        place, so a valid draft is never turned into a failure.
+        count strictly decreases and no Layer-1 rule fires more often than it
+        did in the draft. Every other outcome returns ``None`` and leaves the
+        first answer in place, so a valid draft is never turned into a failure.
 
         The protected path passes its own visible text for the defect check
         (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
@@ -1583,8 +1701,11 @@ class SentenceTranslator:
         )
         if not allowed:
             return None
+        # Two identical defects read as one line; the acceptance check below
+        # still counts every entry, so a partial fix is visible there.
+        unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
         suffix = POST_VERIFY_REPAIR_INSTRUCTION.format(
-            defects="\n".join(f"- {item}" for item in baseline),
+            defects="\n".join(f"- {message}" for message in unique_messages),
             draft=regrouped,
         )
         if budget is not None:
@@ -1616,10 +1737,16 @@ class SentenceTranslator:
         after = self._deterministic_translation_defects(
             review_source, rendered, to_chinese=to_chinese
         )
-        new_layer1 = {
-            item for item in after if item in STRUCTURE_RULES
-        } - {item for item in baseline if item in STRUCTURE_RULES}
-        if len(after) >= len(baseline) or new_layer1:
+        # Counts, not sets: a rule that already fired can fire one more time,
+        # and that is a new defect even though the rule id is not new.
+        baseline_layer1 = Counter(item.rule_id for item in baseline if item.layer1)
+        aggravated = any(
+            count > baseline_layer1[rule]
+            for rule, count in Counter(
+                item.rule_id for item in after if item.layer1
+            ).items()
+        )
+        if len(after) >= len(baseline) or aggravated:
             request_trace.note_post_verify_repair(succeeded=False)
             return None
         request_trace.note_post_verify_repair(succeeded=True)
@@ -1643,9 +1770,10 @@ class SentenceTranslator:
         The defect check reads visible text on both sides, exactly like the
         plain path. The retry is the model's answer to the visible source, so it
         carries no term placeholders: it is kept only when
-        ``ProtectedText.restore`` accepts the structure and the defect count
-        strictly decreases without a new Layer-1 rule. Anything else returns
-        ``None`` so the valid draft is never replaced by a broken answer.
+        ``ProtectedText.restore`` accepts the structure, the defect count
+        strictly decreases, and no Layer-1 rule fires more often than in the
+        draft. Anything else returns ``None`` so the valid draft is never
+        replaced by a broken answer.
         """
         accepted: list[ProtectedText] = []
 
