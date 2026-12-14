@@ -272,6 +272,21 @@ def write_web_package(root: pathlib.Path, manifest_name: str, manifest: dict) ->
     return root
 
 
+def web_archive(root: pathlib.Path, package: pathlib.Path, name: str) -> pathlib.Path:
+    """Pack a fixture package the way the published archive is shaped."""
+    archive = root / name
+    subprocess.run(["tar", "-czf", str(archive), "-C", str(package), "bundle"], check=True)
+    return archive
+
+
+def file_tree(root: pathlib.Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
 def web_env_values(root: pathlib.Path) -> dict[str, str]:
     return dict(
         line.split("=", 1)
@@ -975,6 +990,77 @@ def test_web_package_archive_with_the_published_layout(install_root):
     assert again.returncode == 0 and "reusing the installed Web package" in again.stdout
     assert not (install_root / "state-web" / "manifest-root.json").exists()
     assert "releases/latest" not in (install_root / "curl.log").read_text(encoding="utf-8")
+
+
+def test_broken_web_archive_keeps_the_installed_package(install_root):
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    installed = install_root / "state-web" / "package"
+    before = file_tree(installed)
+
+    broken = install_root / "broken.tar.gz"
+    broken.write_bytes(b"not a tar archive")
+    second = run_setup(
+        install_root, "--with-web", "--web-package", str(broken), "--web-origin", "https://wuwaterm.example"
+    )
+
+    assert second.returncode == 1 and "could not extract" in second.stderr
+    assert file_tree(installed) == before
+    assert list((install_root / "state-web").glob(".package-*")) == []
+
+
+def test_web_archive_for_another_prefix_keeps_the_installed_package(install_root):
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    installed = install_root / "state-web" / "package"
+    before = file_tree(installed)
+
+    prefix = write_web_package(install_root / "web-prefix-package", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
+    second = run_setup(
+        install_root, "--with-web", "--web-package", str(web_archive(install_root, prefix, "prefix.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+
+    assert second.returncode == 1 and "built for base path /private" in second.stderr
+    assert file_tree(installed) == before
+    assert list((install_root / "state-web").glob(".package-*")) == []
+
+
+def test_valid_web_archive_replaces_the_installed_package(install_root):
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    installed = install_root / "state-web" / "package"
+
+    (package / "bundle" / "server.js").write_text("// replacement server\n", encoding="utf-8")
+    update = web_archive(install_root, package, "update.tar.gz")
+    # The archive sits inside the package it replaces, so the old directory
+    # may only be moved away after the extraction succeeded.
+    shutil.copy2(update, installed / "update.tar.gz")
+    second = run_setup(
+        install_root, "--with-web", "--web-package", str(installed / "update.tar.gz"),
+        "--web-origin", "https://wuwaterm.example",
+    )
+
+    assert second.returncode == 0, second.stderr
+    assert (installed / "bundle" / "server.js").read_text(encoding="utf-8") == "// replacement server\n"
+    assert not (installed / "update.tar.gz").exists()
+    assert f"-v {installed / 'bundle'}:/app:ro" in docker_log(install_root)
+    assert list((install_root / "state-web").glob(".package-*")) == []
 
 
 def test_web_package_built_for_another_prefix_is_refused(install_root):
