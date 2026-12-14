@@ -127,8 +127,14 @@ impl<T> HandleTable<T> {
             .ok_or(HandleError::Invalid)?;
         let mut slots = self.slots.borrow_mut();
         match slots.get_mut(index) {
-            Some(slot) if slot.take().is_some() => Ok(()),
-            _ => Err(HandleError::NotFound),
+            Some(slot) => {
+                if slot.take().is_some() {
+                    Ok(())
+                } else {
+                    Err(HandleError::NotFound)
+                }
+            }
+            None => Err(HandleError::NotFound),
         }
     }
 }
@@ -985,7 +991,7 @@ pub unsafe extern "C" fn wasm_ac_create(ptr: *const u8, len: usize) -> u32 {
         "state_count": ac.state_count(),
         "memory_usage": ac.memory_usage(),
     });
-    let handle = match AUTOMATONS.insert(ac) {
+    let handle = match AUTOMATONS.with(|table| table.insert(ac)) {
         Ok(handle) => handle,
         Err(err) => {
             set_result_bytes(err.message("automaton", 0).into_bytes());
@@ -1006,14 +1012,16 @@ pub unsafe extern "C" fn wasm_ac_scan_terms(handle: u32, ptr: *const u8, len: us
         Ok(r) => r,
         Err(err) => return set_error(err.to_string()),
     };
-    match AUTOMATONS.with(handle, |ac| {
-        let matches = if req.select {
-            ac.scan_and_select(&req.text)
-        } else {
-            ac.find_all_matches(&req.text)
-        };
-        let out = format_matches(matches, &req.text, req.include_utf16);
-        set_ok_json(&out)
+    match AUTOMATONS.with(|table| {
+        table.with(handle, |ac| {
+            let matches = if req.select {
+                ac.scan_and_select(&req.text)
+            } else {
+                ac.find_all_matches(&req.text)
+            };
+            let out = format_matches(matches, &req.text, req.include_utf16);
+            set_ok_json(&out)
+        })
     }) {
         Ok(status) => status,
         Err(err) => set_error(err.message("automaton", handle)),
@@ -1022,7 +1030,7 @@ pub unsafe extern "C" fn wasm_ac_scan_terms(handle: u32, ptr: *const u8, len: us
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_ac_free(handle: u32) -> u32 {
-    match AUTOMATONS.remove(handle) {
+    match AUTOMATONS.with(|table| table.remove(handle)) {
         Ok(()) => {
             set_result_bytes(Vec::new());
             0
@@ -1054,7 +1062,7 @@ pub unsafe extern "C" fn wasm_lqa_open(ptr: *const u8, len: usize) -> u32 {
             return 0;
         }
     };
-    match LQA_SESSIONS.insert(session) {
+    match LQA_SESSIONS.with(|table| table.insert(session)) {
         Ok(handle) => {
             set_result_bytes(Vec::new());
             handle
@@ -1073,7 +1081,7 @@ pub unsafe extern "C" fn wasm_lqa_scan_handle(handle: u32, ptr: *const u8, len: 
         Ok(s) => s,
         Err(err) => return set_error(err),
     };
-    match LQA_SESSIONS.with(handle, |session| session.scan_json(input)) {
+    match LQA_SESSIONS.with(|table| table.with(handle, |session| session.scan_json(input))) {
         Ok(envelope) => {
             set_result_bytes(envelope.into_bytes());
             0
@@ -1090,7 +1098,7 @@ pub unsafe extern "C" fn wasm_lqa_plan_handle(handle: u32, ptr: *const u8, len: 
         Ok(s) => s,
         Err(err) => return set_error(err),
     };
-    match LQA_SESSIONS.with(handle, |session| session.plan_json(input)) {
+    match LQA_SESSIONS.with(|table| table.with(handle, |session| session.plan_json(input))) {
         Ok(envelope) => {
             set_result_bytes(envelope.into_bytes());
             0
@@ -1101,7 +1109,7 @@ pub unsafe extern "C" fn wasm_lqa_plan_handle(handle: u32, ptr: *const u8, len: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_lqa_free(handle: u32) -> u32 {
-    match LQA_SESSIONS.remove(handle) {
+    match LQA_SESSIONS.with(|table| table.remove(handle)) {
         Ok(()) => {
             set_result_bytes(Vec::new());
             0
@@ -1134,7 +1142,7 @@ pub unsafe extern "C" fn wasm_formats_open(ptr: *const u8, len: usize) -> u32 {
         }
     };
     let envelope = document.parse_envelope();
-    match FORMAT_DOCUMENTS.insert(document) {
+    match FORMAT_DOCUMENTS.with(|table| table.insert(document)) {
         Ok(handle) => {
             set_result_bytes(envelope.into_bytes());
             handle
@@ -1157,7 +1165,7 @@ pub unsafe extern "C" fn wasm_formats_export_handle(
         Ok(s) => s,
         Err(err) => return set_error(err),
     };
-    match FORMAT_DOCUMENTS.with(handle, |document| document.export_json(input)) {
+    match FORMAT_DOCUMENTS.with(|table| table.with(handle, |document| document.export_json(input))) {
         Ok(envelope) => {
             set_result_bytes(envelope.into_bytes());
             0
@@ -1177,7 +1185,7 @@ pub unsafe extern "C" fn wasm_formats_reconfigure_csv_handle(
         Ok(s) => s,
         Err(err) => return set_error(err),
     };
-    match FORMAT_DOCUMENTS.with_mut(handle, |document| document.reconfigure_json(input)) {
+    match FORMAT_DOCUMENTS.with(|table| table.with_mut(handle, |document| document.reconfigure_json(input))) {
         Ok(envelope) => {
             set_result_bytes(envelope.into_bytes());
             0
@@ -1188,7 +1196,7 @@ pub unsafe extern "C" fn wasm_formats_reconfigure_csv_handle(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_formats_free(handle: u32) -> u32 {
-    match FORMAT_DOCUMENTS.remove(handle) {
+    match FORMAT_DOCUMENTS.with(|table| table.remove(handle)) {
         Ok(()) => {
             set_result_bytes(Vec::new());
             0

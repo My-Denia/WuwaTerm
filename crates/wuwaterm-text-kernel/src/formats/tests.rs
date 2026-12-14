@@ -302,7 +302,7 @@ fn cached_document_reconfigures_columns_without_the_raw_text() {
     .unwrap();
     assert_eq!(reconfigured, stateless);
 
-    let srt = FormatsDocument::open(
+    let mut srt = FormatsDocument::open(
         &serde_json::json!({
             "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n", "kind": "srt"
         })
