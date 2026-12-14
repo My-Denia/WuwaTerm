@@ -6,11 +6,16 @@ use std::sync::Arc;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
-use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString};
-use wuwaterm_text_kernel::KERNEL_VERSION;
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString, PyTuple};
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
+use wuwaterm_text_kernel::formats::{
+    MAX_AUTO_ALIGNMENTS, MAX_JSON_DEPTH, MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS,
+    formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
+    rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
+};
+use wuwaterm_text_kernel::{KERNEL_CAPABILITIES, KERNEL_VERSION, STRUCTURED_FORMATS_VERSION};
 use wuwaterm_text_kernel::gating::{
     GatePattern, GateResources, GatedMatcher, Gates, KIND_EXACT, KIND_NFKC, KIND_PLURAL, Lexicon,
     REVIEW_KIND_EXACT, REVIEW_KIND_NFKC, REVIEW_KIND_PLURAL, ReviewMatcher, ReviewPattern,
@@ -795,13 +800,47 @@ fn set_structure_unicode_overrides(
     false
 }
 
+#[pyfunction]
+fn formats_parse_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| formats_parse_v1_json(request_json))
+}
+
+#[pyfunction]
+fn formats_export_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| formats_export_v1_json(request_json))
+}
+
+#[pyfunction]
+fn formats_validate_slots_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| formats_validate_slots_v1_json(request_json))
+}
+
+#[pyfunction]
+fn rfc4180_parse_rows_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| rfc4180_parse_rows_v1_json(request_json))
+}
+
+#[pyfunction]
+fn rfc4180_format_rows_v1(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| rfc4180_format_rows_v1_json(request_json))
+}
+
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
     m.add("SOURCE_COMMIT", wuwaterm_text_kernel::SOURCE_COMMIT)?;
+    m.add(
+        "KERNEL_CAPABILITIES",
+        PyTuple::new(m.py(), KERNEL_CAPABILITIES.iter().copied())?,
+    )?;
     m.add("SEGMENTATION_VERSION", SEGMENTATION_VERSION)?;
     m.add("GAP_SEGMENTATION_VERSION", GAP_SEGMENTATION_VERSION)?;
     m.add("STRUCTURE_CHECK_VERSION", STRUCTURE_CHECK_VERSION)?;
+    m.add("STRUCTURED_FORMATS_VERSION", STRUCTURED_FORMATS_VERSION)?;
+    m.add("MAX_STRUCTURED_FILE_BYTES", MAX_STRUCTURED_FILE_BYTES)?;
+    m.add("MAX_STRUCTURED_SEGMENTS", MAX_STRUCTURED_SEGMENTS)?;
+    m.add("MAX_JSON_DEPTH", MAX_JSON_DEPTH)?;
+    m.add("MAX_AUTO_ALIGNMENTS", MAX_AUTO_ALIGNMENTS)?;
     m.add("STRUCTURE_UNICODE_VERSION", STRUCTURE_UNICODE_VERSION)?;
     m.add(
         "STRUCTURE_NFKC_UNICODE_VERSION",
@@ -840,6 +879,11 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
     m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
+    m.add_function(wrap_pyfunction!(formats_parse_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(formats_export_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(formats_validate_slots_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(rfc4180_parse_rows_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(rfc4180_format_rows_v1, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;

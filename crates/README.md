@@ -6,7 +6,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 
 | Crate | Purpose | Runtime Dependencies |
 | --- | --- | --- |
-| [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr` |
+| [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `structure_check`, `formats`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr`, `serde`, `serde_json` (+ optional `structure-check` Unicode/regex deps) |
 | [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Required PyO3 Python native extension (`_wuwaterm_text_kernel`); one `cp311-abi3` wheel covers Python 3.11-3.14 | `pyo3`, core crate |
 | [`wuwaterm-text-kernel-wasm`](wuwaterm-text-kernel-wasm/) | Optional `wasm32-unknown-unknown` `cdylib` + zero-bundler ESM wrapper (`js/index.mjs`) | `serde`, `serde_json`, core crate |
 
@@ -17,6 +17,8 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 - Full `segmentation-v1` and gap-tolerant `segmentation-v1-gaps` (`segment_core`, `paragraph_ranges`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_text`, `pair_segments`, `pair_segments_with_gaps`)
 - `aho-corasick` ContiguousNFA multi-pattern scanner (`MatchKind::Standard`) with streaming UTF-8 scalar tracking (zero allocation on miss), deduplicated CSR payload mapping, and shared O(h log h) / stack-bitmap longest non-overlapping interval selection
 - `fst::Set<Vec<u8>>`-backed CJK lexicon gating (`LexiconGate`, `GatedTermMatcher` with `select_spans_batch`, and batch `ReviewScanner`) operating directly on UTF-8 windows without full-text `Vec<char>` copies
+- Stateless, raw-text-driven lossless structured localization format engine (`structured-formats-v1` in `formats/`): SubRip `.srt` (with per-line mixed EOL preservation, coordinate suffixes, fail-closed blank-line guard, and per-cue timing/CPS/line-width metrics), RFC 4180 `.csv`/`.tsv` (with column detection/switching, fail-closed partial alignment, verbatim untouched cell/ragged-row preservation, and batch `rfc4180_parse_rows_v1`/`rfc4180_format_rows_v1`), and iterative bounded-depth (`<= 64`) key-value `.json` splicing with strict decoded-escape hygiene. Golden contract spec and fixtures live in [`contracts/structured-formats-v1/`](../contracts/structured-formats-v1/SPEC.md).
+- Capability discovery via `KERNEL_CAPABILITIES` (PyO3) and `wasm_version().capabilities` (WASM) alongside `KERNEL_VERSION` (`0.2.0`).
 
 ## Build & Verification
 

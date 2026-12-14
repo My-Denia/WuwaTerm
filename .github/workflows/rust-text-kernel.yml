@@ -18,6 +18,7 @@ on:
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
       - "contracts/segmentation-v1.json"
+      - "contracts/structured-formats-v1/**"
       - ".github/workflows/rust-text-kernel.yml"
   pull_request:
     paths:
@@ -35,6 +36,7 @@ on:
       - "tests/test_native_kernel.py"
       - "tests/test_native_parity.py"
       - "contracts/segmentation-v1.json"
+      - "contracts/structured-formats-v1/**"
       - ".github/workflows/rust-text-kernel.yml"
   workflow_dispatch:
 
@@ -107,7 +109,7 @@ jobs:
           name: wasm-kernel-module
           path: crates/target/wasm32-unknown-unknown/release/wuwaterm_text_kernel_wasm.wasm
           if-no-files-found: error
-      - name: Verify contracts/segmentation-v1.json (40/40), gap pairing, scanTerms, and UTF-16 parity in Node.js
+      - name: Verify segmentation-v1, structure-check-v1, structured-formats-v1, scanTerms, and UTF-16 parity in Node.js
         run: node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs
 
   # Rust compiles once: a single cp311-abi3 wheel built on Python 3.11,

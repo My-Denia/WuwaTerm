@@ -16,6 +16,7 @@ import {
   GAP_SEGMENTATION_VERSION,
   SEGMENTATION_VERSION,
   STRUCTURE_CHECK_VERSION,
+  STRUCTURED_FORMATS_VERSION,
   WuwaTermKernelError,
   loadKernel,
 } from "./index.mjs";
@@ -38,6 +39,9 @@ const kernel = await loadKernel(wasmBytes);
 // 1. Version metadata
 const ver = kernel.version();
 assert.equal(ver.segment_limit, 1800);
+assert.equal(ver.structured_formats_version, STRUCTURED_FORMATS_VERSION);
+assert.ok(Array.isArray(ver.capabilities));
+assert.ok(ver.capabilities.includes(STRUCTURED_FORMATS_VERSION));
 
 // 2. contracts/segmentation-v1.json (20 segment + 20 pair = 40 cases)
 const fixturePath = path.join(repoRoot, "contracts", "segmentation-v1.json");
@@ -259,10 +263,50 @@ assert.throws(
 assert.equal(kernel._exports.wasm_segment_text(0, 4), 1);
 assert.equal(kernel._exports.wasm_segment_text(16, 4), 1);
 assert.equal(kernel._exports.wasm_check_structure_batch(0, 4), 1);
+assert.equal(kernel._exports.wasm_formats_parse_v1(0, 4), 1);
+
+// 9. structured-formats-v1 golden contract fixtures
+const formatsFixturePath = path.join(
+  repoRoot,
+  "contracts",
+  "structured-formats-v1",
+  "cases.json",
+);
+const formatsFixture = JSON.parse(fs.readFileSync(formatsFixturePath, "utf-8"));
+assert.equal(formatsFixture.version, STRUCTURED_FORMATS_VERSION);
+
+function assertExpectedFields(caseLabel, actual, expected) {
+  for (const [key, expVal] of Object.entries(expected)) {
+    assert.deepEqual(actual[key], expVal, `${caseLabel}: mismatch on field '${key}'`);
+  }
+}
+
+let formatsPassed = 0;
+function runFormatsSuite(suiteName, cases, fn) {
+  for (const c of cases) {
+    const res = fn(c.request);
+    if (Object.prototype.hasOwnProperty.call(c, "expect_error")) {
+      assert.equal(res.ok, false, `${suiteName}/${c.name}: expected error, got ${JSON.stringify(res)}`);
+      assertExpectedFields(`${suiteName}/${c.name}`, res.error, c.expect_error);
+    } else {
+      assert.equal(res.ok, true, `${suiteName}/${c.name}: expected ok, got ${JSON.stringify(res)}`);
+      assert.equal(res.data.format_version, STRUCTURED_FORMATS_VERSION);
+      assertExpectedFields(`${suiteName}/${c.name}`, res.data, c.expect);
+    }
+    formatsPassed += 1;
+  }
+}
+
+runFormatsSuite("parse", formatsFixture.parse_cases, (req) => kernel.formatsParse(req));
+runFormatsSuite("export", formatsFixture.export_cases, (req) => kernel.formatsExport(req));
+runFormatsSuite("validate", formatsFixture.validate_cases, (req) => kernel.formatsValidateSlots(req));
+runFormatsSuite("rfc4180_parse", formatsFixture.rfc4180_parse_cases, (req) => kernel.rfc4180ParseRows(req));
+runFormatsSuite("rfc4180_format", formatsFixture.rfc4180_format_cases, (req) => kernel.rfc4180FormatRows(req));
 
 console.log(
   `WASM_CONTRACTS PASS: segment=${segPassed}/${fixture.segment_cases.length} ` +
     `pair=${pairPassed}/${fixture.pair_cases.length} ` +
     `structure=${numericFixture.cases.length} ` +
+    `formats=${formatsPassed} ` +
     `wasm_bytes=${wasmBytes.length} version=${ver.version}`,
 );

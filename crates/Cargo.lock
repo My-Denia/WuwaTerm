@@ -298,19 +298,21 @@ checksum = "7264e107f553ccae879d21fbea1d6724ac785e8c3bfc762137959b5802826ef3"
 
 [[package]]
 name = "wuwaterm-text-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "fst",
  "memchr",
  "regex",
+ "serde",
+ "serde_json",
  "unicode-general-category",
  "unicode-normalization",
 ]
 
 [[package]]
 name = "wuwaterm-text-kernel-py"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pyo3",
  "wuwaterm-text-kernel",
@@ -318,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "wuwaterm-text-kernel-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

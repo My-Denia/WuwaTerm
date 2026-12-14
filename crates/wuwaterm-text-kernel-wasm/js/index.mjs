@@ -9,6 +9,7 @@ const decoder = new TextDecoder("utf-8");
 export const SEGMENTATION_VERSION = "segmentation-v1";
 export const GAP_SEGMENTATION_VERSION = "segmentation-v1-gaps";
 export const STRUCTURE_CHECK_VERSION = "structure-check-v1";
+export const STRUCTURED_FORMATS_VERSION = "structured-formats-v1";
 export const SEGMENT_LIMIT = 1800;
 
 export class WuwaTermKernelError extends Error {
@@ -232,6 +233,94 @@ export class WuwaTermTextKernel {
       payload.max_findings = options.maxFindings;
     }
     return this._callJson("wasm_check_structure_batch", payload);
+  }
+
+  /**
+   * Parse a structured localization file (SRT / CSV / TSV / key-value JSON)
+   * into lossless paragraph slots without crossing FFI with an AST.
+   *
+   * @param {{
+   *   raw: string,
+   *   kind?: "srt" | "csv" | "tsv" | "json",
+   *   filename?: string,
+   *   columns?: { source: number, target?: number | null } | null,
+   *   include_srt_metrics?: boolean,
+   * }} request
+   */
+  formatsParse(request) {
+    return this._callJson("wasm_formats_parse_v1", request);
+  }
+
+  /**
+   * Losslessly re-scan `raw` and splice translated paragraph slots back into
+   * the original file skeleton in a single forward pass.
+   *
+   * @param {{
+   *   raw: string,
+   *   kind?: "srt" | "csv" | "tsv" | "json",
+   *   filename?: string,
+   *   columns?: { source: number, target?: number | null } | null,
+   *   source?: string | null,
+   *   target: string,
+   *   alignments?: Array<{ source: { start: number, end: number, text: string }, target: { start: number, end: number, text: string } | null }> | null,
+   *   bilingual?: boolean,
+   *   bilingual_order?: "target-first" | "source-first",
+   *   include_srt_metrics?: boolean,
+   * }} request
+   */
+  formatsExport(request) {
+    return this._callJson("wasm_formats_export_v1", request);
+  }
+
+  /**
+   * Validate structural slot alignment, optional digest integrity, and SRT
+   * blank-line safety fail-closed before editing, propagation, or export.
+   *
+   * @param {{
+   *   raw: string,
+   *   kind?: "srt" | "csv" | "tsv" | "json",
+   *   filename?: string,
+   *   columns?: { source: number, target?: number | null } | null,
+   *   source?: string | null,
+   *   target: string,
+   *   alignments?: Array<{ source: { start: number, end: number, text: string }, target: { start: number, end: number, text: string } | null }> | null,
+   *   expected_raw_sha256?: string | null,
+   *   expected_source_slots_sha256?: string | null,
+   * }} request
+   */
+  formatsValidateSlots(request) {
+    return this._callJson("wasm_formats_validate_slots_v1", request);
+  }
+
+  /**
+   * Parse delimited text with the shared bounded RFC 4180 state machine in one
+   * batch FFI call, returning decoded values, per-row EOLs (`\r\n`, `\n`, `\r`,
+   * or `""`), and 1-based physical line numbers.
+   *
+   * @param {{
+   *   raw: string,
+   *   delimiter: "," | "\t",
+   *   strip_bom?: boolean,
+   *   max_bytes?: number | null,
+   * }} request
+   */
+  rfc4180ParseRows(request) {
+    return this._callJson("wasm_rfc4180_parse_rows_v1", request);
+  }
+
+  /**
+   * Format rows into RFC 4180 CSV/TSV text in one batch FFI call.
+   *
+   * @param {{
+   *   rows: string[][],
+   *   delimiter: "," | "\t",
+   *   eol?: "\r\n" | "\n",
+   *   include_bom?: boolean,
+   *   trailing_newline?: boolean,
+   * }} request
+   */
+  rfc4180FormatRows(request) {
+    return this._callJson("wasm_rfc4180_format_rows_v1", request);
   }
 }
 
