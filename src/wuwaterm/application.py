@@ -48,7 +48,11 @@ from .attribution_candidates import (
 )
 from .fuzzy_index import is_valid_pinyin_sequence
 from .lookup import (
+    LOCALIZED_SOURCE_LANGS as LOCALIZED_SOURCE_LANGS,
+    TERM_MATCH_LIMIT as TERM_MATCH_LIMIT,
     DictionaryIdentity as DictionaryIdentity,
+    LocalizedSourceLang as LocalizedSourceLang,
+    LocalizedTermsUnavailableError as LocalizedTermsUnavailableError,
     ReviewSnapshot,
     TermService,
     dictionary_revision as _dictionary_revision,
@@ -218,6 +222,7 @@ ServiceCapability = Literal[
     "dictionary-identity-v1",
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
+    "localized-terms-v1",
     "long-doc-ledger-v1",
     "long-text-translation-v1",
     "prompt-references-v1",
@@ -254,6 +259,7 @@ ERROR_INPUT_TOO_LONG = "input_too_long"
 ERROR_LLM_UNAVAILABLE = "llm_unavailable"
 ERROR_LLM_BUDGET_EXHAUSTED = "llm_budget_exhausted"
 ERROR_KNOWLEDGE_UNAVAILABLE = "knowledge_unavailable"
+ERROR_LOCALIZED_TERMS_UNAVAILABLE = "localized_terms_unavailable"
 ERROR_INTERNAL = "internal"
 
 TRANSLATION_ERROR_CODES = frozenset(
@@ -261,7 +267,8 @@ TRANSLATION_ERROR_CODES = frozenset(
         ERROR_UNAUTHORIZED, ERROR_FORBIDDEN, ERROR_RATE_LIMITED,
         ERROR_PAYLOAD_TOO_LARGE, ERROR_INVALID_REQUEST, ERROR_INPUT_TOO_LONG,
         ERROR_LLM_UNAVAILABLE, ERROR_LLM_BUDGET_EXHAUSTED,
-        ERROR_KNOWLEDGE_UNAVAILABLE, ERROR_INTERNAL,
+        ERROR_KNOWLEDGE_UNAVAILABLE, ERROR_LOCALIZED_TERMS_UNAVAILABLE,
+        ERROR_INTERNAL,
     }
 )
 
@@ -1728,6 +1735,48 @@ def lookup_terms(
 
 
 @dataclass(frozen=True)
+class LocalizedTermMatch:
+    """One exact dictionary row with every official language surface it has.
+
+    A language the source does not localize is ``None``: the field says "not
+    available", never an empty string and never a translation.
+    """
+
+    zh: str
+    en: str
+    ja: str | None
+    ko: str | None
+    category: str
+
+
+def lookup_localized_terms(
+    service: TermService,
+    query: str,
+    *,
+    source_lang: LocalizedSourceLang,
+    limit: int = TERM_MATCH_LIMIT,
+) -> list[LocalizedTermMatch]:
+    """Exact cross-language matches for a query typed in ``source_lang``.
+
+    Raises :class:`LocalizedTermsUnavailableError` when the mounted dictionary
+    has no readable localization table, so an adapter can answer an explicit
+    unavailable error instead of an empty result that would read as "no such
+    term".
+    """
+    entries = service.lookup_localized(query, source_lang, limit)
+    return [
+        LocalizedTermMatch(
+            zh=entry.zh,
+            en=entry.en,
+            ja=entry.ja,
+            ko=entry.ko,
+            category=entry.category,
+        )
+        for entry in entries
+    ]
+
+
+@dataclass(frozen=True)
 class ServiceMetadata:
     """Non-sensitive service facts safe to expose to any adapter surface.
 
@@ -2033,6 +2082,7 @@ def semantic_review_enabled() -> bool:
 
 CAPABILITY_DICTIONARY_IDENTITY: Literal["dictionary-identity-v1"] = "dictionary-identity-v1"
 CAPABILITY_DICTIONARY_FALLBACK: Literal["dictionary-fallback-v1"] = "dictionary-fallback-v1"
+CAPABILITY_LOCALIZED_TERMS: Literal["localized-terms-v1"] = "localized-terms-v1"
 CAPABILITY_LONG_TEXT_TRANSLATION: Literal["long-text-translation-v1"] = "long-text-translation-v1"
 CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = "protected-translation-v1"
 CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-v1"
@@ -2086,6 +2136,7 @@ def query_domain_knowledge(
 def service_capabilities(
     *,
     knowledge_retrieval_available: bool = False,
+    localized_terms_available: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
 ) -> tuple[ServiceCapability, ...]:
     """Optional capabilities this process can serve right now, sorted by name.
@@ -2102,7 +2153,10 @@ def service_capabilities(
     ``llm_config`` with ``semantic_review_enabled=True``).
     ``knowledge-retrieval-v1`` is listed only when a revision-matched
     companion ``knowledge.db`` is ready right now (zero-argument calls stay
-    100% backward compatible). ``long-doc-ledger-v1`` rides the same model
+    100% backward compatible). ``localized-terms-v1`` is listed only when the
+    mounted ``terms.db`` actually carries readable Japanese/Korean surfaces;
+    it needs no model and is independent of the LLM configuration.
+    ``long-doc-ledger-v1`` rides the same model
     requirement as ``user-memory-context-v1``: the wider document anchor
     (heading breadcrumb, graded renderings, character profiles) only reaches a
     prompt on a request that is going to a model anyway.
@@ -2118,6 +2172,8 @@ def service_capabilities(
     ]
     if knowledge_retrieval_available:
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)
+    if localized_terms_available:
+        capabilities.append(CAPABILITY_LOCALIZED_TERMS)
     if _is_llm_configured(llm_config):
         capabilities.extend(
             (

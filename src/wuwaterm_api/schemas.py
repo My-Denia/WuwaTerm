@@ -84,6 +84,7 @@ from wuwaterm.application import (
     EstablishedRendering,
     project_knowledge_query_result,
     KnowledgeDecisionReason,
+    LocalizedSourceLang,
     MemoryReference,
     Precedent,
     TranslationContext,
@@ -410,6 +411,37 @@ class TermMatchBody(BaseModel):
     reason: str
 
 
+class LocalizedTermMatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    zh: str = Field(description="Official Chinese surface.")
+    en: str = Field(description="Official English surface.")
+    ja: str | None = Field(
+        description="Official Japanese surface, or null when the source does not localize this term."
+    )
+    ko: str | None = Field(
+        description="Official Korean surface, or null when the source does not localize this term."
+    )
+    category: str = Field(description="Dictionary category of the matched term.")
+
+
+class LocalizedTermsResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(description="The query after surrounding whitespace was stripped.")
+    source_lang: LocalizedSourceLang = Field(
+        description=(
+            "Language the query was matched in, exactly as the caller stated it "
+            "(`zh`, `en`, `ja` or `ko`). The script of the query never decides this."
+        )
+    )
+    matches: list[LocalizedTermMatchBody] = Field(
+        description=(
+            "Exact matches in deterministic dictionary order, at most `limit`. "
+            "Empty when nothing matches."
+        )
+    )
+    request_id: str
+
+
 class TermsResponseBody(BaseModel):
     query: str
     matches: list[TermMatchBody]
@@ -669,6 +701,7 @@ CapabilityName = Literal[
     "dictionary-identity-v1",
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
+    "localized-terms-v1",
     "long-doc-ledger-v1",
     "long-text-translation-v1",
     "prompt-references-v1",
@@ -1976,6 +2009,32 @@ class KnowledgeErrorResponseBody(BaseModel):
     request_id: str
 
 
+LocalizedTermsErrorCode = Literal[
+    "unauthorized",
+    "forbidden",
+    "rate_limited",
+    "payload_too_large",
+    "invalid_request",
+    "input_too_long",
+    "llm_unavailable",
+    "llm_budget_exhausted",
+    "localized_terms_unavailable",
+    "internal",
+]
+
+
+class LocalizedTermsErrorDetailBody(BaseModel):
+    code: LocalizedTermsErrorCode = Field(
+        description="Enumerated failure classification for /v1/terms/localized."
+    )
+    message: str = Field(description="Short operator-facing text.")
+
+
+class LocalizedTermsErrorResponseBody(BaseModel):
+    error: LocalizedTermsErrorDetailBody
+    request_id: str
+
+
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ErrorResponseBody, "description": "Invalid request"},
     401: {"model": ErrorResponseBody, "description": "Missing or invalid credential"},
@@ -2012,6 +2071,19 @@ KNOWLEDGE_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
             "The companion knowledge base is unavailable (`knowledge_unavailable`) "
             "or a credential-store dependency is temporarily unavailable (`internal`). "
             "Retryable."
+        ),
+    },
+}
+
+LOCALIZED_TERMS_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **ERROR_RESPONSES,
+    503: {
+        "model": LocalizedTermsErrorResponseBody,
+        "description": (
+            "The mounted dictionary has no readable localized term data "
+            "(`localized_terms_unavailable`) or a credential-store dependency is "
+            "temporarily unavailable (`internal`). Retryable once the server "
+            "serves a schema-3 dictionary."
         ),
     },
 }

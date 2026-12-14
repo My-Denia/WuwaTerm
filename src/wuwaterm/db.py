@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
 
-from .constants import CATEGORY_ORDER, SourceProfile
+from .constants import (
+    CATEGORY_ORDER,
+    LOCALIZED_TERMS_REVISION_KEY,
+    LOCALIZED_TERMS_REVISION_VERSION,
+    SourceProfile,
+)
 from .data_source import SourceProvenance
 from .models import TermEntry, TermRecord
 from .normalize import normalize_text
 
 
-SCHEMA_VERSION = "2"
+# Version 3 adds the ``term_localizations`` side table (Japanese/Korean
+# official surfaces). Every earlier table keeps its exact shape, so a reader
+# that only needs Chinese/English works against both versions; the localized
+# lookup is the one capability that needs version 3.
+SCHEMA_VERSION = "3"
+LEGACY_SCHEMA_VERSIONS: tuple[str, ...] = ("2",)
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -42,6 +54,22 @@ CREATE INDEX IF NOT EXISTS idx_terms_zh_norm ON terms(zh_norm);
 CREATE INDEX IF NOT EXISTS idx_terms_en_norm ON terms(en_norm);
 CREATE INDEX IF NOT EXISTS idx_terms_pinyin ON terms(pinyin);
 CREATE INDEX IF NOT EXISTS idx_terms_category ON terms(category);
+
+-- Official localized surfaces, kept out of ``terms`` so the existing
+-- Chinese/English row shape, its indexes and every reader of it stay
+-- unchanged. One row per term and language; WITHOUT ROWID because the
+-- composite primary key is the whole row identity.
+CREATE TABLE IF NOT EXISTS term_localizations (
+  term_id INTEGER NOT NULL REFERENCES terms(id) ON DELETE CASCADE,
+  lang TEXT NOT NULL CHECK (lang IN ('ja', 'ko')),
+  surface TEXT NOT NULL,
+  normalized TEXT NOT NULL,
+  PRIMARY KEY (term_id, lang)
+) WITHOUT ROWID;
+
+-- Exact lookup by one language's normalized surface.
+CREATE INDEX IF NOT EXISTS idx_localizations_lookup
+  ON term_localizations(lang, normalized);
 """
 
 
@@ -88,16 +116,52 @@ def create_database(
             sorted(metadata.items()),
         )
         insert_records(conn, records)
+        conn.execute(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            (
+                LOCALIZED_TERMS_REVISION_KEY,
+                compute_localized_terms_revision(conn),
+            ),
+        )
         conn.commit()
         conn.execute("VACUUM")
     finally:
         conn.close()
 
 
+def compute_localized_terms_revision(conn: sqlite3.Connection) -> str:
+    """Deterministic SHA-256 identity of the localized term content.
+
+    Each row is keyed by the term's stable dictionary identity (its unique
+    columns) rather than by ``terms.id``, so renumbering rows never moves the
+    revision while any change to a surface, its normalized form or the term it
+    belongs to does. Sorted and JSON-encoded with fixed separators, so equal
+    content gives equal bytes on every platform.
+    """
+    rows = conn.execute(
+        """
+        SELECT t.category, t.source_file, t.source_id, t.text_key, t.zh, t.en,
+               l.lang, l.surface, l.normalized
+        FROM term_localizations AS l
+        JOIN terms AS t ON t.id = l.term_id
+        ORDER BY t.category, t.source_file, t.source_id, t.text_key, t.zh, t.en,
+                 l.lang, l.surface, l.normalized
+        """
+    ).fetchall()
+    payload = json.dumps(
+        (LOCALIZED_TERMS_REVISION_VERSION, [list(row) for row in rows]),
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def insert_records(conn: sqlite3.Connection, records: Iterable[TermRecord]) -> int:
     from .build_pinyin import pinyin_abbrev_for, pinyin_for
 
     rows = []
+    localized: list[tuple[tuple[str, str, str, str, str, str], tuple[tuple[str, str], ...]]] = []
     seen: set[tuple[str, str, str, str, str, str]] = set()
     for record in sorted(
         records,
@@ -137,6 +201,8 @@ def insert_records(conn: sqlite3.Connection, records: Iterable[TermRecord]) -> i
                 CATEGORY_ORDER.get(record.category, 999),
             )
         )
+        if record.localizations:
+            localized.append((key, record.localizations))
     conn.executemany(
         """
         INSERT INTO terms(
@@ -146,6 +212,32 @@ def insert_records(conn: sqlite3.Connection, records: Iterable[TermRecord]) -> i
         """,
         rows,
     )
+    if localized:
+        # One read of the inserted rows maps each record back to the id SQLite
+        # assigned, so the localized rows reference the final (deduplicated)
+        # term rows instead of a re-derived position.
+        term_ids = {
+            (
+                str(row[0]),
+                str(row[1]),
+                str(row[2]),
+                str(row[3]),
+                str(row[4]),
+                str(row[5]),
+            ): int(row[6])
+            for row in conn.execute(
+                "SELECT category, source_file, source_id, text_key, zh, en, id FROM terms"
+            )
+        }
+        conn.executemany(
+            "INSERT INTO term_localizations(term_id, lang, surface, normalized) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (term_ids[key], lang, surface, normalize_text(surface))
+                for key, localizations in localized
+                for lang, surface in localizations
+            ],
+        )
     return len(rows)
 
 

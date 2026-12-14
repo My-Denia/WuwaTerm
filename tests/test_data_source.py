@@ -279,7 +279,7 @@ def _http_handler(payloads, *, seen=None, override=None):
 
 @pytest.fixture()
 def tiny_http_payloads(monkeypatch):
-    """Shrink the pinned manifest so error paths need no 33-file download."""
+    """Shrink the pinned manifest so error paths need no 35-file download."""
     from wuwaterm import data_source
 
     monkeypatch.setattr(
@@ -295,11 +295,13 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     from wuwaterm import knowledge_builder as kb_mod
 
     # Single-source-of-truth check: manifest covers every Arikatsu file read by both builders.
-    assert len(ARIKATSU_REQUIRED_SOURCE_FILES) == 33
+    assert len(ARIKATSU_REQUIRED_SOURCE_FILES) == 35
     assert set(ARIKATSU_REQUIRED_SOURCE_FILES) == {
         "README.md",
         "Textmaps/zh-Hans/multi_text/MultiText.json",
         "Textmaps/en/multi_text/MultiText.json",
+        "Textmaps/ja/multi_text/MultiText.json",
+        "Textmaps/ko/multi_text/MultiText.json",
         "BinData/speaker/speaker.json",
         "BinData/skill/skilldescription.json",
         "BinData/weapon/weaponreson.json",
@@ -351,7 +353,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
         base_url_prefix="https://mirror.example.invalid/ww-data/",
         transport=httpx.MockTransport(_http_handler(payloads, seen=seen)),
     )
-    assert len(seen) == 33
+    assert len(seen) == 35
     assert all(
         url.startswith(f"https://mirror.example.invalid/ww-data/{_HTTP_COMMIT}/")
         for url in seen

@@ -60,6 +60,7 @@ from scripts.deployment_manifest import (  # noqa: E402
     write_manifest,
 )
 from scripts.full_update import full_journal_exists  # noqa: E402
+from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     KB_BUILDER_VERSION,
     compute_kb_feature_fingerprint,
@@ -207,6 +208,23 @@ EXPECTED_DB_INDEXES = {
         "idx_terms_en_norm": (0, "c"),
         "idx_terms_zh_norm": (0, "c"),
         "sqlite_autoindex_terms_1": (1, "u"),
+    },
+}
+# Schema 3 adds the localized side table. A runtime update may be asked to keep
+# serving a schema-2 database (the Chinese/English dictionary is complete
+# there), so the table is validated when present and never required.
+LOCALIZED_DB_SCHEMA = {
+    "term_localizations": (
+        ("term_id", "INTEGER", 1, 1),
+        ("lang", "TEXT", 1, 2),
+        ("surface", "TEXT", 1, 0),
+        ("normalized", "TEXT", 1, 0),
+    ),
+}
+LOCALIZED_DB_INDEXES = {
+    "term_localizations": {
+        "idx_localizations_lookup": (0, "c"),
+        "sqlite_autoindex_term_localizations_1": (1, "pk"),
     },
 }
 
@@ -410,7 +428,12 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
         raise RuntimeUpdateError("database_sidecar")
     try:
         before_stat = file_stat_identity(path)
-        read_db_provenance(path, immutable=True)
+        # A runtime-only update keeps serving the database it found, so a
+        # schema-2 file is admitted here; the table-set cross-check below
+        # rejects any combination the schema version does not explain.
+        provenance = read_db_provenance(
+            path, immutable=True, allow_legacy_schema=True
+        )
         database_uri = f"{path.resolve().as_uri()}?mode=ro&immutable=1"
         connection = sqlite3.connect(database_uri, uri=True)
         try:
@@ -420,7 +443,12 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
                 for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             )
             schema_errors = []
-            for table, expected_columns in EXPECTED_DB_SCHEMA.items():
+            expected_schema = dict(EXPECTED_DB_SCHEMA)
+            expected_indexes = dict(EXPECTED_DB_INDEXES)
+            if "term_localizations" in tables:
+                expected_schema.update(LOCALIZED_DB_SCHEMA)
+                expected_indexes.update(LOCALIZED_DB_INDEXES)
+            for table, expected_columns in expected_schema.items():
                 actual_columns = tuple(
                     (str(row[1]), str(row[2]), int(row[3]), int(row[5]))
                     for row in connection.execute(f"PRAGMA table_info({table})")
@@ -431,16 +459,27 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
                     str(row[1]): (int(row[2]), str(row[3]))
                     for row in connection.execute(f"PRAGMA index_list({table})")
                 }
-                if actual_indexes != EXPECTED_DB_INDEXES[table]:
+                if actual_indexes != expected_indexes[table]:
                     schema_errors.append(f"{table}:indexes")
         finally:
             connection.close()
     except (OSError, sqlite3.Error, ManifestError):
         raise RuntimeUpdateError("invalid_database") from None
-    if integrity != ("ok",) or tables != ("metadata", "terms") or schema_errors:
+    if integrity != ("ok",) or tables not in (
+        ("metadata", "terms"),
+        ("metadata", "term_localizations", "terms"),
+    ) or schema_errors:
+        raise RuntimeUpdateError("invalid_database")
+    recorded_schema = provenance.get("schema_version")
+    if "term_localizations" in tables:
+        if recorded_schema != SCHEMA_VERSION:
+            raise RuntimeUpdateError("invalid_database")
+    elif recorded_schema not in LEGACY_SCHEMA_VERSIONS:
         raise RuntimeUpdateError("invalid_database")
     try:
-        identity = read_data_identity(ROOT, kb_relpath=kb_relpath)
+        identity = read_data_identity(
+            ROOT, kb_relpath=kb_relpath, allow_legacy_schema=True
+        )
     except ManifestError as exc:
         if exc.code == "knowledge_database_builder_drift":
             # The terse code is what the settle line carries; the operator
@@ -1020,6 +1059,7 @@ def _create_manifest(journal: dict[str, Any], db_path: Path) -> None:
                 kb_path=kb_path,
                 kb_display_path=kb_relpath,
                 kb_backup_path=RUNTIME_BACKUP_SENTINEL if kb_path is not None else None,
+                allow_legacy_schema=True,
             )
             write_manifest(target_path, payload)
         except (ManifestError, OSError):

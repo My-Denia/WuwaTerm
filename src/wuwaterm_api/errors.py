@@ -29,6 +29,7 @@ from wuwaterm.application import (
     ERROR_KNOWLEDGE_UNAVAILABLE,
     ERROR_LLM_BUDGET_EXHAUSTED,
     ERROR_LLM_UNAVAILABLE,
+    ERROR_LOCALIZED_TERMS_UNAVAILABLE,
     ERROR_PAYLOAD_TOO_LARGE,
     ERROR_RATE_LIMITED,
     ERROR_UNAUTHORIZED,
@@ -52,6 +53,7 @@ STATUS_BY_CODE: dict[str, int] = {
 # byte-identical.
 ENDPOINT_STATUS_BY_CODE: dict[str, int] = {
     ERROR_KNOWLEDGE_UNAVAILABLE: 503,
+    ERROR_LOCALIZED_TERMS_UNAVAILABLE: 503,
 }
 
 # Short, stable, operator-facing wording per code.
@@ -65,6 +67,9 @@ MESSAGE_BY_CODE: dict[str, str] = {
     ERROR_LLM_UNAVAILABLE: "translation provider is unavailable",
     ERROR_LLM_BUDGET_EXHAUSTED: "translation call budget is exhausted",
     ERROR_KNOWLEDGE_UNAVAILABLE: "domain knowledge base is unavailable",
+    ERROR_LOCALIZED_TERMS_UNAVAILABLE: (
+        "localized term data is unavailable for this dictionary"
+    ),
     ERROR_INTERNAL: "internal error",
 }
 

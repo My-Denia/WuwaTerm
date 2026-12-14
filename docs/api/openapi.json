@@ -17,6 +17,7 @@
                 "dictionary-identity-v1",
                 "hybrid-rag-v1",
                 "knowledge-retrieval-v1",
+                "localized-terms-v1",
                 "long-doc-ledger-v1",
                 "long-text-translation-v1",
                 "prompt-references-v1",
@@ -827,6 +828,149 @@
           "terms_db_revision"
         ],
         "title": "KnowledgeSourceProvenanceBody",
+        "type": "object"
+      },
+      "LocalizedTermMatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Dictionary category of the matched term.",
+            "title": "Category",
+            "type": "string"
+          },
+          "en": {
+            "description": "Official English surface.",
+            "title": "En",
+            "type": "string"
+          },
+          "ja": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Official Japanese surface, or null when the source does not localize this term.",
+            "title": "Ja"
+          },
+          "ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Official Korean surface, or null when the source does not localize this term.",
+            "title": "Ko"
+          },
+          "zh": {
+            "description": "Official Chinese surface.",
+            "title": "Zh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zh",
+          "en",
+          "ja",
+          "ko",
+          "category"
+        ],
+        "title": "LocalizedTermMatchBody",
+        "type": "object"
+      },
+      "LocalizedTermsErrorDetailBody": {
+        "properties": {
+          "code": {
+            "description": "Enumerated failure classification for /v1/terms/localized.",
+            "enum": [
+              "unauthorized",
+              "forbidden",
+              "rate_limited",
+              "payload_too_large",
+              "invalid_request",
+              "input_too_long",
+              "llm_unavailable",
+              "llm_budget_exhausted",
+              "localized_terms_unavailable",
+              "internal"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "description": "Short operator-facing text.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "LocalizedTermsErrorDetailBody",
+        "type": "object"
+      },
+      "LocalizedTermsErrorResponseBody": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/LocalizedTermsErrorDetailBody"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "request_id"
+        ],
+        "title": "LocalizedTermsErrorResponseBody",
+        "type": "object"
+      },
+      "LocalizedTermsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "matches": {
+            "description": "Exact matches in deterministic dictionary order, at most `limit`. Empty when nothing matches.",
+            "items": {
+              "$ref": "#/components/schemas/LocalizedTermMatchBody"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "query": {
+            "description": "The query after surrounding whitespace was stripped.",
+            "title": "Query",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source_lang": {
+            "description": "Language the query was matched in, exactly as the caller stated it (`zh`, `en`, `ja` or `ko`). The script of the query never decides this.",
+            "enum": [
+              "zh",
+              "en",
+              "ja",
+              "ko"
+            ],
+            "title": "Source Lang",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "source_lang",
+          "matches",
+          "request_id"
+        ],
+        "title": "LocalizedTermsResponseBody",
         "type": "object"
       },
       "MemoryReferenceBody": {
@@ -5048,6 +5192,168 @@
           }
         ],
         "summary": "Read Terms",
+        "tags": [
+          "dictionary"
+        ]
+      }
+    },
+    "/v1/terms/localized": {
+      "get": {
+        "description": "Exact cross-language term matches (`localized-terms-v1`).\n\nNeeds the `meta` scope like the other dictionary reads. Every match carries\nthe official Chinese, English, Japanese and Korean surfaces the term has\n(`null` for a language the source does not localize), and the endpoint\nanswers `503 localized_terms_unavailable` when the mounted dictionary was\nbuilt before schema 3 or carries no localized data.",
+        "operationId": "read_localized_terms_v1_terms_localized_get",
+        "parameters": [
+          {
+            "description": "Surface to look up, typed in source_lang. Clients should send at most 200 characters. The server strips surrounding whitespace before its authoritative limit check.",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "description": "Surface to look up, typed in source_lang. Clients should send at most 200 characters. The server strips surrounding whitespace before its authoritative limit check.",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Language q is written in: zh, en, ja or ko. Required, because the script of a query cannot decide it (a kanji name is also valid Chinese).",
+            "in": "query",
+            "name": "source_lang",
+            "required": true,
+            "schema": {
+              "description": "Language q is written in: zh, en, ja or ko. Required, because the script of a query cannot decide it (a kanji name is also valid Chinese).",
+              "enum": [
+                "zh",
+                "en",
+                "ja",
+                "ko"
+              ],
+              "title": "Source Lang",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum matches to return (1..5, the same ceiling GET /v1/terms answers with).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 5,
+              "description": "Maximum matches to return (1..5, the same ceiling GET /v1/terms answers with).",
+              "maximum": 5,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalizedTermsResponseBody"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Input rejected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalizedTermsErrorResponseBody"
+                }
+              }
+            },
+            "description": "The mounted dictionary has no readable localized term data (`localized_terms_unavailable`) or a credential-store dependency is temporarily unavailable (`internal`). Retryable once the server serves a schema-3 dictionary."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Localized Terms",
         "tags": [
           "dictionary"
         ]
