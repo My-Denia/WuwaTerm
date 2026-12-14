@@ -369,7 +369,7 @@ def test_routine_official_surfaces_never_take_anchor_slots():
     import wuwaterm.application as app_mod
     from wuwaterm.sentence import ConfirmedOfficialTerms
 
-    six = ("今汐", "守岸人", "长离", "声骸", "共鸣链", "椿")
+    six = ("今汐", "守岸人", "长离", "声骸", "共鸣链", "折枝")
     seen_anchors: list[object] = []
     first_reply = "\n".join(
         [
@@ -379,7 +379,7 @@ def test_routine_official_surfaces_never_take_anchor_slots():
             "Changli: arrive.",
             "Echo: resonate.",
             "Resonance Chain: activate.",
-            "Camellya: bloom.",
+            "Zhezhi: bloom.",
             "Hsin: arrived.",
             "Loning: open the gate.",
         ]
@@ -396,9 +396,12 @@ def test_routine_official_surfaces_never_take_anchor_slots():
             return reply
 
         def confirmed_official_terms(self, text, translated, *, to_chinese):
+            # The opener's dictionary has not confirmed its routine terms yet,
+            # so their first-pass harvest is established; the next segment
+            # confirms them.
             if "洛宁" in text:
                 return ConfirmedOfficialTerms(
-                    context_sensitive=(("心", "Hsin"),), routine_surfaces=six
+                    context_sensitive=(("心", "Hsin"),)
                 )
             return ConfirmedOfficialTerms(routine_surfaces=six)
 
@@ -413,7 +416,7 @@ def test_routine_official_surfaces_never_take_anchor_slots():
             "长离：前来。",
             "声骸：共鸣。",
             "共鸣链：激活。",
-            "椿：盛开。",
+            "折枝：盛开。",
             "心：来了。",
             "洛宁：开门。",
         ]
@@ -421,17 +424,24 @@ def test_routine_official_surfaces_never_take_anchor_slots():
     text = "\n\n".join(
         [
             opener,
-            "今汐、守岸人、长离、声骸、共鸣链、椿在海岸等候。" + source_filler * 120,
+            "今汐、守岸人、长离、声骸、共鸣链、折枝在海岸等候。" + source_filler * 120,
             source_filler * 120,
         ]
     )
     asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
-    renderings = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
-    # Six routine official surfaces would fill every slot and then be stripped
-    # at render time; the non-official name and the sensitive official pair stay.
-    assert ("洛宁", "Loning") in renderings
-    assert ("心", "Hsin") in renderings
-    assert not any(source in six for source, _target in renderings)
+    # Before the confirmation: the six routine official terms fill every slot
+    # and squeeze the non-official name out, and one of them was harvested
+    # from a first-pass wrong target.
+    first = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
+    assert ("今汐", "Jinxi") in first
+    assert ("洛宁", "Loning") not in first
+    # After it: the routine surfaces are cleared from the carried renderings,
+    # so the non-official name and the sensitive official pair keep the slots.
+    second = seen_anchors[2].established_renderings  # type: ignore[attr-defined]
+    assert ("今汐", "Jinxi") not in second
+    assert ("洛宁", "Loning") in second
+    assert ("心", "Hsin") in second
+    assert not any(source in six for source, _target in second)
 
 
 def test_long_text_register_inheritance_wiring():

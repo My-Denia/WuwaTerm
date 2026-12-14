@@ -993,16 +993,20 @@ class SentenceTranslator:
         seen_routine: set[str] = set()
 
         def keep(source: str, target: str, *, sensitive: bool) -> None:
-            if not source or not target or source == target or source not in prepared:
+            if not source or not target or source == target:
                 return
             key = source.casefold()
-            if sensitive:
-                if target in translated and key not in seen:
-                    seen.add(key)
-                    sensitive_pairs.append((source, target))
-            elif key not in seen_routine:
-                seen_routine.add(key)
-                routine_surfaces.append(source)
+            if not sensitive:
+                # The dictionary matched the surface in some spelling (case or
+                # spacing may differ from the canonical form), so it is
+                # recorded as is; the collision key normalizes later.
+                if key not in seen_routine:
+                    seen_routine.add(key)
+                    routine_surfaces.append(source)
+                return
+            if source in prepared and target in translated and key not in seen:
+                seen.add(key)
+                sensitive_pairs.append((source, target))
 
         for _placeholder, zh, en in locked.locks:
             if to_chinese:

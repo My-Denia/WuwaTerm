@@ -132,6 +132,18 @@ def test_official_precedence_rules_and_render_gate():
     assert select_prompt_references(_glossary(padded), direction="en", official_surfaces=("今汐",)) == ()
     assert ZH_EN_GLOSSARY not in _prompt(_plan("  今汐  ", context=TranslationContext(user_glossary_references=_glossary(padded)), references=(official,)))
 
+    glossary20 = _glossary(*_refs(*((f"词条{i}", f"term {i}", "") for i in range(20))))
+    ctx = TranslationContext(
+        user_glossary_references=(
+            *glossary20,
+            _ref("今汐", "x" * 400),
+            "not a reference",  # type: ignore[arg-type]
+            SimpleNamespace(source="乙词", target="beta", kind="community_term"),
+        )
+    )
+    rendered = render_context_instruction(ctx, to_chinese=False)
+    assert rendered.count('"source"') == MAX_USER_GLOSSARY_REFERENCES and '"term 15"' in rendered and "x" * 400 not in rendered
+
 
 @pytest.mark.parametrize(
     ("surface", "official"),
@@ -147,6 +159,16 @@ def test_official_collision_keys_cover_plurals_and_whitespace(surface, official)
     # The same term in the other direction: an official plural claims its
     # singular too.
     assert collides_with_official(official, official_collision_keys((surface,)))
+    # The user termbase passes the same gate, so a singular preference cannot
+    # slip past an official plural.
+    assert (
+        select_prompt_references(
+            _glossary(_ref(surface, "preferred")),
+            direction="en",
+            official_surfaces=(official,),
+        )
+        == ()
+    )
 
 
 def test_official_collision_keys_stay_exact_without_a_plural_rule():
@@ -154,18 +176,6 @@ def test_official_collision_keys_stay_exact_without_a_plural_rule():
     assert collides_with_official(" 今汐 ", keys)
     assert not collides_with_official("今汐s", keys)
     assert not collides_with_official("Yin", official_collision_keys(("Yinlin",)))
-
-    glossary20 = _glossary(*_refs(*((f"词条{i}", f"term {i}", "") for i in range(20))))
-    ctx = TranslationContext(
-        user_glossary_references=(
-            *glossary20,
-            _ref("今汐", "x" * 400),
-            "not a reference",  # type: ignore[arg-type]
-            SimpleNamespace(source="乙词", target="beta", kind="community_term"),
-        )
-    )
-    rendered = render_context_instruction(ctx, to_chinese=False)
-    assert rendered.count('"source"') == MAX_USER_GLOSSARY_REFERENCES and '"term 15"' in rendered and "x" * 400 not in rendered
 
 
 # --------------------------------------------------------------------------

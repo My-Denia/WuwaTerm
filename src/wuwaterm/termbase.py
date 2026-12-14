@@ -113,17 +113,17 @@ def _collision_variants(surface: str) -> tuple[str, ...]:
 
     A bounded English plural is the same term (see :mod:`english_plural`), so
     official ``Yinlin`` also claims ``Yinlins`` and an official ``Yinlins``
-    still claims ``Yinlin``. Chinese surfaces have no plural rule and stay
-    exact.
+    still claims ``Yinlin``. The plural is derived from the normalized key, not
+    the raw surface, so surrounding or repeated whitespace cannot hide it.
+    Chinese surfaces have no plural rule and stay exact.
     """
     key = _collision_key(surface)
     if not key:
         return ()
     variants = [key]
-    for form in plural_forms(surface):
-        variant = _collision_key(form)
-        if variant not in variants:
-            variants.append(variant)
+    for form in plural_forms(key):
+        if form not in variants:
+            variants.append(form)
     return tuple(variants)
 
 
@@ -174,7 +174,7 @@ def select_prompt_references(
         if reference.direction != direction:
             continue
         source_key = _collision_key(reference.source)
-        if source_key in official or source_key in seen_sources:
+        if collides_with_official(reference.source, official) or source_key in seen_sources:
             continue
         if not _reference_within_bounds(reference):
             continue

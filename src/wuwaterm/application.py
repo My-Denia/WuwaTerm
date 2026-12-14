@@ -942,14 +942,29 @@ def _store_protected_outcome(
 def _confirmed_official_terms(
     translator: object, text: str, translated: str, *, to_chinese: bool
 ) -> ConfirmedOfficialTerms:
-    """Official terms the segment confirmed, tolerating translators without it."""
+    """Official terms the segment confirmed, tolerating older translators.
+
+    ``confirmed_official_terms`` is the current interface; a translator that
+    only implements the earlier ``confirmed_official_renderings`` still
+    contributes its context-sensitive pairs.
+    """
     confirmed = getattr(translator, "confirmed_official_terms", None)
-    if not callable(confirmed):
-        return ConfirmedOfficialTerms()
-    try:
-        return confirmed(text, translated, to_chinese=to_chinese)
-    except Exception:
-        return ConfirmedOfficialTerms()
+    if callable(confirmed):
+        try:
+            return confirmed(text, translated, to_chinese=to_chinese)
+        except Exception:
+            return ConfirmedOfficialTerms()
+    legacy = getattr(translator, "confirmed_official_renderings", None)
+    if callable(legacy):
+        try:
+            return ConfirmedOfficialTerms(
+                context_sensitive=tuple(
+                    legacy(text, translated, to_chinese=to_chinese)
+                )
+            )
+        except Exception:
+            return ConfirmedOfficialTerms()
+    return ConfirmedOfficialTerms()
 
 
 def _prefer_official_renderings(
