@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,23 @@ class LocalizedTermEntry:
     ja: str | None
     ko: str | None
     category: str
+
+
+# Tiers an on-demand localized lookup can answer from, strongest first. A
+# candidate answer mixes them, so every candidate says which one produced it.
+LocalizedMatchKind = Literal["exact", "prefix", "contains"]
+
+
+@dataclass(frozen=True)
+class LocalizedTermCandidate:
+    """One dictionary row plus the match tier that produced it."""
+
+    zh: str
+    en: str
+    ja: str | None
+    ko: str | None
+    category: str
+    match_kind: LocalizedMatchKind
 
 
 @dataclass(frozen=True)
