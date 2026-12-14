@@ -364,10 +364,28 @@ const omittedPlan = lqaSession.plan({
   source: "心",
   replacement: "Hsin",
   segment_indices: [0],
-  omitExpectedTarget: true,
+  omit_expected_target: true,
 });
 assert.equal("expected_target" in omittedPlan.data.patches[0], false);
 assert.equal(omittedPlan.data.patches[0].expected_slice, "Heart");
+const statelessOmitted = kernel.lqaPlan({
+  snapshot: sessionSnapshot,
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+  omit_expected_target: true,
+});
+assert.equal(statelessOmitted.ok, true);
+assert.equal("expected_target" in statelessOmitted.data.patches[0], false);
+assert.equal(statelessOmitted.data.patches[0].expected_slice, "Heart");
+const statelessFull = kernel.lqaPlan({
+  snapshot: sessionSnapshot,
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+  omit_expected_target: false,
+});
+assert.equal(statelessFull.data.patches[0].expected_target, "Heart: Here.");
 lqaSession.free();
 assert.throws(() => lqaSession.scan(), WuwaTermKernelError);
 

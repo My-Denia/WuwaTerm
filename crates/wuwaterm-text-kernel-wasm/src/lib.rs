@@ -51,26 +51,54 @@ const MAX_AUTOMATON_SLOTS: usize = 64;
 const MAX_DOCUMENT_SLOTS: usize = 16;
 
 enum HandleError {
-    Invalid,
-    NotFound,
+    Invalid(u32),
+    NotFound(u32),
     Full(usize),
 }
 
 impl HandleError {
-    fn message(&self, label: &str, handle: u32) -> String {
+    fn message(&self, label: &str) -> String {
         match self {
-            Self::Invalid => format!("invalid {label} handle 0"),
-            Self::NotFound => format!("{label} handle {handle} not found"),
+            Self::Invalid(handle) => format!("invalid {label} handle {handle}"),
+            Self::NotFound(handle) => format!("{label} handle {handle} not found"),
             Self::Full(slots) => format!("{label} handle table is full ({slots} slots)"),
         }
     }
 }
 
-/// 1-based slot table: handles are `index + 1`, free slots are reused, and a
-/// full table rejects the new value so the caller can drop it.
+/// Low 8 bits of a handle hold the 1-based slot number, the high 24 bits hold
+/// that slot's generation. Freeing a slot bumps its generation, so a stale
+/// handle can never read, mutate or free the slot's next occupant.
+const SLOT_BITS: u32 = 8;
+const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
+const MAX_GENERATION: u32 = (1 << (32 - SLOT_BITS)) - 1;
+
+const _: () = assert!(MAX_AUTOMATON_SLOTS <= SLOT_MASK as usize);
+const _: () = assert!(MAX_DOCUMENT_SLOTS <= SLOT_MASK as usize);
+
+fn next_generation(generation: u32) -> u32 {
+    // Keep 0 unused so handle 0 always stays invalid.
+    if generation >= MAX_GENERATION {
+        1
+    } else {
+        generation + 1
+    }
+}
+
+fn encode_handle(generation: u32, index: usize) -> u32 {
+    (generation << SLOT_BITS) | (index as u32 + 1)
+}
+
+struct Slot<T> {
+    generation: u32,
+    value: Option<T>,
+}
+
+/// Generation-checked slot table: free slots are reused, a full table rejects
+/// the new value so the caller can drop it, and stale handles fail closed.
 struct HandleTable<T> {
     capacity: usize,
-    slots: RefCell<Vec<Option<T>>>,
+    slots: RefCell<Vec<Slot<T>>>,
 }
 
 impl<T> HandleTable<T> {
@@ -84,58 +112,59 @@ impl<T> HandleTable<T> {
     fn insert(&self, value: T) -> Result<u32, HandleError> {
         let mut slots = self.slots.borrow_mut();
         for (index, slot) in slots.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(value);
-                return Ok((index + 1) as u32);
+            if slot.value.is_none() {
+                slot.value = Some(value);
+                return Ok(encode_handle(slot.generation, index));
             }
         }
         if slots.len() >= self.capacity {
             return Err(HandleError::Full(self.capacity));
         }
-        slots.push(Some(value));
-        Ok(slots.len() as u32)
+        slots.push(Slot {
+            generation: 1,
+            value: Some(value),
+        });
+        Ok(encode_handle(1, slots.len() - 1))
+    }
+
+    fn resolve(slots: &[Slot<T>], handle: u32) -> Result<usize, HandleError> {
+        let slot_number = handle & SLOT_MASK;
+        let generation = handle >> SLOT_BITS;
+        if slot_number == 0 || generation == 0 {
+            return Err(HandleError::Invalid(handle));
+        }
+        let index = slot_number as usize - 1;
+        match slots.get(index) {
+            Some(slot) if slot.generation == generation && slot.value.is_some() => Ok(index),
+            _ => Err(HandleError::NotFound(handle)),
+        }
     }
 
     fn with<R>(&self, handle: u32, run: impl FnOnce(&T) -> R) -> Result<R, HandleError> {
-        let index = handle
-            .checked_sub(1)
-            .map(|value| value as usize)
-            .ok_or(HandleError::Invalid)?;
         let slots = self.slots.borrow();
-        match slots.get(index) {
-            Some(Some(value)) => Ok(run(value)),
-            _ => Err(HandleError::NotFound),
+        let index = Self::resolve(&slots, handle)?;
+        match slots[index].value.as_ref() {
+            Some(value) => Ok(run(value)),
+            None => Err(HandleError::NotFound(handle)),
         }
     }
 
     fn with_mut<R>(&self, handle: u32, run: impl FnOnce(&mut T) -> R) -> Result<R, HandleError> {
-        let index = handle
-            .checked_sub(1)
-            .map(|value| value as usize)
-            .ok_or(HandleError::Invalid)?;
         let mut slots = self.slots.borrow_mut();
-        match slots.get_mut(index) {
-            Some(Some(value)) => Ok(run(value)),
-            _ => Err(HandleError::NotFound),
+        let index = Self::resolve(&slots, handle)?;
+        match slots[index].value.as_mut() {
+            Some(value) => Ok(run(value)),
+            None => Err(HandleError::NotFound(handle)),
         }
     }
 
     fn remove(&self, handle: u32) -> Result<(), HandleError> {
-        let index = handle
-            .checked_sub(1)
-            .map(|value| value as usize)
-            .ok_or(HandleError::Invalid)?;
         let mut slots = self.slots.borrow_mut();
-        match slots.get_mut(index) {
-            Some(slot) => {
-                if slot.take().is_some() {
-                    Ok(())
-                } else {
-                    Err(HandleError::NotFound)
-                }
-            }
-            None => Err(HandleError::NotFound),
-        }
+        let index = Self::resolve(&slots, handle)?;
+        let slot = &mut slots[index];
+        slot.value = None;
+        slot.generation = next_generation(slot.generation);
+        Ok(())
     }
 }
 
@@ -994,7 +1023,7 @@ pub unsafe extern "C" fn wasm_ac_create(ptr: *const u8, len: usize) -> u32 {
     let handle = match AUTOMATONS.with(|table| table.insert(ac)) {
         Ok(handle) => handle,
         Err(err) => {
-            set_result_bytes(err.message("automaton", 0).into_bytes());
+            set_result_bytes(err.message("automaton").into_bytes());
             return 0;
         }
     };
@@ -1024,7 +1053,7 @@ pub unsafe extern "C" fn wasm_ac_scan_terms(handle: u32, ptr: *const u8, len: us
         })
     }) {
         Ok(status) => status,
-        Err(err) => set_error(err.message("automaton", handle)),
+        Err(err) => set_error(err.message("automaton")),
     }
 }
 
@@ -1035,7 +1064,7 @@ pub extern "C" fn wasm_ac_free(handle: u32) -> u32 {
             set_result_bytes(Vec::new());
             0
         }
-        Err(err) => set_error(err.message("automaton", handle)),
+        Err(err) => set_error(err.message("automaton")),
     }
 }
 
@@ -1068,7 +1097,7 @@ pub unsafe extern "C" fn wasm_lqa_open(ptr: *const u8, len: usize) -> u32 {
             handle
         }
         Err(err) => {
-            set_result_bytes(err.message("LQA session", 0).into_bytes());
+            set_result_bytes(err.message("LQA session").into_bytes());
             0
         }
     }
@@ -1086,7 +1115,7 @@ pub unsafe extern "C" fn wasm_lqa_scan_handle(handle: u32, ptr: *const u8, len: 
             set_result_bytes(envelope.into_bytes());
             0
         }
-        Err(err) => set_error(err.message("LQA session", handle)),
+        Err(err) => set_error(err.message("LQA session")),
     }
 }
 
@@ -1103,7 +1132,7 @@ pub unsafe extern "C" fn wasm_lqa_plan_handle(handle: u32, ptr: *const u8, len: 
             set_result_bytes(envelope.into_bytes());
             0
         }
-        Err(err) => set_error(err.message("LQA session", handle)),
+        Err(err) => set_error(err.message("LQA session")),
     }
 }
 
@@ -1114,7 +1143,7 @@ pub extern "C" fn wasm_lqa_free(handle: u32) -> u32 {
             set_result_bytes(Vec::new());
             0
         }
-        Err(err) => set_error(err.message("LQA session", handle)),
+        Err(err) => set_error(err.message("LQA session")),
     }
 }
 
@@ -1148,7 +1177,7 @@ pub unsafe extern "C" fn wasm_formats_open(ptr: *const u8, len: usize) -> u32 {
             handle
         }
         Err(err) => {
-            set_result_bytes(err.message("formats document", 0).into_bytes());
+            set_result_bytes(err.message("formats document").into_bytes());
             0
         }
     }
@@ -1170,7 +1199,7 @@ pub unsafe extern "C" fn wasm_formats_export_handle(
             set_result_bytes(envelope.into_bytes());
             0
         }
-        Err(err) => set_error(err.message("formats document", handle)),
+        Err(err) => set_error(err.message("formats document")),
     }
 }
 
@@ -1190,7 +1219,7 @@ pub unsafe extern "C" fn wasm_formats_reconfigure_csv_handle(
             set_result_bytes(envelope.into_bytes());
             0
         }
-        Err(err) => set_error(err.message("formats document", handle)),
+        Err(err) => set_error(err.message("formats document")),
     }
 }
 
@@ -1201,7 +1230,7 @@ pub extern "C" fn wasm_formats_free(handle: u32) -> u32 {
             set_result_bytes(Vec::new());
             0
         }
-        Err(err) => set_error(err.message("formats document", handle)),
+        Err(err) => set_error(err.message("formats document")),
     }
 }
 
@@ -1523,11 +1552,81 @@ mod tests {
 
         assert_eq!(wasm_lqa_free(handles[0]), 0);
         let reused = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
-        assert_eq!(reused, 1);
+        assert!(reused > 0, "{}", read_result_string());
+        assert_ne!(reused, handles[0], "a reused slot must carry a new generation");
         for handle in handles.into_iter().skip(1) {
             assert_eq!(wasm_lqa_free(handle), 0);
         }
         assert_eq!(wasm_lqa_free(reused), 0);
+    }
+
+    #[test]
+    fn stale_handles_are_rejected_after_slot_reuse() {
+        let snapshot = r#"{"direction":"en","segments":[{"source":"心：来了。","target":"Heart: Here."},{"source":"心：走了。","target":"Hsin: Gone."}]}"#;
+        let stale = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
+        assert!(stale > 0, "{}", read_result_string());
+        assert_eq!(wasm_lqa_free(stale), 0);
+        let fresh = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });
+        assert!(fresh > 0, "{}", read_result_string());
+        assert_ne!(fresh, stale);
+
+        // The stale handle cannot read, plan or free the new occupant.
+        with_input("{}", |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_scan_handle(stale, ptr, len) }, 1);
+        });
+        with_input(
+            r#"{"source":"心","replacement":"Hsin","segment_indices":[0]}"#,
+            |ptr, len| assert_eq!(unsafe { wasm_lqa_plan_handle(stale, ptr, len) }, 1),
+        );
+        assert_eq!(wasm_lqa_free(stale), 1);
+        with_input("{}", |ptr, len| {
+            assert_eq!(unsafe { wasm_lqa_scan_handle(fresh, ptr, len) }, 0);
+        });
+        assert_eq!(wasm_lqa_free(fresh), 0);
+
+        // Same rule for format documents: a stale handle cannot export,
+        // reconfigure or free the reused slot.
+        let open = serde_json::json!({
+            "raw": "src,tgt\n甲,乙\n丙,丁\n",
+            "kind": "csv",
+            "columns": { "source": 0, "target": 1 },
+        })
+        .to_string();
+        let stale_doc = with_input(&open, |ptr, len| unsafe { wasm_formats_open(ptr, len) });
+        assert!(stale_doc > 0, "{}", read_result_string());
+        assert_eq!(wasm_formats_free(stale_doc), 0);
+        let fresh_doc = with_input(&open, |ptr, len| unsafe { wasm_formats_open(ptr, len) });
+        assert!(fresh_doc > 0, "{}", read_result_string());
+        assert_ne!(fresh_doc, stale_doc);
+
+        let export = r#"{"target":"甲\n\n丙"}"#;
+        with_input(export, |ptr, len| {
+            assert_eq!(unsafe { wasm_formats_export_handle(stale_doc, ptr, len) }, 1);
+        });
+        with_input(r#"{"columns":{"source":1,"target":0}}"#, |ptr, len| {
+            assert_eq!(
+                unsafe { wasm_formats_reconfigure_csv_handle(stale_doc, ptr, len) },
+                1
+            );
+        });
+        assert_eq!(wasm_formats_free(stale_doc), 1);
+        with_input(export, |ptr, len| {
+            assert_eq!(unsafe { wasm_formats_export_handle(fresh_doc, ptr, len) }, 0);
+        });
+        assert_eq!(wasm_formats_free(fresh_doc), 0);
+
+        // And for automata.
+        let stale_ac = with_input(r#"["a"]"#, |ptr, len| unsafe { wasm_ac_create(ptr, len) });
+        assert!(stale_ac > 0);
+        assert_eq!(wasm_ac_free(stale_ac), 0);
+        let fresh_ac = with_input(r#"["a"]"#, |ptr, len| unsafe { wasm_ac_create(ptr, len) });
+        assert!(fresh_ac > 0);
+        assert_ne!(fresh_ac, stale_ac);
+        with_input(r#"{"text":"a"}"#, |ptr, len| {
+            assert_eq!(unsafe { wasm_ac_scan_terms(stale_ac, ptr, len) }, 1);
+        });
+        assert_eq!(wasm_ac_free(stale_ac), 1);
+        assert_eq!(wasm_ac_free(fresh_ac), 0);
     }
 
     #[test]

@@ -67,6 +67,14 @@ combined scalars (the anchor ledger budget); `truncated` reports whether the
 512-pair cap dropped any. The list is derived from the same bounded analysis,
 so it never exceeds the scan's own observation budget.
 
+These are conflict-review aids, not a replacement for
+`document-anchor-extract-v1`: the anchor harvest prefers verified official
+pairs, keeps only the first rendering per source and clips each side to 60
+scalars, while the scan pairs come from the observed segments and keep every
+conflicting target of a source. Consumers choose by use; a client that only
+needs conflict alternatives can read them here instead of re-sending the
+draft to `anchorExtract`.
+
 `drifts` maps term indices (decimal object keys) to ascending segment
 indices. Only matching directions participate. Empty required surfaces
 and duplicate active source keys yield `invalid_term` and `duplicate_term`.
@@ -129,6 +137,11 @@ operations, and `wasm_lqa_free(handle)` releases the slot. Sessions share a
 16-slot table: a freed slot is reused, and opening a 17th live session fails
 with a "handle table is full" message instead of growing WASM memory.
 `wasm_lqa_plan_handle` never re-parses the snapshot or re-runs `analyze`, and
-`wasm_lqa_scan_handle` returns the analysis already computed at open. The JS
-wrapper exposes this as `kernel.openLqaSession(snapshot)` returning an
-`LqaSessionHandle` with `scan`, `plan` and `free`.
+`wasm_lqa_scan_handle` returns the analysis already computed at open. Handles
+are opaque non-zero integers that carry a per-slot generation: after `free`,
+the old value is rejected for every operation, even when its slot is reused.
+The JS wrapper exposes this as `kernel.openLqaSession(snapshot)` returning an
+`LqaSessionHandle` with `scan`, `plan` and `free`. Since the version string and
+capability list are unchanged, clients detect the cached exports by name
+(`wasm_lqa_open`, `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`,
+`wasm_lqa_free`).

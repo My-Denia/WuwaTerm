@@ -368,27 +368,41 @@ export interface LqaPlanRequest {
   source: string;
   replacement: string;
   segment_indices: number[];
-  omitExpectedTarget?: boolean;
+  omit_expected_target?: boolean;
 }
 export interface LqaPlanSelection {
   source: string;
   replacement: string;
   segment_indices: number[];
-  omitExpectedTarget?: boolean;
+  omit_expected_target?: boolean;
 }
 export type LqaSkipReason = "truncated" | "ignored" | "protected" | "official_collision"
   | "empty_replacement" | "stale_selection" | "not_applicable" | "not_found"
   | "ambiguous" | "already_matches" | "overlap";
+export interface LqaPlanPatch {
+  segment_index: number;
+  expected_target: string;
+  start: number;
+  end: number;
+  expected_slice: string;
+  replacement: string;
+}
+export interface LqaPlanPatchWithoutExpectedTarget {
+  segment_index: number;
+  expected_target?: undefined;
+  start: number;
+  end: number;
+  expected_slice: string;
+  replacement: string;
+}
 export interface LqaPlan {
   truncated: boolean;
-  patches: {
-    segment_index: number;
-    expected_target?: string;
-    start: number;
-    end: number;
-    expected_slice: string;
-    replacement: string;
-  }[];
+  patches: LqaPlanPatch[];
+  skipped: { segment_index: number; reason: LqaSkipReason }[];
+}
+export interface LqaPlanWithoutExpectedTarget {
+  truncated: boolean;
+  patches: LqaPlanPatchWithoutExpectedTarget[];
   skipped: { segment_index: number; reason: LqaSkipReason }[];
 }
 export type ReviewResult<T> = { ok: true; data: T } | { ok: false; error: { code: string } };
@@ -412,6 +426,9 @@ export class TermAutomatonHandle {
 
 export class LqaSessionHandle {
   scan(options?: LqaScanOptions): ReviewResult<LqaReport>;
+  plan(
+    request: LqaPlanSelection & { omit_expected_target: true },
+  ): ReviewResult<LqaPlanWithoutExpectedTarget>;
   plan(request: LqaPlanSelection): ReviewResult<LqaPlan>;
   free(): void;
 }
@@ -438,6 +455,9 @@ export class WuwaTermTextKernel {
   version(): KernelVersionInfo;
   anchorExtract(request: { segments: AnchorSegment[] }): ReviewResult<AnchorHarvest[]>;
   lqaScan(request: LqaScanRequest): ReviewResult<LqaReport>;
+  lqaPlan(
+    request: LqaPlanRequest & { omit_expected_target: true },
+  ): ReviewResult<LqaPlanWithoutExpectedTarget>;
   lqaPlan(request: LqaPlanRequest): ReviewResult<LqaPlan>;
   textSpans(text: string): TextSpansResult;
   segmentText(text: string, limit?: number, options?: CoordinateOptions): Segment[];

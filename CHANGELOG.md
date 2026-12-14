@@ -14,8 +14,11 @@ does not distribute generated game data or generated SQLite databases.
   SRT/CSV/TSV/JSON parse. `lqa_scan_v1` accepts an optional
   `include_anchor_renderings` flag that returns the conflicting display
   renderings already observed by the scan, and `lqa_plan_v1` accepts
-  `omit_expected_target`. Handle tables are 1-based, capped at 16 live slots and
-  explicitly freed. Kernel version stays `0.3.0`: the change is additive and
+  `omit_expected_target`. Handle tables are 1-based, generation-tagged (a
+  freed handle stays rejected after its slot is reused), capped at 16 live
+  slots for sessions and documents, and explicitly freed. The pre-existing
+  automaton table keeps its behavior except for a new 64-slot cap in place of
+  unbounded growth. Kernel version stays `0.3.0`: the change is additive and
   leaves every golden output and PyO3 export identical.
 - Records the published Core `v0.25.0`–`v0.27.0`, Web `v0.14.0`–`v0.15.0`,
   Windows `v0.17.0`–`v0.18.0` and Telegram `v0.13.0` releases with their

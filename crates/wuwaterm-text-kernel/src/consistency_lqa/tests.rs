@@ -58,7 +58,8 @@ fn established_renderings() {
 }
 
 #[test]
-fn oversized_scan_disables_planning_even_without_client_flag() {    let segment = json!({"source":"心：来了。","target":"Heart: Here."});
+fn oversized_scan_disables_planning_even_without_client_flag() {
+    let segment = json!({"source":"心：来了。","target":"Heart: Here."});
     let mut doc = json!({"direction":"en","segments":vec![segment;SEGMENTS+1]});
     doc["segments"][1]["target"] = json!("Hsin: Here.");
     let req = json!({"snapshot":doc,"source":"心","replacement":"Hsin","segment_indices":[0]});

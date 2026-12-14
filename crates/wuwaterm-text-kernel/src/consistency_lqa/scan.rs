@@ -230,8 +230,12 @@ fn conflict_renderings(analysis: &Analysis) -> AnchorRenderings {
 }
 
 pub(super) fn scan(doc: &Snapshot, include_anchor_renderings: bool) -> Result<Report, &'static str> {
-    let analysis = analyze(doc)?;
-    Ok(scan_with_analysis(&analysis, include_anchor_renderings))
+    let mut analysis = analyze(doc)?;
+    let anchor = include_anchor_renderings.then(|| conflict_renderings(&analysis));
+    if let Some(anchor) = anchor {
+        analysis.report.anchor_renderings = Some(anchor);
+    }
+    Ok(analysis.report)
 }
 
 pub(super) fn scan_with_analysis(analysis: &Analysis, include_anchor_renderings: bool) -> Report {

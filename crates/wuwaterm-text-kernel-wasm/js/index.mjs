@@ -79,7 +79,7 @@ export class LqaSessionHandle {
   }
 
   /**
-   * @param {{ source: string, replacement: string, segment_indices: number[], omitExpectedTarget?: boolean }} request
+   * @param {{ source: string, replacement: string, segment_indices: number[], omit_expected_target?: boolean }} request
    */
   plan(request) {
     this._assertLive();
@@ -369,8 +369,8 @@ export class WuwaTermTextKernel {
       replacement: request.replacement,
       segment_indices: request.segment_indices,
     };
-    if (request.omitExpectedTarget !== undefined) {
-      payload.omit_expected_target = Boolean(request.omitExpectedTarget);
+    if (request.omit_expected_target !== undefined) {
+      payload.omit_expected_target = Boolean(request.omit_expected_target);
     }
     return this._callHandle("wasm_lqa_plan_handle", handle, payload);
   }

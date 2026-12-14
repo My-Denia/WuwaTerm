@@ -60,6 +60,12 @@ function targetLine(index) {
   return `Heart: line ${index}, Term ${index % TERM_SURFACES}.`;
 }
 
+// RFC 4180: the target text contains commas, so every field is quoted and
+// inner quotes are doubled.
+function csvCell(value) {
+  return `"${String(value).replaceAll('"', '""')}"`;
+}
+
 function buildFixtures() {
   const srt = [];
   const csv = ["id,source,target"];
@@ -71,7 +77,7 @@ function buildFixtures() {
     srt.push(`${timecode(start)} --> ${timecode(start + 1500)}`);
     srt.push(sourceLine(index));
     srt.push("");
-    csv.push(`${index},${sourceLine(index)},${targetLine(index)}`);
+    csv.push([index, sourceLine(index), targetLine(index)].map(csvCell).join(","));
     segments.push({ source: sourceLine(index), target: targetLine(index) });
   }
   for (let index = 0; index < TERM_SURFACES; index += 1) {
@@ -153,10 +159,15 @@ const srtExportRequest = {
   target: fixtures.target,
 };
 const statelessSrt = kernel.formatsExport(srtExportRequest);
+assert.equal(statelessSrt.ok, true);
+assert.equal(statelessSrt.data.exported_count, SEGMENTS);
 opened = performance.now();
 const srtDoc = kernel.openFormatsDocument({ raw: fixtures.srtRaw, filename: "ep01.srt" });
 const srtOpenMs = performance.now() - opened;
-assert.deepEqual(srtDoc.export({ target: fixtures.target }), statelessSrt);
+const cachedSrt = srtDoc.export({ target: fixtures.target });
+assert.equal(cachedSrt.ok, true);
+assert.equal(cachedSrt.data.exported_count, SEGMENTS);
+assert.deepEqual(cachedSrt, statelessSrt);
 report(
   bench("srt export (512 cues)", () => kernel.formatsExport(srtExportRequest)),
   bench("srt export (512 cues)", () => srtDoc.export({ target: fixtures.target })),
@@ -172,6 +183,8 @@ const csvExportRequest = {
   target: fixtures.target,
 };
 const statelessCsv = kernel.formatsExport(csvExportRequest);
+assert.equal(statelessCsv.ok, true);
+assert.equal(statelessCsv.data.exported_count, SEGMENTS);
 opened = performance.now();
 const csvDoc = kernel.openFormatsDocument({
   raw: fixtures.csvRaw,
@@ -179,7 +192,10 @@ const csvDoc = kernel.openFormatsDocument({
   columns: { source: 1, target: 2 },
 });
 const csvOpenMs = performance.now() - opened;
-assert.deepEqual(csvDoc.export({ target: fixtures.target }), statelessCsv);
+const cachedCsv = csvDoc.export({ target: fixtures.target });
+assert.equal(cachedCsv.ok, true);
+assert.equal(cachedCsv.data.exported_count, SEGMENTS);
+assert.deepEqual(cachedCsv, statelessCsv);
 report(
   bench("csv export (512 rows)", () => kernel.formatsExport(csvExportRequest)),
   bench("csv export (512 rows)", () => csvDoc.export({ target: fixtures.target })),
