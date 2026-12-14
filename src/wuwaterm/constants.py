@@ -204,8 +204,12 @@ ITEM_TIER_BASE_SOURCE_PREFIX = "tier-base:"
 LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko")
 # Metadata key carrying the content revision of the localized rows. It is a
 # separate identity from the Chinese/English dictionary revision on purpose:
-# adding a localization must not invalidate a saved review basis, and a
-# localization change must still be detectable.
+# Core's review basis, the knowledge binding and a personal translation memory
+# never move because a localization appeared, while a localization change must
+# still be detectable. Client `.wuwaterm` segment caches also key on the
+# dictionary `schema_version`, so the one-time schema-2 -> schema-3 upgrade
+# re-reviews them once; after that, adding or changing a localization moves
+# neither `schema_version` nor the dictionary revision and leaves them valid.
 LOCALIZED_TERMS_REVISION_KEY = "localized_terms_revision"
 LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
 

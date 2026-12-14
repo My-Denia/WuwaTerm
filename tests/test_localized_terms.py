@@ -621,24 +621,38 @@ def test_build_manifest_admits_a_schema_2_database_only_when_asked(tmp_path):
     assert payload["database"]["provenance"]["schema_version"] == "2"
 
 
-def test_review_basis_is_independent_of_the_storage_schema(tmp_path, localized_db):
-    """Schema 3 must not move the review identity a manuscript is keyed on.
+def test_review_identity_and_resolution_context_are_independent_of_the_storage_schema(
+    tmp_path, localized_db
+):
+    """Core's review identity is storage-schema independent; the reported string is not.
 
     The review report carries the served dictionary's `schema_version`, so that
-    one string changes. `dictionary.revision` (the SHA-256 of the term rows),
-    both submitted-side revisions and the resolution context built from them
-    must not: a saved review basis has to stay valid across the schema upgrade.
+    one string honestly differs between "2" and "3" - and the `.wuwaterm`
+    segment caches of the Web and Windows clients include it in their basis
+    six-tuple, so a 2 -> 3 upgrade costs them one re-review (no manuscript is
+    lost). Everything Core itself decides with is independent of it:
+    `dictionary.revision` (the SHA-256 of the term rows), both submitted-side
+    revisions, the matcher revision, the findings, and the `resolution_context`
+    built from them - so a basis produced by a schema-2 server still validates
+    against a schema-3 one.
     """
+    from tests._product_test_helpers import resolution_context_for
     from wuwaterm.application import review_pair
 
-    source = "今汐、椿姐、守岸人一起出发。"
-    target = "Jinhsi, Camellya and the Shorekeeper set out."
+    source = "声骸与无音区"
+    target = "Echo and Tacet Field"
     schema_3 = review_pair(
         TermService(localized_db), source, target, "en", review_version="review-v2"
     )
+
     legacy = tmp_path / "legacy-review.db"
     legacy.write_bytes(localized_db.read_bytes())
     with sqlite3.connect(legacy) as conn:
+        # A real schema-2 database: no side table and no localized revision.
+        conn.execute("DROP TABLE term_localizations")
+        conn.execute(
+            "DELETE FROM metadata WHERE key = ?", (LOCALIZED_TERMS_REVISION_KEY,)
+        )
         conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
     schema_2 = review_pair(
         TermService(legacy), source, target, "en", review_version="review-v2"
@@ -649,3 +663,31 @@ def test_review_basis_is_independent_of_the_storage_schema(tmp_path, localized_d
     assert schema_3.dictionary.revision == schema_2.dictionary.revision
     assert schema_3.source_revision == schema_2.source_revision
     assert schema_3.target_revision == schema_2.target_revision
+    assert schema_3.matcher_revision == schema_2.matcher_revision
+    assert schema_3.findings == schema_2.findings
+
+    # The basis a schema-2 server produced is still accepted by a schema-3 one.
+    finding = next(
+        item
+        for item in schema_2.findings
+        if item.candidates and item.source_span is not None
+    )
+    resolved = review_pair(
+        TermService(localized_db),
+        source,
+        target,
+        "en",
+        (
+            {
+                "mention_id": finding.id,
+                "choice": "official_pair",
+                "candidate_id": finding.candidates[0].candidate_id,
+            },
+        ),
+        review_version="review-v2",
+        resolution_context=resolution_context_for(schema_2),
+    )
+
+    assert resolved.dictionary.schema_version == SCHEMA_VERSION
+    resolved_finding = next(item for item in resolved.findings if item.id == finding.id)
+    assert resolved_finding.candidates == finding.candidates

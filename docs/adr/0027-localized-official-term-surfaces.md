@@ -22,9 +22,14 @@ Four constraints shape how that data may be added:
    (`SELECT * FROM terms`), indexed by `zh_norm`/`en_norm`, and its row shape
    is what term locking, review, the dictionary identity and the companion
    knowledge database's `terms_db_revision` are built on.
-2. **Identity must stay stable.** A saved review basis or a personal memory is
-   keyed to the Chinese/English dictionary revision. Adding a localization must
-   not invalidate it, and a localization change must still be detectable.
+2. **Identity must stay stable.** Core's review basis, the companion
+   knowledge binding and a personal translation memory are keyed to the
+   Chinese/English dictionary revision, so that revision must not move when a
+   localization appears, while a localization change must still be detectable.
+   Client-side `.wuwaterm` segment caches are a separate matter: their basis is
+   a six-tuple that also records the dictionary `schema_version`, so the
+   schema-2 to schema-3 upgrade itself costs them one re-review (see the
+   Consequences).
 3. **The script cannot decide the language.** 今汐 is a valid Chinese name and a
    valid Japanese one, and a kanji-only query would be misread as Chinese by
    any heuristic.
@@ -74,9 +79,19 @@ Four constraints shape how that data may be added:
 - Term locking, translation, review and the knowledge database are untouched:
   no Japanese or Korean surface ever enters a lock, a prompt or a review
   constraint. This is a lookup surface only.
-- Adding localizations to a dictionary leaves `terms_db_revision` identical,
-  so saved manuscript bases and memory stay valid; clients that need to know
-  whether localized data changed read `localized_terms_revision`.
+- Adding localizations to a dictionary leaves `terms_db_revision` identical.
+  Core's `POST /v1/reviews` `resolution_context`, the companion `knowledge.db`
+  binding and the Web/Windows personal translation memory (bound only to
+  `terms_db_revision`) all stay valid across the upgrade, and a client that
+  needs to know whether localized data changed reads
+  `localized_terms_revision`.
+- The `.wuwaterm` v3-v5 segment review cache in the Web and Windows clients is
+  the one thing that does expire: its basis six-tuple includes the dictionary
+  `schema_version`, so moving from `"2"` to `"3"` invalidates it once and the
+  segments are reviewed again. Nothing is lost or rejected - a manuscript is
+  not dropped, only its cached segment results are re-run. Once the database is
+  schema 3, later Japanese/Korean table changes move neither `schema_version`
+  nor `dictionary.revision`, so they no longer invalidate those caches.
 - Matching is exact only. There is no fuzzy, pinyin or romanized Japanese/Korean
   path, and no cross-language substring matching; a normalized surface either
   equals the stored one or it does not.
