@@ -114,7 +114,7 @@ Which Telegram or Web release a given Core tag records, and how to pass a newer 
 
 ### Windows client
 
-Download the portable package from [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) (`v0.18.0` is the latest release). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It connects to a server through the device-token-protected API.
+Download the portable package from [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) (`v0.19.0` is the latest release). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It connects to a server through the device-token-protected API.
 
 ### Telegram bot
 
