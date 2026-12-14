@@ -14,6 +14,7 @@ Runs whenever the ``_wuwaterm_text_kernel`` extension is installed. Covers:
 from __future__ import annotations
 
 from bisect import bisect_right
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,9 @@ from wuwaterm.term_matching import (
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = ROOT / "contracts" / "segmentation-v1.json"
+STRUCTURED_FORMATS_FIXTURE_PATH = (
+    ROOT / "contracts" / "structured-formats-v1" / "cases.json"
+)
 
 LOCKABLE = (
     ("声骸", ("声骸", "Echo")),
@@ -499,3 +503,56 @@ def test_review_scanner_contract_and_error_handling() -> None:
     # review-v1 keeps cross-word spans without v2 CJK boundary veto.
     v1_mentions = index.collect_mentions("回声骸骨里的声骸", apply_v2_gates=False)
     assert [m.source for m in v1_mentions] == ["声骸", "声骸"]
+
+
+def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
+    """Verify `structured-formats-v1` golden fixtures and limits via PyO3."""
+    mod = _require_native_module()
+    assert mod.STRUCTURED_FORMATS_VERSION == "structured-formats-v1"
+    assert "structured-formats-v1" in mod.KERNEL_CAPABILITIES
+    assert mod.MAX_STRUCTURED_FILE_BYTES == 1_048_576
+    assert mod.MAX_STRUCTURED_SEGMENTS == 512
+    assert mod.MAX_JSON_DEPTH == 64
+    assert mod.MAX_AUTO_ALIGNMENTS == 64
+
+    fixture = json.loads(STRUCTURED_FORMATS_FIXTURE_PATH.read_text(encoding="utf-8"))
+    assert fixture["version"] == mod.STRUCTURED_FORMATS_VERSION
+
+    suites = (
+        ("parse", fixture["parse_cases"], mod.formats_parse_v1),
+        ("export", fixture["export_cases"], mod.formats_export_v1),
+        ("validate", fixture["validate_cases"], mod.formats_validate_slots_v1),
+        ("rfc4180_parse", fixture["rfc4180_parse_cases"], mod.rfc4180_parse_rows_v1),
+        ("rfc4180_format", fixture["rfc4180_format_cases"], mod.rfc4180_format_rows_v1),
+    )
+    for suite_name, cases, fn in suites:
+        for case in cases:
+            case_label = f"{suite_name}/{case['name']}"
+            resp = json.loads(fn(json.dumps(case["request"], ensure_ascii=False)))
+            if "expect_error" in case:
+                assert resp["ok"] is False, (case_label, resp)
+                for key, exp_val in case["expect_error"].items():
+                    assert resp["error"].get(key) == exp_val, (case_label, key, resp)
+            else:
+                assert resp["ok"] is True, (case_label, resp)
+                assert resp["data"]["format_version"] == mod.STRUCTURED_FORMATS_VERSION
+                for key, exp_val in case["expect"].items():
+                    assert resp["data"].get(key) == exp_val, (case_label, key, resp)
+
+    # Verify SHA-256 digests match Python hashlib and error responses never echo raw text.
+    sample = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n"
+    parsed = json.loads(mod.formats_parse_v1(json.dumps({"raw": sample, "kind": "srt"})))
+    assert parsed["ok"] is True
+    assert parsed["data"]["raw_sha256"] == hashlib.sha256(sample.encode("utf-8")).hexdigest()
+    assert (
+        parsed["data"]["source_slots_sha256"]
+        == hashlib.sha256("今汐".encode("utf-8")).hexdigest()
+    )
+
+    sentinel = "PYO3_SECRET_SENTINEL_7391"
+    bad_resp_text = mod.formats_parse_v1(json.dumps({"raw": sentinel, "kind": "srt"}))
+    assert sentinel not in bad_resp_text
+    assert json.loads(bad_resp_text) == {
+        "ok": False,
+        "error": {"code": "structured_invalid_srt"},
+    }

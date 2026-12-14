@@ -12,8 +12,11 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use wuwaterm_text_kernel::KERNEL_VERSION;
 use wuwaterm_text_kernel::aho_corasick::{AhoCorasick, RawMatch, TermPattern};
+use wuwaterm_text_kernel::formats::{
+    formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
+    rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
+};
 use wuwaterm_text_kernel::segmentation::{
     AlignmentItem, AlignmentSpan, SEGMENT_LIMIT, SegmentPair, pair_segments,
     pair_segments_with_gaps, segment_text,
@@ -26,6 +29,7 @@ use wuwaterm_text_kernel::text_spans::{
     review_sentence_ranges_v2, scalar_len, scalar_to_utf16, segment_core, sentence_ranges,
     sentence_ranges_v2, utf16_len, utf16_to_scalar,
 };
+use wuwaterm_text_kernel::{KERNEL_CAPABILITIES, KERNEL_VERSION, STRUCTURED_FORMATS_VERSION};
 
 thread_local! {
     static RESULT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -139,10 +143,14 @@ pub extern "C" fn wasm_version() -> u32 {
     struct VersionResp<'a> {
         version: &'a str,
         segment_limit: usize,
+        structured_formats_version: &'a str,
+        capabilities: &'a [&'a str],
     }
     set_ok_json(&VersionResp {
         version: KERNEL_VERSION,
         segment_limit: SEGMENT_LIMIT,
+        structured_formats_version: STRUCTURED_FORMATS_VERSION,
+        capabilities: KERNEL_CAPABILITIES,
     })
 }
 
@@ -716,6 +724,26 @@ pub fn handle_check_structure_batch_json(input: &str) -> Result<String, String> 
     serde_json::to_string(&resp).map_err(|e| e.to_string())
 }
 
+pub fn handle_formats_parse_v1_json(input: &str) -> Result<String, String> {
+    Ok(formats_parse_v1_json(input))
+}
+
+pub fn handle_formats_export_v1_json(input: &str) -> Result<String, String> {
+    Ok(formats_export_v1_json(input))
+}
+
+pub fn handle_formats_validate_slots_v1_json(input: &str) -> Result<String, String> {
+    Ok(formats_validate_slots_v1_json(input))
+}
+
+pub fn handle_rfc4180_parse_rows_v1_json(input: &str) -> Result<String, String> {
+    Ok(rfc4180_parse_rows_v1_json(input))
+}
+
+pub fn handle_rfc4180_format_rows_v1_json(input: &str) -> Result<String, String> {
+    Ok(rfc4180_format_rows_v1_json(input))
+}
+
 // ---------------------------------------------------------------------------
 // Exported WASM Entrypoints
 // ---------------------------------------------------------------------------
@@ -781,6 +809,31 @@ pub unsafe extern "C" fn wasm_coordinate_maps(ptr: *const u8, len: usize) -> u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_check_structure_batch(ptr: *const u8, len: usize) -> u32 {
     unsafe { dispatch_json(ptr, len, handle_check_structure_batch_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_parse_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_formats_parse_v1_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_export_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_formats_export_v1_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_formats_validate_slots_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_formats_validate_slots_v1_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_rfc4180_parse_rows_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_rfc4180_parse_rows_v1_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_rfc4180_format_rows_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe { dispatch_json(ptr, len, handle_rfc4180_format_rows_v1_json) }
 }
 
 /// Build a reusable Aho–Corasick automaton in WASM memory.
@@ -1047,5 +1100,61 @@ mod tests {
         // Segment 2: max_findings=2 truncates 3 missing numbers to 2 + omitted_findings=1
         assert_eq!(segs[2]["findings"].as_array().unwrap().len(), 2);
         assert_eq!(segs[2]["omitted_findings"], 1);
+    }
+
+    #[test]
+    fn wasm_version_exposes_capabilities_and_formats_handlers_work() {
+        assert_eq!(wasm_version(), 0);
+        let ver: Value = serde_json::from_str(&read_result_string()).expect("valid version json");
+        assert_eq!(ver["version"], KERNEL_VERSION);
+        assert_eq!(ver["structured_formats_version"], STRUCTURED_FORMATS_VERSION);
+        let caps = ver["capabilities"].as_array().expect("capabilities array");
+        assert!(caps.iter().any(|c| c == "structured-formats-v1"));
+
+        let parsed_out = handle_formats_parse_v1_json(
+            r#"{"raw":"1\n00:00:01,000 --> 00:00:03,000\n今汐\n","filename":"ep01.srt"}"#,
+        )
+        .expect("parse ok");
+        let parsed: Value = serde_json::from_str(&parsed_out).expect("valid json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["source"], "今汐");
+        assert_eq!(parsed["data"]["srt_metrics"][0]["duration_ms"], 2000);
+
+        let exported_out = handle_formats_export_v1_json(
+            r#"{"raw":"1\n00:00:01,000 --> 00:00:03,000\n今汐\n","filename":"ep01.srt","target":"Jinhsi"}"#,
+        )
+        .expect("export ok");
+        let exported: Value = serde_json::from_str(&exported_out).expect("valid json");
+        assert_eq!(exported["ok"], true);
+        assert_eq!(
+            exported["data"]["content"],
+            "1\n00:00:01,000 --> 00:00:03,000\nJinhsi\n"
+        );
+
+        let validated_out = handle_formats_validate_slots_v1_json(
+            r#"{"raw":"1\n00:00:01,000 --> 00:00:03,000\n今汐\n","kind":"srt","target":"Line1\n\nLine2"}"#,
+        )
+        .expect("validate ok");
+        let validated: Value = serde_json::from_str(&validated_out).expect("valid json");
+        assert_eq!(validated["ok"], false);
+        assert_eq!(validated["error"]["code"], "structured_export_alignment_mismatch");
+
+        let rows_out = handle_rfc4180_parse_rows_v1_json(
+            r#"{"raw":"source,target\r\n\"今汐, 令尹\",Jinhsi\r\n","delimiter":","}"#,
+        )
+        .expect("rfc4180 parse ok");
+        let rows: Value = serde_json::from_str(&rows_out).expect("valid json");
+        assert_eq!(rows["ok"], true);
+        assert_eq!(rows["data"]["rows"][1]["values"][0], "今汐, 令尹");
+
+        let fmt_out = handle_rfc4180_format_rows_v1_json(
+            r#"{"rows":[["source","target"],["今汐, 令尹","Jinhsi"]],"delimiter":","}"#,
+        )
+        .expect("rfc4180 format ok");
+        let fmt: Value = serde_json::from_str(&fmt_out).expect("valid json");
+        assert_eq!(fmt["ok"], true);
+        assert_eq!(fmt["data"]["content"], "source,target\r\n\"今汐, 令尹\",Jinhsi\r\n");
+
+        assert_eq!(unsafe { wasm_formats_parse_v1(std::ptr::null(), 4) }, 1);
     }
 }
