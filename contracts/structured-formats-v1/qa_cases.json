@@ -8,7 +8,7 @@
         "raw": "1\n00:00:00,000 --> 00:00:02,000\n今汐\n\n2\n00:00:02,500 --> 00:00:03,500\n欢迎来到黑海岸\n\n3\n00:00:03,500 --> 00:00:09,500\n共鸣者\n\n4\n00:00:09,000 --> 00:00:09,500\n回声\n\n5\n00:00:10,000 --> 00:00:10,000\n技能\n\n6\n00:00:11,000 --> 00:00:21,000\n声骸技能\n\n7\n00:00:22,000 --> 00:00:24,000\n甲乙丙\n\n8\n00:00:25,000 --> 00:00:27,000\n你好\n\n9\n00:00:28,000 --> 00:00:30,000\n获得{0}个道具 <b>奖励</b>\n",
         "filename": "ep01.srt",
         "preset": "cjk_standard",
-        "target": "Jinhsi\n\nWelcome to the Black Shores\n\nResonator\n共鸣者\n\n<i>Echo</i>\n\nSkill\n\nEcho Skill\n\nA\nB\nC\n\n<i></i>\n\nGet {1} items 奖励"
+        "target": "Jinhsi\n\nWelcome to the Black Shores\n\nResonator\n共鸣者\n\n<i>Echo</i>\n\nSkill\n\nEcho Skill\n\nA\nB\nC\n\n\u200b\n\nGet {1} items 奖励"
       },
       "expect": {
         "qa_version": "subtitle-qa-v1",
@@ -25,7 +25,7 @@
           "translatable_count": 9,
           "translated_count": 9,
           "untranslated_count": 0,
-          "error_count": 7,
+          "error_count": 9,
           "warning_count": 5,
           "max_cps": 15.0,
           "max_line_chars": 20,
@@ -62,6 +62,24 @@
             "observed": 500.0,
             "threshold": 0.0,
             "detail": "prev_cue:2"
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 3,
+            "start_ms": 9000,
+            "end_ms": 9500,
+            "code": "tag_mismatch",
+            "severity": "error",
+            "detail": "unexpected:<i>"
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 3,
+            "start_ms": 9000,
+            "end_ms": 9500,
+            "code": "tag_mismatch",
+            "severity": "error",
+            "detail": "unexpected:</i>"
           },
           {
             "cue_index": 3,
@@ -231,7 +249,8 @@
       "request": {
         "raw": "1\n00:00:00,000 --> 00:00:00,500\n甲\n",
         "preset": "custom",
-        "target": "ABCDEFGHIJKLMNOPQRSTUVWXY"
+        "target": "ABCDEFGHIJKLMNOPQRSTUVWXY",
+        "filename": "ep01.srt"
       },
       "expect": {
         "qa_version": "subtitle-qa-v1",
@@ -284,7 +303,8 @@
             },
             "target": null
           }
-        ]
+        ],
+        "filename": "ep01.srt"
       },
       "expect": {
         "summary": {
@@ -326,7 +346,8 @@
             "target": null
           }
         ],
-        "report_untranslated": true
+        "report_untranslated": true,
+        "filename": "ep01.srt"
       },
       "expect": {
         "summary": {
@@ -353,7 +374,8 @@
         "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n",
         "preset": "cjk_standard",
         "target": "",
-        "report_untranslated": true
+        "report_untranslated": true,
+        "filename": "ep01.srt"
       },
       "expect": {
         "summary": {
@@ -384,7 +406,8 @@
               "text": "A\n\nB"
             }
           }
-        ]
+        ],
+        "filename": "ep01.srt"
       },
       "expect": {
         "summary": {
@@ -423,7 +446,8 @@
         "thresholds": {
           "max_cps": 0
         },
-        "target": ""
+        "target": "",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -437,7 +461,8 @@
         "thresholds": {
           "max_line_chars": 0
         },
-        "target": ""
+        "target": "",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -452,7 +477,8 @@
           "min_duration_ms": 2000,
           "max_duration_ms": 1000
         },
-        "target": ""
+        "target": "",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -462,7 +488,8 @@
       "name": "missing_preset_is_rejected",
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
-        "target": ""
+        "target": "",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -473,7 +500,8 @@
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
         "preset": "auto",
-        "target": ""
+        "target": "",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -485,7 +513,8 @@
         "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
         "preset": "custom",
         "target": "",
-        "max_cps": 15
+        "max_cps": 15,
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -508,7 +537,8 @@
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
         "preset": "cjk_standard",
-        "target": "A\n\nB"
+        "target": "A\n\nB",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_export_alignment_mismatch"
@@ -687,7 +717,8 @@
         "target": "A",
         "segment_notes": {
           "0": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-        }
+        },
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -700,7 +731,8 @@
         "target": "A",
         "segment_notes": {
           "5": "orphan"
-        }
+        },
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -711,7 +743,8 @@
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
         "target": "A",
-        "delimiter": ";"
+        "delimiter": ";",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -722,7 +755,8 @@
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
         "target": "A",
-        "eol": "\r"
+        "eol": "\r",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_invalid_request"
@@ -732,7 +766,8 @@
       "name": "target_paragraph_mismatch_is_rejected",
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:04,000 --> 00:00:06,000\n长离\n",
-        "target": "Only one paragraph"
+        "target": "Only one paragraph",
+        "filename": "ep01.srt"
       },
       "expect_error": {
         "code": "structured_export_alignment_mismatch"

@@ -443,11 +443,16 @@ fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
     let sentinel = "SECRET_QA_SENTINEL_51829";
     for response in [
         formats_srt_qa_v1_json(
-            &serde_json::json!({ "raw": sentinel, "preset": "cjk_standard", "target": "" })
-                .to_string(),
+            &serde_json::json!({
+                "raw": sentinel,
+                "kind": "srt",
+                "preset": "cjk_standard",
+                "target": "",
+            })
+            .to_string(),
         ),
         formats_export_proofsheet_v1_json(
-            &serde_json::json!({ "raw": sentinel, "target": "" }).to_string(),
+            &serde_json::json!({ "raw": sentinel, "kind": "srt", "target": "" }).to_string(),
         ),
     ] {
         assert!(
@@ -472,6 +477,7 @@ fn proofsheet_reviewer_note_ceilings_fail_closed() {
     let overflow: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
         &serde_json::json!({
             "raw": raw,
+            "filename": "ep01.srt",
             "target": "Jinhsi",
             "segment_notes": Value::Object(too_many),
         })
@@ -484,6 +490,7 @@ fn proofsheet_reviewer_note_ceilings_fail_closed() {
     let too_long: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
         &serde_json::json!({
             "raw": raw,
+            "filename": "ep01.srt",
             "target": "Jinhsi",
             "segment_notes": { "0": oversized },
         })
@@ -494,8 +501,13 @@ fn proofsheet_reviewer_note_ceilings_fail_closed() {
 
     // The coordinated slot index is bounded by the document, not by the map.
     let orphan: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({ "raw": raw, "target": "Jinhsi", "segment_notes": { "3": "x" } })
-            .to_string(),
+        &serde_json::json!({
+            "raw": raw,
+            "filename": "ep01.srt",
+            "target": "Jinhsi",
+            "segment_notes": { "3": "x" },
+        })
+        .to_string(),
     ))
     .unwrap();
     assert_eq!(orphan["error"]["code"], "structured_invalid_request");
@@ -504,6 +516,7 @@ fn proofsheet_reviewer_note_ceilings_fail_closed() {
     let accepted: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
         &serde_json::json!({
             "raw": raw,
+            "filename": "ep01.srt",
             "target": "Jinhsi",
             "segment_notes": { "0": at_ceiling },
         })
