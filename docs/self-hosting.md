@@ -815,10 +815,16 @@ the query never decides it: 今汐 is a valid Chinese name and a valid Japanese
 one. Matching is exact after the same normalization the database uses, `limit`
 (default and ceiling 5) bounds the answer, and every match carries all four
 surfaces the term has, with `null` for a language the source does not localize.
-The server advertises `localized-terms-v1` in `GET /v1/capabilities` only when
-the served `terms.db` (schema 3) actually carries localized surfaces; a schema-2
-database keeps serving `/v1/terms` exactly as before and answers this endpoint
-with `503 localized_terms_unavailable`.
+Add `match=candidates` to widen the same query: exact matches come first, then
+normalized prefix matches, then substring matches (only for a query of at least
+two characters), each candidate naming its tier in `match_kind` and the answer
+still bounded by `limit`. Without `match`, or with `match=exact`, the response
+is the original exact-only body with no extra keys.
+The server advertises `localized-terms-v1` (and `localized-terms-candidates-v1`
+for the wider mode) in `GET /v1/capabilities` only when the served `terms.db`
+(schema 3) actually carries localized surfaces; a schema-2 database keeps
+serving `/v1/terms` exactly as before and answers this endpoint with
+`503 localized_terms_unavailable`.
 
 A sentence, which reaches the model only after the known terms in it have been
 locked:

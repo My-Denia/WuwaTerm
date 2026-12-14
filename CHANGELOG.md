@@ -5,6 +5,12 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- `GET /v1/terms/localized` gains an optional `match=exact|candidates`
+  parameter and the `localized-terms-candidates-v1` capability. The default
+  stays the exact answer with its unchanged body; `candidates` adds
+  normalized prefix and substring matches, ordered exact, prefix, contains
+  and deduplicated by meaning, without any schema change (ADR 0028).
+
 - The WASM text-kernel bindings gain cached handles on top of the unchanged
   stateless endpoints: a consistency-review session (`wasm_lqa_open`,
   `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`, `wasm_lqa_free`) that keeps one

@@ -9,7 +9,7 @@ import os
 import sqlite3
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -27,7 +27,14 @@ from .exclusion_metadata import (
     parse_free_text_zh_lock_exclusions,
 )
 from .fuzzy_index import FuzzyIndex, source_priority as _source_priority
-from .models import LocalizedTermEntry, LookupCandidate, LookupResult, TermEntry
+from .models import (
+    LocalizedMatchKind,
+    LocalizedTermCandidate,
+    LocalizedTermEntry,
+    LookupCandidate,
+    LookupResult,
+    TermEntry,
+)
 from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
@@ -57,6 +64,10 @@ LOGGER = logging.getLogger(__name__)
 # valid Japanese surface), so the caller states which language it typed.
 LocalizedSourceLang = Literal["zh", "en", "ja", "ko"]
 LOCALIZED_SOURCE_LANGS: tuple[LocalizedSourceLang, ...] = ("zh", "en", "ja", "ko")
+# How GET /v1/terms/localized answers: only exact normalized equality (the
+# original contract), or the ordered exact/prefix/contains candidate tiers.
+LocalizedMatchMode = Literal["exact", "candidates"]
+LOCALIZED_MATCH_MODES: tuple[LocalizedMatchMode, ...] = ("exact", "candidates")
 # Answer-size ceiling shared by /v1/terms and /v1/terms/localized.
 TERM_MATCH_LIMIT = 5
 
@@ -703,6 +714,180 @@ _LOCALIZED_ORDER_BY = (
 )
 
 
+def _localized_scan(
+    source_lang: LocalizedSourceLang,
+) -> tuple[str, str, tuple[object, ...]]:
+    """SQL source clause, normalized-surface expression, and bound parameters.
+
+    Japanese/Korean read the side table through ``idx_localizations_lookup``;
+    Chinese/English read ``terms`` through its own normalized index. ``INDEXED
+    BY`` names that index explicitly: the exact and prefix tiers are equality
+    and range probes it serves best, and the contains tier's ``instr()``
+    predicate is otherwise planned as a full table scan, while a scan of the
+    covering index filters on the indexed column before touching the table.
+    """
+    if source_lang in LOCALIZED_TERM_LANGS:
+        return (
+            "FROM term_localizations AS l INDEXED BY idx_localizations_lookup "
+            "JOIN terms AS t ON t.id = l.term_id "
+            "WHERE l.lang = ? AND ",
+            "l.normalized",
+            (source_lang,),
+        )
+    is_chinese = source_lang == "zh"
+    return (
+        "FROM terms AS t INDEXED BY "
+        + ("idx_terms_zh_norm" if is_chinese else "idx_terms_en_norm")
+        + " WHERE ",
+        "t.zh_norm" if is_chinese else "t.en_norm",
+        (),
+    )
+
+
+_LOCALIZED_COLUMNS = "SELECT t.id, t.zh, t.en, t.category "
+
+
+def _localized_exact_statement(
+    source_lang: LocalizedSourceLang, normalized: str
+) -> tuple[str, tuple[object, ...]]:
+    """The exact normalized-equality query for one source language."""
+    base, surface, params = _localized_scan(source_lang)
+    return (
+        _LOCALIZED_COLUMNS + base + f"{surface} = ? ORDER BY {_LOCALIZED_ORDER_BY}",
+        (*params, normalized),
+    )
+
+
+def _prefix_upper_bound(normalized: str) -> str | None:
+    """Smallest string above every string that starts with ``normalized``.
+
+    The range ``normalized <= value < bound`` is exactly the prefix set under
+    SQLite's BINARY collation, which compares UTF-8 bytes in Unicode scalar
+    order, so the bound is the last scalar incremented by one with the suffix
+    dropped. A prefix ending in U+10FFFF has no successor (the maximum scalar
+    can always be appended again), so ``None`` means an open-ended range. The
+    UTF-16 surrogate range U+D800..U+DFFF is skipped: those code points are
+    not valid UTF-8 scalars, so no stored surface can start with one and a
+    bound naming one cannot even be bound to a SQLite parameter (a query
+    ending in U+D7FF would otherwise land there).
+    """
+    prefix = list(normalized)
+    while prefix and prefix[-1] == "\U0010ffff":
+        prefix.pop()
+    if not prefix:
+        return None
+    next_cp = ord(prefix[-1]) + 1
+    if 0xD800 <= next_cp <= 0xDFFF:
+        next_cp = 0xE000
+    prefix[-1] = chr(next_cp)
+    return "".join(prefix)
+
+
+def _localized_tier_statements(
+    source_lang: LocalizedSourceLang, normalized: str
+) -> Iterator[tuple[LocalizedMatchKind, str, tuple[object, ...]]]:
+    """The ordered match tiers of one candidate lookup: exact, prefix, contains.
+
+    Every statement is deliberately unbounded. The caller streams one in
+    batches and stops at ``limit`` distinct meanings, because a SQL ``LIMIT``
+    would count raw rows instead of meanings. The prefix range uses B-tree
+    bounds rather than ``LIKE``, so ``%`` and ``_`` in a query stay literal.
+    Contains is skipped for a one-scalar query, which would match an unbounded
+    share of the dictionary. It only runs once the stronger tiers are exhausted,
+    so position 1 (a prefix, equality included) is asked away with ``> 1``:
+    those rows are already consumed, and filtering them in the index scan saves
+    the table lookup and sort for every repeated prefix hit.
+    """
+    exact_sql, exact_params = _localized_exact_statement(source_lang, normalized)
+    yield "exact", exact_sql, exact_params
+
+    base, surface, params = _localized_scan(source_lang)
+    order = f"length({surface}), {_LOCALIZED_ORDER_BY}"
+    upper = _prefix_upper_bound(normalized)
+    if upper is None:
+        yield (
+            "prefix",
+            _LOCALIZED_COLUMNS + base + f"{surface} > ? ORDER BY {order}",
+            (*params, normalized),
+        )
+    else:
+        yield (
+            "prefix",
+            _LOCALIZED_COLUMNS
+            + base
+            + f"{surface} > ? AND {surface} < ? ORDER BY {order}",
+            (*params, normalized, upper),
+        )
+    if len(normalized) >= 2:
+        yield (
+            "contains",
+            _LOCALIZED_COLUMNS + base + f"instr({surface}, ?) > 1 ORDER BY {order}",
+            (*params, normalized),
+        )
+
+
+# Raw candidate rows read per batch. One normalized surface repeats across many
+# source rows (53 measured), so a batch is deduplicated by meaning before the
+# next one is pulled in and a wide prefix never lands in Python whole.
+_LOCALIZED_FETCH_BATCH = 200
+
+
+def _collect_localized_candidates(
+    conn: sqlite3.Connection,
+    source_lang: LocalizedSourceLang,
+    normalized: str,
+    limit: int,
+) -> list[LocalizedTermCandidate]:
+    """First ``limit`` distinct meanings across the ordered match tiers.
+
+    A meaning already produced by a stronger tier keeps that tier: exact beats
+    prefix beats contains. Within a tier the statement's own order decides,
+    and the four surfaces are read in batches for the rows just fetched rather
+    than one query per row.
+    """
+    matches: list[LocalizedTermCandidate] = []
+    seen: set[tuple[str, str, str | None, str | None, str]] = set()
+    surfaces: dict[int, dict[str, str]] = {}
+    for match_kind, sql, params in _localized_tier_statements(source_lang, normalized):
+        if len(matches) >= limit:
+            break
+        cursor = conn.execute(sql, params)
+        while len(matches) < limit:
+            rows = cursor.fetchmany(_LOCALIZED_FETCH_BATCH)
+            if not rows:
+                break
+            term_ids = list(dict.fromkeys(int(row[0]) for row in rows))
+            missing = [term_id for term_id in term_ids if term_id not in surfaces]
+            if missing:
+                found = _localized_surfaces(conn, missing)
+                for term_id in missing:
+                    surfaces[term_id] = found.get(term_id, {})
+            for row in rows:
+                localized = surfaces[int(row[0])]
+                candidate = LocalizedTermCandidate(
+                    zh=str(row[1]),
+                    en=str(row[2]),
+                    ja=localized.get("ja"),
+                    ko=localized.get("ko"),
+                    category=str(row[3]),
+                    match_kind=match_kind,
+                )
+                identity = (
+                    candidate.zh,
+                    candidate.en,
+                    candidate.ja,
+                    candidate.ko,
+                    candidate.category,
+                )
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                matches.append(candidate)
+                if len(matches) >= limit:
+                    break
+    return matches
+
+
 def _localized_lookup_rows(
     conn: sqlite3.Connection,
     source_lang: LocalizedSourceLang,
@@ -716,27 +901,8 @@ def _localized_lookup_rows(
     sense that sits behind repeats of an earlier one (one measured surface has
     53 raw rows).
     """
-    if source_lang in LOCALIZED_TERM_LANGS:
-        return conn.execute(
-            f"""
-            SELECT t.id, t.zh, t.en, t.category
-            FROM term_localizations AS l
-            JOIN terms AS t ON t.id = l.term_id
-            WHERE l.lang = ? AND l.normalized = ?
-            ORDER BY {_LOCALIZED_ORDER_BY}
-            """,
-            (source_lang, normalized),
-        ).fetchall()
-    surface_column = "zh_norm" if source_lang == "zh" else "en_norm"
-    return conn.execute(
-        f"""
-        SELECT t.id, t.zh, t.en, t.category
-        FROM terms AS t
-        WHERE t.{surface_column} = ?
-        ORDER BY {_LOCALIZED_ORDER_BY}
-        """,
-        (normalized,),
-    ).fetchall()
+    sql, params = _localized_exact_statement(source_lang, normalized)
+    return conn.execute(sql, params).fetchall()
 
 
 # Bound on host parameters per statement, well under SQLite's historical
@@ -1190,6 +1356,31 @@ class TermService:
         """
         return self.snapshot().localized_terms_available
 
+    def _localized_request(
+        self, query: str, source_lang: LocalizedSourceLang, limit: int
+    ) -> tuple[int, str] | None:
+        """Validate one localized query; ``None`` for an empty query.
+
+        Raises ``ValueError`` for an unknown language and
+        :class:`LocalizedTermsUnavailableError` when the mounted dictionary has
+        no readable localization table: an empty or absent side table cannot
+        answer a localized query, and an empty result would read as "no such
+        term".
+        """
+        if source_lang not in LOCALIZED_SOURCE_LANGS:
+            raise ValueError(
+                "source_lang must be one of " + ", ".join(LOCALIZED_SOURCE_LANGS)
+            )
+        bounded = max(1, min(int(limit), TERM_MATCH_LIMIT))
+        query = query.strip()
+        if not query:
+            return None
+        if not self.localized_terms_available():
+            raise LocalizedTermsUnavailableError(
+                "the mounted terms database carries no localized term data"
+            )
+        return bounded, normalize_text(query)
+
     def lookup_localized(
         self,
         query: str,
@@ -1206,21 +1397,10 @@ class TermService:
         Chinese length, category, source file, source id, row id) so homonyms
         stay stable across requests.
         """
-        if source_lang not in LOCALIZED_SOURCE_LANGS:
-            raise ValueError(
-                "source_lang must be one of " + ", ".join(LOCALIZED_SOURCE_LANGS)
-            )
-        bounded = max(1, min(int(limit), TERM_MATCH_LIMIT))
-        query = query.strip()
-        if not query:
+        prepared = self._localized_request(query, source_lang, limit)
+        if prepared is None:
             return []
-        # An empty or absent side table cannot answer a localized query: say
-        # so instead of an empty result that would read as "no such term".
-        if not self.localized_terms_available():
-            raise LocalizedTermsUnavailableError(
-                "the mounted terms database carries no localized term data"
-            )
-        normalized = normalize_text(query)
+        bounded, normalized = prepared
 
         def read(conn: sqlite3.Connection) -> list[LocalizedTermEntry]:
             rows = _localized_lookup_rows(conn, source_lang, normalized)
@@ -1247,6 +1427,33 @@ class TermService:
             return matches
 
         return self._read_localized(read)
+
+    def lookup_localized_candidates(
+        self,
+        query: str,
+        source_lang: LocalizedSourceLang,
+        limit: int = TERM_MATCH_LIMIT,
+    ) -> list[LocalizedTermCandidate]:
+        """Ordered cross-language candidates for a query typed in ``source_lang``.
+
+        Exact matches come first, then normalized-prefix matches, then
+        normalized-substring matches (only for a query of at least two
+        scalars); each non-exact tier is ordered by the source surface length
+        and then the same stable dictionary order exact lookup uses. Results
+        are deduplicated by meaning across tiers, keeping the strongest tier,
+        and bounded by ``limit``. The same read-only connection and hot-journal
+        recovery as exact lookup serve this path, and no extra schema is
+        needed.
+        """
+        prepared = self._localized_request(query, source_lang, limit)
+        if prepared is None:
+            return []
+        bounded, normalized = prepared
+        return self._read_localized(
+            lambda conn: _collect_localized_candidates(
+                conn, source_lang, normalized, bounded
+            )
+        )
 
     def _read_localized(self, reader: Callable[[sqlite3.Connection], Any]) -> Any:
         """Run one read-only localized read, recovering a hot journal once."""

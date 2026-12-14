@@ -31,6 +31,7 @@ from wuwaterm.lookup import (
     TERM_MATCH_LIMIT,
     LocalizedTermsUnavailableError,
     TermService,
+    _prefix_upper_bound,
 )
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import normalize_text
@@ -339,6 +340,7 @@ def test_capabilities_and_meta_advertise_localized_terms(client):
     )
 
     assert "localized-terms-v1" in caps.json()["capabilities"]
+    assert "localized-terms-candidates-v1" in caps.json()["capabilities"]
     assert "localized-terms-v1" in meta.json()["capabilities"]
 
 
@@ -477,10 +479,35 @@ def test_localized_terms_endpoint_is_documented_in_openapi(client):
 
     operation = document["paths"]["/v1/terms/localized"]["get"]
     parameters = {item["name"]: item for item in operation["parameters"]}
-    assert set(parameters) == {"q", "source_lang", "limit"}
+    assert set(parameters) == {"q", "source_lang", "limit", "match"}
     assert parameters["source_lang"]["required"] is True
     assert parameters["source_lang"]["schema"]["enum"] == ["zh", "en", "ja", "ko"]
     assert parameters["limit"]["schema"]["default"] == TERM_MATCH_LIMIT
+    assert parameters["match"]["required"] is False
+    assert parameters["match"]["schema"]["default"] == "exact"
+    assert parameters["match"]["schema"]["enum"] == ["exact", "candidates"]
+
+    schemas = document["components"]["schemas"]
+    assert set(schemas["LocalizedTermMatchBody"]["properties"]) == {
+        "zh", "en", "ja", "ko", "category"
+    }
+    assert set(schemas["LocalizedTermsResponseBody"]["properties"]) == {
+        "query", "source_lang", "matches", "request_id"
+    }
+    assert set(schemas["LocalizedTermCandidateMatchBody"]["properties"]) == {
+        "zh", "en", "ja", "ko", "category", "match_kind"
+    }
+    assert schemas["LocalizedTermCandidateMatchBody"]["properties"]["match_kind"]["enum"] == [
+        "exact", "prefix", "contains"
+    ]
+    ok_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert set(ok_schema["anyOf"][0]) == {"$ref"}
+    assert {
+        item["$ref"] for item in ok_schema["anyOf"]
+    } == {
+        "#/components/schemas/LocalizedTermsResponseBody",
+        "#/components/schemas/LocalizedTermCandidatesResponseBody",
+    }
 
 
 # --------------------------------------------------------------------------
@@ -691,3 +718,276 @@ def test_review_identity_and_resolution_context_are_independent_of_the_storage_s
     assert resolved.dictionary.schema_version == SCHEMA_VERSION
     resolved_finding = next(item for item in resolved.findings if item.id == finding.id)
     assert resolved_finding.candidates == finding.candidates
+
+
+# --------------------------------------------------------------------------
+# On-demand candidate retrieval (match=candidates, ADR 0028)
+# --------------------------------------------------------------------------
+
+# Surfaces chosen so one query per language walks all three tiers:
+# exact "音波"/"음파"/"sound", prefix "音波帯"/"음파대"/"Sound Wave" and
+# "音波語"/"음파어"/"Sound Waves", contains "無音波"/"무음파"/"The Sound Field".
+CANDIDATE_TERMS: tuple[TermRecord, ...] = (
+    TermRecord(
+        "core_term", "fixture.json", "sound", "Sound", "音波", "Sound",
+        localizations=(("ja", "音波"), ("ko", "음파")),
+    ),
+    TermRecord(
+        "core_term", "fixture.json", "sound-wave", "SoundWave", "音波区", "Sound Wave",
+        localizations=(("ja", "音波帯"), ("ko", "음파대")),
+    ),
+    TermRecord(
+        "core_term", "fixture.json", "sound-waves", "SoundWaves", "音波語",
+        "Sound Waves", localizations=(("ja", "音波語"), ("ko", "음파어")),
+    ),
+    TermRecord(
+        "location", "fixture.json", "sound-field", "SoundField", "无音波",
+        "The Sound Field", localizations=(("ja", "無音波"), ("ko", "무음파")),
+    ),
+    TermRecord(
+        "buff", "fixture.json", "percent", "Percent", "100%_dmg", "Percent Under",
+        localizations=(("ja", "100%_ダメージ"), ("ko", "피해 100%")),
+    ),
+    TermRecord(
+        "buff", "fixture.json", "thousand", "Thousand", "1000x", "Thousand X",
+        localizations=(("ja", "1000倍"), ("ko", "1000배")),
+    ),
+    TermRecord(
+        "core_term", "fixture.json", "max", "Max", "\U0010FFFFA", "Max Plus",
+        localizations=(("ja", "\U0010FFFFA"), ("ko", "최대")),
+    ),
+    TermRecord(
+        "core_term", "fixture.json", "suffix", "Suffix", "a\U0010FFFFB", "Max Suffix",
+        localizations=(("ja", "a\U0010FFFFB"), ("ko", "최대2")),
+    ),
+    TermRecord(
+        "core_term", "fixture.json", "bee", "Bee", "b", "Bee",
+        localizations=(("ja", "b"), ("ko", "비")),
+    ),
+    # U+D7FF is the last scalar before the UTF-16 surrogate range, so its
+    # prefix successor has to skip 0xD800..0xDFFF.
+    TermRecord(
+        "core_term", "fixture.json", "d7ff", "D7FF", "힯", "D7FF Tail",
+        localizations=(("ja", "\uD7FFの"), ("ko", "\uD7FF어")),
+    ),
+)
+
+
+def _candidate_db(
+    tmp_path: Path, records: tuple[TermRecord, ...] = CANDIDATE_TERMS
+) -> Path:
+    db_path = tmp_path / "candidates.db"
+    create_database(
+        db_path,
+        records,
+        source_profile=SOURCE_PROFILES["arikatsu"],
+        source_provenance=_provenance(),
+    )
+    return db_path
+
+
+@pytest.mark.parametrize(
+    ("source_lang", "query"),
+    [("zh", "音波"), ("en", "sound"), ("ja", "音波"), ("ko", "음파")],
+)
+def test_candidates_order_exact_prefix_contains_in_every_language(
+    tmp_path, source_lang, query
+):
+    service = TermService(_candidate_db(tmp_path))
+
+    matches = service.lookup_localized_candidates(query, source_lang)
+
+    assert [(item.match_kind, item.en) for item in matches] == [
+        ("exact", "Sound"),
+        ("prefix", "Sound Wave"),
+        ("prefix", "Sound Waves"),
+        ("contains", "The Sound Field"),
+    ]
+    # A meaning reached twice keeps its strongest tier: no duplicate survived.
+    assert len({(item.zh, item.en, item.ja, item.ko, item.category) for item in matches}) == len(matches)
+
+
+def test_candidate_prefix_treats_percent_and_underscore_literally(tmp_path):
+    service = TermService(_candidate_db(tmp_path))
+
+    assert [item.en for item in service.lookup_localized_candidates("100%", "zh")] == [
+        "Percent Under"
+    ]
+    assert [item.en for item in service.lookup_localized_candidates("100%_", "zh")] == [
+        "Percent Under"
+    ]
+
+
+def test_candidate_prefix_bound_handles_the_maximum_scalar(tmp_path):
+    service = TermService(_candidate_db(tmp_path))
+
+    # The query ends in U+10FFFF, so the range has no successor bound.
+    assert [item.en for item in service.lookup_localized_candidates("\U0010FFFF", "ja")] == [
+        "Max Plus"
+    ]
+    # Suffix scalars pop before incrementing: the bound of "a<max>" is "b".
+    assert [item.en for item in service.lookup_localized_candidates("a\U0010FFFF", "ja")] == [
+        "Max Suffix"
+    ]
+
+
+def test_candidate_prefix_bound_skips_the_surrogate_range(tmp_path):
+    """A query ending in U+D7FF must not bind an unencodable surrogate bound."""
+    service = TermService(_candidate_db(tmp_path))
+
+    assert _prefix_upper_bound("\uD7FF") == "\uE000"
+    assert _prefix_upper_bound("\uD7FF\U0010FFFF") == "\uE000"
+    # Real lookup calls: these raised UnicodeEncodeError in sqlite3 before.
+    assert [item.en for item in service.lookup_localized_candidates("\uD7FF", "ja")] == [
+        "D7FF Tail"
+    ]
+    assert [item.en for item in service.lookup_localized_candidates("\uD7FF", "ko")] == [
+        "D7FF Tail"
+    ]
+    assert service.lookup_localized_candidates("\uD7FF\U0010FFFF", "ja") == []
+
+
+def test_candidate_tiers_dedupe_raw_rows_before_counting_the_limit(tmp_path):
+    records = tuple(
+        TermRecord(
+            "core_term", "repeat.json", str(index), f"Repeat_{index}", "重复", "Repeat",
+            localizations=(("ja", "重複語"), ("ko", "중복어")),
+        )
+        for index in range(6)
+    ) + (
+        TermRecord(
+            "core_term", "repeat.json", "99", "Repeat_99", "重复语", "Repeat Tail",
+            localizations=(("ja", "重複語尾"), ("ko", "중복어끝")),
+        ),
+    )
+    service = TermService(_candidate_db(tmp_path, records))
+
+    assert [(item.en, item.match_kind) for item in service.lookup_localized_candidates("重複", "ja", limit=2)] == [
+        ("Repeat", "prefix"),
+        ("Repeat Tail", "prefix"),
+    ]
+    assert [item.en for item in service.lookup_localized_candidates("重複", "ja", limit=1)] == [
+        "Repeat"
+    ]
+
+
+def test_candidate_carries_null_for_a_language_the_source_lacks(tmp_path):
+    db_path = _candidate_db(
+        tmp_path,
+        (
+            TermRecord(
+                "core_term", "fixture.json", "ja-only", "JaOnly", "仅日",
+                "Japanese Only", localizations=(("ja", "音のみ"),),
+            ),
+        ),
+    )
+
+    match = TermService(db_path).lookup_localized_candidates("音", "ja")[0]
+
+    assert (match.ja, match.ko) == ("音のみ", None)
+    assert match.match_kind == "prefix"
+
+
+def test_one_scalar_query_skips_the_contains_tier(tmp_path):
+    db_path = _candidate_db(
+        tmp_path,
+        (
+            TermRecord(
+                "core_term", "fixture.json", "1", "Prefix", "甲", "Prefix",
+                localizations=(("ko", "파형"),),
+            ),
+            TermRecord(
+                "core_term", "fixture.json", "2", "Inside", "乙", "Inside",
+                localizations=(("ko", "무음파"),),
+            ),
+        ),
+    )
+    service = TermService(db_path)
+
+    assert [item.en for item in service.lookup_localized_candidates("파", "ko")] == ["Prefix"]
+    # Two scalars are enough for the contains tier to see the embedded surface.
+    assert [item.en for item in service.lookup_localized_candidates("음파", "ko")] == ["Inside"]
+
+
+def test_candidates_default_and_explicit_exact_keep_the_original_body(client):
+    app, token = client
+
+    default = get(
+        app, "/v1/terms/localized", token=token, params={"q": "声骸", "source_lang": "zh"}
+    )
+    explicit = get(
+        app,
+        "/v1/terms/localized",
+        token=token,
+        params={"q": "声骸", "source_lang": "zh", "match": "exact"},
+    )
+
+    assert default.status_code == 200, default.text
+    assert explicit.status_code == 200, explicit.text
+    default_body = default.json()
+    explicit_body = explicit.json()
+    assert default_body.pop("request_id")
+    assert explicit_body.pop("request_id")
+    assert default_body == explicit_body
+    assert set(default_body) == {"query", "source_lang", "matches"}
+    assert set(default_body["matches"][0]) == {"zh", "en", "ja", "ko", "category"}
+
+
+def test_candidates_match_mode_returns_typed_candidates(client):
+    app, token = client
+
+    exact = get(
+        app,
+        "/v1/terms/localized",
+        token=token,
+        params={"q": "音骸", "source_lang": "ja", "match": "candidates"},
+    )
+    prefixed = get(
+        app,
+        "/v1/terms/localized",
+        token=token,
+        params={"q": "音", "source_lang": "ja", "match": "candidates"},
+    )
+
+    assert exact.status_code == 200, exact.text
+    body = exact.json()
+    assert set(body) == {"query", "source_lang", "matches", "request_id"}
+    assert set(body["matches"][0]) == {"zh", "en", "ja", "ko", "category", "match_kind"}
+    assert body["matches"][0]["match_kind"] == "exact"
+    assert prefixed.status_code == 200, prefixed.text
+    kinds = [item["match_kind"] for item in prefixed.json()["matches"]]
+    assert kinds and set(kinds) == {"prefix"}
+
+
+def test_an_unknown_match_mode_is_rejected(client):
+    app, token = client
+
+    response = get(
+        app,
+        "/v1/terms/localized",
+        token=token,
+        params={"q": "声骸", "source_lang": "zh", "match": "fuzzy"},
+    )
+
+    # Every request-validation failure in this API is the same 400 envelope.
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_schema_2_dictionary_withdraws_candidates_too(tmp_path):
+    db_path = _write_schema_2_db(tmp_path / "legacy.db")
+    app, store = build_client_app(tmp_path, db_path)
+    _device, token = issue_device(store, "reader", [SCOPE_META])
+
+    caps = get(app, "/v1/capabilities", token=token)
+    response = get(
+        app,
+        "/v1/terms/localized",
+        token=token,
+        params={"q": "声骸", "source_lang": "zh", "match": "candidates"},
+    )
+
+    assert "localized-terms-v1" not in caps.json()["capabilities"]
+    assert "localized-terms-candidates-v1" not in caps.json()["capabilities"]
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "localized_terms_unavailable"

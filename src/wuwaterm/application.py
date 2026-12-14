@@ -51,13 +51,14 @@ from .lookup import (
     LOCALIZED_SOURCE_LANGS as LOCALIZED_SOURCE_LANGS,
     TERM_MATCH_LIMIT as TERM_MATCH_LIMIT,
     DictionaryIdentity as DictionaryIdentity,
+    LocalizedMatchMode as LocalizedMatchMode,
     LocalizedSourceLang as LocalizedSourceLang,
     LocalizedTermsUnavailableError as LocalizedTermsUnavailableError,
     ReviewSnapshot,
     TermService,
     dictionary_revision as _dictionary_revision,
 )
-from .models import LookupCandidate
+from .models import LocalizedMatchKind as LocalizedMatchKind, LookupCandidate
 from .normalize import count_cjk as count_cjk
 from .normalize import count_latin as count_latin
 from .normalize import normalize_ascii, normalize_prose_text
@@ -222,6 +223,7 @@ ServiceCapability = Literal[
     "dictionary-identity-v1",
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
+    "localized-terms-candidates-v1",
     "localized-terms-v1",
     "long-doc-ledger-v1",
     "long-text-translation-v1",
@@ -1749,6 +1751,13 @@ class LocalizedTermMatch:
     category: str
 
 
+@dataclass(frozen=True)
+class LocalizedTermCandidateMatch(LocalizedTermMatch):
+    """One candidate dictionary row plus the tier that produced it."""
+
+    match_kind: LocalizedMatchKind
+
+
 def lookup_localized_terms(
     service: TermService,
     query: str,
@@ -1773,6 +1782,33 @@ def lookup_localized_terms(
             category=entry.category,
         )
         for entry in entries
+    ]
+
+
+def lookup_localized_term_candidates(
+    service: TermService,
+    query: str,
+    *,
+    source_lang: LocalizedSourceLang,
+    limit: int = TERM_MATCH_LIMIT,
+) -> list[LocalizedTermCandidateMatch]:
+    """Ordered exact/prefix/contains candidates for a query typed in ``source_lang``.
+
+    Raises :class:`LocalizedTermsUnavailableError` for the same reason exact
+    lookup does: a dictionary without readable localized data must answer an
+    explicit unavailable error, not an empty candidate list.
+    """
+    candidates = service.lookup_localized_candidates(query, source_lang, limit)
+    return [
+        LocalizedTermCandidateMatch(
+            zh=candidate.zh,
+            en=candidate.en,
+            ja=candidate.ja,
+            ko=candidate.ko,
+            category=candidate.category,
+            match_kind=candidate.match_kind,
+        )
+        for candidate in candidates
     ]
 
 
@@ -2083,6 +2119,9 @@ def semantic_review_enabled() -> bool:
 CAPABILITY_DICTIONARY_IDENTITY: Literal["dictionary-identity-v1"] = "dictionary-identity-v1"
 CAPABILITY_DICTIONARY_FALLBACK: Literal["dictionary-fallback-v1"] = "dictionary-fallback-v1"
 CAPABILITY_LOCALIZED_TERMS: Literal["localized-terms-v1"] = "localized-terms-v1"
+CAPABILITY_LOCALIZED_TERMS_CANDIDATES: Literal["localized-terms-candidates-v1"] = (
+    "localized-terms-candidates-v1"
+)
 CAPABILITY_LONG_TEXT_TRANSLATION: Literal["long-text-translation-v1"] = "long-text-translation-v1"
 CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = "protected-translation-v1"
 CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-v1"
@@ -2174,6 +2213,7 @@ def service_capabilities(
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)
     if localized_terms_available:
         capabilities.append(CAPABILITY_LOCALIZED_TERMS)
+        capabilities.append(CAPABILITY_LOCALIZED_TERMS_CANDIDATES)
     if _is_llm_configured(llm_config):
         capabilities.extend(
             (

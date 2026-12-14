@@ -25,10 +25,14 @@ from wuwaterm.application import (
     PROTECTED_MAX_STRUCTURES,
     TERM_MATCH_LIMIT,
     KnowledgeUnavailableError,
+    LocalizedMatchMode,
     LocalizedSourceLang,
+    LocalizedTermCandidateMatch,
+    LocalizedTermMatch,
     LocalizedTermsUnavailableError,
     dictionary_identity,
     llm_configured,
+    lookup_localized_term_candidates,
     lookup_localized_terms,
     lookup_terms,
     query_domain_knowledge,
@@ -60,6 +64,8 @@ from ..schemas import (
     DictionaryIdentityResponseBody,
     KnowledgeQueryRequestBody,
     KnowledgeQueryResponseBody,
+    LocalizedTermCandidateMatchBody,
+    LocalizedTermCandidatesResponseBody,
     LocalizedTermMatchBody,
     LocalizedTermsResponseBody,
     MetaResponseBody,
@@ -119,7 +125,7 @@ async def read_terms(
 
 @router.get(
     "/terms/localized",
-    response_model=LocalizedTermsResponseBody,
+    response_model=LocalizedTermsResponseBody | LocalizedTermCandidatesResponseBody,
     tags=["dictionary"],
     responses=LOCALIZED_TERMS_ERROR_RESPONSES,
 )
@@ -149,28 +155,54 @@ async def read_localized_terms(
             "answers with)."
         ),
     ),
-) -> LocalizedTermsResponseBody:
-    """Exact cross-language term matches (`localized-terms-v1`).
+    match: LocalizedMatchMode = Query(
+        default="exact",
+        description=(
+            "Matching mode. `exact` (default) keeps the original contract: only "
+            "normalized equality, and each match is {zh, en, ja, ko, category}. "
+            "`candidates` (localized-terms-candidates-v1) also returns normalized "
+            "prefix and substring matches, ordered exact, prefix, contains, with a "
+            "required match_kind on every match."
+        ),
+    ),
+) -> LocalizedTermsResponseBody | LocalizedTermCandidatesResponseBody:
+    """Cross-language term lookup (`localized-terms-v1`).
 
-    Needs the `meta` scope like the other dictionary reads. Every match carries
-    the official Chinese, English, Japanese and Korean surfaces the term has
-    (`null` for a language the source does not localize), and the endpoint
-    answers `503 localized_terms_unavailable` when the mounted dictionary was
-    built before schema 3 or carries no localized data.
+    Needs the `meta` scope like the other dictionary reads. With the default
+    `match=exact` every match carries the official Chinese, English, Japanese
+    and Korean surfaces the term has (`null` for a language the source does not
+    localize). `match=candidates` widens the same query to prefix and substring
+    matches without any schema upgrade, and the endpoint answers `503
+    localized_terms_unavailable` when the mounted dictionary was built before
+    schema 3 or carries no localized data.
     """
     query = q.strip()
     if not query:
         raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is required")
     if len(query) > TERM_QUERY_MAX_LENGTH:
         raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is too long")
+    # Both lookups run inside the guard; building the response bodies stays
+    # outside it, so a pydantic ValidationError (a ValueError subclass) is
+    # never misreported as a bad source_lang.
+    candidates: list[LocalizedTermCandidateMatch] = []
+    matches: list[LocalizedTermMatch] = []
     try:
-        matches = await asyncio.to_thread(
-            lookup_localized_terms,
-            request.app.state.term_service,
-            query,
-            source_lang=source_lang,
-            limit=limit,
-        )
+        if match == "candidates":
+            candidates = await asyncio.to_thread(
+                lookup_localized_term_candidates,
+                request.app.state.term_service,
+                query,
+                source_lang=source_lang,
+                limit=limit,
+            )
+        else:
+            matches = await asyncio.to_thread(
+                lookup_localized_terms,
+                request.app.state.term_service,
+                query,
+                source_lang=source_lang,
+                limit=limit,
+            )
     except LocalizedTermsUnavailableError:
         raise ApiError(ERROR_LOCALIZED_TERMS_UNAVAILABLE)
     except ValueError:
@@ -181,18 +213,35 @@ async def read_localized_terms(
             "query parameter source_lang must be one of "
             + ", ".join(LOCALIZED_SOURCE_LANGS),
         )
+    if match == "candidates":
+        return LocalizedTermCandidatesResponseBody(
+            query=query,
+            source_lang=source_lang,
+            matches=[
+                LocalizedTermCandidateMatchBody(
+                    zh=candidate.zh,
+                    en=candidate.en,
+                    ja=candidate.ja,
+                    ko=candidate.ko,
+                    category=candidate.category,
+                    match_kind=candidate.match_kind,
+                )
+                for candidate in candidates
+            ],
+            request_id=request_id(request),
+        )
     return LocalizedTermsResponseBody(
         query=query,
         source_lang=source_lang,
         matches=[
             LocalizedTermMatchBody(
-                zh=match.zh,
-                en=match.en,
-                ja=match.ja,
-                ko=match.ko,
-                category=match.category,
+                zh=entry.zh,
+                en=entry.en,
+                ja=entry.ja,
+                ko=entry.ko,
+                category=entry.category,
             )
-            for match in matches
+            for entry in matches
         ],
         request_id=request_id(request),
     )

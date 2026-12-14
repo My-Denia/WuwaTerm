@@ -33,5 +33,6 @@ records are intentionally absent.
 | [0025](0025-knowledge-evidence-and-prompt-references.md) | Knowledge query evidence and prompt references | Accepted (query evidence on `POST /v1/knowledge/query` and opt-in `prompt-references-v1` on `POST /v1/translations`) |
 | [0026](0026-long-document-ledger-anchor.md) | Long-document anchor: heading breadcrumb, graded renderings, character profiles (`long-doc-ledger-v1`) | Accepted (wire contract and Core engine; client ledger is separate work) |
 | [0027](0027-localized-official-term-surfaces.md) | Official JA/KO term surfaces and exact cross-language lookup (`localized-terms-v1`) | Accepted (schema, builder, lookup and HTTP contract) |
+| [0028](0028-localized-term-candidates.md) | On-demand localized term candidates (`localized-terms-candidates-v1`) | Accepted (lookup and HTTP contract) |
 
 Maintainer map: [Architecture](../architecture.md).
