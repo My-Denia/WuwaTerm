@@ -429,7 +429,12 @@ export class LqaSessionHandle {
   plan(
     request: LqaPlanSelection & { omit_expected_target: true },
   ): ReviewResult<LqaPlanWithoutExpectedTarget>;
-  plan(request: LqaPlanSelection): ReviewResult<LqaPlan>;
+  plan(
+    request: LqaPlanSelection & { omit_expected_target?: false },
+  ): ReviewResult<LqaPlan>;
+  plan(
+    request: LqaPlanSelection & { omit_expected_target?: boolean },
+  ): ReviewResult<LqaPlan | LqaPlanWithoutExpectedTarget>;
   free(): void;
 }
 
@@ -458,7 +463,12 @@ export class WuwaTermTextKernel {
   lqaPlan(
     request: LqaPlanRequest & { omit_expected_target: true },
   ): ReviewResult<LqaPlanWithoutExpectedTarget>;
-  lqaPlan(request: LqaPlanRequest): ReviewResult<LqaPlan>;
+  lqaPlan(
+    request: LqaPlanRequest & { omit_expected_target?: false },
+  ): ReviewResult<LqaPlan>;
+  lqaPlan(
+    request: LqaPlanRequest & { omit_expected_target?: boolean },
+  ): ReviewResult<LqaPlan | LqaPlanWithoutExpectedTarget>;
   textSpans(text: string): TextSpansResult;
   segmentText(text: string, limit?: number, options?: CoordinateOptions): Segment[];
   pairSegments(

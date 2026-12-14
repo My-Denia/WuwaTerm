@@ -63,13 +63,14 @@ The WASM bindings also expose cached handles: `wasm_lqa_open` /
 `wasm_lqa_scan_handle` / `wasm_lqa_plan_handle` / `wasm_lqa_free` keep one
 parsed snapshot and its analysis, and `wasm_formats_open` /
 `wasm_formats_export_handle` / `wasm_formats_reconfigure_csv_handle` /
-`wasm_formats_free` keep one structured-format parse. The session and document tables are 1-based,
-reuse freed slots, and cap at 16 live handles; handles carry a per-slot
-generation, so a freed handle stays rejected after its slot is reused. The
-automaton table, which shipped uncapped, now shares the same table with a
-64-slot cap: that bounds a leak, but a client holding more than 64 live
-automata would now get an explicit error instead of unbounded growth. Clients
-detect the cached exports by name because the capability list and version
-string are unchanged. The stateless endpoints and the PyO3 exports are
-unchanged. `crates/wuwaterm-text-kernel-wasm/js/bench_handles.mjs`
-reproduces the 512-segment comparison.
+`wasm_formats_free` keep one structured-format parse. The session and
+document tables are 1-based, reuse freed slots, and cap at 16 live handles;
+handles carry a per-slot generation, so a freed handle stays rejected after
+its slot is reused. The automaton table, which shipped uncapped, now uses the
+same table implementation with a 64-slot cap: that bounds a leak, but a
+client holding more than 64 live automata would now get an explicit error
+instead of unbounded growth. Clients detect the cached exports by name
+because the capability list and version string are unchanged. The stateless
+endpoints and the PyO3 exports are unchanged.
+`crates/wuwaterm-text-kernel-wasm/js/bench_handles.mjs` reproduces the
+512-segment comparison.
