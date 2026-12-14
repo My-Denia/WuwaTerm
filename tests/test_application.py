@@ -33,8 +33,10 @@ from wuwaterm.application import (
     KIND_FUZZY,
     KIND_LLM,
     KIND_NOOP,
+    MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     TRANSLATION_ERROR_CODES,
     DictionaryIdentity,
+    EstablishedRendering,
     MarkupTranslation,
     ServiceMetadata,
     SlidingWindowRateLimiter,
@@ -334,8 +336,8 @@ def test_long_text_carries_established_renderings_across_segments():
     assert seen_anchors[0] is None
     for anchor in seen_anchors[1:]:
         renderings = anchor.established_renderings  # type: ignore[attr-defined]
-        assert renderings[0] == ("心", "Hsin")
-        assert len(renderings) <= 6
+        assert renderings[0] == EstablishedRendering("心", "Hsin")
+        assert len(renderings) <= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
 
 
 def test_segment_register_inherits_only_weak_segments():
@@ -354,10 +356,16 @@ def test_segment_register_inherits_only_weak_segments():
 def test_official_pair_replaces_an_earlier_auto_harvest():
     import wuwaterm.application as app_mod
 
-    accumulated = [("洛宁", "Loning"), ("心", "Hsin")]
+    accumulated = [
+        EstablishedRendering("洛宁", "Loning"),
+        EstablishedRendering("心", "Hsin"),
+    ]
     assert app_mod._prefer_official_renderings(
         accumulated, [("洛宁", "Luoning")]
-    ) == [("洛宁", "Luoning"), ("心", "Hsin")]
+    ) == [
+        EstablishedRendering("洛宁", "Luoning"),
+        EstablishedRendering("心", "Hsin"),
+    ]
     # No confirmed official pair for a source: the harvest is untouched.
     assert app_mod._prefer_official_renderings(accumulated, []) == accumulated
     assert app_mod._prefer_official_renderings(
@@ -367,9 +375,27 @@ def test_official_pair_replaces_an_earlier_auto_harvest():
 
 def test_routine_official_surfaces_never_take_anchor_slots():
     import wuwaterm.application as app_mod
+    from wuwaterm.segmentation import SEGMENT_LIMIT
     from wuwaterm.sentence import ConfirmedOfficialTerms
 
-    six = ("今汐", "守岸人", "长离", "声骸", "共鸣链", "折枝")
+    # As many routine official surfaces as the anchor has rendering slots, so
+    # the squeeze this test is about actually happens: a first-pass harvest of
+    # every one of them fills the cap exactly.
+    routine = (
+        "今汐",
+        "守岸人",
+        "长离",
+        "声骸",
+        "共鸣链",
+        "折枝",
+        "椿",
+        "散华",
+        "维里奈",
+        "凌阳",
+        "漂泊者",
+        "秧秧",
+    )
+    assert len(routine) == MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
     seen_anchors: list[object] = []
     first_reply = "\n".join(
         [
@@ -380,6 +406,12 @@ def test_routine_official_surfaces_never_take_anchor_slots():
             "Echo: resonate.",
             "Resonance Chain: activate.",
             "Zhezhi: bloom.",
+            "Camellya: blossom.",
+            "Sanhua: withdraw.",
+            "Verina: heal.",
+            "Lingyang: climb.",
+            "Rover: arrive.",
+            "Yangyang: whisper.",
             "Hsin: arrived.",
             "Loning: open the gate.",
         ]
@@ -403,45 +435,126 @@ def test_routine_official_surfaces_never_take_anchor_slots():
                 return ConfirmedOfficialTerms(
                     context_sensitive=(("心", "Hsin"),)
                 )
-            return ConfirmedOfficialTerms(routine_surfaces=six)
+            return ConfirmedOfficialTerms(routine_surfaces=routine)
 
     source_filler = "潮声在远处回响，旅人沿山路前行。"
     # The opener is padded to just under one segment so it cannot merge with
     # the next paragraph: segment 0 must be exactly the opener, line for line.
     opener = "\n".join(
         [
-            "队伍集合。" + source_filler * 108,
+            "队伍集合。" + source_filler * 105,
             "今汐：出发。",
             "守岸人：等候。",
             "长离：前来。",
             "声骸：共鸣。",
             "共鸣链：激活。",
             "折枝：盛开。",
+            "椿：绽放。",
+            "散华：退场。",
+            "维里奈：治愈。",
+            "凌阳：上山。",
+            "漂泊者：到了。",
+            "秧秧：低语。",
             "心：来了。",
             "洛宁：开门。",
         ]
     )
+    assert len(opener) < SEGMENT_LIMIT
     text = "\n\n".join(
         [
             opener,
-            "今汐、守岸人、长离、声骸、共鸣链、折枝在海岸等候。" + source_filler * 120,
+            "、".join(routine) + "在海岸等候。" + source_filler * 120,
             source_filler * 120,
         ]
     )
     asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
-    # Before the confirmation: the six routine official terms fill every slot
-    # and squeeze the non-official name out, and one of them was harvested
-    # from a first-pass wrong target.
+    # Before the confirmation: the routine official terms fill every slot and
+    # squeeze the non-official name out, and one of them was harvested from a
+    # first-pass wrong target (Jinxi for Jinhsi).
     first = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
-    assert ("今汐", "Jinxi") in first
-    assert ("洛宁", "Loning") not in first
+    assert EstablishedRendering("今汐", "Jinxi") in first
+    assert EstablishedRendering("洛宁", "Loning") not in first
     # After it: the routine surfaces are cleared from the carried renderings,
     # so the non-official name and the sensitive official pair keep the slots.
     second = seen_anchors[2].established_renderings  # type: ignore[attr-defined]
-    assert ("今汐", "Jinxi") not in second
-    assert ("洛宁", "Loning") in second
-    assert ("心", "Hsin") in second
-    assert not any(source in six for source, _target in second)
+    assert EstablishedRendering("今汐", "Jinxi") not in second
+    assert EstablishedRendering("洛宁", "Loning") in second
+    assert EstablishedRendering("心", "Hsin") in second
+    assert not any(rendering.source in routine for rendering in second)
+
+
+def test_anchor_rendering_support_prefers_a_name_that_recurs():
+    """A name used in several finished segments keeps its slot over a one-off.
+
+    Fourteen names are harvested, so the twelve-slot cap has to drop two. The
+    three names that speak again later are the ones a following segment is
+    likely to need, and the closing segment names nobody, so nothing else can
+    outrank them but the support count itself.
+    """
+    import wuwaterm.application as app_mod
+    from wuwaterm.segmentation import SEGMENT_LIMIT
+    from wuwaterm.sentence import ConfirmedOfficialTerms
+
+    names = (
+        "甲乙",
+        "丙丁",
+        "戊己",
+        "庚辛",
+        "壬癸",
+        "子丑",
+        "寅卯",
+        "辰巳",
+        "午未",
+        "申酉",
+        "戌亥",
+        "角亢",
+        "氐房",
+        "心尾",
+    )
+    assert len(names) > MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
+    source_filler = "潮声在远处回响，旅人沿山路前行。"
+    seen_anchors: list[object] = []
+    speaker: list[str] = []
+
+    def block(name: str, index: int) -> str:
+        # One paragraph, just under the segment limit, so the segmentation
+        # cannot merge it with its neighbour and each block is one segment.
+        text = f"队伍集合。{source_filler * 105}\n{name}：出发。"
+        assert len(text) < SEGMENT_LIMIT
+        speaker.append(f"Name{index}: depart.")
+        return text
+
+    blocks = [block(name, index) for index, name in enumerate(names)]
+    # The first three speak again, which is what support counts.
+    blocks.extend(block(name, index) for index, name in enumerate(names[:3]))
+    blocks.append(source_filler * 105)
+    replies = iter(
+        [f"The tide sounds far away.\n{line}" for line in speaker]
+        + ["The tide sounds far away."]
+    )
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            seen_anchors.append(kwargs.get("context").document_anchor)
+            return next(replies)
+
+        def confirmed_official_terms(self, text, translated, *, to_chinese):
+            return ConfirmedOfficialTerms()
+
+    asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(), "\n\n".join(blocks), to_chinese=False
+        )
+    )
+    kept = seen_anchors[-1].established_renderings  # type: ignore[attr-defined]
+    assert len(kept) == MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
+    sources = [rendering.source for rendering in kept]
+    # The recurring names come first: the one in the just-finished segment is
+    # the previous-segment tier, the other two are the support tier.
+    assert set(sources[:3]) == set(names[:3])
+    # A name guessed once and never used again is what the cap drops.
+    assert names[-1] not in sources
+    assert all(rendering.authority == "auto" for rendering in kept)
 
 
 def test_long_text_register_inheritance_wiring():

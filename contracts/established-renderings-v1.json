@@ -1,35 +1,63 @@
 {
   "version": "established-renderings-v1",
   "function": "wuwaterm.document_anchor.extract_established_renderings",
-  "description": "Language-agnostic input/output cases for harvesting (source, target) renderings established by one finished segment. Any consumer implementing the same pure contract must reproduce `expected` exactly for every case. `official_pairs` and `already_established` are optional. When `bounded_expected` is present, `expected` is the raw extractor output and `bounded_expected` is what remains after the document-anchor bounds (at most 6 pairs) are applied through build_document_anchor. All texts are synthetic examples with no private information.",
+  "description": "Language-agnostic input/output cases for harvesting (source, target) renderings established by one finished segment. Any consumer implementing the same pure contract must reproduce `expected` exactly for every case. `official_pairs` and `already_established` are optional. When `bounded_expected` is present, `expected` is the raw extractor output and `bounded_expected` is what remains after the document-anchor bounds (at most 12 pairs, one per source) are applied through build_document_anchor. All texts are synthetic examples with no private information.",
   "cases": [
     {
       "name": "speaker_label_zh_en_multiline",
       "description": "Speaker labels pair line by line, Chinese to English, over multiple lines.",
       "source_text": "巡游者：站住。\n守岸人：退后。",
       "target_text": "Rover: Stop.\nShorekeeper: Fall back.",
-      "expected": [["巡游者", "Rover"], ["守岸人", "Shorekeeper"]]
+      "expected": [
+        [
+          "巡游者",
+          "Rover"
+        ],
+        [
+          "守岸人",
+          "Shorekeeper"
+        ]
+      ]
     },
     {
       "name": "speaker_label_en_zh_multiline",
       "description": "Speaker labels pair line by line, English to Chinese, over multiple lines.",
       "source_text": "Rover: Stop here now.\nShorekeeper: Fall back slowly.",
       "target_text": "巡游者：站住。\n守岸人：慢慢退后。",
-      "expected": [["Rover", "巡游者"], ["Shorekeeper", "守岸人"]]
+      "expected": [
+        [
+          "Rover",
+          "巡游者"
+        ],
+        [
+          "Shorekeeper",
+          "守岸人"
+        ]
+      ]
     },
     {
       "name": "book_title_zh_en",
       "description": "A book-title span pairs with the single quoted span on the same target line.",
       "source_text": "他提到了《无冠者》这个名字，然后转身离开。",
       "target_text": "He mentioned \"Crownless\" by name and turned away.",
-      "expected": [["无冠者", "Crownless"]]
+      "expected": [
+        [
+          "无冠者",
+          "Crownless"
+        ]
+      ]
     },
     {
       "name": "book_title_en_zh",
       "description": "A quoted English span pairs with the single book-title span on the same Chinese line.",
       "source_text": "He mentioned \"Crownless\" by name and turned away.",
       "target_text": "他提到了《无冠者》这个名字，然后转身离开。",
-      "expected": [["Crownless", "无冠者"]]
+      "expected": [
+        [
+          "Crownless",
+          "无冠者"
+        ]
+      ]
     },
     {
       "name": "book_title_cross_line_rejected",
@@ -43,22 +71,42 @@
       "description": "Unequal line counts disable every per-line pattern; only a verified official pair still harvests.",
       "source_text": "今汐见到了《无冠者》。",
       "target_text": "Jinhsi saw \"Crownless\".\nThen nothing happened.",
-      "official_pairs": [["今汐", "Jinhsi"]],
-      "expected": [["今汐", "Jinhsi"]]
+      "official_pairs": [
+        [
+          "今汐",
+          "Jinhsi"
+        ]
+      ],
+      "expected": [
+        [
+          "今汐",
+          "Jinhsi"
+        ]
+      ]
     },
     {
       "name": "strict_title_case_quote_zh_en",
       "description": "A multi-word strict Title Case quoted span is a proper name, not dialogue.",
       "source_text": "他提到“心之幻影”。",
       "target_text": "He mentioned \"Simulacrum of the Heart\".",
-      "expected": [["心之幻影", "Simulacrum of the Heart"]]
+      "expected": [
+        [
+          "心之幻影",
+          "Simulacrum of the Heart"
+        ]
+      ]
     },
     {
       "name": "strict_title_case_quote_en_zh",
       "description": "The same strict Title Case evidence works in the English-to-Chinese direction.",
       "source_text": "He mentioned \"Simulacrum of the Heart\".",
       "target_text": "他提到“心之幻影”。",
-      "expected": [["Simulacrum of the Heart", "心之幻影"]]
+      "expected": [
+        [
+          "Simulacrum of the Heart",
+          "心之幻影"
+        ]
+      ]
     },
     {
       "name": "single_word_ordinary_quote_rejected",
@@ -79,14 +127,24 @@
       "description": "A standalone whole-line bracketed name keeps the shared side verbatim and pairs the rest.",
       "source_text": "锁暝（Suoming）",
       "target_text": "Lock (Suoming)",
-      "expected": [["锁暝", "Lock"]]
+      "expected": [
+        [
+          "锁暝",
+          "Lock"
+        ]
+      ]
     },
     {
       "name": "whole_line_bracket_single_char_name",
       "description": "A single-character standalone bracketed name harvests normally.",
       "source_text": "心（Hsin）",
       "target_text": "Heart (Hsin)",
-      "expected": [["心", "Heart"]]
+      "expected": [
+        [
+          "心",
+          "Heart"
+        ]
+      ]
     },
     {
       "name": "bracket_sentence_subject_rejected",
@@ -107,15 +165,30 @@
       "description": "A verified official pair wins over the speaker label on the same line; the source is never re-emitted with a second target.",
       "source_text": "心：你好吗？他点点头说了一句很长很长的话语。",
       "target_text": "Heart: how are you? Hsin nodded and spoke at length in reply.",
-      "official_pairs": [["心", "Hsin"]],
-      "expected": [["心", "Hsin"]]
+      "official_pairs": [
+        [
+          "心",
+          "Hsin"
+        ]
+      ],
+      "expected": [
+        [
+          "心",
+          "Hsin"
+        ]
+      ]
     },
     {
       "name": "official_pair_requires_both_sides",
       "description": "An official pair whose target never appears in the translation is dropped.",
       "source_text": "今汐出现了。",
       "target_text": "She appeared.",
-      "official_pairs": [["今汐", "Jinhsi"]],
+      "official_pairs": [
+        [
+          "今汐",
+          "Jinhsi"
+        ]
+      ],
       "expected": []
     },
     {
@@ -123,7 +196,12 @@
       "description": "A source that is already established is not re-emitted with a different target.",
       "source_text": "心：你好吗？",
       "target_text": "Heart: how are you?",
-      "already_established": [["心", "Hsin"]],
+      "already_established": [
+        [
+          "心",
+          "Hsin"
+        ]
+      ],
       "expected": []
     },
     {
@@ -131,23 +209,196 @@
       "description": "The same pair harvested on two lines is emitted once.",
       "source_text": "他提到了《无冠者》。\n他又提到了《无冠者》。",
       "target_text": "He mentioned \"Crownless\".\nHe mentioned \"Crownless\" again.",
-      "expected": [["无冠者", "Crownless"]]
+      "expected": [
+        [
+          "无冠者",
+          "Crownless"
+        ]
+      ]
     },
     {
       "name": "annotated_latin_bracket",
       "description": "A Latin proper name annotated with a pure-CJK name pairs by the retained Latin side.",
       "source_text": "we left Black Shores（黑海岸） at dawn.",
       "target_text": "we left Black Shores（海岸） at dawn.",
-      "expected": [["黑海岸", "海岸"]]
+      "expected": [
+        [
+          "黑海岸",
+          "海岸"
+        ]
+      ]
     },
     {
       "name": "established_renderings_cap",
-      "description": "Eight verified official pairs harvest raw, then the anchor bound keeps at most the first six.",
-      "source_text": "源0 源1 源2 源3 源4 源5 源6 源7。",
-      "target_text": "Tgt0 Tgt1 Tgt2 Tgt3 Tgt4 Tgt5 Tgt6 Tgt7.",
-      "official_pairs": [["源0", "Tgt0"], ["源1", "Tgt1"], ["源2", "Tgt2"], ["源3", "Tgt3"], ["源4", "Tgt4"], ["源5", "Tgt5"], ["源6", "Tgt6"], ["源7", "Tgt7"]],
-      "expected": [["源0", "Tgt0"], ["源1", "Tgt1"], ["源2", "Tgt2"], ["源3", "Tgt3"], ["源4", "Tgt4"], ["源5", "Tgt5"], ["源6", "Tgt6"], ["源7", "Tgt7"]],
-      "bounded_expected": [["源0", "Tgt0"], ["源1", "Tgt1"], ["源2", "Tgt2"], ["源3", "Tgt3"], ["源4", "Tgt4"], ["源5", "Tgt5"]]
+      "description": "Fourteen verified official pairs harvest raw, then the anchor bound keeps at most the first twelve: the widened long-document cap still truncates.",
+      "source_text": "源0 源1 源2 源3 源4 源5 源6 源7 源8 源9 源10 源11 源12 源13。",
+      "target_text": "Tgt0 Tgt1 Tgt2 Tgt3 Tgt4 Tgt5 Tgt6 Tgt7 Tgt8 Tgt9 Tgt10 Tgt11 Tgt12 Tgt13.",
+      "official_pairs": [
+        [
+          "源0",
+          "Tgt0"
+        ],
+        [
+          "源1",
+          "Tgt1"
+        ],
+        [
+          "源2",
+          "Tgt2"
+        ],
+        [
+          "源3",
+          "Tgt3"
+        ],
+        [
+          "源4",
+          "Tgt4"
+        ],
+        [
+          "源5",
+          "Tgt5"
+        ],
+        [
+          "源6",
+          "Tgt6"
+        ],
+        [
+          "源7",
+          "Tgt7"
+        ],
+        [
+          "源8",
+          "Tgt8"
+        ],
+        [
+          "源9",
+          "Tgt9"
+        ],
+        [
+          "源10",
+          "Tgt10"
+        ],
+        [
+          "源11",
+          "Tgt11"
+        ],
+        [
+          "源12",
+          "Tgt12"
+        ],
+        [
+          "源13",
+          "Tgt13"
+        ]
+      ],
+      "expected": [
+        [
+          "源0",
+          "Tgt0"
+        ],
+        [
+          "源1",
+          "Tgt1"
+        ],
+        [
+          "源2",
+          "Tgt2"
+        ],
+        [
+          "源3",
+          "Tgt3"
+        ],
+        [
+          "源4",
+          "Tgt4"
+        ],
+        [
+          "源5",
+          "Tgt5"
+        ],
+        [
+          "源6",
+          "Tgt6"
+        ],
+        [
+          "源7",
+          "Tgt7"
+        ],
+        [
+          "源8",
+          "Tgt8"
+        ],
+        [
+          "源9",
+          "Tgt9"
+        ],
+        [
+          "源10",
+          "Tgt10"
+        ],
+        [
+          "源11",
+          "Tgt11"
+        ],
+        [
+          "源12",
+          "Tgt12"
+        ],
+        [
+          "源13",
+          "Tgt13"
+        ]
+      ],
+      "bounded_expected": [
+        [
+          "源0",
+          "Tgt0"
+        ],
+        [
+          "源1",
+          "Tgt1"
+        ],
+        [
+          "源2",
+          "Tgt2"
+        ],
+        [
+          "源3",
+          "Tgt3"
+        ],
+        [
+          "源4",
+          "Tgt4"
+        ],
+        [
+          "源5",
+          "Tgt5"
+        ],
+        [
+          "源6",
+          "Tgt6"
+        ],
+        [
+          "源7",
+          "Tgt7"
+        ],
+        [
+          "源8",
+          "Tgt8"
+        ],
+        [
+          "源9",
+          "Tgt9"
+        ],
+        [
+          "源10",
+          "Tgt10"
+        ],
+        [
+          "源11",
+          "Tgt11"
+        ]
+      ]
     }
   ]
 }

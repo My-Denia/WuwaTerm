@@ -34,6 +34,7 @@ BASE_CAPABILITIES = [
     "ambiguous-mention-v1",
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
+    "long-doc-ledger-v1",
     "long-text-translation-v1",
     "prompt-references-v1",
     "protected-translation-v1",
