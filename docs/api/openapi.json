@@ -17,6 +17,7 @@
                 "dictionary-identity-v1",
                 "hybrid-rag-v1",
                 "knowledge-retrieval-v1",
+                "long-doc-ledger-v1",
                 "long-text-translation-v1",
                 "prompt-references-v1",
                 "protected-translation-v1",
@@ -111,10 +112,10 @@
       },
       "DocumentAnchorBody": {
         "additionalProperties": false,
-        "description": "Bounded read-only document background for one request (ADR 0021).\n\nBase budget: ``topic`` + ``section_heading`` + ``active_entities`` <= 280\nUnicode scalars. Total budget including ``established_renderings`` <= 420\nUnicode scalars.",
+        "description": "Bounded read-only document background for one request (ADR 0021).\n\nBase budget: ``topic`` + ``section_heading`` (or ``section_path``) +\n``active_entities`` <= 280 Unicode scalars. Total budget including\n``established_renderings`` and ``entity_profiles`` <= 720 Unicode scalars.\nA body without the ``long-doc-ledger-v1`` fields is byte-identical to the\none this model accepted before them.",
         "properties": {
           "active_entities": {
-            "description": "Recently active entity mentions (at most 8 items, each <= 60 scalars; shares the 280-scalar base anchor budget with topic and section_heading, within the 420-scalar total anchor budget).",
+            "description": "Recently active entity mentions (at most 8 items, each <= 60 scalars; shares the 280-scalar base anchor budget with topic, section_heading and section_path, within the 720-scalar total anchor budget).",
             "items": {
               "maxLength": 60,
               "type": "string"
@@ -123,25 +124,44 @@
             "title": "Active Entities",
             "type": "array"
           },
+          "entity_profiles": {
+            "description": "long-doc-ledger-v1, optional. Character cards (at most 6 items, 180 scalars in total) carrying a name, a rendering, a pronoun and a form of address. Background for pronoun and address consistency only; never a term lock, and an official term always wins.",
+            "items": {
+              "$ref": "#/components/schemas/DocumentAnchorEntityProfileBody"
+            },
+            "maxItems": 6,
+            "title": "Entity Profiles",
+            "type": "array"
+          },
           "established_renderings": {
-            "description": "Optional read-only established (source, target) renderings from earlier segments (at most 6 pairs, each side <= 60 scalars; shares the 420-scalar total anchor budget; never creates term locks).",
+            "description": "Optional read-only established (source, target) renderings from earlier segments (at most 12 pairs, each side <= 60 scalars, one per source; shares the 720-scalar total anchor budget; never creates term locks). Send only the pairs this segment or the one before it needs.",
             "items": {
               "$ref": "#/components/schemas/DocumentAnchorRenderingBody"
             },
-            "maxItems": 6,
+            "maxItems": 12,
             "title": "Established Renderings",
             "type": "array"
           },
           "section_heading": {
             "default": "",
-            "description": "Active Markdown section heading (0..120 Unicode scalars; shares the 280-scalar base anchor budget with topic and active_entities).",
+            "description": "Active Markdown section heading (0..120 Unicode scalars; shares the 280-scalar base anchor budget with topic, section_path and active_entities). Ignored for rendering when `section_path` is set.",
             "maxLength": 120,
             "title": "Section Heading",
             "type": "string"
           },
+          "section_path": {
+            "description": "long-doc-ledger-v1, optional. Heading breadcrumb from the top of the document down to this segment (at most 3 levels, 120 scalars in total, within the 280-scalar base anchor budget). Replaces `section_heading` when set; omitted keeps the pre-ledger behaviour.",
+            "items": {
+              "maxLength": 120,
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Section Path",
+            "type": "array"
+          },
           "topic": {
             "default": "",
-            "description": "Document title or topic (0..120 Unicode scalars; shares the 280-scalar base anchor budget with section_heading and active_entities).",
+            "description": "Document title or topic (0..120 Unicode scalars; shares the 280-scalar base anchor budget with section_heading, section_path and active_entities).",
             "maxLength": 120,
             "title": "Topic",
             "type": "string"
@@ -150,10 +170,65 @@
         "title": "DocumentAnchorBody",
         "type": "object"
       },
+      "DocumentAnchorEntityProfileBody": {
+        "additionalProperties": false,
+        "description": "One character's rendering, pronoun and form of address (long-doc-ledger-v1).",
+        "properties": {
+          "address": {
+            "default": "",
+            "description": "Form-of-address or honorific hint (0..24 scalars).",
+            "maxLength": 24,
+            "title": "Address",
+            "type": "string"
+          },
+          "name": {
+            "description": "Source-language name of the character (1..60 scalars).",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "pronoun": {
+            "default": "",
+            "description": "Pronoun the manuscript uses for this character: `he`, `she`, `it`, `they`, or the empty string for not stated.",
+            "enum": [
+              "",
+              "he",
+              "she",
+              "it",
+              "they"
+            ],
+            "title": "Pronoun",
+            "type": "string"
+          },
+          "rendering": {
+            "default": "",
+            "description": "Target-language rendering the manuscript uses (0..60 scalars). Dropped from the prompt when an official term owns the surface; the pronoun and the address still render.",
+            "maxLength": 60,
+            "title": "Rendering",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "DocumentAnchorEntityProfileBody",
+        "type": "object"
+      },
       "DocumentAnchorRenderingBody": {
         "additionalProperties": false,
         "description": "Read-only established (source, target) rendering pair for document consistency.",
         "properties": {
+          "authority": {
+            "default": "auto",
+            "description": "Who stands behind this rendering: `human` for one a translator confirmed, `auto` for one earlier model output established (the default, and what every pair sent before this field meant).",
+            "enum": [
+              "human",
+              "auto"
+            ],
+            "title": "Authority",
+            "type": "string"
+          },
           "source": {
             "description": "Source surface established earlier in the document.",
             "maxLength": 60,
@@ -3073,7 +3148,7 @@
                 "type": "null"
               }
             ],
-            "description": "user-memory-context-v1, opt-in. Bounded read-only document background (topic, section heading, active entities, optional established renderings)."
+            "description": "user-memory-context-v1, opt-in. Bounded read-only document background (topic, section heading or breadcrumb, active entities, optional established renderings and character profiles)."
           },
           "memory_references": {
             "description": "user-memory-context-v1, opt-in. Bounded read-only confirmed translation memory examples (at most 3 items, <= 400 scalars/side). Style/phrasing reference only; official game terms strictly win; never skips the model.",

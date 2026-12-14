@@ -90,13 +90,25 @@ from . import structural_checks as _structural_checks
 from .document_anchor import (
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS as MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES as MAX_DOCUMENT_ANCHOR_ENTITIES,
+    MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS as MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS,
+    MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES as MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES,
     MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS as MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS,
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS as MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_HEADING_SCALARS as MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
+    MAX_DOCUMENT_ANCHOR_PATH_LEVELS as MAX_DOCUMENT_ANCHOR_PATH_LEVELS,
+    MAX_DOCUMENT_ANCHOR_PATH_SCALARS as MAX_DOCUMENT_ANCHOR_PATH_SCALARS,
+    MAX_DOCUMENT_ANCHOR_PROFILE_ADDRESS_SCALARS as MAX_DOCUMENT_ANCHOR_PROFILE_ADDRESS_SCALARS,
     MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS as MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
     MAX_DOCUMENT_ANCHOR_SCALARS as MAX_DOCUMENT_ANCHOR_SCALARS,
     MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS as MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
+    ENTITY_PROFILE_PRONOUNS as ENTITY_PROFILE_PRONOUNS,
+    RENDERING_AUTHORITIES as RENDERING_AUTHORITIES,
+    RENDERING_AUTHORITY_AUTO as RENDERING_AUTHORITY_AUTO,
+    RENDERING_AUTHORITY_HUMAN as RENDERING_AUTHORITY_HUMAN,
     DocumentAnchor as DocumentAnchor,
+    EntityProfile as EntityProfile,
+    EstablishedRendering as EstablishedRendering,
+    SectionPathTracker as SectionPathTracker,
     extract_document_anchor as extract_document_anchor,
     extract_established_renderings as extract_established_renderings,
 )
@@ -206,6 +218,7 @@ ServiceCapability = Literal[
     "dictionary-identity-v1",
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
+    "long-doc-ledger-v1",
     "long-text-translation-v1",
     "prompt-references-v1",
     "protected-translation-v1",
@@ -968,17 +981,17 @@ def _confirmed_official_terms(
 
 
 def _prefer_official_renderings(
-    accumulated: Sequence[tuple[str, str]],
+    accumulated: Sequence[EstablishedRendering],
     official: Sequence[tuple[str, str]],
-) -> list[tuple[str, str]]:
+) -> list[EstablishedRendering]:
     """Replace an earlier auto-harvested rendering with a confirmed official one.
 
     ``extract_established_renderings`` is first-wins by contract, so without
     this step an early mistranslation of an official term would outlive every
     later segment that re-locks it correctly. An official pair is not a guess:
-    the dictionary confirmed both sides in this segment. Position is kept so
-    the anchor's relevance ordering does not move, and sources without a
-    confirmed official pair are untouched.
+    the dictionary confirmed both sides in this segment. Position and authority
+    are kept so the anchor's relevance ordering does not move, and sources
+    without a confirmed official pair are untouched.
     """
     if not accumulated or not official:
         return list(accumulated)
@@ -988,10 +1001,14 @@ def _prefer_official_renderings(
             preferred.setdefault(source.strip().casefold(), (source, target))
     if not preferred:
         return list(accumulated)
-    return [
-        preferred.get(source.strip().casefold(), (source, target))
-        for source, target in accumulated
-    ]
+    updated: list[EstablishedRendering] = []
+    for rendering in accumulated:
+        pair = preferred.get(rendering.source.strip().casefold())
+        if pair is None:
+            updated.append(rendering)
+            continue
+        updated.append(EstablishedRendering(pair[0], pair[1], rendering.authority))
+    return updated
 
 
 def _segment_register(
@@ -1033,11 +1050,13 @@ async def _translate_long_plain_text(
     before it (at most 400 scalars per side, the end nearest this segment) as
     read-only context. A multi-segment document also carries a bounded
     document anchor per segment (ADR 0021 Companion Design 2) unless the
-    caller supplied one; a single-segment request carries none. A segment with
-    no strong register signal of its own inherits the document's dominant
-    register, so adjacent segments do not flip between registers. A request's
-    explicit context seeds the first segment and its precedents go with every
-    one.
+    caller supplied one; a single-segment request carries none. That anchor
+    carries the document's heading breadcrumb, kept by one heading stack fed as
+    segments finish, so a chapter name survives long after
+    ``ANCHOR_SEGMENT_WINDOW`` has moved past it. A segment with no strong
+    register signal of its own inherits the document's dominant register, so
+    adjacent segments do not flip between registers. A request's explicit
+    context seeds the first segment and its precedents go with every one.
     """
     segments = _segment_text(text)
     segment_cores = [text[s.core_start : s.core_end] for s in segments]
@@ -1066,7 +1085,15 @@ async def _translate_long_plain_text(
     # Renderings established by finished segments, carried into derived
     # anchors only. An explicit caller anchor always wins unchanged, and a
     # single-segment request derives nothing, so both keep their bytes.
-    accumulated_renderings: list[tuple[str, str]] = []
+    accumulated_renderings: list[EstablishedRendering] = []
+    # How many finished segments used each source's rendering. A source that
+    # recurs across segments is the better use of a slot when the cap forces a
+    # choice, so a one-off first-pass guess loses to an established name.
+    rendering_support: dict[str, int] = {}
+    # One heading stack for the whole document, fed as segments finish. It is
+    # what keeps a chapter breadcrumb alive past ANCHOR_SEGMENT_WINDOW, and it
+    # costs one pass over the text rather than a rescan per segment.
+    section_tracker = SectionPathTracker()
     # A document's register is one decision, not one per segment: a neutral
     # transition paragraph must inherit it instead of flipping to ``general``.
     # Only a segment with no strong local signal inherits, and only when the
@@ -1087,28 +1114,37 @@ async def _translate_long_plain_text(
                 continue
             document_anchor: DocumentAnchor | None
             if derive_document_anchor and index > 0:
-                # Priority when the six-pair cap forces a choice: sources
-                # the upcoming segment itself uses, then established
-                # renderings recurring in the just-finished segment, then
-                # older ones. build_document_anchor clamps in this order.
-                def _rendering_tier(pair: tuple[str, str]) -> int:
-                    if pair[0] and pair[0] in core:
-                        return 0
-                    if pair[0] and pair[0] in previous_core:
-                        return 1
-                    return 2
+                # Priority when the rendering cap forces a choice: sources
+                # the upcoming segment itself uses, then renderings recurring
+                # in the just-finished segment, then names seen in two or more
+                # finished segments, then one-off harvests. build_document_anchor
+                # clamps in this order.
+                def _rendering_rank(
+                    item: tuple[int, EstablishedRendering],
+                ) -> tuple[int, int, int]:
+                    position, rendering = item
+                    support = rendering_support.get(rendering.source.casefold(), 0)
+                    if rendering.source in core:
+                        tier = 0
+                    elif rendering.source in previous_core:
+                        tier = 1
+                    elif support >= 2:
+                        tier = 2
+                    else:
+                        tier = 3
+                    return (tier, -support, position)
 
                 ordered_renderings = [
-                    pair
-                    for _i, pair in sorted(
-                        enumerate(accumulated_renderings),
-                        key=lambda item: (_rendering_tier(item[1]), item[0]),
+                    rendering
+                    for _position, rendering in sorted(
+                        enumerate(accumulated_renderings), key=_rendering_rank
                     )
                 ]
                 document_anchor = extract_document_anchor(
                     segment_cores,
                     index,
                     established_renderings=tuple(ordered_renderings),
+                    section_path=section_tracker.path,
                 )
             else:
                 document_anchor = explicit_document_anchor
@@ -1170,13 +1206,26 @@ async def _translate_long_plain_text(
                     core,
                     translated,
                     official_pairs=official.context_sensitive,
-                    already_established=tuple(accumulated_renderings),
+                    already_established=tuple(
+                        rendering.as_pair()
+                        for rendering in accumulated_renderings
+                    ),
                 )
                 accumulated_renderings.extend(
                     non_official_renderings(
-                        new_renderings, official.routine_surfaces
+                        [
+                            EstablishedRendering(source, target, RENDERING_AUTHORITY_AUTO)
+                            for source, target in new_renderings
+                        ],
+                        official.routine_surfaces,
                     )
                 )
+                # A source that keeps appearing is worth a slot; one that was
+                # guessed once and never returned is the first thing to drop.
+                for rendering in accumulated_renderings:
+                    if rendering.source in core:
+                        key = rendering.source.casefold()
+                        rendering_support[key] = rendering_support.get(key, 0) + 1
             if on_segment is not None:
                 on_segment(segment, translated)
             pieces.append(
@@ -1186,6 +1235,7 @@ async def _translate_long_plain_text(
             )
             previous_core = core
             before = ContextBefore(source=_tail(core), target=_tail(translated))
+            section_tracker.feed(core)
     return TranslationOutcome(kind=KIND_LLM, text="".join(pieces), to_chinese=to_chinese)
 
 
@@ -1990,6 +2040,7 @@ CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = "knowledge-r
 CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
 CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = "prompt-references-v1"
 CAPABILITY_USER_MEMORY_CONTEXT: Literal["user-memory-context-v1"] = "user-memory-context-v1"
+CAPABILITY_LONG_DOC_LEDGER: Literal["long-doc-ledger-v1"] = "long-doc-ledger-v1"
 
 
 def build_knowledge_runtime(
@@ -2051,7 +2102,10 @@ def service_capabilities(
     ``llm_config`` with ``semantic_review_enabled=True``).
     ``knowledge-retrieval-v1`` is listed only when a revision-matched
     companion ``knowledge.db`` is ready right now (zero-argument calls stay
-    100% backward compatible).
+    100% backward compatible). ``long-doc-ledger-v1`` rides the same model
+    requirement as ``user-memory-context-v1``: the wider document anchor
+    (heading breadcrumb, graded renderings, character profiles) only reaches a
+    prompt on a request that is going to a model anyway.
     """
     capabilities: list[ServiceCapability] = [
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
@@ -2071,6 +2125,7 @@ def service_capabilities(
                 CAPABILITY_PROTECTED_TRANSLATION,
                 _semantic_contract.CAPABILITY_TRANSLATION_CONTEXT,
                 CAPABILITY_USER_MEMORY_CONTEXT,
+                CAPABILITY_LONG_DOC_LEDGER,
             )
         )
         review_on = (

@@ -41,7 +41,9 @@ def test_established_renderings_contract_case(case: dict) -> None:
     assert got == _pairs(case["expected"]), case["name"]
     if "bounded_expected" in case:
         bounded = build_document_anchor(established_renderings=got)
-        assert bounded.established_renderings == _pairs(case["bounded_expected"])
+        assert [item.as_pair() for item in bounded.established_renderings] == list(
+            _pairs(case["bounded_expected"])
+        )
         assert (
             len(bounded.established_renderings)
             == MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
