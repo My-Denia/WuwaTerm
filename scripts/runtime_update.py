@@ -209,6 +209,23 @@ EXPECTED_DB_INDEXES = {
         "sqlite_autoindex_terms_1": (1, "u"),
     },
 }
+# Schema 3 adds the localized side table. A runtime update may be asked to keep
+# serving a schema-2 database (the Chinese/English dictionary is complete
+# there), so the table is validated when present and never required.
+LOCALIZED_DB_SCHEMA = {
+    "term_localizations": (
+        ("term_id", "INTEGER", 1, 1),
+        ("lang", "TEXT", 1, 2),
+        ("surface", "TEXT", 1, 0),
+        ("normalized", "TEXT", 1, 0),
+    ),
+}
+LOCALIZED_DB_INDEXES = {
+    "term_localizations": {
+        "idx_localizations_lookup": (0, "c"),
+        "sqlite_autoindex_term_localizations_1": (1, "pk"),
+    },
+}
 
 _settle_result = False
 _termination_requested = False
@@ -420,7 +437,12 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
                 for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             )
             schema_errors = []
-            for table, expected_columns in EXPECTED_DB_SCHEMA.items():
+            expected_schema = dict(EXPECTED_DB_SCHEMA)
+            expected_indexes = dict(EXPECTED_DB_INDEXES)
+            if "term_localizations" in tables:
+                expected_schema.update(LOCALIZED_DB_SCHEMA)
+                expected_indexes.update(LOCALIZED_DB_INDEXES)
+            for table, expected_columns in expected_schema.items():
                 actual_columns = tuple(
                     (str(row[1]), str(row[2]), int(row[3]), int(row[5]))
                     for row in connection.execute(f"PRAGMA table_info({table})")
@@ -431,13 +453,16 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
                     str(row[1]): (int(row[2]), str(row[3]))
                     for row in connection.execute(f"PRAGMA index_list({table})")
                 }
-                if actual_indexes != EXPECTED_DB_INDEXES[table]:
+                if actual_indexes != expected_indexes[table]:
                     schema_errors.append(f"{table}:indexes")
         finally:
             connection.close()
     except (OSError, sqlite3.Error, ManifestError):
         raise RuntimeUpdateError("invalid_database") from None
-    if integrity != ("ok",) or tables != ("metadata", "terms") or schema_errors:
+    if integrity != ("ok",) or tables not in (
+        ("metadata", "terms"),
+        ("metadata", "term_localizations", "terms"),
+    ) or schema_errors:
         raise RuntimeUpdateError("invalid_database")
     try:
         identity = read_data_identity(ROOT, kb_relpath=kb_relpath)

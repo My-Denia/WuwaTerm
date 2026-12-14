@@ -21,7 +21,7 @@ from wuwaterm.builder import (
     measure_free_text_zh_exclusions,
     source_profile_for_data_dir,
 )
-from wuwaterm.db import category_counts, connect, create_database
+from wuwaterm.db import SCHEMA_VERSION, category_counts, connect, create_database
 from wuwaterm.english_plural import number_variants, plural_forms, plural_suffix_candidates
 from wuwaterm.models import TermRecord
 
@@ -96,7 +96,7 @@ def test_build_database_accepts_measured_legacy_source(legacy_checkout, tmp_path
 
     assert metadata["source_profile"] == "dimbreath_legacy"
     assert metadata["wutheringdata_commit"] == profile.pinned_commit
-    assert metadata["schema_version"] == "2"
+    assert metadata["schema_version"] == SCHEMA_VERSION
     assert metadata["source_commit"] == metadata["wutheringdata_commit"]
     assert metadata["source_game_version"] == "unavailable"
 
@@ -1049,7 +1049,7 @@ def test_iter_records_filters_generic_cooking_staple_items(tmp_path: Path):
     ]
 
 
-def test_build_database_excludes_cleaned_noise_and_keeps_schema_v2(
+def test_build_database_excludes_cleaned_noise_and_keeps_current_schema(
     monkeypatch, tmp_path: Path
 ):
     texts = {
@@ -1091,7 +1091,7 @@ def test_build_database_excludes_cleaned_noise_and_keeps_schema_v2(
             )
         ]
 
-    assert metadata["schema_version"] == "2"
+    assert metadata["schema_version"] == SCHEMA_VERSION
     assert rows == [
         ("item", "日晷", "Sundial"),
         ("speaker", "穗穗", "Suisui"),

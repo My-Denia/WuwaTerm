@@ -20,10 +20,16 @@ from wuwaterm.application import (
     CAPABILITY_HYBRID_RAG,
     ERROR_INVALID_REQUEST,
     ERROR_KNOWLEDGE_UNAVAILABLE,
+    ERROR_LOCALIZED_TERMS_UNAVAILABLE,
+    LOCALIZED_SOURCE_LANGS,
     PROTECTED_MAX_STRUCTURES,
+    TERM_MATCH_LIMIT,
     KnowledgeUnavailableError,
+    LocalizedSourceLang,
+    LocalizedTermsUnavailableError,
     dictionary_identity,
     llm_configured,
+    lookup_localized_terms,
     lookup_terms,
     query_domain_knowledge,
     service_metadata,
@@ -49,10 +55,13 @@ from ..request_record import request_id
 from ..schemas import (
     ERROR_RESPONSES,
     KNOWLEDGE_ERROR_RESPONSES,
+    LOCALIZED_TERMS_ERROR_RESPONSES,
     CapabilitiesResponseBody,
     DictionaryIdentityResponseBody,
     KnowledgeQueryRequestBody,
     KnowledgeQueryResponseBody,
+    LocalizedTermMatchBody,
+    LocalizedTermsResponseBody,
     MetaResponseBody,
     TermMatchBody,
     TermsResponseBody,
@@ -101,6 +110,87 @@ async def read_terms(
                 category=match.category,
                 score=match.score,
                 reason=match.reason,
+            )
+            for match in matches
+        ],
+        request_id=request_id(request),
+    )
+
+
+@router.get(
+    "/terms/localized",
+    response_model=LocalizedTermsResponseBody,
+    tags=["dictionary"],
+    responses=LOCALIZED_TERMS_ERROR_RESPONSES,
+)
+async def read_localized_terms(
+    request: Request,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+    q: str = Query(
+        description=(
+            "Surface to look up, typed in source_lang. Clients should send at "
+            "most 200 characters. The server strips surrounding whitespace "
+            "before its authoritative limit check."
+        ),
+    ),
+    source_lang: LocalizedSourceLang = Query(
+        description=(
+            "Language q is written in: zh, en, ja or ko. Required, because the "
+            "script of a query cannot decide it (a kanji name is also valid "
+            "Chinese)."
+        ),
+    ),
+    limit: int = Query(
+        default=TERM_MATCH_LIMIT,
+        ge=1,
+        le=TERM_MATCH_LIMIT,
+        description=(
+            "Maximum matches to return (1..5, the same ceiling GET /v1/terms "
+            "answers with)."
+        ),
+    ),
+) -> LocalizedTermsResponseBody:
+    """Exact cross-language term matches (`localized-terms-v1`).
+
+    Needs the `meta` scope like the other dictionary reads. Every match carries
+    the official Chinese, English, Japanese and Korean surfaces the term has
+    (`null` for a language the source does not localize), and the endpoint
+    answers `503 localized_terms_unavailable` when the mounted dictionary was
+    built before schema 3 or carries no localized data.
+    """
+    query = q.strip()
+    if not query:
+        raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is required")
+    if len(query) > TERM_QUERY_MAX_LENGTH:
+        raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is too long")
+    try:
+        matches = await asyncio.to_thread(
+            lookup_localized_terms,
+            request.app.state.term_service,
+            query,
+            source_lang=source_lang,
+            limit=limit,
+        )
+    except LocalizedTermsUnavailableError:
+        raise ApiError(ERROR_LOCALIZED_TERMS_UNAVAILABLE)
+    except ValueError:
+        # The wire model already restricts source_lang; this only guards a
+        # direct call path that bypassed the enum.
+        raise ApiError(
+            ERROR_INVALID_REQUEST,
+            "query parameter source_lang must be one of "
+            + ", ".join(LOCALIZED_SOURCE_LANGS),
+        )
+    return LocalizedTermsResponseBody(
+        query=query,
+        source_lang=source_lang,
+        matches=[
+            LocalizedTermMatchBody(
+                zh=match.zh,
+                en=match.en,
+                ja=match.ja,
+                ko=match.ko,
+                category=match.category,
             )
             for match in matches
         ],

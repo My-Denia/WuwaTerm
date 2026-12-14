@@ -1,0 +1,107 @@
+# ADR 0027: Official localized term surfaces (`localized-terms-v1`)
+
+- Status: Accepted (schema, builder, lookup and HTTP contract)
+- Date: 2026-12-15
+- Extends: [ADR 0004](0004-sqlite-terminology-data.md),
+  [ADR 0009](0009-http-api-adapter.md)
+- Related: [ADR 0006](0006-dictionary-first-before-llm.md),
+  [ADR 0025](0025-knowledge-evidence-and-prompt-references.md)
+
+## Problem
+
+`terms.db` pairs one Chinese surface with one English surface. The pinned
+upstream WutheringData checkout also carries official Japanese and Korean
+MultiText for the same text keys: on the 3.8.0 snapshot 99.86% of extracted
+rows have a Japanese surface, 99.74% a Korean one, and 99.73% have all four.
+Players and translators look terms up in those languages, and today the
+service cannot answer at all.
+
+Four constraints shape how that data may be added:
+
+1. **Existing readers must not move.** `terms` is read whole
+   (`SELECT * FROM terms`), indexed by `zh_norm`/`en_norm`, and its row shape
+   is what term locking, review, the dictionary identity and the companion
+   knowledge database's `terms_db_revision` are built on.
+2. **Identity must stay stable.** A saved review basis or a personal memory is
+   keyed to the Chinese/English dictionary revision. Adding a localization must
+   not invalidate it, and a localization change must still be detectable.
+3. **The script cannot decide the language.** 今汐 is a valid Chinese name and a
+   valid Japanese one, and a kanji-only query would be misread as Chinese by
+   any heuristic.
+4. **Memory belongs to the builder.** Each full MultiText is ~220 MiB in
+   Python; four of them resident at once is a builder OOM risk, and the runtime
+   must not hold the localization table in memory to answer one query.
+
+## Decision
+
+1. **A side table, schema 3.** `term_localizations(term_id, lang, surface,
+   normalized)` with `PRIMARY KEY (term_id, lang) WITHOUT ROWID`,
+   `REFERENCES terms(id) ON DELETE CASCADE`, `CHECK (lang IN ('ja','ko'))`, and
+   `idx_localizations_lookup(lang, normalized)`. `terms`, its indexes and every
+   reader of it are unchanged. A schema-2 database still loads and serves the
+   Chinese/English dictionary; only the localized capability is withdrawn.
+2. **Two revisions, not one.** `dictionary_revision` / `terms_db_revision` keep
+   hashing exactly the term rows they always hashed. A separate metadata key,
+   `localized_terms_revision`, hashes sorted
+   `(term identity, lang, surface, normalized)` rows, keyed by the term's stable
+   unique columns rather than `terms.id`, so renumbering rows does not move it
+   while any content change does.
+3. **Serial, filtered extraction.** After the Chinese/English records are
+   complete (including derived rows), the builder collects their `text_key`
+   set, then reads Japanese and Korean one at a time, keeping only matching
+   keys and dropping the raw array before the next language loads. Surfaces go
+   through the same `clean_source_text` (rich-text tags, `dnt/`) and
+   `normalize_text` (NFKC, whitespace removal, casefold) as the Chinese/English
+   sides. A key with no localized text gets no row: never an empty string,
+   never a guess from a same-named row, never a machine translation.
+4. **Explicit-language exact lookup.** `source_lang` is required and is one of
+   `zh | en | ja | ko`; the script of the query is never used to infer it.
+   Chinese/English queries read the existing normalized columns, Japanese/Korean
+   queries read the new index, both bounded by the same answer ceiling as
+   `GET /v1/terms` (5). Each match carries the row's full
+   `{zh, en, ja, ko, category}`, with `null` for a language the source does not
+   localize, ordered deterministically so homonyms are stable.
+5. **`GET /v1/terms/localized` and a data-gated capability.** The endpoint keeps
+   the `meta` scope and the `/v1/terms` envelope conventions. `localized-terms-v1`
+   is advertised in `GET /v1/capabilities` (and the opt-in `/v1/meta` block)
+   only when the mounted database has a readable, non-empty localization table;
+   otherwise the endpoint answers `503 localized_terms_unavailable` instead of
+   an empty result that would read as "no such term". It needs no model, so it
+   is independent of the LLM configuration.
+
+## Consequences
+
+- Term locking, translation, review and the knowledge database are untouched:
+  no Japanese or Korean surface ever enters a lock, a prompt or a review
+  constraint. This is a lookup surface only.
+- Adding localizations to a dictionary leaves `terms_db_revision` identical,
+  so saved manuscript bases and memory stay valid; clients that need to know
+  whether localized data changed read `localized_terms_revision`.
+- Matching is exact only. There is no fuzzy, pinyin or romanized Japanese/Korean
+  path, and no cross-language substring matching; a normalized surface either
+  equals the stored one or it does not.
+- 18 rows stay unlocalized by design (15 derived `tier-base:` item rows and 3
+  fixed announcement pairs with no upstream MultiText key). They answer with
+  `null` surfaces.
+- A schema-2 deployment keeps working after a runtime-only update; it just
+  does not advertise `localized-terms-v1` until a schema-3 `terms.db` is
+  promoted.
+- `runtime_update` accepts both table sets, so it can validate and keep serving
+  either database version.
+
+## Evidence
+
+- `src/wuwaterm/db.py` — `SCHEMA_VERSION`, `SCHEMA`,
+  `compute_localized_terms_revision`, `insert_records`.
+- `src/wuwaterm/builder.py` — `load_arikatsu_localization_texts`,
+  `attach_arikatsu_localizations`.
+- `src/wuwaterm/lookup.py` — `TermService.lookup_localized`,
+  `localized_terms_available`, `LocalizedTermsUnavailableError`.
+- `src/wuwaterm/application.py` — `CAPABILITY_LOCALIZED_TERMS`,
+  `lookup_localized_terms`.
+- `src/wuwaterm_api/routes/dictionary.py`,
+  `src/wuwaterm_api/schemas.py` (`LocalizedTermsResponseBody`).
+- `scripts/verify_db.py` (`--require-localized-terms`,
+  `--allow-legacy-schema`), `docs/api/openapi.json`.
+- `tests/test_localized_terms.py` — builder to HTTP end to end;
+  `tests/test_db.py` — verifier contract.

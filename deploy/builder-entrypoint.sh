@@ -29,6 +29,7 @@ case "$COMMAND" in
       --min-category location \
       --require-free-text-exclusions \
       --require-free-text-zh-exclusions \
+      --require-localized-terms \
       "$@"
     ;;
   build-kb)

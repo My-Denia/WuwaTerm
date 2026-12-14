@@ -77,11 +77,13 @@ PINNED_WUTHERINGDATA_COMMIT = ACTIVE_SOURCE_PROFILE.pinned_commit
 WUTHERINGDATA_REPO = ACTIVE_SOURCE_PROFILE.repo_url
 
 # Complete, single-source-of-truth file manifest read from Arikatsu
-# WutheringWaves_Data by data_source, builder, and knowledge_builder (33 files).
+# WutheringWaves_Data by data_source, builder, and knowledge_builder (35 files).
 ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "README.md",
     "Textmaps/zh-Hans/multi_text/MultiText.json",
     "Textmaps/en/multi_text/MultiText.json",
+    "Textmaps/ja/multi_text/MultiText.json",
+    "Textmaps/ko/multi_text/MultiText.json",
     "BinData/PhoneMsg/chatbg.json",
     "BinData/PhoneMsg/chatcharm.json",
     "BinData/PhoneMsg/chatdialog.json",
@@ -195,6 +197,17 @@ ARIKATSU_MULTITEXT_SOURCE_FILE = "Textmaps/multi_text/MultiText.json"
 AREA_TITLE_KEY_RE = re.compile(r"Area_\d+_Title")
 ADVERTISING_VERSION_TITLE_RE = re.compile(r"Advertising_VersionTitle_\d+")
 ITEM_TIER_BASE_SOURCE_PREFIX = "tier-base:"
+
+# Official localized surfaces stored beside the Chinese/English pair. The
+# files live under Textmaps/<lang>/multi_text/MultiText.json in the upstream
+# layout; a language the checkout does not carry stays absent (never guessed).
+LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko")
+# Metadata key carrying the content revision of the localized rows. It is a
+# separate identity from the Chinese/English dictionary revision on purpose:
+# adding a localization must not invalidate a saved review basis, and a
+# localization change must still be detectable.
+LOCALIZED_TERMS_REVISION_KEY = "localized_terms_revision"
+LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
 
 # Official BinData tables imported strictly as contextual references
 # (term_classification.derived_reference_only_sources): never hard-locked on

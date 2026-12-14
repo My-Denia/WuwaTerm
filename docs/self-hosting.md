@@ -587,7 +587,7 @@ docker compose -f deploy/docker-compose.yml run --rm -T --no-deps --entrypoint p
 ```bash
 .venv/bin/python -m wuwaterm.cli refresh-data --dest data/wutheringdata --profile arikatsu
 .venv/bin/python -m wuwaterm.cli build-db --data-dir data/wutheringdata --db data/terms.candidate.db --profile arikatsu --atomic
-.venv/bin/python scripts/verify_db.py data/terms.candidate.db --profile arikatsu --require-free-text-exclusions --require-free-text-zh-exclusions
+.venv/bin/python scripts/verify_db.py data/terms.candidate.db --profile arikatsu --require-free-text-exclusions --require-free-text-zh-exclusions --require-localized-terms
 # Companion knowledge.db (enabled by default) bound to the same terms.candidate.db revision:
 .venv/bin/python -m wuwaterm.cli build-kb --data-dir data/wutheringdata --db data/knowledge.candidate.db --terms-db data/terms.candidate.db --profile arikatsu --atomic
 .venv/bin/python scripts/verify_knowledge_db.py data/knowledge.candidate.db --terms-db data/terms.candidate.db
@@ -600,13 +600,19 @@ checkout is resumed rather than discarded, so a retry after a transient failure
 is usually much faster than the first attempt.
 
 `verify_db.py` checks integrity, the schema, the recorded source provenance
-against the profile, the required categories, representative exact hits, and
-the free-text lock exclusion lists the build records — the English
+against the profile, the required categories, representative exact hits, the
+free-text lock exclusion lists the build records — the English
 `free_text_lock_exclusions` and Chinese `free_text_lock_exclusions_zh` keys
 (`--require-free-text-exclusions` and `--require-free-text-zh-exclusions`
 make a candidate without them fail; the builder image's `verify-db` always
-passes both). It prints the category counts, the recorded provenance and the
-number of excluded surfaces and nothing else — there is **no explicit PASS
+passes both) — and the schema-3 localized term rows: their foreign keys, the
+recorded `localized_terms_revision`, and Japanese/Korean coverage of the term
+table (`--require-localized-terms`, also always passed by the builder image's
+`verify-db`; `--min-localized-coverage` moves the 0.99 floor). A schema-2
+database without the localized side table is accepted only with
+`--allow-legacy-schema`. It prints the category counts, the recorded provenance,
+the number of excluded surfaces, the localized row counts and nothing else —
+there is **no explicit PASS
 line**, so the exit status is the verdict: zero means verified. On a first install, once it passes, put the candidate in place:
 
 ```bash
@@ -713,7 +719,7 @@ Both accept `--scopes translate,meta`, which is also the default: `translate`
 admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/reviews/targets`,
 `POST /v1/reviews/repair-preview`, `POST /v1/semantic-reviews`
 and `POST /v1/structure-checks`, `meta` admits
-`GET /v1/terms` and `GET /v1/meta`. The command prints the device id, the name, the scopes and the
+`GET /v1/terms`, `GET /v1/terms/localized` and `GET /v1/meta`. The command prints the device id, the name, the scopes and the
 creation time — nothing secret. The token you hand to the desktop client is:
 
 ```
@@ -783,6 +789,35 @@ reasons. For example, pinyin `jinxi` can return `今汐 -> Jinhsi` with reason
 `pinyin`. Clients must preserve the returned order and must not independently
 rescore or deduplicate the list.
 
+Official Japanese and Korean surfaces are looked up separately, with the
+language stated explicitly:
+
+```bash
+curl -sS "http://127.0.0.1:8788/v1/terms/localized?q=%E9%9F%B3%E9%AA%B8&source_lang=ja" \
+  -H "Authorization: Bearer wtd1.<device id>.<secret>"
+```
+
+```json
+{
+  "query": "音骸",
+  "source_lang": "ja",
+  "matches": [
+    {"zh": "声骸", "en": "Echo", "ja": "音骸", "ko": "에코", "category": "core_term"}
+  ],
+  "request_id": "8b1f0c2d3e4a5678b9c0d1e2f3a4b5c6"
+}
+```
+
+`source_lang` is required and is one of `zh`, `en`, `ja` or `ko`. The script of
+the query never decides it: 今汐 is a valid Chinese name and a valid Japanese
+one. Matching is exact after the same normalization the database uses, `limit`
+(default and ceiling 5) bounds the answer, and every match carries all four
+surfaces the term has, with `null` for a language the source does not localize.
+The server advertises `localized-terms-v1` in `GET /v1/capabilities` only when
+the served `terms.db` (schema 3) actually carries localized surfaces; a schema-2
+database keeps serving `/v1/terms` exactly as before and answers this endpoint
+with `503 localized_terms_unavailable`.
+
 A sentence, which reaches the model only after the known terms in it have been
 locked:
 
@@ -815,7 +850,7 @@ Every failure uses one envelope:
 
 The codes are `unauthorized`, `forbidden`, `rate_limited`, `payload_too_large`,
 `invalid_request`, `input_too_long`, `llm_unavailable`, `llm_budget_exhausted`,
-`knowledge_unavailable` and `internal`.
+`knowledge_unavailable`, `localized_terms_unavailable` and `internal`.
 
 ### With no model configured
 

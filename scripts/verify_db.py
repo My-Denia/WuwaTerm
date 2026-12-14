@@ -13,10 +13,16 @@ from wuwaterm.constants import (  # noqa: E402
     DEFAULT_SOURCE_PROFILE_NAME,
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
+    LOCALIZED_TERM_LANGS,
+    LOCALIZED_TERMS_REVISION_KEY,
     get_source_profile,
     source_profile_choices,
 )
-from wuwaterm.db import SCHEMA_VERSION  # noqa: E402
+from wuwaterm.db import (  # noqa: E402
+    LEGACY_SCHEMA_VERSIONS,
+    SCHEMA_VERSION,
+    compute_localized_terms_revision,
+)
 from wuwaterm.normalize import normalize_text  # noqa: E402
 from wuwaterm.exclusion_metadata import (  # noqa: E402
     parse_free_text_lock_exclusions,
@@ -34,6 +40,13 @@ REQUIRED_CATEGORIES = (
     "sonata_effect",
     "location",
 )
+
+# Share of term rows that must carry a Japanese and a Korean surface when the
+# localized checks are required. The pinned upstream snapshot localizes about
+# 99.8% of rows in Japanese and 99.7% in Korean (3.8.0: 99.86% / 99.74%; the 3.7
+# checkout measures 99.85% / 99.73%), so 0.99 fails an empty or half-written
+# side table while ordinary upstream gaps pass.
+LOCALIZED_TERMS_MIN_COVERAGE = 0.99
 
 EXPECTED_COLUMNS = {
     "metadata": (
@@ -54,6 +67,12 @@ EXPECTED_COLUMNS = {
         ("pinyin_abbrev", "TEXT", 1, 0),
         ("priority", "INTEGER", 1, 0),
     ),
+    "term_localizations": (
+        ("term_id", "INTEGER", 1, 1),
+        ("lang", "TEXT", 1, 2),
+        ("surface", "TEXT", 1, 0),
+        ("normalized", "TEXT", 1, 0),
+    ),
 }
 
 EXPECTED_INDEXES = {
@@ -66,6 +85,10 @@ EXPECTED_INDEXES = {
         "idx_terms_en_norm": (0, "c"),
         "idx_terms_zh_norm": (0, "c"),
         "sqlite_autoindex_terms_1": (1, "u"),
+    },
+    "term_localizations": {
+        "idx_localizations_lookup": (0, "c"),
+        "sqlite_autoindex_term_localizations_1": (1, "pk"),
     },
 }
 
@@ -85,7 +108,9 @@ def _connect_read_only(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _schema_errors(conn: sqlite3.Connection) -> list[str]:
+def _schema_errors(
+    conn: sqlite3.Connection, *, allow_legacy_schema: bool = False
+) -> list[str]:
     errors: list[str] = []
     tables = {
         str(row["name"])
@@ -94,6 +119,10 @@ def _schema_errors(conn: sqlite3.Connection) -> list[str]:
         )
     }
     expected_tables = set(EXPECTED_COLUMNS)
+    if allow_legacy_schema and "term_localizations" not in tables:
+        # A schema-2 candidate is still a complete Chinese/English dictionary;
+        # only the localized capability is missing. validate what is there.
+        expected_tables.discard("term_localizations")
     if tables != expected_tables:
         errors.append(
             "table set mismatch: "
@@ -102,6 +131,8 @@ def _schema_errors(conn: sqlite3.Connection) -> list[str]:
         return errors
 
     for table, expected_columns in EXPECTED_COLUMNS.items():
+        if table not in tables:
+            continue
         actual_columns = tuple(
             (str(row["name"]), str(row["type"]), int(row["notnull"]), int(row["pk"]))
             for row in conn.execute(f"PRAGMA table_info({table})")
@@ -119,7 +150,10 @@ def _schema_errors(conn: sqlite3.Connection) -> list[str]:
 
 
 def _metadata_errors(
-    metadata: dict[str, str], profile_name: str
+    metadata: dict[str, str],
+    profile_name: str,
+    *,
+    allow_legacy_schema: bool = False,
 ) -> list[str]:
     profile = get_source_profile(profile_name)
     expected = {
@@ -135,6 +169,12 @@ def _metadata_errors(
     errors: list[str] = []
     for key, expected_value in expected.items():
         actual = metadata.get(key)
+        if (
+            key == "schema_version"
+            and allow_legacy_schema
+            and actual in LEGACY_SCHEMA_VERSIONS
+        ):
+            continue
         if expected_value is None:
             if not actual:
                 errors.append(f"metadata {key} is missing or empty")
@@ -242,6 +282,87 @@ def _free_text_zh_exclusion_errors(
     return []
 
 
+def _localized_term_errors(
+    conn: sqlite3.Connection,
+    metadata: dict[str, str],
+    *,
+    required: bool,
+    min_coverage: float,
+) -> list[str]:
+    """Check schema-3 localization rows: integrity, revision and coverage.
+
+    The table is optional for a schema-2 candidate unless ``required``. When it
+    exists, its foreign keys must resolve and the recorded revision must match
+    the rows exactly. With ``required``, each language must also cover at least
+    ``min_coverage`` of the term rows, which is what catches a silently empty
+    or half-built side table on a real database.
+    """
+    tables = {
+        str(row["name"])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    if "term_localizations" not in tables:
+        if required:
+            return ["term_localizations table is missing"]
+        return []
+
+    errors: list[str] = []
+    orphans = conn.execute(
+        "SELECT COUNT(*) FROM term_localizations AS l "
+        "LEFT JOIN terms AS t ON t.id = l.term_id WHERE t.id IS NULL"
+    ).fetchone()[0]
+    if int(orphans):
+        errors.append(
+            f"term_localizations has {int(orphans)} row(s) with no term row"
+        )
+    foreign_key_errors = conn.execute(
+        "PRAGMA foreign_key_check(term_localizations)"
+    ).fetchall()
+    if foreign_key_errors:
+        errors.append(
+            "term_localizations foreign key check failed: "
+            f"{len(foreign_key_errors)} violation(s)"
+        )
+    invalid_langs = conn.execute(
+        "SELECT COUNT(*) FROM term_localizations WHERE lang NOT IN (?, ?)",
+        LOCALIZED_TERM_LANGS,
+    ).fetchone()[0]
+    if int(invalid_langs):
+        errors.append(
+            f"term_localizations has {int(invalid_langs)} row(s) with an unknown lang"
+        )
+
+    recorded = metadata.get(LOCALIZED_TERMS_REVISION_KEY)
+    if recorded is None:
+        if required:
+            errors.append(f"metadata {LOCALIZED_TERMS_REVISION_KEY} is missing")
+    else:
+        recomputed = compute_localized_terms_revision(conn)
+        if recorded != recomputed:
+            errors.append(
+                f"metadata {LOCALIZED_TERMS_REVISION_KEY} does not match the "
+                f"localization rows: expected {recomputed!r}, got {recorded!r}"
+            )
+
+    if not required:
+        return errors
+    term_count = int(conn.execute("SELECT COUNT(*) FROM terms").fetchone()[0])
+    for lang in LOCALIZED_TERM_LANGS:
+        count = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM term_localizations WHERE lang = ?", (lang,)
+            ).fetchone()[0]
+        )
+        if count <= 0:
+            errors.append(f"term_localizations has no {lang} rows")
+        elif term_count and count / term_count < min_coverage:
+            errors.append(
+                f"term_localizations {lang} coverage is {count}/{term_count} "
+                f"({count / term_count:.4f}), below {min_coverage:.2f}"
+            )
+    return errors
+
+
 def verify_database(
     path: str | Path,
     *,
@@ -250,6 +371,9 @@ def verify_database(
     exact_hits: tuple[tuple[str, str], ...] | None = None,
     require_free_text_exclusions: bool = False,
     require_free_text_zh_exclusions: bool = False,
+    require_localized_terms: bool = False,
+    min_localized_coverage: float = LOCALIZED_TERMS_MIN_COVERAGE,
+    allow_legacy_schema: bool = False,
 ) -> tuple[dict[str, int], dict[str, str]]:
     profile = get_source_profile(profile_name)
     checks = profile.representative_exact_hits if exact_hits is None else exact_hits
@@ -261,7 +385,7 @@ def verify_database(
             raise VerificationError(f"integrity check failed to run: {exc}") from exc
         if integrity != ["ok"]:
             errors.append(f"integrity check failed: {integrity!r}")
-        errors.extend(_schema_errors(conn))
+        errors.extend(_schema_errors(conn, allow_legacy_schema=allow_legacy_schema))
         if errors:
             raise VerificationError("; ".join(errors))
 
@@ -269,7 +393,11 @@ def verify_database(
             str(row["key"]): str(row["value"])
             for row in conn.execute("SELECT key, value FROM metadata ORDER BY key")
         }
-        errors.extend(_metadata_errors(metadata, profile.name))
+        errors.extend(
+            _metadata_errors(
+                metadata, profile.name, allow_legacy_schema=allow_legacy_schema
+            )
+        )
         counts = {
             str(row["category"]): int(row["count"])
             for row in conn.execute(
@@ -289,6 +417,14 @@ def verify_database(
         errors.extend(
             _free_text_zh_exclusion_errors(
                 conn, metadata, required=require_free_text_zh_exclusions
+            )
+        )
+        errors.extend(
+            _localized_term_errors(
+                conn,
+                metadata,
+                required=require_localized_terms,
+                min_coverage=min_localized_coverage,
             )
         )
 
@@ -331,6 +467,32 @@ def main() -> int:
             "is missing; a full build-db writes it"
         ),
     )
+    parser.add_argument(
+        "--require-localized-terms",
+        action="store_true",
+        help=(
+            "fail when the schema-3 term_localizations table is missing, empty, "
+            "inconsistent with its revision, or below the JA/KO coverage floor; "
+            "a full build-db writes it"
+        ),
+    )
+    parser.add_argument(
+        "--min-localized-coverage",
+        type=float,
+        default=LOCALIZED_TERMS_MIN_COVERAGE,
+        help=(
+            "with --require-localized-terms, the minimum share of term rows "
+            f"carrying each language (default {LOCALIZED_TERMS_MIN_COVERAGE})"
+        ),
+    )
+    parser.add_argument(
+        "--allow-legacy-schema",
+        action="store_true",
+        help=(
+            "accept a schema-2 database without the term_localizations table "
+            "(the localized capability is then simply absent)"
+        ),
+    )
     args = parser.parse_args()
 
     profile = get_source_profile(args.profile)
@@ -344,6 +506,9 @@ def main() -> int:
             exact_hits=exact_hits,
             require_free_text_exclusions=args.require_free_text_exclusions,
             require_free_text_zh_exclusions=args.require_free_text_zh_exclusions,
+            require_localized_terms=args.require_localized_terms,
+            min_localized_coverage=args.min_localized_coverage,
+            allow_legacy_schema=args.allow_legacy_schema,
         )
     except (VerificationError, sqlite3.Error) as exc:
         print(f"database verification failed: {exc}", file=sys.stderr)
@@ -373,6 +538,26 @@ def main() -> int:
     else:
         zh_count = len(parse_free_text_zh_lock_exclusions(zh_exclusions))
         print(f"{FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY}\t{zh_count} surfaces")
+    with closing(_connect_read_only(Path(args.db))) as conn:
+        tables = {
+            str(row["name"])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if "term_localizations" in tables:
+            for lang in LOCALIZED_TERM_LANGS:
+                count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM term_localizations WHERE lang = ?",
+                        (lang,),
+                    ).fetchone()[0]
+                )
+                print(f"term_localizations_{lang}\t{count}")
+        else:
+            print("term_localizations\tabsent")
+    revision = metadata.get(LOCALIZED_TERMS_REVISION_KEY)
+    print(f"{LOCALIZED_TERMS_REVISION_KEY}\t{revision or 'absent'}")
     return 0
 
 

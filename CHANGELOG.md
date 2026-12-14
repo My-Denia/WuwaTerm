@@ -5,6 +5,8 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Official Japanese and Korean term surfaces join the dictionary (`localized-terms-v1`). The terms database moves to schema 3 with a side table, `term_localizations`, so the existing `terms` row shape, its indexes and every reader of it stay unchanged; a schema-2 database still serves Chinese/English and only withholds the localized capability. `GET /v1/terms/localized?q=...&source_lang=zh|en|ja|ko[&limit=5]` answers exact cross-language matches with `{zh, en, ja, ko, category}` per match (`null` for a language the source does not localize), and the capability is advertised only when the mounted database actually carries readable localized data. The builder loads Japanese and Korean one language at a time, filtered to the text keys the Chinese/English extraction produced, and cleans rich-text markup with the same `clean_source_text`/`normalize_text` path. `terms_db_revision` is unchanged by localizations; a separate `localized_terms_revision` metadata key covers them. `verify_db.py` gains `--require-localized-terms` (foreign keys, revision, JA/KO coverage) and `--allow-legacy-schema`, and the runtime updater accepts both table sets (ADR 0027).
+
 ## 0.26.0 - 2026-12-14
 
 - The shared Rust text kernel gains the lossless `structured-formats-v1`
