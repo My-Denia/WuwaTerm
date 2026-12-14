@@ -16,7 +16,7 @@ import re
 import sqlite3
 import threading
 import weakref
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -87,6 +87,45 @@ def compute_kb_feature_fingerprint() -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def kb_builder_identity_mismatches(
+    metadata: Mapping[str, str],
+) -> tuple[tuple[str, str, str], ...]:
+    """Return ``(field, actual, expected)`` for each drifted KB builder-identity field.
+
+    ``kb_builder_version`` and ``kb_feature_fingerprint`` together are the
+    identity a reader binds an artifact to. The fingerprint hashes the builder
+    version, the schema version and the packaged curated-alias digest, so an
+    equal builder version alone does not prove the artifact was built by this
+    contract: a changed alias digest or schema drifts the fingerprint while
+    ``kb_builder_version`` still matches. Reporting every mismatched field, and
+    only those, keeps a diagnostic from claiming drift while printing equal
+    values.
+    """
+    mismatches: list[tuple[str, str, str]] = []
+    actual_builder_version = metadata.get("kb_builder_version")
+    if actual_builder_version != KB_BUILDER_VERSION:
+        mismatches.append(
+            (
+                "kb_builder_version",
+                actual_builder_version or "missing",
+                KB_BUILDER_VERSION,
+            )
+        )
+    expected_fingerprint = compute_kb_feature_fingerprint()
+    actual_fingerprint = metadata.get("kb_feature_fingerprint")
+    if actual_fingerprint != expected_fingerprint:
+        mismatches.append(
+            (
+                "kb_feature_fingerprint",
+                actual_fingerprint or "missing",
+                expected_fingerprint,
+            )
+        )
+    return tuple(mismatches)
+
+
 _FTS_UNION_CHUNK = 64
 
 EXPECTED_KB_LOGICAL_TABLES = frozenset(

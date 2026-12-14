@@ -2627,6 +2627,76 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
         service.close()
 
 
+@pytest.mark.parametrize(
+    ("metadata_updates", "mismatched_fields", "matching_fields"),
+    [
+        (
+            {"kb_feature_fingerprint": "f" * 64},
+            ("kb_feature_fingerprint",),
+            ("kb_builder_version",),
+        ),
+        (
+            {"kb_builder_version": "999"},
+            ("kb_builder_version",),
+            ("kb_feature_fingerprint",),
+        ),
+        (
+            {"kb_builder_version": "999", "kb_feature_fingerprint": "f" * 64},
+            ("kb_builder_version", "kb_feature_fingerprint"),
+            (),
+        ),
+    ],
+)
+def test_knowledge_runtime_drift_warning_names_only_mismatched_builder_fields(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    metadata_updates: dict[str, str],
+    mismatched_fields: tuple[str, ...],
+    matching_fields: tuple[str, ...],
+):
+    """A drift warning reports every mismatched field and no equal one."""
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+    from wuwaterm.lookup import TermService
+
+    _data_dir, terms_db, kb_path, _rev = _synthetic_kb(tmp_path)
+    drifted_kb = tmp_path / "drifted.db"
+    drifted_kb.write_bytes(kb_path.read_bytes())
+    with closing(sqlite3.connect(drifted_kb)) as conn:
+        for key, value in metadata_updates.items():
+            conn.execute("UPDATE kb_metadata SET value = ? WHERE key = ?", (value, key))
+        conn.commit()
+
+    service = TermService(terms_db)
+    runtime = KnowledgeRuntime(drifted_kb)
+    try:
+        with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
+            assert runtime.status(service).available is True
+        warnings = [
+            rec.getMessage()
+            for rec in caplog.records
+            if "builder metadata is stale or drifted" in rec.getMessage()
+        ]
+    finally:
+        runtime.close()
+        service.close()
+
+    assert len(warnings) == 1
+    warning = warnings[0]
+    for key, value in metadata_updates.items():
+        assert f"{key}={value!r}" in warning
+    if "kb_builder_version" in mismatched_fields:
+        assert f"expected {KB_BUILDER_VERSION!r}" in warning
+    if "kb_feature_fingerprint" in mismatched_fields:
+        assert f"expected {compute_kb_feature_fingerprint()!r}" in warning
+    for field in matching_fields:
+        assert field not in warning
+    # The reported defect: claiming drift while printing two equal versions.
+    assert (
+        f"builder_version={KB_BUILDER_VERSION}, expected={KB_BUILDER_VERSION}"
+        not in warning
+    )
+
+
 _FTS_PROBE_POOL = (
     "凝霜夜归寒潭铸锋鸣潮残月落星海蚀古木荒原苍狼碧空"
     "玄岩幽林暗影炽焰冰渊雷泽风镰赤霄白露青岚丹霞紫陌"
