@@ -18,7 +18,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 - `aho-corasick` ContiguousNFA multi-pattern scanner (`MatchKind::Standard`) with streaming UTF-8 scalar tracking (zero allocation on miss), deduplicated CSR payload mapping, and shared O(h log h) / stack-bitmap longest non-overlapping interval selection
 - `fst::Set<Vec<u8>>`-backed CJK lexicon gating (`LexiconGate`, `GatedTermMatcher` with `select_spans_batch`, and batch `ReviewScanner`) operating directly on UTF-8 windows without full-text `Vec<char>` copies
 - Stateless, raw-text-driven lossless structured localization format engine (`structured-formats-v1` in `formats/`): SubRip `.srt` (with per-line mixed EOL preservation, coordinate suffixes, fail-closed blank-line guard, and per-cue timing/CPS/line-width metrics), RFC 4180 `.csv`/`.tsv` (with column detection/switching, fail-closed partial alignment, verbatim untouched cell/ragged-row preservation, and batch `rfc4180_parse_rows_v1`/`rfc4180_format_rows_v1`), and iterative bounded-depth (`<= 64`) key-value `.json` splicing with strict decoded-escape hygiene. Golden contract spec and fixtures live in [`contracts/structured-formats-v1/`](../contracts/structured-formats-v1/SPEC.md).
-- Batch document anchors and consistency review via `anchor_extract_v1_json`, `lqa_scan_v1_json` and `lqa_plan_v1_json` ([shared ABI and golden cases](../contracts/consistency-lqa-v1/SPEC.md)).
+- Batch document anchors and consistency review via `anchor_extract_v1_json`, `lqa_scan_v1_json` and `lqa_plan_v1_json` ([shared ABI and golden cases](../contracts/consistency-lqa-v1/SPEC.md)), plus WASM-only cached handles: `LqaSession` (one snapshot and analysis reused across scans and plans, optional inline conflict anchor renderings) and `FormatsDocument` (one SRT/CSV/TSV/JSON parse reused across exports and re-columned without re-sending the raw text). Both tables are 1-based, capped at 16 live slots, explicitly freed, and reject a full table instead of growing memory.
 - Capability discovery via `KERNEL_CAPABILITIES` (PyO3) and `wasm_version().capabilities` (WASM) alongside `KERNEL_VERSION` (`0.3.0`).
 
 ## Build & Verification
@@ -35,6 +35,12 @@ cd crates && cargo test --locked -p wuwaterm-text-kernel && cargo test --locked 
 rustup target add wasm32-unknown-unknown
 cd crates && cargo build --locked -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release
 node wuwaterm-text-kernel-wasm/js/test_contracts.mjs
+```
+
+The 512-segment handle-vs-stateless comparison benchmark runs against the same built module:
+
+```bash
+node wuwaterm-text-kernel-wasm/js/bench_handles.mjs
 ```
 
 ### 3. Delivery PyO3 wheel build & full Python/Rust parity

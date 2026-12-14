@@ -2,12 +2,14 @@
 mod normalize;
 mod plan;
 mod scan;
+mod session;
 #[cfg(test)]
 mod tests;
 
 use crate::anchor::Pair;
 pub(crate) use normalize::source_key;
 use normalize::{collision_key, target_key};
+pub use session::LqaSession;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
@@ -26,24 +28,29 @@ fn automaton<S: AsRef<[u8]>>(
         .map_err(|_| "pattern_limit")
 }
 
-pub(crate) fn endpoint<I: DeserializeOwned, O: Serialize>(
-    input: &str,
-    run: impl FnOnce(I) -> Result<O, &'static str>,
-) -> String {
-    let result = if input.len() > 8 * 1024 * 1024 {
-        Err("request_limit")
-    } else if !input.trim_start().starts_with('{') {
-        Err("invalid_request")
-    } else {
-        serde_json::from_str(input)
-            .map_err(|_| "invalid_request")
-            .and_then(run)
-    };
+pub(crate) fn parse_request<I: DeserializeOwned>(input: &str) -> Result<I, &'static str> {
+    if input.len() > 8 * 1024 * 1024 {
+        return Err("request_limit");
+    }
+    if !input.trim_start().starts_with('{') {
+        return Err("invalid_request");
+    }
+    serde_json::from_str(input).map_err(|_| "invalid_request")
+}
+
+pub(crate) fn envelope(result: Result<impl Serialize, &'static str>) -> String {
     match result {
         Ok(data) => json!({"ok":true,"data":data}),
         Err(code) => json!({"ok":false,"error":{"code":code}}),
     }
     .to_string()
+}
+
+pub(crate) fn endpoint<I: DeserializeOwned, O: Serialize>(
+    input: &str,
+    run: impl FnOnce(I) -> Result<O, &'static str>,
+) -> String {
+    envelope(parse_request::<I>(input).and_then(run))
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
@@ -104,8 +111,50 @@ struct Snapshot {
     truncated: bool,
 }
 
+/// Stateless scan request: the snapshot plus the optional inline anchor
+/// renderings flag. Kept separate from [`Snapshot`] because `flatten` cannot
+/// be combined with `deny_unknown_fields`, and every other field must stay
+/// strictly validated.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScanRequest {
+    direction: Direction,
+    segments: Vec<Segment>,
+    #[serde(default)]
+    terms: Vec<Rule>,
+    #[serde(default)]
+    official_pairs: Vec<Pair>,
+    #[serde(default)]
+    truncated: bool,
+    #[serde(default)]
+    include_anchor_renderings: bool,
+}
+
+impl ScanRequest {
+    fn into_snapshot(self) -> Snapshot {
+        Snapshot {
+            direction: self.direction,
+            segments: self.segments,
+            terms: self.terms,
+            official_pairs: self.official_pairs,
+            truncated: self.truncated,
+        }
+    }
+}
+
+/// Options accepted by a cached session scan (the snapshot lives in the session).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScanOptions {
+    #[serde(default)]
+    include_anchor_renderings: bool,
+}
+
 pub fn lqa_scan_v1_json(input: &str) -> String {
-    endpoint(input, |doc: Snapshot| Ok(scan::analyze(&doc)?.report))
+    endpoint(input, |req: ScanRequest| {
+        let include_anchor_renderings = req.include_anchor_renderings;
+        scan::scan(&req.into_snapshot(), include_anchor_renderings)
+    })
 }
 
 pub fn lqa_plan_v1_json(input: &str) -> String {

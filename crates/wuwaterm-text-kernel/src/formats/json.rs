@@ -13,6 +13,8 @@
 //! - Rejects prototype-polluting keys (`__proto__`, `constructor`, `prototype`)
 //!   even when escape-encoded, and rejects reserved `wuwaterm-*` documents.
 
+use std::borrow::Cow;
+
 use crate::formats::slots::{
     SlotMeta, assert_valid_raw_text, consume_resolved_slots, detect_eol, is_spec_blank,
     make_output_filename, reassemble_slots, split_slots, strip_bom, take_resolved_slots,
@@ -31,9 +33,22 @@ pub(crate) struct JsonLeaf {
 pub(crate) struct ParsedJson<'a> {
     pub has_bom: bool,
     pub eol: &'static str,
-    pub raw_body: &'a str,
+    pub raw_body: Cow<'a, str>,
     pub entries: Vec<JsonLeaf>,
     pub source_slots: Vec<String>,
+}
+
+impl ParsedJson<'_> {
+    /// Detach from the input buffer so the parse can be cached across calls.
+    pub(crate) fn into_owned(self) -> ParsedJson<'static> {
+        ParsedJson {
+            has_bom: self.has_bom,
+            eol: self.eol,
+            raw_body: Cow::Owned(self.raw_body.into_owned()),
+            entries: self.entries,
+            source_slots: self.source_slots,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -469,7 +484,7 @@ pub(crate) fn parse_structured_json<'a>(raw: &'a str) -> Result<ParsedJson<'a>, 
     Ok(ParsedJson {
         has_bom,
         eol,
-        raw_body: body,
+        raw_body: Cow::Borrowed(body),
         entries,
         source_slots,
     })

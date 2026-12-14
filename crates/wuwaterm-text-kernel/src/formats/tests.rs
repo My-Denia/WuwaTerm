@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::formats::{
-    MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, STRUCTURED_FORMATS_VERSION,
+    FormatsDocument, MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, STRUCTURED_FORMATS_VERSION,
     formats_export_v1_json, formats_parse_v1_json, formats_validate_slots_v1_json,
     rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
 };
@@ -234,4 +234,83 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["values"], serde_json::json!(["a"]));
     assert_eq!(rows[1]["values"], serde_json::json!([""]));
+}
+
+#[test]
+fn cached_document_matches_stateless_parse_and_export() {
+    let fixture: Value = serde_json::from_str(CASES_JSON).expect("valid cases.json");
+
+    for case in fixture["parse_cases"].as_array().expect("parse_cases") {
+        let name = case["name"].as_str().expect("case name");
+        let request = serde_json::to_string(&case["request"]).expect("serialize request");
+        let stateless: Value = serde_json::from_str(&formats_parse_v1_json(&request)).unwrap();
+        let cached: Value = match FormatsDocument::open(&request) {
+            Ok(doc) => serde_json::from_str(&doc.parse_envelope()).unwrap(),
+            Err(err) => serde_json::json!({ "ok": false, "error": err }),
+        };
+        assert_eq!(cached, stateless, "parse/{name}");
+    }
+
+    for case in fixture["export_cases"].as_array().expect("export_cases") {
+        let name = case["name"].as_str().expect("case name");
+        let request = case["request"].as_object().expect("request object");
+        let stateless: Value =
+            serde_json::from_str(&formats_export_v1_json(&case["request"].to_string())).unwrap();
+        let mut open_request = serde_json::Map::new();
+        for key in ["raw", "kind", "filename", "columns", "include_srt_metrics"] {
+            if let Some(value) = request.get(key) {
+                open_request.insert(key.to_string(), value.clone());
+            }
+        }
+        let cached: Value = match FormatsDocument::open(&Value::Object(open_request).to_string()) {
+            Ok(doc) => {
+                let mut export_request = request.clone();
+                for key in ["raw", "kind", "filename", "columns"] {
+                    export_request.remove(key);
+                }
+                serde_json::from_str(
+                    &doc.export_json(&Value::Object(export_request).to_string()),
+                )
+                .unwrap()
+            }
+            Err(err) => serde_json::json!({ "ok": false, "error": err }),
+        };
+        assert_eq!(cached, stateless, "export/{name}");
+    }
+}
+
+#[test]
+fn cached_document_reconfigures_columns_without_the_raw_text() {
+    let raw = "src,tgt\n甲,乙\n丙,丁\n";
+    let mut doc = FormatsDocument::open(
+        &serde_json::json!({
+            "raw": raw, "kind": "csv", "columns": { "source": 0, "target": 1 }
+        })
+        .to_string(),
+    )
+    .expect("open csv");
+    let stateless: Value = serde_json::from_str(&formats_parse_v1_json(
+        &serde_json::json!({
+            "raw": raw, "kind": "csv", "columns": { "source": 1, "target": 0 }
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    let reconfigured: Value = serde_json::from_str(
+        &doc.reconfigure_json(r#"{"columns":{"source":1,"target":0}}"#),
+    )
+    .unwrap();
+    assert_eq!(reconfigured, stateless);
+
+    let mut srt = FormatsDocument::open(
+        &serde_json::json!({
+            "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n", "kind": "srt"
+        })
+        .to_string(),
+    )
+    .expect("open srt");
+    let rejected: Value =
+        serde_json::from_str(&srt.reconfigure_json(r#"{"columns":{"source":0}}"#)).unwrap();
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["error"]["code"], "structured_invalid_request");
 }

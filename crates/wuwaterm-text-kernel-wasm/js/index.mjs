@@ -55,6 +55,102 @@ export class TermAutomatonHandle {
   }
 }
 
+export class LqaSessionHandle {
+  /**
+   * @param {WuwaTermTextKernel} kernel
+   * @param {number} handle
+   */
+  constructor(kernel, handle) {
+    this._kernel = kernel;
+    this._handle = handle;
+    this._freed = false;
+  }
+
+  _assertLive() {
+    if (this._freed) {
+      throw new WuwaTermKernelError("LqaSessionHandle has been freed");
+    }
+  }
+
+  /** @param {{ includeAnchorRenderings?: boolean }} [options] */
+  scan(options = {}) {
+    this._assertLive();
+    return this._kernel._scanLqaSession(this._handle, options);
+  }
+
+  /**
+   * @param {{ source: string, replacement: string, segment_indices: number[], omit_expected_target?: boolean }} request
+   */
+  plan(request) {
+    this._assertLive();
+    return this._kernel._planLqaSession(this._handle, request);
+  }
+
+  free() {
+    if (!this._freed) {
+      this._kernel._freeTableHandle("wasm_lqa_free", this._handle);
+      this._freed = true;
+    }
+  }
+}
+
+export class FormatsDocumentHandle {
+  /**
+   * @param {WuwaTermTextKernel} kernel
+   * @param {number} handle
+   * @param {object} parsed
+   */
+  constructor(kernel, handle, parsed) {
+    this._kernel = kernel;
+    this._handle = handle;
+    this.parsed = parsed;
+    this._freed = false;
+  }
+
+  _assertLive() {
+    if (this._freed) {
+      throw new WuwaTermKernelError("FormatsDocumentHandle has been freed");
+    }
+  }
+
+  /**
+   * @param {{
+   *   target: string,
+   *   source?: string | null,
+   *   alignments?: Array<{ source: { start: number, end: number, text: string }, target: { start: number, end: number, text: string } | null }> | null,
+   *   bilingual?: boolean,
+   *   bilingual_order?: "target-first" | "source-first",
+   *   include_srt_metrics?: boolean,
+   * }} request
+   */
+  export(request) {
+    this._assertLive();
+    return this._kernel._exportFormatsHandle(this._handle, request);
+  }
+
+  /**
+   * Switch CSV/TSV columns without re-sending the raw document; `parsed` is
+   * updated on success.
+   *
+   * @param {{ columns: { source: number, target?: number | null } }} request
+   */
+  reconfigureCsv(request) {
+    this._assertLive();
+    const result = this._kernel._reconfigureFormatsHandle(this._handle, request);
+    if (result.ok) {
+      this.parsed = result.data;
+    }
+    return result;
+  }
+
+  free() {
+    if (!this._freed) {
+      this._kernel._freeTableHandle("wasm_formats_free", this._handle);
+      this._freed = true;
+    }
+  }
+}
+
 export class WuwaTermTextKernel {
   /**
    * @param {WebAssembly.Instance} instance
@@ -205,6 +301,104 @@ export class WuwaTermTextKernel {
     if (status !== 0) {
       throw new WuwaTermKernelError(this._readResultString());
     }
+  }
+
+  _callHandle(fnName, handle, payload) {
+    const encoded = encoder.encode(JSON.stringify(payload));
+    const ptr = this._exports.wasm_alloc(encoded.length);
+    if (ptr === 0) {
+      throw new WuwaTermKernelError("WASM allocation failed");
+    }
+    try {
+      new Uint8Array(this._memory.buffer, ptr, encoded.length).set(encoded);
+      const status = this._exports[fnName](handle, ptr, encoded.length);
+      const text = this._readResultString();
+      if (status !== 0) {
+        throw new WuwaTermKernelError(text || `${fnName} failed with status ${status}`);
+      }
+      return text ? JSON.parse(text) : null;
+    } finally {
+      this._exports.wasm_dealloc(ptr, encoded.length);
+    }
+  }
+
+  _openHandle(fnName, payload) {
+    const encoded = encoder.encode(JSON.stringify(payload));
+    const ptr = this._exports.wasm_alloc(encoded.length);
+    if (ptr === 0) {
+      throw new WuwaTermKernelError("WASM allocation failed");
+    }
+    try {
+      new Uint8Array(this._memory.buffer, ptr, encoded.length).set(encoded);
+      const handle = this._exports[fnName](ptr, encoded.length);
+      const text = this._readResultString();
+      if (handle === 0) {
+        throw new WuwaTermKernelError(text || `${fnName} failed`);
+      }
+      return { handle, text };
+    } finally {
+      this._exports.wasm_dealloc(ptr, encoded.length);
+    }
+  }
+
+  _freeTableHandle(fnName, handle) {
+    const status = this._exports[fnName](handle);
+    if (status !== 0) {
+      throw new WuwaTermKernelError(this._readResultString());
+    }
+  }
+
+  /**
+   * Parse a snapshot once and keep the analysis for repeated scans/plans.
+   * @param {object} snapshot
+   */
+  openLqaSession(snapshot) {
+    const { handle } = this._openHandle("wasm_lqa_open", snapshot);
+    return new LqaSessionHandle(this, handle);
+  }
+
+  _scanLqaSession(handle, options = {}) {
+    return this._callHandle("wasm_lqa_scan_handle", handle, {
+      include_anchor_renderings: Boolean(options.includeAnchorRenderings),
+    });
+  }
+
+  _planLqaSession(handle, request) {
+    const payload = {
+      source: request.source,
+      replacement: request.replacement,
+      segment_indices: request.segment_indices,
+    };
+    if (request.omit_expected_target !== undefined) {
+      payload.omit_expected_target = Boolean(request.omit_expected_target);
+    }
+    return this._callHandle("wasm_lqa_plan_handle", handle, payload);
+  }
+
+  /**
+   * Parse a structured document once and keep it for repeated exports.
+   * @param {object} request
+   */
+  openFormatsDocument(request) {
+    const { handle, text } = this._openHandle("wasm_formats_open", request);
+    try {
+      const envelope = JSON.parse(text);
+      if (!envelope.ok) {
+        throw new WuwaTermKernelError(envelope.error?.code ?? "wasm_formats_open failed");
+      }
+      return new FormatsDocumentHandle(this, handle, envelope.data);
+    } catch (err) {
+      this._freeTableHandle("wasm_formats_free", handle);
+      throw err;
+    }
+  }
+
+  _exportFormatsHandle(handle, request) {
+    return this._callHandle("wasm_formats_export_handle", handle, request);
+  }
+
+  _reconfigureFormatsHandle(handle, request) {
+    return this._callHandle("wasm_formats_reconfigure_csv_handle", handle, request);
   }
 
   scalarToUtf16(text, scalar) {
