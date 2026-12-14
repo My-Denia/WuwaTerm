@@ -5,10 +5,31 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.27.0 - 2026-12-14
+
 - The document anchor's established-rendering extraction delegates to the
   shared Rust `document-anchor-extract-v1` kernel instead of a second Python
-  implementation, so Core and the WASM client run one copy of the rules.
-- Official Japanese and Korean term surfaces join the dictionary (`localized-terms-v1`). The terms database moves to schema 3 with a side table, `term_localizations`, so the existing `terms` row shape, its indexes and every reader of it stay unchanged; a schema-2 database still serves Chinese/English and only withholds the localized capability. `GET /v1/terms/localized?q=...&source_lang=zh|en|ja|ko[&limit=5]` answers exact cross-language matches with `{zh, en, ja, ko, category}` per match (`null` for a language the source does not localize), and the capability is advertised only when the mounted database actually carries readable localized data. The builder loads Japanese and Korean one language at a time, filtered to the text keys the Chinese/English extraction produced, and cleans rich-text markup with the same `clean_source_text`/`normalize_text` path. `terms_db_revision` is unchanged by localizations; a separate `localized_terms_revision` metadata key covers them. Core's review basis, the companion knowledge binding and personal translation memory stay valid across the schema upgrade; the `.wuwaterm` segment caches of the Web and Windows clients also key on the dictionary `schema_version`, so they re-review once. `verify_db.py` gains `--require-localized-terms` (foreign keys, revision, JA/KO coverage) and `--allow-legacy-schema`, and the runtime updater accepts both table sets (ADR 0027).
+  implementation, so Core and the WASM client run one copy of the rules
+  (#532).
+- Official Japanese and Korean term surfaces join the dictionary (`localized-terms-v1`). The terms database moves to schema 3 with a side table, `term_localizations`, so the existing `terms` row shape, its indexes and every reader of it stay unchanged; a schema-2 database still serves Chinese/English and only withholds the localized capability. `GET /v1/terms/localized?q=...&source_lang=zh|en|ja|ko[&limit=5]` answers exact cross-language matches with `{zh, en, ja, ko, category}` per match (`null` for a language the source does not localize), and the capability is advertised only when the mounted database actually carries readable localized data. The builder loads Japanese and Korean one language at a time, filtered to the text keys the Chinese/English extraction produced, and cleans rich-text markup with the same `clean_source_text`/`normalize_text` path. `terms_db_revision` is unchanged by localizations; a separate `localized_terms_revision` metadata key covers them. Core's review basis, the companion knowledge binding and personal translation memory stay valid across the schema upgrade; the `.wuwaterm` segment caches of the Web and Windows clients also key on the dictionary `schema_version`, so they re-review once. `verify_db.py` gains `--require-localized-terms` (foreign keys, revision, JA/KO coverage) and `--allow-legacy-schema`, and the runtime updater accepts both table sets (ADR 0027, #533).
+
+### Release Preparation
+
+- Bump the package to `0.27.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps Core's recorded
+  published snapshot at `v0.24.0` until the published releases and this one
+  are recorded with their assets and image digests in a follow-up snapshot PR.
+- The terms database moves from schema 2 to schema 3, so this release needs
+  more than a runtime update to serve everything it adds. A
+  `--runtime-only` update (`deploy/vps-update.sh --runtime-only`, with or
+  without `--prebuilt-image`) still accepts the existing schema-2 `terms.db`
+  and keeps Chinese/English working, but `localized-terms-v1` and
+  `GET /v1/terms/localized` need a `terms.db` rebuilt by the `0.27.0` builder
+  and a full data deployment. The knowledge builder contract and
+  `knowledge.db` are unchanged, and the Rust kernel stays at `0.3.0`, so the
+  published native wheel and wasm bundle are built from the same kernel.
+  Client `.wuwaterm` segment caches record the dictionary `schema_version`,
+  so the Web and Windows clients re-review once after the upgrade.
 
 ## 0.26.0 - 2026-12-14
 
