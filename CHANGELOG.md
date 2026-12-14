@@ -5,6 +5,49 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-15
+
+- Records the published Core `v0.25.0`–`v0.27.0`, Web `v0.14.0`–`v0.15.0`,
+  Windows `v0.17.0`–`v0.18.0` and Telegram `v0.13.0` releases with their
+  assets, SHA-256 values, image digests, CI runs and production adoption in
+  `contracts/products.json` and the product docs, archives the displaced
+  records, moves the Web and Windows consumer pins to Web `v0.15.0`
+  (`24b82fba`) and Windows `v0.18.0` (`860147fd`) with
+  `contracts/ci-source-epochs.json` in step, records the terms database
+  schema 3 (`localized-terms-v1`) and manuscript formats v6/v7, and aligns the
+  `deploy/setup.sh` installer defaults (#535).
+- `deploy/setup.sh` installs a `--web-package` archive atomically instead of
+  deleting `state-web/package` before the new bundle is validated: it extracts
+  into a staging directory beside the installed package, runs the bundle,
+  manifest and prefix checks there, and only then swaps it in with a rename,
+  restoring the previous package when the swap fails and keeping it until the
+  Web process answers. A truncated archive or a bundle built for another
+  prefix therefore no longer leaves the host without a working Web package, a
+  `--web-package` archive kept inside the old package directory survives the
+  swap, and `tests/test_setup_script.py` covers the broken, wrong-prefix and
+  successful replacements. `docs/self-hosting.md` and the project rules
+  describe the installed Web package and the standalone Telegram delivery side
+  as they are (#536).
+- The WASM text-kernel bindings gain cached handles on top of the unchanged
+  stateless endpoints: a consistency-review session (`wasm_lqa_open`,
+  `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`, `wasm_lqa_free`) that keeps one
+  parsed snapshot and analysis, and a structured-format document
+  (`wasm_formats_open`, `wasm_formats_export_handle`,
+  `wasm_formats_reconfigure_csv_handle`, `wasm_formats_free`) that keeps one
+  SRT/CSV/TSV/JSON parse. `lqa_scan_v1` accepts an optional
+  `include_anchor_renderings` flag that returns the conflicting display
+  renderings already observed by the scan, and `lqa_plan_v1` accepts
+  `omit_expected_target`. Handle tables are 1-based, generation-tagged (a
+  freed handle stays rejected after its slot is reused), capped at 16 live
+  slots for sessions and documents, and explicitly freed. The pre-existing
+  automaton table keeps its behavior except for a new 64-slot cap in place of
+  unbounded growth. Kernel version stays `0.3.0`: the change is additive and
+  leaves every golden output and PyO3 export identical (#537).
+- `GET /v1/terms/localized` gains an optional `match=exact|candidates`
+  parameter and the `localized-terms-candidates-v1` capability. The default
+  stays the exact answer with its unchanged body; `candidates` adds
+  normalized prefix and substring matches, ordered exact, prefix, contains
+  and deduplicated by meaning, without any schema change (ADR 0028, #538).
 - The shared Rust text kernel gains `subtitle-qa-v1`
   (`formats_srt_qa_v1`, JS `formatsSrtQa`) and `proofsheet-export-v1`
   (`formats_export_proofsheet_v1`, JS `formatsExportProofsheet`) on both PyO3 and
@@ -20,36 +63,26 @@ does not distribute generated game data or generated SQLite databases.
   neutralization. The Rust workspace and the PyO3 wheel move to `0.4.0`, the
   five existing format endpoints keep their signatures and golden outputs, and
   `contracts/structured-formats-v1/qa_cases.json` carries the new vectors for
-  Rust, Node.js and Python.
-- `GET /v1/terms/localized` gains an optional `match=exact|candidates`
-  parameter and the `localized-terms-candidates-v1` capability. The default
-  stays the exact answer with its unchanged body; `candidates` adds
-  normalized prefix and substring matches, ordered exact, prefix, contains
-  and deduplicated by meaning, without any schema change (ADR 0028).
-- The WASM text-kernel bindings gain cached handles on top of the unchanged
-  stateless endpoints: a consistency-review session (`wasm_lqa_open`,
-  `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`, `wasm_lqa_free`) that keeps one
-  parsed snapshot and analysis, and a structured-format document
-  (`wasm_formats_open`, `wasm_formats_export_handle`,
-  `wasm_formats_reconfigure_csv_handle`, `wasm_formats_free`) that keeps one
-  SRT/CSV/TSV/JSON parse. `lqa_scan_v1` accepts an optional
-  `include_anchor_renderings` flag that returns the conflicting display
-  renderings already observed by the scan, and `lqa_plan_v1` accepts
-  `omit_expected_target`. Handle tables are 1-based, generation-tagged (a
-  freed handle stays rejected after its slot is reused), capped at 16 live
-  slots for sessions and documents, and explicitly freed. The pre-existing
-  automaton table keeps its behavior except for a new 64-slot cap in place of
-  unbounded growth. Kernel version stays `0.3.0`: the change is additive and
-  leaves every golden output and PyO3 export identical.
-- Records the published Core `v0.25.0`–`v0.27.0`, Web `v0.14.0`–`v0.15.0`,
-  Windows `v0.17.0`–`v0.18.0` and Telegram `v0.13.0` releases with their
-  assets, SHA-256 values, image digests, CI runs and production adoption in
-  `contracts/products.json` and the product docs, archives the displaced
-  records, moves the Web and Windows consumer pins to Web `v0.15.0`
-  (`24b82fba`) and Windows `v0.18.0` (`860147fd`) with
-  `contracts/ci-source-epochs.json` in step, records the terms database
-  schema 3 (`localized-terms-v1`) and manuscript formats v6/v7, and aligns the
-  `deploy/setup.sh` installer defaults.
+  Rust, Node.js and Python (#539).
+
+### Release Preparation
+
+- Bump the package to `0.28.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps the snapshot it
+  records now (Core `v0.27.0`, Web `v0.15.0`, Windows `v0.18.0`) until this
+  release and the Web and Windows releases published after it are recorded
+  with their assets, image digests and consumer pins in a follow-up snapshot
+  PR.
+- Upgrading from `v0.27.0` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`): the terms database stays at schema 3, the pinned game
+  data and the knowledge builder contract are unchanged, and this release's
+  work is additive — the `subtitle-qa-v1` and `proofsheet-export-v1` kernel
+  endpoints, cached WASM handles, the `localized-terms-candidates-v1`
+  `match=candidates` answer and the atomic Web package install — so both
+  databases carry over. The Rust workspace and the PyO3 wheel move from
+  `0.3.0` to `0.4.0`, so this release publishes the wasm bundle and the
+  `cp311-abi3` native wheel built from kernel `0.4.0`.
 
 ## 0.27.0 - 2026-12-14
 
