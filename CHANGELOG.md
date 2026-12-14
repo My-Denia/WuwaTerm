@@ -21,6 +21,11 @@ does not distribute generated game data or generated SQLite databases.
   five existing format endpoints keep their signatures and golden outputs, and
   `contracts/structured-formats-v1/qa_cases.json` carries the new vectors for
   Rust, Node.js and Python.
+- `GET /v1/terms/localized` gains an optional `match=exact|candidates`
+  parameter and the `localized-terms-candidates-v1` capability. The default
+  stays the exact answer with its unchanged body; `candidates` adds
+  normalized prefix and substring matches, ordered exact, prefix, contains
+  and deduplicated by meaning, without any schema change (ADR 0028).
 - The WASM text-kernel bindings gain cached handles on top of the unchanged
   stateless endpoints: a consistency-review session (`wasm_lqa_open`,
   `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`, `wasm_lqa_free`) that keeps one

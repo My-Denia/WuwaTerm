@@ -84,6 +84,7 @@ from wuwaterm.application import (
     EstablishedRendering,
     project_knowledge_query_result,
     KnowledgeDecisionReason,
+    LocalizedMatchKind,
     LocalizedSourceLang,
     MemoryReference,
     Precedent,
@@ -442,6 +443,45 @@ class LocalizedTermsResponseBody(BaseModel):
     request_id: str
 
 
+class LocalizedTermCandidateMatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    zh: str = Field(description="Official Chinese surface.")
+    en: str = Field(description="Official English surface.")
+    ja: str | None = Field(
+        description="Official Japanese surface, or null when the source does not localize this term."
+    )
+    ko: str | None = Field(
+        description="Official Korean surface, or null when the source does not localize this term."
+    )
+    category: str = Field(description="Dictionary category of the matched term.")
+    match_kind: LocalizedMatchKind = Field(
+        description=(
+            "Tier that produced this candidate, strongest first: `exact` for a "
+            "normalized equality, `prefix` for a normalized prefix match, "
+            "`contains` for a normalized substring match."
+        )
+    )
+
+
+class LocalizedTermCandidatesResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(description="The query after surrounding whitespace was stripped.")
+    source_lang: LocalizedSourceLang = Field(
+        description=(
+            "Language the query was matched in, exactly as the caller stated it "
+            "(`zh`, `en`, `ja` or `ko`). The script of the query never decides this."
+        )
+    )
+    matches: list[LocalizedTermCandidateMatchBody] = Field(
+        description=(
+            "Distinct meanings ordered exact, then prefix, then contains (each "
+            "non-exact tier by source surface length and stable dictionary "
+            "order), at most `limit`. Empty when nothing matches."
+        )
+    )
+    request_id: str
+
+
 class TermsResponseBody(BaseModel):
     query: str
     matches: list[TermMatchBody]
@@ -701,6 +741,7 @@ CapabilityName = Literal[
     "dictionary-identity-v1",
     "hybrid-rag-v1",
     "knowledge-retrieval-v1",
+    "localized-terms-candidates-v1",
     "localized-terms-v1",
     "long-doc-ledger-v1",
     "long-text-translation-v1",
