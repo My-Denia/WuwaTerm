@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from wuwaterm import (
     cjk_span,
+    document_anchor,
     lookup,
     native_kernel,
     review,
@@ -46,6 +48,7 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         lambda: cjk_span.crosses_cjk_word_boundary("回声骸骨", 1, 3),
         lambda: term_matching.TermSpanMatcher.build((("声骸", ("声骸", "Echo")),)),
         lambda: review._ReviewIndex.build(()),
+        lambda: document_anchor.extract_established_renderings("心", "Heart"),
     ):
         with pytest.raises(RuntimeError, match="wuwaterm-text-kernel"):
             call()
@@ -62,6 +65,69 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     )
     assert segmentation.alignments_leave_gaps("甲。", "A.", None) is False
     native_kernel.reset_native_kernel_cache()
+
+
+def test_anchor_harvest_bridge_sends_one_segment_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[dict[str, object]] = []
+
+    class FakeKernel:
+        @staticmethod
+        def anchor_extract_v1_json(request_json: str) -> str:
+            requests.append(json.loads(request_json))
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": [
+                        {
+                            "headings": [[2, "配队思路"]],
+                            "renderings": [["心", "Hsin"], ["洛宁", "Loning"]],
+                            "bounded": [["心", "Hsin"]],
+                        }
+                    ],
+                }
+            )
+
+    monkeypatch.setattr(native_kernel, "_native_module_cache", FakeKernel())
+    assert native_kernel.harvest_established_renderings(
+        "心：来了。",
+        "Heart: here.",
+        official_pairs=(("心", "Hsin"),),
+        already_established=(("洛宁", "Loning"),),
+    ) == (("心", "Hsin"), ("洛宁", "Loning"))
+    assert requests == [
+        {
+            "segments": [
+                {
+                    "source_text": "心：来了。",
+                    "target_text": "Heart: here.",
+                    "official_pairs": [["心", "Hsin"]],
+                    "already_established": [["洛宁", "Loning"]],
+                }
+            ]
+        }
+    ]
+
+    def limit_kernel(code: str) -> object:
+        class LimitKernel:
+            @staticmethod
+            def anchor_extract_v1_json(request_json: str) -> str:
+                return json.dumps({"ok": False, "error": {"code": code}})
+
+        return LimitKernel()
+
+    # Both the inner harvest bound and the outer 8 MiB request bound degrade to
+    # "nothing established" instead of failing the translation around them.
+    for code in ("anchor_limit", "request_limit"):
+        monkeypatch.setattr(native_kernel, "_native_module_cache", limit_kernel(code))
+        assert native_kernel.harvest_established_renderings("心", "Heart") is None
+    # Any other kernel rejection is a bug in the request, never swallowed.
+    monkeypatch.setattr(
+        native_kernel, "_native_module_cache", limit_kernel("invalid_request")
+    )
+    with pytest.raises(RuntimeError, match="invalid_request"):
+        native_kernel.harvest_established_renderings("心", "Heart")
 
 
 def test_native_coordinates_limit_validation_and_gap_pairing() -> None:
