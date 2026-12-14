@@ -100,10 +100,12 @@ Full validation runs on CI.
   belong to standalone `My-Denia/WuwaTerm-Telegram`).
 - Do not assume a large Telegram channel fails translation because of rate
   limits; inspect silent skip, capacity, and budget-exhaustion paths (channel
-  LLM admission can skip posts on `llm_budget` / `queue_full`). Idle bot+api use
-  about 61 MiB (measured 2026-08-21, closed no-change).
-- Owner-private web UI (maintained in `My-Denia/WuwaTerm-Web`) is
-  intentionally simple; do not over-invest in visual redesign.
+  LLM admission can skip posts on `llm_budget` / `queue_full`). The standalone
+  `My-Denia/WuwaTerm-Telegram` owns the delivery side: capacity and transient
+  failures go to its bounded recovery queue, and unknown deliveries stay
+  owner-visible through `/status` instead of being silently dropped.
+- The Web workbench (maintained in `My-Denia/WuwaTerm-Web`) is intentionally
+  simple; do not over-invest in visual redesign.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review

@@ -305,7 +305,9 @@ verifies it against the sums, extracts it, and runs the bundle's
 both record the path prefix the package was built for; a package built for
 another prefix is refused instead of started. `--web-package` accepts an
 extracted directory (with `manifest-{root|prefix}.json`, or just
-`bundle/start.mjs`) or a `.tar.gz`/`.tgz` archive.
+`bundle/start.mjs`) or a `.tar.gz`/`.tgz` archive. An archive is unpacked and
+verified beside the installed package first, so a bad archive or a bundle
+built for another prefix leaves the working `state-web/package` untouched.
 
 `--web-origin https://wuwaterm.example` is the external HTTPS origin the
 reverse proxy serves, without the prefix. The Web process issues a `Secure`
