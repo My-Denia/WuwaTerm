@@ -12,9 +12,18 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.24.0` (changes and
-  upgrade guidance in the `## 0.24.0` section of `CHANGELOG.md`), which
-  retires the prototype kernel directory and `prefer_native`, shares
+  published tag. The latest published Core release is `v0.27.0` (changes and
+  upgrade guidance in the `## 0.27.0` section of `CHANGELOG.md`): it adds
+  official Japanese/Korean term surfaces and moves `terms.db` to schema 3,
+  delegates established-rendering extraction to the shared Rust kernel, and
+  needs a full data deployment for `localized-terms-v1` while a runtime-only
+  update still serves Chinese/English. Before it is `v0.26.0`, which adds the
+  lossless structured-formats engine and shared anchor/LQA kernel endpoints;
+  upgrading from `v0.25.0` needs only a runtime update. Before it is `v0.25.0`,
+  which records the four-product snapshot and advances the pins, refuses a
+  stale `knowledge.db` builder identity, and extends anchors, metrics and
+  post-verify repair; upgrading from `v0.24.0` needs only a runtime update.
+  Before it is `v0.24.0`, which retires the prototype kernel directory and `prefer_native`, shares
   lock-repair execution and the knowledge result projection, adds
   `user-memory-context-v1` and a download-progress callback, retires the
   bundled-client CI layer, adopts the G4 translation policy by default, and

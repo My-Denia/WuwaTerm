@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Records the published Core `v0.25.0`–`v0.27.0`, Web `v0.14.0`–`v0.15.0`,
+  Windows `v0.17.0`–`v0.18.0` and Telegram `v0.13.0` releases with their
+  assets, SHA-256 values, image digests, CI runs and production adoption in
+  `contracts/products.json` and the product docs, archives the displaced
+  records, moves the Web and Windows consumer pins to Web `v0.15.0`
+  (`24b82fba`) and Windows `v0.18.0` (`860147fd`) with
+  `contracts/ci-source-epochs.json` in step, records the terms database
+  schema 3 (`localized-terms-v1`) and manuscript formats v6/v7, and aligns the
+  `deploy/setup.sh` installer defaults.
+
 ## 0.27.0 - 2026-12-14
 
 - The document anchor's established-rendering extraction delegates to the
