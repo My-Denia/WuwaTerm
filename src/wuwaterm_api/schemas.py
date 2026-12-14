@@ -885,6 +885,18 @@ class DocumentAnchorEntityProfileBody(BaseModel):
                 )
         if not self.name.strip():
             raise ValueError("entity_profiles name must not be blank")
+        # These fields are compared, deduplicated and rendered verbatim, so
+        # surrounding whitespace makes two cards that look the same in a
+        # manuscript two different people. Rejecting it here keeps the same
+        # rule `EntityProfile` enforces, instead of letting the route raise a
+        # 500 on a body the wire accepted.
+        for field_name in ("name", "rendering", "address"):
+            value = getattr(self, field_name)
+            if value != value.strip():
+                raise ValueError(
+                    f"entity_profiles {field_name} must not have leading or trailing "
+                    "whitespace"
+                )
         return self
 
 
@@ -967,8 +979,6 @@ class DocumentAnchorBody(BaseModel):
             self.section_heading,
             *self.section_path,
             *self.active_entities,
-            *(item.rendering for item in self.entity_profiles),
-            *(item.address for item in self.entity_profiles),
         ):
             if _has_isolated_surrogate(value) or _has_control_nul(value):
                 raise ValueError("document_anchor contains an isolated surrogate or NUL")

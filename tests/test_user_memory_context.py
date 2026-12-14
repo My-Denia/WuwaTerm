@@ -644,6 +644,30 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
         pytest.param(
             {
                 "document_anchor": {
+                    "entity_profiles": [{"name": " 锁暝", "rendering": "Suoming"}],
+                }
+            },
+            id="entity-profile-untrimmed-name",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "entity_profiles": [{"name": "锁暝", "rendering": " "}],
+                }
+            },
+            id="entity-profile-blank-rendering",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
+                    "entity_profiles": [{"name": "锁暝", "address": "师兄 "}],
+                }
+            },
+            id="entity-profile-untrimmed-address",
+        ),
+        pytest.param(
+            {
+                "document_anchor": {
                     "topic": "a" * 120,
                     "section_heading": "b" * 120,
                     "active_entities": ["c" * 60],

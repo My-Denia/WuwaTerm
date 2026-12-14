@@ -14,11 +14,16 @@ import pytest
 from tests._product_test_helpers import make_terms_db
 from wuwaterm.application import ContextBefore, Precedent, TranslationContext
 from wuwaterm.document_anchor import (
+    MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES,
+    MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_SCALARS,
     DocumentAnchor,
+    EntityProfile,
     EstablishedRendering,
+    SectionPathTracker,
     bounded_anchor_fields,
+    bounded_anchor_parts,
     build_document_anchor,
     extract_document_anchor,
     extract_established_renderings,
@@ -452,6 +457,116 @@ def test_anchor_renderings_prompt_states_their_low_authority():
         _plan("洛宁来了。", context=TranslationContext(document_anchor=DocumentAnchor(topic="潮汐之下")))
     )
     assert note not in topic_only
+
+    # A rendering a translator confirmed must not be prefaced with the
+    # "weakest reference / first-pass guess" wording this note exists for.
+    confirmed = DocumentAnchor(
+        established_renderings=(EstablishedRendering("锁暝", "Suoming", "human"),)
+    )
+    confirmed_prompt = _prompt(
+        _plan("锁暝来了。", context=TranslationContext(document_anchor=confirmed))
+    )
+    assert note not in confirmed_prompt
+    assert "Confirmed manuscript renderings" in confirmed_prompt
+    assert "first-pass" not in confirmed_prompt
+
+
+def test_entity_profiles_yield_a_colliding_rendering_but_keep_the_person():
+    lock = ("__WUWA_TERM_0000000000000001_0000__", "共鸣回路", "Forte Circuit")
+
+    def prompt(anchor: DocumentAnchor) -> str:
+        return _prompt(
+            _plan(
+                "Forte Circuit",
+                to_chinese=True,
+                locked_text="__WUWA_TERM_0000000000000001_0000__",
+                locks=(lock,),
+                context=TranslationContext(document_anchor=anchor),
+            )
+        )
+
+    # The official pair owns the surface, so the card loses its rendering...
+    kept = prompt(
+        DocumentAnchor(
+            entity_profiles=(
+                EntityProfile("Forte Circuit", "强音回路", "it", "核心机制"),
+            )
+        )
+    )
+    assert "强音回路" not in kept
+    assert '"pronoun": "it"' in kept
+    assert "核心机制" in kept
+
+    # ...and a card with nothing left but a name is not rendered at all.
+    dropped = prompt(
+        DocumentAnchor(
+            entity_profiles=(EntityProfile("Forte Circuit", "强音回路"),),
+        )
+    )
+    assert "Character profiles" not in dropped
+    assert "entity_profiles" not in dropped
+
+
+def test_section_path_tracker_closes_a_sibling_subtree():
+    tracker = SectionPathTracker()
+    tracker.feed("## Part 1")
+    assert tracker.path == ("Part 1",)
+    tracker.feed("### Sub 1")
+    assert tracker.path == ("Part 1", "Sub 1")
+    # A heading at the parent's depth ends the previous subtree: Sub 1 is a
+    # sibling's child, never Part 2's parent.
+    tracker.feed("## Part 2")
+    assert tracker.path == ("Part 2",)
+
+    nested = SectionPathTracker()
+    nested.feed("# Ch1")
+    nested.feed("### Note A")
+    assert nested.path == ("Ch1", "Note A")
+    nested.feed("### Note B")
+    assert nested.path == ("Ch1", "Note B")
+
+    # Deeper levels are kept in the stack but the shown breadcrumb stays three.
+    deep = SectionPathTracker()
+    for level in range(1, 7):
+        deep.feed("#" * level + f" L{level}")
+    assert len(deep.path) == 3
+    assert deep.path == ("L4", "L5", "L6")
+
+
+def test_section_path_replaces_heading_and_never_widens_the_base_budget():
+    # A heading, a breadcrumb and a topic at their caps together exceed the
+    # 280-scalar base budget, which a caller must never be able to trigger by
+    # sending legal values: the breadcrumb replaces the heading.
+    anchor = build_document_anchor(
+        topic="标" * 120,
+        section_heading="题" * 120,
+        section_path=("章" * 60, "节" * 60),
+        active_entities=("今汐",),
+    )
+    topic, heading, entities, _renderings, path, _profiles = bounded_anchor_parts(
+        anchor
+    )
+    assert heading == ""
+    assert path == ("章" * 60, "节" * 60)
+    assert entities == ("今汐",)
+    assert anchor.base_scalar_count <= MAX_DOCUMENT_ANCHOR_BASE_SCALARS
+    assert "section_heading" not in anchor.as_prompt_dict()
+    assert anchor.as_prompt_dict()["section_path"] == ["章" * 60, "节" * 60]
+
+
+def test_established_renderings_cap_keeps_a_late_human_pair():
+    auto = [
+        EstablishedRendering(f"源{i}", f"Tgt{i}", "auto")
+        for i in range(MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS)
+    ]
+    human = EstablishedRendering("锁暝", "Suoming", "human")
+    anchor = build_document_anchor(established_renderings=(*auto, human))
+    kept = anchor.established_renderings
+    assert len(kept) == MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
+    # The human-confirmed pair arrives last but still wins a slot, and it is
+    # first because the prompt renders authority before position.
+    assert kept[0] == human
+    assert len([item for item in kept if item.authority == "human"]) == 1
 
 
 def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):

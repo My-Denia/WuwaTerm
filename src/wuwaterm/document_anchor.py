@@ -507,6 +507,9 @@ class DocumentAnchor:
             "active_entities": list(self.active_entities),
         }
         if self.section_path:
+            # The leaf of the breadcrumb is the heading itself; carrying both
+            # would spend the base budget twice on one place in the document.
+            payload.pop("section_heading")
             payload["section_path"] = list(self.section_path)
         if self.established_renderings:
             payload["established_renderings"] = [
@@ -550,6 +553,11 @@ def bounded_anchor_parts(
         MAX_DOCUMENT_ANCHOR_HEADING_SCALARS,
     )
     path = _bounded_path(getattr(anchor, "section_path", ()))
+    # A breadcrumb replaces the heading it ends with, exactly as the render path
+    # treats it. Keeping both would charge the base budget twice for one place
+    # and could push a legal anchor over the cap.
+    if path:
+        heading = ""
     raw_entities = getattr(anchor, "active_entities", ())
     entities: list[str] = []
     used = len(topic) + len(heading) + sum(len(level) for level in path)
@@ -645,6 +653,17 @@ def _bounded_renderings(
             and existing.authority != RENDERING_AUTHORITY_HUMAN
         ):
             merged[key] = EstablishedRendering(source, target, authority)
+    # A human decision outranks an auto harvest for the slots, so the order the
+    # cap is applied in is authority first, original position second (stable).
+    # Without this, twelve auto pairs arriving first would squeeze out a human
+    # pair that came later in the same list.
+    order.sort(
+        key=lambda key: (
+            0
+            if merged[key].authority == RENDERING_AUTHORITY_HUMAN
+            else 1
+        )
+    )
     renderings: list[EstablishedRendering] = []
     for key in order:
         if len(renderings) >= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS:
@@ -1123,13 +1142,15 @@ class SectionPathTracker:
     ``ANCHOR_SEGMENT_WINDOW`` work bound while still knowing chapter names that
     fell out of that window.
 
-    Levels are Markdown heading depths 1..3; a deeper heading rewrites the
-    deepest level instead of widening the breadcrumb. Deterministic, pure, no
-    clock and no I/O.
+    The stack keeps each heading's real Markdown depth, so a sibling closes the
+    subtree above it: ``## Part 1``, ``### Sub 1``, ``## Part 2`` leaves
+    ``Part 2`` alone rather than keeping ``Part 1`` as its parent. Only the
+    breadcrumb that is shown is cut to ``MAX_DOCUMENT_ANCHOR_PATH_LEVELS``.
+    Deterministic, pure, no clock and no I/O.
     """
 
     def __init__(self) -> None:
-        self._levels: list[str] = []
+        self._levels: list[tuple[int, str]] = []
 
     def feed(self, segment: str) -> tuple[str, ...]:
         """Read one finished segment and return the breadcrumb it leaves."""
@@ -1142,14 +1163,19 @@ class SectionPathTracker:
             title = match.group(2).strip()
             if not title:
                 continue
-            depth = min(len(match.group(1)), MAX_DOCUMENT_ANCHOR_PATH_LEVELS)
-            self._levels = self._levels[: depth - 1] + [title]
+            depth = len(match.group(1))
+            # Close every heading at this depth or deeper: they are the
+            # previous sibling's subtree, not this heading's parents.
+            while self._levels and self._levels[-1][0] >= depth:
+                self._levels.pop()
+            self._levels.append((depth, title))
         return self.path
 
     @property
     def path(self) -> tuple[str, ...]:
         """The bounded breadcrumb as it stands now."""
-        return _bounded_path(self._levels)
+        titles = [title for _depth, title in self._levels]
+        return _bounded_path(titles[-MAX_DOCUMENT_ANCHOR_PATH_LEVELS:])
 
 
 def extract_document_anchor(

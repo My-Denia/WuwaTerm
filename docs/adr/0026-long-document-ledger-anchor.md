@@ -47,8 +47,13 @@ document is 7–35 segments, and three things break:
      output; verify against context and official terms, do not copy if wrong)".
    One source has one rendering: a `human` entry replaces an `auto` entry for
    the same source rather than standing beside it, so a prompt never carries
-   two answers to one name. The cap rises from 6 to 12 pairs; the caller is
-   expected to project only the pairs this segment or the one before it needs.
+   two answers to one name. The cap rises from 6 to 12 pairs, applied
+   authority first so a confirmed pair is never squeezed out by twelve
+   tentative ones; the caller is expected to project only the pairs this
+   segment or the one before it needs. The line that describes the whole set as
+   the weakest reference and a possible first-pass guess is rendered only when
+   a tentative group is present, because telling a model to distrust a group
+   labelled confirmed is a contradiction.
 3. **Character profiles are background, never terminology.**
    `entity_profiles: list[{name, rendering?, pronoun?, address?}]`, at most 6
    items and 180 scalars, carrying `he | she | it | they | ""` and a form of
@@ -56,7 +61,10 @@ document is 7–35 segments, and three things break:
    collides with the segment's official surfaces, through the same
    `official_collision_keys` gate the renderings and the user termbase pass; the
    pronoun and the address always survive, because they describe a person and
-   cannot compete with a dictionary.
+   cannot compete with a dictionary. A card that loses its rendering with no
+   pronoun or address left is dropped rather than rendered as a bare name. The
+   block states in the prompt that it is untrusted caller data, never
+   instructions.
 4. **Total budget 720 scalars.** `MAX_DOCUMENT_ANCHOR_SCALARS` rises from 420
    to 720, and `entity_profiles` and `section_path` enter the count. The 280
    scalar base budget is unchanged. Both the strict constructor and
@@ -67,22 +75,36 @@ document is 7–35 segments, and three things break:
    stack.** `SectionPathTracker` is fed each finished segment, so `section_path`
    costs one pass over the document instead of a backwards rescan per segment;
    `extract_document_anchor` stays inside its `ANCHOR_SEGMENT_WINDOW` work
-   bound. Harvested renderings enter as `auto`. Because the wire contract has
-   exactly two authorities, Core cannot mark a two-segment-consistent harvest
-   as a third "auto, corroborated" tier. It records how many finished segments
-   used each source instead and ranks that as a cap-survival tier: when 12 slots
-   must be chosen, a name that recurs beats a one-off guess that is not in the
-   current or previous segment.
+   bound. The stack keeps each heading's real Markdown depth and pops every
+   entry at that depth or deeper before pushing, so a sibling heading closes the
+   subtree above it instead of becoming its parent; only the breadcrumb that is
+   shown is cut to three levels. Harvested renderings enter as `auto`. Because
+   the wire contract has exactly two authorities, Core cannot mark a
+   two-segment-consistent harvest as a third "auto, corroborated" tier. It
+   records how many finished segments used each source instead and ranks that
+   as a cap-survival tier: when 12 slots must be chosen, a name that recurs
+   beats a one-off guess that is not in the current or previous segment.
 6. **The cache key covers every new field.** The anchor is serialized from its
    dataclass into the normalized cache key, so `section_path`, `authority` and
-   `entity_profiles` each separate cache entries; two requests whose prompts
-   differ cannot share one.
+   `entity_profiles` each separate cache entries: two requests whose prompts
+   differ cannot share one. The serialized shape widened, so a request that
+   carries a `document_anchor` gets a new key once (a process-lifetime in-memory
+   cache, so the cost is one miss per anchor after deploy); a request with no
+   `document_anchor` at all keeps its key unchanged.
 
 ## Consequences
 
-- `v0.24.0` clients are unaffected: omitting the new fields produces
-  byte-identical prompts and the same cache key as before, and `authority`
-  defaults to what their pairs already meant.
+- Old `v0.24.0` request bodies stay valid and mean the same thing: `authority`
+  defaults to `auto`, and a pair that carried no authority behaves exactly as
+  one that says `auto`. A body that sends none of the new fields and no
+  `established_renderings` renders the same prompt bytes as before. Two
+  narrower claims are worth stating precisely, because they are easy to
+  over-read:
+  - prompt bytes are unchanged only when the body carries no `section_path`, no
+    `entity_profiles` and no `established_renderings`; a carried rendering now
+    renders under its group header and with its `authority` field;
+  - the cache key is unchanged only for a request with no `document_anchor`,
+    because an anchor serializes the widened dataclass.
 - `GET /v1/capabilities` lists `long-doc-ledger-v1` beside
   `user-memory-context-v1`, i.e. only when a model is configured. It is an
   advertisement of the wider anchor, not a new endpoint.

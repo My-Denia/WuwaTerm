@@ -10,7 +10,8 @@ does not distribute generated game data or generated SQLite databases.
   same 280-scalar base budget, and the long-text pipeline maintains it from one
   heading stack fed as segments finish, so a chapter name survives long after
   `ANCHOR_SEGMENT_WINDOW` has moved past it. A request that sends no breadcrumb
-  keeps the previous bytes and the previous cache key. See
+  renders the previous prompt bytes; a request that carries no `document_anchor`
+  at all keeps its previous cache key too. See
   [ADR 0026](docs/adr/0026-long-document-ledger-anchor.md).
 
 - Established renderings now say who stands behind them. Each pair carries an
@@ -20,15 +21,18 @@ does not distribute generated game data or generated SQLite databases.
   confirmed renderings are followed unless the meaning differs, tentative ones
   are to be verified against context and official terms. One source has one
   rendering -- a `human` entry replaces an `auto` entry instead of standing
-  beside it -- and the anchor cap rises from 6 to 12 pairs.
+  beside it -- and the anchor cap rises from 6 to 12 pairs. Old `v0.24.0` request
+  bodies remain valid and keep their meaning: a pair with no authority is
+  `auto`. A prompt that carries no renderings is byte-identical to before.
 
 - The anchor can carry character profiles: at most 6 entries of `name`,
   `rendering`, `pronoun` (`he`/`she`/`it`/`they`/unstated) and a form of address,
   at most 180 scalars between them, so a person keeps their pronoun and their
   register across chapters. A profile's rendering is stripped when it collides
   with the segment's official surfaces, through the same gate established
-  renderings and user termbase entries pass; the pronoun and the address stay.
-  The total anchor budget rises from 420 to 720 scalars, the base budget is
+  renderings and user termbase entries pass; the pronoun and the address stay,
+  and a card left with nothing but a name is dropped instead of rendered. The
+  total anchor budget rises from 420 to 720 scalars, the base budget is
   unchanged, and the normalized cache key covers every new field.
 
 - `GET /v1/capabilities` lists `long-doc-ledger-v1` when a model is configured,
