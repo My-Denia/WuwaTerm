@@ -1063,6 +1063,229 @@ def test_valid_web_archive_replaces_the_installed_package(install_root):
     assert list((install_root / "state-web").glob(".package-*")) == []
 
 
+def test_web_reinstall_updates_origin_and_prefix_and_keeps_credentials(install_root):
+    write_env(install_root)
+    root_package = write_web_package(install_root / "web-root-pkg", "manifest-root.json", WEB_ROOT_MANIFEST)
+    root_archive = web_archive(install_root, root_package, "root.tar.gz")
+    first = run_setup(
+        install_root, "--with-web", "--web-package", str(root_archive),
+        "--web-origin", "https://old.example",
+    )
+    assert first.returncode == 0, first.stderr
+    state = install_root / "state-web"
+    env_path = state / "web.env"
+    before = env_path.read_text(encoding="utf-8")
+    assert "WUWATERM_WEB_ORIGIN=https://old.example\n" in before
+    assert "WUWATERM_WEB_BASE_PATH=\n" in before
+    # Web auth credentials and operator settings added after the first install
+    # must survive a later origin/prefix change byte for byte.
+    before += (
+        "# operator settings\n"
+        "WUWATERM_WEB_AUTH_SECRET=existing-auth-secret-value\n"
+        "WUWATERM_WEB_PASSWORD_HASH=$2b$12$existing-hash-value\n"
+        "WUWATERM_OPERATOR_SETTING=keep-me\n"
+    )
+    env_path.write_text(before, encoding="utf-8")
+    env_path.chmod(0o640)
+    old_values = web_env_values(install_root)
+    old_device = (state / "device.token").read_text(encoding="utf-8")
+
+    # A root package cannot satisfy the /private prefix, and the refusal must
+    # happen before web.env or the installed package changes.
+    mismatch = run_setup(
+        install_root, "--with-web", "--web-package", str(root_archive),
+        "--web-prefix", "/private", "--web-origin", "https://new.example",
+    )
+    assert mismatch.returncode == 1 and "built for base path" in mismatch.stderr
+    assert env_path.read_text(encoding="utf-8") == before
+    assert mode_of(env_path) == 0o640
+
+    prefix_package = write_web_package(install_root / "web-prefix-pkg", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
+    prefix_archive = web_archive(install_root, prefix_package, "prefix.tar.gz")
+    second = run_setup(
+        install_root, "--with-web", "--web-package", str(prefix_archive),
+        "--web-prefix", "/private", "--web-origin", "https://new.example",
+    )
+    assert second.returncode == 0, second.stderr
+    assert mode_of(env_path) == 0o640
+    expected_prefix = before.replace(
+        "WUWATERM_WEB_ORIGIN=https://old.example\n",
+        "WUWATERM_WEB_ORIGIN=https://new.example\n",
+    ).replace(
+        "WUWATERM_WEB_BASE_PATH=\n",
+        "WUWATERM_WEB_BASE_PATH=/private\n",
+    )
+    assert env_path.read_text(encoding="utf-8") == expected_prefix
+    values = web_env_values(install_root)
+    assert values["WUWATERM_WEB_EDGE_SECRET"] == old_values["WUWATERM_WEB_EDGE_SECRET"]
+    assert values["WUWATERM_SITE_DEVICE_TOKEN"] == old_values["WUWATERM_SITE_DEVICE_TOKEN"]
+    assert values["WUWATERM_WEB_AUTH_SECRET"] == "existing-auth-secret-value"
+    assert values["WUWATERM_WEB_PASSWORD_HASH"] == "$2b$12$existing-hash-value"
+    assert values["WUWATERM_OPERATOR_SETTING"] == "keep-me"
+    assert (state / "device.token").read_text(encoding="utf-8") == old_device
+    assert list(state.glob("web.env.*")) == []
+    assert list(state.glob(".package-*")) == []
+    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert "http://127.0.0.1:3000/private/" in curl_log
+    assert "http://127.0.0.1:3000/private/api/pool" in curl_log
+
+    # Re-running without --web-prefix inherits /private from web.env and keeps
+    # the installed prefix package, so an origin-only change stays prefixed.
+    (install_root / "curl.log").unlink()
+    origin_only = run_setup(
+        install_root, "--with-web", "--web-origin", "https://origin.example",
+    )
+    assert origin_only.returncode == 0, origin_only.stderr
+    origin_expected = expected_prefix.replace(
+        "WUWATERM_WEB_ORIGIN=https://new.example\n",
+        "WUWATERM_WEB_ORIGIN=https://origin.example\n",
+    )
+    assert env_path.read_text(encoding="utf-8") == origin_expected
+    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
+    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert "http://127.0.0.1:3000/private/" in curl_log
+    assert "http://127.0.0.1:3000/private/api/pool" in curl_log
+
+    # Switching back from /private to the root path requires an explicit
+    # --web-prefix / (or "") with a matching root package.
+    third = run_setup(
+        install_root, "--with-web", "--web-package", str(root_archive),
+        "--web-prefix", "/", "--web-origin", "https://final.example",
+    )
+    assert third.returncode == 0, third.stderr
+    final_expected = origin_expected.replace(
+        "WUWATERM_WEB_ORIGIN=https://origin.example\n",
+        "WUWATERM_WEB_ORIGIN=https://final.example\n",
+    ).replace(
+        "WUWATERM_WEB_BASE_PATH=/private\n",
+        "WUWATERM_WEB_BASE_PATH=\n",
+    )
+    assert env_path.read_text(encoding="utf-8") == final_expected
+    assert mode_of(env_path) == 0o640
+    final_values = web_env_values(install_root)
+    assert final_values["WUWATERM_WEB_EDGE_SECRET"] == old_values["WUWATERM_WEB_EDGE_SECRET"]
+    assert final_values["WUWATERM_WEB_AUTH_SECRET"] == "existing-auth-secret-value"
+    assert list(state.glob(".package-*")) == []
+
+    # The empty-string spelling also clears the prefix explicitly.
+    fourth = run_setup(
+        install_root, "--with-web", "--web-package", str(prefix_archive),
+        "--web-prefix", "/private", "--web-origin", "https://final.example",
+    )
+    assert fourth.returncode == 0, fourth.stderr
+    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
+    fifth = run_setup(
+        install_root, "--with-web", "--web-package", str(root_archive),
+        "--web-prefix", "", "--web-origin", "https://final.example",
+    )
+    assert fifth.returncode == 0, fifth.stderr
+    assert env_path.read_text(encoding="utf-8") == final_expected
+    assert mode_of(env_path) == 0o640
+    assert list(state.glob(".package-*")) == []
+
+
+def test_symlinked_web_env_is_refused_without_rewriting(install_root):
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    state = install_root / "state-web"
+    state.mkdir()
+    real_env = install_root / "real-web.env"
+    original = (
+        "WUWATERM_RUNTIME_MODE=selfhost\n"
+        "WUWATERM_WEB_ORIGIN=https://old.example\n"
+        f"WUWATERM_WEB_EDGE_SECRET={'b' * 64}\n"
+        "WUWATERM_WEB_BASE_PATH=\n"
+    )
+    real_env.write_text(original, encoding="utf-8")
+    real_env.chmod(0o600)
+    (state / "web.env").symlink_to(real_env)
+
+    result = run_setup(
+        install_root, "--with-web", "--web-package", str(package),
+        "--web-origin", "https://new.example",
+    )
+
+    assert result.returncode == 1 and "must not be a symlink" in result.stderr
+    assert "run -d --name wuwaterm-web" not in docker_log(install_root)
+    assert (state / "web.env").is_symlink()
+    assert real_env.read_text(encoding="utf-8") == original
+    assert list(state.glob("web.env.*")) == []
+
+
+def test_web_upgrade_never_deletes_an_existing_recovery_backup(install_root):
+    write_env(install_root)
+    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    state = install_root / "state-web"
+
+    # Launch the upgrade from a wrapper that announces its PID and waits, so a
+    # recovery copy left by an earlier failed run can be planted under the
+    # exact .package-prev.<pid> name the old PID-based code would delete.
+    pid_file = install_root / "upgrade.pid"
+    go_file = install_root / "upgrade.go"
+    wrapper = install_root / "hold-setup.sh"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$$" > "$STUB_PID_FILE"\n'
+        'while [ ! -e "$STUB_GO_FILE" ]; do sleep 0.05; done\n'
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    env = {
+        "PATH": f"{install_root / 'bin'}:{os.environ['PATH']}",
+        "STUB_ROOT": str(install_root),
+        "STUB_DOCKER_LOG": str(install_root / "docker.log"),
+        "STUB_CURL_LOG": str(install_root / "curl.log"),
+        "HOME": str(install_root),
+        "STUB_PID_FILE": str(pid_file),
+        "STUB_GO_FILE": str(go_file),
+    }
+    (package / "bundle" / "server.js").write_text("// replacement server\n", encoding="utf-8")
+    update = web_archive(install_root, package, "update.tar.gz")
+    proc = subprocess.Popen(
+        [
+            str(wrapper), str(install_root / "deploy" / "setup.sh"),
+            "--with-web", "--web-package", str(update), "--web-origin", "https://wuwaterm.example",
+        ],
+        cwd=install_root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not pid_file.exists():
+            if proc.poll() is not None:
+                break
+            assert time.monotonic() < deadline, "wrapper did not report its pid"
+            time.sleep(0.05)
+        assert proc.poll() is None, proc.communicate()[1]
+        upgrade_pid = pid_file.read_text(encoding="utf-8").strip()
+        leftover = state / f".package-prev.{upgrade_pid}"
+        (leftover / "bundle").mkdir(parents=True)
+        (leftover / "bundle" / "marker").write_text("last good package\n", encoding="utf-8")
+        go_file.write_text("go\n", encoding="utf-8")
+        stdout, stderr = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    assert proc.returncode == 0, stderr
+    assert (leftover / "bundle" / "marker").read_text(encoding="utf-8") == "last good package\n"
+    remaining = sorted(path.name for path in state.glob(".package-*"))
+    assert remaining == [leftover.name]
+    installed = state / "package"
+    assert (installed / "bundle" / "server.js").read_text(encoding="utf-8") == "// replacement server\n"
+
+
 def test_web_package_built_for_another_prefix_is_refused(install_root):
     write_env(install_root)
     package = write_web_package(install_root / "web-prefix-package", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
