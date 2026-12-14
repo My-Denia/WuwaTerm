@@ -608,6 +608,24 @@ def test_subtitle_qa_and_proofsheet_pyo3_contract() -> None:
                 for key, exp_val in case["expect"].items():
                     assert resp["data"].get(key) == exp_val, (case_label, key, resp)
 
+    # A non-finite threshold must fail closed: `json.dumps` emits a bare NaN
+    # literal, which the kernel refuses instead of reading it as "disabled".
+    nan_response = json.loads(
+        mod.formats_srt_qa_v1(
+            json.dumps(
+                {
+                    "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+                    "kind": "srt",
+                    "target": "",
+                    "preset": "cjk_standard",
+                    "thresholds": {"max_cps": float("nan")},
+                }
+            )
+        )
+    )
+    assert nan_response["ok"] is False
+    assert nan_response["error"]["code"] == "structured_invalid_request"
+
     # Both endpoints stay raw-text-free on failure.
     sentinel = "PYO3_QA_SECRET_SENTINEL_4391"
     for handler, request in (

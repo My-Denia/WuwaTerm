@@ -370,6 +370,72 @@ assert.equal(csvSheet.ok, true);
 assert.equal(csvSheet.data.column_count, 5);
 qaCsvDoc.free();
 
+// `JSON.stringify` maps NaN/Infinity to null, which would silently disable a
+// limit; every QA entry point must reject those values instead.
+const qaThresholdRaw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
+const qaThresholdDoc = kernel.openFormatsDocument({ raw: qaThresholdRaw, filename: "ep01.srt" });
+for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+  assert.throws(
+    () =>
+      kernel.formatsSrtQa({
+        raw: qaThresholdRaw,
+        filename: "ep01.srt",
+        target: "Jinhsi",
+        preset: "cjk_standard",
+        thresholds: { max_cps: bad },
+      }),
+    WuwaTermKernelError,
+  );
+  assert.throws(
+    () =>
+      kernel.formatsExportProofsheet({
+        raw: qaThresholdRaw,
+        filename: "ep01.srt",
+        target: "Jinhsi",
+        qa_config: { preset: "cjk_standard", thresholds: { max_cps: bad } },
+      }),
+    WuwaTermKernelError,
+  );
+  assert.throws(
+    () =>
+      qaThresholdDoc.srtQa({
+        target: "Jinhsi",
+        preset: "cjk_standard",
+        thresholds: { max_cps: bad },
+      }),
+    WuwaTermKernelError,
+  );
+  assert.throws(
+    () =>
+      qaThresholdDoc.exportProofsheet({
+        target: "Jinhsi",
+        qa_config: { preset: "cjk_standard", thresholds: { max_cps: bad } },
+      }),
+    WuwaTermKernelError,
+  );
+}
+qaThresholdDoc.free();
+
+const finiteThreshold = kernel.formatsSrtQa({
+  raw: qaThresholdRaw,
+  filename: "ep01.srt",
+  target: "Jinhsi",
+  preset: "cjk_standard",
+  thresholds: { max_cps: 40 },
+});
+assert.equal(finiteThreshold.ok, true);
+assert.equal(finiteThreshold.data.thresholds.max_cps, 40);
+
+const disabledThreshold = kernel.formatsSrtQa({
+  raw: qaThresholdRaw,
+  filename: "ep01.srt",
+  target: "Jinhsi",
+  preset: "cjk_standard",
+  thresholds: { max_cps: null },
+});
+assert.equal(disabledThreshold.ok, true);
+assert.equal(disabledThreshold.data.thresholds.max_cps, null);
+
 const readContract = file => JSON.parse(fs.readFileSync(path.join(repoRoot, "contracts", file), "utf8"));
 const review = readContract("consistency-lqa-v1/cases.json");
 assert.equal(ver.consistency_lqa_version, review.version);

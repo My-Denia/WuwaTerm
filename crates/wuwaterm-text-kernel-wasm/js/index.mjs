@@ -16,6 +16,40 @@ export const SUBTITLE_QA_VERSION = "subtitle-qa-v1";
 export const PROOFSHEET_EXPORT_VERSION = "proofsheet-export-v1";
 export const SEGMENT_LIMIT = 1800;
 
+/** Threshold fields `subtitle-qa-v1` accepts (and that `null` disables). */
+const SRT_QA_THRESHOLD_KEYS = Object.freeze([
+  "max_cps",
+  "max_line_chars",
+  "max_lines",
+  "min_duration_ms",
+  "max_duration_ms",
+]);
+
+/**
+ * `JSON.stringify` turns `NaN` and `Infinity` into `null`, which the kernel
+ * reads as "disable this limit". Refuse those values before serializing so the
+ * request fails closed instead of silently switching a check off.
+ *
+ * @param {Record<string, unknown> | null | undefined} thresholds
+ * @param {string} label
+ */
+function assertFiniteQaThresholds(thresholds, label) {
+  if (thresholds === undefined || thresholds === null) {
+    return;
+  }
+  for (const key of SRT_QA_THRESHOLD_KEYS) {
+    const value = thresholds[key];
+    if (value === undefined || value === null) {
+      continue;
+    }
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new WuwaTermKernelError(
+        `${label}: thresholds.${key} must be a finite number or null`,
+      );
+    }
+  }
+}
+
 export class WuwaTermKernelError extends Error {
   constructor(message) {
     super(message);
@@ -152,6 +186,7 @@ export class FormatsDocumentHandle {
    */
   srtQa(request) {
     this._assertLive();
+    assertFiniteQaThresholds(request?.thresholds, "FormatsDocumentHandle.srtQa");
     return this._kernel._srtQaFormatsHandle(this._handle, request);
   }
 
@@ -162,6 +197,10 @@ export class FormatsDocumentHandle {
    */
   exportProofsheet(request) {
     this._assertLive();
+    assertFiniteQaThresholds(
+      request?.qa_config?.thresholds,
+      "FormatsDocumentHandle.exportProofsheet",
+    );
     return this._kernel._exportProofsheetFormatsHandle(this._handle, request);
   }
 
@@ -530,6 +569,7 @@ export class WuwaTermTextKernel {
    * @param {object} request
    */
   formatsSrtQa(request) {
+    assertFiniteQaThresholds(request?.thresholds, "formatsSrtQa");
     return this._callJson("wasm_formats_srt_qa_v1", request);
   }
 
@@ -540,14 +580,17 @@ export class WuwaTermTextKernel {
    * @param {object} request
    */
   formatsExportProofsheet(request) {
+    assertFiniteQaThresholds(request?.qa_config?.thresholds, "formatsExportProofsheet");
     return this._callJson("wasm_formats_export_proofsheet_v1", request);
   }
 
   _srtQaFormatsHandle(handle, request) {
+    assertFiniteQaThresholds(request?.thresholds, "srtQa");
     return this._callHandle("wasm_formats_srt_qa_handle", handle, request);
   }
 
   _exportProofsheetFormatsHandle(handle, request) {
+    assertFiniteQaThresholds(request?.qa_config?.thresholds, "exportProofsheet");
     return this._callHandle("wasm_formats_export_proofsheet_handle", handle, request);
   }
 

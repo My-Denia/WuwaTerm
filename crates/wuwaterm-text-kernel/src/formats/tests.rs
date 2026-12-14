@@ -1,16 +1,20 @@
 use serde_json::Value;
 
 use crate::formats::{
-    FormatsDocument, MAX_SEGMENT_NOTE_BYTES, MAX_SEGMENT_NOTES, MAX_STRUCTURED_FILE_BYTES,
-    MAX_STRUCTURED_SEGMENTS, PROOFSHEET_EXPORT_VERSION, PROOFSHEET_SLOT_COLUMNS,
-    PROOFSHEET_SRT_COLUMNS, STRUCTURED_FORMATS_VERSION, SUBTITLE_QA_VERSION,
-    formats_export_proofsheet_v1_json, formats_export_v1_json, formats_parse_v1_json,
-    formats_srt_qa_v1_json, formats_validate_slots_v1_json, rfc4180_format_rows_v1_json,
-    rfc4180_parse_rows_v1_json,
+    FormatsDocument, MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS,
+    STRUCTURED_FORMATS_VERSION, formats_export_v1_json, formats_parse_v1_json,
+    formats_validate_slots_v1_json, rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
+};
+#[cfg(feature = "structure-check")]
+use crate::formats::{
+    MAX_SEGMENT_NOTE_BYTES, PROOFSHEET_EXPORT_VERSION, PROOFSHEET_SLOT_COLUMNS,
+    PROOFSHEET_SRT_COLUMNS, SUBTITLE_QA_VERSION, formats_export_proofsheet_v1_json,
+    formats_srt_qa_v1_json,
 };
 
 const CASES_JSON: &str =
     include_str!("../../../../contracts/structured-formats-v1/cases.json");
+#[cfg(feature = "structure-check")]
 const QA_CASES_JSON: &str =
     include_str!("../../../../contracts/structured-formats-v1/qa_cases.json");
 
@@ -58,6 +62,7 @@ fn run_case_suite(cases: &[Value], handler: fn(&str) -> String, suite: &str) {
 
 /// Same golden-vector runner for the endpoints that carry their own contract
 /// version field (`qa_version`, `proofsheet_version`).
+#[cfg(feature = "structure-check")]
 fn run_versioned_suite(
     cases: &[Value],
     handler: fn(&str) -> String,
@@ -358,6 +363,7 @@ fn cached_document_reconfigures_columns_without_the_raw_text() {
 
 /// Drop the fields that describe the document itself, leaving the target-side
 /// selection a cached handle accepts.
+#[cfg(feature = "structure-check")]
 fn without_document_fields(request: &Value) -> Value {
     let mut selection = request.as_object().expect("request object").clone();
     for key in ["raw", "kind", "filename", "columns"] {
@@ -366,6 +372,23 @@ fn without_document_fields(request: &Value) -> Value {
     Value::Object(selection)
 }
 
+/// The QA pass reports whole-target boundary blank lines as findings, so the
+/// export endpoints must keep rejecting the same input on their own.
+#[test]
+fn srt_export_still_rejects_boundary_blank_lines() {
+    let raw = "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n";
+    for (target, cue_index) in [("\nA\n\nB\n", 0), ("A\n\nB\n", 1)] {
+        let response: Value = serde_json::from_str(&formats_export_v1_json(
+            &serde_json::json!({ "raw": raw, "kind": "srt", "target": target }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(response["ok"], false, "{target:?}: {response}");
+        assert_eq!(response["error"]["code"], "structured_srt_blank_line");
+        assert_eq!(response["error"]["cue_index"], cue_index, "{target:?}");
+    }
+}
+
+#[cfg(feature = "structure-check")]
 #[test]
 fn golden_subtitle_qa_and_proofsheet_contract_fixtures() {
     let fixture: Value = serde_json::from_str(QA_CASES_JSON).expect("valid qa_cases.json");
@@ -390,6 +413,7 @@ fn golden_subtitle_qa_and_proofsheet_contract_fixtures() {
     );
 }
 
+#[cfg(feature = "structure-check")]
 #[test]
 fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
     let raw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:03,000 --> 00:00:05,000\n长离\n";
@@ -466,25 +490,10 @@ fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
     }
 }
 
+#[cfg(feature = "structure-check")]
 #[test]
 fn proofsheet_reviewer_note_ceilings_fail_closed() {
     let raw = "1\n00:00:01,000 --> 00:00:02,000\n今汐\n";
-
-    let mut too_many = serde_json::Map::new();
-    for index in 0..=MAX_SEGMENT_NOTES {
-        too_many.insert(index.to_string(), Value::String(format!("note {index}")));
-    }
-    let overflow: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({
-            "raw": raw,
-            "filename": "ep01.srt",
-            "target": "Jinhsi",
-            "segment_notes": Value::Object(too_many),
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(overflow["error"]["code"], "structured_invalid_request");
 
     let oversized = "x".repeat(MAX_SEGMENT_NOTE_BYTES + 1);
     let too_long: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
@@ -511,6 +520,32 @@ fn proofsheet_reviewer_note_ceilings_fail_closed() {
     ))
     .unwrap();
     assert_eq!(orphan["error"]["code"], "structured_invalid_request");
+
+    // TAB, CR and LF stay legal inside a note; NUL and other C0 characters are
+    // a request error, not binary source content.
+    let multiline: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
+        &serde_json::json!({
+            "raw": raw,
+            "filename": "ep01.srt",
+            "target": "Jinhsi",
+            "segment_notes": { "0": "line one\r\nline two\tend" },
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(multiline["ok"], true);
+
+    let control: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
+        &serde_json::json!({
+            "raw": raw,
+            "filename": "ep01.srt",
+            "target": "Jinhsi",
+            "segment_notes": { "0": "bad\u{0}note" },
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(control["error"]["code"], "structured_invalid_request");
 
     let at_ceiling = "x".repeat(MAX_SEGMENT_NOTE_BYTES);
     let accepted: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(

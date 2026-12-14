@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use crate::formats::delimited::{format_rfc4180_rows, parse_delimited};
 use crate::formats::json::parse_structured_json;
 use crate::formats::slots::{
-    assert_translatable_text, consume_resolved_slots, make_output_filename, resolve_export_slots,
-    take_resolved_slots,
+    assert_translatable_text, make_output_filename, resolve_export_slots, take_resolved_slots,
 };
-use crate::formats::srt::{ParsedSrt, compute_cue_metric, parse_srt, resolve_srt_target_slots};
+use crate::formats::srt::{ParsedSrt, parse_srt, resolve_srt_target_slots};
 use crate::formats::srt_qa::{
-    SrtQaOptions, SrtQaPreset, SrtQaThresholdOverrides, run_selected_srt_qa,
+    SrtCueAnalysis, SrtQaPreset, SrtQaThresholdOverrides, analyze_srt_cues,
+    collect_srt_qa_findings, resolve_thresholds,
 };
 use crate::formats::{
     AlignmentItemDto, ColumnSelection, FormatKind, StructuredError, resolve_kind_and_filename,
@@ -230,6 +230,9 @@ fn validate_notes(
     let Some(notes) = notes else {
         return Ok(());
     };
+    // A document carries at most `MAX_STRUCTURED_SEGMENTS` (512) slots, so the
+    // key-range check below already bounds the map; the explicit count keeps the
+    // note ceiling documented and independent of the slot ceiling.
     if notes.len() > MAX_SEGMENT_NOTES {
         return Err(StructuredError::new("structured_invalid_request"));
     }
@@ -237,7 +240,11 @@ fn validate_notes(
         if *slot_index >= slot_count || note.len() > MAX_SEGMENT_NOTE_BYTES {
             return Err(StructuredError::new("structured_invalid_request"));
         }
-        assert_translatable_text(note)?;
+        if assert_translatable_text(note).is_err() {
+            // Notes travel in a text sheet: reject NUL/C0 (TAB, CR and LF pass)
+            // as an invalid request rather than as binary source content.
+            return Err(StructuredError::new("structured_invalid_request"));
+        }
     }
     Ok(())
 }
@@ -336,25 +343,25 @@ fn finish_sheet(
     }
 }
 
-/// QA codes per cue, in finding order, `,`-joined without spaces.
+/// QA codes per cue from the one analysis pass, in finding order, `,`-joined
+/// without spaces.
 fn qa_flags_by_cue(
     parsed: &ParsedSrt<'_>,
+    analyses: &[SrtCueAnalysis],
     options: &ProofsheetOptions<'_>,
     config: &ProofsheetQaConfig,
 ) -> Result<Vec<String>, StructuredError> {
-    let qa = run_selected_srt_qa(
+    let thresholds = resolve_thresholds(config.preset, config.thresholds.as_ref())?;
+    let findings = collect_srt_qa_findings(
         parsed,
-        &SrtQaOptions {
-            target: options.target,
-            source: options.source,
-            alignments: options.alignments,
-            preset: config.preset,
-            thresholds: config.thresholds.as_ref(),
-            report_untranslated: false,
-        },
-    )?;
+        analyses,
+        &thresholds,
+        options.target,
+        options.alignments.is_some(),
+        false,
+    );
     let mut flags: Vec<Vec<&str>> = vec![Vec::new(); parsed.cues.len()];
-    for finding in &qa.findings {
+    for finding in &findings {
         let Some(codes) = flags.get_mut(finding.cue_index) else {
             continue;
         };
@@ -373,51 +380,36 @@ pub(crate) fn export_srt_sheet(
     validate_notes(options.segment_notes, parsed.source_slots.len())?;
     let resolved =
         resolve_srt_target_slots(parsed, options.target, options.source, options.alignments)?;
+    // One slot resolution and one metric pass feed both the rows and the inline
+    // QA flags.
+    let analyses = analyze_srt_cues(parsed, &resolved)?;
     let flags = match options.qa_config {
-        Some(config) => Some(qa_flags_by_cue(parsed, options, config)?),
+        Some(config) => Some(qa_flags_by_cue(parsed, &analyses, options, config)?),
         None => None,
     };
 
     let mut rows = Vec::with_capacity(parsed.cues.len() + 1);
     rows.push(header_row(options.header_locale, true));
-    let mut cursor = 0usize;
     let mut translated_count = 0usize;
     let mut untranslated_count = 0usize;
     let mut non_translatable_count = 0usize;
 
     for (cue_index, cue) in parsed.cues.iter().enumerate() {
-        let slot_count = cue.slot_meta.as_ref().map_or(0, |meta| meta.slot_count);
-        let translated = if cue.translatable {
-            let meta = cue
-                .slot_meta
-                .as_ref()
-                .ok_or_else(|| StructuredError::new("structured_export_alignment_mismatch"))?;
-            let taken = consume_resolved_slots(&resolved, cursor, meta)?;
-            cursor += meta.slot_count;
-            taken
-        } else {
-            None
-        };
-        let metric = compute_cue_metric(
-            cue_index,
-            cue.slot_start,
-            slot_count,
-            cue.translatable,
-            cue.start_ms,
-            cue.end_ms,
-            translated.as_deref().unwrap_or(""),
-        );
+        let analysis = &analyses[cue_index];
+        let metric = &analysis.metric;
         let status = if !cue.translatable {
             non_translatable_count += 1;
             STATUS_NON_TRANSLATABLE
-        } else if translated.is_some() {
+        } else if analysis.translated.is_some() {
             translated_count += 1;
             STATUS_TRANSLATED
         } else {
             untranslated_count += 1;
             STATUS_UNTRANSLATED
         };
-        let has_target = translated.is_some();
+        // An invalid duration has no meaningful CPS or line measurement; the
+        // signed `duration_s` stays visible so the reviewer can see the timing.
+        let target_metrics = analysis.translated.is_some() && !metric.invalid_duration;
         let note = options
             .segment_notes
             .and_then(|notes| cue.slot_start.and_then(|start| notes.get(&start)))
@@ -428,7 +420,7 @@ pub(crate) fn export_srt_sheet(
             .and_then(|per_cue| per_cue.get(cue_index))
             .map(String::as_str)
             .unwrap_or("");
-        let cps = if has_target {
+        let cps = if target_metrics {
             metric
                 .cps
                 .map(|cps| format!("{cps:.3}"))
@@ -436,7 +428,7 @@ pub(crate) fn export_srt_sheet(
         } else {
             String::new()
         };
-        let (max_line_chars, line_count) = if has_target {
+        let (max_line_chars, line_count) = if target_metrics {
             (
                 metric.max_line_chars.to_string(),
                 metric.line_count.to_string(),
@@ -450,7 +442,7 @@ pub(crate) fn export_srt_sheet(
             format_timecode(cue.end_ms),
             format!("{:.3}", metric.duration_ms as f64 / 1000.0),
             cue.original_text.clone(),
-            translated.unwrap_or_default(),
+            analysis.translated.clone().unwrap_or_default(),
             status.to_string(),
             cps,
             max_line_chars,

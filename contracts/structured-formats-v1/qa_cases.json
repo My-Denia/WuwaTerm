@@ -318,7 +318,37 @@
           "max_line_chars": 20,
           "max_lines": 2
         },
-        "findings": []
+        "findings": [],
+        "cue_metrics": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "duration_ms": 2000,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 1,
+            "max_line_chars": 1,
+            "cps": 0.5
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 3000,
+            "end_ms": 5000,
+            "duration_ms": 2000,
+            "invalid_duration": false,
+            "line_count": 0,
+            "visible_chars": 0,
+            "max_line_chars": 0,
+            "cps": null
+          }
+        ]
       }
     },
     {
@@ -457,6 +487,46 @@
       }
     },
     {
+      "name": "boundary_blank_lines_are_collected_without_alignments",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n",
+        "preset": "cjk_standard",
+        "target": "\nA\n\nB\n",
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
+          "translated_count": 2,
+          "untranslated_count": 0,
+          "error_count": 2,
+          "warning_count": 0,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "code": "blank_line_in_target",
+            "severity": "error"
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "start_ms": 3000,
+            "end_ms": 5000,
+            "code": "blank_line_in_target",
+            "severity": "error"
+          }
+        ]
+      }
+    },
+    {
       "name": "threshold_zero_cps_is_rejected",
       "request": {
         "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
@@ -478,6 +548,21 @@
         "preset": "custom",
         "thresholds": {
           "max_line_chars": 0
+        },
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "threshold_zero_max_duration_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "custom",
+        "thresholds": {
+          "max_duration_ms": 0
         },
         "target": "",
         "filename": "ep01.srt"
@@ -715,6 +800,22 @@
       }
     },
     {
+      "name": "srt_invalid_duration_leaves_target_metrics_empty",
+      "request": {
+        "raw": "1\n00:00:02,000 --> 00:00:02,000\n今汐\n\n2\n00:00:03,000 --> 00:00:02,000\n长离\n",
+        "filename": "ep03.srt",
+        "target": "Jinhsi\n\nChangli",
+        "eol": "\n",
+        "include_bom": false
+      },
+      "expect": {
+        "row_count": 2,
+        "translated_count": 2,
+        "column_count": 12,
+        "content": "index,start,end,duration_s,source,target,status,cps,max_line_chars,line_count,qa_flags,lqa_notes\n0,\"00:00:02,000\",\"00:00:02,000\",0.000,今汐,Jinhsi,translated,,,,,\n1,\"00:00:03,000\",\"00:00:02,000\",-1.000,长离,Changli,translated,,,,,\n"
+      }
+    },
+    {
       "name": "qa_config_is_rejected_for_slot_sheets",
       "request": {
         "raw": "source,target\n甲,乙\n",
@@ -735,6 +836,20 @@
         "target": "A",
         "segment_notes": {
           "0": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "reviewer_note_with_control_character_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "target": "A",
+        "segment_notes": {
+          "0": "bad\u0000note"
         },
         "filename": "ep01.srt"
       },

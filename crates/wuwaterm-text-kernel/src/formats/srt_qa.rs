@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::formats::slots::{consume_resolved_slots, normalize_newlines};
 use crate::formats::srt::{
-    ParsedSrt, SrtCue, compute_cue_metric, has_srt_blank_line, parse_srt, resolve_srt_target_slots,
-    visible_line_scalars, visit_visible_scalars,
+    ParsedSrt, SrtCue, compute_cue_metric, has_srt_blank_line, parse_srt, resolve_srt_slots,
+    srt_boundary_blank_lines, visible_line_scalars, visit_visible_scalars,
 };
 use crate::formats::{
     AlignmentItemDto, ColumnSelection, FormatKind, SrtCueMetric, StructuredError,
@@ -162,7 +162,7 @@ impl SrtQaThresholds {
         if self.max_line_chars == Some(0) || self.max_lines == Some(0) {
             return Err(invalid());
         }
-        if self.min_duration_ms == Some(0) {
+        if self.min_duration_ms == Some(0) || self.max_duration_ms == Some(0) {
             return Err(invalid());
         }
         if let (Some(min), Some(max)) = (self.min_duration_ms, self.max_duration_ms) {
@@ -175,7 +175,7 @@ impl SrtQaThresholds {
 }
 
 /// Resolve one preset plus overrides into the effective, validated limits.
-fn resolve_thresholds(
+pub(crate) fn resolve_thresholds(
     preset: SrtQaPreset,
     overrides: Option<&SrtQaThresholdOverrides>,
 ) -> Result<SrtQaThresholds, StructuredError> {
@@ -318,42 +318,34 @@ fn has_visible_target_content(text: &str) -> bool {
     false
 }
 
-pub(crate) fn run_selected_srt_qa(
+/// One cue's resolved target text plus its target-side metrics: the single
+/// computation both the QA report and the proofsheet read.
+pub(crate) struct SrtCueAnalysis {
+    pub translated: Option<String>,
+    pub metric: SrtCueMetric,
+}
+
+/// Resolve every cue's target slots once and compute the target-side metrics in
+/// the same pass. A cue without a target keeps `cps = null` rather than
+/// reporting a meaningless `0.0` for text nobody wrote.
+pub(crate) fn analyze_srt_cues(
     parsed: &ParsedSrt<'_>,
-    options: &SrtQaOptions<'_>,
-) -> Result<SrtQaData, StructuredError> {
-    let thresholds = resolve_thresholds(options.preset, options.thresholds)?;
-    let resolved_slots =
-        resolve_srt_target_slots(parsed, options.target, options.source, options.alignments)?;
-
-    let mut cue_metrics: Vec<SrtCueMetric> = Vec::with_capacity(parsed.cues.len());
-    let mut findings: Vec<SrtQaFinding> = Vec::new();
-    let mut untranslated_cues: Vec<usize> = Vec::new();
+    resolved_slots: &[Option<String>],
+) -> Result<Vec<SrtCueAnalysis>, StructuredError> {
+    let mut analyses = Vec::with_capacity(parsed.cues.len());
     let mut cursor = 0usize;
-    let mut translatable_count = 0usize;
-    let mut translated_count = 0usize;
-    let mut previous: Option<(usize, u64)> = None;
-
     for (cue_index, cue) in parsed.cues.iter().enumerate() {
         let mut translated: Option<String> = None;
         if cue.translatable {
-            translatable_count += 1;
             let meta = cue
                 .slot_meta
                 .as_ref()
                 .ok_or_else(|| StructuredError::new("structured_export_alignment_mismatch"))?;
-            match consume_resolved_slots(&resolved_slots, cursor, meta)? {
-                Some(text) => {
-                    translated = Some(text);
-                    translated_count += 1;
-                }
-                None => untranslated_cues.push(cue_index),
-            }
+            translated = consume_resolved_slots(resolved_slots, cursor, meta)?;
             cursor += meta.slot_count;
         }
-
         let slot_count = cue.slot_meta.as_ref().map_or(0, |meta| meta.slot_count);
-        let metric = compute_cue_metric(
+        let mut metric = compute_cue_metric(
             cue_index,
             cue.slot_start,
             slot_count,
@@ -362,6 +354,33 @@ pub(crate) fn run_selected_srt_qa(
             cue.end_ms,
             translated.as_deref().unwrap_or(""),
         );
+        if translated.is_none() {
+            metric.cps = None;
+        }
+        analyses.push(SrtCueAnalysis { translated, metric });
+    }
+    Ok(analyses)
+}
+
+/// Evaluate the rules over the analyzed cues and return them in report order.
+/// Pure: every measurement it needs was computed once by `analyze_srt_cues`.
+pub(crate) fn collect_srt_qa_findings(
+    parsed: &ParsedSrt<'_>,
+    analyses: &[SrtCueAnalysis],
+    thresholds: &SrtQaThresholds,
+    target_text: &str,
+    has_explicit_alignments: bool,
+    report_untranslated: bool,
+) -> Vec<SrtQaFinding> {
+    let mut findings: Vec<SrtQaFinding> = Vec::new();
+    let mut previous: Option<(usize, u64)> = None;
+
+    for (cue_index, cue) in parsed.cues.iter().enumerate() {
+        let Some(analysis) = analyses.get(cue_index) else {
+            continue;
+        };
+        let translated = analysis.translated.as_deref();
+        let metric = &analysis.metric;
 
         if metric.invalid_duration {
             findings.push(finding(
@@ -389,81 +408,148 @@ pub(crate) fn run_selected_srt_qa(
         }
         previous = Some((cue_index, cue.end_ms));
 
-        if let Some(target_text) = &translated {
-            if !metric.invalid_duration {
-                if let Some(min_duration_ms) = thresholds.min_duration_ms {
-                    if metric.visible_chars > 0 && (metric.duration_ms as u64) < min_duration_ms {
+        let Some(target_text) = translated else {
+            continue;
+        };
+        if !metric.invalid_duration {
+            if let Some(min_duration_ms) = thresholds.min_duration_ms {
+                if metric.visible_chars > 0 && (metric.duration_ms as u64) < min_duration_ms {
+                    findings.push(finding(
+                        cue_index,
+                        cue,
+                        "duration_too_short",
+                        SrtQaSeverity::Warning,
+                        Some(metric.duration_ms as f64),
+                        Some(min_duration_ms as f64),
+                        None,
+                    ));
+                }
+            }
+            if let Some(max_cps) = thresholds.max_cps {
+                if let Some(cps) = metric.cps {
+                    if cps > max_cps {
                         findings.push(finding(
                             cue_index,
                             cue,
-                            "duration_too_short",
+                            "cps_exceeded",
                             SrtQaSeverity::Warning,
-                            Some(metric.duration_ms as f64),
-                            Some(min_duration_ms as f64),
+                            Some(cps),
+                            Some(max_cps),
                             None,
                         ));
                     }
                 }
-                if let Some(max_cps) = thresholds.max_cps {
-                    if let Some(cps) = metric.cps {
-                        if cps > max_cps {
-                            findings.push(finding(
-                                cue_index,
-                                cue,
-                                "cps_exceeded",
-                                SrtQaSeverity::Warning,
-                                Some(cps),
-                                Some(max_cps),
-                                None,
-                            ));
-                        }
-                    }
-                }
             }
-            if let Some(max_duration_ms) = thresholds.max_duration_ms {
-                if !metric.invalid_duration
-                    && metric.visible_chars > 0
-                    && (metric.duration_ms as u64) > max_duration_ms
-                {
-                    findings.push(finding(
-                        cue_index,
-                        cue,
-                        "duration_too_long",
-                        SrtQaSeverity::Warning,
-                        Some(metric.duration_ms as f64),
-                        Some(max_duration_ms as f64),
-                        None,
-                    ));
-                }
+        }
+        if let Some(max_duration_ms) = thresholds.max_duration_ms {
+            if !metric.invalid_duration
+                && metric.visible_chars > 0
+                && (metric.duration_ms as u64) > max_duration_ms
+            {
+                findings.push(finding(
+                    cue_index,
+                    cue,
+                    "duration_too_long",
+                    SrtQaSeverity::Warning,
+                    Some(metric.duration_ms as f64),
+                    Some(max_duration_ms as f64),
+                    None,
+                ));
             }
-            if let Some(max_line_chars) = thresholds.max_line_chars {
-                if metric.max_line_chars > max_line_chars {
-                    findings.push(finding(
-                        cue_index,
-                        cue,
-                        "line_too_long",
-                        SrtQaSeverity::Warning,
-                        Some(metric.max_line_chars as f64),
-                        Some(max_line_chars as f64),
-                        None,
-                    ));
-                }
+        }
+        if let Some(max_line_chars) = thresholds.max_line_chars {
+            if metric.max_line_chars > max_line_chars {
+                findings.push(finding(
+                    cue_index,
+                    cue,
+                    "line_too_long",
+                    SrtQaSeverity::Warning,
+                    Some(metric.max_line_chars as f64),
+                    Some(max_line_chars as f64),
+                    None,
+                ));
             }
-            if let Some(max_lines) = thresholds.max_lines {
-                if metric.line_count > max_lines {
-                    findings.push(finding(
-                        cue_index,
-                        cue,
-                        "too_many_lines",
-                        SrtQaSeverity::Warning,
-                        Some(metric.line_count as f64),
-                        Some(max_lines as f64),
-                        None,
-                    ));
-                }
+        }
+        if let Some(max_lines) = thresholds.max_lines {
+            if metric.line_count > max_lines {
+                findings.push(finding(
+                    cue_index,
+                    cue,
+                    "too_many_lines",
+                    SrtQaSeverity::Warning,
+                    Some(metric.line_count as f64),
+                    Some(max_lines as f64),
+                    None,
+                ));
             }
-            // Every offending cue is reported; a blank line never stops the pass.
-            if has_srt_blank_line(target_text) {
+        }
+        // Every offending cue is reported; a blank line never stops the pass.
+        if has_srt_blank_line(target_text) {
+            findings.push(finding(
+                cue_index,
+                cue,
+                "blank_line_in_target",
+                SrtQaSeverity::Error,
+                None,
+                None,
+                None,
+            ));
+        }
+        if !target_text.is_empty()
+            && !has_visible_target_content(target_text)
+            && visible_scalars(&cue.original_text) > 0
+        {
+            findings.push(finding(
+                cue_index,
+                cue,
+                "empty_target",
+                SrtQaSeverity::Error,
+                None,
+                None,
+                None,
+            ));
+        }
+        let source_tokens = markup_tokens(&cue.original_text);
+        let target_tokens = markup_tokens(target_text);
+        for markup in markup_findings(&source_tokens, &target_tokens) {
+            let (prefix, span) = match markup.rule_id {
+                "tag_unbalanced" => ("unbalanced", markup.target_span.as_ref()),
+                "placeholder_unexpected" => ("unexpected", markup.target_span.as_ref()),
+                _ => ("missing", markup.source_span.as_ref()),
+            };
+            let Some(span) = span else {
+                continue;
+            };
+            let code = if is_tag_like(&span.text) {
+                "tag_mismatch"
+            } else {
+                "placeholder_mismatch"
+            };
+            findings.push(finding(
+                cue_index,
+                cue,
+                code,
+                SrtQaSeverity::Error,
+                None,
+                None,
+                Some(format!("{prefix}:{}", span.text)),
+            ));
+        }
+    }
+
+    // Without explicit alignments a blank line at either end of the whole target
+    // is a file-level violation: report both ends instead of failing the pass
+    // (the export endpoints still reject the same input).
+    if !has_explicit_alignments {
+        let (leading_cue, trailing_cue) = srt_boundary_blank_lines(parsed, target_text);
+        for cue_index in [leading_cue, trailing_cue].into_iter().flatten() {
+            if findings
+                .iter()
+                .any(|item| item.cue_index == cue_index && item.code == "blank_line_in_target")
+            {
+                continue;
+            }
+            if let Some(cue) = parsed.cues.get(cue_index) {
                 findings.push(finding(
                     cue_index,
                     cue,
@@ -474,66 +560,38 @@ pub(crate) fn run_selected_srt_qa(
                     None,
                 ));
             }
-            if !target_text.is_empty()
-                && !has_visible_target_content(target_text)
-                && visible_scalars(&cue.original_text) > 0
-            {
-                findings.push(finding(
-                    cue_index,
-                    cue,
-                    "empty_target",
-                    SrtQaSeverity::Error,
-                    None,
-                    None,
-                    None,
-                ));
-            }
-            let source_tokens = markup_tokens(&cue.original_text);
-            let target_tokens = markup_tokens(target_text);
-            for markup in markup_findings(&source_tokens, &target_tokens) {
-                let (prefix, span) = match markup.rule_id {
-                    "tag_unbalanced" => ("unbalanced", markup.target_span.as_ref()),
-                    "placeholder_unexpected" => ("unexpected", markup.target_span.as_ref()),
-                    _ => ("missing", markup.source_span.as_ref()),
-                };
-                let Some(span) = span else {
-                    continue;
-                };
-                let code = if is_tag_like(&span.text) {
-                    "tag_mismatch"
-                } else {
-                    "placeholder_mismatch"
-                };
-                findings.push(finding(
-                    cue_index,
-                    cue,
-                    code,
-                    SrtQaSeverity::Error,
-                    None,
-                    None,
-                    Some(format!("{prefix}:{}", span.text)),
-                ));
-            }
         }
-
-        cue_metrics.push(metric);
     }
 
     // A partly translated file reports what is still missing; a file with no
     // translations at all reports the summary counts instead of one warning per
     // cue.
-    if options.report_untranslated && translated_count > 0 {
-        for cue_index in &untranslated_cues {
-            let cue = &parsed.cues[*cue_index];
-            findings.push(finding(
-                *cue_index,
-                cue,
-                "untranslated_cue",
-                SrtQaSeverity::Warning,
-                None,
-                None,
-                None,
-            ));
+    if report_untranslated {
+        let translated_count = analyses
+            .iter()
+            .filter(|analysis| analysis.translated.is_some())
+            .count();
+        if translated_count > 0 {
+            for (cue_index, analysis) in analyses.iter().enumerate() {
+                if analysis.translated.is_some() {
+                    continue;
+                }
+                let Some(cue) = parsed.cues.get(cue_index) else {
+                    continue;
+                };
+                if !cue.translatable {
+                    continue;
+                }
+                findings.push(finding(
+                    cue_index,
+                    cue,
+                    "untranslated_cue",
+                    SrtQaSeverity::Warning,
+                    None,
+                    None,
+                    None,
+                ));
+            }
         }
     }
 
@@ -544,7 +602,31 @@ pub(crate) fn run_selected_srt_qa(
             rule_rank(&item.code),
         )
     });
+    findings
+}
 
+pub(crate) fn run_selected_srt_qa(
+    parsed: &ParsedSrt<'_>,
+    options: &SrtQaOptions<'_>,
+) -> Result<SrtQaData, StructuredError> {
+    let thresholds = resolve_thresholds(options.preset, options.thresholds)?;
+    let resolved_slots =
+        resolve_srt_slots(parsed, options.target, options.source, options.alignments)?;
+    let analyses = analyze_srt_cues(parsed, &resolved_slots)?;
+    let findings = collect_srt_qa_findings(
+        parsed,
+        &analyses,
+        &thresholds,
+        options.target,
+        options.alignments.is_some(),
+        options.report_untranslated,
+    );
+
+    let translatable_count = parsed.cues.iter().filter(|cue| cue.translatable).count();
+    let translated_count = analyses
+        .iter()
+        .filter(|analysis| analysis.translated.is_some())
+        .count();
     let untranslated_count = translatable_count - translated_count;
     let summary = SrtQaSummary {
         cue_count: parsed.cues.len(),
@@ -569,7 +651,10 @@ pub(crate) fn run_selected_srt_qa(
         preset: options.preset,
         thresholds,
         summary,
-        cue_metrics,
+        cue_metrics: analyses
+            .into_iter()
+            .map(|analysis| analysis.metric)
+            .collect(),
         findings,
     })
 }

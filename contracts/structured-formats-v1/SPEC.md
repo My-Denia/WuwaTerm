@@ -139,8 +139,10 @@ measure exactly the same text.
 overridden in `thresholds`: an absent field keeps the preset value, an explicit
 `null` disables that one check, and `custom` starts with all five disabled.
 Invalid values fail closed with `structured_invalid_request`: `max_cps <= 0` or
-non-finite, `max_line_chars == 0`, `max_lines == 0`, `min_duration_ms == 0`, or
-`min_duration_ms > max_duration_ms`.
+non-finite, `max_line_chars == 0`, `max_lines == 0`, `min_duration_ms == 0`,
+`max_duration_ms == 0`, or `min_duration_ms > max_duration_ms`. A binding must
+reject a non-finite threshold before serializing: JavaScript stringifies `NaN`
+and `Infinity` as `null`, which the kernel would read as "disabled".
 
 | Preset | `max_cps` | `max_line_chars` | `max_lines` | `min_duration_ms` | `max_duration_ms` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -172,10 +174,15 @@ present only where the table names one.
 | 10 | `tag_mismatch` / `placeholder_mismatch` | error | the structure-check markup set differs; HTML/game tags and `{\...}` override tags are `tag_mismatch`, every other token (`{0}`, `%d`, `__WUWA_*__`) is `placeholder_mismatch` | —; —; `missing:<token>` / `unexpected:<token>` / `unbalanced:<token>` |
 | 11 | `untranslated_cue` | warning | `report_untranslated` is set and at least one cue is translated | — |
 
-Rules 3-10 only look at cues whose target slot resolved. An untranslated cue is
-counted in `summary.untranslated_count` and never measured against the source
-text: its `cue_metrics` row keeps `line_count`, `visible_chars` and
-`max_line_chars` at `0` and `cps` at `null`. `report_untranslated` defaults to
+Rules 3-10 only look at cues whose target slot resolved. A cue without a target
+text (untranslated, or non-translatable) is counted in
+`summary.untranslated_count` when it is translatable and never measured against
+the source text: its `cue_metrics` row keeps `line_count`, `visible_chars` and
+`max_line_chars` at `0` and `cps` at `null`. Without explicit `alignments` a
+blank line at either end of the whole target is reported on the first and the
+last translatable cue (the export endpoints reject the same input with
+`structured_srt_blank_line`), so the pass collects both ends instead of stopping
+at the first. `report_untranslated` defaults to
 `false`, so a partly translated file names its missing cues only on request and a
 file with no translations at all stays silent (the summary already says so). A
 target that cannot be mapped one-to-one onto the document's slots fails closed
@@ -214,8 +221,9 @@ and slots for the other formats.
 
 - `segment_notes`: optional `Record<slot_index, string>` reviewer notes; at most
   `512` entries, each at most `1024` UTF-8 bytes, every key inside the
-  document's slot range, and no NUL/C0 control characters. Anything else fails
-  closed with `structured_invalid_request`. An SRT row takes the note of its
+  document's slot range, and no NUL or other C0 control characters (TAB, CR and
+  LF stay legal and are quoted by RFC 4180). Anything else fails closed with
+  `structured_invalid_request`. An SRT row takes the note of its
   first slot.
 - `delimiter`: `,` (default, `-proofsheet.csv`, `text/csv;charset=utf-8`) or
   `\t` (`-proofsheet.tsv`, `text/tab-separated-values;charset=utf-8`).
