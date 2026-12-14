@@ -312,7 +312,10 @@ assert.ok(ver.capabilities.includes(ver.document_anchor_extract_version));
 for (const { name, method, request, expected } of review.cases) {
   assert.deepEqual(kernel[method](request), expected, name);
 }
-const established = readContract("established-renderings-v1.json").cases;
+const established = [
+  ...readContract("established-renderings-v1.json").cases,
+  ...review.anchor_cases,
+];
 const harvest = kernel.anchorExtract({
   segments: established.map(({ source_text, target_text, official_pairs, already_established }) =>
     ({ source_text, target_text, official_pairs, already_established })),

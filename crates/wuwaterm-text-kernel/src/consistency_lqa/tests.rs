@@ -2,12 +2,16 @@ use super::*;
 use crate::anchor::anchor_extract_v1_json;
 use serde_json::Value;
 
-#[test]
-fn review_contracts() {
-    let fixture: Value = serde_json::from_str(include_str!(
+fn review_fixture() -> Value {
+    serde_json::from_str(include_str!(
         "../../../../contracts/consistency-lqa-v1/cases.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn review_contracts() {
+    let fixture = review_fixture();
     assert_eq!(fixture["version"], crate::CONSISTENCY_LQA_VERSION);
     for case in fixture["cases"].as_array().unwrap() {
         let run: fn(&str) -> String = match case["method"].as_str().unwrap() {
@@ -27,7 +31,10 @@ fn established_renderings() {
         "../../../../contracts/established-renderings-v1.json"
     ))
     .unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
+    let review = review_fixture();
+    let established = fixture["cases"].as_array().unwrap();
+    let extra = review["anchor_cases"].as_array().unwrap();
+    for case in established.iter().chain(extra) {
         let mut input = case.clone();
         input.as_object_mut().unwrap().retain(|k, _| {
             matches!(

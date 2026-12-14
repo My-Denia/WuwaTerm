@@ -585,6 +585,7 @@ def test_native_document_review_contracts() -> None:
     cases = json.loads(
         (contracts / "established-renderings-v1.json").read_text(encoding="utf-8")
     )["cases"]
+    cases.extend(review["anchor_cases"])
     fields = ("source_text", "target_text", "official_pairs", "already_established")
     segments = [{k: c[k] for k in fields if k in c} for c in cases]
     batch = json.loads(mod.anchor_extract_v1_json(json.dumps({"segments": segments})))

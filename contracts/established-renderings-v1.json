@@ -399,42 +399,6 @@
           "Tgt11"
         ]
       ]
-    },
-    {
-      "name": "leading_article_heading",
-      "description": "An initial The is valid in a multi-word heading.",
-      "source_text": "## 黑海岸",
-      "target_text": "## The Black Shores",
-      "expected": [
-        [
-          "黑海岸",
-          "The Black Shores"
-        ]
-      ]
-    },
-    {
-      "name": "speaker_body_contains_quoted_name",
-      "description": "Ordinary quotes later in a speaker body remain dialogue even with Title Case evidence.",
-      "source_text": "心：他提到“黑海岸”。",
-      "target_text": "Heart: He mentioned \"Black Shores\".",
-      "expected": [
-        [
-          "心",
-          "Heart"
-        ]
-      ]
-    },
-    {
-      "name": "decorated_speaker_label",
-      "description": "Strip Markdown heading syntax and outer quotation marks from speaker labels.",
-      "source_text": "## “心” ##：你好。",
-      "target_text": "## \"Heart\" ##: Hello.",
-      "expected": [
-        [
-          "心",
-          "Heart"
-        ]
-      ]
     }
   ]
 }
