@@ -11,7 +11,9 @@ does not distribute generated game data or generated SQLite databases.
   displaced records, moves the Web and Windows consumer pins to Web `v0.16.0`
   (`08f96ea1`) and Windows `v0.19.0` (`d1d00f24`) with
   `contracts/ci-source-epochs.json` in step, and aligns the `deploy/setup.sh`
-  installer defaults and the supported-release metadata.
+  installer defaults and the supported-release metadata. It also records the
+  Web `v0.16.0` public Site deployment as Sites `version 44`
+  (`appgdep_6b206ef7…`), superseding the `v0.15.0` deployment of `version 43`.
 
 ## 0.28.0 - 2026-12-15
 
