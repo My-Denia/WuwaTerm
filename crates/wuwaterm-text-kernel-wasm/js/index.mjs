@@ -9,6 +9,8 @@ const decoder = new TextDecoder("utf-8");
 export const SEGMENTATION_VERSION = "segmentation-v1";
 export const GAP_SEGMENTATION_VERSION = "segmentation-v1-gaps";
 export const STRUCTURE_CHECK_VERSION = "structure-check-v1";
+export const CONSISTENCY_LQA_VERSION = "consistency-lqa-v1";
+export const DOCUMENT_ANCHOR_EXTRACT_VERSION = "document-anchor-extract-v1";
 export const STRUCTURED_FORMATS_VERSION = "structured-formats-v1";
 export const SEGMENT_LIMIT = 1800;
 
@@ -233,6 +235,18 @@ export class WuwaTermTextKernel {
       payload.max_findings = options.maxFindings;
     }
     return this._callJson("wasm_check_structure_batch", payload);
+  }
+
+  anchorExtract(request) {
+    return this._callJson("wasm_anchor_extract_v1", request);
+  }
+
+  lqaScan(request) {
+    return this._callJson("wasm_lqa_scan_v1", request);
+  }
+
+  lqaPlan(request) {
+    return this._callJson("wasm_lqa_plan_v1", request);
   }
 
   /**

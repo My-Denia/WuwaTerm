@@ -825,6 +825,21 @@ fn rfc4180_format_rows_v1(py: Python<'_>, request_json: &str) -> String {
     py.allow_threads(|| rfc4180_format_rows_v1_json(request_json))
 }
 
+#[pyfunction]
+fn anchor_extract_v1_json(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| wuwaterm_text_kernel::anchor::anchor_extract_v1_json(request_json))
+}
+
+#[pyfunction]
+fn lqa_scan_v1_json(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| wuwaterm_text_kernel::consistency_lqa::lqa_scan_v1_json(request_json))
+}
+
+#[pyfunction]
+fn lqa_plan_v1_json(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| wuwaterm_text_kernel::consistency_lqa::lqa_plan_v1_json(request_json))
+}
+
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
@@ -836,6 +851,8 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SEGMENTATION_VERSION", SEGMENTATION_VERSION)?;
     m.add("GAP_SEGMENTATION_VERSION", GAP_SEGMENTATION_VERSION)?;
     m.add("STRUCTURE_CHECK_VERSION", STRUCTURE_CHECK_VERSION)?;
+    m.add("CONSISTENCY_LQA_VERSION", wuwaterm_text_kernel::CONSISTENCY_LQA_VERSION)?;
+    m.add("DOCUMENT_ANCHOR_EXTRACT_VERSION", wuwaterm_text_kernel::DOCUMENT_ANCHOR_EXTRACT_VERSION)?;
     m.add("STRUCTURED_FORMATS_VERSION", STRUCTURED_FORMATS_VERSION)?;
     m.add("MAX_STRUCTURED_FILE_BYTES", MAX_STRUCTURED_FILE_BYTES)?;
     m.add("MAX_STRUCTURED_SEGMENTS", MAX_STRUCTURED_SEGMENTS)?;
@@ -879,6 +896,9 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
     m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
+    m.add_function(wrap_pyfunction!(anchor_extract_v1_json, m)?)?;
+    m.add_function(wrap_pyfunction!(lqa_scan_v1_json, m)?)?;
+    m.add_function(wrap_pyfunction!(lqa_plan_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(formats_parse_v1, m)?)?;
     m.add_function(wrap_pyfunction!(formats_export_v1, m)?)?;
     m.add_function(wrap_pyfunction!(formats_validate_slots_v1, m)?)?;
