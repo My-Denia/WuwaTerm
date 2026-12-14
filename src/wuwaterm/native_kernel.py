@@ -2,14 +2,15 @@
 
 This module is a zero-internal-import leaf of the pure matching stack so every
 core text module (``text_spans``, ``segmentation``, ``structural_checks``,
-``cjk_span``, ``term_matching``, ``review``) can delegate unconditionally to
-the compiled PyO3 extension.
+``cjk_span``, ``term_matching``, ``review``, ``document_anchor``) can delegate
+unconditionally to the compiled PyO3 extension.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 import importlib
+import json
 from types import ModuleType
 from typing import Any, cast
 import unicodedata
@@ -223,6 +224,50 @@ def build_gated_matcher(
     """Build the Rust gated term matcher."""
     mod = require_native_module()
     return mod.GatedTermMatcher(patterns, lexicon_gate)
+
+
+def harvest_established_renderings(
+    source_text: str,
+    target_text: str,
+    *,
+    official_pairs: Sequence[tuple[str, str]] = (),
+    already_established: Sequence[tuple[str, str]] = (),
+) -> tuple[tuple[str, str], ...] | None:
+    """Harvest one finished segment's renderings in the shared Rust kernel.
+
+    ``anchor_extract_v1_json`` is the single implementation of the
+    ``established-renderings-v1`` contract, shared with the WASM client. The
+    returned pairs are the unbounded harvest; the document anchor's own caps
+    are applied by its caller. ``None`` means the kernel rejected the request
+    as over its documented limit -- 2000 pairs per side, 65536 bytes of
+    segment text, or 8 MiB of encoded JSON -- which the caller treats as
+    "nothing established here".
+    """
+    mod = require_native_module()
+    request = {
+        "segments": [
+            {
+                "source_text": source_text,
+                "target_text": target_text,
+                "official_pairs": [list(pair) for pair in official_pairs],
+                "already_established": [
+                    list(pair) for pair in already_established
+                ],
+            }
+        ]
+    }
+    response = json.loads(
+        mod.anchor_extract_v1_json(json.dumps(request, ensure_ascii=False))
+    )
+    if not response.get("ok"):
+        code = response.get("error", {}).get("code")
+        if code in ("anchor_limit", "request_limit"):
+            return None
+        raise RuntimeError(f"anchor_extract_v1_json failed: {code}")
+    return tuple(
+        (str(source), str(target))
+        for source, target in response["data"][0]["renderings"]
+    )
 
 
 def build_review_scanner(

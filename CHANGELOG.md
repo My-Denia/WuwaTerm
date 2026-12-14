@@ -5,6 +5,10 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The document anchor's established-rendering extraction delegates to the
+  shared Rust `document-anchor-extract-v1` kernel instead of a second Python
+  implementation, so Core and the WASM client run one copy of the rules.
+
 ## 0.26.0 - 2026-12-14
 
 - The shared Rust text kernel gains the lossless `structured-formats-v1`

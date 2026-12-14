@@ -277,6 +277,51 @@ def test_established_renderings_official_first_and_never_cross_line():
     assert got == ()
 
 
+def test_established_renderings_delegate_to_the_shared_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wuwaterm.document_anchor as document_anchor
+
+    calls: list[
+        tuple[str, str, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]
+    ] = []
+
+    def fake_harvest(
+        source: str,
+        target: str,
+        *,
+        official_pairs: tuple[tuple[str, str], ...] = (),
+        already_established: tuple[tuple[str, str], ...] = (),
+    ) -> tuple[tuple[str, str], ...]:
+        calls.append((source, target, tuple(official_pairs), tuple(already_established)))
+        return (("心", "Hsin"),)
+
+    monkeypatch.setattr(
+        document_anchor, "harvest_established_renderings", fake_harvest
+    )
+    got = extract_established_renderings(
+        "心\x00：来了。",
+        "Heart: here.",
+        official_pairs=[("心", "Hsin")],
+        already_established=[(" 洛宁 ", " Loning ")],
+    )
+    assert got == (("心", "Hsin"),)
+    # The kernel sees cleaned text and stripped established sides; official
+    # pairs keep their exact surface so it can verify them verbatim.
+    assert calls == [
+        ("心：来了。", "Heart: here.", (("心", "Hsin"),), (("洛宁", "Loning"),))
+    ]
+    # A non-string side is a no-op and never reaches the kernel: the guard is
+    # what makes this hold while the recording fake is still installed.
+    assert extract_established_renderings(None, "Heart") == ()  # type: ignore[arg-type]
+    assert len(calls) == 1
+
+    monkeypatch.setattr(
+        document_anchor, "harvest_established_renderings", lambda *args, **kwargs: None
+    )
+    assert extract_established_renderings("心", "Heart") == ()
+
+
 def test_established_renderings_speaker_quote_and_bracket_rules():
     # Speaker labels pair line-by-line; quoted spans need a unique same-line pair.
     got = extract_established_renderings(
