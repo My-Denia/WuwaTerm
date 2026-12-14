@@ -5,6 +5,21 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The WASM text-kernel bindings gain cached handles on top of the unchanged
+  stateless endpoints: a consistency-review session (`wasm_lqa_open`,
+  `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`, `wasm_lqa_free`) that keeps one
+  parsed snapshot and analysis, and a structured-format document
+  (`wasm_formats_open`, `wasm_formats_export_handle`,
+  `wasm_formats_reconfigure_csv_handle`, `wasm_formats_free`) that keeps one
+  SRT/CSV/TSV/JSON parse. `lqa_scan_v1` accepts an optional
+  `include_anchor_renderings` flag that returns the conflicting display
+  renderings already observed by the scan, and `lqa_plan_v1` accepts
+  `omit_expected_target`. Handle tables are 1-based, generation-tagged (a
+  freed handle stays rejected after its slot is reused), capped at 16 live
+  slots for sessions and documents, and explicitly freed. The pre-existing
+  automaton table keeps its behavior except for a new 64-slot cap in place of
+  unbounded growth. Kernel version stays `0.3.0`: the change is additive and
+  leaves every golden output and PyO3 export identical.
 - Records the published Core `v0.25.0`–`v0.27.0`, Web `v0.14.0`–`v0.15.0`,
   Windows `v0.17.0`–`v0.18.0` and Telegram `v0.13.0` releases with their
   assets, SHA-256 values, image digests, CI runs and production adoption in

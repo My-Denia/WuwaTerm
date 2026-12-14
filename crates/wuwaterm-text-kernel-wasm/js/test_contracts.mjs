@@ -327,6 +327,94 @@ established.forEach(({ name, expected, bounded_expected }, i) => {
   assert.deepEqual(harvest.data[i].bounded, bounded_expected ?? expected, name);
 });
 
+// 10. Cached LQA session and structured-format document handles
+const sessionSnapshot = {
+  direction: "en",
+  segments: [
+    { source: "心：来了。", target: "Heart: Here." },
+    { source: "心：走了。", target: "Hsin: Gone." },
+  ],
+};
+const lqaSession = kernel.openLqaSession(sessionSnapshot);
+const plainScan = kernel.lqaScan(sessionSnapshot);
+assert.deepEqual(lqaSession.scan().data, plainScan.data);
+
+const anchored = lqaSession.scan({ includeAnchorRenderings: true });
+assert.equal(anchored.ok, true);
+assert.deepEqual(anchored.data.anchor_renderings.renderings, [["心", "Heart"], ["心", "Hsin"]]);
+assert.deepEqual(anchored.data.anchor_renderings.bounded, [["心", "Heart"], ["心", "Hsin"]]);
+assert.equal(anchored.data.anchor_renderings.truncated, false);
+const { anchor_renderings: _ignored, ...anchoredRest } = anchored.data;
+assert.deepEqual(anchoredRest, plainScan.data);
+
+const sessionPlan = lqaSession.plan({
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+});
+const statelessPlan = kernel.lqaPlan({
+  snapshot: sessionSnapshot,
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+});
+assert.deepEqual(sessionPlan, statelessPlan);
+assert.equal(sessionPlan.data.patches[0].expected_target, "Heart: Here.");
+const omittedPlan = lqaSession.plan({
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+  omit_expected_target: true,
+});
+assert.equal("expected_target" in omittedPlan.data.patches[0], false);
+assert.equal(omittedPlan.data.patches[0].expected_slice, "Heart");
+const statelessOmitted = kernel.lqaPlan({
+  snapshot: sessionSnapshot,
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+  omit_expected_target: true,
+});
+assert.equal(statelessOmitted.ok, true);
+assert.equal("expected_target" in statelessOmitted.data.patches[0], false);
+assert.equal(statelessOmitted.data.patches[0].expected_slice, "Heart");
+const statelessFull = kernel.lqaPlan({
+  snapshot: sessionSnapshot,
+  source: "心",
+  replacement: "Hsin",
+  segment_indices: [0],
+  omit_expected_target: false,
+});
+assert.equal(statelessFull.data.patches[0].expected_target, "Heart: Here.");
+lqaSession.free();
+assert.throws(() => lqaSession.scan(), WuwaTermKernelError);
+
+const srtRaw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
+const formatsDoc = kernel.openFormatsDocument({ raw: srtRaw, filename: "ep01.srt" });
+assert.equal(formatsDoc.parsed.source, "今汐");
+assert.deepEqual(
+  formatsDoc.export({ target: "Jinhsi" }),
+  kernel.formatsExport({ raw: srtRaw, filename: "ep01.srt", target: "Jinhsi" }),
+);
+formatsDoc.free();
+assert.throws(() => formatsDoc.export({ target: "Jinhsi" }), WuwaTermKernelError);
+
+const csvRaw = "src,tgt\n甲,乙\n丙,丁\n";
+const csvDoc = kernel.openFormatsDocument({
+  raw: csvRaw,
+  filename: "table.csv",
+  columns: { source: 0, target: 1 },
+});
+assert.equal(csvDoc.parsed.columns.source, 0);
+const reconfigured = csvDoc.reconfigureCsv({ columns: { source: 1, target: 0 } });
+assert.equal(reconfigured.ok, true);
+assert.deepEqual(
+  reconfigured,
+  kernel.formatsParse({ raw: csvRaw, filename: "table.csv", columns: { source: 1, target: 0 } }),
+);
+assert.deepEqual(csvDoc.parsed, reconfigured.data);
+csvDoc.free();
+
 console.log(
   `WASM_CONTRACTS PASS: segment=${segPassed}/${fixture.segment_cases.length} ` +
     `pair=${pairPassed}/${fixture.pair_cases.length} ` +

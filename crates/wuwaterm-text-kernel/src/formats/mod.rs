@@ -19,8 +19,11 @@ pub(crate) mod json;
 pub(crate) mod sha256;
 pub(crate) mod slots;
 pub(crate) mod srt;
+mod session;
 #[cfg(test)]
 mod tests;
+
+pub use session::FormatsDocument;
 
 use serde::{Deserialize, Serialize};
 
@@ -394,76 +397,118 @@ pub fn formats_export_v1(req: &FormatsExportRequest) -> Result<FormatsExportData
     if matches!(kind, FormatKind::Srt | FormatKind::Json) && req.columns.is_some() {
         return Err(StructuredError::new("structured_invalid_request"));
     }
-
+    let options = req.options();
     match kind {
-        FormatKind::Srt => {
-            let parsed = parse_srt(&req.raw)?;
-            let resolved = resolve_srt_target_slots(
-                &parsed,
-                &req.target,
-                req.source.as_deref(),
-                req.alignments.as_deref(),
-            )?;
-            let out = export_srt(
-                &parsed,
-                &filename,
-                &resolved,
-                req.bilingual,
-                req.bilingual_order,
-                req.include_srt_metrics,
-            )?;
-            Ok(FormatsExportData {
-                format_version: STRUCTURED_FORMATS_VERSION.to_string(),
-                filename: out.filename,
-                content: out.content,
-                mime_type: out.mime_type.to_string(),
-                exported_count: out.exported_count,
-                total_count: out.total_count,
-                untranslated_count: out.untranslated_count,
-                srt_metrics: out.srt_metrics,
-            })
-        }
-        FormatKind::Csv | FormatKind::Tsv => {
-            let parsed = parse_delimited(&req.raw, kind, req.columns)?;
-            let resolved = resolve_export_slots(
-                &parsed.source_slots,
-                &req.target,
-                req.source.as_deref(),
-                req.alignments.as_deref(),
-            )?;
-            let out = export_delimited(&parsed, &filename, &resolved)?;
-            Ok(FormatsExportData {
-                format_version: STRUCTURED_FORMATS_VERSION.to_string(),
-                filename: out.filename,
-                content: out.content,
-                mime_type: out.mime_type.to_string(),
-                exported_count: out.exported_count,
-                total_count: out.total_count,
-                untranslated_count: out.untranslated_count,
-                srt_metrics: None,
-            })
-        }
-        FormatKind::Json => {
-            let parsed = parse_structured_json(&req.raw)?;
-            let resolved = resolve_export_slots(
-                &parsed.source_slots,
-                &req.target,
-                req.source.as_deref(),
-                req.alignments.as_deref(),
-            )?;
-            let out = export_json(&parsed, &filename, &resolved)?;
-            Ok(FormatsExportData {
-                format_version: STRUCTURED_FORMATS_VERSION.to_string(),
-                filename: out.filename,
-                content: out.content,
-                mime_type: out.mime_type.to_string(),
-                exported_count: out.exported_count,
-                total_count: out.total_count,
-                untranslated_count: out.untranslated_count,
-                srt_metrics: None,
-            })
+        FormatKind::Srt => export_parsed_srt(&parse_srt(&req.raw)?, &filename, &options),
+        FormatKind::Csv | FormatKind::Tsv => export_parsed_delimited(
+            &parse_delimited(&req.raw, kind, req.columns)?,
+            &filename,
+            &options,
+        ),
+        FormatKind::Json => export_parsed_json(&parse_structured_json(&req.raw)?, &filename, &options),
+    }
+}
+
+/// Export options shared by the stateless endpoint and a cached document.
+pub(crate) struct ExportOptions<'a> {
+    pub target: &'a str,
+    pub source: Option<&'a str>,
+    pub alignments: Option<&'a [AlignmentItemDto]>,
+    pub bilingual: bool,
+    pub bilingual_order: BilingualOrder,
+    pub include_srt_metrics: bool,
+}
+
+impl FormatsExportRequest {
+    fn options(&self) -> ExportOptions<'_> {
+        ExportOptions {
+            target: &self.target,
+            source: self.source.as_deref(),
+            alignments: self.alignments.as_deref(),
+            bilingual: self.bilingual,
+            bilingual_order: self.bilingual_order,
+            include_srt_metrics: self.include_srt_metrics,
         }
     }
+}
+
+pub(crate) fn export_parsed_srt(
+    parsed: &srt::ParsedSrt<'_>,
+    filename: &str,
+    options: &ExportOptions<'_>,
+) -> Result<FormatsExportData, StructuredError> {
+    let resolved = resolve_srt_target_slots(
+        parsed,
+        options.target,
+        options.source,
+        options.alignments,
+    )?;
+    let out = export_srt(
+        parsed,
+        filename,
+        &resolved,
+        options.bilingual,
+        options.bilingual_order,
+        options.include_srt_metrics,
+    )?;
+    Ok(FormatsExportData {
+        format_version: STRUCTURED_FORMATS_VERSION.to_string(),
+        filename: out.filename,
+        content: out.content,
+        mime_type: out.mime_type.to_string(),
+        exported_count: out.exported_count,
+        total_count: out.total_count,
+        untranslated_count: out.untranslated_count,
+        srt_metrics: out.srt_metrics,
+    })
+}
+
+pub(crate) fn export_parsed_delimited(
+    parsed: &delimited::ParsedDelimited<'_>,
+    filename: &str,
+    options: &ExportOptions<'_>,
+) -> Result<FormatsExportData, StructuredError> {
+    let resolved = resolve_export_slots(
+        &parsed.source_slots,
+        options.target,
+        options.source,
+        options.alignments,
+    )?;
+    let out = export_delimited(parsed, filename, &resolved)?;
+    Ok(FormatsExportData {
+        format_version: STRUCTURED_FORMATS_VERSION.to_string(),
+        filename: out.filename,
+        content: out.content,
+        mime_type: out.mime_type.to_string(),
+        exported_count: out.exported_count,
+        total_count: out.total_count,
+        untranslated_count: out.untranslated_count,
+        srt_metrics: None,
+    })
+}
+
+pub(crate) fn export_parsed_json(
+    parsed: &json::ParsedJson<'_>,
+    filename: &str,
+    options: &ExportOptions<'_>,
+) -> Result<FormatsExportData, StructuredError> {
+    let resolved = resolve_export_slots(
+        &parsed.source_slots,
+        options.target,
+        options.source,
+        options.alignments,
+    )?;
+    let out = export_json(parsed, filename, &resolved)?;
+    Ok(FormatsExportData {
+        format_version: STRUCTURED_FORMATS_VERSION.to_string(),
+        filename: out.filename,
+        content: out.content,
+        mime_type: out.mime_type.to_string(),
+        exported_count: out.exported_count,
+        total_count: out.total_count,
+        untranslated_count: out.untranslated_count,
+        srt_metrics: None,
+    })
 }
 
 pub fn formats_export_v1_json(input: &str) -> String {

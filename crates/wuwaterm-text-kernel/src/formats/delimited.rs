@@ -74,7 +74,7 @@ pub(crate) struct ParsedDelimited<'a> {
     pub kind: FormatKind,
     pub delimiter: u8,
     pub has_bom: bool,
-    pub body: &'a str,
+    pub body: Cow<'a, str>,
     pub eol: &'static str,
     pub has_trailing_newline: bool,
     pub headers: Vec<String>,
@@ -86,6 +86,45 @@ pub(crate) struct ParsedDelimited<'a> {
     pub initial_source: String,
     pub initial_target: String,
     pub alignments: Option<Vec<AlignmentItemDto>>,
+}
+
+impl ParsedDelimited<'_> {
+    /// Detach from the input buffer so the parse can be cached across calls.
+    pub(crate) fn into_owned(self) -> ParsedDelimited<'static> {
+        ParsedDelimited {
+            kind: self.kind,
+            delimiter: self.delimiter,
+            has_bom: self.has_bom,
+            body: Cow::Owned(self.body.into_owned()),
+            eol: self.eol,
+            has_trailing_newline: self.has_trailing_newline,
+            headers: self.headers,
+            rows: self
+                .rows
+                .into_iter()
+                .map(|row| Rfc4180Row {
+                    cells: row
+                        .cells
+                        .into_iter()
+                        .map(|cell| Rfc4180Cell {
+                            raw_start: cell.raw_start,
+                            raw_end: cell.raw_end,
+                            value: Cow::Owned(cell.value.into_owned()),
+                        })
+                        .collect(),
+                    row_eol: row.row_eol,
+                    start_line: row.start_line,
+                })
+                .collect(),
+            columns: self.columns,
+            appended_target_header: self.appended_target_header,
+            entries: self.entries,
+            source_slots: self.source_slots,
+            initial_source: self.initial_source,
+            initial_target: self.initial_target,
+            alignments: self.alignments,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -623,7 +662,7 @@ pub(crate) fn parse_delimited<'a>(
         kind,
         delimiter,
         has_bom,
-        body,
+        body: Cow::Borrowed(body),
         eol,
         has_trailing_newline,
         headers,
