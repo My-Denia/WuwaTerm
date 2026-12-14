@@ -401,6 +401,64 @@ jobs:
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
+      - name: Read Windows-pinned Core revision
+        id: windows-core
+        run: |
+          set -euo pipefail
+          core_sha=$(node -e "const fs = require('fs'); const p = 'windows/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
+          if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "${{ needs.source.outputs.source_commit }}" ]; then
+            echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
+            echo "separate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "revision=${{ needs.source.outputs.source_commit }}" >> "$GITHUB_OUTPUT"
+            echo "separate=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "contract binding: core_under_test=${{ needs.source.outputs.source_commit }} windows_core=$core_sha"
+      - uses: actions/checkout@v7
+        if: steps.windows-core.outputs.separate == 'true'
+        with:
+          repository: My-Denia/WuwaTerm
+          ref: ${{ steps.windows-core.outputs.revision }}
+          path: windows-core
+      - name: Check for the abi3 native kernel source
+        id: kernel-check
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+            echo "windows_present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows_present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Rust
+        if: steps.kernel-check.outputs.windows_present == 'true'
+        uses: dtolnay/rust-toolchain@1.98.1
+      - name: Install maturin
+        if: steps.kernel-check.outputs.windows_present == 'true'
+        run: python -m pip install --upgrade pip "maturin==1.16.0"
+      - name: Build Windows-pinned native text kernel venv
+        id: windows-python
+        if: steps.kernel-check.outputs.windows_present == 'true'
+        env:
+          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ steps.windows-core.outputs.revision }}
+        run: |
+          set -euo pipefail
+          venv_dir="$RUNNER_TEMP/windows-contract-venv"
+          python -m venv "$venv_dir"
+          maturin build --locked --release \
+            --manifest-path windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter "$venv_dir/bin/python" --out "$RUNNER_TEMP/dist-windows-native-wheel"
+          wheels=("$RUNNER_TEMP"/dist-windows-native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
+          "$venv_dir/bin/python" -m pip install --no-deps -e ./windows-core
+          "$venv_dir/bin/python" -I -B - <<'PY'
+          import os
+          import _wuwaterm_text_kernel as kernel
+          import wuwaterm.native_kernel as native_kernel
+          assert kernel.SOURCE_COMMIT == os.environ["WUWATERM_KERNEL_SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          assert native_kernel.require_native_module() is kernel
+          PY
+          echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         env:
           WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
@@ -409,6 +467,7 @@ jobs:
         env:
           WUWATERM_BACKEND_ROOT: ${{ github.workspace }}
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
+          WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
 
   windows-contract:
     if: needs.source.outputs.route_windows == 'true'
