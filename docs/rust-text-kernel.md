@@ -16,7 +16,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 `src/wuwaterm/native_kernel.py` is the zero-internal-import leaf bridge binding Python to `_wuwaterm_text_kernel` (install a release `wuwaterm-text-kernel` `cp311-abi3` wheel or build locally with `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`):
 
-1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension raises a `RuntimeError` with install instructions. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
+1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `document_anchor` (`extract_established_renderings`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension raises a `RuntimeError` with install instructions. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
 2. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
 3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
@@ -56,5 +56,5 @@ The [ABI and fixtures](../contracts/consistency-lqa-v1/SPEC.md) cover
 directional term rules, incomplete snapshots and scalar patch preconditions.
 Core's `extract_established_renderings` delegates to `anchor_extract_v1_json`,
 so the Python ledger and the WASM client run one implementation of the
-established-rendering rules; `tests/test_native_parity.py` still compares both
-against the shared vectors.
+established-rendering rules; `tests/test_native_parity.py` still checks the
+Python facade and anchor bounds against the batch kernel and shared vectors.

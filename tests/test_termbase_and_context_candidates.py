@@ -311,13 +311,15 @@ def test_established_renderings_delegate_to_the_shared_kernel(
     assert calls == [
         ("心：来了。", "Heart: here.", (("心", "Hsin"),), (("洛宁", "Loning"),))
     ]
+    # A non-string side is a no-op and never reaches the kernel: the guard is
+    # what makes this hold while the recording fake is still installed.
+    assert extract_established_renderings(None, "Heart") == ()  # type: ignore[arg-type]
+    assert len(calls) == 1
 
     monkeypatch.setattr(
         document_anchor, "harvest_established_renderings", lambda *args, **kwargs: None
     )
     assert extract_established_renderings("心", "Heart") == ()
-    # A non-string side is a no-op and never reaches the kernel.
-    assert extract_established_renderings(None, "Heart") == ()  # type: ignore[arg-type]
 
 
 def test_established_renderings_speaker_quote_and_bracket_rules():

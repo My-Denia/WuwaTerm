@@ -239,8 +239,9 @@ def harvest_established_renderings(
     ``established-renderings-v1`` contract, shared with the WASM client. The
     returned pairs are the unbounded harvest; the document anchor's own caps
     are applied by its caller. ``None`` means the kernel rejected the request
-    as over its documented request limit (2000 pairs per side, 65536 bytes of
-    text), which the caller treats as "nothing established here".
+    as over its documented limit -- 2000 pairs per side, 65536 bytes of
+    segment text, or 8 MiB of encoded JSON -- which the caller treats as
+    "nothing established here".
     """
     mod = require_native_module()
     request = {
@@ -260,7 +261,7 @@ def harvest_established_renderings(
     )
     if not response.get("ok"):
         code = response.get("error", {}).get("code")
-        if code == "anchor_limit":
+        if code in ("anchor_limit", "request_limit"):
             return None
         raise RuntimeError(f"anchor_extract_v1_json failed: {code}")
     return tuple(
