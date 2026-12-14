@@ -12,8 +12,15 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.27.0` (changes and
-  upgrade guidance in the `## 0.27.0` section of `CHANGELOG.md`): it adds
+  published tag. The latest published Core release is `v0.28.0` (changes and
+  upgrade guidance in the `## 0.28.0` section of `CHANGELOG.md`): it records
+  the Core/Web/Windows/Telegram snapshot and pins, installs `--web-package`
+  archives atomically, adds cached WASM kernel handles, adds
+  `GET /v1/terms/localized?match=candidates` with
+  `localized-terms-candidates-v1`, and ships `subtitle-qa-v1` and
+  `proofsheet-export-v1` with the Rust workspace and PyO3 wheel at `0.4.0`;
+  upgrading from `v0.27.0` needs only a runtime update while `terms.db` stays
+  schema 3 and `knowledge.db` carries over. Before it is `v0.27.0`, which adds
   official Japanese/Korean term surfaces and moves `terms.db` to schema 3,
   delegates established-rendering extraction to the shared Rust kernel, and
   needs a full data deployment for `localized-terms-v1` while a runtime-only
