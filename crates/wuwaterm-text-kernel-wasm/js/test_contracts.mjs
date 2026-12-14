@@ -14,9 +14,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   GAP_SEGMENTATION_VERSION,
+  PROOFSHEET_EXPORT_VERSION,
   SEGMENTATION_VERSION,
   STRUCTURE_CHECK_VERSION,
   STRUCTURED_FORMATS_VERSION,
+  SUBTITLE_QA_VERSION,
   WuwaTermKernelError,
   loadKernel,
 } from "./index.mjs";
@@ -303,6 +305,149 @@ runFormatsSuite("validate", formatsFixture.validate_cases, (req) => kernel.forma
 runFormatsSuite("rfc4180_parse", formatsFixture.rfc4180_parse_cases, (req) => kernel.rfc4180ParseRows(req));
 runFormatsSuite("rfc4180_format", formatsFixture.rfc4180_format_cases, (req) => kernel.rfc4180FormatRows(req));
 
+// 9b. subtitle-qa-v1 and proofsheet-export-v1 golden contract fixtures
+const qaFixturePath = path.join(
+  repoRoot,
+  "contracts",
+  "structured-formats-v1",
+  "qa_cases.json",
+);
+const qaFixture = JSON.parse(fs.readFileSync(qaFixturePath, "utf-8"));
+assert.equal(qaFixture.version, SUBTITLE_QA_VERSION);
+assert.equal(qaFixture.proofsheet_version, PROOFSHEET_EXPORT_VERSION);
+assert.ok(ver.capabilities.includes(SUBTITLE_QA_VERSION));
+assert.ok(ver.capabilities.includes(PROOFSHEET_EXPORT_VERSION));
+
+let qaPassed = 0;
+function runVersionedSuite(suiteName, cases, fn, versionKey, version) {
+  for (const c of cases) {
+    const res = fn(c.request);
+    if (Object.prototype.hasOwnProperty.call(c, "expect_error")) {
+      assert.equal(res.ok, false, `${suiteName}/${c.name}: expected error, got ${JSON.stringify(res)}`);
+      assertExpectedFields(`${suiteName}/${c.name}`, res.error, c.expect_error);
+    } else {
+      assert.equal(res.ok, true, `${suiteName}/${c.name}: expected ok, got ${JSON.stringify(res)}`);
+      assert.equal(res.data[versionKey], version);
+      assertExpectedFields(`${suiteName}/${c.name}`, res.data, c.expect);
+    }
+    qaPassed += 1;
+  }
+}
+
+runVersionedSuite("qa", qaFixture.qa_cases, (req) => kernel.formatsSrtQa(req), "qa_version", SUBTITLE_QA_VERSION);
+runVersionedSuite(
+  "proofsheet",
+  qaFixture.proofsheet_cases,
+  (req) => kernel.formatsExportProofsheet(req),
+  "proofsheet_version",
+  PROOFSHEET_EXPORT_VERSION,
+);
+
+// The cached document answers exactly like the stateless endpoint, and QA
+// refuses a non-SRT document instead of pretending.
+const qaDocRaw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
+const qaDoc = kernel.openFormatsDocument({ raw: qaDocRaw, filename: "ep01.srt" });
+const qaSelection = { target: "Jinhsi", preset: "cjk_standard" };
+assert.deepEqual(
+  qaDoc.srtQa(qaSelection),
+  kernel.formatsSrtQa({ raw: qaDocRaw, filename: "ep01.srt", ...qaSelection }),
+);
+const sheetSelection = { target: "Jinhsi", eol: "\n", include_bom: false };
+assert.deepEqual(
+  qaDoc.exportProofsheet(sheetSelection),
+  kernel.formatsExportProofsheet({ raw: qaDocRaw, filename: "ep01.srt", ...sheetSelection }),
+);
+qaDoc.free();
+assert.throws(() => qaDoc.srtQa(qaSelection), WuwaTermKernelError);
+assert.throws(() => qaDoc.exportProofsheet(sheetSelection), WuwaTermKernelError);
+
+const qaCsvDoc = kernel.openFormatsDocument({ raw: "src\n甲\n", filename: "table.csv" });
+const qaRejected = qaCsvDoc.srtQa(qaSelection);
+assert.equal(qaRejected.ok, false);
+assert.equal(qaRejected.error.code, "structured_unsupported_type");
+const csvSheet = qaCsvDoc.exportProofsheet({ target: "A" });
+assert.equal(csvSheet.ok, true);
+assert.equal(csvSheet.data.column_count, 5);
+qaCsvDoc.free();
+
+// `JSON.stringify` maps NaN/Infinity to null, which would silently disable a
+// limit; every QA entry point must reject those values instead.
+const qaThresholdRaw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
+const qaThresholdDoc = kernel.openFormatsDocument({ raw: qaThresholdRaw, filename: "ep01.srt" });
+for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+  assert.throws(
+    () =>
+      kernel.formatsSrtQa({
+        raw: qaThresholdRaw,
+        filename: "ep01.srt",
+        target: "Jinhsi",
+        preset: "cjk_standard",
+        thresholds: { max_cps: bad },
+      }),
+    WuwaTermKernelError,
+  );
+  assert.throws(
+    () =>
+      kernel.formatsExportProofsheet({
+        raw: qaThresholdRaw,
+        filename: "ep01.srt",
+        target: "Jinhsi",
+        qa_config: { preset: "cjk_standard", thresholds: { max_cps: bad } },
+      }),
+    WuwaTermKernelError,
+  );
+  assert.throws(
+    () =>
+      qaThresholdDoc.srtQa({
+        target: "Jinhsi",
+        preset: "cjk_standard",
+        thresholds: { max_cps: bad },
+      }),
+    WuwaTermKernelError,
+  );
+  assert.throws(
+    () =>
+      qaThresholdDoc.exportProofsheet({
+        target: "Jinhsi",
+        qa_config: { preset: "cjk_standard", thresholds: { max_cps: bad } },
+      }),
+    WuwaTermKernelError,
+  );
+}
+qaThresholdDoc.free();
+
+const finiteThreshold = kernel.formatsSrtQa({
+  raw: qaThresholdRaw,
+  filename: "ep01.srt",
+  target: "Jinhsi",
+  preset: "cjk_standard",
+  thresholds: { max_cps: 40 },
+});
+assert.equal(finiteThreshold.ok, true);
+assert.equal(finiteThreshold.data.thresholds.max_cps, 40);
+
+const disabledThreshold = kernel.formatsSrtQa({
+  raw: qaThresholdRaw,
+  filename: "ep01.srt",
+  target: "Jinhsi",
+  preset: "cjk_standard",
+  thresholds: { max_cps: null },
+});
+assert.equal(disabledThreshold.ok, true);
+assert.equal(disabledThreshold.data.thresholds.max_cps, null);
+
+// A wrong type is not a JavaScript serialization problem: it still reaches the
+// kernel and comes back as an error envelope.
+const typeMismatch = kernel.formatsSrtQa({
+  raw: qaThresholdRaw,
+  filename: "ep01.srt",
+  target: "Jinhsi",
+  preset: "cjk_standard",
+  thresholds: { max_cps: "40" },
+});
+assert.equal(typeMismatch.ok, false);
+assert.equal(typeMismatch.error.code, "structured_invalid_request");
+
 const readContract = file => JSON.parse(fs.readFileSync(path.join(repoRoot, "contracts", file), "utf8"));
 const review = readContract("consistency-lqa-v1/cases.json");
 assert.equal(ver.consistency_lqa_version, review.version);
@@ -419,6 +564,6 @@ console.log(
   `WASM_CONTRACTS PASS: segment=${segPassed}/${fixture.segment_cases.length} ` +
     `pair=${pairPassed}/${fixture.pair_cases.length} ` +
     `structure=${numericFixture.cases.length} ` +
-    `formats=${formatsPassed} review=${review.cases.length} anchors=${established.length} ` +
+    `formats=${formatsPassed} qa=${qaPassed} review=${review.cases.length} anchors=${established.length} ` +
     `wasm_bytes=${wasmBytes.length} version=${ver.version}`,
 );

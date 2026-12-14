@@ -282,15 +282,17 @@ fn match_srt_html_tag(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Count visible Unicode scalars on a single SRT line, excluding recognized
-/// SubRip HTML tags (`<i>`, `<b>`, `<u>`, `<s>`, `<font ...>`) and ASS/SSA
-/// override tags (`{\...}`), while keeping spaces and non-style placeholders
-/// such as `{0}` or `{PlayerName}`.
-pub(crate) fn visible_line_scalars(line: &str) -> usize {
+/// Visit every scalar of a single SRT line that is not part of a recognized
+/// SubRip HTML tag (`<i>`, `<b>`, `<u>`, `<s>`, `<font ...>`) or an ASS/SSA
+/// override tag (`{\...}`), calling `visit` in order until it returns `false`.
+/// Returns `false` when the scan stopped early, `true` when the line ended.
+///
+/// Non-style placeholders such as `{0}` or `{PlayerName}` are ordinary visible
+/// scalars and are still visited.
+pub(crate) fn visit_visible_scalars(line: &str, mut visit: impl FnMut(char) -> bool) -> bool {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
-    let mut visible = 0usize;
     while i < len {
         if bytes[i] == b'{' && i + 1 < len && bytes[i + 1] == b'\\' {
             if let Some(rel_close) = memchr::memchr(b'}', &bytes[i + 2..]) {
@@ -304,9 +306,23 @@ pub(crate) fn visible_line_scalars(line: &str) -> usize {
             }
         }
         let ch = line[i..].chars().next().expect("valid utf8 boundary");
-        visible += 1;
+        if !visit(ch) {
+            return false;
+        }
         i += ch.len_utf8();
     }
+    true
+}
+
+/// Count visible Unicode scalars on a single SRT line, excluding recognized
+/// SubRip HTML tags and ASS/SSA override tags, while keeping spaces and
+/// non-style placeholders such as `{0}` or `{PlayerName}`.
+pub(crate) fn visible_line_scalars(line: &str) -> usize {
+    let mut visible = 0usize;
+    visit_visible_scalars(line, |_| {
+        visible += 1;
+        true
+    });
     visible
 }
 
@@ -507,6 +523,49 @@ pub(crate) fn compute_parsed_srt_metrics(parsed: &ParsedSrt<'_>) -> Vec<SrtCueMe
         .collect()
 }
 
+/// Cue indices whose target text begins or ends with a blank line when no
+/// explicit alignments are supplied.
+///
+/// Export consumers reject these with `structured_srt_blank_line`; the QA pass
+/// reports them as `blank_line_in_target` findings instead, so a whole-file
+/// boundary problem is collected rather than aborting the report.
+pub(crate) fn srt_boundary_blank_lines(
+    parsed: &ParsedSrt<'_>,
+    target_text: &str,
+) -> (Option<usize>, Option<usize>) {
+    if is_spec_blank(target_text) {
+        return (None, None);
+    }
+    let chars: Vec<char> = target_text.chars().collect();
+    let (core_start, core_end) = segment_core_chars(&chars, 0, chars.len());
+    let leading = chars[..core_start].iter().any(|&c| c == '\n' || c == '\r');
+    let trailing = chars[core_end..].iter().any(|&c| c == '\n' || c == '\r');
+    let first = parsed
+        .cues
+        .iter()
+        .position(|cue| cue.translatable)
+        .unwrap_or(0);
+    let last = parsed
+        .cues
+        .iter()
+        .rposition(|cue| cue.translatable)
+        .unwrap_or(0);
+    (leading.then_some(first), trailing.then_some(last))
+}
+
+/// Resolves SRT target slots without the export-only boundary guard, shared by
+/// `formats_export_v1`/`formats_validate_slots_v1` (which add the guard through
+/// `resolve_srt_target_slots`) and `subtitle-qa-v1` (which reports the same
+/// boundaries as findings).
+pub(crate) fn resolve_srt_slots(
+    parsed: &ParsedSrt<'_>,
+    target_text: &str,
+    source_text: Option<&str>,
+    alignments: Option<&[AlignmentItemDto]>,
+) -> Result<Vec<Option<String>>, StructuredError> {
+    resolve_export_slots(&parsed.source_slots, target_text, source_text, alignments)
+}
+
 /// Resolves SRT target slots and enforces pre-trim leading/trailing newline
 /// boundaries when no explicit alignments are provided, shared identically by
 /// `formats_export_v1` and `formats_validate_slots_v1`.
@@ -516,38 +575,22 @@ pub(crate) fn resolve_srt_target_slots(
     source_text: Option<&str>,
     alignments: Option<&[AlignmentItemDto]>,
 ) -> Result<Vec<Option<String>>, StructuredError> {
-    let resolved = resolve_export_slots(
-        &parsed.source_slots,
-        target_text,
-        source_text,
-        alignments,
-    )?;
+    let resolved = resolve_srt_slots(parsed, target_text, source_text, alignments)?;
 
-    if alignments.is_none() && !is_spec_blank(target_text) {
-        let chars: Vec<char> = target_text.chars().collect();
-        let (cs, ce) = segment_core_chars(&chars, 0, chars.len());
-        if chars[..cs].iter().any(|&c| c == '\n' || c == '\r') {
-            let first_cue = parsed
-                .cues
-                .iter()
-                .position(|c| c.translatable)
-                .unwrap_or(0);
+    if alignments.is_none() {
+        let (leading_cue, trailing_cue) = srt_boundary_blank_lines(parsed, target_text);
+        if let Some(cue_index) = leading_cue {
             return Err(StructuredError::with_cue_and_slot(
                 "structured_srt_blank_line",
-                first_cue,
+                cue_index,
                 0,
             ));
         }
-        if chars[ce..].iter().any(|&c| c == '\n' || c == '\r') {
-            let last_cue = parsed
-                .cues
-                .iter()
-                .rposition(|c| c.translatable)
-                .unwrap_or(0);
+        if let Some(cue_index) = trailing_cue {
             let last_slot = parsed.source_slots.len().saturating_sub(1);
             return Err(StructuredError::with_cue_and_slot(
                 "structured_srt_blank_line",
-                last_cue,
+                cue_index,
                 last_slot,
             ));
         }

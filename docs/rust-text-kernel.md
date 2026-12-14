@@ -8,7 +8,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Workspace Layout
 
-- [`crates/wuwaterm-text-kernel/`](../crates/wuwaterm-text-kernel/): Pure-algorithm core library (`text_spans`, `segmentation`, `structure_check`, `formats`, `aho_corasick`, `gating`) built on `aho-corasick` (`ContiguousNFA` + `MatchKind::Standard`), `fst` (`SetBuilder::memory()` with `default-features = false`), `memchr`, `serde`, and `serde_json`. Compatible with Linux/Windows PyO3 and `wasm32-unknown-unknown`. `formats` implements the stateless raw-text-driven `structured-formats-v1` contract ([`contracts/structured-formats-v1/SPEC.md`](../contracts/structured-formats-v1/SPEC.md)) with five parity JSON endpoints (`formats_parse_v1`, `formats_export_v1`, `formats_validate_slots_v1`, `rfc4180_parse_rows_v1`, `rfc4180_format_rows_v1`) and advertises capabilities via `KERNEL_CAPABILITIES` / `wasm_version().capabilities`.
+- [`crates/wuwaterm-text-kernel/`](../crates/wuwaterm-text-kernel/): Pure-algorithm core library (`text_spans`, `segmentation`, `structure_check`, `formats`, `aho_corasick`, `gating`) built on `aho-corasick` (`ContiguousNFA` + `MatchKind::Standard`), `fst` (`SetBuilder::memory()` with `default-features = false`), `memchr`, `serde`, and `serde_json`. Compatible with Linux/Windows PyO3 and `wasm32-unknown-unknown`. `formats` implements the stateless raw-text-driven `structured-formats-v1` contract ([`contracts/structured-formats-v1/SPEC.md`](../contracts/structured-formats-v1/SPEC.md)) with seven parity JSON endpoints (`formats_parse_v1`, `formats_export_v1`, `formats_validate_slots_v1`, `rfc4180_parse_rows_v1`, `rfc4180_format_rows_v1`, plus `subtitle-qa-v1` `formats_srt_qa_v1` and `proofsheet-export-v1` `formats_export_proofsheet_v1`) and advertises capabilities via `KERNEL_CAPABILITIES` / `wasm_version().capabilities`.
 - [`crates/wuwaterm-text-kernel-py/`](../crates/wuwaterm-text-kernel-py/): PyO3 extension building the `_wuwaterm_text_kernel` Python module (maturin builds the wheel; its `pyproject.toml` declares maturin as build backend with `features = ["extension-module"]` and `module-name = "_wuwaterm_text_kernel"`; the `extension-module` feature enables PyO3 `abi3-py311`, so one wheel covers Python 3.11-3.14).
 - [`crates/wuwaterm-text-kernel-wasm/`](../crates/wuwaterm-text-kernel-wasm/): `wasm32-unknown-unknown` `cdylib` plus a zero-bundler ESM wrapper ([`js/index.mjs`](../crates/wuwaterm-text-kernel-wasm/js/index.mjs)) and TypeScript definitions ([`js/index.d.mts`](../crates/wuwaterm-text-kernel-wasm/js/index.d.mts)) for Browser, Web Worker, and Node.js runtimes.
 
@@ -26,6 +26,39 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 - The wheel embeds the Core source commit (`SOURCE_COMMIT`). The probe step requires the extension to import and its commit to equal the image's `SOURCE_COMMIT`.
 - `scripts/build-delivery.sh` exports that wheel from the same Docker stage and seals it with the image, so `scripts/component_artifact.py` verifies every installed extension file against it.
 - A plain source or compose build may leave `SOURCE_COMMIT` at `unknown`; the extension still has to import and its embedded value must equal the image label. The production delivery passes the real SHA, and `deploy/vps-update.sh` / `scripts/runtime_update.py` verify the image revision against it.
+
+## Subtitle QA and proofsheet export (kernel 0.4.0)
+
+`subtitle-qa-v1` (`formats_srt_qa_v1`, JS `formatsSrtQa`) and
+`proofsheet-export-v1` (`formats_export_proofsheet_v1`, JS
+`formatsExportProofsheet`) are new modules under `formats/`, not new tables or
+Cargo features: both reuse the SubRip scanner, the fail-closed target-slot
+resolution, the per-cue metrics and — for markup mismatches — the
+structure-check tokenizer, so a QA report, an export and a proofsheet of one
+document cannot disagree about what the text is. The kernel workspace moves to
+`0.4.0`; the stateless format endpoints, their golden outputs and every existing
+PyO3 export are unchanged.
+
+`subtitle-qa-v1` reports `invalid_duration`, `timing_overlap`,
+`duration_too_short`, `duration_too_long`, `cps_exceeded`, `line_too_long`,
+`too_many_lines`, `blank_line_in_target`, `empty_target`, `tag_mismatch`,
+`placeholder_mismatch` and (on request) `untranslated_cue` against an explicit
+`cjk_standard` / `latin_standard` / `cjk_strict` / `latin_strict` / `custom`
+preset plus per-field overrides. No language is guessed and an untranslated cue
+is never measured against its source text. `proofsheet-export-v1` emits the
+12-column SubRip cue sheet or the 5-column slot sheet through the shared RFC 4180
+formatter, with reviewer notes, inline `qa_flags` and spreadsheet formula
+neutralization. The WASM bindings add `wasm_formats_srt_qa_v1` /
+`wasm_formats_export_proofsheet_v1` and the cached
+`wasm_formats_srt_qa_handle` / `wasm_formats_export_proofsheet_handle` on the
+existing 16-slot `wasm_formats_*` table; PyO3 adds `formats_srt_qa_v1` and
+`formats_export_proofsheet_v1` plus `SUBTITLE_QA_VERSION`,
+`PROOFSHEET_EXPORT_VERSION`, `SUBTITLE_QA_RULES` and `PROOFSHEET_SRT_COLUMNS` /
+`PROOFSHEET_SLOT_COLUMNS` / `MAX_SEGMENT_NOTES` / `MAX_SEGMENT_NOTE_BYTES`.
+Both capability strings are advertised in `KERNEL_CAPABILITIES` and both
+endpoints live in the `structure-check` feature tier (always enabled by the PyO3
+and WASM crates). `contracts/structured-formats-v1/qa_cases.json` holds their
+golden vectors for Rust, Node.js and Python.
 
 ## Release Artifacts (native wheels and WASM bundle)
 

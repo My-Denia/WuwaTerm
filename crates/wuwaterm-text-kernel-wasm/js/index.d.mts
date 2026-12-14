@@ -4,6 +4,8 @@ export const STRUCTURE_CHECK_VERSION: "structure-check-v1";
 export const CONSISTENCY_LQA_VERSION: "consistency-lqa-v1";
 export const DOCUMENT_ANCHOR_EXTRACT_VERSION: "document-anchor-extract-v1";
 export const STRUCTURED_FORMATS_VERSION: "structured-formats-v1";
+export const SUBTITLE_QA_VERSION: "subtitle-qa-v1";
+export const PROOFSHEET_EXPORT_VERSION: "proofsheet-export-v1";
 export const SEGMENT_LIMIT: number;
 
 export type SegmentationVersion = "segmentation-v1" | "segmentation-v1-gaps";
@@ -286,6 +288,141 @@ export interface FormatsValidateSlotsData {
   source_slots_sha256: string;
 }
 
+export type SrtQaPreset =
+  | "cjk_standard"
+  | "latin_standard"
+  | "cjk_strict"
+  | "latin_strict"
+  | "custom";
+
+export interface SrtQaThresholds {
+  max_cps: number | null;
+  max_line_chars: number | null;
+  max_lines: number | null;
+  min_duration_ms: number | null;
+  max_duration_ms: number | null;
+}
+
+/** An absent field keeps the preset value; `null` disables that one check. */
+export interface SrtQaThresholdOverrides {
+  max_cps?: number | null;
+  max_line_chars?: number | null;
+  max_lines?: number | null;
+  min_duration_ms?: number | null;
+  max_duration_ms?: number | null;
+}
+
+export type SrtQaSeverity = "error" | "warning";
+
+export type SrtQaRuleCode =
+  | "invalid_duration"
+  | "timing_overlap"
+  | "duration_too_short"
+  | "duration_too_long"
+  | "cps_exceeded"
+  | "line_too_long"
+  | "too_many_lines"
+  | "blank_line_in_target"
+  | "empty_target"
+  | "tag_mismatch"
+  | "placeholder_mismatch"
+  | "untranslated_cue";
+
+export interface SrtQaFinding {
+  cue_index: number;
+  slot_start: number | null;
+  start_ms: number;
+  end_ms: number;
+  code: SrtQaRuleCode;
+  severity: SrtQaSeverity;
+  observed?: number;
+  threshold?: number;
+  detail?: string;
+}
+
+export interface SrtQaSummary {
+  cue_count: number;
+  translatable_count: number;
+  translated_count: number;
+  untranslated_count: number;
+  error_count: number;
+  warning_count: number;
+  max_cps: number | null;
+  max_line_chars: number | null;
+  max_lines: number | null;
+}
+
+export interface SrtQaData {
+  qa_version: "subtitle-qa-v1";
+  preset: SrtQaPreset;
+  thresholds: SrtQaThresholds;
+  summary: SrtQaSummary;
+  cue_metrics: SrtCueMetric[];
+  findings: SrtQaFinding[];
+}
+
+/** Target-side selection shared by the stateless and cached QA calls. */
+export interface SrtQaSelection {
+  target: string;
+  source?: string | null;
+  alignments?: AlignmentItem[] | null;
+  preset: SrtQaPreset;
+  thresholds?: SrtQaThresholdOverrides | null;
+  report_untranslated?: boolean;
+}
+
+export interface FormatsSrtQaRequest extends SrtQaSelection {
+  raw: string;
+  kind?: StructuredFormatKind;
+  filename?: string;
+  columns?: ColumnSelection | null;
+}
+
+export type ProofsheetDelimiter = "," | "\t";
+export type ProofsheetHeaderLocale = "en" | "zh";
+
+export interface ProofsheetQaConfig {
+  preset: SrtQaPreset;
+  thresholds?: SrtQaThresholdOverrides | null;
+}
+
+/** Target-side selection shared by the stateless and cached proofsheet calls. */
+export interface ProofsheetSelection {
+  target: string;
+  source?: string | null;
+  alignments?: AlignmentItem[] | null;
+  segment_notes?: Record<number, string> | null;
+  delimiter?: ProofsheetDelimiter;
+  include_bom?: boolean;
+  eol?: "\r\n" | "\n";
+  header_locale?: ProofsheetHeaderLocale;
+  neutralize_formulas?: boolean;
+  qa_config?: ProofsheetQaConfig | null;
+}
+
+export interface FormatsExportProofsheetRequest extends ProofsheetSelection {
+  raw: string;
+  kind?: StructuredFormatKind;
+  filename?: string;
+  columns?: ColumnSelection | null;
+}
+
+export interface FormatsProofsheetData {
+  proofsheet_version: "proofsheet-export-v1";
+  filename: string;
+  content: string;
+  mime_type: string;
+  delimiter: ProofsheetDelimiter;
+  header_locale: ProofsheetHeaderLocale;
+  include_bom: boolean;
+  eol: "\r\n" | "\n";
+  column_count: number;
+  row_count: number;
+  translated_count: number;
+  untranslated_count: number;
+  non_translatable_count: number;
+}
+
 export interface Rfc4180ParseRowsRequest {
   raw: string;
   delimiter: "," | "\t";
@@ -453,6 +590,8 @@ export class FormatsDocumentHandle {
   reconfigureCsv(request: {
     columns: { source: number; target?: number | null };
   }): FormatsResult<FormatsParseData>;
+  srtQa(request: SrtQaSelection): FormatsResult<SrtQaData>;
+  exportProofsheet(request: ProofsheetSelection): FormatsResult<FormatsProofsheetData>;
   free(): void;
 }
 
@@ -501,6 +640,10 @@ export class WuwaTermTextKernel {
   formatsValidateSlots(
     request: FormatsValidateSlotsRequest,
   ): FormatsResult<FormatsValidateSlotsData>;
+  formatsSrtQa(request: FormatsSrtQaRequest): FormatsResult<SrtQaData>;
+  formatsExportProofsheet(
+    request: FormatsExportProofsheetRequest,
+  ): FormatsResult<FormatsProofsheetData>;
   rfc4180ParseRows(request: Rfc4180ParseRowsRequest): FormatsResult<Rfc4180ParseRowsData>;
   rfc4180FormatRows(request: Rfc4180FormatRowsRequest): FormatsResult<Rfc4180FormatRowsData>;
 }

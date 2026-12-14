@@ -29,6 +29,8 @@ pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CONSISTENCY_LQA_VERSION: &str = "consistency-lqa-v1";
 pub const DOCUMENT_ANCHOR_EXTRACT_VERSION: &str = "document-anchor-extract-v1";
 pub const STRUCTURED_FORMATS_VERSION: &str = formats::STRUCTURED_FORMATS_VERSION;
+pub const SUBTITLE_QA_VERSION: &str = formats::SUBTITLE_QA_VERSION;
+pub const PROOFSHEET_EXPORT_VERSION: &str = formats::PROOFSHEET_EXPORT_VERSION;
 
 #[cfg(feature = "structure-check")]
 pub const KERNEL_CAPABILITIES: &[&str] = &[
@@ -38,6 +40,8 @@ pub const KERNEL_CAPABILITIES: &[&str] = &[
     formats::STRUCTURED_FORMATS_VERSION,
     CONSISTENCY_LQA_VERSION,
     DOCUMENT_ANCHOR_EXTRACT_VERSION,
+    SUBTITLE_QA_VERSION,
+    PROOFSHEET_EXPORT_VERSION,
 ];
 
 #[cfg(not(feature = "structure-check"))]

@@ -1,0 +1,910 @@
+{
+  "version": "subtitle-qa-v1",
+  "proofsheet_version": "proofsheet-export-v1",
+  "qa_cases": [
+    {
+      "name": "cjk_standard_reports_every_rule_in_order",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n今汐\n\n2\n00:00:02,500 --> 00:00:03,500\n欢迎来到黑海岸\n\n3\n00:00:03,500 --> 00:00:09,500\n共鸣者\n\n4\n00:00:09,000 --> 00:00:09,500\n回声\n\n5\n00:00:10,000 --> 00:00:10,000\n技能\n\n6\n00:00:11,000 --> 00:00:21,000\n声骸技能\n\n7\n00:00:22,000 --> 00:00:24,000\n甲乙丙\n\n8\n00:00:25,000 --> 00:00:27,000\n你好\n\n9\n00:00:28,000 --> 00:00:30,000\n获得{0}个道具 <b>奖励</b>\n",
+        "filename": "ep01.srt",
+        "preset": "cjk_standard",
+        "target": "Jinhsi\n\nWelcome to the Black Shores\n\nResonator\n共鸣者\n\n<i>Echo</i>\n\nSkill\n\nEcho Skill\n\nA\nB\nC\n\n\u200b\n\nGet {1} items 奖励"
+      },
+      "expect": {
+        "qa_version": "subtitle-qa-v1",
+        "preset": "cjk_standard",
+        "thresholds": {
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2,
+          "min_duration_ms": 833,
+          "max_duration_ms": 7000
+        },
+        "summary": {
+          "cue_count": 9,
+          "translatable_count": 9,
+          "translated_count": 9,
+          "untranslated_count": 0,
+          "error_count": 9,
+          "warning_count": 5,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": [
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "start_ms": 2500,
+            "end_ms": 3500,
+            "code": "cps_exceeded",
+            "severity": "warning",
+            "observed": 27.0,
+            "threshold": 15.0
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "start_ms": 2500,
+            "end_ms": 3500,
+            "code": "line_too_long",
+            "severity": "warning",
+            "observed": 27.0,
+            "threshold": 20.0
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 3,
+            "start_ms": 9000,
+            "end_ms": 9500,
+            "code": "timing_overlap",
+            "severity": "error",
+            "observed": 500.0,
+            "threshold": 0.0,
+            "detail": "prev_cue:2"
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 3,
+            "start_ms": 9000,
+            "end_ms": 9500,
+            "code": "tag_mismatch",
+            "severity": "error",
+            "detail": "unexpected:<i>"
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 3,
+            "start_ms": 9000,
+            "end_ms": 9500,
+            "code": "tag_mismatch",
+            "severity": "error",
+            "detail": "unexpected:</i>"
+          },
+          {
+            "cue_index": 3,
+            "slot_start": 3,
+            "start_ms": 9000,
+            "end_ms": 9500,
+            "code": "duration_too_short",
+            "severity": "warning",
+            "observed": 500.0,
+            "threshold": 833.0
+          },
+          {
+            "cue_index": 4,
+            "slot_start": 4,
+            "start_ms": 10000,
+            "end_ms": 10000,
+            "code": "invalid_duration",
+            "severity": "error",
+            "observed": 0.0
+          },
+          {
+            "cue_index": 5,
+            "slot_start": 5,
+            "start_ms": 11000,
+            "end_ms": 21000,
+            "code": "duration_too_long",
+            "severity": "warning",
+            "observed": 10000.0,
+            "threshold": 7000.0
+          },
+          {
+            "cue_index": 6,
+            "slot_start": 6,
+            "start_ms": 22000,
+            "end_ms": 24000,
+            "code": "too_many_lines",
+            "severity": "warning",
+            "observed": 3.0,
+            "threshold": 2.0
+          },
+          {
+            "cue_index": 7,
+            "slot_start": 7,
+            "start_ms": 25000,
+            "end_ms": 27000,
+            "code": "empty_target",
+            "severity": "error"
+          },
+          {
+            "cue_index": 8,
+            "slot_start": 8,
+            "start_ms": 28000,
+            "end_ms": 30000,
+            "code": "placeholder_mismatch",
+            "severity": "error",
+            "detail": "missing:{0}"
+          },
+          {
+            "cue_index": 8,
+            "slot_start": 8,
+            "start_ms": 28000,
+            "end_ms": 30000,
+            "code": "tag_mismatch",
+            "severity": "error",
+            "detail": "missing:<b>"
+          },
+          {
+            "cue_index": 8,
+            "slot_start": 8,
+            "start_ms": 28000,
+            "end_ms": 30000,
+            "code": "tag_mismatch",
+            "severity": "error",
+            "detail": "missing:</b>"
+          },
+          {
+            "cue_index": 8,
+            "slot_start": 8,
+            "start_ms": 28000,
+            "end_ms": 30000,
+            "code": "placeholder_mismatch",
+            "severity": "error",
+            "detail": "unexpected:{1}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "latin_strict_overrides_disable_and_raise_limits",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:02,500 --> 00:00:03,000\n乙\n",
+        "kind": "srt",
+        "preset": "latin_strict",
+        "thresholds": {
+          "max_cps": 30.0,
+          "max_lines": null
+        },
+        "target": "Line one\nLine two\nLine three\n\nShort"
+      },
+      "expect": {
+        "qa_version": "subtitle-qa-v1",
+        "preset": "latin_strict",
+        "thresholds": {
+          "max_cps": 30.0,
+          "max_line_chars": 37,
+          "max_lines": null,
+          "min_duration_ms": 1000,
+          "max_duration_ms": 6000
+        },
+        "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
+          "translated_count": 2,
+          "untranslated_count": 0,
+          "error_count": 0,
+          "warning_count": 1,
+          "max_cps": 30.0,
+          "max_line_chars": 37,
+          "max_lines": null
+        },
+        "cue_metrics": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "duration_ms": 2000,
+            "invalid_duration": false,
+            "line_count": 3,
+            "visible_chars": 26,
+            "max_line_chars": 10,
+            "cps": 13.0
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 2500,
+            "end_ms": 3000,
+            "duration_ms": 500,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 5,
+            "max_line_chars": 5,
+            "cps": 10.0
+          }
+        ],
+        "findings": [
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "start_ms": 2500,
+            "end_ms": 3000,
+            "code": "duration_too_short",
+            "severity": "warning",
+            "observed": 500.0,
+            "threshold": 1000.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "custom_without_thresholds_disables_every_limit",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:00,500\n甲\n",
+        "preset": "custom",
+        "target": "ABCDEFGHIJKLMNOPQRSTUVWXY",
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "qa_version": "subtitle-qa-v1",
+        "preset": "custom",
+        "thresholds": {
+          "max_cps": null,
+          "max_line_chars": null,
+          "max_lines": null,
+          "min_duration_ms": null,
+          "max_duration_ms": null
+        },
+        "summary": {
+          "cue_count": 1,
+          "translatable_count": 1,
+          "translated_count": 1,
+          "untranslated_count": 0,
+          "error_count": 0,
+          "warning_count": 0,
+          "max_cps": null,
+          "max_line_chars": null,
+          "max_lines": null
+        },
+        "findings": []
+      }
+    },
+    {
+      "name": "untranslated_cues_are_counted_not_flagged_by_default",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n",
+        "preset": "cjk_standard",
+        "target": "A",
+        "alignments": [
+          {
+            "source": {
+              "start": 0,
+              "end": 1,
+              "text": "甲"
+            },
+            "target": {
+              "start": 0,
+              "end": 1,
+              "text": "A"
+            }
+          },
+          {
+            "source": {
+              "start": 3,
+              "end": 4,
+              "text": "乙"
+            },
+            "target": null
+          }
+        ],
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
+          "translated_count": 1,
+          "untranslated_count": 1,
+          "error_count": 0,
+          "warning_count": 0,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": [],
+        "cue_metrics": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "duration_ms": 2000,
+            "invalid_duration": false,
+            "line_count": 1,
+            "visible_chars": 1,
+            "max_line_chars": 1,
+            "cps": 0.5
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "slot_count": 1,
+            "translatable": true,
+            "start_ms": 3000,
+            "end_ms": 5000,
+            "duration_ms": 2000,
+            "invalid_duration": false,
+            "line_count": 0,
+            "visible_chars": 0,
+            "max_line_chars": 0,
+            "cps": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "report_untranslated_flags_missing_cues_when_some_are_translated",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n",
+        "preset": "cjk_standard",
+        "target": "A",
+        "alignments": [
+          {
+            "source": {
+              "start": 0,
+              "end": 1,
+              "text": "甲"
+            },
+            "target": {
+              "start": 0,
+              "end": 1,
+              "text": "A"
+            }
+          },
+          {
+            "source": {
+              "start": 3,
+              "end": 4,
+              "text": "乙"
+            },
+            "target": null
+          }
+        ],
+        "report_untranslated": true,
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
+          "translated_count": 1,
+          "untranslated_count": 1,
+          "error_count": 0,
+          "warning_count": 1,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": [
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "start_ms": 3000,
+            "end_ms": 5000,
+            "code": "untranslated_cue",
+            "severity": "warning"
+          }
+        ]
+      }
+    },
+    {
+      "name": "report_untranslated_stays_silent_when_nothing_is_translated",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n",
+        "preset": "cjk_standard",
+        "target": "",
+        "report_untranslated": true,
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
+          "translated_count": 0,
+          "untranslated_count": 2,
+          "error_count": 0,
+          "warning_count": 0,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": []
+      }
+    },
+    {
+      "name": "blank_line_in_aligned_target_span_is_an_error",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n",
+        "preset": "cjk_standard",
+        "target": "A\n\nB",
+        "alignments": [
+          {
+            "source": {
+              "start": 0,
+              "end": 1,
+              "text": "甲"
+            },
+            "target": {
+              "start": 0,
+              "end": 4,
+              "text": "A\n\nB"
+            }
+          }
+        ],
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "summary": {
+          "cue_count": 1,
+          "translatable_count": 1,
+          "translated_count": 1,
+          "untranslated_count": 0,
+          "error_count": 1,
+          "warning_count": 1,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "code": "blank_line_in_target",
+            "severity": "error"
+          },
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "code": "too_many_lines",
+            "severity": "warning",
+            "observed": 3.0,
+            "threshold": 2.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "boundary_blank_lines_are_collected_without_alignments",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:05,000\n乙\n",
+        "preset": "cjk_standard",
+        "target": "\nA\n\nB\n",
+        "filename": "ep01.srt"
+      },
+      "expect": {
+        "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
+          "translated_count": 2,
+          "untranslated_count": 0,
+          "error_count": 2,
+          "warning_count": 0,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
+        },
+        "findings": [
+          {
+            "cue_index": 0,
+            "slot_start": 0,
+            "start_ms": 0,
+            "end_ms": 2000,
+            "code": "blank_line_in_target",
+            "severity": "error"
+          },
+          {
+            "cue_index": 1,
+            "slot_start": 1,
+            "start_ms": 3000,
+            "end_ms": 5000,
+            "code": "blank_line_in_target",
+            "severity": "error"
+          }
+        ]
+      }
+    },
+    {
+      "name": "threshold_zero_cps_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "custom",
+        "thresholds": {
+          "max_cps": 0
+        },
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "threshold_zero_line_limit_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "custom",
+        "thresholds": {
+          "max_line_chars": 0
+        },
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "threshold_zero_max_duration_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "custom",
+        "thresholds": {
+          "max_duration_ms": 0
+        },
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "threshold_inverted_duration_window_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "custom",
+        "thresholds": {
+          "min_duration_ms": 2000,
+          "max_duration_ms": 1000
+        },
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "missing_preset_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "unknown_preset_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "auto",
+        "target": "",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "unknown_request_field_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "custom",
+        "target": "",
+        "max_cps": 15,
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "non_srt_document_is_unsupported",
+      "request": {
+        "raw": "source\n甲\n",
+        "kind": "csv",
+        "preset": "cjk_standard",
+        "target": "A"
+      },
+      "expect_error": {
+        "code": "structured_unsupported_type"
+      }
+    },
+    {
+      "name": "unparsable_target_alignment_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n",
+        "preset": "cjk_standard",
+        "target": "A\n\nB",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_export_alignment_mismatch"
+      }
+    }
+  ],
+  "proofsheet_cases": [
+    {
+      "name": "srt_default_csv_headers_bom_crlf",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:04,000 --> 00:00:06,000\n长离\n",
+        "filename": "ep01.srt",
+        "target": "Jinhsi\n\nChangli"
+      },
+      "expect": {
+        "proofsheet_version": "proofsheet-export-v1",
+        "filename": "ep01-proofsheet.csv",
+        "mime_type": "text/csv;charset=utf-8",
+        "delimiter": ",",
+        "header_locale": "en",
+        "include_bom": true,
+        "eol": "\r\n",
+        "column_count": 12,
+        "row_count": 2,
+        "translated_count": 2,
+        "untranslated_count": 0,
+        "non_translatable_count": 0,
+        "content": "﻿index,start,end,duration_s,source,target,status,cps,max_line_chars,line_count,qa_flags,lqa_notes\r\n0,\"00:00:01,000\",\"00:00:03,000\",2.000,今汐,Jinhsi,translated,3.000,6,1,,\r\n1,\"00:00:04,000\",\"00:00:06,000\",2.000,长离,Changli,translated,3.500,7,1,,\r\n"
+      }
+    },
+    {
+      "name": "srt_tsv_zh_headers_notes_and_untranslated_row",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:04,000 --> 00:00:06,000\n长离\n",
+        "filename": "ep01.srt",
+        "target": "",
+        "delimiter": "\t",
+        "eol": "\n",
+        "header_locale": "zh",
+        "segment_notes": {
+          "0": "确认术语"
+        }
+      },
+      "expect": {
+        "filename": "ep01-proofsheet.tsv",
+        "mime_type": "text/tab-separated-values;charset=utf-8",
+        "delimiter": "\t",
+        "header_locale": "zh",
+        "include_bom": false,
+        "eol": "\n",
+        "column_count": 12,
+        "row_count": 2,
+        "translated_count": 0,
+        "untranslated_count": 2,
+        "content": "序号\t开始\t结束\t时长(秒)\t原文\t译文\t状态\tCPS\t最长行字符数\t行数\tQA 标记\t校对备注\n0\t00:00:01,000\t00:00:03,000\t2.000\t今汐\t\tuntranslated\t\t\t\t\t确认术语\n1\t00:00:04,000\t00:00:06,000\t2.000\t长离\t\tuntranslated\t\t\t\t\t\n"
+      }
+    },
+    {
+      "name": "srt_qa_flags_inline_single_pass",
+      "request": {
+        "raw": "1\n00:00:00,000 --> 00:00:01,000\n甲\n\n2\n00:00:02,000 --> 00:00:04,000\n乙\n",
+        "filename": "ep02.srt",
+        "target": "Welcome to the Black Shores\n\nB",
+        "eol": "\n",
+        "include_bom": false,
+        "qa_config": {
+          "preset": "cjk_standard"
+        }
+      },
+      "expect": {
+        "filename": "ep02-proofsheet.csv",
+        "column_count": 12,
+        "row_count": 2,
+        "content": "index,start,end,duration_s,source,target,status,cps,max_line_chars,line_count,qa_flags,lqa_notes\n0,\"00:00:00,000\",\"00:00:01,000\",1.000,甲,Welcome to the Black Shores,translated,27.000,27,1,\"cps_exceeded,line_too_long\",\n1,\"00:00:02,000\",\"00:00:04,000\",2.000,乙,B,translated,0.500,1,1,,\n"
+      }
+    },
+    {
+      "name": "srt_formula_neutralized_free_text_cells",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "filename": "danger.srt",
+        "target": "-1 damage",
+        "eol": "\n",
+        "include_bom": false,
+        "segment_notes": {
+          "0": "@note"
+        }
+      },
+      "expect": {
+        "row_count": 1,
+        "content": "index,start,end,duration_s,source,target,status,cps,max_line_chars,line_count,qa_flags,lqa_notes\n0,\"00:00:01,000\",\"00:00:02,000\",1.000,'=SUM(A1),'-1 damage,translated,9.000,9,1,,'@note\n"
+      }
+    },
+    {
+      "name": "srt_formula_neutralization_can_be_turned_off",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "filename": "danger.srt",
+        "target": "-1 damage",
+        "eol": "\n",
+        "include_bom": false,
+        "neutralize_formulas": false,
+        "segment_notes": {
+          "0": "@note"
+        }
+      },
+      "expect": {
+        "content": "index,start,end,duration_s,source,target,status,cps,max_line_chars,line_count,qa_flags,lqa_notes\n0,\"00:00:01,000\",\"00:00:02,000\",1.000,=SUM(A1),-1 damage,translated,9.000,9,1,,@note\n"
+      }
+    },
+    {
+      "name": "csv_document_produces_five_column_slot_sheet",
+      "request": {
+        "raw": "source,target\n甲,乙\n丙,\n",
+        "filename": "table.csv",
+        "columns": {
+          "source": 0,
+          "target": 1
+        },
+        "target": "A\n\nB",
+        "eol": "\n",
+        "include_bom": false,
+        "segment_notes": {
+          "1": "check"
+        }
+      },
+      "expect": {
+        "proofsheet_version": "proofsheet-export-v1",
+        "filename": "table-proofsheet.csv",
+        "column_count": 5,
+        "row_count": 2,
+        "translated_count": 2,
+        "untranslated_count": 0,
+        "non_translatable_count": 0,
+        "content": "index,source,target,status,lqa_notes\n0,甲,A,translated,\n1,丙,B,translated,check\n"
+      }
+    },
+    {
+      "name": "json_document_produces_tsv_slot_sheet_with_bom_override",
+      "request": {
+        "raw": "{\"a\":\"甲\",\"b\":\"乙\"}",
+        "filename": "strings.json",
+        "target": "X\n\nY",
+        "delimiter": "\t",
+        "include_bom": true,
+        "eol": "\n"
+      },
+      "expect": {
+        "filename": "strings-proofsheet.tsv",
+        "mime_type": "text/tab-separated-values;charset=utf-8",
+        "delimiter": "\t",
+        "include_bom": true,
+        "column_count": 5,
+        "row_count": 2,
+        "content": "﻿index\tsource\ttarget\tstatus\tlqa_notes\n0\t甲\tX\ttranslated\t\n1\t乙\tY\ttranslated\t\n"
+      }
+    },
+    {
+      "name": "srt_invalid_duration_leaves_target_metrics_empty",
+      "request": {
+        "raw": "1\n00:00:02,000 --> 00:00:02,000\n今汐\n\n2\n00:00:03,000 --> 00:00:02,000\n长离\n",
+        "filename": "ep03.srt",
+        "target": "Jinhsi\n\nChangli",
+        "eol": "\n",
+        "include_bom": false
+      },
+      "expect": {
+        "row_count": 2,
+        "translated_count": 2,
+        "column_count": 12,
+        "content": "index,start,end,duration_s,source,target,status,cps,max_line_chars,line_count,qa_flags,lqa_notes\n0,\"00:00:02,000\",\"00:00:02,000\",0.000,今汐,Jinhsi,translated,,,,,\n1,\"00:00:03,000\",\"00:00:02,000\",-1.000,长离,Changli,translated,,,,,\n"
+      }
+    },
+    {
+      "name": "qa_config_is_rejected_for_slot_sheets",
+      "request": {
+        "raw": "source,target\n甲,乙\n",
+        "filename": "table.csv",
+        "target": "A",
+        "qa_config": {
+          "preset": "cjk_standard"
+        }
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "oversized_reviewer_note_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "target": "A",
+        "segment_notes": {
+          "0": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "reviewer_note_with_control_character_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "target": "A",
+        "segment_notes": {
+          "0": "bad\u0000note"
+        },
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "reviewer_note_for_unknown_slot_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "target": "A",
+        "segment_notes": {
+          "5": "orphan"
+        },
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "unsupported_delimiter_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "target": "A",
+        "delimiter": ";",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "unsupported_eol_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n=SUM(A1)\n",
+        "target": "A",
+        "eol": "\r",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_invalid_request"
+      }
+    },
+    {
+      "name": "target_paragraph_mismatch_is_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:03,000\n今汐\n\n2\n00:00:04,000 --> 00:00:06,000\n长离\n",
+        "target": "Only one paragraph",
+        "filename": "ep01.srt"
+      },
+      "expect_error": {
+        "code": "structured_export_alignment_mismatch"
+      }
+    }
+  ]
+}

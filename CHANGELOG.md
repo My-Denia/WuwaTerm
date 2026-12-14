@@ -5,12 +5,27 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The shared Rust text kernel gains `subtitle-qa-v1`
+  (`formats_srt_qa_v1`, JS `formatsSrtQa`) and `proofsheet-export-v1`
+  (`formats_export_proofsheet_v1`, JS `formatsExportProofsheet`) on both PyO3 and
+  WASM, plus the cached `wasm_formats_srt_qa_handle` /
+  `wasm_formats_export_proofsheet_handle` on the existing 16-slot
+  `wasm_formats_*` table. The QA pass reports timing, CPS, line-width,
+  blank-line, empty-target and structure-check markup findings against an
+  explicit `cjk_standard` / `latin_standard` / `cjk_strict` / `latin_strict` /
+  `custom` preset; it never measures an untranslated cue against its source, and
+  every limit can be overridden or switched off. The proofsheet exports the
+  12-column SubRip cue sheet or the 5-column slot sheet through the shared RFC
+  4180 formatter with reviewer notes, inline `qa_flags` and spreadsheet formula
+  neutralization. The Rust workspace and the PyO3 wheel move to `0.4.0`, the
+  five existing format endpoints keep their signatures and golden outputs, and
+  `contracts/structured-formats-v1/qa_cases.json` carries the new vectors for
+  Rust, Node.js and Python.
 - `GET /v1/terms/localized` gains an optional `match=exact|candidates`
   parameter and the `localized-terms-candidates-v1` capability. The default
   stays the exact answer with its unchanged body; `candidates` adds
   normalized prefix and substring matches, ordered exact, prefix, contains
   and deduplicated by meaning, without any schema change (ADR 0028).
-
 - The WASM text-kernel bindings gain cached handles on top of the unchanged
   stateless endpoints: a consistency-review session (`wasm_lqa_open`,
   `wasm_lqa_scan_handle`, `wasm_lqa_plan_handle`, `wasm_lqa_free`) that keeps one

@@ -194,6 +194,77 @@ impl FormatsDocument {
         }
     }
 
+    /// Run `subtitle-qa-v1` against the cached document. Accepts the
+    /// `formats_srt_qa_v1` fields that do not describe the document itself:
+    /// `target`, `source`, `alignments`, `preset`, `thresholds` and
+    /// `report_untranslated`. Non-SRT documents fail closed.
+    #[cfg(feature = "structure-check")]
+    pub fn srt_qa_json(&self, input: &str) -> String {
+        let req = match super::srt_qa::SrtQaSessionRequest::parse(input) {
+            Some(req) => req,
+            None => {
+                return serialize_envelope::<super::srt_qa::SrtQaData>(Err(
+                    StructuredError::new("structured_invalid_request"),
+                ));
+            }
+        };
+        match &self.parsed {
+            ParsedFormat::Srt(parsed) => {
+                serialize_envelope(super::srt_qa::run_selected_srt_qa(parsed, &req.options()))
+            }
+            _ => serialize_envelope::<super::srt_qa::SrtQaData>(Err(StructuredError::new(
+                "structured_unsupported_type",
+            ))),
+        }
+    }
+
+    /// Build the `proofsheet-export-v1` sheet for the cached document. Accepts
+    /// the `formats_export_proofsheet_v1` fields that do not describe the
+    /// document itself.
+    #[cfg(feature = "structure-check")]
+    pub fn proofsheet_json(&self, input: &str) -> String {
+        let req = match super::proofsheet::ProofsheetSessionRequest::parse(input) {
+            Some(req) => req,
+            None => {
+                return serialize_envelope::<FormatsProofsheetData>(Err(StructuredError::new(
+                    "structured_invalid_request",
+                )));
+            }
+        };
+        let result = req.options().and_then(|options| match &self.parsed {
+            ParsedFormat::Srt(parsed) => {
+                super::proofsheet::export_srt_sheet(parsed, &self.filename, &options)
+            }
+            ParsedFormat::Delimited(parsed) => {
+                let slot_counts: Vec<usize> = parsed
+                    .entries
+                    .iter()
+                    .map(|entry| entry.slot_meta.slot_count)
+                    .collect();
+                super::proofsheet::export_slot_sheet(
+                    &parsed.source_slots,
+                    &slot_counts,
+                    &self.filename,
+                    &options,
+                )
+            }
+            ParsedFormat::Json(parsed) => {
+                let slot_counts: Vec<usize> = parsed
+                    .entries
+                    .iter()
+                    .map(|entry| entry.slot_meta.slot_count)
+                    .collect();
+                super::proofsheet::export_slot_sheet(
+                    &parsed.source_slots,
+                    &slot_counts,
+                    &self.filename,
+                    &options,
+                )
+            }
+        });
+        serialize_envelope(result)
+    }
+
     /// Re-scan a CSV/TSV document with different source/target columns. The raw
     /// text stays in the handle; only the column selection crosses the boundary.
     pub fn reconfigure_json(&mut self, input: &str) -> String {

@@ -21,7 +21,7 @@ struct TagInfo {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct MarkupToken {
+pub(crate) struct MarkupToken {
     pub(super) span: StructureSpan,
     pub(super) byte_start: usize,
     pub(super) byte_end: usize,
@@ -100,7 +100,7 @@ fn is_valid_printf(text: &str, start: usize, end: usize) -> bool {
             .all(|c| c.is_ascii() || structure_category_code(c) == CAT_ND)
 }
 
-pub(super) fn markup_tokens(text: &str) -> Vec<MarkupToken> {
+pub(crate) fn markup_tokens(text: &str) -> Vec<MarkupToken> {
     let re = markup_re();
     let mut tokens = Vec::new();
     let (mut search_pos, mut cursor_byte, mut cursor_scalar) = (0usize, 0usize, 0usize);
@@ -198,7 +198,7 @@ fn collect_unmatched(
     }
 }
 
-pub(super) fn markup_findings(
+pub(crate) fn markup_findings(
     source_tokens: &[MarkupToken],
     target_tokens: &[MarkupToken],
 ) -> Vec<StructureFinding> {
