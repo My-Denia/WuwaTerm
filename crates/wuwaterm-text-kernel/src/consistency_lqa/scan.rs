@@ -2,7 +2,7 @@ use super::normalize::boundary;
 use super::*;
 use crate::aho_corasick::{RawMatch, TermPattern, select_longest_non_overlapping};
 use crate::anchor::candidates;
-use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use aho_corasick::AhoCorasick;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Serialize)]
@@ -26,14 +26,6 @@ pub(super) struct Analysis {
     pub local: Vec<Vec<Pair>>,
     pub official: HashSet<String>,
     pub applicable: Vec<HashSet<usize>>,
-}
-
-fn automaton(patterns: &[TermPattern]) -> Result<AhoCorasick, &'static str> {
-    AhoCorasick::builder()
-        .ascii_case_insensitive(true)
-        .kind(Some(AhoCorasickKind::ContiguousNFA))
-        .build(patterns.iter().map(|p| &p.surface))
-        .map_err(|_| "pattern_limit")
 }
 
 // Bound raw hits before materializing overlapping suffixes. Filtering
@@ -119,11 +111,11 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
             sources.push(TermPattern::new(s.trim().into(), usize::MAX))
         }
     }
-    let source_ac = automaton(&sources)?;
-    let target_ac = automaton(&targets)?;
+    let source_ac = automaton(sources.iter().map(|p| &p.surface))?;
+    let target_ac = automaton(targets.iter().map(|p| &p.surface))?;
     let mut local = Vec::new();
     let mut applicable = Vec::new();
-    let mut budget = 65536usize;
+    let mut budget = RAW_HITS;
     let mut details = 0;
     for (index, seg) in doc.segments.iter().take(SEGMENTS).enumerate() {
         if seg.ignored {

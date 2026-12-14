@@ -744,6 +744,108 @@
           "truncated": true
         }
       }
+    },
+    {
+      "name": "official He is not a word inside Heart",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "en",
+          "official_pairs": [
+            [
+              "他",
+              "He"
+            ]
+          ],
+          "segments": [
+            {
+              "source": "心：你好。",
+              "target": "Heart: Hello."
+            },
+            {
+              "source": "心：你好。",
+              "target": "Hsin: Hi."
+            }
+          ]
+        },
+        "source": "心",
+        "replacement": "Hsin",
+        "segment_indices": [
+          0
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "truncated": false,
+          "patches": [
+            {
+              "segment_index": 0,
+              "expected_target": "Heart: Hello.",
+              "start": 0,
+              "end": 5,
+              "expected_slice": "Heart",
+              "replacement": "Hsin"
+            }
+          ],
+          "skipped": []
+        }
+      }
+    },
+    {
+      "name": "case variants do not duplicate a single match",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "en",
+          "official_pairs": [],
+          "segments": [
+            {
+              "source": "心：你好。",
+              "target": "Heart: Hello."
+            },
+            {
+              "source": "心：你好。",
+              "target": "heart: Hello."
+            },
+            {
+              "source": "心：你好。",
+              "target": "Hsin: Hi."
+            }
+          ]
+        },
+        "source": "心",
+        "replacement": "Hsin",
+        "segment_indices": [
+          0,
+          1
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "truncated": false,
+          "patches": [
+            {
+              "segment_index": 0,
+              "expected_target": "Heart: Hello.",
+              "start": 0,
+              "end": 5,
+              "expected_slice": "Heart",
+              "replacement": "Hsin"
+            },
+            {
+              "segment_index": 1,
+              "expected_target": "heart: Hello.",
+              "start": 0,
+              "end": 5,
+              "expected_slice": "heart",
+              "replacement": "Hsin"
+            }
+          ],
+          "skipped": []
+        }
+      }
     }
   ]
 }

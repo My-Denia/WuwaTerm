@@ -559,7 +559,10 @@ def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
 
 
 def test_native_document_review_contracts() -> None:
-    from wuwaterm.document_anchor import extract_established_renderings
+    from wuwaterm.document_anchor import (
+        build_document_anchor,
+        extract_established_renderings,
+    )
 
     mod = _require_native_module()
     contracts = ROOT / "contracts"
@@ -587,6 +590,10 @@ def test_native_document_review_contracts() -> None:
     batch = json.loads(mod.anchor_extract_v1_json(json.dumps({"segments": segments})))
     assert batch["ok"]
     for case, segment, item in zip(cases, segments, batch["data"], strict=True):
-        reference = [list(pair) for pair in extract_established_renderings(**segment)]
+        pairs = extract_established_renderings(**segment)
+        reference = [list(pair) for pair in pairs]
         assert item["renderings"] == reference == case["expected"], case["name"]
-        assert item["bounded"] == case.get("bounded_expected", reference), case["name"]
+        anchor = build_document_anchor(established_renderings=pairs)
+        bounded = [list(entry.as_pair()) for entry in anchor.established_renderings]
+        expected = case.get("bounded_expected", reference)
+        assert item["bounded"] == bounded == expected, case["name"]

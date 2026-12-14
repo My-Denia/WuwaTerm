@@ -14,6 +14,17 @@ use serde_json::json;
 const SEGMENTS: usize = 512;
 const TERMS: usize = 2000;
 const DETAILS: usize = 4096;
+const RAW_HITS: usize = 65_536;
+
+fn automaton<S: AsRef<[u8]>>(
+    patterns: impl IntoIterator<Item = S>,
+) -> Result<aho_corasick::AhoCorasick, &'static str> {
+    aho_corasick::AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .kind(Some(aho_corasick::AhoCorasickKind::ContiguousNFA))
+        .build(patterns)
+        .map_err(|_| "pattern_limit")
+}
 
 pub(crate) fn endpoint<I: DeserializeOwned, O: Serialize>(
     input: &str,

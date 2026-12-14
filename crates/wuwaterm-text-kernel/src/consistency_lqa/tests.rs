@@ -62,3 +62,33 @@ fn oversized_scan_disables_planning_even_without_client_flag() {
         json!({"truncated":true,"patches":[],"skipped":[{"segment_index":0,"reason":"truncated"}]})
     );
 }
+
+#[test]
+fn planner_hit_budget_is_batch_wide_and_discards_prior_patches() {
+    // Each target alone is below the cap. The two official suffixes hit
+    // inside words, so even boundary-rejected hits must consume the budget.
+    let text = format!("Heart: {}", "x".repeat(RAW_HITS / 4 + 1));
+    let segment = json!({"source":"心：你好。","target":text});
+    let mut req = json!({
+        "snapshot": {
+            "direction": "en",
+            "official_pairs": [["甲", "x"], ["乙", "xx"]],
+            "segments": [segment, segment, {"source":"心：你好。","target":"Hsin: Hi."}]
+        },
+        "source": "心", "replacement": "Hsin", "segment_indices": [0]
+    });
+    let single: Value = serde_json::from_str(&lqa_plan_v1_json(&req.to_string())).unwrap();
+    assert_eq!(single["data"]["patches"][0]["expected_slice"], "Heart");
+    req["segment_indices"] = json!([0, 1]);
+    let batch: Value = serde_json::from_str(&lqa_plan_v1_json(&req.to_string())).unwrap();
+    assert_eq!(
+        batch["data"],
+        json!({
+            "truncated": true, "patches": [],
+            "skipped": [
+                {"segment_index": 0, "reason": "truncated"},
+                {"segment_index": 1, "reason": "truncated"}
+            ]
+        })
+    );
+}

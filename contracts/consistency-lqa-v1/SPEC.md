@@ -89,6 +89,9 @@ Other segments cannot supply it. The planner never writes the draft.
 `skipped` records segment_index and one reason from `truncated`, `ignored`,
 `protected`, `official_collision`, `empty_replacement`, `stale_selection`,
 `not_applicable`, `not_found`, `ambiguous`, `overlap` or `already_matches`.
+The planner separately caps raw surface matches at 65,536 across all
+selected segments, including matches rejected by word boundaries. Exceeding
+that budget discards earlier patches and marks every selection truncated.
 Truncation disables every patch. Overlapping occurrences count separately.
 
 Before applying, revalidate the document revision, direction, term identity

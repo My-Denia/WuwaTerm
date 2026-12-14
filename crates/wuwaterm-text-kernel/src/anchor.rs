@@ -58,6 +58,10 @@ fn unlist(line: &str) -> &str {
 fn speaker(line: &str) -> Option<&str> {
     let (label, body) = unlist(line).split_once([':', '：'])?;
     let label = label.trim();
+    let label = heading(label)
+        .map_or(label, |(_, title)| title)
+        .trim_matches(|c: char| "“”「」『』《》\"'".contains(c))
+        .trim();
     (!body.trim().is_empty()
         && (1..=30).contains(&label.chars().count())
         && !label.contains(|c: char| "，。；！？,.!?;".contains(c)))
@@ -266,7 +270,7 @@ fn quoted(line: &str) -> Option<(&str, bool)> {
         let range = m.get(0)?.range();
         let mut outside = line[..range.start].chars().chain(line[range.end..].chars());
         if outside.all(|c| c.is_whitespace() || "，。；！？.!?;：:".contains(c))
-            || speaker(line).is_some() && line[..range.start].trim_end().ends_with([':', '：'])
+            || speaker(line).is_some() && line[..range.start].contains([':', '：'])
         {
             return None;
         }
@@ -333,7 +337,10 @@ fn title(line: &str) -> Option<&str> {
         && text
             .chars()
             .all(|c| ('一'..='鿿').contains(&c) || c.is_numeric() || c.is_whitespace());
-    (chapter || proper(text, 1)).then_some(text)
+    // Only standalone titles admit a leading article. Quotes and
+    // bracketed annotations retain their stricter name evidence.
+    let latin = text.strip_prefix("The ").unwrap_or(text);
+    (chapter || proper(latin, 1)).then_some(text)
 }
 
 // Keep all local observations for review. Only the ledger applies first-wins.

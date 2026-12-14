@@ -51,10 +51,8 @@ impl Selection<'_> {
         index: usize,
         seg: &Segment,
         analysis: &Analysis,
+        budget: &mut usize,
     ) -> Result<Patch, &'static str> {
-        if analysis.report.truncated {
-            return Err("truncated");
-        }
         if seg.ignored {
             return Err("ignored");
         }
@@ -101,24 +99,24 @@ impl Selection<'_> {
         let mut overlaps = false;
         let mut furthest_end = 0;
         for hit in self.surfaces.find_overlapping_iter(target) {
+            *budget = budget.checked_sub(1).ok_or("truncated")?;
+            if !boundary(target, hit.start(), hit.end()) {
+                continue;
+            }
             let surface = &target[hit.range()];
             if surface.eq_ignore_ascii_case(old) {
-                if boundary(target, hit.start(), hit.end()) {
-                    if found.is_some() {
-                        return Err("ambiguous");
-                    }
-                    found = Some(hit.range());
-                    overlaps |= furthest_end > hit.start();
+                if found.is_some() {
+                    return Err("ambiguous");
                 }
+                found = Some(hit.range());
+                overlaps |= furthest_end > hit.start();
                 continue;
             }
             // Matches are emitted in end order. Earlier hits intersect
             // the old span iff one extends past its start.
             furthest_end = hit.end();
             overlaps |= found.as_ref().is_some_and(|span| hit.start() < span.end);
-            if surface.eq_ignore_ascii_case(self.replacement)
-                && boundary(target, hit.start(), hit.end())
-            {
+            if surface.eq_ignore_ascii_case(self.replacement) {
                 satisfied = true;
             }
         }
@@ -151,7 +149,25 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
     {
         return Err("invalid_selection");
     }
+    let indices: BTreeSet<_> = req.segment_indices.into_iter().collect();
+    if indices.last().is_some_and(|&i| i >= doc.segments.len()) {
+        return Err("invalid_index");
+    }
+    let truncated = || Plan {
+        truncated: true,
+        patches: vec![],
+        skipped: indices
+            .iter()
+            .map(|&segment_index| Skip {
+                segment_index,
+                reason: "truncated",
+            })
+            .collect(),
+    };
     let analysis = analyze(doc)?;
+    if analysis.report.truncated {
+        return Ok(truncated());
+    }
     let key = source_key(&req.source);
     let rule = doc
         .terms
@@ -166,30 +182,27 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
                 v.len() > 1 && v.values().any(|item| item.target == req.replacement)
             }),
         };
-    let mut protected = BTreeSet::new();
-    protected.insert(req.replacement.as_str());
-    protected.extend(
-        doc.official_pairs
-            .iter()
-            .take(TERMS)
-            .map(|(_, t)| t.as_str()),
-    );
-    protected.extend(
-        doc.terms
-            .iter()
-            .take(TERMS)
-            .filter(|r| r.direction == doc.direction)
-            .map(Rule::expected),
-    );
-    protected.extend(analysis.local.iter().flatten().map(|(_, t)| t.as_str()));
-    let surfaces = AhoCorasick::builder()
-        .ascii_case_insensitive(true)
-        .build(
-            protected
-                .into_iter()
-                .filter(|s| !s.is_empty() && s.len() <= 512),
+    // Deduplicate with the same folding as the automaton. Otherwise
+    // case variants emit duplicate matches for a single occurrence.
+    let protected: BTreeSet<_> = std::iter::once(req.replacement.as_str())
+        .chain(
+            doc.official_pairs
+                .iter()
+                .take(TERMS)
+                .map(|(_, t)| t.as_str()),
         )
-        .map_err(|_| "pattern_limit")?;
+        .chain(
+            doc.terms
+                .iter()
+                .take(TERMS)
+                .filter(|r| r.direction == doc.direction)
+                .map(Rule::expected),
+        )
+        .chain(analysis.local.iter().flatten().map(|(_, t)| t.as_str()))
+        .filter(|s| !s.is_empty() && s.len() <= 512)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let surfaces = automaton(protected)?;
     let selection = Selection {
         key,
         replacement: &req.replacement,
@@ -199,13 +212,14 @@ pub(super) fn plan(req: Request) -> Result<Plan, &'static str> {
         surfaces,
     };
     let mut result = Plan {
-        truncated: analysis.report.truncated,
+        truncated: false,
         patches: vec![],
         skipped: vec![],
     };
-    for index in req.segment_indices.into_iter().collect::<BTreeSet<_>>() {
-        let seg = doc.segments.get(index).ok_or("invalid_index")?;
-        match selection.locate(index, seg, &analysis) {
+    let mut budget = RAW_HITS;
+    for &index in &indices {
+        match selection.locate(index, &doc.segments[index], &analysis, &mut budget) {
+            Err("truncated") => return Ok(truncated()),
             Ok(patch) => result.patches.push(patch),
             Err(reason) => result.skipped.push(Skip {
                 segment_index: index,
