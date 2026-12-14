@@ -338,6 +338,33 @@ def test_long_text_carries_established_renderings_across_segments():
         assert len(renderings) <= 6
 
 
+def test_segment_register_inherits_only_weak_segments():
+    import wuwaterm.application as app_mod
+
+    neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
+    dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
+    assert app_mod._segment_register(neutral, explicit=None, document="dialogue") == "dialogue"
+    # A segment with its own signal keeps it, and no document register (or an
+    # explicit one) leaves the plan's derivation untouched.
+    assert app_mod._segment_register(dialogue, explicit=None, document="dialogue") is None
+    assert app_mod._segment_register(neutral, explicit="guide", document="dialogue") == "guide"
+    assert app_mod._segment_register(neutral, explicit=None, document="general") is None
+
+
+def test_official_pair_replaces_an_earlier_auto_harvest():
+    import wuwaterm.application as app_mod
+
+    accumulated = [("洛宁", "Loning"), ("心", "Hsin")]
+    assert app_mod._prefer_official_renderings(
+        accumulated, [("洛宁", "Luoning")]
+    ) == [("洛宁", "Luoning"), ("心", "Hsin")]
+    # No confirmed official pair for a source: the harvest is untouched.
+    assert app_mod._prefer_official_renderings(accumulated, []) == accumulated
+    assert app_mod._prefer_official_renderings(
+        accumulated, [("今汐", "Jinhsi")]
+    ) == accumulated
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------

@@ -40,6 +40,7 @@ from wuwaterm.translation_plan import (
     _format_selected_domain_knowledge_block,
     build_translation_request_spec,
     canonical_json,
+    detect_document_register,
     detect_register,
     official_source_surfaces,
     render_context_instruction,
@@ -370,6 +371,49 @@ def test_extract_document_anchor_carries_established_renderings():
     assert extract_document_anchor(segments, 2).established_renderings == ()
 
 
+def test_established_anchor_renderings_yield_to_official_surfaces():
+    lock = ("__WUWA_TERM_0000000000000001_0000__", "共鸣回路", "Forte Circuit")
+
+    def plan(anchor: DocumentAnchor) -> TranslationPlan:
+        return _plan(
+            "Forte Circuit",
+            to_chinese=True,
+            locked_text="__WUWA_TERM_0000000000000001_0000__",
+            locks=(lock,),
+            context=TranslationContext(document_anchor=anchor),
+        )
+
+    plain = _prompt(plan(DocumentAnchor(topic="潮汐之下")))
+    polluted = _prompt(
+        plan(
+            DocumentAnchor(
+                topic="潮汐之下",
+                established_renderings=(("Forte Circuit", "强音回路"),),
+            )
+        )
+    )
+    # An early mistranslation of an official term must not reach later prompts.
+    assert "强音回路" not in polluted
+    assert polluted == plain
+    assert "= 共鸣回路" in polluted
+
+    # A rendering that names no official surface still renders.
+    kept = DocumentAnchor(established_renderings=(("洛宁", "Loning"),))
+    assert "Loning" in _prompt(_plan("洛宁来了。", context=TranslationContext(document_anchor=kept)))
+
+
+def test_anchor_renderings_prompt_states_their_low_authority():
+    note = "Established renderings are this manuscript's own earlier wording"
+    anchor = DocumentAnchor(established_renderings=(("洛宁", "Loning"),))
+    prompt = _prompt(_plan("洛宁来了。", context=TranslationContext(document_anchor=anchor)))
+    assert note in prompt
+    assert "official game terms and user preference references outrank them" in prompt
+    topic_only = _prompt(
+        _plan("洛宁来了。", context=TranslationContext(document_anchor=DocumentAnchor(topic="潮汐之下")))
+    )
+    assert note not in topic_only
+
+
 def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
     db = make_terms_db(
         tmp_path / "single_char.db",
@@ -384,10 +428,12 @@ def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
         "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
         to_chinese=False,
     )
-    assert ("心", "Hsin") in got
-    # Routine multi-character terms are re-locked by the dictionary in every
-    # segment; they must not occupy the six-slot anchor budget.
-    assert ("今汐", "Jinhsi") not in got
+    # Context-sensitive pairs come first: they are the ones later segments
+    # cannot re-lock, so the anchor budget must not lose them.
+    assert got[0] == ("心", "Hsin")
+    # Multi-character official terms are confirmed too: an official pair
+    # settles an earlier auto harvest, which first-wins would otherwise keep.
+    assert ("今汐", "Jinhsi") in got
     assert translator.confirmed_official_renderings("心大人来了。", "She has come.", to_chinese=False) == ()
 
 
@@ -417,6 +463,23 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert "Text register: dialogue" in forced
     suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
     assert "Text register:" not in suppressed
+
+
+def test_detect_document_register_lets_neutral_segments_inherit():
+    dialogue = [
+        "巡游者：站住。\n守岸人：退后，这里很危险。",
+        "他慢慢地走进了房间，看了一眼窗外的天空。",
+        "巡游者：你是谁？\n守岸人：别动。",
+    ]
+    assert detect_document_register(dialogue) == "dialogue"
+    # The opening segment declares the genre; a lone later section does not.
+    assert detect_document_register([dialogue[0], dialogue[1]]) == "dialogue"
+    assert detect_document_register([dialogue[1], "S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。"]) == "general"
+    assert detect_document_register(
+        ["S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。", "他慢慢地走进了房间。"]
+    ) == "guide"
+    assert detect_document_register(["版本更新公告：维护时间五月一日。", "他走进了房间。"]) == "announcement"
+    assert detect_document_register(["他走进了房间。"]) == "general"
 
 
 def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):

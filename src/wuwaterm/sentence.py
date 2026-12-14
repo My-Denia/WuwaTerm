@@ -933,12 +933,18 @@ class SentenceTranslator:
         Locks and references are recomputed with the same preparation and
         locking options as the model path, then kept only when the source
         surface occurs in the prepared source and the target surface occurs
-        in the finished translation. Only context-sensitive official pairs
-        are returned -- single-character sources and single-character name
-        mentions -- because routine multi-character terms are re-locked or
-        re-referenced by the dictionary in every later segment anyway and
-        must not crowd the six-slot anchor budget ahead of a fragile pair
-        like ``心 -> Hsin``. First pair per source wins.
+        in the finished translation. Every confirmed pair is returned, not
+        just the context-sensitive ones: an official pair also settles a
+        conflict with an earlier auto harvest, which the anchor's first-wins
+        rule would otherwise keep forever even after the dictionary confirms
+        the correct target.
+
+        Context-sensitive pairs come first -- single-character sources and
+        single-character name mentions -- because they are the pairs later
+        segments cannot re-lock reliably and the anchor's six-pair budget must
+        not lose them to a routine multi-character term. Routine multi-character
+        terms are re-locked or re-referenced by the dictionary in every later
+        segment anyway. First pair per source wins.
         """
         prepared = self.prepare_text(text)
         if not prepared or not translated:
@@ -949,13 +955,13 @@ class SentenceTranslator:
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
         )
-        pairs: list[tuple[str, str]] = []
+        sensitive_pairs: list[tuple[str, str]] = []
+        routine_pairs: list[tuple[str, str]] = []
         seen: set[str] = set()
 
         def keep(source: str, target: str, *, sensitive: bool) -> None:
             if (
-                sensitive
-                and source
+                source
                 and target
                 and source != target
                 and source in prepared
@@ -964,7 +970,9 @@ class SentenceTranslator:
                 key = source.casefold()
                 if key not in seen:
                     seen.add(key)
-                    pairs.append((source, target))
+                    (sensitive_pairs if sensitive else routine_pairs).append(
+                        (source, target)
+                    )
 
         for _placeholder, zh, en in locked.locks:
             if to_chinese:
@@ -982,7 +990,7 @@ class SentenceTranslator:
                 keep(reference.en, reference.zh, sensitive=len(reference.en) == 1)
             else:
                 keep(reference.zh, reference.en, sensitive=len(reference.zh) == 1)
-        return tuple(pairs)
+        return tuple(sensitive_pairs) + tuple(routine_pairs)
 
     def _lock_terms(
         self,

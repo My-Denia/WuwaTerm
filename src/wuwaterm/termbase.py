@@ -103,6 +103,21 @@ def _collision_key(surface: str) -> str:
     return surface.strip().casefold()
 
 
+def official_collision_keys(surfaces: Iterable[str]) -> frozenset[str]:
+    """The normalized identities a set of official surfaces claims.
+
+    One definition for every prompt gate that must let an official pair win:
+    the user termbase below and the document-anchor renderings rendered by
+    :mod:`wuwaterm.translation_plan`. Empty surfaces claim nothing.
+    """
+    return frozenset(_collision_key(surface) for surface in surfaces if surface)
+
+
+def collides_with_official(surface: str, official_keys: frozenset[str]) -> bool:
+    """Whether ``surface`` names one of the official surfaces in ``official_keys``."""
+    return _collision_key(surface) in official_keys
+
+
 def select_prompt_references(
     references: Sequence[UserGlossaryReference],
     *,
@@ -123,9 +138,7 @@ def select_prompt_references(
     if limit < 1:
         return ()
     effective_limit = min(int(limit), MAX_USER_GLOSSARY_REFERENCES)
-    official = {
-        _collision_key(surface) for surface in official_surfaces if surface
-    }
+    official = official_collision_keys(official_surfaces)
     selected: list[UserGlossaryReference] = []
     seen_sources: set[str] = set()
     for reference in references:

@@ -171,6 +171,8 @@ from .translation_plan import (
     MemoryReference as MemoryReference,
     MemoryReferenceMatchKind as MemoryReferenceMatchKind,
     OperationExecutionBudget as OperationExecutionBudget,
+    detect_document_register,
+    detect_register,
 )
 from .termbase import (
     MAX_TERMBASE_ID_SCALARS as MAX_TERMBASE_ID_SCALARS,
@@ -935,6 +937,53 @@ def _store_protected_outcome(
     return outcome
 
 
+def _prefer_official_renderings(
+    accumulated: Sequence[tuple[str, str]],
+    official: Sequence[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Replace an earlier auto-harvested rendering with a confirmed official one.
+
+    ``extract_established_renderings`` is first-wins by contract, so without
+    this step an early mistranslation of an official term would outlive every
+    later segment that re-locks it correctly. An official pair is not a guess:
+    the dictionary confirmed both sides in this segment. Position is kept so
+    the anchor's relevance ordering does not move, and sources without a
+    confirmed official pair are untouched.
+    """
+    if not accumulated or not official:
+        return list(accumulated)
+    preferred: dict[str, tuple[str, str]] = {}
+    for source, target in official:
+        if source and target:
+            preferred.setdefault(source.strip().casefold(), (source, target))
+    if not preferred:
+        return list(accumulated)
+    return [
+        preferred.get(source.strip().casefold(), (source, target))
+        for source, target in accumulated
+    ]
+
+
+def _segment_register(
+    core: str,
+    *,
+    explicit: str | None,
+    document: str,
+) -> str | None:
+    """The register to pass for one segment, or None to let the plan derive it.
+
+    An explicit caller register wins everywhere. Otherwise a segment with no
+    strong local signal inherits the document's dominant register; a segment
+    with its own signal keeps it, and None keeps the plan's own derivation (and
+    the request cache key, which records an explicit register) byte-identical.
+    """
+    if explicit is not None:
+        return explicit
+    if document != "general" and detect_register(core) == "general":
+        return document
+    return None
+
+
 async def _translate_long_plain_text(
     translator: SentenceTranslator,
     text: str,
@@ -954,7 +1003,9 @@ async def _translate_long_plain_text(
     before it (at most 400 scalars per side, the end nearest this segment) as
     read-only context. A multi-segment document also carries a bounded
     document anchor per segment (ADR 0021 Companion Design 2) unless the
-    caller supplied one; a single-segment request carries none. A request's
+    caller supplied one; a single-segment request carries none. A segment with
+    no strong register signal of its own inherits the document's dominant
+    register, so adjacent segments do not flip between registers. A request's
     explicit context seeds the first segment and its precedents go with every
     one.
     """
@@ -986,6 +1037,17 @@ async def _translate_long_plain_text(
     # anchors only. An explicit caller anchor always wins unchanged, and a
     # single-segment request derives nothing, so both keep their bytes.
     accumulated_renderings: list[tuple[str, str]] = []
+    # A document's register is one decision, not one per segment: a neutral
+    # transition paragraph must inherit it instead of flipping to ``general``.
+    # Only a segment with no strong local signal inherits, and only when the
+    # caller did not set a register, so every other request keeps its bytes
+    # (and its cache key, which records an explicit register).
+    explicit_register = context.register if context is not None else None
+    document_register = (
+        detect_document_register([core for core in segment_cores if core])
+        if non_empty_segments > 1 and explicit_register is None
+        else "general"
+    )
     previous_core = ""
     with op_budget.activate():
         for index, segment in enumerate(segments):
@@ -1045,7 +1107,11 @@ async def _translate_long_plain_text(
                         memory_references=memory_refs,
                         domain_knowledge_candidates=domain_knowledge,
                         retrieval_mode=effective_mode,
-                        register=context.register if context is not None else None,
+                        register=_segment_register(
+                            core,
+                            explicit=explicit_register,
+                            document=document_register,
+                        ),
                     ),
                     execution_budget=op_budget,
                     **cfg_kwargs,
@@ -1065,6 +1131,9 @@ async def _translate_long_plain_text(
                         )
                     except Exception:
                         official_pairs = ()
+                accumulated_renderings = _prefer_official_renderings(
+                    accumulated_renderings, official_pairs
+                )
                 new_renderings = extract_established_renderings(
                     core,
                     translated,
