@@ -313,7 +313,10 @@
           "translated_count": 1,
           "untranslated_count": 1,
           "error_count": 0,
-          "warning_count": 0
+          "warning_count": 0,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
         },
         "findings": []
       }
@@ -352,9 +355,14 @@
       "expect": {
         "summary": {
           "cue_count": 2,
+          "translatable_count": 2,
           "translated_count": 1,
           "untranslated_count": 1,
-          "warning_count": 1
+          "error_count": 0,
+          "warning_count": 1,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
         },
         "findings": [
           {
@@ -379,10 +387,15 @@
       },
       "expect": {
         "summary": {
+          "cue_count": 2,
+          "translatable_count": 2,
           "translated_count": 0,
           "untranslated_count": 2,
           "error_count": 0,
-          "warning_count": 0
+          "warning_count": 0,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
         },
         "findings": []
       }
@@ -412,9 +425,14 @@
       "expect": {
         "summary": {
           "cue_count": 1,
+          "translatable_count": 1,
           "translated_count": 1,
+          "untranslated_count": 0,
           "error_count": 1,
-          "warning_count": 1
+          "warning_count": 1,
+          "max_cps": 15.0,
+          "max_line_chars": 20,
+          "max_lines": 2
         },
         "findings": [
           {
