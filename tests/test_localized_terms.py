@@ -31,6 +31,7 @@ from wuwaterm.lookup import (
     TERM_MATCH_LIMIT,
     LocalizedTermsUnavailableError,
     TermService,
+    _prefix_upper_bound,
 )
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import normalize_text
@@ -763,6 +764,12 @@ CANDIDATE_TERMS: tuple[TermRecord, ...] = (
         "core_term", "fixture.json", "bee", "Bee", "b", "Bee",
         localizations=(("ja", "b"), ("ko", "비")),
     ),
+    # U+D7FF is the last scalar before the UTF-16 surrogate range, so its
+    # prefix successor has to skip 0xD800..0xDFFF.
+    TermRecord(
+        "core_term", "fixture.json", "d7ff", "D7FF", "힯", "D7FF Tail",
+        localizations=(("ja", "\uD7FFの"), ("ko", "\uD7FF어")),
+    ),
 )
 
 
@@ -822,6 +829,22 @@ def test_candidate_prefix_bound_handles_the_maximum_scalar(tmp_path):
     assert [item.en for item in service.lookup_localized_candidates("a\U0010FFFF", "ja")] == [
         "Max Suffix"
     ]
+
+
+def test_candidate_prefix_bound_skips_the_surrogate_range(tmp_path):
+    """A query ending in U+D7FF must not bind an unencodable surrogate bound."""
+    service = TermService(_candidate_db(tmp_path))
+
+    assert _prefix_upper_bound("\uD7FF") == "\uE000"
+    assert _prefix_upper_bound("\uD7FF\U0010FFFF") == "\uE000"
+    # Real lookup calls: these raised UnicodeEncodeError in sqlite3 before.
+    assert [item.en for item in service.lookup_localized_candidates("\uD7FF", "ja")] == [
+        "D7FF Tail"
+    ]
+    assert [item.en for item in service.lookup_localized_candidates("\uD7FF", "ko")] == [
+        "D7FF Tail"
+    ]
+    assert service.lookup_localized_candidates("\uD7FF\U0010FFFF", "ja") == []
 
 
 def test_candidate_tiers_dedupe_raw_rows_before_counting_the_limit(tmp_path):

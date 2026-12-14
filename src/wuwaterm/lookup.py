@@ -765,14 +765,21 @@ def _prefix_upper_bound(normalized: str) -> str | None:
     SQLite's BINARY collation, which compares UTF-8 bytes in Unicode scalar
     order, so the bound is the last scalar incremented by one with the suffix
     dropped. A prefix ending in U+10FFFF has no successor (the maximum scalar
-    can always be appended again), so ``None`` means an open-ended range.
+    can always be appended again), so ``None`` means an open-ended range. The
+    UTF-16 surrogate range U+D800..U+DFFF is skipped: those code points are
+    not valid UTF-8 scalars, so no stored surface can start with one and a
+    bound naming one cannot even be bound to a SQLite parameter (a query
+    ending in U+D7FF would otherwise land there).
     """
     prefix = list(normalized)
     while prefix and prefix[-1] == "\U0010ffff":
         prefix.pop()
     if not prefix:
         return None
-    prefix[-1] = chr(ord(prefix[-1]) + 1)
+    next_cp = ord(prefix[-1]) + 1
+    if 0xD800 <= next_cp <= 0xDFFF:
+        next_cp = 0xE000
+    prefix[-1] = chr(next_cp)
     return "".join(prefix)
 
 
@@ -786,7 +793,10 @@ def _localized_tier_statements(
     would count raw rows instead of meanings. The prefix range uses B-tree
     bounds rather than ``LIKE``, so ``%`` and ``_`` in a query stay literal.
     Contains is skipped for a one-scalar query, which would match an unbounded
-    share of the dictionary.
+    share of the dictionary. It only runs once the stronger tiers are exhausted,
+    so position 1 (a prefix, equality included) is asked away with ``> 1``:
+    those rows are already consumed, and filtering them in the index scan saves
+    the table lookup and sort for every repeated prefix hit.
     """
     exact_sql, exact_params = _localized_exact_statement(source_lang, normalized)
     yield "exact", exact_sql, exact_params
@@ -811,7 +821,7 @@ def _localized_tier_statements(
     if len(normalized) >= 2:
         yield (
             "contains",
-            _LOCALIZED_COLUMNS + base + f"instr({surface}, ?) > 0 ORDER BY {order}",
+            _LOCALIZED_COLUMNS + base + f"instr({surface}, ?) > 1 ORDER BY {order}",
             (*params, normalized),
         )
 

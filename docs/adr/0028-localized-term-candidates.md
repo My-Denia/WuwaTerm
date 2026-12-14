@@ -49,12 +49,16 @@ constraint.
      `limit`. A B-tree range (`normalized >= q AND normalized < successor(q)`)
      on the same index, excluding rows equal to `q`. The successor is the last
      Unicode scalar incremented with the suffix dropped; a prefix ending in
-     U+10FFFF has no successor and uses an open-ended range. `LIKE` is never
-     used, so `%` and `_` in a query stay literal.
+     U+10FFFF has no successor and uses an open-ended range, and the UTF-16
+     surrogate range U+D800..U+DFFF is skipped because no stored UTF-8 surface
+     can start with one. `LIKE` is never used, so `%` and `_` in a query stay
+     literal.
    - `contains`: only when the answer is still short and the normalized query
      has at least two scalars. A single-language covering-index scan with
-     `instr(normalized, q) > 0`, excluding meanings already produced by the
-     stronger tiers.
+     `instr(normalized, q) > 1`, which is exactly the non-prefix occurrences:
+     position 1 means the surface starts with the query (equality included) and
+     those rows belonged to the stronger tiers already, so the index scan never
+     re-reports them.
 3. **Order is part of the answer.** Across tiers: exact, prefix, contains.
    Inside a non-exact tier: shorter normalized source surface first, then the
    stable dictionary order ADR 0027 already uses (`priority`, Chinese

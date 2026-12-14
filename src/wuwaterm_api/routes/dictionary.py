@@ -27,6 +27,8 @@ from wuwaterm.application import (
     KnowledgeUnavailableError,
     LocalizedMatchMode,
     LocalizedSourceLang,
+    LocalizedTermCandidateMatch,
+    LocalizedTermMatch,
     LocalizedTermsUnavailableError,
     dictionary_identity,
     llm_configured,
@@ -179,6 +181,11 @@ async def read_localized_terms(
         raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is required")
     if len(query) > TERM_QUERY_MAX_LENGTH:
         raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is too long")
+    # Both lookups run inside the guard; building the response bodies stays
+    # outside it, so a pydantic ValidationError (a ValueError subclass) is
+    # never misreported as a bad source_lang.
+    candidates: list[LocalizedTermCandidateMatch] = []
+    matches: list[LocalizedTermMatch] = []
     try:
         if match == "candidates":
             candidates = await asyncio.to_thread(
@@ -188,29 +195,14 @@ async def read_localized_terms(
                 source_lang=source_lang,
                 limit=limit,
             )
-            return LocalizedTermCandidatesResponseBody(
-                query=query,
+        else:
+            matches = await asyncio.to_thread(
+                lookup_localized_terms,
+                request.app.state.term_service,
+                query,
                 source_lang=source_lang,
-                matches=[
-                    LocalizedTermCandidateMatchBody(
-                        zh=candidate.zh,
-                        en=candidate.en,
-                        ja=candidate.ja,
-                        ko=candidate.ko,
-                        category=candidate.category,
-                        match_kind=candidate.match_kind,
-                    )
-                    for candidate in candidates
-                ],
-                request_id=request_id(request),
+                limit=limit,
             )
-        matches = await asyncio.to_thread(
-            lookup_localized_terms,
-            request.app.state.term_service,
-            query,
-            source_lang=source_lang,
-            limit=limit,
-        )
     except LocalizedTermsUnavailableError:
         raise ApiError(ERROR_LOCALIZED_TERMS_UNAVAILABLE)
     except ValueError:
@@ -220,6 +212,23 @@ async def read_localized_terms(
             ERROR_INVALID_REQUEST,
             "query parameter source_lang must be one of "
             + ", ".join(LOCALIZED_SOURCE_LANGS),
+        )
+    if match == "candidates":
+        return LocalizedTermCandidatesResponseBody(
+            query=query,
+            source_lang=source_lang,
+            matches=[
+                LocalizedTermCandidateMatchBody(
+                    zh=candidate.zh,
+                    en=candidate.en,
+                    ja=candidate.ja,
+                    ko=candidate.ko,
+                    category=candidate.category,
+                    match_kind=candidate.match_kind,
+                )
+                for candidate in candidates
+            ],
+            request_id=request_id(request),
         )
     return LocalizedTermsResponseBody(
         query=query,
