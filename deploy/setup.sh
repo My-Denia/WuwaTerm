@@ -127,11 +127,11 @@ WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
 (default: the tag contracts/products.json of this checkout records, v0.13.0 here;
 the script's own constant when that file is absent).
 WUWATERM_WEB_VERSION picks the WuwaTerm-Web release the Web install downloads:
-v0.15.0, the current published release, or latest (default: the tag
-contracts/products.json records, v0.15.0 here; the script's own constant when
+v0.16.0, the current published release, or latest (default: the tag
+contracts/products.json records, v0.16.0 here; the script's own constant when
 that file is absent).
 WUWATERM_WINDOWS_VERSION selects the WuwaTerm-Windows release tag named in
-pairing instructions (default: the tag contracts/products.json records, v0.18.0
+pairing instructions (default: the tag contracts/products.json records, v0.19.0
 here; the script's own constant when that file is absent).
 EOF
 }
@@ -968,8 +968,8 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
 DEFAULT_TELEGRAM_VERSION=v0.13.0
-DEFAULT_WEB_VERSION=v0.15.0
-DEFAULT_WINDOWS_VERSION=v0.18.0
+DEFAULT_WEB_VERSION=v0.16.0
+DEFAULT_WINDOWS_VERSION=v0.19.0
 
 recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1
