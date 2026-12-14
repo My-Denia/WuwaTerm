@@ -1,7 +1,7 @@
 # ADR 0027: Official localized term surfaces (`localized-terms-v1`)
 
 - Status: Accepted (schema, builder, lookup and HTTP contract)
-- Date: 2026-12-15
+- Date: 2026-12-14
 - Extends: [ADR 0004](0004-sqlite-terminology-data.md),
   [ADR 0009](0009-http-api-adapter.md)
 - Related: [ADR 0006](0006-dictionary-first-before-llm.md),

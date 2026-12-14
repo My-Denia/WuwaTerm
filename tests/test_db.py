@@ -451,3 +451,28 @@ def test_verifier_accepts_schema_2_only_when_explicitly_allowed(verified_db, tmp
     allowed = _verify(candidate, "--allow-legacy-schema")
     assert allowed.returncode == 0, allowed.stderr
     assert "term_localizations\tabsent" in allowed.stdout
+
+
+def test_verifier_rejects_a_schema_version_the_tables_contradict(
+    verified_db, tmp_path
+):
+    version_2_with_table = _copy_db(verified_db, tmp_path, "v2-with-table.db")
+    with sqlite3.connect(version_2_with_table) as conn:
+        conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+
+    result = _verify(version_2_with_table, "--allow-legacy-schema")
+
+    assert result.returncode == 1
+    assert "contradicts the present term_localizations table" in result.stderr
+
+    version_3_without_table = _copy_db(verified_db, tmp_path, "v3-without-table.db")
+    with sqlite3.connect(version_3_without_table) as conn:
+        conn.execute("DROP TABLE term_localizations")
+        conn.execute(
+            "DELETE FROM metadata WHERE key = 'localized_terms_revision'"
+        )
+
+    result = _verify(version_3_without_table, "--allow-legacy-schema")
+
+    assert result.returncode == 1
+    assert "contradicts the missing term_localizations table" in result.stderr

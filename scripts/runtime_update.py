@@ -60,6 +60,7 @@ from scripts.deployment_manifest import (  # noqa: E402
     write_manifest,
 )
 from scripts.full_update import full_journal_exists  # noqa: E402
+from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     KB_BUILDER_VERSION,
     compute_kb_feature_fingerprint,
@@ -427,7 +428,12 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
         raise RuntimeUpdateError("database_sidecar")
     try:
         before_stat = file_stat_identity(path)
-        read_db_provenance(path, immutable=True)
+        # A runtime-only update keeps serving the database it found, so a
+        # schema-2 file is admitted here; the table-set cross-check below
+        # rejects any combination the schema version does not explain.
+        provenance = read_db_provenance(
+            path, immutable=True, allow_legacy_schema=True
+        )
         database_uri = f"{path.resolve().as_uri()}?mode=ro&immutable=1"
         connection = sqlite3.connect(database_uri, uri=True)
         try:
@@ -464,8 +470,16 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
         ("metadata", "term_localizations", "terms"),
     ) or schema_errors:
         raise RuntimeUpdateError("invalid_database")
+    recorded_schema = provenance.get("schema_version")
+    if "term_localizations" in tables:
+        if recorded_schema != SCHEMA_VERSION:
+            raise RuntimeUpdateError("invalid_database")
+    elif recorded_schema not in LEGACY_SCHEMA_VERSIONS:
+        raise RuntimeUpdateError("invalid_database")
     try:
-        identity = read_data_identity(ROOT, kb_relpath=kb_relpath)
+        identity = read_data_identity(
+            ROOT, kb_relpath=kb_relpath, allow_legacy_schema=True
+        )
     except ManifestError as exc:
         if exc.code == "knowledge_database_builder_drift":
             # The terse code is what the settle line carries; the operator
@@ -1045,6 +1059,7 @@ def _create_manifest(journal: dict[str, Any], db_path: Path) -> None:
                 kb_path=kb_path,
                 kb_display_path=kb_relpath,
                 kb_backup_path=RUNTIME_BACKUP_SENTINEL if kb_path is not None else None,
+                allow_legacy_schema=True,
             )
             write_manifest(target_path, payload)
         except (ManifestError, OSError):

@@ -282,6 +282,34 @@ def _free_text_zh_exclusion_errors(
     return []
 
 
+def _schema_version_consistency_errors(
+    conn: sqlite3.Connection, metadata: dict[str, str]
+) -> list[str]:
+    """Reject a schema version that the actual table set contradicts.
+
+    Only meaningful under ``--allow-legacy-schema``, where both versions are
+    admitted: a database claiming 3 must have the localized table, and one
+    claiming 2 must not.
+    """
+    tables = {
+        str(row["name"])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    has_localized = "term_localizations" in tables
+    recorded = metadata.get("schema_version")
+    if has_localized and recorded != SCHEMA_VERSION:
+        return [
+            f"metadata schema_version {recorded!r} contradicts the present "
+            f"term_localizations table (expected {SCHEMA_VERSION!r})"
+        ]
+    if not has_localized and recorded not in LEGACY_SCHEMA_VERSIONS:
+        return [
+            f"metadata schema_version {recorded!r} contradicts the missing "
+            f"term_localizations table (expected one of {list(LEGACY_SCHEMA_VERSIONS)!r})"
+        ]
+    return []
+
+
 def _localized_term_errors(
     conn: sqlite3.Connection,
     metadata: dict[str, str],
@@ -419,6 +447,8 @@ def verify_database(
                 conn, metadata, required=require_free_text_zh_exclusions
             )
         )
+        if allow_legacy_schema:
+            errors.extend(_schema_version_consistency_errors(conn, metadata))
         errors.extend(
             _localized_term_errors(
                 conn,

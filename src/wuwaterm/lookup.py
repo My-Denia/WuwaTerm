@@ -429,6 +429,7 @@ class DictionarySnapshot:
         "_storage_stamp",
         "_metadata",
         "_entries",
+        "_localized_terms_available",
         "_derived_lock",
         "_dictionary_identity",
         "_exact_index",
@@ -443,10 +444,15 @@ class DictionarySnapshot:
         storage_stamp: tuple[object, ...],
         metadata: Mapping[str, str],
         entries: tuple[TermEntry, ...],
+        localized_terms_available: bool = False,
     ) -> None:
         self._storage_stamp = storage_stamp
         self._metadata: Mapping[str, str] = MappingProxyType(dict(metadata))
         self._entries = entries
+        # Read in the same transaction as everything else on this snapshot, so
+        # one request can never see a table of one revision and terms of
+        # another, and a transient read error is never cached past its read.
+        self._localized_terms_available = localized_terms_available
         self._derived_lock = threading.Lock()
         self._dictionary_identity: DictionaryIdentity | None = None
         self._exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
@@ -469,6 +475,11 @@ class DictionarySnapshot:
     @property
     def term_count(self) -> int:
         return len(self._entries)
+
+    @property
+    def localized_terms_available(self) -> bool:
+        """Whether this revision carries readable Japanese/Korean surfaces."""
+        return self._localized_terms_available
 
     @property
     def dictionary_identity(self) -> DictionaryIdentity:
@@ -668,8 +679,20 @@ def _read_validation_probe(
 
 
 def _has_localized_terms(conn: sqlite3.Connection) -> bool:
-    """Whether the localization table exists and holds at least one row."""
-    return conn.execute("SELECT 1 FROM term_localizations LIMIT 1").fetchone() is not None
+    """Whether the localization table exists and holds at least one row.
+
+    A schema-2 database has no such table and answers False: the dictionary is
+    still complete, only the localized capability is absent.
+    """
+    try:
+        return (
+            conn.execute("SELECT 1 FROM term_localizations LIMIT 1").fetchone()
+            is not None
+        )
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return False
+        raise
 
 
 # Row order shared with the Chinese/English exact index: the stored priority,
@@ -684,9 +707,15 @@ def _localized_lookup_rows(
     conn: sqlite3.Connection,
     source_lang: LocalizedSourceLang,
     normalized: str,
-    limit: int,
 ) -> list[sqlite3.Row]:
-    """Indexed exact match in one source language, bounded by ``limit``."""
+    """Every indexed exact match in one source language, in stable order.
+
+    Deliberately unbounded: one surface can repeat across many source rows, and
+    the caller deduplicates by meaning afterwards. A SQL ``LIMIT`` here would
+    count raw rows instead of distinct meanings and silently drop a different
+    sense that sits behind repeats of an earlier one (one measured surface has
+    53 raw rows).
+    """
     if source_lang in LOCALIZED_TERM_LANGS:
         return conn.execute(
             f"""
@@ -695,9 +724,8 @@ def _localized_lookup_rows(
             JOIN terms AS t ON t.id = l.term_id
             WHERE l.lang = ? AND l.normalized = ?
             ORDER BY {_LOCALIZED_ORDER_BY}
-            LIMIT ?
             """,
-            (source_lang, normalized, limit),
+            (source_lang, normalized),
         ).fetchall()
     surface_column = "zh_norm" if source_lang == "zh" else "en_norm"
     return conn.execute(
@@ -706,27 +734,32 @@ def _localized_lookup_rows(
         FROM terms AS t
         WHERE t.{surface_column} = ?
         ORDER BY {_LOCALIZED_ORDER_BY}
-        LIMIT ?
         """,
-        (normalized, limit),
+        (normalized,),
     ).fetchall()
+
+
+# Bound on host parameters per statement, well under SQLite's historical
+# 999-variable limit, so a surface shared by very many rows still reads.
+_SURFACE_QUERY_CHUNK = 500
 
 
 def _localized_surfaces(
     conn: sqlite3.Connection, term_ids: Sequence[int]
 ) -> dict[int, dict[str, str]]:
     """Localized surfaces of the already-matched rows, by term id and language."""
-    if not term_ids:
-        return {}
-    placeholders = ",".join("?" for _ in term_ids)
-    rows = conn.execute(
-        "SELECT term_id, lang, surface FROM term_localizations "
-        f"WHERE term_id IN ({placeholders})",
-        tuple(term_ids),
-    ).fetchall()
+    unique_ids = list(dict.fromkeys(term_ids))
     surfaces: dict[int, dict[str, str]] = {}
-    for row in rows:
-        surfaces.setdefault(int(row[0]), {})[str(row[1])] = str(row[2])
+    for start in range(0, len(unique_ids), _SURFACE_QUERY_CHUNK):
+        chunk = unique_ids[start : start + _SURFACE_QUERY_CHUNK]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT term_id, lang, surface FROM term_localizations "
+            f"WHERE term_id IN ({placeholders})",
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            surfaces.setdefault(int(row[0]), {})[str(row[1])] = str(row[2])
     return surfaces
 
 
@@ -740,8 +773,6 @@ class TermService:
         self._version_inode: tuple[int, int] | None = None
         self._version_main_stat: tuple[int, int, int, int, int] | None = None
         self._version_data_version: int | None = None
-        self._localized_stamp: tuple[object, ...] | None = None
-        self._localized_available: bool = False
 
     def _close_version_conn(self) -> None:
         conn = self._version_conn
@@ -760,7 +791,6 @@ class TermService:
         with self._lock:
             self._snapshot_stamp = None
             self._snapshot_cache = None
-            self._localized_stamp = None
             self._close_version_conn()
 
     def __del__(self) -> None:
@@ -861,6 +891,7 @@ class TermService:
                 ORDER BY priority, zh_norm, en_norm, category, source_file, source_id
                 """
             ).fetchall()
+            localized_terms_available = _has_localized_terms(conn)
             dv_row = conn.execute("PRAGMA data_version").fetchone()
             data_version = int(dv_row[0]) if dv_row is not None else 0
             conn.execute("COMMIT")
@@ -878,6 +909,7 @@ class TermService:
                 storage_stamp=stamp,
                 metadata=metadata,
                 entries=entries,
+                localized_terms_available=localized_terms_available,
             ),
             journal_mode,
             data_version,
@@ -1151,21 +1183,12 @@ class TermService:
     def localized_terms_available(self) -> bool:
         """Whether this dictionary carries readable localized surfaces now.
 
-        Cached on the snapshot's storage stamp, so a replaced database is
-        re-probed while repeated probes of one revision cost one tiny indexed
-        read. A schema-2 database answers False instead of failing.
+        The answer belongs to the current :class:`DictionarySnapshot`, read in
+        the same transaction as its terms, so it follows the same freshness
+        rules as every other dictionary view and a schema-2 database simply
+        answers False.
         """
-        with self._lock:
-            stamp = self.snapshot().storage_stamp
-            if self._localized_stamp == stamp:
-                return self._localized_available
-            try:
-                available = self._read_localized(_has_localized_terms)
-            except LocalizedTermsUnavailableError:
-                available = False
-            self._localized_stamp = stamp
-            self._localized_available = available
-            return available
+        return self.snapshot().localized_terms_available
 
     def lookup_localized(
         self,
@@ -1200,7 +1223,7 @@ class TermService:
         normalized = normalize_text(query)
 
         def read(conn: sqlite3.Connection) -> list[LocalizedTermEntry]:
-            rows = _localized_lookup_rows(conn, source_lang, normalized, bounded)
+            rows = _localized_lookup_rows(conn, source_lang, normalized)
             surfaces = _localized_surfaces(conn, [int(row[0]) for row in rows])
             matches: list[LocalizedTermEntry] = []
             seen: set[tuple[str, str, str | None, str | None, str]] = set()
@@ -1219,6 +1242,8 @@ class TermService:
                     continue
                 seen.add(identity)
                 matches.append(entry)
+                if len(matches) >= bounded:
+                    break
             return matches
 
         return self._read_localized(read)
@@ -1248,6 +1273,11 @@ class TermService:
                     ) from exc
                 if attempt == 0 and _maybe_recover_hot_journal(path, exc):
                     continue
+                raise LocalizedTermsUnavailableError(str(exc)) from exc
+            except sqlite3.Error as exc:
+                # A corrupt or unreadable side table is an unavailable
+                # capability, not an internal error: the rest of the
+                # dictionary still serves.
                 raise LocalizedTermsUnavailableError(str(exc)) from exc
             finally:
                 conn.close()

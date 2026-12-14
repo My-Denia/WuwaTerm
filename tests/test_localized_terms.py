@@ -10,6 +10,7 @@ translating or by guessing from a same-named row.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from wuwaterm.constants import (
     SOURCE_PROFILES,
 )
 from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import SCHEMA_VERSION, connect, create_database
+from wuwaterm.db import SCHEMA_VERSION, connect, create_database, insert_records
 from wuwaterm.knowledge_db import compute_terms_db_revision
 from wuwaterm.lookup import (
     LOCALIZED_SOURCE_LANGS,
@@ -31,6 +32,7 @@ from wuwaterm.lookup import (
     LocalizedTermsUnavailableError,
     TermService,
 )
+from wuwaterm.models import TermRecord
 from wuwaterm.normalize import normalize_text
 from wuwaterm_api import TERM_QUERY_MAX_LENGTH
 from wuwaterm_api.auth import SCOPE_META
@@ -102,8 +104,17 @@ def _write_tree(root: Path, *, localize: bool = True) -> Path:
     return root
 
 
-def _provenance() -> SourceProvenance:
+def _provenance(*, exact_profile: bool = False) -> SourceProvenance:
     profile = SOURCE_PROFILES["arikatsu"]
+    if exact_profile:
+        return SourceProvenance(
+            profile=profile.name,
+            repo_url=profile.repo_url,
+            commit=profile.pinned_commit,
+            game_version=profile.expected_game_version or "",
+            resource_version=profile.expected_resource_version or "",
+            changelist=profile.expected_changelist or "",
+        )
     return SourceProvenance(
         profile=profile.name,
         repo_url=profile.repo_url,
@@ -470,3 +481,141 @@ def test_localized_terms_endpoint_is_documented_in_openapi(client):
     assert parameters["source_lang"]["required"] is True
     assert parameters["source_lang"]["schema"]["enum"] == ["zh", "en", "ja", "ko"]
     assert parameters["limit"]["schema"]["default"] == TERM_MATCH_LIMIT
+
+
+# --------------------------------------------------------------------------
+# Bounded answers, snapshot freshness and deployment schema compatibility
+# --------------------------------------------------------------------------
+
+
+def _write_schema_2_db(path: Path) -> Path:
+    """A complete schema-2 dictionary with profile-exact provenance."""
+    profile = SOURCE_PROFILES["arikatsu"]
+    create_database(
+        path,
+        [
+            TermRecord(
+                "core_term", "fixture.json", "1", "Term850082_Title", "声骸", "Echo"
+            )
+        ],
+        source_profile=profile,
+        source_provenance=_provenance(exact_profile=True),
+    )
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP TABLE term_localizations")
+        conn.execute(
+            "DELETE FROM metadata WHERE key = ?", (LOCALIZED_TERMS_REVISION_KEY,)
+        )
+        conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+    return path
+
+
+def test_a_repeated_meaning_does_not_hide_a_later_one(localized_db):
+    """The answer bound counts meanings, not raw rows.
+
+    Six source rows carry the same Chinese surface with the same official
+    English, and a seventh carries another meaning. A SQL ``LIMIT`` before the
+    deduplication would spend the whole answer on the repeats and drop the
+    other sense.
+    """
+    with connect(localized_db) as conn:
+        insert_records(
+            conn,
+            [
+                TermRecord(
+                    "core_term",
+                    "repeat.json",
+                    str(index),
+                    f"Repeat_{index}",
+                    "同名测试",
+                    "Same Meaning",
+                )
+                for index in range(6)
+            ]
+            + [
+                TermRecord(
+                    "core_term", "repeat.json", "99", "Repeat_99", "同名测试", "Another Meaning"
+                )
+            ],
+        )
+        conn.commit()
+
+    matches = TermService(localized_db).lookup_localized("同名测试", "zh", limit=5)
+
+    assert [item.en for item in matches] == ["Same Meaning", "Another Meaning"]
+
+
+def test_localized_availability_belongs_to_the_snapshot(tmp_path, localized_db):
+    service = TermService(localized_db)
+    assert service.snapshot().localized_terms_available is True
+
+    # Replacing the file is what a deployment does; the next snapshot must read
+    # the new revision instead of keeping the first answer.
+    os.replace(_write_schema_2_db(tmp_path / "legacy.db"), localized_db)
+
+    assert service.localized_terms_available() is False
+    assert service.lookup_exact("声骸").best.entry.en == "Echo"
+
+
+def test_runtime_snapshot_accepts_a_schema_2_database_but_not_a_contradiction(
+    tmp_path, monkeypatch
+):
+    import scripts.runtime_update as runtime_update
+
+    root = tmp_path / "deployment"
+    (root / "data").mkdir(parents=True)
+    db_path = _write_schema_2_db(root / "data" / "terms.db")
+    monkeypatch.setattr(runtime_update, "ROOT", root)
+
+    identity = runtime_update._database_snapshot()
+
+    assert identity.terms_provenance["schema_version"] == "2"
+
+    # Claiming schema 3 without the table is still refused.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'schema_version'",
+            (SCHEMA_VERSION,),
+        )
+    with pytest.raises(runtime_update.RuntimeUpdateError, match="invalid_database"):
+        runtime_update._database_snapshot()
+
+
+def test_runtime_snapshot_rejects_schema_2_metadata_on_a_schema_3_table_set(
+    tmp_path, monkeypatch, localized_db
+):
+    import scripts.runtime_update as runtime_update
+
+    root = tmp_path / "deployment"
+    (root / "data").mkdir(parents=True)
+    with sqlite3.connect(localized_db) as conn:
+        conn.execute("UPDATE metadata SET value = '2' WHERE key = 'schema_version'")
+    (root / "data" / "terms.db").write_bytes(localized_db.read_bytes())
+    monkeypatch.setattr(runtime_update, "ROOT", root)
+
+    with pytest.raises(runtime_update.RuntimeUpdateError, match="invalid_database"):
+        runtime_update._database_snapshot()
+
+
+def test_build_manifest_admits_a_schema_2_database_only_when_asked(tmp_path):
+    from scripts.deployment_manifest import ManifestError, build_manifest
+
+    db_path = _write_schema_2_db(tmp_path / "terms.db")
+    kwargs = dict(
+        source_commit="a" * 40,
+        image_ref="wuwaterm-runtime:test",
+        image_id="sha256:" + "b" * 64,
+        image_digest="sha256:" + "c" * 64,
+        image_revision="a" * 40,
+        db_path=db_path,
+        db_display_path="data/terms.db",
+        backup_path="none",
+        deployment_utc="2026-12-14T00:00:00Z",
+    )
+
+    with pytest.raises(ManifestError, match="schema_version"):
+        build_manifest(**kwargs)
+
+    payload = build_manifest(**kwargs, allow_legacy_schema=True)
+
+    assert payload["database"]["provenance"]["schema_version"] == "2"
