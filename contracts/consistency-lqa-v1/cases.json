@@ -1,0 +1,749 @@
+{
+  "version": "consistency-lqa-v1",
+  "cases": [
+    {
+      "name": "aligned heading, annotation and speaker",
+      "method": "anchorExtract",
+      "request": {
+        "segments": [
+          {
+            "source_text": "## 乘霄山 ##\n心：快走。\n锁暝（Suoming）",
+            "target_text": "## Mt. Firmament\nHsin: Run.\nLock (Suoming)"
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": [
+          {
+            "headings": [
+              [
+                2,
+                "乘霄山"
+              ]
+            ],
+            "renderings": [
+              [
+                "心",
+                "Hsin"
+              ],
+              [
+                "锁暝",
+                "Lock"
+              ],
+              [
+                "乘霄山",
+                "Mt. Firmament"
+              ]
+            ],
+            "bounded": [
+              [
+                "心",
+                "Hsin"
+              ],
+              [
+                "锁暝",
+                "Lock"
+              ],
+              [
+                "乘霄山",
+                "Mt. Firmament"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown segment field never echoed",
+      "method": "anchorExtract",
+      "request": {
+        "segments": [
+          {
+            "source_text": "PRIVATE_SENTINEL",
+            "target_text": "",
+            "extra": true
+          }
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "unknown scan field",
+      "method": "lqaScan",
+      "request": {
+        "direction": "zh",
+        "segments": [],
+        "extra": true
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "unknown plan field",
+      "method": "lqaPlan",
+      "request": {
+        "extra": true
+      },
+      "expected": {
+        "ok": false,
+        "error": {
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "name": "DNT rejects old note and partial English words",
+      "method": "lqaScan",
+      "request": {
+        "direction": "zh",
+        "terms": [
+          {
+            "source": "Rose",
+            "target": "玫瑰",
+            "kind": "do_not_translate",
+            "direction": "zh"
+          }
+        ],
+        "segments": [
+          {
+            "source": "Rose!",
+            "target": "玫瑰。"
+          },
+          {
+            "source": "Rose!",
+            "target": "看见Rose了。"
+          },
+          {
+            "source": "Rose!",
+            "target": "Rosemary."
+          },
+          {
+            "source": "Rose-bud Rose’s 2Rose.",
+            "target": "无。"
+          },
+          {
+            "source": "Rose!",
+            "target": "Rose-bud."
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "direction": "zh",
+          "variants": {},
+          "drifts": {
+            "0": [
+              0,
+              2,
+              4
+            ]
+          },
+          "collisions": [],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "reverse DNT requires original CJK substring",
+      "method": "lqaScan",
+      "request": {
+        "direction": "en",
+        "terms": [
+          {
+            "source": "玫瑰",
+            "target": "Rose",
+            "kind": "do_not_translate",
+            "direction": "en"
+          }
+        ],
+        "segments": [
+          {
+            "source": "一朵玫瑰。",
+            "target": "A Rose."
+          },
+          {
+            "source": "一朵玫瑰。",
+            "target": "A 玫瑰."
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "direction": "en",
+          "variants": {},
+          "drifts": {
+            "0": [
+              0
+            ]
+          },
+          "collisions": [],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "longest source wins and avoid inverts presence",
+      "method": "lqaScan",
+      "request": {
+        "direction": "en",
+        "terms": [
+          {
+            "source": "秧秧",
+            "target": "Yangyang",
+            "kind": "prefer",
+            "direction": "en"
+          },
+          {
+            "source": "小秧秧",
+            "target": "Little",
+            "kind": "prefer",
+            "direction": "en"
+          },
+          {
+            "source": "心",
+            "target": "Heart",
+            "kind": "avoid",
+            "direction": "en"
+          }
+        ],
+        "segments": [
+          {
+            "source": "小秧秧和心。",
+            "target": "Heart!"
+          },
+          {
+            "source": "秧秧。",
+            "target": "A Yangyang."
+          },
+          {
+            "source": "心。",
+            "target": "Heart!",
+            "ignored": true
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "direction": "en",
+          "variants": {},
+          "drifts": {
+            "1": [
+              0
+            ],
+            "2": [
+              0
+            ]
+          },
+          "collisions": [],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "NFKC official collision suppresses personal drift",
+      "method": "lqaScan",
+      "request": {
+        "direction": "zh",
+        "terms": [
+          {
+            "source": "Rose",
+            "target": "玫瑰",
+            "kind": "do_not_translate",
+            "direction": "zh"
+          }
+        ],
+        "official_pairs": [
+          [
+            "Ｒｏｓｅ",
+            "蔷薇"
+          ]
+        ],
+        "segments": [
+          {
+            "source": "Rose: Hi.",
+            "target": "玫瑰：你好。"
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "direction": "zh",
+          "variants": {
+            "rose": {
+              "玫瑰": {
+                "target": "玫瑰",
+                "count": 1,
+                "first_segment": 0
+              }
+            }
+          },
+          "drifts": {},
+          "collisions": [
+            0
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "known official source blocks plan",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "terms": [
+            {
+              "source": "Rose",
+              "target": "玫瑰",
+              "kind": "do_not_translate",
+              "direction": "zh"
+            }
+          ],
+          "official_pairs": [
+            [
+              "Ｒｏｓｅ",
+              "蔷薇"
+            ]
+          ],
+          "segments": [
+            {
+              "source": "Rose: Hi.",
+              "target": "玫瑰：你好。"
+            }
+          ]
+        },
+        "source": "Rose",
+        "replacement": "Rose",
+        "segment_indices": [
+          0
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [],
+          "skipped": [
+            {
+              "segment_index": 0,
+              "reason": "official_collision"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "numeric distinctions and punctuation grouping",
+      "method": "lqaScan",
+      "request": {
+        "direction": "en",
+        "segments": [
+          {
+            "source": "《守卫》出发。",
+            "target": "\"Guard Ⅰ\" left."
+          },
+          {
+            "source": "《守卫》出发。",
+            "target": "\"Guard Ⅱ\" left."
+          },
+          {
+            "source": "《守卫》出发。",
+            "target": "\"Guard ①\" left."
+          },
+          {
+            "source": "《守卫》出发。",
+            "target": "\"Guard 1\" left."
+          },
+          {
+            "source": "《守卫》出发。",
+            "target": "\"Guard ❷\" left."
+          },
+          {
+            "source": "《守卫》出发。",
+            "target": "\"GUARD-Ⅰ\" left."
+          }
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "direction": "en",
+          "variants": {
+            "守卫": {
+              "guard ⅰ": {
+                "target": "Guard Ⅰ",
+                "count": 2,
+                "first_segment": 0
+              },
+              "guard ⅱ": {
+                "target": "Guard Ⅱ",
+                "count": 1,
+                "first_segment": 1
+              },
+              "guard ①": {
+                "target": "Guard ①",
+                "count": 1,
+                "first_segment": 2
+              },
+              "guard 1": {
+                "target": "Guard 1",
+                "count": 1,
+                "first_segment": 3
+              },
+              "guard ❷": {
+                "target": "Guard ❷",
+                "count": 1,
+                "first_segment": 4
+              }
+            }
+          },
+          "drifts": {},
+          "collisions": [],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "DNT local evidence only",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "terms": [
+            {
+              "source": "Rose",
+              "target": "玫瑰",
+              "kind": "do_not_translate",
+              "direction": "zh"
+            }
+          ],
+          "segments": [
+            {
+              "source": "Rose: Hi.",
+              "target": "玫瑰：你好。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "Rose：你好。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "玫瑰：玫瑰。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "玫瑰：你好。",
+              "protected": true
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "玫瑰：你好。",
+              "ignored": true
+            },
+            {
+              "source": "Rose is here.",
+              "target": "玫瑰在这里。"
+            }
+          ]
+        },
+        "source": "Rose",
+        "replacement": "Rose",
+        "segment_indices": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [
+            {
+              "segment_index": 0,
+              "expected_target": "玫瑰：你好。",
+              "start": 0,
+              "end": 2,
+              "expected_slice": "玫瑰",
+              "replacement": "Rose"
+            }
+          ],
+          "skipped": [
+            {
+              "segment_index": 1,
+              "reason": "already_matches"
+            },
+            {
+              "segment_index": 2,
+              "reason": "ambiguous"
+            },
+            {
+              "segment_index": 3,
+              "reason": "protected"
+            },
+            {
+              "segment_index": 4,
+              "reason": "ignored"
+            },
+            {
+              "segment_index": 5,
+              "reason": "not_found"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "scalar offsets with astral prefix",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "segments": [
+            {
+              "source": "See \"Young Guard\".",
+              "target": "🌊《秧秧》来了。"
+            },
+            {
+              "source": "See \"Young Guard\".",
+              "target": "《小秧秧》来了。"
+            },
+            {
+              "source": "See \"Young Guard\".",
+              "target": "《秧秧》和小秧秧。"
+            },
+            {
+              "source": "See \"Young Guard\".",
+              "target": "《秧秧》来了。",
+              "protected": true
+            }
+          ]
+        },
+        "source": "Young Guard",
+        "replacement": "小秧秧",
+        "segment_indices": [
+          0,
+          1,
+          2,
+          3
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [
+            {
+              "segment_index": 0,
+              "expected_target": "🌊《秧秧》来了。",
+              "start": 2,
+              "end": 4,
+              "expected_slice": "秧秧",
+              "replacement": "小秧秧"
+            }
+          ],
+          "skipped": [
+            {
+              "segment_index": 1,
+              "reason": "already_matches"
+            },
+            {
+              "segment_index": 2,
+              "reason": "ambiguous"
+            },
+            {
+              "segment_index": 3,
+              "reason": "protected"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "nested replacement is unsafe",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "segments": [
+            {
+              "source": "Rose: Hi.",
+              "target": "秧秧：你好。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "秧：你好。"
+            }
+          ]
+        },
+        "source": "Rose",
+        "replacement": "秧",
+        "segment_indices": [
+          0,
+          1
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [],
+          "skipped": [
+            {
+              "segment_index": 0,
+              "reason": "overlap"
+            },
+            {
+              "segment_index": 1,
+              "reason": "already_matches"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "empty replacement",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "segments": [
+            {
+              "source": "Rose: Hi.",
+              "target": "秧秧：你好。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "秧：你好。"
+            }
+          ]
+        },
+        "source": "Rose",
+        "replacement": "",
+        "segment_indices": [
+          0,
+          1
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [],
+          "skipped": [
+            {
+              "segment_index": 0,
+              "reason": "empty_replacement"
+            },
+            {
+              "segment_index": 1,
+              "reason": "empty_replacement"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "stale choice",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "segments": [
+            {
+              "source": "Rose: Hi.",
+              "target": "秧秧：你好。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "秧：你好。"
+            }
+          ]
+        },
+        "source": "Rose",
+        "replacement": "旧",
+        "segment_indices": [
+          0,
+          1
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [],
+          "skipped": [
+            {
+              "segment_index": 0,
+              "reason": "stale_selection"
+            },
+            {
+              "segment_index": 1,
+              "reason": "stale_selection"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "incomplete snapshot",
+      "method": "lqaPlan",
+      "request": {
+        "snapshot": {
+          "direction": "zh",
+          "segments": [
+            {
+              "source": "Rose: Hi.",
+              "target": "秧秧：你好。"
+            },
+            {
+              "source": "Rose: Hi.",
+              "target": "秧：你好。"
+            }
+          ],
+          "truncated": true
+        },
+        "source": "Rose",
+        "replacement": "秧",
+        "segment_indices": [
+          0,
+          1
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "data": {
+          "patches": [],
+          "skipped": [
+            {
+              "segment_index": 0,
+              "reason": "truncated"
+            },
+            {
+              "segment_index": 1,
+              "reason": "truncated"
+            }
+          ],
+          "truncated": true
+        }
+      }
+    }
+  ]
+}

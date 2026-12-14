@@ -556,3 +556,37 @@ def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
         "ok": False,
         "error": {"code": "structured_invalid_srt"},
     }
+
+
+def test_native_document_review_contracts() -> None:
+    from wuwaterm.document_anchor import extract_established_renderings
+
+    mod = _require_native_module()
+    contracts = ROOT / "contracts"
+    review = json.loads(
+        (contracts / "consistency-lqa-v1/cases.json").read_text(encoding="utf-8")
+    )
+    assert mod.CONSISTENCY_LQA_VERSION == review["version"]
+    assert mod.DOCUMENT_ANCHOR_EXTRACT_VERSION == "document-anchor-extract-v1"
+    assert mod.CONSISTENCY_LQA_VERSION in mod.KERNEL_CAPABILITIES
+    assert mod.DOCUMENT_ANCHOR_EXTRACT_VERSION in mod.KERNEL_CAPABILITIES
+    handlers = {
+        "anchorExtract": mod.anchor_extract_v1_json,
+        "lqaScan": mod.lqa_scan_v1_json,
+        "lqaPlan": mod.lqa_plan_v1_json,
+    }
+    for case in review["cases"]:
+        response = handlers[case["method"]](json.dumps(case["request"]))
+        assert json.loads(response) == case["expected"], case["name"]
+
+    cases = json.loads(
+        (contracts / "established-renderings-v1.json").read_text(encoding="utf-8")
+    )["cases"]
+    fields = ("source_text", "target_text", "official_pairs", "already_established")
+    segments = [{k: c[k] for k in fields if k in c} for c in cases]
+    batch = json.loads(mod.anchor_extract_v1_json(json.dumps({"segments": segments})))
+    assert batch["ok"]
+    for case, segment, item in zip(cases, segments, batch["data"], strict=True):
+        reference = [list(pair) for pair in extract_established_renderings(**segment)]
+        assert item["renderings"] == reference == case["expected"], case["name"]
+        assert item["bounded"] == case.get("bounded_expected", reference), case["name"]

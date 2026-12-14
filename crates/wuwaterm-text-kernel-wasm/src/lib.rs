@@ -143,12 +143,16 @@ pub extern "C" fn wasm_version() -> u32 {
     struct VersionResp<'a> {
         version: &'a str,
         segment_limit: usize,
+        consistency_lqa_version: &'a str,
+        document_anchor_extract_version: &'a str,
         structured_formats_version: &'a str,
         capabilities: &'a [&'a str],
     }
     set_ok_json(&VersionResp {
         version: KERNEL_VERSION,
         segment_limit: SEGMENT_LIMIT,
+        consistency_lqa_version: wuwaterm_text_kernel::CONSISTENCY_LQA_VERSION,
+        document_anchor_extract_version: wuwaterm_text_kernel::DOCUMENT_ANCHOR_EXTRACT_VERSION,
         structured_formats_version: STRUCTURED_FORMATS_VERSION,
         capabilities: KERNEL_CAPABILITIES,
     })
@@ -809,6 +813,33 @@ pub unsafe extern "C" fn wasm_coordinate_maps(ptr: *const u8, len: usize) -> u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_check_structure_batch(ptr: *const u8, len: usize) -> u32 {
     unsafe { dispatch_json(ptr, len, handle_check_structure_batch_json) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_anchor_extract_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe {
+        dispatch_json(ptr, len, |input| {
+            Ok(wuwaterm_text_kernel::anchor::anchor_extract_v1_json(input))
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_lqa_scan_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe {
+        dispatch_json(ptr, len, |input| {
+            Ok(wuwaterm_text_kernel::consistency_lqa::lqa_scan_v1_json(input))
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_lqa_plan_v1(ptr: *const u8, len: usize) -> u32 {
+    unsafe {
+        dispatch_json(ptr, len, |input| {
+            Ok(wuwaterm_text_kernel::consistency_lqa::lqa_plan_v1_json(input))
+        })
+    }
 }
 
 #[unsafe(no_mangle)]

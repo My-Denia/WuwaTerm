@@ -19,6 +19,8 @@ on:
       - "tests/test_native_parity.py"
       - "contracts/segmentation-v1.json"
       - "contracts/structured-formats-v1/**"
+      - "contracts/consistency-lqa-v1/**"
+      - "contracts/established-renderings-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
   pull_request:
     paths:
@@ -37,6 +39,8 @@ on:
       - "tests/test_native_parity.py"
       - "contracts/segmentation-v1.json"
       - "contracts/structured-formats-v1/**"
+      - "contracts/consistency-lqa-v1/**"
+      - "contracts/established-renderings-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
   workflow_dispatch:
 

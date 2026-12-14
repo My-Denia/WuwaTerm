@@ -45,3 +45,15 @@ python -m pytest tests/test_native_kernel.py::test_missing_native_kernel_raises_
 ```
 
 [`crates/README.md`](../crates/README.md) lists the Cargo, WASM and PyO3 build commands for reproducing a red workflow job. [`docs/research/rust-text-kernel-and-aho-corasick.md`](research/rust-text-kernel-and-aho-corasick.md) holds the earlier research baseline and phase timing analysis.
+
+## Document anchors and consistency review (kernel 0.3.0)
+
+Discover `document-anchor-extract-v1` and `consistency-lqa-v1` via
+`KERNEL_CAPABILITIES` or `kernel.version().capabilities`. The PyO3 batch
+functions `anchor_extract_v1_json`, `lqa_scan_v1_json` and `lqa_plan_v1_json`
+release the GIL. The JS methods are `anchorExtract`, `lqaScan` and `lqaPlan`.
+The [ABI and fixtures](../contracts/consistency-lqa-v1/SPEC.md) cover
+directional term rules, incomplete snapshots and scalar patch preconditions.
+The Python ledger still owns its production extraction path. Native parity
+tests compare its output against the same established-rendering vectors
+before clients migrate.
