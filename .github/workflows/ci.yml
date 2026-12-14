@@ -343,9 +343,34 @@ jobs:
     # Runs the dispatched commit read-only: the source job already proved it is
     # a main ancestor, and no workflow here uses an Actions cache.
     steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified source
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+          CONTROL_COMMIT: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CONTROL_COMMIT"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - name: Read immutable Web revision
         id: web
         run: |
@@ -376,12 +401,6 @@ jobs:
           path: windows
       - name: Verify Web's Windows source
         run: test "$(git -C windows rev-parse HEAD)" = "${{ steps.web-windows.outputs.revision }}"
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
       - uses: actions/download-artifact@v8
         with:
           name: native-wheel-cp311-abi3
@@ -403,17 +422,19 @@ jobs:
           PY
       - name: Read Windows-pinned Core revision
         id: windows-core
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           set -euo pipefail
           core_sha=$(node -e "const fs = require('fs'); const p = 'windows/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
-          if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "${{ needs.source.outputs.source_commit }}" ]; then
+          if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "$SOURCE_COMMIT" ]; then
             echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
             echo "separate=true" >> "$GITHUB_OUTPUT"
           else
-            echo "revision=${{ needs.source.outputs.source_commit }}" >> "$GITHUB_OUTPUT"
+            echo "revision=" >> "$GITHUB_OUTPUT"
             echo "separate=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "contract binding: core_under_test=${{ needs.source.outputs.source_commit }} windows_core=$core_sha"
+          echo "contract binding: core_under_test=$SOURCE_COMMIT windows_core=$core_sha"
       - uses: actions/checkout@v7
         if: steps.windows-core.outputs.separate == 'true'
         with:
@@ -422,9 +443,11 @@ jobs:
           path: windows-core
       - name: Check for the abi3 native kernel source
         id: kernel-check
+        env:
+          SEPARATE: ${{ steps.windows-core.outputs.separate }}
         run: |
           set -euo pipefail
-          if [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+          if [ "$SEPARATE" = "true" ] && [ -f windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
             echo "windows_present=true" >> "$GITHUB_OUTPUT"
           else
             echo "windows_present=false" >> "$GITHUB_OUTPUT"
