@@ -32,7 +32,7 @@ use crate::formats::json::{export_json, parse_structured_json, validate_json_slo
 use crate::formats::sha256::{sha256_hex, sha256_slots_hex};
 use crate::formats::slots::{basename, resolve_export_slots, strip_bom};
 use crate::formats::srt::{
-    compute_parsed_srt_metrics, export_srt, parse_srt, validate_srt_slots,
+    compute_parsed_srt_metrics, export_srt, parse_srt, resolve_srt_target_slots, validate_srt_slots,
 };
 
 pub const STRUCTURED_FORMATS_VERSION: &str = "structured-formats-v1";
@@ -398,8 +398,8 @@ pub fn formats_export_v1(req: &FormatsExportRequest) -> Result<FormatsExportData
     match kind {
         FormatKind::Srt => {
             let parsed = parse_srt(&req.raw)?;
-            let resolved = resolve_export_slots(
-                &parsed.source_slots,
+            let resolved = resolve_srt_target_slots(
+                &parsed,
                 &req.target,
                 req.source.as_deref(),
                 req.alignments.as_deref(),
@@ -540,8 +540,8 @@ pub fn formats_validate_slots_v1(
                         return Err(StructuredError::new("structured_export_alignment_mismatch"));
                     }
                 }
-                let resolved = resolve_export_slots(
-                    &parsed.source_slots,
+                let resolved = resolve_srt_target_slots(
+                    &parsed,
                     &req.target,
                     req.source.as_deref(),
                     req.alignments.as_deref(),

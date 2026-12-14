@@ -257,6 +257,20 @@
       }
     },
     {
+      "name": "json_empty_object_at_depth_64_accepted",
+      "request": {
+        "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"x\",{}]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "kind": "json"
+      },
+      "expect": {
+        "kind": "json",
+        "segment_count": 1,
+        "slot_count": 1,
+        "source": "x",
+        "target": ""
+      }
+    },
+    {
       "name": "err_unsupported_extension",
       "request": { "raw": "今汐", "filename": "notes.txt" },
       "expect_error": { "code": "structured_unsupported_type" }
@@ -309,6 +323,11 @@
     {
       "name": "err_csv_partial_multi_paragraph_unrepresentable",
       "request": { "raw": "source,target\n\"第一段\n\n第二段\",A\ny,\n", "kind": "csv" },
+      "expect_error": { "code": "structured_alignments_unrepresentable" }
+    },
+    {
+      "name": "err_csv_filled_target_paragraph_mismatch_unrepresentable",
+      "request": { "raw": "source,target\nA,\"B\n\nC\"\nD,E\n", "kind": "csv" },
       "expect_error": { "code": "structured_alignments_unrepresentable" }
     },
     {
@@ -410,6 +429,22 @@
       "name": "err_json_depth_65_rejected",
       "request": {
         "raw": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":\"too-deep\"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "kind": "json"
+      },
+      "expect_error": { "code": "structured_too_deep" }
+    },
+    {
+      "name": "err_json_empty_object_at_depth_65_rejected",
+      "request": {
+        "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"x\",{}]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        "kind": "json"
+      },
+      "expect_error": { "code": "structured_too_deep" }
+    },
+    {
+      "name": "err_json_empty_array_at_depth_65_rejected",
+      "request": {
+        "raw": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"x\",[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
         "kind": "json"
       },
       "expect_error": { "code": "structured_too_deep" }
@@ -605,6 +640,51 @@
       }
     },
     {
+      "name": "csv_bare_cr_unquoted_lossless_roundtrip",
+      "request": {
+        "raw": "source,target\rA,B\r",
+        "filename": "mac.csv",
+        "target": "B"
+      },
+      "expect": {
+        "filename": "mac-translated.csv",
+        "content": "source,target\rA,B\r",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "csv_bare_cr_quoted_lossless_roundtrip",
+      "request": {
+        "raw": "\"source\",\"target\"\r\"A\",\"B\"\r",
+        "filename": "mac-quoted.csv",
+        "target": "B"
+      },
+      "expect": {
+        "filename": "mac-quoted-translated.csv",
+        "content": "\"source\",\"target\"\r\"A\",\"B\"\r",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
+      "name": "json_mixed_eol_untouched_preserves_raw_literal",
+      "request": {
+        "raw": "{\"k\":\"A\\nB\\r\\nC\"}",
+        "filename": "mixed-eol.json",
+        "target": "A\nB\nC"
+      },
+      "expect": {
+        "filename": "mixed-eol-translated.json",
+        "content": "{\"k\":\"A\\nB\\r\\nC\"}",
+        "exported_count": 1,
+        "total_count": 1,
+        "untranslated_count": 0
+      }
+    },
+    {
       "name": "json_nested_bigints_and_floats_lossless_splice",
       "request": {
         "raw": "{\r\n  \"meta\": {\"id64\": 9007199254740993, \"id30\": 123456789012345678901234567890, \"ratio\": 1.00},\r\n  \"ui\": {\"emoji\": \"今汐\\uD83D\\uDE00\", \"title\": \"今州城\"}\r\n}\r\n",
@@ -715,6 +795,24 @@
       "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
     },
     {
+      "name": "err_export_srt_leading_newline_without_alignments",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "\nHello"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "err_export_srt_trailing_newline_without_alignments",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "Hello\n"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
       "name": "err_export_target_binary_nul_refused",
       "request": {
         "raw": "{\"a\": \"今汐\"}",
@@ -754,6 +852,24 @@
             "target": { "start": 0, "end": 4, "text": "A\n\nB" }
           }
         ]
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "validate_srt_leading_newline_without_alignments_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "\nHello"
+      },
+      "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
+    },
+    {
+      "name": "validate_srt_trailing_newline_without_alignments_rejected",
+      "request": {
+        "raw": "1\n00:00:01,000 --> 00:00:02,000\n今汐\n",
+        "kind": "srt",
+        "target": "Hello\n"
       },
       "expect_error": { "code": "structured_srt_blank_line", "cue_index": 0, "slot_index": 0 }
     },
@@ -798,6 +914,21 @@
         "has_trailing_newline": false,
         "rows": [
           { "values": ["a", "b", ""], "start_line": 1, "row_eol": "", "is_blank": false }
+        ]
+      }
+    },
+    {
+      "name": "rfc4180_bare_cr_quoted_and_unquoted",
+      "request": {
+        "raw": "\"a\",\"b\"\rc,d\r",
+        "delimiter": ","
+      },
+      "expect": {
+        "has_bom": false,
+        "has_trailing_newline": true,
+        "rows": [
+          { "values": ["a", "b"], "start_line": 1, "row_eol": "\r", "is_blank": false },
+          { "values": ["c", "d"], "start_line": 2, "row_eol": "\r", "is_blank": false }
         ]
       }
     },
@@ -865,6 +996,22 @@
       },
       "expect": {
         "content": "a\tb\n\"x\ty\"\tz"
+      }
+    },
+    {
+      "name": "rfc4180_format_single_empty_field_record_preserved",
+      "request": {
+        "rows": [
+          ["a"],
+          [""]
+        ],
+        "delimiter": ",",
+        "eol": "\r\n",
+        "include_bom": false,
+        "trailing_newline": false
+      },
+      "expect": {
+        "content": "a\r\n\"\""
       }
     }
   ]

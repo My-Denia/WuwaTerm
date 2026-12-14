@@ -332,7 +332,7 @@ pub(crate) fn resolve_export_slots(
         }
 
         // Fail closed if any non-whitespace target text sits outside the aligned spans.
-        target_spans.sort_unstable_by_key(|&(start, _)| start);
+        // `valid_alignments` already enforces monotonically non-overlapping target spans.
         let tgt_offsets = scalar_to_byte_offsets(target_text);
         let mut covered = 0usize;
         for (start, end) in target_spans {

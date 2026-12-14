@@ -9,11 +9,13 @@ use std::borrow::Cow;
 
 use crate::formats::slots::{
     SlotMeta, assert_valid_raw_text, consume_resolved_slots, detect_eol, is_spec_blank,
-    make_output_filename, normalize_newlines, split_slots, strip_bom, trim_spec,
+    make_output_filename, normalize_newlines, resolve_export_slots, split_slots, strip_bom,
+    trim_spec,
 };
 use crate::formats::{
-    BilingualOrder, MAX_STRUCTURED_SEGMENTS, SrtCueMetric, StructuredError,
+    AlignmentItemDto, BilingualOrder, MAX_STRUCTURED_SEGMENTS, SrtCueMetric, StructuredError,
 };
+use crate::text_spans::segment_core_chars;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SrtCue<'a> {
@@ -458,6 +460,55 @@ pub(crate) fn compute_parsed_srt_metrics(parsed: &ParsedSrt<'_>) -> Vec<SrtCueMe
             )
         })
         .collect()
+}
+
+/// Resolves SRT target slots and enforces pre-trim leading/trailing newline
+/// boundaries when no explicit alignments are provided, shared identically by
+/// `formats_export_v1` and `formats_validate_slots_v1`.
+pub(crate) fn resolve_srt_target_slots(
+    parsed: &ParsedSrt<'_>,
+    target_text: &str,
+    source_text: Option<&str>,
+    alignments: Option<&[AlignmentItemDto]>,
+) -> Result<Vec<Option<String>>, StructuredError> {
+    let resolved = resolve_export_slots(
+        &parsed.source_slots,
+        target_text,
+        source_text,
+        alignments,
+    )?;
+
+    if alignments.is_none() && !is_spec_blank(target_text) {
+        let chars: Vec<char> = target_text.chars().collect();
+        let (cs, ce) = segment_core_chars(&chars, 0, chars.len());
+        if chars[..cs].iter().any(|&c| c == '\n' || c == '\r') {
+            let first_cue = parsed
+                .cues
+                .iter()
+                .position(|c| c.translatable)
+                .unwrap_or(0);
+            return Err(StructuredError::with_cue_and_slot(
+                "structured_srt_blank_line",
+                first_cue,
+                0,
+            ));
+        }
+        if chars[ce..].iter().any(|&c| c == '\n' || c == '\r') {
+            let last_cue = parsed
+                .cues
+                .iter()
+                .rposition(|c| c.translatable)
+                .unwrap_or(0);
+            let last_slot = parsed.source_slots.len().saturating_sub(1);
+            return Err(StructuredError::with_cue_and_slot(
+                "structured_srt_blank_line",
+                last_cue,
+                last_slot,
+            ));
+        }
+    }
+
+    Ok(resolved)
 }
 
 /// Validates resolved slots against every translatable SRT cue (catching

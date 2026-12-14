@@ -294,7 +294,7 @@ export interface Rfc4180ParseRowsRequest {
 export interface Rfc4180Row {
   values: string[];
   start_line: number;
-  row_eol: "\r\n" | "\n" | "";
+  row_eol: "\r\n" | "\n" | "\r" | "";
   is_blank: boolean;
 }
 

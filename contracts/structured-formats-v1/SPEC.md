@@ -68,7 +68,9 @@ GIL) and WASM (`wasm_<name>` via `WuwaTermTextKernel` methods in `js/index.mjs`)
      or control characters (allowing callers to report per-row diagnostics).
 5. `rfc4180_format_rows_v1` (`kernel.rfc4180FormatRows`):
    - Shared batch RFC 4180 serializer with configurable delimiter, EOL, BOM,
-     and trailing newline.
+     and trailing newline. Single empty-field records (`[""]`) are serialized as
+     `""` so `rfc4180_parse_rows_v1` recovers them losslessly even when
+     `trailing_newline` is `false`.
 
 ## Format Rules
 
@@ -86,21 +88,24 @@ GIL) and WASM (`wasm_<name>` via `WuwaTermTextKernel` methods in `js/index.mjs`)
   is assumed.
 
 ### CSV / TSV (`.csv`, `.tsv`)
-- Bounded RFC 4180 state machine tracking raw cell byte ranges and 1-based
+- Bounded RFC 4180 state machine tracking raw cell byte ranges, per-row line
+  terminators (`\r\n`, `\n`, or bare `\r`, handled consistently for both quoted
+  and unquoted fields and preserved verbatim on round-trip), and 1-based
   physical line numbers.
 - Untouched cells preserve original bytes, quoting, and whitespace padding
   verbatim; untouched ragged rows never gain spurious trailing delimiters.
-- Half-filled target columns build explicit Unicode scalar alignments and fail
-  closed with `structured_alignments_unrepresentable` when the column exceeds
-  manuscript alignment caps (`> 64` entries, `> 2000` scalars, or multi-paragraph
-  cells).
+- Both half-filled and fully-filled target columns fail closed with
+  `structured_alignments_unrepresentable` whenever existing translations cannot
+  be mapped unambiguously (exceeding `> 64` partial entries, `> 2000` scalars,
+  or per-cell paragraph count mismatch), rather than silently dropping existing
+  translations.
 
 ### Key-Value JSON (`.json`)
-- Iterative bounded-depth (`<= 64`) RFC 8259 scanner; top-level must be an
-  object or array.
+- Iterative bounded-depth (`<= 64` containers, including empty `{}` and `[]`)
+  RFC 8259 scanner; top-level must be an object or array.
 - Numbers (including 64-bit / 30-digit integers and float formatting like `1.00`),
-  key order, indentation, whitespace, and unchanged string escapes stay
-  byte-for-byte intact.
+  key order, indentation, whitespace, and unchanged string literals (including
+  mixed `\n`/`\r\n` newlines and `\uXXXX` escapes) stay byte-for-byte intact.
 - Rejects `__proto__`, `constructor`, and `prototype` keys (after escape
   decoding) with `structured_forbidden_key`.
 - Rejects top-level `{"format": "wuwaterm-*"}` documents with

@@ -294,7 +294,8 @@ export class WuwaTermTextKernel {
 
   /**
    * Parse delimited text with the shared bounded RFC 4180 state machine in one
-   * batch FFI call, returning decoded values and 1-based physical line numbers.
+   * batch FFI call, returning decoded values, per-row EOLs (`\r\n`, `\n`, `\r`,
+   * or `""`), and 1-based physical line numbers.
    *
    * @param {{
    *   raw: string,

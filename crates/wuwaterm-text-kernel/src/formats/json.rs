@@ -15,7 +15,7 @@
 
 use crate::formats::slots::{
     SlotMeta, assert_valid_raw_text, consume_resolved_slots, detect_eol, is_spec_blank,
-    make_output_filename, split_slots, strip_bom,
+    make_output_filename, reassemble_slots, split_slots, strip_bom, take_resolved_slots,
 };
 use crate::formats::{MAX_JSON_DEPTH, MAX_STRUCTURED_SEGMENTS, StructuredError};
 
@@ -322,6 +322,9 @@ pub(crate) fn parse_structured_json<'a>(raw: &'a str) -> Result<ParsedJson<'a>, 
 
         match bytes[pos] {
             b'{' => {
+                if stack.len() >= MAX_JSON_DEPTH {
+                    return Err(StructuredError::new("structured_too_deep"));
+                }
                 is_root_format_field = false;
                 let is_root = stack.is_empty();
                 pos += 1;
@@ -331,9 +334,6 @@ pub(crate) fn parse_structured_json<'a>(raw: &'a str) -> Result<ParsedJson<'a>, 
                     // Empty object completed as a value.
                 } else {
                     stack.push(ContainerFrame::Object { is_root });
-                    if stack.len() > MAX_JSON_DEPTH {
-                        return Err(StructuredError::new("structured_too_deep"));
-                    }
                     let (_, _, key) = scan_json_string(body, &mut pos)?;
                     if is_forbidden_json_key(&key) && deferred_error.is_none() {
                         deferred_error = Some(StructuredError::new("structured_forbidden_key"));
@@ -348,6 +348,9 @@ pub(crate) fn parse_structured_json<'a>(raw: &'a str) -> Result<ParsedJson<'a>, 
                 }
             }
             b'[' => {
+                if stack.len() >= MAX_JSON_DEPTH {
+                    return Err(StructuredError::new("structured_too_deep"));
+                }
                 is_root_format_field = false;
                 pos += 1;
                 skip_json_ws(bytes, &mut pos);
@@ -501,14 +504,26 @@ pub(crate) fn export_json(
     let mut untranslated = 0usize;
 
     for entry in &parsed.entries {
-        let translated = consume_resolved_slots(resolved, cursor, &entry.slot_meta)?;
-        cursor += entry.slot_meta.slot_count;
-        match translated {
+        let slot_start = cursor;
+        let slot_count = entry.slot_meta.slot_count;
+        let taken = take_resolved_slots(resolved, slot_start, slot_count)?;
+        cursor += slot_count;
+        match taken {
             None => untranslated += 1,
-            Some(t) => {
+            Some(slots) => {
                 exported += 1;
-                if t != entry.original_text {
-                    let literal = serde_json::to_string(&t)
+                let unchanged = slots
+                    .iter()
+                    .zip(&parsed.source_slots[slot_start..slot_start + slot_count])
+                    .all(|(a, b)| *a == b.as_str());
+                if unchanged {
+                    // Unchanged slots keep original JSON literal bytes verbatim (including
+                    // mixed LF/CRLF newlines and escape sequences).
+                    continue;
+                }
+                let translated = reassemble_slots(&slots, &entry.slot_meta);
+                if translated != entry.original_text {
+                    let literal = serde_json::to_string(&translated)
                         .map_err(|_| StructuredError::new("structured_invalid_json"))?;
                     replacements.push((entry.start, entry.end, literal));
                 }

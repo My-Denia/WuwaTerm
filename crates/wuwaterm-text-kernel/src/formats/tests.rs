@@ -209,4 +209,29 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
         let parsed_err: Value = serde_json::from_str(&resp_str).unwrap();
         assert_eq!(parsed_err["ok"], false);
     }
+
+    // 7. RFC 4180 single empty-field record round-trips without losing the trailing row
+    let formatted_empty: Value = serde_json::from_str(&rfc4180_format_rows_v1_json(
+        &serde_json::json!({
+            "rows": [["a"], [""]],
+            "delimiter": ",",
+            "eol": "\r\n",
+            "include_bom": false,
+            "trailing_newline": false
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(formatted_empty["ok"], true);
+    let content = formatted_empty["data"]["content"].as_str().unwrap();
+    assert_eq!(content, "a\r\n\"\"");
+    let reparsed_empty: Value = serde_json::from_str(&rfc4180_parse_rows_v1_json(
+        &serde_json::json!({ "raw": content, "delimiter": "," }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(reparsed_empty["ok"], true);
+    let rows = reparsed_empty["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["values"], serde_json::json!(["a"]));
+    assert_eq!(rows[1]["values"], serde_json::json!([""]));
 }

@@ -226,11 +226,19 @@ pub(crate) fn parse_rfc4180_rows<'a>(
                 start_line: row_start_line,
             });
             line += 1;
-        } else if next == b'\n' || (!is_quoted && next == b'\r') {
+        } else if next == b'\n' {
             pos += 1;
             rows.push(Rfc4180Row {
                 cells: std::mem::take(&mut cells),
                 row_eol: "\n",
+                start_line: row_start_line,
+            });
+            line += 1;
+        } else if next == b'\r' {
+            pos += 1;
+            rows.push(Rfc4180Row {
+                cells: std::mem::take(&mut cells),
+                row_eol: "\r",
                 start_line: row_start_line,
             });
             line += 1;
@@ -284,6 +292,12 @@ pub(crate) fn format_rfc4180_rows(
     for (row_idx, row) in rows.iter().enumerate() {
         if row_idx > 0 {
             out.push_str(eol);
+        }
+        if row.len() == 1 && row[0].is_empty() {
+            // Preserve a single empty-field record `[""]` across round-trips
+            // (especially when `trailing_newline` is false) as an explicit `""`.
+            out.push_str("\"\"");
+            continue;
         }
         for (col_idx, cell) in row.iter().enumerate() {
             if col_idx > 0 {
@@ -369,19 +383,26 @@ fn detect_columns(headers: &[String], data_rows: &[Rfc4180Row<'_>]) -> ColumnSel
 
     if source_col.is_none() {
         let meta_set: HashSet<&str> = METADATA_HEADERS.iter().copied().collect();
-        for (col, norm) in normalized.iter().enumerate() {
-            if Some(col) == target_col || meta_set.contains(norm.as_str()) {
-                continue;
+        let eligible: Vec<bool> = normalized
+            .iter()
+            .enumerate()
+            .map(|(col, norm)| Some(col) != target_col && !meta_set.contains(norm.as_str()))
+            .collect();
+        let mut best_col = eligible.len();
+        for row in data_rows {
+            let limit = row.cells.len().min(best_col);
+            for (col, cell) in row.cells[..limit].iter().enumerate() {
+                if eligible[col] && !is_spec_blank(&cell.value) {
+                    best_col = col;
+                    break;
+                }
             }
-            let has_text = data_rows.iter().any(|row| {
-                row.cells
-                    .get(col)
-                    .is_some_and(|c| !is_spec_blank(&c.value))
-            });
-            if has_text {
-                source_col = Some(col);
+            if best_col == 0 {
                 break;
             }
+        }
+        if best_col < eligible.len() {
+            source_col = Some(best_col);
         }
     }
 
@@ -580,19 +601,15 @@ pub(crate) fn parse_delimited<'a>(
     if columns.target.is_some() {
         if filled_count == entries.len() {
             let mut joined: Vec<&str> = Vec::with_capacity(source_slots.len());
-            let mut aligned_by_slots = true;
             for entry in &entries {
                 if entry.original_target_slots.len() != entry.slot_meta.slot_count {
-                    aligned_by_slots = false;
-                    break;
+                    return Err(StructuredError::new("structured_alignments_unrepresentable"));
                 }
                 for slot in &entry.original_target_slots {
                     joined.push(slot.as_str());
                 }
             }
-            if aligned_by_slots {
-                initial_target = joined.join("\n\n");
-            }
+            initial_target = joined.join("\n\n");
         } else if filled_count > 0 {
             let (tgt, built) = build_partial_target_alignments(&entries, &source_slots)?;
             initial_target = tgt;
