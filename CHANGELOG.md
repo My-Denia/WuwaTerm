@@ -12,6 +12,13 @@ does not distribute generated game data or generated SQLite databases.
   prints which version and source it serves. Installed versions live beside
   `core-data`, old versions are kept, and a running workbench is never changed
   in place.
+- Managed data updates report a locatable download failure instead of only
+  `DataSourceError: local data operation failed`: the local control surface
+  renders a fixed reason (timeout, connection failure, interrupted transfer,
+  HTTP status or data validation), the numeric HTTP status when there is one,
+  and the pinned manifest file when the failure names one. Exception text,
+  URLs and local paths are never rendered, and unknown failures keep the
+  generic message.
 - Adds the Web product release line: a read-only candidate run builds the
   Next root/prefix self-host bundles and reuses the static workbench artifact
   of a full Web CI run, and a publish run promotes that verified candidate to
