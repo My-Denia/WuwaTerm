@@ -139,6 +139,12 @@ checkout of any earlier tag passes the release it lacks explicitly:
 WUWATERM_WEB_VERSION=v0.17.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
+The Web release line is split by version: up to 0.17.x it is published as
+`v*` tags in `My-Denia/WuwaTerm-Web`, and from 0.18.0 it is published as
+`web-v*` tags in this repository. `WUWATERM_WEB_VERSION` accepts either
+spelling (`v0.18.0` and `web-v0.18.0` select the same release), and `latest`
+resolves the newest stable `web-v*` release.
+
 For the source path, create the environment with the API and builder
 extras. This supports every source-path command in this guide:
 
@@ -307,11 +313,18 @@ installed.
 
 **The Web option installs the published WuwaTerm-Web package.**
 `--with-web` reads `manifest-{root|prefix}.json` and
-`SHA256SUMS-{root|prefix}` from a
-[WuwaTerm-Web release](https://github.com/My-Denia/WuwaTerm-Web/releases) —
-the tag `contracts/products.json` records, or `WUWATERM_WEB_VERSION=latest` for
-the newest one —
-checks the manifest digest, downloads the archive that `archive.name` names,
+`SHA256SUMS-{root|prefix}` from the WuwaTerm-Web release it selects: the tag
+`contracts/products.json` records, an explicit `WUWATERM_WEB_VERSION` tag, or
+`latest` for the newest one. Releases up to 0.17.x are `v*` tags in
+[My-Denia/WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/releases);
+0.18.0 and later are `web-v*` tags in this repository, so both spellings of a
+version are accepted and routed to the repository that publishes it.
+`latest` reads this repository's releases API when it actually downloads
+(never for an explicit tag, `--web-package`, or a reused installation),
+takes the highest stable `web-vX.Y.Z` release, and fails with a hint to pass
+an explicit version or `--web-package` when the API is rate-limited or lists
+none. It then checks the manifest digest, downloads the archive that
+`archive.name` names,
 verifies it against the sums, extracts it, and runs the bundle's
 `bundle/start.mjs` with the Node image named by `WUWATERM_WEB_NODE_IMAGE`
 (default `node:24-alpine`). The manifest and the bundle's `BUILD-INFO.json`
@@ -1198,7 +1211,11 @@ WUWATERM_WEB_VERSION=vX.Y.Z ./deploy/setup.sh --with-web \
 `state-web/package` is reused offline; with a release tag (or `latest`) that
 differs from the installed package's `BUILD-INFO.json` tag, setup downloads and
 verifies that release, unpacks it beside the installed package, checks the
-bundle, manifest and prefix there, and only then swaps it in. Changing the
+bundle, manifest and prefix there, and only then swaps it in. The bundle tag is
+always `vX.Y.Z` even when the release tag is `web-vX.Y.Z`, so the comparison is
+numeric: `v0.18.0` and `web-v0.18.0` are the same release. Releases up to
+0.17.x stay in `My-Denia/WuwaTerm-Web`; 0.18.0 and later come from this
+repository. Changing the
 prefix variant without `--web-package` downloads the matching variant package
 automatically. `state-web/web.env` keeps its edge secret, device token, any Web
 auth settings and other lines; only `WUWATERM_WEB_ORIGIN` and

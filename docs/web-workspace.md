@@ -111,8 +111,8 @@ workspace has its own non-latest release line here: a read-only candidate run
 builds and accepts one release set, and a publish run promotes it to an
 existing `web-v*` tag without rebuilding (`.github/workflows/web-release.yml`;
 see [Web product releases](web-release.md)). The source switch does not move
-the release host: `My-Denia/WuwaTerm-Web` still serves the installer's
-0.17.0-era links and emergency releases, no `web-v*` release is "latest", and
-nothing here changes or stops its releases.
-https://github.com/My-Denia/WuwaTerm-Web still has the current release assets
-that the installer consumes.
+the release host for the 0.17.0-era line: `My-Denia/WuwaTerm-Web` still serves
+those links and emergency releases, no `web-v*` release is "latest", and
+nothing here changes or stops its releases. The installer still defaults to
+that repository's recorded release, and reads `web-v*` assets here only for
+0.18.0 and later.
