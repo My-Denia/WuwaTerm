@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 import socket
@@ -15,10 +14,10 @@ import httpx
 import pytest
 
 from tests.conftest import build_settings, make_terms_db
-from wuwaterm.constants import API_VERSION, LOCAL_CONTROL_VERSION
 from wuwaterm.data_source import DataSourceError
 from wuwaterm.local_data import LocalDataError, LocalDataLayout, UpdateCancelled
 from wuwaterm.models import TermRecord
+from wuwaterm.web_component import WorkbenchResolution
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import LocalDeviceStore, LocalRuntime
 from wuwaterm_api.workbench import (
@@ -88,26 +87,6 @@ def _workbench_app(
     )
     runtime.attach(app)
     return runtime, app, workbench
-
-
-def _write_web_build(root: Path, version: str) -> Path:
-    """One minimal served build: entry page, WASM kernel and stamp."""
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "index.html").write_text(
-        "<!doctype html><title>workbench</title>", encoding="utf-8"
-    )
-    (root / "wasm").mkdir(exist_ok=True)
-    (root / "wasm" / "wuwaterm_text_kernel_wasm.wasm").write_bytes(
-        b"\x00asm\x01\x00\x00\x00"
-    )
-    stamp = {
-        "format": "wuwaterm-workbench-v1",
-        "version": version,
-        "api_version": API_VERSION,
-        "local_control_version": LOCAL_CONTROL_VERSION,
-    }
-    (root / "workbench.json").write_text(json.dumps(stamp), encoding="utf-8")
-    return root
 
 
 def test_workbench_launch_session_origin_and_browser_surface(
@@ -386,34 +365,34 @@ def test_browser_status_exposes_snapshot_and_safe_error_reason(
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected_version", "expected_source", "expected_hint"),
+    ("expected_version", "expected_source", "expected_hint", "explicit_dir"),
     [
-        pytest.param("built-in", "0.18.0", "built-in", True, id="built-in"),
-        pytest.param("installed", "0.19.0", "installed", False, id="installed"),
-        pytest.param(
-            "explicit-invalid-stamp",
-            None,
-            "--web-dir",
-            False,
-            id="explicit-invalid-stamp",
-        ),
+        pytest.param("0.18.0", "built-in", True, False, id="built-in"),
+        pytest.param("0.19.0", "installed", False, False, id="installed"),
+        pytest.param(None, "--web-dir", False, True, id="explicit"),
     ],
 )
 def test_workbench_start_snapshot_and_hint_follow_the_resolved_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    kind: str,
     expected_version: str | None,
     expected_source: str,
     expected_hint: bool,
+    explicit_dir: bool,
 ):
+    # The resolution is stubbed: this case only proves core_cli hands its
+    # snapshot to the workbench and branches the hint on its source.
+    # Which directory resolves to which source is web_component's own
+    # case, whitespace stamp included.
     from wuwaterm import core_cli
 
     platform = "windows" if os.name == "nt" else "posix"
-    builtin = _write_web_build(tmp_path / "builtin", "0.18.0")
-    state = tmp_path / "state"
-    state.mkdir()
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+    (web_dir / "index.html").write_text(
+        "<!doctype html><title>workbench</title>", encoding="utf-8"
+    )
     argv = [
         "workbench",
         "--data-dir",
@@ -421,30 +400,17 @@ def test_workbench_start_snapshot_and_hint_follow_the_resolved_source(
         "--port",
         "0",
     ]
-    if kind == "installed":
-        _write_web_build(state / "web-versions" / "0.19.0", "0.19.0")
-        (state / "web-selection.json").write_text(
-            json.dumps({"format": 1, "version": "0.19.0"}), encoding="utf-8"
-        )
-    elif kind == "explicit-invalid-stamp":
-        # A whitespace-only stamp version is no version: the start still
-        # serves the explicit directory, with the version unknown.
-        explicit = _write_web_build(tmp_path / "explicit", "   ")
-        argv += ["--web-dir", str(explicit)]
+    if explicit_dir:
+        argv += ["--web-dir", str(web_dir)]
 
     captured: dict[str, object] = {}
 
-    async def fake_run(
-        app,
-        runtime,
-        *,
-        host,
-        port,
-        log_level,
-        sockets=None,
-        on_started=None,
-        wait_for_exit=None,
-    ) -> int:
+    def fake_resolve(*args, **kwargs):
+        return WorkbenchResolution(
+            path=web_dir, version=expected_version, source=expected_source
+        )
+
+    async def fake_run(*args, on_started=None, **kwargs) -> int:
         if on_started is not None:
             await on_started(object())
         return 0
@@ -454,8 +420,9 @@ def test_workbench_start_snapshot_and_hint_follow_the_resolved_source(
         return SimpleNamespace(state=SimpleNamespace())
 
     monkeypatch.setattr(core_cli, "_run_local_server", fake_run)
-    monkeypatch.setattr(core_cli, "_default_web_dir", lambda: builtin)
-    monkeypatch.setattr("wuwaterm.web_component.user_data_root", lambda: state)
+    monkeypatch.setattr(
+        "wuwaterm.web_component.resolve_workbench_dir", fake_resolve
+    )
     monkeypatch.setattr("wuwaterm_api.app.create_app", fake_create_app)
     monkeypatch.delenv("WUWATERM_API_PORT", raising=False)
     monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
@@ -475,7 +442,7 @@ def test_workbench_start_snapshot_and_hint_follow_the_resolved_source(
     assert str(tmp_path) not in out
 
 
-def test_error_reason_clears_on_retry_cancel_and_success(
+def test_error_reason_clears_on_reload_and_cancel(
     tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
 ):
     runtime, _app, _workbench = _workbench_app(tmp_path, db_path=dictionary_db)
@@ -505,61 +472,38 @@ def test_error_reason_clears_on_retry_cancel_and_success(
     assert failed["error"] == expected_error
     assert failed["error_reason"] == "http_status"
 
-    # Retry: a fresh attempt clears the old classification while it runs,
-    # then the same failure classifies again.
+    # A successful reload with no new attempt in between: request_update
+    # clears the status up front, so only a direct reload can catch a
+    # clear that reload itself forgot.
+    runtime.reload_from_disk()
+    reloaded = runtime.status(include_error_reason=True)
+    assert reloaded["state"] == "ready_terms_only"
+    assert reloaded["error"] is None
+    assert reloaded["error_reason"] is None
+
+    # A fresh attempt is already clear while it runs, and cancelling it
+    # leaves both empty - no stale classification survives either path.
     entered = threading.Event()
-    release = threading.Event()
-
-    def blocked_fail(layout, **kwargs):
-        entered.set()
-        release.wait(10.0)
-        raise classified
-
-    monkeypatch.setattr("wuwaterm_api.local.update_revision", blocked_fail)
-    try:
-        assert runtime.request_update() is True
-        assert entered.wait(10.0)
-        retrying = runtime.status(include_error_reason=True)
-        assert retrying["state"] == "downloading"
-        assert retrying["error"] is None
-        assert retrying["error_reason"] is None
-    finally:
-        release.set()
-    join_update()
-    assert runtime.status(include_error_reason=True)["error_reason"] == "http_status"
-
-    # Cancel: the classification goes with the error it described.
-    cancel_entered = threading.Event()
 
     def cancellable(layout, cancel_event=None, **kwargs):
-        cancel_entered.set()
+        entered.set()
         assert cancel_event is not None
         cancel_event.wait(10.0)
         raise UpdateCancelled("update cancelled")
 
     monkeypatch.setattr("wuwaterm_api.local.update_revision", cancellable)
     assert runtime.request_update() is True
-    assert cancel_entered.wait(10.0)
+    assert entered.wait(10.0)
+    updating = runtime.status(include_error_reason=True)
+    assert updating["state"] == "downloading"
+    assert updating["error"] is None
+    assert updating["error_reason"] is None
     assert runtime.cancel_update() is True
     join_update()
     cancelled = runtime.status(include_error_reason=True)
     assert cancelled["state"] == "cancelled"
     assert cancelled["error"] is None
     assert cancelled["error_reason"] is None
-
-    # Success: activation clears both, and the revision stays ready.
-    def succeed(layout, activate=None, **kwargs):
-        pointer = layout.read_active()
-        assert pointer is not None
-        activate(pointer)
-
-    monkeypatch.setattr("wuwaterm_api.local.update_revision", succeed)
-    assert runtime.request_update() is True
-    join_update()
-    succeeded = runtime.status(include_error_reason=True)
-    assert succeeded["state"] == "ready_terms_only"
-    assert succeeded["error"] is None
-    assert succeeded["error_reason"] is None
 
 
 def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
