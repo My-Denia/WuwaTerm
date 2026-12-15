@@ -187,6 +187,7 @@ dependencies. The prefix is fixed into the
 browser bundle at build time; leave it empty for the origin root. Rebuild when
 changing it. It must be empty or a leading slash followed by one or more
 slash-separated letters, digits, underscores or hyphens, with no trailing slash.
+Run these commands in `web/`:
 
 ```sh
 npm ci --no-audit
@@ -197,65 +198,22 @@ The command produces `.next-selfhost/standalone/`, including the browser assets
 and `public/`. The regular `npm run build` remains the public Sites build and
 has separate output.
 
-Maintainers can run **Self-host release candidate** from `main` in GitHub
-Actions. Supply the full current `main` SHA, a `v` tag matching the package
-version, and the desired prefix. The workflow requires a successful main-push
-Web CI run for that exact SHA, builds an isolated source export, checks and
-starts the extracted archive, and uploads the archive, manifest (`manifest.json`)
-and checksums (`SHA256SUMS`) as an Actions artifact. The manifest records the
-source commit and tree, build
-Node version, platform, prefix and CI run. The export excludes the Sites hosting
-binding and environment files. The workflow creates no Git tag or
-GitHub Release; an Actions artifact is a candidate and may expire.
+### Release a self-host bundle
 
-### Publish a self-host release
+Maintainers prepare Web releases from this repository with the **Web
+release** workflow (`.github/workflows/web-release.yml`). Its candidate run
+builds the dispatch commit itself, requires a full successful Web CI run for
+that commit, reuses the workbench artifact, and assembles the root and prefix
+bundles into one verified candidate artifact. A later publish run promotes
+that candidate to an existing `web-v*` tag without rebuilding. The version in
+`package.json` is only prepared by a version bump; a candidate is not a Git tag
+or GitHub Release and may expire. The Core repository's `docs/web-release.md`
+records the inputs, assets and verification.
 
-Publication promotes candidates; it never rebuilds. Run **Self-host release candidate**
-twice for the same `main` commit and tag, once for the root build and once for the prefix
-build:
-
-```sh
-sha=$(git rev-parse origin/main)
-gh workflow run selfhost-release-build.yml --ref main \
-  -f source_sha="$sha" -f tag=v0.17.0 -f base_path=
-gh workflow run selfhost-release-build.yml --ref main \
-  -f source_sha="$sha" -f tag=v0.17.0 -f base_path=/private
-```
-
-Dispatch both while `main` is still at that commit: the provenance job requires
-`source_sha` to equal the run's own `main` SHA and a successful main-push Web CI run for
-it. `tag` must be `v` plus the `version` in `package.json` (`v0.17.0` for this release).
-When both runs finish, note each run id, run attempt and artifact id:
-
-```sh
-gh api repos/My-Denia/WuwaTerm-Web/actions/runs/<run-id>/artifacts \
-  --jq '.artifacts[] | "\(.id) \(.name) \(.expired)"'
-```
-
-Then run **Self-host release publication** in `validate` mode. It downloads both
-artifacts, re-checks the manifest, archive digest, checksums and source identity, and
-creates nothing; it also reports whether the tag already points at the source:
-
-```sh
-gh workflow run selfhost-release-publish.yml --ref main \
-  -f mode=validate -f source_sha="$sha" -f tag=v0.17.0 \
-  -f root_run_id=<root run id> -f root_attempt=<root attempt> \
-  -f root_artifact_id=<root artifact id> \
-  -f prefix_run_id=<prefix run id> -f prefix_attempt=<prefix attempt> \
-  -f prefix_artifact_id=<prefix artifact id> -f prefix_path=/private
-```
-
-Create the tag at that exact commit, as for earlier releases:
-
-```sh
-git tag v0.17.0 "$sha"
-git push origin v0.17.0
-```
-
-Run the same dispatch again with `mode=publish` and identical values. Publication creates
-the GitHub Release with the six verified assets (`manifest-root.json`, `SHA256SUMS-root`,
-`manifest-prefix.json`, `SHA256SUMS-prefix` and both archives). A run interrupted after
-the draft exists resumes against that draft; a published release is never overwritten.
+`My-Denia/WuwaTerm-Web` still hosts the installer's 0.17.0-era links and keeps
+its two-workflow emergency release process documented in that repository. This
+repository publishes its own `web-v*` line with the candidate and publish runs
+above; it does not switch the installer or the Sites/D1 delivery.
 
 Create a private environment file outside the repository with permissions that
 allow only the service account to read it. Replace every placeholder; use the
@@ -303,8 +261,8 @@ use the `node start.mjs` command above.
 ## Docker on the API host
 
 On Linux, host networking lets Web reach a Core API already bound to loopback;
-it does not require exposing the API on all interfaces. Build from this source
-tree and select the prefix at build time:
+it does not require exposing the API on all interfaces. Run both commands from
+`web/`, which is the build context, and select the prefix at build time:
 
 ```sh
 docker build --build-arg NEXT_PUBLIC_WUWATERM_BASE_PATH=/private -t wuwaterm-web:local .

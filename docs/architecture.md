@@ -2,11 +2,12 @@
 
 Maintainer entry for the **current** system: Core provides the protocol-neutral
 application pipeline and its HTTP API adapter (`wuwaterm-api`), plus offline
-dictionary/knowledge-base builders. Independent products consume Core:
+dictionary/knowledge-base builders. Products consume Core:
 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (standalone
-Telegram Bot wheel), [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)
-(desktop client), and [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
-(standalone Web workbench and anonymous public beta Site).
+Telegram Bot wheel) and [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)
+(desktop client), plus the Web workbench and anonymous public beta Site in
+[`web/`](../web) here; [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
+keeps the released Web history, 0.17.0-era links and emergency releases.
 Claims map to source, tests, deploy scripts, and Compose topology. This is not an
 aspirational redesign.
 
@@ -16,7 +17,7 @@ Operational detail lives in sibling guides. Decision rationale lives in
 ## System context
 
 ```
-Desktop client / WuwaTerm-Web / standalone WuwaTerm-Telegram (optional external consumers)
+Desktop client / Web (web/) / standalone WuwaTerm-Telegram (optional external consumers)
                                        |
                                        | https, cert verified (or local core wheel)
                                        v
@@ -50,14 +51,14 @@ Desktop client / WuwaTerm-Web / standalone WuwaTerm-Telegram (optional external 
 ```
 
 One in-repo presentation adapter (`wuwaterm_api`), one protocol-neutral
-application layer, and three independent external products:
+application layer, and three external presentation products:
 
 | Surface | What it is | Where |
 |---------|------------|-------|
 | HTTP API | Presentation adapter: versioned routes, device authentication, one error envelope, plain text | `src/wuwaterm_api/` |
 | Telegram bot (standalone) | Independent presentation product consuming Core's protocol-neutral pipeline and `ProtectedText` (legacy inline `bot.py`/`channel.py` retired from Core after `v0.16.0`) | [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) |
 | Desktop client | **Not** an adapter — a consumer of the API's published contract, holding no translation logic | [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) |
-| Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) |
+| Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [`web/`](../web) (released through [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)) |
 
 Desktop source moved to the independent Windows product after its v0.3.0
 release. The original desktop design made dictionary versus model cost and
@@ -82,10 +83,11 @@ pointing to [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (and
 rollback release `v0.16.0`). See historical
 [ADR 0014](adr/0014-private-web-presentation-layer.md).
 
-The public beta Site and standalone Web workbench live in
-[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web): they run outside the
-Core API process and call `/v1` over HTTP using a provisioned Core device
-credential. The public beta Site holds `WUWATERM_SITE_DEVICE_TOKEN` on the
+The public beta Site and standalone Web workbench are built from
+[`web/`](../web) in this repository: they run outside the Core API process and
+call `/v1` over HTTP using a provisioned Core device credential.
+[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeps their released
+history, 0.17.0-era links and emergency releases. The public beta Site holds `WUWATERM_SITE_DEVICE_TOKEN` on the
 Worker and has **no visitor account or authentication in application code**. It
 currently serves anonymous visitors from the public URL documented in
 [sites.md](sites.md), under one site-wide first-come quota pool. Details,
@@ -97,8 +99,8 @@ environment, and the operator checklist are in [sites.md](sites.md).
 |-------|------|----------|
 | Telegram users / admins / linked channels | Served by standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) consuming Core's library and `ProtectedText` (legacy inline Core bot retired after `v0.16.0`) | [docs/telegram-behavior.md](telegram-behavior.md) |
 | API device principal | Any registered, unrevoked device: translate and dictionary reads over HTTP | `src/wuwaterm_api/auth.py`, [ADR 0010](adr/0010-device-principal-authentication.md) |
-| Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) |
-| Anonymous public beta visitor | Same-origin `/api/*` on the Hosted origin; the Worker then calls `/v1` as one device | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web), [sites.md](sites.md) |
+| Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [`web/`](../web) |
+| Anonymous public beta visitor | Same-origin `/api/*` on the Hosted origin; the Worker then calls `/v1` as one device | [`web/`](../web), [sites.md](sites.md) |
 | Operator on VPS | Deploy, data refresh, Compose up/down, device issuance and revocation | `deploy/vps-update.sh`, `docs/deployment.md` |
 
 ### External systems
@@ -107,7 +109,7 @@ environment, and the operator checklist are in [sites.md](sites.md).
 |--------|-----------|---------|
 | OpenAI-compatible HTTP API | Outbound when LLM configured and dictionary miss | Sentence translation with dictionary terms as contextual references |
 | Owner's desktop client | **Inbound** over HTTPS through the operator's existing ingress | Published `/v1` contract caller ([WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)) |
-| Standalone Web workbench / Sites Worker | **Inbound** to `/v1` over HTTPS using a Core device token | Published `/v1` contract caller ([WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)); browsers never talk directly to `/v1` on the public beta Site |
+| Standalone Web workbench / Sites Worker | **Inbound** to `/v1` over HTTPS using a Core device token | Published `/v1` contract caller ([`web/`](../web)); browsers never talk directly to `/v1` on the public beta Site |
 | GitHub game-data repos | Builder sparse checkout only | Source for `terms.db` (`data_source.py`, `constants.py` pins) |
 | Local Docker Compose host | Runtime (one Core API container, `wuwaterm-api`) + optional builder jobs | Supported single-host topology |
 
@@ -155,7 +157,7 @@ environment, and the operator checklist are in [sites.md](sites.md).
    to the service.
 8. **The Sites Worker is a half-trusted hop.** It holds a Bearer token that
    can spend the API's per-device rate limit and model budget. The browser
-   is locked down by [the Web client-secret check](https://github.com/My-Denia/WuwaTerm-Web/blob/main/scripts/verify-no-client-secret.mjs); callers of
+   is locked down by [the Web client-secret check](../web/scripts/verify-no-client-secret.mjs); callers of
    the Worker are not. URL secrecy or a platform ACL is an operational
    choice this repository does not encode ([sites.md](sites.md)).
 

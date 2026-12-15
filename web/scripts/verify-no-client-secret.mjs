@@ -39,7 +39,9 @@ function* walk(directory) {
 
 function main() {
   const local = process.argv.includes('--local');
-  for (const artifact of local ? ['dist-local/index.html', 'dist-local/wasm/wuwaterm_text_kernel_wasm.wasm'] : requiredBuildArtifacts) {
+  for (const artifact of local
+    ? ['dist-local/index.html', 'dist-local/workbench.json', 'dist-local/wasm/wuwaterm_text_kernel_wasm.wasm']
+    : requiredBuildArtifacts) {
     assert.equal(existsSync(join(root, artifact)), true, `missing ${artifact}; run the production build first`);
   }
 
