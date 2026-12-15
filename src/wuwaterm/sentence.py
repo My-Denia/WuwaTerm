@@ -1446,7 +1446,6 @@ class SentenceTranslator:
                     budget=budget,
                     execution_budget=op_budget,
                     domain_knowledge_candidates=kb_candidates,
-                    kb_source_text=text,
                     knowledge_revision=kb_revision,
                     **request_cfg_kwargs,
                 )
@@ -1959,7 +1958,6 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
@@ -2012,7 +2010,7 @@ class SentenceTranslator:
             budget=budget,
             execution_budget=execution_budget,
             domain_knowledge_candidates=domain_knowledge_candidates,
-            kb_source_text=kb_source_text,
+            kb_source_text=prepared,
             knowledge_revision=knowledge_revision,
             llm_config=llm_config,
         )
