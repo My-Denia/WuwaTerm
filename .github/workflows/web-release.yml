@@ -14,10 +14,6 @@ on:
         required: true
         type: choice
         options: [candidate, publish]
-      source_sha:
-        description: Candidate only - full commit sha on main
-        required: false
-        type: string
       ci_run_id:
         description: Candidate only - full successful Web CI run (default finds one)
         required: false
@@ -40,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: web-release-${{ inputs.mode }}-${{ inputs.mode == 'publish' && inputs.tag || inputs.source_sha }}
+  group: web-release-${{ inputs.mode }}-${{ inputs.mode == 'publish' && inputs.tag || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -62,31 +58,23 @@ jobs:
       workbench_artifact_id: ${{ steps.ci.outputs.workbench_artifact_id }}
       workbench_artifact_digest: ${{ steps.ci.outputs.workbench_artifact_digest }}
     steps:
-      # The control scripts come from the dispatched main commit; the release
-      # source is a separate commit read from it.
+      # The candidate is this main dispatch's own commit (github.sha), never a
+      # value typed into the form; the default checkout is that commit.
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
-      - name: The source is a main commit with a Web version
+      - name: The source is this dispatch commit with a Web version
         id: source
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
           PREFIX_PATH: ${{ inputs.prefix_path }}
-          CONTROL_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CONTROL_SHA"
-          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          git cat-file -e "$SOURCE_SHA^{commit}"
-          git merge-base --is-ancestor "$SOURCE_SHA" origin/main
-          version=$(git show "$SOURCE_SHA:web/package.json" | jq -r .version)
+          source="$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$source"
+          version=$(node -p "require('./web/package.json').version")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           [[ "$PREFIX_PATH" =~ ^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]
           {
-            echo "source_sha=$SOURCE_SHA"
-            echo "source_tree=$(git rev-parse "$SOURCE_SHA^{tree}")"
+            echo "source_sha=$source"
+            echo "source_tree=$(git rev-parse 'HEAD^{tree}')"
             echo "version=$version"
             echo "product_tag=v$version"
             echo "prefix_path=$PREFIX_PATH"
@@ -157,24 +145,22 @@ jobs:
       matrix:
         variant: [root, prefix]
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.candidate-preflight.outputs.source_sha }}
-          fetch-depth: 0
-      # The release export carries no Sites hosting binding and no environment
-      # file; the packaging script refuses a source that does.
-      - name: Export the Web source without hosting or environment files
-        env:
-          SOURCE_COMMIT: ${{ needs.candidate-preflight.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/home"
-          git archive "$SOURCE_COMMIT:web" | tar -x -C "$RUNNER_TEMP/source" --exclude='.openai' --exclude='.openai/*' --exclude='.env' --exclude='.env*' --exclude='*/.env*' --exclude='.dev.vars*' --exclude='*/.dev.vars*'
-          test ! -e "$RUNNER_TEMP/source/.openai"
+      # The toolchain is set up before any source is checked out, and the
+      # checkout below is the dispatch commit itself.
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - run: npm install --global --no-audit --no-fund npm@11.6.2
+      - uses: actions/checkout@v7
+      # The release export carries no Sites hosting binding and no environment
+      # file; the packaging script refuses a source that does.
+      - name: Export the Web source without hosting or environment files
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/home"
+          git archive HEAD:web | tar -x -C "$RUNNER_TEMP/source" --exclude='.openai' --exclude='.openai/*' --exclude='.env' --exclude='.env*' --exclude='*/.env*' --exclude='.dev.vars*' --exclude='*/.dev.vars*'
+          test ! -e "$RUNNER_TEMP/source/.openai"
       - name: Install the locked dependencies
         working-directory: ${{ runner.temp }}/source
         run: npm ci --no-audit --no-fund
@@ -190,6 +176,8 @@ jobs:
           RELEASE_OUTPUT: ${{ runner.temp }}/release-${{ matrix.variant }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
           if [ "$VARIANT" = root ]; then base=""; else base="$PREFIX_PATH"; fi
           export NEXT_PUBLIC_WUWATERM_BASE_PATH="$base"
           npm run build:selfhost
@@ -218,7 +206,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: web-selfhost-${{ matrix.variant }}
-          path: ${{ runner.temp }}/release-${{ matrix.variant }}
+          # Only the release files, never the extracted bundle/ tree.
+          path: |
+            ${{ runner.temp }}/release-${{ matrix.variant }}/*.tar.gz
+            ${{ runner.temp }}/release-${{ matrix.variant }}/manifest.json
+            ${{ runner.temp }}/release-${{ matrix.variant }}/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
 
@@ -233,8 +225,6 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -285,6 +275,11 @@ jobs:
       contents: write
       actions: read
     steps:
+      # Node 24 is the runtime of the control tools below; set it up before
+      # anything is checked out.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       # Control scripts and validation come from the dispatched main commit;
       # the tag and the candidate are data resolved against it.
       - uses: actions/checkout@v7

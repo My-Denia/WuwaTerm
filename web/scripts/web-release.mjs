@@ -43,8 +43,8 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const check = (condition, message) => { if (!condition) throw new Error(message); };
 const read = path => readFileSync(path);
 
-function buildInfo(archive) {
-  return execFileSync('tar', ['-xzOf', archive, 'bundle/BUILD-INFO.json'], { maxBuffer: 8 * 1024 * 1024 });
+function buildInfo(archiveBytes) {
+  return execFileSync('tar', ['-xzOf', '-', 'bundle/BUILD-INFO.json'], { input: archiveBytes, maxBuffer: 8 * 1024 * 1024 });
 }
 
 function parseSums(bytes) {
@@ -78,9 +78,9 @@ function releaseDescription(document) {
     + 'This release deploys nothing and leaves the existing Sites/D1 delivery unchanged.\n';
 }
 
-// The candidate's own SHA256SUMS names manifest.json; the published one names
-// manifest-{variant}.json. Bind both bytes and hand checkCandidate the
-// published name.
+// The candidate artifact names its manifest manifest.json. checkCandidate
+// validates those bytes and returns the published manifest-{variant}.json
+// assets, so the caller never renames or re-sums anything itself.
 function candidate(directory, expected) {
   const manifestBytes = read(join(directory, 'manifest.json'));
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
@@ -88,11 +88,12 @@ function candidate(directory, expected) {
   check(typeof archiveName === 'string' && archiveName.length > 0, `${directory}: no archive name`);
   const archivePath = join(directory, archiveName);
   check(existsSync(archivePath), `${directory}: ${archiveName} is missing`);
+  const archiveBytes = read(archivePath);
   return checkCandidate({
     manifestBytes,
     sumsBytes: read(join(directory, 'SHA256SUMS')),
-    archiveBytes: read(archivePath),
-    buildInfoBytes: buildInfo(archivePath),
+    archiveBytes,
+    buildInfoBytes: buildInfo(archiveBytes),
   }, expected);
 }
 
@@ -160,6 +161,10 @@ export function verify({ release, releaseTag, repo }) {
   check(/^v24\./u.test(document.build_node || ''), 'the release was not built with Node 24');
   check(UTC.test(document.built_utc || ''), 'built-utc is not an ISO UTC timestamp');
   check(document.ci?.workflow === 'Web CI' && POSITIVE.test(String(document.ci.run_id)), 'the release records no Web CI receipt');
+  check(document.ci.url === `https://github.com/${repo}/actions/runs/${document.ci.run_id}`,
+    'the Web CI receipt does not name this repository and run');
+  check(document.workbench?.archive === `wuwaterm-web-workbench-v${version}.tar.gz`,
+    'the workbench archive is not the fixed version name');
 
   const root = document.selfhost?.root || {};
   const prefix = document.selfhost?.prefix || {};
@@ -175,18 +180,24 @@ export function verify({ release, releaseTag, repo }) {
   const sums = parseSums(read(join(release, 'SHA256SUMS')));
   const names = fileSet(release, ['SHA256SUMS']);
   check(JSON.stringify(names) === JSON.stringify(Object.keys(sums).sort()), 'the release file set differs from SHA256SUMS');
-  for (const name of names) check(digest(read(join(release, name))) === sums[name], `${name}: digest differs`);
+  // Read every asset once. The digests below, each variant record and its
+  // embedded BUILD-INFO all reuse these bytes instead of reopening archives.
+  const bytes = new Map(names.map(name => [name, read(join(release, name))]));
+  const digests = new Map(names.map(name => [name, digest(bytes.get(name))]));
+  for (const name of names) check(digests.get(name) === sums[name], `${name}: digest differs`);
 
   for (const [variant, record] of [['root', root], ['prefix', prefix]]) {
+    check(digests.get(record.archive) === record.sha256, `${variant}: the archive digest differs from the release manifest`);
+    check(sums[record.archive] === record.sha256, `${variant}: the archive digest differs from SHA256SUMS`);
     const result = checkCandidate({
-      manifestBytes: read(join(release, record.manifest)),
-      sumsBytes: read(join(release, `SHA256SUMS-${variant}`)),
-      archiveBytes: read(join(release, record.archive)),
-      buildInfoBytes: buildInfo(join(release, record.archive)),
+      manifestBytes: bytes.get(record.manifest),
+      sumsBytes: bytes.get(`SHA256SUMS-${variant}`),
+      archiveBytes: bytes.get(record.archive),
+      buildInfoBytes: buildInfo(bytes.get(record.archive)),
     }, { prefix: record.base_path, tag: productTag, version, source, tree, repo, manifestName: record.manifest });
     check(result.ciRun === String(document.ci.run_id), `${variant}: the manifest CI receipt differs from the release`);
   }
-  check(digest(read(join(release, document.workbench.archive))) === document.workbench.sha256, 'the workbench archive digest differs');
+  check(digests.get(document.workbench.archive) === document.workbench.sha256, 'the workbench archive digest differs');
   return document;
 }
 

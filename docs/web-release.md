@@ -7,13 +7,12 @@ The Web workspace lives in `web/`. Its product releases use the tag namespace
 ## Candidate, then publication
 
 Both runs are manual, from `.github/workflows/web-release.yml`, and must be
-dispatched on `main`. There is no tag trigger. The workflow reads its control
-scripts from the dispatched main commit (`github.workflow_sha`) and the
-release source as data, never the other way round.
+dispatched on `main`. There is no tag trigger. A candidate always builds the
+dispatch commit itself (`github.sha`, the default checkout); no source is
+typed into the form. Publication resolves an existing tag as data.
 
-1. **Candidate** (`mode=candidate`, `source_sha=<main sha>`, optional
-   `ci_run_id`, `prefix_path` default `/private`) is read-only and needs no
-   tag. It:
+1. **Candidate** (`mode=candidate`, optional `ci_run_id`, `prefix_path`
+   default `/private`) is read-only and needs no tag. It:
    - requires a successful Web CI run for that exact commit that really ran
      `build-public`, `checks`, `browser`, `contract` and `selfhost` (a Core-only
      push can succeed with every Web job skipped; a manual full Web CI run is
