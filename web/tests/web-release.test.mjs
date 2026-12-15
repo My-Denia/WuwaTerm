@@ -336,6 +336,7 @@ test('stage uses the created draft id when the release list lags behind creation
   assert.equal(release.id, 4242);
   assert.equal(release.draft, true);
   assert.equal(lagging.posts, 1);
+  assert.equal(lagging.listsAfterCreate, 0);
   assert.deepEqual(
     lagging.assets.map(asset => asset.name).sort(),
     readdirSync(space.output).sort(),

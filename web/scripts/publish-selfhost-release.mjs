@@ -127,6 +127,6 @@ export async function existingRelease(tag, name, body, assets) {
 // the id from the creation response does not depend on that list.
 export async function existingReleaseById(id, tag, name, body, assets) {
   const release = await request(`${apiRoot}/releases/${id}`);
-  check(release?.id === id && release?.tag_name === tag, 'Existing release does not use this tag');
+  check(release?.id === id && release?.tag_name === tag, 'Existing release does not match this id and tag');
   return releaseWithAssets(release, tag, name, body, assets);
 }
