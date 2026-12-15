@@ -13,6 +13,42 @@ does not distribute generated game data or generated SQLite databases.
   the recorded Web `v0.17.0`, Windows `v0.20.0` and Telegram `v0.14.0` releases
   and their pins unchanged.
 
+## 0.29.1 - 2026-12-15
+
+- Managed dictionary import works on Windows: `POST /v1/local/data/import`
+  answered HTTP 500 with `Errno 9 Bad file descriptor` because the temporary
+  copy of the imported database was fsynced through a read-only handle. The
+  source database stays read-only; the copy is written and flushed through the
+  writable handle that wrote it and then atomically renamed, and an I/O failure
+  still fails the import.
+- `knowledge.db` stays available on Windows beside a valid `terms.db`: the
+  runtime compared `st_ctime` between a path stat and an fstat of the same
+  file, which Windows reports differently, so every open looked like a
+  concurrent replacement and managed Core answered `terms_ready=true` with
+  `knowledge_ready=false` and 503 for knowledge queries. Cross-source identity
+  now compares volume, file index, size and last write time; each source's own
+  before/after comparison still uses the full stat key, including `ctime`.
+- The unpacked-bundle smoke now runs on the Arikatsu layout with one fixture
+  character: it imports the dictionary it built through the managed control
+  surface - the first-run path a desktop uses - reads the active revision
+  back, builds the companion `knowledge.db` from the same fixture against
+  that imported dictionary, publishes it beside it and checks that
+  `/v1/knowledge/query` answers with that character. The Windows release ZIP
+  therefore exercises knowledge loading and a real knowledge query, not only
+  a terms-only runtime.
+
+### Release Preparation
+
+- Bump the package to `0.29.1` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps the snapshot it
+  records now until this release and the products published around it are
+  recorded in a follow-up snapshot PR.
+- Upgrading from `v0.29.0` needs only a runtime update: the terms database
+  stays at schema 3, the pinned game data and the knowledge builder contract
+  are unchanged, and both databases carry over. The API version stays `v1`
+  and no `/v1` contract changes. The Windows desktop product is released
+  separately.
+
 ## 0.29.0 - 2026-12-15
 
 - Records the published Core `v0.28.0`, Web `v0.16.0` and Windows `v0.19.0`

@@ -565,11 +565,24 @@ def import_terms_database(
             descriptor, temporary = tempfile.mkstemp(
                 prefix=f".{TERMS_DB_NAME}.", dir=target_dir
             )
-            os.close(descriptor)
             try:
-                shutil.copyfile(path, temporary)
-                with open(temporary, "rb") as handle:
-                    os.fsync(handle.fileno())
+                # The imported database stays read-only. The temporary copy is
+                # written and flushed through the one writable handle mkstemp
+                # returned: on Windows a handle opened "rb" cannot be
+                # fsynced (FlushFileBuffers answers EBADF), and reopening the
+                # path would add a second writer between copy and rename. A
+                # failed write or flush propagates; it is never a successful
+                # import.
+                try:
+                    target_handle = os.fdopen(descriptor, "wb")
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                with target_handle:
+                    with open(path, "rb") as source_handle:
+                        shutil.copyfileobj(source_handle, target_handle)
+                    target_handle.flush()
+                    os.fsync(target_handle.fileno())
                 os.replace(temporary, target)
             except BaseException:
                 with contextlib.suppress(OSError):
