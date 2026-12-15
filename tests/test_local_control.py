@@ -367,6 +367,9 @@ def test_update_failure_reports_safe_error_and_keeps_live_revision(
     status = get(app, "/v1/local/data/status", token=AUTH).json()
     assert status["state"] == "error"
     assert status["error"] == expected_error
+    # The browser-only projections stay off the managed surface entirely.
+    assert "error_reason" not in status
+    assert "workbench" not in status
     # A failed attempt never publishes: the old dictionary stays live and the
     # pointer still names the same revision.
     assert status["revision"] == revision

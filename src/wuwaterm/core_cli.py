@@ -643,6 +643,7 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
     from wuwaterm_api.workbench import (
         LocalWorkbench,
         WorkbenchError,
+        WorkbenchSnapshot,
         validate_web_dir,
     )
 
@@ -658,6 +659,15 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
     except (ApiConfigError, WorkbenchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    # The resolution above is the one read this start ever makes: the
+    # snapshot carries its version and source (the version is None for an
+    # explicit directory with no readable, valid stamp), and the browser
+    # status later exposes exactly this, never a path.
+    snapshot = WorkbenchSnapshot(
+        version=web.version,
+        source=web.source,
+        platform="windows" if os.name == "nt" else "posix",
+    )
     # A port from --port or the environment was asked for; the built-in
     # default may move out of the way instead of failing.
     explicit_port = args.port is not None or bool(
@@ -672,7 +682,7 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
         return 2
     # The origin is known only after binding, and both the session guard and
     # the printed links are built from it.
-    workbench = LocalWorkbench(web_dir, host, bound_port)
+    workbench = LocalWorkbench(web_dir, host, bound_port, snapshot=snapshot)
     # Ctrl+Break is the only console event Windows can aim at a new process
     # group. Installing this before uvicorn does means uvicorn restores it and
     # its final re-raise becomes the KeyboardInterrupt handled below, instead
@@ -711,6 +721,17 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
                 f"Web:       {web.version or 'unknown'} ({web.source})",
                 flush=True,
             )
+            if web.source == "built-in":
+                # The one discovery line for the independent Web line: the
+                # built-in build is the only source a later ``web update``
+                # can replace on the next start. An installed build already
+                # came from that command, and an explicit --web-dir would
+                # be misled by the hint - it always wins over the store.
+                print(
+                    "Web update: run 'wuwaterm-core web update' "
+                    "to install a newer one (next start).",
+                    flush=True,
+                )
             # Printed only once the socket answers, so every line is true when
             # it appears, and flushed: the link is useless sitting in a pipe
             # buffer. The launch link spends a single-use code; the root

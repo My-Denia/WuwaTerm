@@ -223,6 +223,13 @@ def test_startup_prefers_a_compatible_selection_and_falls_back(
     )
     assert explicit.source == "--web-dir"
 
+    # An explicit directory whose stamp version is only whitespace has no
+    # usable version: the directory still wins, the version is unknown.
+    blank = _workbench(tmp_path / "blank-version", "   ")
+    unresolved = web.resolve_workbench_dir(blank, builtin, state_dir=state)
+    assert unresolved.source == "--web-dir"
+    assert unresolved.version is None
+
 
 def test_select_refuses_a_version_below_the_builtin(tmp_path: Path) -> None:
     state = tmp_path / "state"
