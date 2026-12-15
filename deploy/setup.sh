@@ -141,7 +141,7 @@ a tag (vX.Y.Z or web-vX.Y.Z) or latest. Releases up to 0.17.x are v* tags in
 My-Denia/WuwaTerm-Web; 0.18.0 and later are web-v* tags in this repository.
 latest resolves the newest stable web-v* release through the GitHub releases
 API at download time (default: the tag contracts/products.json records,
-web-v0.18.1 here; the script's own constant when that file is absent).
+web-v0.18.2 here; the script's own constant when that file is absent).
 WUWATERM_WINDOWS_VERSION selects the WuwaTerm-Windows release tag named in
 pairing instructions (default: the tag contracts/products.json records, v0.22.0
 here; the script's own constant when that file is absent).
@@ -1002,7 +1002,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
 DEFAULT_TELEGRAM_VERSION=v0.14.0
-DEFAULT_WEB_VERSION=web-v0.18.1
+DEFAULT_WEB_VERSION=web-v0.18.2
 DEFAULT_WINDOWS_VERSION=v0.22.0
 
 recorded_product_query() {

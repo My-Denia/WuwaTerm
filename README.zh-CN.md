@@ -30,7 +30,7 @@
 
 WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人：同人译者、攻略与 wiki 作者，以及社群管理员。
 
-通用翻译工具把游戏专有名词当作普通词语，官方译名可能被意译，同一个名字在不同句子里也可能译法不一。WuwaTerm 会先查一遍词典（由游戏自身的文本数据构建）：整条输入就是术语时，逐字节返回词典中的官方写法，不经过模型；输入是整句时，先锁定其中匹配到的术语，再把文字交给语言模型，译完后原样放回。
+通用翻译工具把游戏专有名词当作普通词语，官方译名可能被意译，同一个名字在不同句子里也可能译法不一。WuwaTerm 会先查一遍词典（由游戏自身的文本数据构建）：整条输入就是术语时，逐字节返回词典中的官方写法，不经过模型；输入是整句时，把匹配到的官方术语连同官方译法作为参考提供给模型（英译中默认软参考，译后由确定性复核检查；发现偏离且预算允许时至多再请模型纠偏一次，只有缺陷严格减少才采用；只有真正硬锁定的名称与结构占位符被改动时才失败关闭）。
 
 在 48 条冻结中英对照样本的同模型实测中（模型 `deepseek-v4.1-flash`，Core `v0.22.0` + 3.8.0 `terms.db`/`knowledge.db`，两组使用相同的 `temperature=0` 与推理配置，见[完整评测报告](docs/eval/same-model-deepseek-v4.1-flash-20261213.md)）：
 
@@ -53,7 +53,7 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 ## 能做什么
 
 - **双向查术语**：输入中文或英文，得到官方中英对照；也支持 `shenghai` 这样的简短拼音查询。
-- **锁定术语的整句翻译**：自动判断中译英或英译中，也可以手动指定。模型返回的译文里如果锁定的术语丢失或被改动，请求会直接报错，不会给出被改写的名称。
+- **带官方术语参考的整句翻译**：自动判断中译英或英译中，也可以手动指定。官方术语连同译法一起提供给模型作参考：英译中默认软参考，译后确定性复核发现偏离且预算允许时至多尝试一次模型纠偏重试，只有缺陷严格减少才采用，不保证纠偏成功；仍硬锁定的名称与结构占位符如果丢失或被改动，仍会失败关闭，不会静默给出错误名称。
 - **审校已有译文**：粘贴原文和你的译文，WuwaTerm 标出哪些术语约束已核、哪些需要核对，并给出每处对应的官方词对。它只检查术语，不评判整句含义，也不调用模型。
 - **查名称背后的世界**：约 15 MiB 的轻量伴生知识库（自建安装默认构建）按实体回答问题，给出来源溯源、双语上下文与一跳关系；文件缺失或过期时，API 会明说并继续用词典回答。
 - **在本地保存稿件**：双语稿件工作台把稿件下载到你的电脑，下次导入即可继续。页面不能确认这次下载已写入磁盘。普通离开或刷新时，若当前工作还不能由这次导入的稿件还原，页面会先询问。崩溃或强制结束浏览器时，页面内容仍会消失。没有账户，也没有云端稿件。
@@ -69,17 +69,18 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 | 入口 | 能做什么 | 需要准备 |
 | --- | --- | --- |
 | 公测站 | 查术语、整句翻译、审校、稿件文件 | 浏览器 |
+| [Windows 便携客户端](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.22.0)（`v0.22.0`） | 查术语、整句翻译、审校、稿件文件，默认单机运行 | 下载便携包，首次运行下载并准备词库；词库准备好后，查词与术语审校无需服务端、设备令牌或模型 Key，自由文本翻译与可选的 AI 语义审校需要在设置里配置模型，远程服务器模式可选 |
+| [独立 Core 工作台](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.30.0)（`v0.30.0`） | 同一浏览器工作台与本地 `/v1` API，在本机运行 | 下载对应平台的 Core 归档后，按[启动本地工作台](docs/standalone-core.md#start-the-local-workbench)首次启动并初始化词库；之后查词与术语审校无需模型，自由文本翻译与可选的 AI 语义审校需要自行配置模型 |
 | Telegram bot（[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)） | 查术语、整句翻译、关联频道自动翻译 | 独立仓库；自己的服务器、bot token 与 Core HTTP API（或本地 `terms.db`） |
-| Windows 客户端 | 查术语、整句翻译、审校、稿件文件 | 服务端地址和设备令牌 |
-| HTTP API | 查术语、整句翻译、审校 | 自己的服务器 |
+| 自托管服务器 | HTTP API、Web 工作台、可选 Telegram | 自己的服务器；从 `./deploy/setup.sh` 开始（见下文） |
 
-<sub>公测站以外的整句翻译，还需要服务端配置 OpenAI 兼容模型。</sub>
+<sub>公测站以外的自由文本翻译与可选的 AI 语义审校需要模型（Windows 与独立 Core 工作台在本地设置里配置，服务器模式在服务端配置）；查词与术语审校不依赖模型。</sub>
 
 ## 工作原理
 
-<img src="docs/assets/readme/how-it-works-zh.png" alt="WuwaTerm 工作原理：命中词典时不调用模型、直接返回官方译名；自由文本先锁定术语，再交给 OpenAI 兼容模型翻译；词典在本地由固定版本的公开游戏文本数据构建">
+<img src="docs/assets/readme/how-it-works-zh.png" alt="WuwaTerm 工作原理：命中词典时不调用模型、直接返回官方译名；自由文本先匹配官方术语参考，再交给 OpenAI 兼容模型翻译；词典在本地由固定版本的公开游戏文本数据构建">
 
-HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及纯 HTTP 模式下的独立仓库 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 访问（`WuwaTerm-Telegram` 也可直接使用其固定版本的 Core wheel 与本地 `terms.db`）；关联频道自动翻译在独立 bot 中编排，但使用同一套词典查询与术语锁定。术语数据库是一份本地 SQLite 文件，由你用固定版本的公开游戏文本数据自行构建，不随任何发布包或容器镜像分发。模型是可选的：没有模型时，词典查询照常可用。模块划分、信任边界与请求流程见[架构文档](docs/architecture.md)。
+HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及纯 HTTP 模式下的独立仓库 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 访问（`WuwaTerm-Telegram` 也可直接使用其固定版本的 Core wheel 与本地 `terms.db`）；关联频道自动翻译在独立 bot 中编排，但使用同一套词典查询与术语参考。术语数据库是一份本地 SQLite 文件，由你用固定版本的公开游戏文本数据自行构建，不随任何发布包或容器镜像分发。模型是可选的：没有模型时，词典查询照常可用。模块划分、信任边界与请求流程见[架构文档](docs/architecture.md)。
 
 ## 开始使用
 
@@ -93,7 +94,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### Windows 客户端
 
-从 [WuwaTerm-Windows 最新发布页](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest)下载 Windows 免安装包（当前最新发布为 `v0.22.0`），使用和构建说明见[独立 Windows 仓库](https://github.com/My-Denia/WuwaTerm-Windows)。客户端未签名，Windows SmartScreen 可能提示；它通过受设备令牌保护的 API 连接服务端。Windows 的问题与功能请求也请提交至该仓库。
+从 [WuwaTerm-Windows v0.22.0 发布页](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.22.0)下载 Windows 便携包，使用和构建说明见[独立 Windows 仓库](https://github.com/My-Denia/WuwaTerm-Windows)。客户端未签名，Windows SmartScreen 可能提示。默认单机运行：首次运行下载并准备词库后，查词与术语审校即可在本机完成，无需服务端、设备令牌或模型 Key，随包 Core 只在本机回环提供服务；需要自由文本翻译或 AI 语义审校时在设置里配置模型，也可以切换到远程模式连接自己的 Core 服务器。Windows 的问题与功能请求也请提交至该仓库。
 
 ### Telegram bot
 
@@ -103,7 +104,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 | --- | --- |
 | `/tr 声骸` | `Echo` |
 | `/tr Echo` | `声骸` |
-| `/tr --to en 今汐装备了声骸` | 英文整句，术语保持锁定 |
+| `/tr --to en 今汐装备了声骸` | 英文整句，带官方术语参考 |
 
 命令、群组授权与关联频道自动翻译见 [Telegram 行为](docs/telegram-behavior.md)。
 
@@ -126,7 +127,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ## 技术实现
 
-公共与自托管 Web 源码现位于本仓 `web/`，Web CI 也从本仓根工作流运行；[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) 保留已发布 Web 历史、0.17.0 时期链接与应急发行；0.18.0 起由本仓 `web-v*` 线发布，安装器默认和 `contracts/web-ref.txt` 现指向 `web-v0.18.1`。本仓维护 Python 核心、HTTP API、词库构建与部署工具；Telegram Bot 由 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 独立维护（Core 旧内置 Bot 与旧内置 Python Web 已退役，回退请使用 `v0.16.0`）；Windows 客户端由 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) 独立维护；跨仓任务仍统一在现有 Linear WuwaTerm Project。
+公共与自托管 Web 源码现位于本仓 `web/`，Web CI 也从本仓根工作流运行；[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) 保留已发布 Web 历史、0.17.0 时期链接与应急发行；0.18.0 起由本仓 `web-v*` 线发布，安装器默认和 `contracts/web-ref.txt` 现指向 `web-v0.18.2`。本仓维护 Python 核心、HTTP API、词库构建与部署工具；Telegram Bot 由 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 独立维护（Core 旧内置 Bot 与旧内置 Python Web 已退役，回退请使用 `v0.16.0`）；Windows 客户端由 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) 独立维护；跨仓任务仍统一在现有 Linear WuwaTerm Project。
 
 - **Python 3.11+**，使用 FastAPI，服务容器以只读方式挂载 SQLite 词典。
 - **由 CI 强制的架构约束**：应用层不导入任何表示层代码；CI 会比对 API 契约与仓库中的 OpenAPI 快照，检查是否漂移（[ADR 0009](docs/adr/0009-http-api-adapter.md)）。
