@@ -135,7 +135,6 @@ jobs:
           echo "npm audit (full tree) exit status: ${full}"
           echo "production=${production}" >> "$GITHUB_OUTPUT"
           echo "full=${full}" >> "$GITHUB_OUTPUT"
-          echo "full_tree_gates=${FULL_TREE_GATES}" >> "$GITHUB_OUTPUT"
       - name: Production tree gate
         # Always validated, and the verdict for an ordinary pull request or a
         # main push. High or critical in the production tree is red; an
