@@ -7,13 +7,14 @@ desktop client uses, then builds the companion knowledge database from the
 same fixture and queries its one character back over the same managed process
 configuration. Only the fixture generator imports the installed wheel.
 
-``--workbench`` exercises the full workbench package instead: the unpacked
+``--workbench`` exercises the bundled Web workbench instead: the unpacked
 archive, with no source tree beside it, starts the default workbench command
 (no ``--web-dir``), serves its page and WASM kernel from the ``web/`` directory
-frozen beside the executable, answers ``/v1/local/data/status`` for a browser
-session, and stops. Run with the release build environment:
+beside the executable, answers ``/v1/local/data/status`` for a browser session,
+and stops with exit code 0. No browser is opened. Run with the release build
+environment:
     python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core
-    python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-workbench --workbench
+    python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core --workbench
 """
 
 from __future__ import annotations
@@ -431,7 +432,7 @@ def smoke(bundle: Path) -> None:
 
 
 # --------------------------------------------------------------------------
-# The full workbench package
+# The bundled Web workbench
 # --------------------------------------------------------------------------
 
 WORKBENCH_WASM = "wasm/wuwaterm_text_kernel_wasm.wasm"
@@ -502,11 +503,9 @@ def _stop_workbench(
 ) -> str | None:
     """Ask one workbench to stop and return a problem, or ``None``.
 
-    POSIX delivers SIGINT, which the CLI turns into exit code 0. Windows can
-    only aim Ctrl+Break at a new process group; uvicorn handles it and then
-    re-raises it, so the exit code is the console default there. The clean
-    shutdown itself is what the server's own log states, and that is checked
-    instead.
+    POSIX delivers SIGINT. Windows delivers Ctrl+Break to the new process
+    group; the workbench turns that into the same KeyboardInterrupt path and
+    exits 0, so both platforms are held to a clean exit.
     """
     if process.poll() is not None:
         return f"the workbench exited before it was stopped ({process.returncode})"
@@ -525,16 +524,13 @@ def _stop_workbench(
         process.kill()
         process.wait(timeout=WORKBENCH_STOP_TIMEOUT)
         return "the workbench did not stop and was killed"
-    if os.name == "nt":
-        if "Shutting down" not in _tail(log_path, 100_000):
-            return f"the workbench exited {returncode} without a shutdown"
-    elif returncode != 0:
-        return f"the workbench exited {returncode}"
+    if returncode != 0:
+        return f"the workbench exited {returncode}\n{_tail(log_path)}"
     return None
 
 
 def smoke_workbench(bundle: Path) -> None:
-    """Run the full package's default workbench with no source tree."""
+    """Run the bundled Web workbench with no source tree."""
     manifest = json.loads((bundle / "core-manifest.json").read_text(encoding="utf-8"))
     exe = bundle / manifest["entrypoint"]
     if not exe.is_file():
@@ -542,7 +538,7 @@ def smoke_workbench(bundle: Path) -> None:
     web_dir = bundle / "web"
     if not (web_dir / "index.html").is_file():
         raise SystemExit(
-            f"core bundle smoke: the workbench package has no web/index.html: {web_dir}"
+            f"core bundle smoke: the Core bundle has no web/index.html: {web_dir}"
         )
     # Same isolation as the managed smoke: no checkout on the path, no
     # PYTHON* variables, and a working directory outside the source tree.
@@ -651,7 +647,7 @@ def smoke_workbench(bundle: Path) -> None:
             if problem is not None:
                 raise SystemExit(f"core bundle smoke: {problem}\n{_tail(log_path)}")
     print(
-        "Core workbench package smoke ok:",
+        "Core Web workbench smoke ok:",
         manifest["version"],
         manifest["platform"],
         f"wasm={wasm_entry['sha256'][:12]}",
@@ -671,7 +667,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--workbench",
         action="store_true",
-        help="smoke the full workbench package instead of the managed runtime",
+        help="smoke the bundled Web workbench instead of the managed runtime",
     )
     args = parser.parse_args(argv)
     if args.workbench:

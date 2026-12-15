@@ -354,8 +354,6 @@ def _release_manifest(
     additions = {
         f"wuwaterm-core-{version}-windows-x64.zip": "6" * 64,
         f"wuwaterm-core-{version}-linux-x64.tar.gz": "7" * 64,
-        f"wuwaterm-workbench-{version}-windows-x64.zip": "9" * 64,
-        f"wuwaterm-workbench-{version}-linux-x64.tar.gz": "a" * 64,
         f"wuwaterm-selfhost-{version}.tar.gz": "8" * 64,
     }
     payload.update(additions)
@@ -397,22 +395,6 @@ def _release_manifest(
                 "entrypoint": "deploy/setup.sh",
                 "requires": dict(SELFHOST_REQUIRES),
             },
-            "workbench_bundles": {
-                "windows-x64": {
-                    "filename": f"wuwaterm-workbench-{version}-windows-x64.zip",
-                    "sha256": additions[f"wuwaterm-workbench-{version}-windows-x64.zip"],
-                    "size": 4567,
-                    "entrypoint": "wuwaterm-core.exe",
-                    "web_entrypoint": "wuwaterm-core/web/index.html",
-                },
-                "linux-x64": {
-                    "filename": f"wuwaterm-workbench-{version}-linux-x64.tar.gz",
-                    "sha256": additions[f"wuwaterm-workbench-{version}-linux-x64.tar.gz"],
-                    "size": 5678,
-                    "entrypoint": "wuwaterm-core",
-                    "web_entrypoint": "wuwaterm-core/web/index.html",
-                },
-            },
         }
     )
     return document
@@ -440,37 +422,6 @@ def test_release_manifest_document_v2_requires_the_core_bundles() -> None:
     assert any("core_bundles" in err for err in errors), errors
 
 
-def test_release_manifest_document_v2_without_workbench_bundles_is_still_accepted() -> None:
-    """manifest_version stays 2: an older v2 document keeps validating."""
-    document = _release_manifest()
-    del document["workbench_bundles"]
-    assert gate.check_release_manifest_document(document, _release_workflow()) == []
-
-
-def test_release_manifest_document_v2_checks_the_workbench_bundles() -> None:
-    document = _release_manifest()
-    document["workbench_bundles"]["linux-x64"]["sha256"] = "0" * 64
-    errors = gate.check_release_manifest_document(document)
-    assert any("workbench_bundles.linux-x64.sha256" in err for err in errors), errors
-
-
-def test_release_manifest_document_v2_rejects_a_workbench_without_its_asset() -> None:
-    document = _release_manifest()
-    document["workbench_bundles"]["windows-x64"]["filename"] = (
-        "wuwaterm-workbench-0.0.0-windows-x64.zip"
-    )
-    errors = gate.check_release_manifest_document(document)
-    assert any("workbench_bundles.windows-x64.filename" in err for err in errors), errors
-    assert any("workbench_bundles.windows-x64: " in err for err in errors), errors
-
-
-def test_release_manifest_document_v2_rejects_a_workbench_without_web_entrypoint() -> None:
-    document = _release_manifest()
-    document["workbench_bundles"]["windows-x64"]["web_entrypoint"] = "web/index.html"
-    errors = gate.check_release_manifest_document(document)
-    assert any("workbench_bundles.windows-x64.web_entrypoint" in err for err in errors), errors
-
-
 def test_release_manifest_document_v2_rejects_a_tampered_core_bundle_digest() -> None:
     document = _release_manifest()
     document["core_bundles"]["windows-x64"]["sha256"] = "0" * 64
@@ -494,9 +445,9 @@ def test_release_manifest_document_v2_rejects_a_missing_selfhost() -> None:
 
 def test_release_manifest_document_v2_rejects_asset_count_drift_with_the_workflow() -> None:
     workflow = _release_workflow()
-    assert '-ne 12 ]' in workflow
+    assert '-ne 10 ]' in workflow
     errors = gate.check_release_manifest_document(
-        _release_manifest(), workflow.replace('-ne 12 ]', '-ne 7 ]')
+        _release_manifest(), workflow.replace('-ne 10 ]', '-ne 7 ]')
     )
     assert any("draft asset count" in err for err in errors), errors
 

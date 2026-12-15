@@ -559,14 +559,16 @@ jobs:
           if-no-files-found: error
 
   # One Web build serves both Core bundles: the static workbench is
-  # platform-neutral, and two builds of it could disagree. No cache is used,
-  # for the same reason the Core jobs enable none - a release build executes
-  # only the checked-out source, never a warmed cache from another ref - and
-  # the install is the committed npm lock, not a fresh resolution.
+  # platform-neutral, and two builds of it could disagree. It consumes this
+  # run's WASM bundle, not the checked-in snapshot, so the page and the kernel
+  # it loads cannot drift apart. No cache is used, for the same reason the
+  # Core jobs enable none - a release build executes only the checked-out
+  # source, never a warmed cache from another ref - and the install is the
+  # committed npm lock, not a fresh resolution.
   web-local-workbench:
     name: Web local workbench
     if: github.event_name != 'release'
-    needs: [preflight]
+    needs: [preflight, wasm-bundle]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -596,6 +598,67 @@ jobs:
           fi
           git checkout --detach "$SOURCE_COMMIT"
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasm-bundle
+          path: staging-wasm
+      - name: Check this run's WASM kernel against the Web snapshot
+        run: |
+          set -euo pipefail
+          (cd staging-wasm && sha256sum -c *.sha256)
+          tar -xzf staging-wasm/*.tar.gz -C staging-wasm
+          bundles=(staging-wasm/wuwaterm-text-kernel-wasm-*/)
+          test "${#bundles[@]}" -eq 1
+          bundle="${bundles[0]%/}"
+          # The Web workspace carries a copy of the kernel's JS interface and
+          # its types. A difference means they were not updated together, so
+          # stop rather than build one version against another.
+          cmp "$bundle/index.mjs" web/lib/wasm/index.mjs
+          cmp "$bundle/index.d.mts" web/lib/wasm/index.d.mts
+          # The Web page pins its WASM by sha256 and refuses any other bytes at
+          # runtime. A different kernel means the snapshot is stale: sync the
+          # Web workspace instead of shipping a page that cannot load it.
+          if ! cmp -s "$bundle/wuwaterm_text_kernel_wasm.wasm" \
+              web/public/wasm/wuwaterm_text_kernel_wasm.wasm; then
+            echo "the Web WASM snapshot is stale; sync web/ with this kernel" >&2
+            exit 1
+          fi
+          # The bytes are the same; carry this run's files and manifest so
+          # the page and its metadata come from the kernel just built.
+          cp "$bundle/wuwaterm_text_kernel_wasm.wasm" web/public/wasm/
+          cp "$bundle/manifest.json" web/public/wasm/
+          cp "$bundle/index.mjs" "$bundle/index.d.mts" web/lib/wasm/
+      - name: Verify the WASM bytes agree with their manifest
+        working-directory: web
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { loadKernel } from './lib/wasm/index.mjs';
+
+          const manifest = JSON.parse(readFileSync('public/wasm/manifest.json', 'utf8'));
+          const files = new Map([
+            ['wuwaterm_text_kernel_wasm.wasm', 'public/wasm/wuwaterm_text_kernel_wasm.wasm'],
+            ['index.mjs', 'lib/wasm/index.mjs'],
+            ['index.d.mts', 'lib/wasm/index.d.mts'],
+          ]);
+          for (const [name, path] of files) {
+            const entry = manifest.files.find(item => item.name === name);
+            const bytes = readFileSync(path);
+            const digest = createHash('sha256').update(bytes).digest('hex');
+            if (!entry || entry.sha256 !== digest || entry.size !== bytes.length) {
+              throw new Error(`${name} does not match the delivered manifest`);
+            }
+          }
+          const wasm = readFileSync('public/wasm/wuwaterm_text_kernel_wasm.wasm');
+          const info = (await loadKernel(wasm)).version();
+          if (info.version !== manifest.kernel_version) {
+            throw new Error(
+              `the WASM reports ${info.version}, the manifest says ${manifest.kernel_version}`,
+            );
+          }
+          console.log(`WASM ${manifest.kernel_version} ok`);
+          JS
       - name: Install the locked Web dependencies
         working-directory: web
         run: npm ci --no-audit
@@ -605,9 +668,6 @@ jobs:
       - name: Verify the client artifact carries no secret
         working-directory: web
         run: node scripts/verify-no-client-secret.mjs --local
-      - name: Verify the pinned WASM and the JS interface agree
-        working-directory: web
-        run: node --test tests/structure-wasm-kernel.test.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: web-local-workbench
@@ -708,12 +768,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The real release archives are unpacked into a clean directory
-          # first: the smoke must exercise the bytes a user downloads, not the
+          # The real release ZIP is unpacked into a clean directory first:
+          # the smoke must exercise the bytes a user downloads, not the
           # directory PyInstaller left behind, and it must run with no src/ and
-          # no installed wheel beside it. The lightweight package keeps its
-          # managed-runtime smoke; the full workbench package runs its default
-          # workbench with the Web build frozen beside the executable.
+          # no installed wheel beside it. The same package is smoked twice:
+          # the managed runtime without a browser, and the default workbench
+          # with the Web build beside the executable.
           .core-build/Scripts/python.exe - <<'PY'
           import json
           import os
@@ -723,21 +783,12 @@ jobs:
           import zipfile
           from pathlib import Path
 
-          def one(pattern):
-              archives = sorted(Path("dist-core").glob(pattern))
-              assert len(archives) == 1, (pattern, archives)
-              return archives[0]
-
+          archives = sorted(Path("dist-core").glob("wuwaterm-core-*-windows-x64.zip"))
+          assert len(archives) == 1, archives
           with tempfile.TemporaryDirectory(prefix="wuwaterm-core-smoke-") as tmp:
-              root = Path(tmp)
-              for pattern, name in (
-                  ("wuwaterm-core-*-windows-x64.zip", "core"),
-                  ("wuwaterm-workbench-*-windows-x64.zip", "workbench"),
-              ):
-                  with zipfile.ZipFile(one(pattern)) as archive:
-                      archive.extractall(root / name)
-              bundle = root / "core" / "wuwaterm-core"
-              workbench = root / "workbench" / "wuwaterm-core"
+              with zipfile.ZipFile(archives[0]) as archive:
+                  archive.extractall(tmp)
+              bundle = Path(tmp) / "wuwaterm-core"
               manifest = json.loads(
                   (bundle / "core-manifest.json").read_text(encoding="utf-8")
               )
@@ -779,14 +830,15 @@ jobs:
                   [sys.executable, "scripts/core_bundle_smoke.py", "--bundle", str(bundle)],
                   env=env, check=True,
               )
-              # The full package: no --web-dir, so the page must come from the
-              # web/ directory frozen beside the executable.
+              # The same package serves the Web workbench: no --web-dir, so
+              # the page must come from web/ beside the executable, and it
+              # must stop with exit code 0 on Windows too.
               subprocess.run(
                   [
                       sys.executable,
                       "scripts/core_bundle_smoke.py",
                       "--bundle",
-                      str(workbench),
+                      str(bundle),
                       "--workbench",
                   ],
                   env=env, check=True,
@@ -965,22 +1017,16 @@ jobs:
           # starts the managed runtime; see scripts/core_bundle_smoke.py.
           .core-build/bin/python scripts/core_bundle_smoke.py \
             --bundle "$RUNNER_TEMP/core-smoke/wuwaterm-core"
-      - name: Exercise the unpacked linux-x64 workbench package as a user
-        env:
-          VERSION: ${{ needs.preflight.outputs.version }}
+      - name: Exercise the unpacked linux-x64 Web workbench as a user
         run: |
           set -euo pipefail
-          # The full package, extracted with no source tree beside it, runs
-          # the default workbench command with no --web-dir: the page, WASM,
-          # data status and shutdown are served from the web/ directory frozen
-          # beside the executable.
-          archive="dist-core/wuwaterm-workbench-$VERSION-linux-x64.tar.gz"
-          rm -rf "$RUNNER_TEMP/workbench-smoke"
-          mkdir -p "$RUNNER_TEMP/workbench-smoke"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/workbench-smoke"
-          test -f "$RUNNER_TEMP/workbench-smoke/wuwaterm-core/web/index.html"
+          # The same extracted archive as the managed smoke above: the Web
+          # build travels inside it, so the default workbench command must
+          # find it beside the executable without --web-dir, serve it, and
+          # exit 0 on SIGINT.
+          test -f "$RUNNER_TEMP/core-smoke/wuwaterm-core/web/index.html"
           .core-build/bin/python scripts/core_bundle_smoke.py \
-            --bundle "$RUNNER_TEMP/workbench-smoke/wuwaterm-core" --workbench
+            --bundle "$RUNNER_TEMP/core-smoke/wuwaterm-core" --workbench
       - uses: actions/upload-artifact@v7
         with:
           name: core-bundle-linux-x64
@@ -1339,7 +1385,7 @@ jobs:
           cp native/core/linux-x64/*.tar.gz staging/
           cp native/selfhost/*.tar.gz staging/
           ls -l staging
-      - name: Checksums over the ten downloadable build outputs
+      - name: Checksums over the eight downloadable build outputs
         working-directory: staging
         run: |
           set -euo pipefail
@@ -1347,8 +1393,7 @@ jobs:
           # Bare filenames only, so `sha256sum -c SHA256SUMS` works from the
           # directory the assets are downloaded into. The globs cover the
           # python package, the two native wheels, the wasm bundle, the two
-          # lightweight Core bundles, the two workbench packages and the
-          # selfhost package.
+          # Core bundles and the selfhost package.
           sha256sum *.whl *.tar.gz *.zip > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -1378,7 +1423,6 @@ jobs:
           import json
           import os
           import tarfile
-          import zipfile
           from pathlib import Path
 
 
@@ -1477,36 +1521,6 @@ jobs:
                       f"!= preflight {os.environ[variable]!r}"
                   )
 
-          # The full workbench package is the same program plus the Web build
-          # under web/. It is recorded beside the lightweight bundle, and its
-          # archive is opened here to prove the Web entrypoint is really in the
-          # bytes being published rather than only claimed in the name.
-          workbench_bundles = {}
-          web_entrypoint = "wuwaterm-core/web/index.html"
-          for platform, suffix in (
-              ("windows-x64", "-windows-x64.zip"),
-              ("linux-x64", "-linux-x64.tar.gz"),
-          ):
-              name = one("wuwaterm-workbench-", suffix)
-              path = Path("staging") / name
-              if name.endswith(".zip"):
-                  with zipfile.ZipFile(path) as archive:
-                      members = set(archive.namelist())
-              else:
-                  with tarfile.open(path, "r:gz") as archive:
-                      members = {
-                          member.name
-                          for member in archive.getmembers()
-                          if member.isfile()
-                      }
-              if web_entrypoint not in members:
-                  raise SystemExit(f"{name}: no {web_entrypoint}")
-              workbench_bundles[platform] = {
-                  **record(name),
-                  "entrypoint": core_bundles[platform]["entrypoint"],
-                  "web_entrypoint": web_entrypoint,
-              }
-
           # The selfhost package's own manifest states its version and what it
           # needs from a host; the release summary is derived from it instead
           # of being typed here.
@@ -1577,7 +1591,6 @@ jobs:
               "api_protocol": api_protocol,
               "data_contract": data_contract,
               "core_bundles": core_bundles,
-              "workbench_bundles": workbench_bundles,
               "selfhost": selfhost,
           }
           text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
@@ -1586,15 +1599,14 @@ jobs:
           PY
       - name: Validate the manifest document against the workflow contract
         run: python scripts/check_release_manifest.py --manifest staging/release-manifest.json
-      - name: The staged set is exactly the twelve release assets and verifies
+      - name: The staged set is exactly the ten release assets and verifies
         working-directory: staging
         run: |
           set -euo pipefail
           ls -1
           # Exactly the SHA256SUMS payloads plus SHA256SUMS and the manifest:
           # the python package outputs, the native wheels, the wasm bundle, the
-          # two lightweight Core bundles, the two workbench packages and the
-          # selfhost package.
+          # two Core bundles and the selfhost package.
           python3 - <<'PY'
           from pathlib import Path
 
@@ -1608,8 +1620,8 @@ jobs:
           expected = payload | {"SHA256SUMS", "release-manifest.json"}
           if files != expected:
               raise SystemExit(f"staged set {sorted(files)} != expected {sorted(expected)}")
-          if len(payload) != 10:
-              raise SystemExit(f"expected 10 payloads in SHA256SUMS, found {len(payload)}")
+          if len(payload) != 8:
+              raise SystemExit(f"expected 8 payloads in SHA256SUMS, found {len(payload)}")
           PY
           sha256sum -c SHA256SUMS
       - name: Publish the manifest and checksums to the run summary
@@ -1672,8 +1684,6 @@ jobs:
           test "$(jq -r '.core_bundles | keys | join(",")' staging/release-manifest.json)" = "linux-x64,windows-x64"
           test "$(jq -r '.core_bundles["windows-x64"].entrypoint' staging/release-manifest.json)" = "wuwaterm-core.exe"
           test "$(jq -r '.core_bundles["linux-x64"].entrypoint' staging/release-manifest.json)" = "wuwaterm-core"
-          test "$(jq -r '.workbench_bundles | keys | join(",")' staging/release-manifest.json)" = "linux-x64,windows-x64"
-          test "$(jq -r '.workbench_bundles["linux-x64"].web_entrypoint' staging/release-manifest.json)" = "wuwaterm-core/web/index.html"
           test "$(jq -r .selfhost.filename staging/release-manifest.json)" = "wuwaterm-selfhost-$VERSION.tar.gz"
           (cd staging && sha256sum -c SHA256SUMS)
       - name: Generate the release notes
@@ -1763,7 +1773,7 @@ jobs:
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
               "- maturin-built abi3 native wheels for Linux and Windows (cp311-abi3, covering Python 3.11-3.14), each import-checked with its embedded SOURCE_COMMIT",
               "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
-              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup; the full workbench package is unpacked and runs its default page, WASM kernel, local data status and shutdown with no `--web-dir`",
+              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup; the same package then starts the Web workbench from `web/` beside the executable (no `--web-dir`), checks its page, WASM kernel and local data status, and stops with exit code 0",
               "- selfhost installer package built by `scripts/package_selfhost.py` and re-verified from the written archive (`--verify`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
@@ -1791,12 +1801,9 @@ jobs:
               "(`wuwaterm-core` / `wuwaterm-core.exe`): the CLI and the HTTP service",
               "frozen with PyInstaller, with a `core-manifest.json` recording its",
               "version, source commit, platform, entrypoint and API/data contract.",
-              "The Windows bundle is a ZIP and the Linux one a tar.gz.",
-              "The matching `wuwaterm-workbench-*` packages carry the same frozen",
-              "program plus the official Web workbench under `wuwaterm-core/web/`:",
+              "They also carry the official Web workbench under `wuwaterm-core/web/`:",
               "unpack one and run the executable with no arguments to get the local",
-              "browser page. The lightweight bundle has no Web assets and needs",
-              "`--web-dir` for that page.",
+              "browser page. The Windows bundle is a ZIP and the Linux one a tar.gz.",
               "`wuwaterm-selfhost-<version>.tar.gz` is the self-contained installer",
               "package (`deploy/setup.sh`, both Compose files, the env template, the",
               "version file, the product pins and the license) with a",
@@ -1876,8 +1883,8 @@ jobs:
           set -euo pipefail
           count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
           gh release view "$TAG" --json isDraft,tagName,targetCommitish,assets
-          if [ "$count" -ne 12 ]; then
-            echo "the draft carries $count assets, expected 12" >&2
+          if [ "$count" -ne 10 ]; then
+            echo "the draft carries $count assets, expected 10" >&2
             exit 1
           fi
           {

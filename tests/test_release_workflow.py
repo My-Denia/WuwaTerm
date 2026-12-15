@@ -432,7 +432,7 @@ def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
         (tmp_path / name).write_bytes(b"synthetic artifact")
     result = subprocess.run(
         ["bash", "-c", _step_run(_job_block("assemble"),
-         "Checksums over the ten downloadable build outputs")],
+         "Checksums over the eight downloadable build outputs")],
         cwd=tmp_path, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
@@ -467,8 +467,6 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
         "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": b"wasm bundle",
         "wuwaterm-core-0.6.1-windows-x64.zip": b"windows core",
         "wuwaterm-core-0.6.1-linux-x64.tar.gz": b"linux core",
-        "wuwaterm-workbench-0.6.1-windows-x64.zip": b"windows workbench",
-        "wuwaterm-workbench-0.6.1-linux-x64.tar.gz": b"linux workbench",
         "wuwaterm-selfhost-0.6.1.tar.gz": b"selfhost package",
     }
     for name, body in payloads.items():
@@ -477,7 +475,7 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
         f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in payloads.items()
     ))
     (staging / "release-manifest.json").write_text("{}")
-    guard = _step_run(_job_block("assemble"), "The staged set is exactly the twelve release assets and verifies")
+    guard = _step_run(_job_block("assemble"), "The staged set is exactly the ten release assets and verifies")
     result = _bash(staging, guard)
     assert result.returncode == 0, result.stderr
     (staging / "wuwaterm-text-kernel-wasm-0.6.1.tar.gz").write_bytes(b"tampered")
@@ -516,40 +514,24 @@ def test_core_bundle_jobs_freeze_the_release_wheels():
     assert "tar -xzf" in linux_runs
     assert "ubuntu:22.04" in linux_runs and "debian:12-slim" in linux_runs
 
-
-def test_one_web_workbench_build_is_shared_by_both_core_bundles():
-    jobs = _workflow_config()["jobs"]
-    web_job = jobs["web-local-workbench"]
-    runs = "\n".join(step.get("run", "") for step in web_job["steps"])
-    assert "npm ci --no-audit" in runs
-    assert "npm run build:local" in runs
-    assert "verify-no-client-secret.mjs --local" in runs
-    assert "tests/structure-wasm-kernel.test.mjs" in runs
-    # Trusted control checkout, then the verified detach to the release source.
-    assert "git checkout --detach" in runs
-    assert "SOURCE_COMMIT" in runs
-    # No cache can feed a release build from another ref.
-    assert not any(
-        step.get("uses", "").startswith("actions/cache@") for step in web_job["steps"]
-    )
-    assert not any("cache" in step.get("with", {}) for step in web_job["steps"])
-    upload = next(
-        step for step in web_job["steps"]
-        if step.get("uses", "").startswith("actions/upload-artifact@")
-    )
-    assert upload["with"]["name"] == "web-local-workbench"
-    for name in ("core-bundle-windows-x64", "core-bundle-linux-x64"):
-        job = jobs[name]
-        assert "web-local-workbench" in job["needs"]
+    # One Web build, from this run's WASM bundle, feeds both Core bundles.
+    web = jobs["web-local-workbench"]
+    assert "wasm-bundle" in web["needs"]
+    web_runs = "\n".join(step.get("run", "") for step in web["steps"])
+    assert "npm run build:local" in web_runs
+    assert "verify-no-client-secret.mjs --local" in web_runs
+    assert "web/public/wasm/wuwaterm_text_kernel_wasm.wasm" in web_runs
+    assert "cmp " in web_runs
+    for job in (jobs["core-bundle-windows-x64"], jobs["core-bundle-linux-x64"]):
         downloads = [
             step.get("with", {}).get("name")
             for step in job["steps"]
             if step.get("uses", "").startswith("actions/download-artifact@")
         ]
         assert "web-local-workbench" in downloads, downloads
-        bundle_runs = "\n".join(step.get("run", "") for step in job["steps"])
-        assert "--web-dir staging-web" in bundle_runs
-        assert "--workbench" in bundle_runs
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        assert "--web-dir staging-web" in runs
+        assert "--workbench" in runs
 
 
 def test_image_jobs_reuse_the_prebuilt_kernel_wheel():

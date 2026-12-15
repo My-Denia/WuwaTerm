@@ -287,6 +287,11 @@ def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     assert workbench_origin("127.0.0.1", 80) == "http://127.0.0.1"
     assert workbench_origin("::1", 8788) == "http://[::1]:8788"
 
+    # Ctrl+Break on Windows must join the Ctrl+C cleanup path instead of the
+    # console default, which would skip the CLI's finally blocks.
+    with pytest.raises(KeyboardInterrupt):
+        core_cli._workbench_sigbreak(21, None)
+
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     holder.bind(("127.0.0.1", 0))
     holder.listen()
