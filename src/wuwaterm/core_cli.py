@@ -40,7 +40,11 @@ from wuwaterm.constants import (
     LOCAL_CONTROL_VERSION,
     get_source_profile,
 )
-from wuwaterm.local_data import MIN_READABLE_TERMS_SCHEMA, TERMS_SCHEMA_VERSION
+from wuwaterm.local_data import (
+    MIN_READABLE_TERMS_SCHEMA,
+    TERMS_SCHEMA_VERSION,
+    user_data_root,
+)
 from wuwaterm.native_kernel import load_native_module
 
 # Written beside a frozen Core executable by scripts/build_core_bundle.py; the
@@ -542,16 +546,10 @@ def _default_data_dir() -> str:
     Anchored to the user's data directory, never to the working directory:
     the bundle is started from wherever it was unpacked - a shortcut, another
     folder, a read-only directory - and every start must find the same
-    dictionary. Windows uses the local (non-roaming) profile because the
-    dictionary is large and machine-local; POSIX follows the XDG layout.
+    dictionary. The root itself is shared with the installed Web workbench
+    store, which sits beside ``core-data`` rather than inside it.
     """
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or str(
-            Path.home() / "AppData" / "Local"
-        )
-        return str(Path(base) / "WuwaTerm" / "core-data")
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return str(Path(base) / "wuwaterm" / "core-data")
+    return str(user_data_root() / "core-data")
 
 
 def _bind_workbench_socket(
@@ -764,7 +762,7 @@ def _cmd_web(args: argparse.Namespace) -> int:
     """Inspect, install and select the static Web workbench."""
     from wuwaterm import web_component as web
 
-    web_dir = getattr(args, "web_dir", None)
+    web_dir = getattr(args, "web_dir", None) or _default_web_dir()
     try:
         if args.web_command == "status":
             document = web.status_document(web_dir=web_dir)
@@ -791,7 +789,7 @@ def _cmd_web(args: argparse.Namespace) -> int:
             )
             return 0
         if args.web_command == "select":
-            path = web.select_version(args.version)
+            path = web.select_version(args.version, web_dir=web_dir)
             print(
                 f"Selected Web workbench {args.version}; it starts on the "
                 f"next run ({path})."
@@ -811,6 +809,9 @@ def _cmd_web(args: argparse.Namespace) -> int:
                 )
             return 0
     except web.WebComponentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:  # pragma: no cover - interactive stop

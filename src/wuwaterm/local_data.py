@@ -94,8 +94,8 @@ _PROCESS_LOCKS: dict[str, threading.Lock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 
 
-def _process_lock(data_dir: Path) -> threading.Lock:
-    key = os.path.normcase(os.path.realpath(data_dir))
+def _process_lock(key_path: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.realpath(key_path))
     with _PROCESS_LOCKS_GUARD:
         lock = _PROCESS_LOCKS.get(key)
         if lock is None:
@@ -182,7 +182,7 @@ def writer_lock(directory: str | Path, *, lock_name: str = LOCK_FILE_NAME):
     it; the OS releases the file lock on process exit, including a crash.
     """
     path = Path(directory)
-    lock = _process_lock(path)
+    lock = _process_lock(path / lock_name)
     if not lock.acquire(blocking=False):
         raise LocalDataBusyError("another local data write is in progress")
     try:
@@ -190,6 +190,23 @@ def writer_lock(directory: str | Path, *, lock_name: str = LOCK_FILE_NAME):
             yield
     finally:
         lock.release()
+
+
+def user_data_root() -> Path:
+    """The per-user WuwaTerm data root, independent of the working directory.
+
+    Windows keeps machine-local state under ``%LOCALAPPDATA%\\WuwaTerm``;
+    POSIX follows XDG under ``${XDG_DATA_HOME:-~/.local/share}/wuwaterm``.
+    Core's dictionary lives in ``core-data`` below it and installed Web
+    workbench builds live beside that, so both survive a new bundle.
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(
+            Path.home() / "AppData" / "Local"
+        )
+        return Path(base) / "WuwaTerm"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "wuwaterm"
 
 
 def _lock_contention(exc: OSError) -> bool:

@@ -130,4 +130,8 @@ test('Web CI path classifier routes docs, app, contract, self-host and unknown c
   assert.deepEqual(classify(['.github/workflows/web.yml']), {
     public: true, checks: true, browser: true, selfhost: true, contract: true,
   });
+  // The workbench archive reader is shared with the Web release script.
+  assert.deepEqual(classify(['src/wuwaterm/workbench_archive.py']), {
+    public: true, checks: true, browser: true, selfhost: true, contract: true,
+  });
 });

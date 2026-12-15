@@ -19,7 +19,7 @@ Intended layers (must stay aligned with docs/architecture.md):
   storage:         db (lazy build_pinyin only inside write helpers)
   builder:         builder, data_source, build_pinyin, knowledge_builder,
                    cancellation
-  bootstrap:       cli, core_cli, local_data, web_component
+  bootstrap:       cli, core_cli, local_data, web_component, workbench_archive
 """
 
 from __future__ import annotations
@@ -108,7 +108,9 @@ SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
 BUILDER = frozenset({"builder", "data_source", "build_pinyin", "knowledge_builder", "cancellation"})
-BOOTSTRAP = frozenset({"cli", "core_cli", "local_data", "web_component"})
+BOOTSTRAP = frozenset(
+    {"cli", "core_cli", "local_data", "web_component", "workbench_archive"}
+)
 
 NO_BUILDER_IMPORTS = DOMAIN_CORE | DOMAIN_LLM | APPLICATION | SHARED | LOCAL_STATE
 BUILD_PINYIN_ALLOWED_IMPORTERS = frozenset({"db", "builder", "build_pinyin"})

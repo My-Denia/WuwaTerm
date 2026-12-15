@@ -127,8 +127,9 @@ without replacing the executable or the dictionary:
 ```
 
 `check` names the newest compatible `web-v*` release, `update` installs and
-selects it, `select` switches to an already installed version and `restore`
-returns to the built-in build. `status`, `check` and `update` accept `--json`.
+selects it, `select` switches to an already installed version (refusing one
+older than the built-in build) and `restore` returns to the built-in build.
+`status`, `check` and `update` accept `--json`.
 
 Installed versions, the atomic `web-selection.json` pointer and the writer
 lock live beside `core-data` in the user's data directory
@@ -148,7 +149,7 @@ next start.
 never go below the built-in or selected version. They verify
 `web-release-manifest.json` (archive name, size, SHA-256 and workbench
 protocol), `SHA256SUMS` and the archive itself before installing; a release
-whose `workbench.json` does not match this Core is skipped. Downloads,
+whose recorded protocol does not match this Core is skipped. Downloads,
 archive size, member count and unpacked size are bounded, and a GitHub rate
 limit is reported as such.
 

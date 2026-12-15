@@ -29,7 +29,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCandidate, existingRelease, isPrerelease, request } from './publish-selfhost-release.mjs';
 
@@ -48,125 +48,9 @@ const POSITIVE = /^[1-9]\d*$/u;
 const WORKBENCH_FORMAT = 'wuwaterm-workbench-v1';
 const WORKBENCH_API_VERSION = 'v1';
 const WORKBENCH_LOCAL_CONTROL_VERSION = 'local-v1';
-
-// Read the workbench archive with Python's tarfile, the standard-library
-// reader the Core release already uses, so this file never grows a tar parser
-// of its own. The stream is read forward once (stdin is not seekable): every
-// member is path-checked before it is classified, names must stay unique even
-// after Windows case folding, a file may not share a name with a directory in
-// either order, every segment must be writable on Windows, and the archive
-// holds regular non-sparse files only, within fixed count and size bounds.
-// workbench.json is read at its own position, bounded, and only it is printed.
-const WORKBENCH_INSPECT = String.raw`
-import json, sys, tarfile, zlib
-from pathlib import PurePosixPath
-
-REQUIRED = ("index.html", "workbench.json", "wasm/wuwaterm_text_kernel_wasm.wasm")
-DRIVE = __import__("re").compile(r"[A-Za-z]:")
-WINDOWS_RESERVED = frozenset('<>:"|?*')
-WINDOWS_DEVICES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)}
-)
-MAX_MEMBERS = 4096
-MAX_UNPACKED = 256 * 1024 * 1024
-MAX_STAMP = 64 * 1024
-
-def fail(message):
-    raise SystemExit(message)
-
-def check_segment(segment):
-    if any(ord(char) < 32 or 0x7F <= ord(char) <= 0x9F for char in segment):
-        fail(f"control character in member path: {segment!r}")
-    if WINDOWS_RESERVED & set(segment):
-        fail(f"reserved character in member path: {segment!r}")
-    if segment != segment.rstrip(" ."):
-        fail(f"trailing dot or space in member path: {segment!r}")
-    if segment.split(".", 1)[0].upper() in WINDOWS_DEVICES:
-        fail(f"device name in member path: {segment!r}")
-
-def inspect():
-    seen = set()
-    folded = set()
-    prefixes = set()
-    count = 0
-    unpacked = 0
-    stamp = None
-    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
-        for member in archive:
-            name = member.name
-            if "\\" in name:
-                fail(f"foreign member path: {name!r}")
-            if name.endswith("/"):
-                fail(f"trailing slash in member path: {name!r}")
-            posix = PurePosixPath(name)
-            if not posix.parts:
-                fail(f"empty member path: {name!r}")
-            if posix.is_absolute():
-                fail(f"absolute member path: {name}")
-            if any(part == ".." for part in posix.parts):
-                fail(f"path traversal in member: {name}")
-            normalized = "/".join(posix.parts)
-            if DRIVE.match(normalized):
-                fail(f"drive-qualified member path: {normalized}")
-            for segment in posix.parts:
-                check_segment(segment)
-            key = normalized.casefold()
-            if normalized in seen:
-                fail(f"duplicate member path: {normalized}")
-            # Windows compares names case-insensitively, so a pair that folds
-            # together would overwrite each other when unpacked there.
-            if key in folded:
-                fail(f"case-folding duplicate member path: {normalized}")
-            # A regular file and a directory of the same name cannot both be
-            # unpacked, in either order and also on a case-insensitive system.
-            if key in prefixes:
-                fail(f"member path is a directory prefix of another member: {normalized}")
-            parts = normalized.split("/")
-            for end in range(1, len(parts)):
-                if "/".join(parts[:end]).casefold() in folded:
-                    fail(f"member path has a regular file as a directory prefix: {normalized}")
-            seen.add(normalized)
-            folded.add(key)
-            for end in range(1, len(parts)):
-                prefixes.add("/".join(parts[:end]).casefold())
-            if member.size < 0:
-                fail(f"negative member size: {name}")
-            if member.issparse():
-                fail(f"sparse member: {name}")
-            if not member.isfile():
-                fail(f"member is not a regular file: {name}")
-            count += 1
-            if count > MAX_MEMBERS:
-                fail(f"the workbench archive has more than {MAX_MEMBERS} members")
-            unpacked += member.size
-            if unpacked > MAX_UNPACKED:
-                fail(f"the workbench archive unpacks to more than {MAX_UNPACKED} bytes")
-            if normalized == "workbench.json":
-                if member.size > MAX_STAMP:
-                    fail(f"workbench.json is larger than {MAX_STAMP} bytes")
-                extracted = archive.extractfile(member)
-                if extracted is None:
-                    fail("workbench.json is not readable")
-                raw = extracted.read(MAX_STAMP + 1)
-                if len(raw) != member.size:
-                    fail("workbench.json is truncated")
-                stamp = json.loads(raw.decode("utf-8"))
-    for required in REQUIRED:
-        if required not in seen:
-            fail(f"the workbench archive has no {required}")
-    if not isinstance(stamp, dict):
-        fail("workbench.json is not a JSON object")
-    return stamp
-
-try:
-    result = inspect()
-except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
-    fail(f"unreadable workbench archive: {error}")
-except (UnicodeDecodeError, json.JSONDecodeError):
-    fail("workbench.json is not valid JSON")
-print(json.dumps(result, sort_keys=True))
-`;
+// The archive reader is shared with Core: the same file validates a workbench
+// archive here (as the producer) and in the standalone Core (as the consumer).
+const WORKBENCH_ARCHIVE = fileURLToPath(new URL('../../src/wuwaterm/workbench_archive.py', import.meta.url));
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -197,13 +81,12 @@ function releaseAssets(directory) {
   return fileSet(directory).map(name => ({ name, bytes: read(join(directory, name)) }));
 }
 
-function inspectWorkbench(bytes) {
-  // A failed execFileSync puts the whole command line (this Python source) in
-  // error.message, so a test could match source text instead of the archive's
-  // own complaint. spawnSync keeps the spawn error itself, and only stderr or
-  // the exit status is reported; -I isolates the interpreter from the caller's
-  // environment.
-  const result = spawnSync('python3', ['-I', '-c', WORKBENCH_INSPECT], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
+function inspectWorkbench(bytes, version) {
+  // spawnSync keeps the spawn error itself, and only stderr or the exit status
+  // is reported; -I isolates the interpreter from the caller's environment.
+  // The reader is a file in this repository, not inline source, so a failure
+  // message can never be mistaken for the archive's own complaint.
+  const result = spawnSync('python3', ['-I', WORKBENCH_ARCHIVE, '--expected-version', version], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
   if (result.error && result.status === null && result.signal === null) throw result.error;
   if (result.status !== 0) {
     const stderr = result.stderr?.toString('utf8').trim();
@@ -297,7 +180,7 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
   const workbenchName = `wuwaterm-web-workbench-v${version}.tar.gz`;
   packWorkbench(workbench, join(output, workbenchName));
   const workbenchBytes = read(join(output, workbenchName));
-  const stamp = inspectWorkbench(workbenchBytes);
+  const stamp = inspectWorkbench(workbenchBytes, version);
   checkWorkbench(stamp, version, 'the Web CI workbench artifact');
   for (const asset of [...root.assets, ...prefixed.assets]) writeFileSync(join(output, asset.name), asset.bytes);
 
@@ -389,7 +272,7 @@ export function verify({ release, releaseTag, repo }) {
   check(digests.get(document.workbench.archive) === document.workbench.sha256, 'the workbench archive digest differs');
   const workbenchBytes = bytes.get(document.workbench.archive);
   check(workbenchBytes.length === document.workbench.size, 'the workbench archive size differs');
-  const stamp = inspectWorkbench(workbenchBytes);
+  const stamp = inspectWorkbench(workbenchBytes, version);
   checkWorkbench(stamp, version, 'the workbench archive');
   for (const field of ['format', 'version', 'api_version', 'local_control_version']) {
     check(document.workbench[field] === stamp[field],
