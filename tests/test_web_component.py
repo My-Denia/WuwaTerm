@@ -37,13 +37,13 @@ def _installed(state: Path, version: str, **changes) -> Path:
     return _workbench(state / "web-versions" / version, version, **changes)
 
 
-def _manifest(version: str = "0.19.0", **changes) -> bytes:
+def _manifest(release_version: str = "0.19.0", **changes) -> bytes:
     workbench = {
-        "archive": f"wuwaterm-web-workbench-v{version}.tar.gz",
+        "archive": f"wuwaterm-web-workbench-v{release_version}.tar.gz",
         "size": 100,
         "sha256": "a" * 64,
         "format": "wuwaterm-workbench-v1",
-        "version": version,
+        "version": release_version,
         "api_version": "v1",
         "local_control_version": "local-v1",
     }
@@ -51,9 +51,9 @@ def _manifest(version: str = "0.19.0", **changes) -> bytes:
     return json.dumps(
         {
             "format": "wuwaterm-web-release-v1",
-            "release_tag": f"web-v{version}",
-            "product_tag": f"v{version}",
-            "version": version,
+            "release_tag": f"web-v{release_version}",
+            "product_tag": f"v{release_version}",
+            "version": release_version,
             "workbench": workbench,
         }
     ).encode()

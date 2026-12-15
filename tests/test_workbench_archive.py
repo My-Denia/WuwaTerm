@@ -86,7 +86,7 @@ def test_inspects_and_unpacks_in_one_pass(tmp_path) -> None:
         (_valid_entries() + [("a", b"x"), ("a/b", b"x")], "directory prefix"),
         (_valid_entries() + [("a/b", b"x"), ("a", b"x")], "directory prefix"),
         (_valid_entries() + [("CON", b"x")], "device name"),
-        (_valid_entries() + [("a:b", b"x")], "reserved character"),
+        (_valid_entries() + [("ab:c", b"x")], "reserved character"),
         (_valid_entries() + [("a.", b"x")], "trailing dot"),
         (
             [
