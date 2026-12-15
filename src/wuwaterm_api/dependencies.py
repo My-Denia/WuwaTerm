@@ -469,7 +469,7 @@ async def probe_device(
     return device
 
 
-async def require_dictionary_ready(request: Request) -> None:
+def require_dictionary_ready(request: Request) -> None:
     """Refuse a dictionary-backed route while the managed generation is unready.
 
     Only a managed process can be serving without a dictionary: on a first run
@@ -497,7 +497,7 @@ async def require_dictionary_ready(request: Request) -> None:
     raise ApiError(ERROR_INTERNAL, "the dictionary is not ready", status_code=503)
 
 
-def require_scope(scope: str):
+def require_scope(scope: str, *, dictionary_backed: bool = True):
     async def dependency(
         request: Request,
         device: Annotated[Device, Depends(authenticated_device)],
@@ -506,8 +506,12 @@ def require_scope(scope: str):
             raise ApiError(ERROR_FORBIDDEN)
         # After authentication and the scope check, so an unauthenticated
         # caller still gets 401 and never learns the readiness state, and
-        # before the handler touches the term service.
-        await require_dictionary_ready(request)
+        # before the handler touches the term service. A handler that answers
+        # from memory alone (structure checks) is not dictionary-backed: it
+        # keeps its scope, window and authentication, and answers on a first
+        # run instead of inheriting this refusal.
+        if dictionary_backed:
+            require_dictionary_ready(request)
         return device
 
     return dependency
@@ -521,13 +525,12 @@ def require_scope(scope: str):
 def current_capabilities(app: FastAPI) -> tuple[str, ...]:
     runtime = getattr(app.state, "local_runtime", None)
     if runtime is not None and not runtime.generation.terms_ready:
-        # First run: there is no dictionary to probe, and probing one would
-        # raise. The document is still answerable - it simply cannot offer the
-        # knowledge base or the localized surfaces - and this is a probe, not
-        # a dictionary read, so it answers instead of failing.
+        # First run: no dictionary exists yet, so only the capabilities that
+        # answer from memory can actually work - whatever model happens to be
+        # configured. After the first import the generation is ready and the
+        # full probe below runs again.
         return service_capabilities(
-            knowledge_retrieval_available=False,
-            localized_terms_available=False,
+            dictionary_ready=False,
             llm_config=effective_llm_config(app),
         )
     kb_status = app.state.knowledge_runtime.status(app.state.term_service)

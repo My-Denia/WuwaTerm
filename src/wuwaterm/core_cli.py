@@ -84,6 +84,7 @@ def _frozen_source_commit() -> str | None:
     try:
         document = json.loads(
             Path(sys.executable)
+            .resolve()
             .with_name(CORE_MANIFEST_NAME)
             .read_text(encoding="utf-8")
         )
@@ -451,6 +452,7 @@ def _serve_local(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     if args.local_managed:
         return _serve_local(args)
+    from wuwaterm_api.auth import DeviceStoreError
     from wuwaterm_api.cli import serve
     from wuwaterm_api.settings import ApiConfigError
 
@@ -458,9 +460,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return serve(
             argparse.Namespace(host=args.host, port=args.port, log_level=args.log_level)
         )
-    except ApiConfigError as exc:
-        # A bad bind, port or numeric setting is a configuration answer, not
-        # a crash: the same concise exit the wuwaterm-api CLI gives.
+    except (DeviceStoreError, ApiConfigError) as exc:
+        # A bad bind, port, numeric setting or device store is a configuration
+        # answer, not a crash: the same concise exit the wuwaterm-api CLI gives.
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
