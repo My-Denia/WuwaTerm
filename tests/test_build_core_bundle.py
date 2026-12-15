@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import tarfile
 import zipfile
 from pathlib import Path
@@ -24,7 +25,7 @@ def _manifest(platform: str = "linux-x64", **overrides) -> bytes:
         "source_commit": SOURCE,
         "platform": platform,
         "entrypoint": bundler.PLATFORMS[platform]["entrypoint"],
-        "api_protocol": {"version": "v1"},
+        "api_protocol": {"version": "v1", "local_control_version": "local-v1"},
         "data_contract": {"terms_schema_version": 3},
     }
     document.update(overrides)
@@ -65,14 +66,39 @@ def _pack(tmp_path: Path, platform: str = "linux-x64") -> Path:
     return output / f"wuwaterm-core-{VERSION}-{platform}{suffix}"
 
 
-def _web(tmp_path: Path, *, index: bool = True) -> Path:
+STAMP = {
+    "format": bundler.WORKBENCH_FORMAT,
+    "version": "0.18.0",
+    "api_version": "v1",
+    "local_control_version": "local-v1",
+}
+
+
+def _stamp(**overrides) -> bytes:
+    document = dict(STAMP)
+    document.update(overrides)
+    return json.dumps(document).encode()
+
+
+def _web(
+    tmp_path: Path,
+    *,
+    index: bool = True,
+    stamp: dict | None = None,
+    with_stamp: bool = True,
+    wasm: bool = True,
+) -> Path:
     root = tmp_path / "web"
     (root / "assets").mkdir(parents=True, exist_ok=True)
     (root / "wasm").mkdir(exist_ok=True)
     if index:
         (root / "index.html").write_text("<!doctype html><div id=\"root\"></div>\n")
+    if with_stamp:
+        (root / "workbench.json").write_bytes(_stamp(**(stamp or {})))
     (root / "assets" / "app.js").write_text("console.log('workbench')\n")
-    (root / "wasm" / "wuwaterm_text_kernel_wasm.wasm").write_bytes(b"wasm")
+    if wasm:
+        (root / bundler.WORKBENCH_WASM).parent.mkdir(exist_ok=True)
+        (root / bundler.WORKBENCH_WASM).write_bytes(b"wasm")
     return root
 
 
@@ -146,6 +172,80 @@ def test_packing_refuses_a_web_dir_without_index(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("options", "fragment"),
+    [
+        ({"with_stamp": False}, "no workbench.json"),
+        ({"wasm": False}, f"no {bundler.WORKBENCH_WASM}"),
+        ({"stamp": {"format": "wuwaterm-workbench-v0"}}, "format is not"),
+        ({"stamp": {"version": ""}}, "has no version"),
+        ({"stamp": {"api_version": "v2"}}, "api_version"),
+        ({"stamp": {"local_control_version": "local-v2"}}, "local_control_version"),
+    ],
+)
+def test_packing_refuses_an_unusable_web_workbench(
+    tmp_path: Path, options: dict, fragment: str
+) -> None:
+    root = _bundle(tmp_path)
+    with pytest.raises(SystemExit) as raised:
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux-x64",
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path, **options)),
+            ]
+        )
+    assert fragment in str(raised.value)
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_packing_refuses_a_symlink_in_the_web_tree(
+    tmp_path: Path, directory: bool
+) -> None:
+    root = _bundle(tmp_path)
+    web = _web(tmp_path)
+    if directory:
+        outside = tmp_path / "outside-dir"
+        outside.mkdir()
+        (outside / "hidden.js").write_text("outside")
+        link = web / "linked"
+    else:
+        outside = tmp_path / "outside.js"
+        outside.write_text("outside")
+        link = web / "assets" / "linked.js"
+    try:
+        link.symlink_to(outside, target_is_directory=directory)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+    with pytest.raises(SystemExit) as raised:
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux-x64",
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(web),
+            ]
+        )
+    assert "symlink" in str(raised.value)
+
+
 def test_packing_refuses_two_web_trees(tmp_path: Path) -> None:
     root = _bundle(tmp_path)
     (root / "web").mkdir()
@@ -171,15 +271,59 @@ def test_packing_refuses_two_web_trees(tmp_path: Path) -> None:
 
 def test_verify_rejects_web_assets_without_the_page(tmp_path: Path) -> None:
     archive = tmp_path / f"wuwaterm-core-{VERSION}-linux-x64.tar.gz"
-    _tar(
-        archive,
-        {
-            "wuwaterm-core/core-manifest.json": _manifest(),
-            "wuwaterm-core/wuwaterm-core": b"entry",
-            "wuwaterm-core/web/assets/app.js": b"asset",
-        },
-    )
+    _tar(archive, _web_entries(index=False))
     assert any("no index.html" in p for p in bundler.verify_archive(archive))
+
+
+def _web_entries(
+    *,
+    index: bool = True,
+    stamp: dict | None = None,
+    with_stamp: bool = True,
+    wasm: bool = True,
+) -> dict[str, bytes]:
+    entries = {
+        "wuwaterm-core/core-manifest.json": _manifest(),
+        "wuwaterm-core/wuwaterm-core": b"entry",
+    }
+    if index:
+        entries["wuwaterm-core/web/index.html"] = b"<html></html>"
+    if with_stamp:
+        entries["wuwaterm-core/web/workbench.json"] = _stamp(**(stamp or {}))
+    if wasm:
+        entries[f"wuwaterm-core/web/{bundler.WORKBENCH_WASM}"] = b"wasm"
+    return entries
+
+
+@pytest.mark.parametrize(
+    ("options", "fragment"),
+    [
+        ({"with_stamp": False}, "no workbench.json"),
+        ({"wasm": False}, f"no {bundler.WORKBENCH_WASM}"),
+        ({"stamp": {"format": "wuwaterm-workbench-v0"}}, "format is not"),
+        ({"stamp": {"api_version": "v2"}}, "api_version"),
+        ({"stamp": {"local_control_version": "local-v2"}}, "local_control_version"),
+    ],
+)
+def test_verify_rejects_an_unusable_web_workbench(
+    tmp_path: Path, options: dict, fragment: str
+) -> None:
+    archive = tmp_path / f"wuwaterm-core-{VERSION}-linux-x64.tar.gz"
+    _tar(archive, _web_entries(**options))
+    assert any(fragment in p for p in bundler.verify_archive(archive))
+
+
+def test_verify_require_web_accepts_a_stamped_workbench(tmp_path: Path) -> None:
+    assert bundler.verify_archive(_pack_web(tmp_path), require_web=True) == []
+
+
+def test_verify_require_web_refuses_a_cli_only_archive(tmp_path: Path) -> None:
+    archive = _pack(tmp_path)
+    assert bundler.verify_archive(archive) == []
+    assert any(
+        "no web/" in problem
+        for problem in bundler.verify_archive(archive, require_web=True)
+    )
 
 
 def _tar(
@@ -335,3 +479,19 @@ def test_verify_checks_the_linux_entrypoint_mode(
     )
     problems = bundler.verify_archive(archive)
     assert any("not executable" in p for p in problems) == (not executable), problems
+
+
+def test_workbench_smoke_isolates_host_data_directories(tmp_path: Path) -> None:
+    from scripts import core_bundle_smoke
+
+    env = core_bundle_smoke._smoke_env(tmp_path)
+    for name in ("LOCALAPPDATA", "XDG_DATA_HOME"):
+        isolated = Path(env[name])
+        assert isolated.is_absolute()
+        assert isolated.is_relative_to(tmp_path)
+        assert isolated.is_dir()
+    # No isolation requested: the host environment is only stripped of
+    # PYTHON* variables, never rewritten.
+    plain = core_bundle_smoke._smoke_env()
+    for name in ("LOCALAPPDATA", "XDG_DATA_HOME"):
+        assert plain.get(name) == os.environ.get(name)

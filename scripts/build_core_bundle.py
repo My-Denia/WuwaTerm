@@ -18,12 +18,15 @@ their own tree and never copied into the frozen directory.
 
 ``--verify`` re-reads an archive and refuses one whose members, manifest or
 checksum sidecar do not match what was written. An archive that carries Web
-files must have ``web/index.html``.
+files must have ``web/index.html``, the WASM kernel and a
+``web/workbench.json`` stamp whose protocol matches ``core-manifest.json``.
+``--require-web`` makes that workbench mandatory, which is what a release
+archive is: the CLI tests may still pack and verify a Core without Web.
 
 Usage:
     python scripts/build_core_bundle.py --bundle-dir dist/wuwaterm-core \
         --output-dir dist-core --platform linux-x64 --version 0.29.0 \
-        --source-commit <40-hex> [--web-dir web/dist-local]
+        --source-commit <40-hex> [--web-dir web/dist-local] [--require-web]
     python scripts/build_core_bundle.py --verify dist-core/wuwaterm-core-0.29.0-linux-x64.tar.gz
 """
 
@@ -34,6 +37,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import stat
 import sys
@@ -49,6 +53,12 @@ ARCHIVE_ROOT = "wuwaterm-core"
 # the archive is packed from two trees.
 WEB_ROOT = "web"
 WEB_ENTRYPOINT = "index.html"
+# The local workbench's build stamp and the kernel it loads. The stamp's
+# protocol fields are checked against the Core manifest, so a page and a Core
+# that speak different versions cannot ship together.
+WORKBENCH_FORMAT = "wuwaterm-workbench-v1"
+WORKBENCH_STAMP = "workbench.json"
+WORKBENCH_WASM = "wasm/wuwaterm_text_kernel_wasm.wasm"
 PLATFORMS: dict[str, dict[str, str]] = {
     "windows-x64": {"suffix": ".zip", "entrypoint": "wuwaterm-core.exe"},
     "linux-x64": {"suffix": ".tar.gz", "entrypoint": "wuwaterm-core"},
@@ -118,22 +128,122 @@ def _bundle_members(bundle: Path) -> list[tuple[str, Path]]:
     )
 
 
-def _web_members(web_dir: Path) -> list[tuple[str, Path]]:
+def _web_files(web_dir: Path) -> list[Path]:
+    """Every regular file of the Web build, refusing a symlink anywhere.
+
+    ``rglob`` follows a symlinked directory, so a link inside the Web tree
+    could pack a file from outside it. The walk is explicit and never follows
+    one; the tree has to be exactly what the build wrote.
+    """
+    if web_dir.is_symlink():
+        raise SystemExit(f"build_core_bundle: {web_dir} is a symlink")
+    if not web_dir.is_dir():
+        raise SystemExit(f"build_core_bundle: {web_dir} is not a directory")
+    files: list[Path] = []
+    pending = [web_dir]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_symlink():
+                    raise SystemExit(
+                        "build_core_bundle: the Web input contains a symlink: "
+                        f"{path.relative_to(web_dir).as_posix()}"
+                    )
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif entry.is_file(follow_symlinks=False):
+                    files.append(path)
+                else:
+                    raise SystemExit(
+                        "build_core_bundle: unsupported Web input: "
+                        f"{path.relative_to(web_dir).as_posix()}"
+                    )
+    return files
+
+
+def workbench_stamp(raw: bytes, source: str = WORKBENCH_STAMP) -> dict[str, Any]:
+    """Parse one workbench.json; raises BundleError unless it is an object."""
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise BundleError(f"{source} is not valid JSON") from None
+    if not isinstance(document, dict):
+        raise BundleError(f"{source} is not a JSON object")
+    return document
+
+
+def workbench_stamp_problems(
+    stamp: dict[str, Any], protocol: Any, source: str = WORKBENCH_STAMP
+) -> list[str]:
+    """How one Web build stamp disagrees with itself or the Core protocol.
+
+    The stamp's ``version`` is the Web product's own and is deliberately not
+    compared with the Core version; only the protocol fields must agree.
+    """
+    problems: list[str] = []
+    if stamp.get("format") != WORKBENCH_FORMAT:
+        problems.append(f"{source} format is not {WORKBENCH_FORMAT}")
+    version = stamp.get("version")
+    if not isinstance(version, str) or not version:
+        problems.append(f"{source} has no version")
+    if not isinstance(protocol, dict):
+        problems.append(f"{source} cannot be checked without a Core protocol")
+        return problems
+    if stamp.get("api_version") != protocol.get("version"):
+        problems.append(
+            f"{source} api_version {stamp.get('api_version')!r} != "
+            f"Core {protocol.get('version')!r}"
+        )
+    if stamp.get("local_control_version") != protocol.get("local_control_version"):
+        problems.append(
+            f"{source} local_control_version "
+            f"{stamp.get('local_control_version')!r} != "
+            f"Core {protocol.get('local_control_version')!r}"
+        )
+    return problems
+
+
+def web_workbench_problems(web_dir: Path, protocol: Any) -> list[str]:
+    """The problems of the Web workbench in one unpacked directory."""
+    problems = [
+        f"has no {required}"
+        for required in (WEB_ENTRYPOINT, WORKBENCH_STAMP, WORKBENCH_WASM)
+        if not (web_dir / required).is_file()
+    ]
+    stamp_path = web_dir / WORKBENCH_STAMP
+    if stamp_path.is_file():
+        try:
+            stamp = workbench_stamp(stamp_path.read_bytes())
+        except BundleError as exc:
+            problems.append(str(exc))
+        else:
+            problems.extend(workbench_stamp_problems(stamp, protocol))
+    return problems
+
+
+def _web_members(
+    web_dir: Path, protocol: dict[str, Any]
+) -> list[tuple[str, Path]]:
     """The Web build's files, placed under ``web/`` inside the archive root."""
-    if not (web_dir / WEB_ENTRYPOINT).is_file():
+    files = _web_files(web_dir)
+    problems = web_workbench_problems(web_dir, protocol)
+    if problems:
         raise SystemExit(
-            f"build_core_bundle: {web_dir} has no {WEB_ENTRYPOINT}; "
-            "not a WuwaTerm-Web static build"
+            f"build_core_bundle: {web_dir} is not a usable Web workbench: "
+            + "; ".join(problems)
         )
     return sorted(
         (f"{WEB_ROOT}/{path.relative_to(web_dir).as_posix()}", path)
-        for path in web_dir.rglob("*")
-        if path.is_file()
+        for path in files
     )
 
 
 def _pack_members(
-    bundle: Path, web_dir: Path | None = None
+    bundle: Path,
+    web_dir: Path | None = None,
+    protocol: dict[str, Any] | None = None,
 ) -> list[tuple[str, Path]]:
     """The frozen program, plus the Web build under ``web/`` when given.
 
@@ -154,7 +264,9 @@ def _pack_members(
             f"build_core_bundle: {bundle} already carries {WEB_ROOT}/ "
             f"({clash[0]}); refusing to merge two Web trees"
         )
-    merged = members + _web_members(web_dir)
+    if protocol is None:
+        raise SystemExit("build_core_bundle: --web-dir needs the Core protocol")
+    merged = members + _web_members(web_dir, protocol)
     names = [name for name, _ in merged]
     if len(names) != len(set(names)):
         raise SystemExit(
@@ -264,8 +376,12 @@ def _read_member(archive: Path, name: str) -> bytes:
         return extracted.read()
 
 
-def verify_archive(archive: Path) -> list[str]:
-    """Return the problems found in ``archive``; an empty list means valid."""
+def verify_archive(archive: Path, *, require_web: bool = False) -> list[str]:
+    """Return the problems found in ``archive``; an empty list means valid.
+
+    With ``require_web`` an archive without the Web workbench is a problem;
+    without it a CLI-only Core archive still verifies.
+    """
     problems: list[str] = []
     if not archive.is_file():
         return [f"archive is missing: {archive}"]
@@ -293,9 +409,15 @@ def verify_archive(archive: Path) -> list[str]:
         problems.append("archive has duplicate member names")
 
     web_prefix = f"{ARCHIVE_ROOT}/{WEB_ROOT}/"
-    web_members = [name for name in names if name.startswith(web_prefix)]
-    if web_members and f"{web_prefix}{WEB_ENTRYPOINT}" not in names:
-        problems.append(f"archive carries {WEB_ROOT}/ but no {WEB_ENTRYPOINT}")
+    web_names = {
+        name[len(web_prefix) :] for name in names if name.startswith(web_prefix)
+    }
+    if web_names:
+        for required in (WEB_ENTRYPOINT, WORKBENCH_STAMP, WORKBENCH_WASM):
+            if required not in web_names:
+                problems.append(f"archive carries {WEB_ROOT}/ but no {required}")
+    elif require_web:
+        problems.append(f"archive carries no {WEB_ROOT}/ Web workbench")
 
     manifest_name = f"{ARCHIVE_ROOT}/{MANIFEST_NAME}"
     if manifest_name not in names:
@@ -332,6 +454,17 @@ def verify_archive(archive: Path) -> list[str]:
     for key in ("api_protocol", "data_contract"):
         if not isinstance(document.get(key), dict) or not document[key]:
             problems.append(f"manifest has no {key}")
+    if web_names and WORKBENCH_STAMP in web_names:
+        try:
+            stamp = workbench_stamp(
+                _read_member(archive, f"{web_prefix}{WORKBENCH_STAMP}")
+            )
+        except BundleError as exc:
+            problems.append(str(exc))
+        else:
+            problems.extend(
+                workbench_stamp_problems(stamp, document.get("api_protocol"))
+            )
     return problems
 
 
@@ -359,6 +492,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--require-web",
+        action="store_true",
+        help=(
+            "refuse an archive that carries no Web workbench; the release "
+            "archives always do"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         type=Path,
         default=None,
@@ -368,7 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.verify is not None:
-        problems = verify_archive(args.verify)
+        problems = verify_archive(args.verify, require_web=args.require_web)
         if problems:
             for problem in problems:
                 print(f"core bundle verify: {problem}", file=sys.stderr)
@@ -407,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     output = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
     archive = output / archive_name(args.version, args.platform)
-    members = _pack_members(bundle, args.web_dir)
+    members = _pack_members(bundle, args.web_dir, document["api_protocol"])
     if archive.name.endswith(".zip"):
         _zip_archive(members, archive)
     else:
@@ -420,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
 
-    problems = verify_archive(archive)
+    problems = verify_archive(archive, require_web=args.require_web)
     if problems:
         for problem in problems:
             print(f"core bundle verify: {problem}", file=sys.stderr)
