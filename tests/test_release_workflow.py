@@ -115,7 +115,8 @@ def test_release_triggers_and_write_permissions():
                 expected = event == "workflow_dispatch" and dry == "false"
             assert allowed == expected, (name, event, dry, action, tag)
     for name in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble",
-                 "core-bundle-windows-x64", "core-bundle-linux-x64", "selfhost-bundle"):
+                 "core-bundle-windows-x64", "core-bundle-linux-x64", "selfhost-bundle",
+                 "web-local-workbench"):
         assert "github.event_name != 'release'" in jobs[name].get("if", ""), name
 
 
@@ -513,6 +514,25 @@ def test_core_bundle_jobs_freeze_the_release_wheels():
     assert "tar -xzf" in linux_runs
     assert "ubuntu:22.04" in linux_runs and "debian:12-slim" in linux_runs
 
+    # One Web build, from this run's WASM bundle, feeds both Core bundles.
+    web = jobs["web-local-workbench"]
+    assert "wasm-bundle" in web["needs"]
+    web_runs = "\n".join(step.get("run", "") for step in web["steps"])
+    assert "npm run build:local" in web_runs
+    assert "verify-no-client-secret.mjs --local" in web_runs
+    assert "web/public/wasm/wuwaterm_text_kernel_wasm.wasm" in web_runs
+    assert "cmp " in web_runs
+    for job in (jobs["core-bundle-windows-x64"], jobs["core-bundle-linux-x64"]):
+        downloads = [
+            step.get("with", {}).get("name")
+            for step in job["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        ]
+        assert "web-local-workbench" in downloads, downloads
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        assert "--web-dir staging-web" in runs
+        assert "--workbench" in runs
+
 
 def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     jobs = _workflow_config()["jobs"]
@@ -572,6 +592,7 @@ def test_build_jobs_checkout_only_trusted_workflow_sha():
     for job, setup_uses in (
         ("native-wheels", "actions/setup-python@v7"),
         ("wasm-bundle", "actions/setup-node@v7"),
+        ("web-local-workbench", "actions/setup-node@v7"),
         ("core-bundle-windows-x64", "actions/setup-python@v7"),
         ("core-bundle-linux-x64", "actions/setup-python@v7"),
         ("selfhost-bundle", "actions/setup-python@v7"),
