@@ -10,6 +10,8 @@ try {
   const unexpected = [];
   let generation = 0;
   let updating = false;
+  let cancelled = false;
+  const cancelReply = Promise.withResolvers();
   let expired = false;
   const llm = { configured: false, model: '', base_url: '', api_key_configured: false };
   const dictionary = () => ({
@@ -33,15 +35,16 @@ try {
         if (expired) return reply({}, 401);
         return reply({
           generation, terms_ready: !!generation, knowledge_ready: !!generation, updating, llm,
-          state: updating ? 'downloading' : generation ? 'ready' : 'unready',
+          state: updating ? 'downloading' : cancelled ? 'cancelled' : generation ? 'ready' : 'unready',
           progress: updating ? { completed_files: 1, total_files: 3 } : null, source_game_version: null,
         });
       case '/v1/local/data/update':
         assert.deepEqual(request.postDataJSON(), {});
+        cancelled = false;
         updating = true;
         return reply({ status: 'accepted' }, 202);
       case '/v1/local/data/cancel':
-        updating = false;
+        await cancelReply.promise;
         return reply({ cancelled: true });
       case '/v1/local/llm-config':
         assert.deepEqual(request.postDataJSON(), { base_url: '', model: '', provider_preset: '', api_key: '' });
@@ -68,11 +71,26 @@ try {
   assert.ok(calls.every(path => path === '/v1/local/data/status'));
   await init.click();
   await expect(page.getByText(/1 \/ 3/)).toBeVisible();
-  await page.getByRole('button', { name: '取消更新' }).click();
-  await init.click();
+  const cancel = page.getByRole('button', { name: '取消更新' });
+  await cancel.click();
+  await expect(page.getByText(/正在请求取消/)).toBeVisible();
+  cancelReply.resolve();
+  await expect(page.getByText(/正在取消更新/)).toBeVisible();
+  await page.locator('.local-core summary').click();
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled();
+  await page.locator('.local-core summary').click();
+  await expect(cancel).toBeDisabled();
+  cancelled = true;
+  updating = false;
+  await expect(page.getByText(/已取消/)).toBeVisible();
+  await page.getByRole('button', { name: '重试', exact: true }).click();
   await expect(page.getByText(/1 \/ 3/)).toBeVisible();
+  // The update can still finish before the worker observes the cancellation.
+  await cancel.click();
+  await expect(page.getByText(/正在取消更新/)).toBeVisible();
   updating = false;
   generation++;
+  await expect(page.locator('.local-row [role=status]')).toHaveText('词库已就绪');
   await expect(page.getByText('漂泊者', { exact: true })).toBeVisible();
   await expect(page.locator('.runtime-status')).toContainText('3.1');
   const source = page.locator('#review-source');

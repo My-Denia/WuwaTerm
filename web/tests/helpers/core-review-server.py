@@ -7,9 +7,13 @@ application object comes from the pinned Core checkout's own test helpers, and
 the dictionary is the Core's own synthetic fixture, so no game data or device
 credential from a real deployment is involved.
 
-Run it from the Web checkout with the pinned backend:
+Run it from the Web checkout with the pinned backend, giving fd 3 a private
+pipe the caller reads (standard output and standard error are captured as
+logs), for example over a named pipe:
 
-    python tests/helpers/core-review-server.py /path/to/backend
+    mkfifo handshake.pipe
+    python tests/helpers/core-review-server.py /path/to/backend 3>handshake.pipe &
+    read -r handshake <handshake.pipe
 
 One JSON line goes to the inherited control pipe (fd 3) once the socket
 accepts connections:
@@ -19,7 +23,8 @@ accepts connections:
 The token is issued by the Core's real device store, so the BFF authenticates
 exactly as it does against a deployment. The pipe is used instead of standard
 output because standard output and standard error are captured as logs, and a
-device token must not be written to a log. Everything else, including
+device token must not be written to a log; a run without fd 3 fails with
+``EBADF`` instead of falling back to them. Everything else, including
 tracebacks, goes to standard error. The process serves until it is terminated.
 
 ``WUWATERM_API_MAX_BODY_BYTES`` is not consulted: the application is built with

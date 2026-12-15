@@ -11,17 +11,18 @@ and what the integration changed locally.
 | --- | --- |
 | Source repository | https://github.com/My-Denia/WuwaTerm-Web |
 | Source branch | `main` |
-| Imported commit | `11837bf3eaf4ba91b043bfd30ebfe679971e63ac` |
-| Imported tree | `cc5999ca0daf8c64a14877c71e0dea46d6bcf63b` |
+| Imported commit | `bb79ab3658b1a508a0f62e9731f54370661cfa46` |
+| Imported tree | `02ecdf3f2410ec4ac6686a7f99baa0cc0b37dd8e` |
 | First snapshot | `ac4b453ce4e15e51d2c5e3efa03b769ec2aae38c` (tree `8868a2c0833e5bbf61d6dc94b8e4409b674005e1`) |
 | Path mapping | Web repository root -> `web/`; every other path is unchanged |
 | License | MIT (`web/LICENSE`); third-party licenses stay in `web/licenses/` |
 
 The tree was read from the source repository's Git objects with
 `git archive`, never from its working tree, and the staged subtree was compared
-to the source tree by tree id, which binds every path, mode and blob. A later
-increment (`ac4b453..11837bf`, one source commit) was applied as a separate
-snapshot commit from the same object store.
+to the source tree by tree id, which binds every path, mode and blob. Later
+increments were applied as separate snapshot commits from the same object
+store: `ac4b453..11837bf` (one source commit) and `11837bf..bb79ab3` (one
+source commit, two files).
 
 The old repository keeps its full history, pull requests, tags and release
 assets. This import does not make its commits ancestors of this repository, so
@@ -66,6 +67,18 @@ them:
   the released Windows checkout and interpreter when the two pins agree, and
   checks out (and, when the Windows-pinned Core commit differs, builds an
   interpreter for) the same-commit pin when they do not.
+- Until the same fixes land in `My-Denia/WuwaTerm-Web`,
+  `web/tests/helpers/core-knowledge-server.py`,
+  `web/tests/helpers/core-review-server.py`,
+  `web/tests/contracts/knowledge-bff-live-core.test.mjs`,
+  `web/tests/contracts/review-bff-live-core.test.mjs` and
+  `web/tests/feasibility.test.mjs` carry the fd-3 handshake and canary-list
+  adjustments that keep the repository's CodeQL default setup clean. The two
+  helpers write the token-bearing handshake to the inherited fd 3 pipe instead
+  of stdout, and the two contract tests read it from `child.stdio[3]`;
+  `feasibility.test.mjs` asserts canary absence from one frozen
+  `CANARY_VALUES` list instead of four inline substring checks, with every
+  checked value kept.
 
 ## CI routing
 
