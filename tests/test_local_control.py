@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
@@ -157,11 +158,26 @@ def test_first_run_starts_unready_then_import_activates(tmp_path: Path, dictiona
     assert not (data / ".unready" / "terms.db").exists()
     assert not (tmp_path / "api-state" / "devices.db").exists()
 
+    # An authenticated dictionary read answers the canonical 503 while the
+    # generation is unready - not the 500 a query against the deliberately
+    # absent .unready path would raise. Authentication still comes first.
+    for path in ("/v1/terms?q=Jinhsi", "/v1/dictionary"):
+        refused = get(app, path, token=AUTH)
+        assert refused.status_code == 503, (path, refused.text)
+        assert refused.json()["error"]["code"] == "internal"
+        assert get(app, path).status_code == 401
+    # A capability probe answers without a dictionary instead of failing on it.
+    assert get(app, "/v1/capabilities", token=AUTH).status_code == 200
+
     imported = post(
         app, "/v1/local/data/import", {"path": str(dictionary_db)}, token=AUTH
     )
     assert imported.status_code == 200, imported.text
     assert imported.json()["terms_ready"] is True
+
+    # The import publishes a new generation, so the very next read is served.
+    assert get(app, "/v1/terms?q=Jinhsi", token=AUTH).status_code == 200
+    assert get(app, "/v1/dictionary", token=AUTH).status_code == 200
 
     readiness = get(app, "/readyz")
     assert readiness.status_code == 200
@@ -448,9 +464,19 @@ def test_session_bootstrap_accepts_bare_token_and_json():
             read_session_bootstrap(io.StringIO(bad))
 
 
-def test_core_cli_version_and_self_check(capsys: pytest.CaptureFixture[str]):
+def test_core_cli_version_and_self_check(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
     from wuwaterm import core_cli
     from wuwaterm.native_kernel import load_native_module
+
+    # The help must name every command this entry point forwards, from the
+    # same set the dispatch uses rather than a second hand-kept list.
+    help_text = core_cli.build_parser().format_help()
+    for command in core_cli.FORWARDED_COMMANDS:
+        assert command in help_text
 
     assert core_cli.main(["version", "--json"]) == 0
     document = json.loads(capsys.readouterr().out)
@@ -472,6 +498,27 @@ def test_core_cli_version_and_self_check(capsys: pytest.CaptureFixture[str]):
         "game_version",
         "data_commit",
     }
+
+    # A frozen bundle records its commit beside the executable, and the
+    # working directory must never be consulted for it.
+    monkeypatch.delenv("WUWATERM_SOURCE_COMMIT", raising=False)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "core-manifest.json").write_text(
+        json.dumps({"source_commit": "b" * 40}), encoding="utf-8"
+    )
+    (tmp_path / "core-manifest.json").write_text(
+        json.dumps({"source_commit": "d" * 40}), encoding="utf-8"
+    )
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(bundle / "wuwaterm-core"))
+    assert core_cli.main(["version", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["source_commit"] == "b" * 40
+
+    # A source checkout keeps the old semantics: no manifest is read.
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert core_cli.main(["version", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["source_commit"] is None
 
     if load_native_module() is None:
         pytest.skip("the native text kernel is not installed in this environment")

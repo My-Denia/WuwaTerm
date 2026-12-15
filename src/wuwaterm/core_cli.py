@@ -39,6 +39,10 @@ from wuwaterm.native_kernel import load_native_module
 API_VERSION = "v1"
 LOCAL_CONTROL_VERSION = "local-v1"
 
+# Written beside a frozen Core executable by scripts/build_core_bundle.py; the
+# only in-band record of the commit a standalone bundle was built from.
+CORE_MANIFEST_NAME = "core-manifest.json"
+
 # Subcommands that are exactly the existing Core CLI. Forwarding the raw
 # argument list keeps one parser as the authority for their flags and help.
 FORWARDED_COMMANDS = frozenset(
@@ -64,14 +68,49 @@ def native_kernel_version() -> str | None:
     return str(value) if value is not None else None
 
 
+def _frozen_source_commit() -> str | None:
+    """The source commit recorded beside a frozen Core executable.
+
+    A standalone bundle is built from exactly one commit and ships
+    ``core-manifest.json`` next to its executable, while the release
+    environment carries no ``WUWATERM_SOURCE_COMMIT`` - so the manifest is the
+    only in-band record there. It is read from the executable's own directory,
+    never the working directory: a bundle is run from wherever the user
+    extracted it. A source checkout keeps its old semantics and reports the
+    environment value only.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        document = json.loads(
+            Path(sys.executable)
+            .with_name(CORE_MANIFEST_NAME)
+            .read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    commit = document.get("source_commit")
+    if not isinstance(commit, str) or not commit.strip():
+        return None
+    return commit.strip()
+
+
+def _source_commit() -> str | None:
+    explicit = os.environ.get("WUWATERM_SOURCE_COMMIT", "").strip()
+    return explicit or _frozen_source_commit()
+
+
 def _version_document() -> dict[str, object]:
     profile = get_source_profile()
     return {
         "version": service_version(),
-        # Set by the packaging pipeline; a source checkout usually has none,
-        # and the identity of the served dictionary is a separate document
-        # (GET /v1/dictionary) read from the database itself.
-        "source_commit": os.environ.get("WUWATERM_SOURCE_COMMIT", "").strip() or None,
+        # The environment wins when an operator sets it; a frozen bundle
+        # otherwise reads the commit its manifest recorded. The identity of
+        # the served dictionary is a separate document (GET /v1/dictionary)
+        # read from the database itself.
+        "source_commit": _source_commit(),
         "api_version": API_VERSION,
         "local_control_version": LOCAL_CONTROL_VERSION,
         "native_kernel_version": native_kernel_version(),
@@ -413,10 +452,17 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     if args.local_managed:
         return _serve_local(args)
     from wuwaterm_api.cli import serve
+    from wuwaterm_api.settings import ApiConfigError
 
-    return serve(
-        argparse.Namespace(host=args.host, port=args.port, log_level=args.log_level)
-    )
+    try:
+        return serve(
+            argparse.Namespace(host=args.host, port=args.port, log_level=args.log_level)
+        )
+    except ApiConfigError as exc:
+        # A bad bind, port or numeric setting is a configuration answer, not
+        # a crash: the same concise exit the wuwaterm-api CLI gives.
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 # --------------------------------------------------------------------------
@@ -430,6 +476,10 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Standalone WuwaTerm Core: dictionary builds, the HTTP service, "
             "and the desktop-managed runtime."
+        ),
+        epilog=(
+            "forwarded commands, run by the wuwaterm CLI: "
+            + ", ".join(sorted(FORWARDED_COMMANDS))
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -449,7 +499,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--port",
         type=int,
         default=None,
-        help="override WUWATERM_API_PORT (0 asks the OS for a free port)",
+        help=(
+            "override WUWATERM_API_PORT (0 asks the OS for a free port, "
+            "only with --local-managed)"
+        ),
     )
     serve.add_argument(
         "--log-level",
