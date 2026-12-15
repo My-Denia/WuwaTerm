@@ -435,8 +435,9 @@ function headingOf(line: string): string | null {
 // A topic is background for every later segment, so a line that carries no
 // word is not a title: a narrative paragraph that opens with a standalone
 // ellipsis, a rule, a bare marker or a template field would otherwise become
-// "the topic of the whole document" and stay there. Placeholders are removed
-// before the word test because a template token or tag is format, not text;
+// "the topic of the whole document" and stay there. The word test looks
+// only outside placeholder spans in the original text because a template
+// token or tag is format, not text;
 // this is structural, never a word list. Mirrors Core
 // `document_anchor._TOPIC_PLACEHOLDER_RE` / `_has_title_word`.
 // Angle brackets are format only in clearly structured shapes: an explicit
@@ -447,7 +448,16 @@ function headingOf(line: string): string | null {
 const TOPIC_PLACEHOLDER_RE = /\{\{?[^{}\n]{0,64}\}?\}|<!--.{0,96}?-->|<[!?][^<>\n]{0,96}>|<\/?[A-Za-z][A-Za-z0-9_-]{0,31}(?:=[^<>\n]{0,96}|[ \t]+[A-Za-z_][A-Za-z0-9_:-]*[ \t]*=[^<>\n]{0,96})?[ \t]*\/?>|%(?:\p{Nd}+\$)?[-+#\p{Nd}.]*[diouxXeEfFgGcrs]/gu;
 
 function hasTitleWord(text: string): boolean {
-  return /[\p{L}\p{N}]/u.test(text.replace(TOPIC_PLACEHOLDER_RE, ''));
+  // Check the original text outside the format spans instead of building
+  // a copy with the spans deleted: the segments between matches are
+  // exactly what the Core strip leaves behind, examined in place.
+  let cursor = 0;
+  for (const match of text.matchAll(TOPIC_PLACEHOLDER_RE)) {
+    const start = match.index!;
+    if (/[\p{L}\p{N}]/u.test(text.slice(cursor, start))) return true;
+    cursor = start + match[0]!.length;
+  }
+  return /[\p{L}\p{N}]/u.test(text.slice(cursor));
 }
 
 function firstLineTitle(segment: string): string | null {
