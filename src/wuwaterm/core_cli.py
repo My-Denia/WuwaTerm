@@ -659,19 +659,15 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
     except (ApiConfigError, WorkbenchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    try:
-        # The resolution above is the one read this start ever makes: the
-        # snapshot carries its version and source (the version is None for
-        # an explicit directory with no readable stamp), and the browser
-        # status later exposes exactly this, never a path.
-        snapshot = WorkbenchSnapshot(
-            version=web.version,
-            source=web.source,
-            platform="windows" if os.name == "nt" else "posix",
-        )
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+    # The resolution above is the one read this start ever makes: the
+    # snapshot carries its version and source (the version is None for an
+    # explicit directory with no readable, valid stamp), and the browser
+    # status later exposes exactly this, never a path.
+    snapshot = WorkbenchSnapshot(
+        version=web.version,
+        source=web.source,
+        platform="windows" if os.name == "nt" else "posix",
+    )
     # A port from --port or the environment was asked for; the built-in
     # default may move out of the way instead of failing.
     explicit_port = args.port is not None or bool(

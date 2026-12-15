@@ -85,10 +85,6 @@ class WorkbenchError(ValueError):
     """The local workbench cannot start with what it was given."""
 
 
-WORKBENCH_SOURCES = frozenset({"built-in", "installed", "--web-dir"})
-WORKBENCH_PLATFORMS = frozenset({"windows", "posix"})
-
-
 @dataclass(frozen=True)
 class WorkbenchSnapshot:
     """The resolved Web build a start serves, captured once at startup.
@@ -96,26 +92,18 @@ class WorkbenchSnapshot:
     ``core_cli`` builds this from the resolution it already made - which
     build, from which source - and hands it in; nothing later re-reads the
     selection or the network to refresh it, and a running process keeps
-    serving the build it opened. ``version`` is ``None`` when the served
-    directory carries no readable stamp (an explicit ``--web-dir`` can be a
-    plain static build): the source still holds, only the version is
-    unknown. The path is deliberately not part of the snapshot: the browser
-    status exposes the version, source and platform, never a local path.
+    serving the build it opened. ``version`` is the stamp's validated
+    version, or ``None`` when the served directory carries no readable,
+    valid stamp (an explicit ``--web-dir`` can be a plain static build):
+    the source still holds, only the version is unknown. Validity lives
+    in the stamp reader, not here - this is only the carrier. The path
+    is deliberately not part of the snapshot: the browser status exposes
+    the version, source and platform, never a local path.
     """
 
     version: str | None
     source: str
     platform: str
-
-    def __post_init__(self) -> None:
-        if self.source not in WORKBENCH_SOURCES:
-            raise ValueError("unknown Web workbench source")
-        if self.platform not in WORKBENCH_PLATFORMS:
-            raise ValueError("unknown Web workbench platform")
-        if self.version is not None and (
-            not isinstance(self.version, str) or not self.version.strip()
-        ):
-            raise ValueError("invalid Web workbench version")
 
     def public(self) -> dict[str, str | None]:
         """The browser-facing projection: version, source and platform only."""

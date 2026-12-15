@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import socket
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from tests.conftest import build_settings, make_terms_db
+from wuwaterm.constants import API_VERSION, LOCAL_CONTROL_VERSION
 from wuwaterm.data_source import DataSourceError
-from wuwaterm.local_data import LocalDataError, LocalDataLayout
+from wuwaterm.local_data import LocalDataError, LocalDataLayout, UpdateCancelled
 from wuwaterm.models import TermRecord
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import LocalDeviceStore, LocalRuntime
@@ -84,6 +88,26 @@ def _workbench_app(
     )
     runtime.attach(app)
     return runtime, app, workbench
+
+
+def _write_web_build(root: Path, version: str) -> Path:
+    """One minimal served build: entry page, WASM kernel and stamp."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "index.html").write_text(
+        "<!doctype html><title>workbench</title>", encoding="utf-8"
+    )
+    (root / "wasm").mkdir(exist_ok=True)
+    (root / "wasm" / "wuwaterm_text_kernel_wasm.wasm").write_bytes(
+        b"\x00asm\x01\x00\x00\x00"
+    )
+    stamp = {
+        "format": "wuwaterm-workbench-v1",
+        "version": version,
+        "api_version": API_VERSION,
+        "local_control_version": LOCAL_CONTROL_VERSION,
+    }
+    (root / "workbench.json").write_text(json.dumps(stamp), encoding="utf-8")
+    return root
 
 
 def test_workbench_launch_session_origin_and_browser_surface(
@@ -361,6 +385,183 @@ def test_browser_status_exposes_snapshot_and_safe_error_reason(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("kind", "expected_version", "expected_source", "expected_hint"),
+    [
+        pytest.param("built-in", "0.18.0", "built-in", True, id="built-in"),
+        pytest.param("installed", "0.19.0", "installed", False, id="installed"),
+        pytest.param(
+            "explicit-invalid-stamp",
+            None,
+            "--web-dir",
+            False,
+            id="explicit-invalid-stamp",
+        ),
+    ],
+)
+def test_workbench_start_snapshot_and_hint_follow_the_resolved_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    expected_version: str | None,
+    expected_source: str,
+    expected_hint: bool,
+):
+    from wuwaterm import core_cli
+
+    platform = "windows" if os.name == "nt" else "posix"
+    builtin = _write_web_build(tmp_path / "builtin", "0.18.0")
+    state = tmp_path / "state"
+    state.mkdir()
+    argv = [
+        "workbench",
+        "--data-dir",
+        str(tmp_path / "data"),
+        "--port",
+        "0",
+    ]
+    if kind == "installed":
+        _write_web_build(state / "web-versions" / "0.19.0", "0.19.0")
+        (state / "web-selection.json").write_text(
+            json.dumps({"format": 1, "version": "0.19.0"}), encoding="utf-8"
+        )
+    elif kind == "explicit-invalid-stamp":
+        # A whitespace-only stamp version is no version: the start still
+        # serves the explicit directory, with the version unknown.
+        explicit = _write_web_build(tmp_path / "explicit", "   ")
+        argv += ["--web-dir", str(explicit)]
+
+    captured: dict[str, object] = {}
+
+    async def fake_run(
+        app,
+        runtime,
+        *,
+        host,
+        port,
+        log_level,
+        sockets=None,
+        on_started=None,
+        wait_for_exit=None,
+    ) -> int:
+        if on_started is not None:
+            await on_started(object())
+        return 0
+
+    def fake_create_app(settings, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(state=SimpleNamespace())
+
+    monkeypatch.setattr(core_cli, "_run_local_server", fake_run)
+    monkeypatch.setattr(core_cli, "_default_web_dir", lambda: builtin)
+    monkeypatch.setattr("wuwaterm.web_component.user_data_root", lambda: state)
+    monkeypatch.setattr("wuwaterm_api.app.create_app", fake_create_app)
+    monkeypatch.delenv("WUWATERM_API_PORT", raising=False)
+    monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
+
+    assert core_cli.main(argv) == 0
+    out = capsys.readouterr().out
+    workbench = captured["workbench"]
+    assert workbench.snapshot.public() == {
+        "version": expected_version,
+        "source": expected_source,
+        "platform": platform,
+    }
+    assert (
+        f"Web:       {expected_version or 'unknown'} ({expected_source})" in out
+    )
+    assert ("wuwaterm-core web update" in out) is expected_hint
+    assert str(tmp_path) not in out
+
+
+def test_error_reason_clears_on_retry_cancel_and_success(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    runtime, _app, _workbench = _workbench_app(tmp_path, db_path=dictionary_db)
+    classified = DataSourceError(
+        "HTTP 404 fetching https://mirror.invalid/example/path",
+        reason="http_status",
+        http_status=404,
+        resource="BinData/role/roleinfo.json",
+    )
+    expected_error = (
+        "DataSourceError: download failed with HTTP 404 "
+        "(BinData/role/roleinfo.json)"
+    )
+
+    def join_update() -> None:
+        assert runtime._update_thread is not None
+        runtime._update_thread.join(10.0)
+        assert not runtime.is_updating()
+
+    def fail(layout, **kwargs):
+        raise classified
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", fail)
+    assert runtime.request_update() is True
+    join_update()
+    failed = runtime.status(include_error_reason=True)
+    assert failed["error"] == expected_error
+    assert failed["error_reason"] == "http_status"
+
+    # Retry: a fresh attempt clears the old classification while it runs,
+    # then the same failure classifies again.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_fail(layout, **kwargs):
+        entered.set()
+        release.wait(10.0)
+        raise classified
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", blocked_fail)
+    try:
+        assert runtime.request_update() is True
+        assert entered.wait(10.0)
+        retrying = runtime.status(include_error_reason=True)
+        assert retrying["state"] == "downloading"
+        assert retrying["error"] is None
+        assert retrying["error_reason"] is None
+    finally:
+        release.set()
+    join_update()
+    assert runtime.status(include_error_reason=True)["error_reason"] == "http_status"
+
+    # Cancel: the classification goes with the error it described.
+    cancel_entered = threading.Event()
+
+    def cancellable(layout, cancel_event=None, **kwargs):
+        cancel_entered.set()
+        assert cancel_event is not None
+        cancel_event.wait(10.0)
+        raise UpdateCancelled("update cancelled")
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", cancellable)
+    assert runtime.request_update() is True
+    assert cancel_entered.wait(10.0)
+    assert runtime.cancel_update() is True
+    join_update()
+    cancelled = runtime.status(include_error_reason=True)
+    assert cancelled["state"] == "cancelled"
+    assert cancelled["error"] is None
+    assert cancelled["error_reason"] is None
+
+    # Success: activation clears both, and the revision stays ready.
+    def succeed(layout, activate=None, **kwargs):
+        pointer = layout.read_active()
+        assert pointer is not None
+        activate(pointer)
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", succeed)
+    assert runtime.request_update() is True
+    join_update()
+    succeeded = runtime.status(include_error_reason=True)
+    assert succeeded["state"] == "ready_terms_only"
+    assert succeeded["error"] is None
+    assert succeeded["error_reason"] is None
+
+
 def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -394,15 +595,6 @@ def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     # A directory without index.html is not a Web build.
     with pytest.raises(WorkbenchError):
         validate_web_dir(tmp_path / "not-a-web-build")
-
-    # The snapshot contract is closed: an unknown source or platform, or an
-    # empty version, never reaches the browser status.
-    with pytest.raises(ValueError):
-        WorkbenchSnapshot(version="0.18.0", source="elsewhere", platform="posix")
-    with pytest.raises(ValueError):
-        WorkbenchSnapshot(version="0.18.0", source="built-in", platform="plan9")
-    with pytest.raises(ValueError):
-        WorkbenchSnapshot(version="", source="built-in", platform="posix")
 
     # HTTP's default port is omitted by browsers in Host and Origin.
     assert workbench_origin("127.0.0.1", 80) == "http://127.0.0.1"

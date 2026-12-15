@@ -719,13 +719,17 @@ def smoke_workbench(bundle: Path) -> None:
                     not isinstance(packaged_version, str)
                     or not packaged_version
                     or status.get("workbench") != expected_workbench
-                    or "error_reason" not in status
-                    or status.get("error_reason") is not None
                 ):
                     raise SystemExit(
                         "core bundle smoke: the browser status does not name "
                         f"the packaged workbench: {status.get('workbench')!r} "
                         f"(packaged {expected_workbench!r})"
+                    )
+                if "error_reason" not in status or status["error_reason"] is not None:
+                    raise SystemExit(
+                        "core bundle smoke: the browser status must carry a "
+                        f"null error_reason before any failure, got "
+                        f"{status.get('error_reason')!r}"
                     )
                 # The built-in start prints the one discovery line for
                 # ``web update``; an explicit --web-dir start must not.

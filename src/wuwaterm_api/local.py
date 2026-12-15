@@ -669,11 +669,7 @@ class LocalRuntime:
             except BaseException:
                 self._discard_generation(candidate)
                 raise
-        with self._status_lock:
-            self._state = None
-            self._error = None
-            self._error_reason = None
-            self._progress = None
+        self._set_status(state=None)
         return generation
 
     # -- LLM configuration ------------------------------------------------
@@ -950,11 +946,7 @@ class LocalRuntime:
             except BaseException:
                 self._discard_generation(candidate)
                 raise
-        with self._status_lock:
-            self._state = None
-            self._error = None
-            self._error_reason = None
-            self._progress = None
+        self._set_status(state=None)
 
     def _run_update(
         self,

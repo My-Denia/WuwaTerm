@@ -675,22 +675,14 @@ def describe_source_failure(exc: BaseException) -> str | None:
 def source_failure_reason(exc: BaseException) -> str | None:
     """The validated ``SOURCE_FAILURE_REASONS`` member for ``exc``, or ``None``.
 
-    The reason comes only from the classification ``data_source`` validated
-    on the exception itself - never from its English message, which a
-    ``LocalDataError`` or an unclassified failure may mimic. Anything that is
-    not a classified ``DataSourceError`` (including every ``LocalDataError``)
-    has no reason to expose.
+    A lazy forward to the one validation in ``data_source`` - the same
+    allowlist reason :func:`describe_source_failure` sits behind. A
+    ``LocalDataError`` or any other non-``DataSourceError`` simply has no
+    reason to expose.
     """
-    if isinstance(exc, LocalDataError):
-        return None
-    from .data_source import SOURCE_FAILURE_REASONS, DataSourceError
+    from .data_source import source_failure_reason as reason_for
 
-    if not isinstance(exc, DataSourceError):
-        return None
-    reason = exc.reason
-    if isinstance(reason, str) and reason in SOURCE_FAILURE_REASONS:
-        return reason
-    return None
+    return reason_for(exc)
 
 
 def update_revision(

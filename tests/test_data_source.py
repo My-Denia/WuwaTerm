@@ -22,6 +22,7 @@ from wuwaterm.data_source import (
     inspect_data_source,
     parse_source_version,
     refresh_data,
+    source_failure_reason,
 )
 from wuwaterm.db import connect
 from wuwaterm.models import TermRecord
@@ -492,6 +493,13 @@ def test_describe_source_failure_renders_only_validated_fields():
         "DataSourceError: download failed with HTTP 503 "
         "(BinData/role/roleinfo.json)"
     )
+    # The reason shares that one validation: classified in, anything else out.
+    assert (
+        source_failure_reason(
+            DataSourceError("boom", reason="http_status", http_status=503)
+        )
+        == "http_status"
+    )
 
     # Every unvalidated value is dropped at construction, and an unclassified
     # failure renders nothing at all, so the caller keeps its generic text.
@@ -507,7 +515,9 @@ def test_describe_source_failure_renders_only_validated_fields():
         None,
     )
     assert describe_source_failure(untrusted) is None
+    assert source_failure_reason(untrusted) is None
     assert describe_source_failure(ValueError("secret")) is None
+    assert source_failure_reason(ValueError("secret")) is None
 
 
 def test_fetch_pinned_source_http_enforces_streaming_byte_limit(
