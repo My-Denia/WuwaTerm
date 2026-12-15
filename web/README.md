@@ -39,7 +39,7 @@ Document anchors follow the manuscript context setting independently.
 Verification runs on CI. Push a branch and open a pull request (a draft is
 enough): `Web CI` starts on every pull request and on pushes to `main`, and a
 push to another branch alone starts nothing. Its `web` job runs, with Node 24
-and npm 11.6.2:
+and npm 11.21.3:
 
 ```sh
 npm ci --no-audit

@@ -31,7 +31,7 @@ the checks to finish before reporting the work done.
 
 The `Web CI` workflow gates `web` across the routed jobs (`changes`,
 `build-public`, `checks`, `selfhost`, sharded `browser`, `contract`),
-with Node 24 and npm 11.6.2. Routing, by changed path with fail-wide
+with Node 24 and npm 11.21.3. Routing, by changed path with fail-wide
 defaults, is in `.github/scripts/classify-ci-changes.mjs`: docs-only
 pull requests run none of the build jobs; app (`app/**`), `lib/**`,
 `public/**` and test changes run the single public build plus `checks`

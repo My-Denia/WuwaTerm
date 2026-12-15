@@ -577,7 +577,7 @@ jobs:
         with:
           node-version: "24"
       - name: Install the pinned npm
-        run: npm install --global --no-audit npm@11.6.2
+        run: npm install --global --no-audit npm@11.21.3
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}

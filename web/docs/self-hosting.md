@@ -182,7 +182,7 @@ dependency license and notice files in `third-party-notices/`.
 
 ## Build from source and configure
 
-To build from source, install Node 24 and npm 11.6.2 and then the locked
+To build from source, install Node 24 and npm 11.21.3 and then the locked
 dependencies. The prefix is fixed into the
 browser bundle at build time; leave it empty for the origin root. Rebuild when
 changing it. It must be empty or a leading slash followed by one or more

@@ -22,7 +22,7 @@ Core 从根路径提供该目录，打开终端打印的一次性链接。Core �
 可开启此项，将每段命中的个人术语、备注及至多 3 条相似的已确认译文发给当前后端和模型。
 本站通过浏览器本地存储记住选择。关闭后从下一次请求起停止发送。文档锚点由稿件上下文开关单独控制。
 
-开发使用 Node 24、npm 11.6.2。测试、构建与浏览器验证由 CI 在每个拉取请求上运行，命令清单见 [README](README.md)。
+开发使用 Node 24、npm 11.21.3。测试、构建与浏览器验证由 CI 在每个拉取请求上运行，命令清单见 [README](README.md)。
 跨仓契约由 `contracts/backend-ref.txt` 固定后端提交，继续验证真实 API 响应和标签一致性。
 严格响应字段校验继续保留，跨仓变更使用关联 PR；项目工作沿用现有 WuwaTerm Project，
 跨仓入口见[统一 GitHub Project](https://github.com/users/My-Denia/projects/1)，不另建权威待办。

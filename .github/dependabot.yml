@@ -54,6 +54,16 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Paused temporarily: the rest of the Web toolchain has not been checked
+      # against a TypeScript or ESLint major yet. Remove each entry once peer
+      # support is confirmed. Security, minor and patch updates still run.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "eslint"
+        update-types:
+          - "version-update:semver-major"
     commit-message:
       prefix: "deps"
 
