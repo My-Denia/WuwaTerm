@@ -258,6 +258,29 @@ def test_document_anchor_clamping_rendering_and_extraction():
     assert prose_anchor.active_entities == ("Jinhsi",)
 
 
+def test_document_anchor_topic_is_a_title_not_the_first_shell():
+    # A narrative paragraph that opens with a standalone ellipsis is not a
+    # title, and the dialogue after it must not become one either -- not in
+    # the same segment and not from a later segment of the head.
+    narrative = [
+        "……\n\n前情提要。",
+        "「你终于来了。」她轻声说。",
+        "他点了点头。",
+    ]
+    assert extract_document_anchor(narrative, 2).topic == ""
+    assert extract_document_anchor(["...\n\n「谁？」", "他点头。"], 1).topic == ""
+
+    # Rules, empty shells and template fields are formatting, not a title.
+    for head in ("---", "***", "[]", "【】", "{{title}}", "{name}", "%s", "%1$s", "<p>", "<!-- note -->"):
+        assert extract_document_anchor([f"{head}\n\n正文。", "下一段。"], 1).topic == "", head
+
+    # A real heading or a real first line is still the topic, and a
+    # decorative shell heading does not hide the heading after it.
+    assert extract_document_anchor(["# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+    assert extract_document_anchor(["鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+    assert extract_document_anchor(["# ...\n# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+
+
 def test_established_renderings_official_first_and_never_cross_line():
     # Official pair verified on both sides; first rendering per source wins.
     got = extract_established_renderings(

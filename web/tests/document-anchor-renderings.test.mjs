@@ -313,6 +313,27 @@ test('extractEstablishedRenderings delegates to shared Rust WASM anchorExtract w
   assert.ok(totalScalars <= 420, `expected totalScalars <= 420, got ${totalScalars}`);
 });
 
+test('extractDocumentAnchorBase keeps punctuation shells out of the topic and stops at the head', () => {
+  const topicOf = (segments, index) => extractDocumentAnchorBase(segments, index)?.topic ?? '';
+
+  // A narrative paragraph that opens with a standalone ellipsis is not a
+  // title, and the dialogue after it must not become one either -- not in
+  // the same segment and not from a later segment of the head.
+  assert.equal(topicOf(['……\n\n前情提要。', '「你终于来了。」她轻声说。', '他点了点头。'], 2), '');
+  assert.equal(topicOf(['...\n\n「谁？」', '他点头。'], 1), '');
+
+  // Rules, empty shells and template fields are formatting, not a title.
+  for (const head of ['---', '***', '[]', '【】', '{{title}}', '{name}', '%s', '%1$s', '<p>', '<!-- note -->']) {
+    assert.equal(topicOf([`${head}\n\n正文。`, '下一段。'], 1), '', head);
+  }
+
+  // A real heading or a real first line is still the topic, and a decorative
+  // shell heading does not hide the heading after it.
+  assert.equal(topicOf(['# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+  assert.equal(topicOf(['鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+  assert.equal(topicOf(['# ...\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+});
+
 test('WorkbenchController incrementally propagates document_anchor.established_renderings across blank, partial_tail, and untranslated_pairs flows without altering TM skip or empty-rendering payload shapes', async () => {
   const padA = '甲'.repeat(1_050);
   const padB = '乙'.repeat(1_050);

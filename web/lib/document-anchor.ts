@@ -420,13 +420,30 @@ function headingOf(line: string): string | null {
   return text || null;
 }
 
+// A topic is background for every later segment, so a line that carries no
+// word is not a title: a narrative paragraph that opens with a standalone
+// ellipsis, a rule, a bare marker or a template field would otherwise become
+// "the topic of the whole document" and stay there. Placeholders are removed
+// before the word test because a template token or tag is format, not text;
+// this is structural, never a word list. Mirrors Core
+// `document_anchor._TOPIC_PLACEHOLDER_RE` / `_has_title_word`.
+const TOPIC_PLACEHOLDER_RE = /\{\{?[^{}\n]{0,64}\}?\}|<[^<>\n]{0,96}>|%(?:\d+\$)?[-+#0-9.]*[diouxXeEfFgGcrs]/gu;
+
+function hasTitleWord(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text.replace(TOPIC_PLACEHOLDER_RE, ''));
+}
+
 function firstLineTitle(segment: string): string | null {
   for (const line of segment.split(/\r?\n/u)) {
+    if (!line.trim()) continue;
     let candidate = line.trim().replace(LIST_MARKER_RE, '');
     const heading = headingOf(candidate);
     if (heading !== null) candidate = heading;
     candidate = candidate.trim();
-    if (candidate) return candidate;
+    // Only the first non-blank line is a candidate. A narrative that opens
+    // with an ellipsis has no title line, and the dialogue after it is not
+    // one either, so a rejected head ends the search.
+    return candidate && hasTitleWord(candidate) ? candidate : null;
   }
   return null;
 }
@@ -493,19 +510,21 @@ export function extractDocumentAnchorBase(
     for (const line of segment.split(/\r?\n/u)) {
       const match = HEADING_RE.exec(line);
       if (match && match[1] === '#') {
-        rawTopic = match[2]!.trim();
+        const candidate = match[2]!.trim();
+        if (!hasTitleWord(candidate)) continue;
+        rawTopic = candidate;
         break;
       }
     }
     if (rawTopic) break;
   }
   if (!rawTopic && preceding.length > 0) {
+    // The head's first real line decides. When it is not a title there is
+    // none: a later line of a narrative is dialogue, not a document name.
     for (const segment of topicScan) {
-      const candidate = firstLineTitle(segment);
-      if (candidate) {
-        rawTopic = candidate;
-        break;
-      }
+      if (!segment.trim()) continue;
+      rawTopic = firstLineTitle(segment) ?? '';
+      break;
     }
   }
 
