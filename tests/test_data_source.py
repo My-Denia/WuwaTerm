@@ -405,8 +405,12 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
 def test_fetch_pinned_source_http_fails_closed(
     tiny_http_payloads, tmp_path, body, match, reason
 ):
+    attempts = 0
+
     def override(request):
+        nonlocal attempts
         if str(request.url).endswith("BinData/role/roleinfo.json"):
+            attempts += 1
             return httpx.Response(404) if body is None else httpx.Response(200, content=body)
         return None
 
@@ -424,6 +428,8 @@ def test_fetch_pinned_source_http_fails_closed(
     assert caught.value.reason == reason
     assert caught.value.resource == "BinData/role/roleinfo.json"
     assert caught.value.http_status == (404 if reason == "http_status" else None)
+    # HTTP status and data validation failures are never retried.
+    assert attempts == 1
     assert not dest.exists()
     assert not list(tmp_path.glob(".*.staging"))
 
@@ -459,8 +465,12 @@ def test_fetch_pinned_source_http_fails_closed(
 def test_fetch_pinned_source_http_classifies_transport_failures(
     tiny_http_payloads, tmp_path, failure, reason
 ):
+    attempts = 0
+
     def override(request):
+        nonlocal attempts
         if str(request.url).endswith("BinData/role/roleinfo.json"):
+            attempts += 1
             raise failure
         return None
 
@@ -477,6 +487,133 @@ def test_fetch_pinned_source_http_classifies_transport_failures(
         assert caught.value.resource is None
     else:
         assert caught.value.resource == "BinData/role/roleinfo.json"
+    # Only timeout and transfer interruption get exactly one retry; the
+    # final error keeps its original classification either way.
+    assert attempts == (2 if reason in ("timeout", "transfer_interrupted") else 1)
+
+
+@pytest.mark.parametrize("interruption", ["half_packet", "close_error"])
+def test_fetch_pinned_source_http_retries_one_interrupted_file(
+    tiny_http_payloads, tmp_path, interruption
+):
+    role_path = "BinData/role/roleinfo.json"
+    role_payload = tiny_http_payloads[role_path]
+    attempts: list[tuple[str, str | None]] = []
+    interrupted = False
+
+    class _BrokenStream(httpx.SyncByteStream):
+        def __iter__(self):
+            if interruption == "half_packet":
+                yield role_payload[: len(role_payload) // 2]
+                raise httpx.ReadError("connection reset mid-file")
+            yield role_payload
+
+        def close(self) -> None:
+            if interruption == "close_error":
+                # The body was written, but the response context did not exit
+                # normally, so this attempt must still count as failed.
+                raise httpx.CloseError("close failed after the body")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal interrupted
+        url = str(request.url)
+        rel = url.split(f"/{_HTTP_COMMIT}/", 1)[1]
+        attempts.append((rel, request.headers.get("accept-encoding")))
+        if rel == role_path and not interrupted:
+            interrupted = True
+            return httpx.Response(200, stream=_BrokenStream())
+        return httpx.Response(200, content=tiny_http_payloads[rel])
+
+    events: list[tuple[int, int, int]] = []
+    dest = tmp_path / "retried"
+    provenance = fetch_pinned_source_http(
+        dest,
+        commit=_HTTP_COMMIT,
+        max_concurrency=1,
+        transport=httpx.MockTransport(handler),
+        on_progress=lambda completed, total, nbytes: events.append(
+            (completed, total, nbytes)
+        ),
+    )
+    assert provenance.commit == _HTTP_COMMIT
+
+    # Only the interrupted file is requested twice; everything else once.
+    by_file: dict[str, list[str | None]] = {}
+    for rel, encoding in attempts:
+        by_file.setdefault(rel, []).append(encoding)
+    assert len(by_file[role_path]) == 2
+    assert all(
+        len(encodings) == 1
+        for rel, encodings in by_file.items()
+        if rel != role_path
+    )
+    # The retry asks for identity bytes on every hop; the first round keeps
+    # the client's compression defaults.
+    first_encoding, retry_encoding = by_file[role_path]
+    assert first_encoding is not None and "identity" not in first_encoding
+    assert retry_encoding == "identity"
+    for rel, encodings in by_file.items():
+        if rel != role_path:
+            assert encodings[0] is not None
+            assert "identity" not in encodings[0]
+
+    # The digest comes from the successful attempt, not the interrupted one.
+    metadata = json.loads((dest / HTTP_SOURCE_METADATA_FILENAME).read_text("utf-8"))
+    assert metadata["files"][role_path] == hashlib.sha256(role_payload).hexdigest()
+
+    # Retried bytes are not counted twice and a file completes only once.
+    expected_bytes = sum(len(data) for data in tiny_http_payloads.values())
+    assert events[-1] == (2, 2, expected_bytes)
+    assert max(completed for completed, _total, _nbytes in events) == 2
+    assert max(nbytes for _completed, _total, nbytes in events) == expected_bytes
+    for prev, curr in zip(events, events[1:], strict=False):
+        assert curr[0] >= prev[0]
+        assert curr[2] >= prev[2]
+
+
+def test_fetch_pinned_source_http_retry_delivers_cancellation(
+    tiny_http_payloads, tmp_path
+):
+    role_path = "BinData/role/roleinfo.json"
+    role_payload = tiny_http_payloads[role_path]
+    attempts = 0
+
+    class _HalfThenReset(httpx.SyncByteStream):
+        def __iter__(self):
+            yield role_payload[: len(role_payload) // 2]
+            raise httpx.ReadError("connection reset mid-file")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        url = str(request.url)
+        rel = url.split(f"/{_HTTP_COMMIT}/", 1)[1]
+        if rel == role_path:
+            attempts += 1
+            return httpx.Response(200, stream=_HalfThenReset())
+        return httpx.Response(200, content=tiny_http_payloads[rel])
+
+    events: list[tuple[int, int, int]] = []
+
+    def progress(completed: int, total: int, nbytes: int) -> None:
+        if events and nbytes and (completed, nbytes) == (
+            events[-1][0],
+            events[-1][2],
+        ):
+            raise RuntimeError("update cancelled")
+        events.append((completed, total, nbytes))
+
+    dest = tmp_path / "cancelled"
+    with pytest.raises(DataSourceError, match="update cancelled"):
+        fetch_pinned_source_http(
+            dest,
+            commit=_HTTP_COMMIT,
+            max_concurrency=1,
+            transport=httpx.MockTransport(handler),
+            on_progress=progress,
+        )
+    # Cancellation arrives before the retry request is made.
+    assert attempts == 1
+    assert not dest.exists()
 
 
 def test_describe_source_failure_renders_only_validated_fields():
