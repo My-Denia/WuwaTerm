@@ -144,6 +144,44 @@ def test_web_workspace_selects_only_the_web_contract():
     assert _selected(result) == {"native", "web"}
 
 
+def test_web_contract_data_still_selects_the_web_contract():
+    for path in ("web/contracts/backend-ref.txt", "web/contracts/windows-ref.txt"):
+        result = routing.route([path])
+        assert _selected(result) == {"native", "web"}, path
+
+
+def test_web_documentation_skips_the_web_contract():
+    for path in (
+        "web/README.md",
+        "web/docs/self-hosting.md",
+        "web/LICENSE",
+        "web/licenses/third-party.txt",
+    ):
+        result = routing.route([path])
+        assert result["web"] is False, path
+        assert "native" not in _selected(result), path
+        assert _selected(result) == {"docs"}, path
+
+
+def test_web_ci_files_select_no_core_job():
+    for path in sorted(routing.WEB_ROOT_FILES):
+        result = routing.route([path])
+        assert result["mode"] == "none", path
+        assert _selected(result) == set(), path
+        pushed = routing.route_push([path])
+        assert pushed["mode"] == "none", path
+        assert _selected(pushed) == set(), path
+
+
+def test_web_workspace_and_web_ci_files_push_together():
+    result = routing.route_push([
+        "web/app/page.tsx",
+        ".github/workflows/web.yml",
+    ])
+    assert result["mode"] == "changes"
+    assert _selected(result) == {"native", "web"}
+
+
 def test_pure_web_push_routes_like_a_pull_request():
     result = routing.route_push(["web/app/page.tsx", "web/package-lock.json"])
     assert result["mode"] == "changes"

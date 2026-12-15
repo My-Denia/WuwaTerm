@@ -43,6 +43,7 @@ FORBIDDEN_SEGMENTS = {
     ".deployments",
     "deploy",
     "tests",
+    "web",
     "textmap",
     "textmaps",
     "configdb",

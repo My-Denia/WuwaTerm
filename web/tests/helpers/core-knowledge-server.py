@@ -5,7 +5,9 @@ Starts Core's real FastAPI application on a loopback port using:
 - an in-process fake OpenAI-compatible httpx.MockTransport (zero live LLM calls, zero cost),
 - a real DeviceStore token with meta + translate scopes.
 
-Prints one JSON handshake line to stdout once listening:
+Writes one JSON handshake line to the inherited control pipe (fd 3) once
+listening; the caller reads it there because the payload carries the device
+token and stdout/stderr are captured as logs:
     {"base_url": "http://127.0.0.1:PORT/", "token": "wtd1...", "knowledge_db_path": "...", "knowledge_revision": "...", "terms_db_revision": "..."}
 
 Tests can unlink ``knowledge_db_path`` mid-run to exercise real post-cache KB degradation
@@ -30,6 +32,16 @@ from pathlib import Path
 import httpx
 
 BODY_BYTES = 65_536
+# The handshake carries the device token, so it goes to the private pipe the
+# caller passes as fd 3, never to stdout or stderr, which CI captures as logs.
+HANDSHAKE_FD = 3
+
+
+def write_handshake(payload: dict[str, object]) -> None:
+    """Write the one-line handshake to the inherited control pipe."""
+    data = (json.dumps(payload) + "\n").encode("utf-8")
+    while data:
+        data = data[os.write(HANDSHAKE_FD, data):]
 
 
 def load_checkout_package(name: str, source_root: Path) -> None:
@@ -237,17 +249,14 @@ def main() -> int:
         time.sleep(0.05)
     port = server.servers[0].sockets[0].getsockname()[1]
     kb_status = app.state.knowledge_runtime.status(app.state.term_service)
-    print(
-        json.dumps(
-            {
-                "base_url": f"http://127.0.0.1:{port}/",
-                "token": token,
-                "knowledge_db_path": str(kb_db),
-                "knowledge_revision": kb_status.knowledge_revision,
-                "terms_db_revision": terms_rev,
-            }
-        ),
-        flush=True,
+    write_handshake(
+        {
+            "base_url": f"http://127.0.0.1:{port}/",
+            "token": token,
+            "knowledge_db_path": str(kb_db),
+            "knowledge_revision": kb_status.knowledge_revision,
+            "terms_db_revision": terms_rev,
+        }
     )
 
     def stop(*_unused):

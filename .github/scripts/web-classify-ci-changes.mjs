@@ -98,7 +98,6 @@ const WEB_CI_FILES = new Set([
   '.github/scripts/install-playwright-chromium.sh',
   '.github/scripts/web-classify-ci-changes.mjs',
   '.github/workflows/web.yml',
-  '.github/workflows/web-codeql.yml',
   '.github/workflows/web-dependency-audit.yml',
 ]);
 

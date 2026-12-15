@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Route a pull request's changed paths to the CI jobs they need.
 
-``push`` and ``workflow_dispatch`` runs keep the full job set: they are what
-the release receipt binds, and ``scripts/verify_ci_source.py`` requires every
-selected job there. Only ``pull_request`` is routed, and the routing is
-deliberately fail-wide:
+``workflow_dispatch`` and any push that reaches outside the Web workspace keep
+the full job set: they are what the release receipt binds, and
+``scripts/verify_ci_source.py`` requires every selected job there. Pull
+requests and Web-only pushes are routed, and the routing is deliberately
+fail-wide:
 
 * a path this table does not recognise selects every job;
 * the public API surface (``src/wuwaterm_api``, ``docs/api/openapi.json``) and
@@ -13,9 +14,12 @@ deliberately fail-wide:
 * a consumer pin selects its own contract plus the product-metadata gate, so a
   pin that drifts from ``contracts/products.json`` or
   ``contracts/ci-source-epochs.json`` is caught on the pull request;
-* a path in the Web workspace (``web/``) selects the Web contract job; a push
-  to the default branch keeps the full set unless every changed path is in
-  that workspace, because a Core change is what the release receipt binds;
+* a path in the Web workspace (``web/``) selects the Web contract job, except
+  Web documentation and the Web CI files that live at the repository root:
+  the Web workflow covers those itself, so they select no Core job; a push
+  to the default branch keeps the full set unless every changed path is one
+  of those Web paths, because a Core change is what the release receipt
+  binds;
 * an empty path list selects every job.
 
 The table lives here, in one place, and ``tests/test_ci_change_routing.py``
@@ -59,6 +63,22 @@ CONTRACT_PINS = {
     "contracts/telegram-ref.txt": "telegram",
 }
 WEB_PREFIX = "web/"
+# Web CI files that live at the repository root after the merge. The Web
+# workflow classifies them itself (web-classify-ci-changes.mjs), so a change to
+# one of them selects no Core job on a pull request or a Web-only push.
+WEB_ROOT_FILES = frozenset((
+    ".github/actions/setup-node-env/action.yml",
+    ".github/scripts/install-playwright-chromium.sh",
+    ".github/scripts/web-classify-ci-changes.mjs",
+    ".github/workflows/web.yml",
+    ".github/workflows/web-dependency-audit.yml",
+))
+# Web files that are documentation: the Web workflow runs no job for them and
+# Core keeps only its cheap docs gate instead of the Web contract.
+WEB_DOCS_FILES = frozenset(("web/LICENSE",))
+WEB_DOCS_PREFIXES = ("web/licenses/",)
+# Web contract data (pins, fixtures, specification) is not documentation.
+WEB_CONTRACT_PREFIX = "web/contracts/"
 CONTRACT_TESTS = {
     "tests/test_meta_site_contract.py": "web",
     "tests/test_windows_contract.py": "windows",
@@ -112,11 +132,23 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
         return "docs", frozenset()
     if path in METADATA_FILES:
         return "metadata", frozenset()
+    if path in WEB_ROOT_FILES:
+        # The Web workflow owns these files; it runs every Web job for them.
+        # Selecting no Core job keeps a Web CI edit out of the Core suite.
+        return "jobs", frozenset()
     if path.startswith(WEB_PREFIX):
         # The merged Web workspace. Its own workflow runs the frontend, build
         # and browser suites; Core still runs the Web contract, because that
         # is the API surface the workbench consumes. A normal Web change must
         # never select the Core suite, the lock job or the package build.
+        if path.startswith(WEB_CONTRACT_PREFIX):
+            return "jobs", frozenset(("web",))
+        if (
+            path.endswith(".md")
+            or path in WEB_DOCS_FILES
+            or path.startswith(WEB_DOCS_PREFIXES)
+        ):
+            return "docs", frozenset()
         return "jobs", frozenset(("web",))
     if path in CONTRACT_PINS:
         return "jobs", frozenset((CONTRACT_PINS[path], "metadata"))
@@ -187,8 +219,10 @@ def route(paths: list[str]) -> dict[str, object]:
             mode = "docs-and-metadata"
         elif docs:
             mode = "docs"
-        else:
+        elif metadata:
             mode = "metadata"
+        else:
+            mode = "none"
         return {"mode": mode, **flags}
     if selected & NATIVE_CONSUMERS:
         selected.add("native")
@@ -202,14 +236,20 @@ def route(paths: list[str]) -> dict[str, object]:
     return {"mode": "changes", **{flag: flag in selected for flag in JOB_FLAGS}}
 
 
+def _web_path(path: str) -> bool:
+    """Whether ``path`` belongs to the Web workspace or its root CI files."""
+    return path.startswith(WEB_PREFIX) or path in WEB_ROOT_FILES
+
+
 def route_push(paths: list[str]) -> dict[str, object]:
     """Resolve a push to the default branch to its job flags.
 
-    Only a push whose every changed path is in the Web workspace is routed
-    like a pull request. Anything else is a Core change, and the full set is
-    what the release receipt binds; an empty or unreadable diff keeps it too.
+    Only a push whose every changed path belongs to the Web workspace or its
+    root CI files is routed like a pull request. Anything else is a Core
+    change, and the full set is what the release receipt binds; an empty or
+    unreadable diff keeps it too.
     """
-    if not paths or any(not path.startswith(WEB_PREFIX) for path in paths):
+    if not paths or any(not _web_path(path) for path in paths):
         return _full()
     return route(paths)
 

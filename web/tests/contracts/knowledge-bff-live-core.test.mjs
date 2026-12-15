@@ -45,22 +45,25 @@ function corePython() {
 }
 
 function startCoreServer() {
-  const running = spawn(corePython(), ['-B', helper, backendRoot], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // The handshake carries the device token, so the helper writes it to the
+  // private fd 3 pipe; stdout and stderr stay logs.
+  const running = spawn(corePython(), ['-B', helper, backendRoot], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] });
   let first = '';
   let errors = '';
   running.stderr.setEncoding('utf8');
   running.stderr.on('data', chunk => { errors = (errors + chunk).slice(-8_000); });
+  const control = running.stdio[3];
   const handshake = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Core knowledge server did not start in 120s\n${errors}`)), 120_000);
-    running.stdout.setEncoding('utf8');
-    running.stdout.on('data', chunk => {
+    control.setEncoding('utf8');
+    control.on('data', chunk => {
       if (first.includes('\n')) return;
       first += chunk;
       const end = first.indexOf('\n');
       if (end === -1) return;
       clearTimeout(timer);
       try { resolve(JSON.parse(first.slice(0, end))); }
-      catch (err) { reject(new Error(`Invalid handshake: ${err.message}\n${first}`)); }
+      catch (err) { reject(new Error(`Invalid handshake: ${err.message}`)); }
     });
     running.on('error', err => { clearTimeout(timer); reject(err); });
     running.on('exit', code => { clearTimeout(timer); reject(new Error(`Core knowledge server exited with ${code}\n${errors}`)); });

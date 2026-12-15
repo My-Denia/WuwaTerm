@@ -96,12 +96,16 @@ function assertSafeHeaders(response) {
   assert.equal(response.headers.get('set-cookie'), null);
 }
 
+// Every value a response must never reflect: the device token, the configured
+// upstream URL and host, and the auth header name. One list keeps the checks
+// together as the environment grows.
+const CANARY_VALUES = Object.freeze([TOKEN, BASE_URL, ALLOWED_HOST, 'Authorization']);
+
 function assertNoCanary(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
-  assert.equal(text.includes(TOKEN), false);
-  assert.equal(text.includes(BASE_URL), false);
-  assert.equal(text.includes(ALLOWED_HOST), false);
-  assert.equal(text.includes('Authorization'), false);
+  for (const canary of CANARY_VALUES) {
+    assert.equal(text.includes(canary), false, 'response reflected a canary value');
+  }
 }
 
 async function assertUnavailable(response, status, reason) {

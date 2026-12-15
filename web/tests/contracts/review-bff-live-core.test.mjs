@@ -69,19 +69,22 @@ function corePython() {
   );
 }
 
-/** Start the pinned Core's API and resolve with the handshake line it prints once it listens. */
+/** Start the pinned Core's API and resolve with the handshake line it writes to fd 3 once it listens. */
 function startCoreServer() {
-  const running = spawn(corePython(), ['-B', helper, backendRoot], { stdio: ['ignore', 'pipe', 'pipe'] });
+  // The handshake carries the device token, so the helper writes it to the
+  // private fd 3 pipe; stdout and stderr stay logs.
+  const running = spawn(corePython(), ['-B', helper, backendRoot], { stdio: ['ignore', 'ignore', 'pipe', 'pipe'] });
   let first = '';
   let errors = '';
   running.stderr.setEncoding('utf8');
   running.stderr.on('data', (chunk) => { errors = (errors + chunk).slice(-8_000); });
+  const control = running.stdio[3];
   const handshake = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(`The Core review server did not start in 120s\n${errors}`));
     }, 120_000);
-    running.stdout.setEncoding('utf8');
-    running.stdout.on('data', (chunk) => {
+    control.setEncoding('utf8');
+    control.on('data', (chunk) => {
       if (first.includes('\n')) return;
       first += chunk;
       const end = first.indexOf('\n');
@@ -90,7 +93,7 @@ function startCoreServer() {
       try {
         resolve(JSON.parse(first.slice(0, end)));
       } catch (error) {
-        reject(new Error(`The Core review server printed no handshake: ${error.message}\n${first}`));
+        reject(new Error(`The Core review server wrote no valid handshake: ${error.message}`));
       }
     });
     running.on('error', (error) => { clearTimeout(timer); reject(error); });

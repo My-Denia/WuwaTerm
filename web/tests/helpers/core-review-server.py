@@ -11,13 +11,16 @@ Run it from the Web checkout with the pinned backend:
 
     python tests/helpers/core-review-server.py /path/to/backend
 
-One JSON line goes to standard output once the socket accepts connections:
+One JSON line goes to the inherited control pipe (fd 3) once the socket
+accepts connections:
 
     {"base_url": "http://127.0.0.1:PORT/", "token": "wtd1...."}
 
 The token is issued by the Core's real device store, so the BFF authenticates
-exactly as it does against a deployment. Everything else, including tracebacks,
-goes to standard error. The process serves until it is terminated.
+exactly as it does against a deployment. The pipe is used instead of standard
+output because standard output and standard error are captured as logs, and a
+device token must not be written to a log. Everything else, including
+tracebacks, goes to standard error. The process serves until it is terminated.
 
 ``WUWATERM_API_MAX_BODY_BYTES`` is not consulted: the application is built with
 the 64 KiB production ceiling explicitly, which is the size this contract needs.
@@ -31,6 +34,7 @@ with them, distribution metadata such as ``service_version``).
 import importlib.machinery
 import importlib.util
 import json
+import os
 import shutil
 import signal
 import sys
@@ -40,6 +44,16 @@ import time
 from pathlib import Path
 
 REVIEW_BODY_BYTES = 65_536
+# The handshake carries the device token, so it goes to the private pipe the
+# caller passes as fd 3, never to stdout or stderr, which CI captures as logs.
+HANDSHAKE_FD = 3
+
+
+def write_handshake(payload: dict[str, object]) -> None:
+    """Write the one-line handshake to the inherited control pipe."""
+    data = (json.dumps(payload) + "\n").encode("utf-8")
+    while data:
+        data = data[os.write(HANDSHAKE_FD, data):]
 
 
 def load_conftest(root: Path):
@@ -152,10 +166,7 @@ def main() -> int:
             return 1
         time.sleep(0.05)
     port = server.servers[0].sockets[0].getsockname()[1]
-    print(
-        json.dumps({"base_url": f"http://127.0.0.1:{port}/", "token": token}),
-        flush=True,
-    )
+    write_handshake({"base_url": f"http://127.0.0.1:{port}/", "token": token})
 
     # Serve until the caller terminates this process, then remove the synthetic
     # dictionary and device store rather than leaving them in the temp directory.

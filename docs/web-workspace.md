@@ -1,9 +1,9 @@
 # Web workspace
 
-The Web workbench source is developed in this repository under `web/`. Its
-releases, tags and historical assets still live in the old repository, and this
-document records where the imported tree came from and what the integration
-changed locally.
+Until the release switch, `My-Denia/WuwaTerm-Web` remains the only Web source
+writer and release host; this repository mirrors its tree under `web/` so the
+pair can run in one CI. This document records where the imported tree came from
+and what the integration changed locally.
 
 ## Import record
 
@@ -46,25 +46,38 @@ them:
 
 - `web/.github/` is removed. The effective Web workflows, the composite Node
   action, the change classifier and the Playwright installer now live in the
-  root `.github/` (`web.yml`, `web-codeql.yml`,
+  root `.github/` (`web.yml`,
   `web-dependency-audit.yml`, `actions/setup-node-env`,
   `scripts/web-classify-ci-changes.mjs`,
   `scripts/install-playwright-chromium.sh`), because GitHub only runs
-  workflows from the repository root. The self-host release workflows stay in
-  the old repository until the release slice moves them.
+  workflows from the repository root. The CodeQL advanced configuration is not
+  among them: the repository's CodeQL default setup already analyzes the
+  JavaScript/TypeScript, Actions, Python and Rust trees, and an advanced
+  configuration cannot upload alongside it. The self-host release workflows
+  stay in the old repository until the release slice moves them.
 - `web/tests/ci-workflow.test.mjs` reads the root workflow and classifier
   paths, and asserts the monorepo routing (a Core-only change runs no Web job).
 - Web jobs run with `working-directory: web`; the composite action caches on
   `web/package-lock.json`; artifacts upload and download under `web/`.
+- Core CI's `API to Web contract` runs the same-commit `web/` contract only when
+  the checked-out source carries `web/package.json`, so a `workflow_dispatch` of
+  a historical commit without the workspace keeps the original contract. That
+  run reads the Web workspace's own `web/contracts/windows-ref.txt`; it reuses
+  the released Windows checkout and interpreter when the two pins agree, and
+  checks out (and, when the Windows-pinned Core commit differs, builds an
+  interpreter for) the same-commit pin when they do not.
 
 ## CI routing
 
 The Web workflow classifies repository-root paths. A path under `web/` is a
 Web change, a path outside it is another component's change and runs no Web
 job, and an unknown path inside `web/` or an unreadable diff runs everything.
-Core CI does the mirror: `web/**` selects the Web contract only, and a push to
-`main` keeps the full Core set unless every changed path is in `web/`. The
-release receipt still binds only a full Core run.
+Core CI does the mirror: `web/**` selects the Web contract, except Web
+documentation (Markdown, `LICENSE`, `licenses/`), which keeps only the cheap
+docs gate, and the Web CI files that live at the repository root, which select
+no Core job because the Web workflow covers them. A push to `main` keeps the
+full Core set unless every changed path is one of those Web paths. The release
+receipt still binds only a full Core run.
 
 ## Release boundary
 
