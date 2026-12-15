@@ -5,6 +5,13 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- `deploy/setup.sh` routes the Web install by version: releases up to 0.17.x
+  are `v*` tags in `My-Denia/WuwaTerm-Web`, and 0.18.0 or later are `web-v*`
+  tags in this repository, with both spellings selecting the same release. An
+  explicit tag downloads directly; `latest` reads bounded pages of this
+  repository's releases API and picks the highest stable `web-vX.Y.Z` only
+  when a download happens. `--web-package` and a reused installation make no
+  request. The recorded default pin stays Web `v0.17.0`.
 - The standalone Core can install, verify and select static Web workbench
   builds from the repository's `web-v*` release line (`wuwaterm-core web
   status|check|update|select|restore`). A start stays offline, validates the

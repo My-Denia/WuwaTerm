@@ -113,12 +113,12 @@ history and are not deleted.
 
 ## Source switch and release host
 
-`web/` is the source for future Web development, but the release host has not
-moved: `My-Denia/WuwaTerm-Web` still serves the installer's 0.17.0-era links
-and emergency releases, and `deploy/setup.sh` keeps reading its `latest` plus
-product tags such as `v0.17.0`. `contracts/web-ref.txt` still pins the
-released Web commit. The installer cannot see a `web-v*` release through
-`latest`, so switching it to this repository is a separate change; this
-release line does not stop, replace or edit the old repository's releases. A
-version in `web/package.json` is not a release; only the two runs above
-publish one.
+`web/` is the source for future Web development, but the release host for the
+0.17.0-era line has not moved: `My-Denia/WuwaTerm-Web` still serves those
+links and emergency releases, and the installer's recorded default pin is
+still its `v0.17.0` tag. `deploy/setup.sh` routes by version: up to 0.17.x it
+reads `v*` tags from that repository, and from 0.18.0 it reads `web-v*` tags
+here; `latest` resolves the newest stable `web-v*` release at download time.
+`contracts/web-ref.txt` still pins the released Web commit. This release line
+does not stop, replace or edit the old repository's releases. A version in
+`web/package.json` is not a release; only the two runs above publish one.
