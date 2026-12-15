@@ -7,7 +7,7 @@ design and audit records are in Chinese.
 
 ## Using WuwaTerm
 
-- [Public Beta Site](sites.md): links to the independent Web repository, product
+- [Public Beta Site](sites.md): links to the Web workbench source, product
   guide, privacy boundary, cross-repository contracts and deployment receipts.
 - [Windows client](https://github.com/My-Denia/WuwaTerm-Windows): the independent desktop app, release, build and support guide.
 - [Telegram Behavior](telegram-behavior.md): commands, direction flags, group
@@ -52,6 +52,10 @@ design and audit records are in Chinese.
   retired H3, usability, p2, q7/q8 and structure-measurement harnesses.
 - [Release Checklist](release-checklist.md): what a release carries and how a
   draft is built, read back and published.
+- [Web workspace](web-workspace.md): where the Web source lives, its import
+  record, local integration deltas and CI routing.
+- [Web product releases](web-release.md): the candidate and publish runs for
+  `web-v*` releases, their assets and installer compatibility.
 - [Changelog](../CHANGELOG.md): notable changes by release, including what is
   on `main` but unreleased.
 - [Support](../SUPPORT.md) and [Security](../SECURITY.md): where to ask, what to
