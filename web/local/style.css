@@ -10,3 +10,21 @@
 .local-core [role=alert] { color:var(--danger); }
 .local-core details { margin-left:auto; }
 .local-core details[open],.local-core > p { flex-basis:100%; }
+
+.editor-pane .local-quick-actions { height:auto; min-height:40px; flex-wrap:wrap; gap:6px 10px; }
+.local-quick-actions label { margin-right:auto; }
+.editor-pane .label-row.local-quick-actions button[type=submit] { min-height:40px; padding:8px 14px; }
+.local-reference-notice { margin:0 0 8px; color:var(--accent); font-size:12px; }
+.local-memory-preview { margin:12px 0 0; padding:10px; border-radius:8px; background:var(--raised); }
+.local-memory-preview dt { color:var(--muted); font-size:12px; font-weight:600; }
+.local-memory-preview dd { margin:4px 0 0; max-height:10em; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.6; }
+.local-memory-preview dd + dt { margin-top:10px; }
+
+@media (min-width:1041px) {
+  .document-workspace[data-mode="quick"] .workspace-side {
+    position:sticky;
+    top:12px;
+    max-height:calc(100dvh - 24px);
+    overflow-y:auto;
+  }
+}
