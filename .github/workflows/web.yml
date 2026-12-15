@@ -6,8 +6,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: '0 6 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,7 +21,6 @@ jobs:
     # component's change and enables none. On pull requests the classifier is
     # read from the base commit, so a pull request cannot weaken its own
     # routing.
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -80,7 +77,7 @@ jobs:
     # workbench smoke download these artifacts instead of rebuilding, and the
     # self-host build runs in its own job so its output can never reach dist/
     # here.
-    if: github.event_name != 'schedule' && needs.changes.outputs.public == 'true'
+    if: needs.changes.outputs.public == 'true'
     needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -108,7 +105,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   checks:
-    if: github.event_name != 'schedule' && needs.changes.outputs.checks == 'true' && needs.build-public.result == 'success'
+    if: needs.changes.outputs.checks == 'true' && needs.build-public.result == 'success'
     needs: [changes, build-public]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -135,7 +132,7 @@ jobs:
     # proves the self-host output stayed in .next-selfhost/ (no dist/ or
     # .next/ appeared) and leaked no server-only environment name into
     # the client assets.
-    if: github.event_name != 'schedule' && needs.changes.outputs.selfhost == 'true'
+    if: needs.changes.outputs.selfhost == 'true'
     needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -154,7 +151,7 @@ jobs:
           TASK_STATE_ROOT: ${{ runner.temp }}
       - run: npm run typecheck
   browser:
-    if: github.event_name != 'schedule' && needs.changes.outputs.browser == 'true' && needs.build-public.result == 'success'
+    if: needs.changes.outputs.browser == 'true' && needs.build-public.result == 'success'
     needs: [changes, build-public]
     runs-on: ubuntu-latest
     # The install step below bounds each of its three attempts at 3 min and its
@@ -240,7 +237,7 @@ jobs:
     # The compatibility direction: this Web workspace against the released
     # Core pin and the Windows pin. The same-commit direction runs in Core CI's
     # "API to Web contract" job, where the repository root is the backend.
-    if: github.event_name != 'schedule' && needs.changes.outputs.contract == 'true'
+    if: needs.changes.outputs.contract == 'true'
     needs: [changes]
     runs-on: ubuntu-latest
     steps:
@@ -390,7 +387,7 @@ jobs:
         env:
           WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
   web:
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() }}
     needs: [changes, build-public, checks, selfhost, browser, contract]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -437,13 +434,10 @@ jobs:
           require selfhost "$SELFHOST_REQUIRED" "$SELFHOST_RESULT"
           require contract "$CONTRACT_REQUIRED" "$CONTRACT_RESULT"
   audit:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'dependabot/'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-node-env
-      - run: npm audit --json
+    # A manual Web CI run includes the advisory check by reusing the workflow
+    # that the weekly schedule and Dependabot pull requests run, so there is
+    # one npm audit implementation. Dependency pull requests and main pushes
+    # get it from that workflow's own path filters; other Dependabot updates
+    # (uv.lock, GitHub Actions) must not run an npm audit at all.
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/web-dependency-audit.yml

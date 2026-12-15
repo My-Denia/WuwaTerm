@@ -52,7 +52,7 @@ test('Web CI browser shards match --shard denominator and produce unique artifac
 test('Web CI aggregator job web gates all parallel web sub-jobs', () => {
   const jobs = parseJobs(ciSource);
   assert.ok(jobs.web, 'aggregator web job must exist');
-  assert.match(jobs.web, /^\s+if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*github\.event_name != 'schedule'\s*\}\}/m);
+  assert.match(jobs.web, /^\s+if:\s*\$\{\{\s*!cancelled\(\)\s*\}\}/m);
 
   const expectedSubJobs = Object.keys(jobs).filter(name => !['web', 'audit'].includes(name));
   assert.ok(expectedSubJobs.length > 0, 'expected at least one web sub-job');
