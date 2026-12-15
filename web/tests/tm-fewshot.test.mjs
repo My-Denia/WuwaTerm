@@ -983,3 +983,74 @@ test('WorkbenchController trims memory_references before the explicit user gloss
     ctrl.dispose();
   }
 });
+
+test('WorkbenchController quick auto direction matches Core script-ratio for mixed English with Han terms', async () => {
+  const source = 'The boss 今汐 hits hard.';
+  const posted = [];
+  const termbase = [
+    termbaseEntry('tb-zh', 'boss', '首领', { direction: 'zh' }),
+    termbaseEntry('tb-en', '今汐', 'Jinhsi custom', { direction: 'en' }),
+  ];
+  const tmEntries = [
+    tmEntry({ direction: 'zh', source_text: source, target_text: '首领今汐打人很痛。' }),
+    tmEntry({ direction: 'en', source_text: source, target_text: 'Boss Jinhsi hits hard.' }),
+  ];
+  const ctrl = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_USER_MEMORY_CONTEXT],
+    initialMode: 'quick',
+    getTmEntries: () => tmEntries,
+    getTermbaseEntries: () => termbase,
+    post: async (_path, body) => {
+      posted.push(body);
+      const direction = body.to === 'en' ? 'en' : 'zh';
+      const reply = {
+        kind: 'llm',
+        text: direction === 'zh' ? '首领今汐打人很痛。' : 'Boss Jinhsi hits hard.',
+        direction,
+        dictionary_miss: false,
+        request_id: `req-${posted.length}`,
+      };
+      return { response: json(reply), value: reply };
+    },
+  });
+  try {
+    // 1. Default unauthorized state sends zero personal glossary/TM references and omits `to`.
+    ctrl.edit({ source, target: '', direction: 'en', alignments: null });
+    assert.equal(ctrl.getSnapshot().autoDirection, true);
+    await ctrl.translateInReview();
+    assert.equal(posted.length, 1);
+    assert.equal(Object.hasOwn(posted[0], 'to'), false);
+    assert.equal(posted[0].context?.user_glossary_references, undefined);
+    assert.equal(posted[0].context?.memory_references, undefined);
+
+    // 2. Authorized auto direction infers `zh` even when draft.direction starts as `en`,
+    //    omitting `to` while attaching only `zh` glossary and TM references.
+    ctrl.edit({ source, target: '', direction: 'en', alignments: null });
+    ctrl.setSendUserMemoryReferences(true);
+    await ctrl.translateInReview();
+    assert.equal(posted.length, 2);
+    assert.equal(Object.hasOwn(posted[1], 'to'), false);
+    assert.deepEqual(posted[1].context.user_glossary_references, [
+      { id: 'tb-zh', source: 'boss', target: '首领', direction: 'zh', kind: 'preferred_term', note: '' },
+    ]);
+    assert.deepEqual(posted[1].context.memory_references, [
+      { source, target: '首领今汐打人很痛。', match_kind: 'normalized' },
+    ]);
+    assert.equal(validTranslationContext(posted[1].context), true);
+
+    // 3. Explicit manual direction overrides auto inference and sends `to: 'en'` with `en` references.
+    ctrl.setQuickDirection('en');
+    await ctrl.translateInReview();
+    assert.equal(posted.length, 3);
+    assert.equal(posted[2].to, 'en');
+    assert.deepEqual(posted[2].context.user_glossary_references, [
+      { id: 'tb-en', source: '今汐', target: 'Jinhsi custom', direction: 'en', kind: 'preferred_term', note: '' },
+    ]);
+    assert.deepEqual(posted[2].context.memory_references, [
+      { source, target: 'Boss Jinhsi hits hard.', match_kind: 'normalized' },
+    ]);
+    assert.equal(validTranslationContext(posted[2].context), true);
+  } finally {
+    ctrl.dispose();
+  }
+});
