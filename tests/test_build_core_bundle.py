@@ -65,6 +65,150 @@ def _pack(tmp_path: Path, platform: str = "linux-x64") -> Path:
     return output / f"wuwaterm-core-{VERSION}-{platform}{suffix}"
 
 
+def _web(tmp_path: Path, *, index: bool = True) -> Path:
+    root = tmp_path / "web"
+    (root / "assets").mkdir(parents=True, exist_ok=True)
+    (root / "wasm").mkdir(exist_ok=True)
+    if index:
+        (root / "index.html").write_text("<!doctype html><div id=\"root\"></div>\n")
+    (root / "assets" / "app.js").write_text("console.log('workbench')\n")
+    (root / "wasm" / "wuwaterm_text_kernel_wasm.wasm").write_bytes(b"wasm")
+    return root
+
+
+def _pack_pair(tmp_path: Path, platform: str = "linux-x64") -> tuple[Path, Path]:
+    root = _bundle(tmp_path, platform)
+    output = tmp_path / "out"
+    assert (
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(output),
+                "--platform",
+                platform,
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path)),
+            ]
+        )
+        == 0
+    )
+    return (
+        output / bundler.archive_name(VERSION, platform),
+        output / bundler.archive_name(VERSION, platform, workbench=True),
+    )
+
+
+def _archive_names(archive: Path) -> set[str]:
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as handle:
+            return set(handle.namelist())
+    with tarfile.open(archive, "r:gz") as handle:
+        return set(handle.getnames())
+
+
+@pytest.mark.parametrize("platform", ["linux-x64", "windows-x64"])
+def test_workbench_packing_shares_the_program_and_keeps_the_freeze_clean(
+    tmp_path: Path, platform: str
+) -> None:
+    core, workbench = _pack_pair(tmp_path, platform)
+    assert bundler.verify_archive(core) == []
+    assert bundler.verify_archive(workbench) == []
+    core_names = _archive_names(core)
+    workbench_names = _archive_names(workbench)
+    # One frozen directory: the lightweight archive is exactly the program,
+    # the workbench archive adds the Web build, and neither was copied into
+    # the other's source tree.
+    assert core_names <= workbench_names
+    assert not any(name.startswith("wuwaterm-core/web/") for name in core_names)
+    assert "wuwaterm-core/web/index.html" in workbench_names
+    assert "wuwaterm-core/web/wasm/wuwaterm_text_kernel_wasm.wasm" in workbench_names
+    assert not (tmp_path / "bundle" / "web").exists()
+    first = (
+        hashlib.sha256(core.read_bytes()).hexdigest(),
+        hashlib.sha256(workbench.read_bytes()).hexdigest(),
+    )
+    second_core, second_workbench = _pack_pair(tmp_path, platform)
+    assert (
+        hashlib.sha256(second_core.read_bytes()).hexdigest(),
+        hashlib.sha256(second_workbench.read_bytes()).hexdigest(),
+    ) == first
+
+
+def test_packing_refuses_a_web_dir_without_index(tmp_path: Path) -> None:
+    root = _bundle(tmp_path)
+    with pytest.raises(SystemExit):
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux-x64",
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path, index=False)),
+            ]
+        )
+
+
+def test_packing_refuses_two_web_trees(tmp_path: Path) -> None:
+    root = _bundle(tmp_path)
+    (root / "web").mkdir()
+    (root / "web" / "index.html").write_text("already here")
+    with pytest.raises(SystemExit):
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux-x64",
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path)),
+            ]
+        )
+
+
+def test_verify_rejects_a_workbench_archive_without_the_page(tmp_path: Path) -> None:
+    archive = tmp_path / f"wuwaterm-workbench-{VERSION}-linux-x64.tar.gz"
+    _tar(
+        archive,
+        {
+            "wuwaterm-core/core-manifest.json": _manifest(),
+            "wuwaterm-core/wuwaterm-core": b"entry",
+        },
+    )
+    assert any("no web/index.html" in p for p in bundler.verify_archive(archive))
+
+
+def test_verify_rejects_web_assets_in_the_lightweight_archive(tmp_path: Path) -> None:
+    archive = tmp_path / f"wuwaterm-core-{VERSION}-linux-x64.tar.gz"
+    _tar(
+        archive,
+        {
+            "wuwaterm-core/core-manifest.json": _manifest(),
+            "wuwaterm-core/wuwaterm-core": b"entry",
+            "wuwaterm-core/web/index.html": b"page",
+        },
+    )
+    assert any("carries Web assets" in p for p in bundler.verify_archive(archive))
+
+
 def _tar(
     path: Path, entries: dict[str, bytes], modes: dict[str, int] | None = None
 ) -> None:

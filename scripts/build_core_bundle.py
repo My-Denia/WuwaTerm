@@ -11,14 +11,23 @@ binary reports - then packs the directory into the release archive
 fixed timestamps, so the same bundle always hashes to the same archive. A
 ``.sha256`` sidecar is written beside the archive.
 
+With ``--web-dir`` the same frozen program is also packed as the full
+workbench package (``wuwaterm-workbench-<version>-<platform>``), whose
+``wuwaterm-core/`` root additionally carries the WuwaTerm-Web static build
+under ``web/``. The Web files are read from their own tree and never copied
+into the frozen directory, so the lightweight archive stays exactly what it
+was. The two archives share one ``core-manifest.json`` and one program.
+
 ``--verify`` re-reads an archive and refuses one whose members, manifest or
-checksum sidecar do not match what was written.
+checksum sidecar do not match what was written. A workbench archive must
+carry ``web/index.html``; a lightweight one must not carry Web files.
 
 Usage:
     python scripts/build_core_bundle.py --bundle-dir dist/wuwaterm-core \
         --output-dir dist-core --platform linux-x64 --version 0.29.0 \
-        --source-commit <40-hex>
+        --source-commit <40-hex> [--web-dir web/dist-local]
     python scripts/build_core_bundle.py --verify dist-core/wuwaterm-core-0.29.0-linux-x64.tar.gz
+    python scripts/build_core_bundle.py --verify dist-core/wuwaterm-workbench-0.29.0-linux-x64.tar.gz
 """
 
 from __future__ import annotations
@@ -39,6 +48,12 @@ from typing import Any
 FORMAT = "wuwaterm-core-bundle-v1"
 MANIFEST_NAME = "core-manifest.json"
 ARCHIVE_ROOT = "wuwaterm-core"
+# The Web build's position inside the archive root. Core never copies it in:
+# the workbench archive is packed from two trees.
+WEB_ROOT = "web"
+WEB_ENTRYPOINT = "index.html"
+CORE_ARCHIVE_PREFIX = "wuwaterm-core-"
+WORKBENCH_ARCHIVE_PREFIX = "wuwaterm-workbench-"
 PLATFORMS: dict[str, dict[str, str]] = {
     "windows-x64": {"suffix": ".zip", "entrypoint": "wuwaterm-core.exe"},
     "linux-x64": {"suffix": ".tar.gz", "entrypoint": "wuwaterm-core"},
@@ -95,7 +110,12 @@ def core_manifest(version: str, source_commit: str, platform: str) -> dict[str, 
     }
 
 
-def _members(bundle: Path) -> list[tuple[str, Path]]:
+def archive_name(version: str, platform: str, *, workbench: bool = False) -> str:
+    prefix = WORKBENCH_ARCHIVE_PREFIX if workbench else CORE_ARCHIVE_PREFIX
+    return f"{prefix}{version}-{platform}{PLATFORMS[platform]['suffix']}"
+
+
+def _bundle_members(bundle: Path) -> list[tuple[str, Path]]:
     files = [path for path in bundle.rglob("*") if path.is_file()]
     if not files:
         raise SystemExit(f"build_core_bundle: {bundle} contains no files")
@@ -104,9 +124,50 @@ def _members(bundle: Path) -> list[tuple[str, Path]]:
     )
 
 
-def _zip_archive(bundle: Path, archive: Path) -> None:
+def _web_members(web_dir: Path) -> list[tuple[str, Path]]:
+    """The Web build's files, placed under ``web/`` inside the archive root."""
+    if not (web_dir / WEB_ENTRYPOINT).is_file():
+        raise SystemExit(
+            f"build_core_bundle: {web_dir} has no {WEB_ENTRYPOINT}; "
+            "not a WuwaTerm-Web static build"
+        )
+    return sorted(
+        (f"{WEB_ROOT}/{path.relative_to(web_dir).as_posix()}", path)
+        for path in web_dir.rglob("*")
+        if path.is_file()
+    )
+
+
+def _workbench_members(bundle: Path, web_dir: Path) -> list[tuple[str, Path]]:
+    """The frozen program plus the Web build, without touching either tree.
+
+    Packing from two trees is what keeps one freeze clean: copying the Web
+    files into ``bundle`` first would leave them in the lightweight archive
+    too, and a second freeze would then be needed to get them out again.
+    """
+    members = _bundle_members(bundle)
+    clash = [
+        name
+        for name, _ in members
+        if name == WEB_ROOT or name.startswith(f"{WEB_ROOT}/")
+    ]
+    if clash:
+        raise SystemExit(
+            f"build_core_bundle: {bundle} already carries {WEB_ROOT}/ "
+            f"({clash[0]}); refusing to merge two Web trees"
+        )
+    merged = members + _web_members(web_dir)
+    names = [name for name, _ in merged]
+    if len(names) != len(set(names)):
+        raise SystemExit(
+            f"build_core_bundle: duplicate members in {bundle} + {web_dir}"
+        )
+    return sorted(merged)
+
+
+def _zip_archive(members: list[tuple[str, Path]], archive: Path) -> None:
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
-        for name, path in _members(bundle):
+        for name, path in members:
             info = zipfile.ZipInfo(
                 f"{ARCHIVE_ROOT}/{name}", date_time=(1980, 1, 1, 0, 0, 0)
             )
@@ -115,7 +176,7 @@ def _zip_archive(bundle: Path, archive: Path) -> None:
             handle.writestr(info, path.read_bytes())
 
 
-def _tar_archive(bundle: Path, archive: Path) -> None:
+def _tar_archive(members: list[tuple[str, Path]], archive: Path) -> None:
     with open(archive, "wb") as raw:
         # mtime=0 and fixed member metadata make two runs over the same tree
         # byte-identical, which is what lets a release record one digest.
@@ -123,7 +184,7 @@ def _tar_archive(bundle: Path, archive: Path) -> None:
             with tarfile.open(
                 fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT
             ) as handle:
-                for name, path in _members(bundle):
+                for name, path in members:
                     data = path.read_bytes()
                     info = tarfile.TarInfo(f"{ARCHIVE_ROOT}/{name}")
                     info.size = len(data)
@@ -233,6 +294,16 @@ def verify_archive(archive: Path) -> list[str]:
     if len(names) != len(set(names)):
         problems.append("archive has duplicate member names")
 
+    web_prefix = f"{ARCHIVE_ROOT}/{WEB_ROOT}/"
+    web_members = [name for name in names if name.startswith(web_prefix)]
+    if archive.name.startswith(WORKBENCH_ARCHIVE_PREFIX):
+        if f"{web_prefix}{WEB_ENTRYPOINT}" not in names:
+            problems.append(f"workbench archive has no {WEB_ROOT}/{WEB_ENTRYPOINT}")
+    elif web_members:
+        # The lightweight package is a program only; Web assets there would
+        # mean a workbench tree leaked into the frozen directory.
+        problems.append("the lightweight Core archive carries Web assets")
+
     manifest_name = f"{ARCHIVE_ROOT}/{MANIFEST_NAME}"
     if manifest_name not in names:
         return problems + [f"archive has no {MANIFEST_NAME}"]
@@ -286,6 +357,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", default=None)
     parser.add_argument("--source-commit", default=None)
     parser.add_argument(
+        "--web-dir",
+        type=Path,
+        default=None,
+        help=(
+            "WuwaTerm-Web static build; when given, also pack the full "
+            "workbench archive around the same frozen program"
+        ),
+    )
+    parser.add_argument(
         "--verify",
         type=Path,
         default=None,
@@ -333,27 +413,37 @@ def main(argv: list[str] | None = None) -> int:
 
     output = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / (
-        f"wuwaterm-core-{args.version}-{args.platform}{PLATFORMS[args.platform]['suffix']}"
-    )
-    if archive.name.endswith(".zip"):
-        _zip_archive(bundle, archive)
-    else:
-        _tar_archive(bundle, archive)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_name(archive.name + ".sha256").write_text(
-        f"{digest}  {archive.name}\n", encoding="utf-8"
-    )
+    archives = [
+        (
+            output / archive_name(args.version, args.platform),
+            _bundle_members(bundle),
+        )
+    ]
+    if args.web_dir is not None:
+        archives.append(
+            (
+                output / archive_name(args.version, args.platform, workbench=True),
+                _workbench_members(bundle, args.web_dir),
+            )
+        )
+    for archive, members in archives:
+        if archive.name.endswith(".zip"):
+            _zip_archive(members, archive)
+        else:
+            _tar_archive(members, archive)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        archive.with_name(archive.name + ".sha256").write_text(
+            f"{digest}  {archive.name}\n", encoding="utf-8"
+        )
+        problems = verify_archive(archive)
+        if problems:
+            for problem in problems:
+                print(f"core bundle verify: {problem}", file=sys.stderr)
+            return 1
+        print(f"{archive} sha256={digest}")
     (output / MANIFEST_NAME).write_text(
         json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-
-    problems = verify_archive(archive)
-    if problems:
-        for problem in problems:
-            print(f"core bundle verify: {problem}", file=sys.stderr)
-        return 1
-    print(f"{archive} sha256={digest}")
     return 0
 
 

@@ -17,7 +17,10 @@ original fields unchanged. A ``manifest_version`` of 2 additionally has to
 carry ``api_protocol``, ``data_contract``, ``core_bundles`` and ``selfhost``,
 with every bundle-recorded filename and sha256 agreeing with ``assets``, and
 the counts and checksum globs it implies agreeing with
-``.github/workflows/release.yml``.
+``.github/workflows/release.yml``. ``workbench_bundles`` is the full
+workbench package beside each lightweight Core bundle; it is optional so a
+manifest written before it existed still validates, and when present it is
+checked as strictly as ``core_bundles``.
 
 Usage:
     python scripts/check_release_manifest.py
@@ -80,6 +83,8 @@ CORE_BUNDLE_ENTRYPOINTS = {
     "windows-x64": "wuwaterm-core.exe",
     "linux-x64": "wuwaterm-core",
 }
+WORKBENCH_BUNDLE_PLATFORMS = CORE_BUNDLE_PLATFORMS
+WORKBENCH_WEB_ENTRYPOINT = "wuwaterm-core/web/index.html"
 SELFHOST_FORMAT = "wuwaterm-selfhost-v1"
 SELFHOST_MANIFEST = "selfhost-manifest.json"
 SELFHOST_ENTRYPOINT = "deploy/setup.sh"
@@ -511,6 +516,82 @@ def _check_core_bundles(
             )
 
 
+def _check_workbench_bundles(
+    manifest: dict[str, Any], payload: dict[str, str], errors: list[str]
+) -> None:
+    """Check the full workbench packages when a manifest carries them.
+
+    Optional on purpose: ``manifest_version`` stays 2, so a v2 document
+    written before the workbench package existed must keep validating.
+    """
+    if "workbench_bundles" not in manifest:
+        return
+    bundles = manifest.get("workbench_bundles")
+    if not isinstance(bundles, dict):
+        errors.append("workbench_bundles must be an object")
+        return
+    if set(bundles) != set(WORKBENCH_BUNDLE_PLATFORMS):
+        errors.append(
+            "workbench_bundles must be exactly "
+            f"{sorted(WORKBENCH_BUNDLE_PLATFORMS)}, got {sorted(bundles)}"
+        )
+    version = manifest.get("version")
+    filenames: set[str] = set()
+    core_bundles = manifest.get("core_bundles")
+    for platform, suffix in WORKBENCH_BUNDLE_PLATFORMS.items():
+        entry = bundles.get(platform)
+        if not isinstance(entry, dict):
+            errors.append(f"workbench_bundles.{platform} must be an object")
+            continue
+        for key in ("filename", "sha256", "size", "entrypoint", "web_entrypoint"):
+            if key not in entry:
+                errors.append(f"workbench_bundles.{platform}: missing {key}")
+        filename = entry.get("filename")
+        expected = f"wuwaterm-workbench-{version}-{platform}{suffix}"
+        if filename != expected:
+            errors.append(
+                f"workbench_bundles.{platform}.filename {filename!r} != {expected!r}"
+            )
+        elif filename in filenames:
+            errors.append(f"workbench_bundles: duplicate filename {filename!r}")
+        else:
+            filenames.add(filename)
+        digest = entry.get("sha256")
+        if not isinstance(filename, str) or filename not in payload:
+            errors.append(
+                f"workbench_bundles.{platform}: {filename!r} is not in assets"
+            )
+        elif digest != payload[filename]:
+            errors.append(
+                f"workbench_bundles.{platform}.sha256 does not match the asset "
+                f"{filename!r}"
+            )
+        size = entry.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            errors.append(
+                f"workbench_bundles.{platform}.size must be a positive integer"
+            )
+        expected_entrypoint = CORE_BUNDLE_ENTRYPOINTS[platform]
+        if entry.get("entrypoint") != expected_entrypoint:
+            errors.append(
+                f"workbench_bundles.{platform}.entrypoint {entry.get('entrypoint')!r} "
+                f"!= {expected_entrypoint!r}"
+            )
+        if entry.get("web_entrypoint") != WORKBENCH_WEB_ENTRYPOINT:
+            errors.append(
+                f"workbench_bundles.{platform}.web_entrypoint "
+                f"{entry.get('web_entrypoint')!r} != {WORKBENCH_WEB_ENTRYPOINT!r}"
+            )
+        core = (
+            core_bundles.get(platform) if isinstance(core_bundles, dict) else None
+        )
+        if isinstance(core, dict) and core.get("entrypoint") != entry.get("entrypoint"):
+            errors.append(
+                f"workbench_bundles.{platform}.entrypoint does not match the "
+                f"lightweight Core bundle"
+            )
+
+
 def _check_selfhost(
     manifest: dict[str, Any], payload: dict[str, str], errors: list[str]
 ) -> None:
@@ -610,6 +691,7 @@ def check_release_manifest_document(
         _check_api_protocol(manifest, errors)
         _check_data_contract(manifest, errors)
         _check_core_bundles(manifest, payload, errors)
+        _check_workbench_bundles(manifest, payload, errors)
         _check_selfhost(manifest, payload, errors)
         if workflow_text is not None:
             errors.extend(_check_workflow_contract(payload, workflow_text))

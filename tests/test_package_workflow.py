@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -195,10 +196,24 @@ def test_package_callers_feed_their_real_consumers(tmp_path, caller_name, candid
                 }
             )
         )
+        # The assemble step opens the full workbench archive to prove the Web
+        # entrypoint is really inside it, so this fixture is a real archive.
+        page = b"<!doctype html><div id=\"root\"></div>\n"
+        if platform == "windows-x64":
+            archive = staging / f"wuwaterm-workbench-{version}-{platform}.zip"
+            with zipfile.ZipFile(archive, "w") as handle:
+                handle.writestr("wuwaterm-core/web/index.html", page)
+        else:
+            archive = staging / f"wuwaterm-workbench-{version}-{platform}.tar.gz"
+            with tarfile.open(archive, "w:gz") as handle:
+                info = tarfile.TarInfo("wuwaterm-core/web/index.html")
+                info.size = len(page)
+                handle.addfile(info, io.BytesIO(page))
+        names.add(archive.name)
     assemble = _workflow("release.yml")["jobs"]["assemble"]["steps"]
-    checksum = _step(assemble, "Checksums over the eight downloadable build outputs")
+    checksum = _step(assemble, "Checksums over the ten downloadable build outputs")
     manifest_step = _step(assemble, "Write release-manifest.json")
-    guard = _step(assemble, "The staged set is exactly the ten release assets and verifies")
+    guard = _step(assemble, "The staged set is exactly the twelve release assets and verifies")
     assert _run(checksum["run"], staging).returncode == 0
     release_env = {key: "fixture" for key in manifest_step["env"]}
     release_env.update(TAG="v0.7.0", VERSION=version, SOURCE_COMMIT=source_sha, DRY_RUN="true")

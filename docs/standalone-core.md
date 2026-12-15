@@ -5,13 +5,16 @@ you need:
 
 | You want | Download |
 | --- | --- |
-| One program that builds a dictionary, looks up terms, runs Core for a desktop client, or hosts the local browser workbench | `wuwaterm-core-<version>-windows-x64.zip` or `wuwaterm-core-<version>-linux-x64.tar.gz` |
+| One program that builds a dictionary, looks up terms, or runs Core for a desktop client | `wuwaterm-core-<version>-windows-x64.zip` or `wuwaterm-core-<version>-linux-x64.tar.gz` |
+| The same program with the local browser workbench page included | `wuwaterm-workbench-<version>-windows-x64.zip` or `wuwaterm-workbench-<version>-linux-x64.tar.gz` |
 | The whole server on a host: HTTP API, Web workbench, Telegram bridge, Docker Compose, upgrades | `wuwaterm-selfhost-<version>.tar.gz`; start at [Self-Hosting](self-hosting.md) |
 
 The Core bundle is a frozen program (`wuwaterm-core`, or `wuwaterm-core.exe` on
 Windows). It carries no game data and no dictionary: you supply both. The
-selfhost package is an installer input set for the server, not a dictionary
-either.
+workbench package is the same frozen program with the official WuwaTerm-Web
+static build under `wuwaterm-core/web/`, so the browser page works without a
+separate Web build. The selfhost package is an installer input set for the
+server, not a dictionary either.
 
 ## Download and verify
 
@@ -93,7 +96,8 @@ The full settings list is in [Self-Hosting](self-hosting.md).
 ## Local workbench
 
 The same executable can host the browser workbench for one person on one
-machine. From the unpacked directory, run it with no arguments (or name the
+machine. In the workbench package, the Web build sits at `web/` beside the
+executable; from the unpacked directory, run it with no arguments (or name the
 command):
 
 ```bash
@@ -120,8 +124,9 @@ browser can go back to the root address as long as it keeps the cookie; a
 browser without one is told to restart the workbench for a new link.
 
 The page is the official WuwaTerm-Web static build, served as-is and never
-copied into Core; no Node is needed. `--web-dir` points at a build for local
-integration (by default `web/` beside a frozen executable, or `./web`). The
+copied into Core; no Node is needed. The workbench package already carries it.
+The lightweight `wuwaterm-core` bundle does not, so there `--web-dir` points at
+a WuwaTerm-Web build (by default `web/` beside a frozen executable, or `./web`). The
 workbench binds loopback only. `--port` chooses a port (`0` asks the operating
 system); the default port moves to a free one when it is taken and says so,
 while a port you asked for fails instead of moving. `--open-browser` opens the
