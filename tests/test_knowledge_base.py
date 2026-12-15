@@ -1701,8 +1701,8 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
     # Prompt-only locality gate for ordinary ``term`` homographs: drop only
     # when every capitalized wordform (exact, possessive, ``+s``) is glued
     # to a neighbouring capitalized content word over spaces/tabs alone.
-    # Spans are the whole-token hits real probes return; possessive and
-    # plural wordforms are read by the gate from the text itself.
+    # Synthetic candidates isolate prompt admission. Possessive and
+    # plural evidence comes from the text itself.
     from wuwaterm.domain_knowledge import (
         evaluate_knowledge_admission,
         prepare_prompt_domain_knowledge_candidates,
