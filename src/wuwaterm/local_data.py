@@ -30,6 +30,7 @@ pointer is validated against the revisions directory before it is followed.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -53,6 +54,10 @@ TERMS_DB_NAME = "terms.db"
 KNOWLEDGE_DB_NAME = "knowledge.db"
 ACTIVE_FORMAT_VERSION = 1
 REVISION_MAX_LENGTH = 128
+# The cross-process writer lock. It lives beside active.json and is never
+# deleted: unlinking it would let the next writer lock a different file than
+# the one another writer still holds.
+LOCK_FILE_NAME = ".local-data.lock"
 
 # What this build writes, and what it can still read. A client may hold a
 # revision built by an older Core, so "readable" is a range and not equality.
@@ -79,6 +84,101 @@ class LocalDataBusyError(LocalDataError):
 
 class UpdateCancelled(LocalDataError):
     """The caller cancelled a running update at a checkpoint."""
+
+
+# Every layout over the same directory shares one in-process lock, exactly as
+# two processes share the file lock below. The key is the normalized real path,
+# so a relative spelling, a symlink or (on Windows) different capitalization
+# cannot create a second writer slot for one directory.
+_PROCESS_LOCKS: dict[str, threading.Lock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _process_lock(data_dir: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.realpath(data_dir))
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROCESS_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _file_lock(data_dir: Path):
+    """Hold the one cross-process writer lock for ``data_dir``, or raise busy.
+
+    ``flock`` on POSIX and ``msvcrt.locking`` on Windows bind the lock to an
+    open handle; the operating system drops it when the process exits, even
+    after a crash, so a dead writer can never wedge the directory. The lock is
+    taken on byte 0 before anything is written: a Windows byte-range lock is
+    mandatory, so a second writer that wrote first would collide with the
+    holder's lock instead of reporting busy. Only real lock contention is
+    translated to :class:`LocalDataBusyError`; a read-only or full filesystem
+    keeps its own error.
+    """
+    directory = Path(os.path.realpath(data_dir))
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = os.fdopen(
+        os.open(directory / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600),
+        "r+b",
+        buffering=0,
+    )
+    locked = False
+    try:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                # Typeshed hides msvcrt's members behind ``sys.platform ==
+                # "win32"``, so a Linux type check cannot see them; getattr
+                # keeps the Windows-only calls untyped instead of a
+                # platform-specific ignore unused on the other platform.
+                getattr(msvcrt, "locking")(
+                    handle.fileno(), getattr(msvcrt, "LK_NBLCK"), 1
+                )
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if not _lock_contention(exc):
+                raise
+            raise LocalDataBusyError(
+                "another instance is writing the local data directory"
+            ) from exc
+        locked = True
+        yield
+    finally:
+        try:
+            if locked:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    getattr(msvcrt, "locking")(
+                        handle.fileno(), getattr(msvcrt, "LK_UNLCK"), 1
+                    )
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            handle.close()
+
+
+def _lock_contention(exc: OSError) -> bool:
+    """Whether a failed lock means another writer, not a broken filesystem."""
+    if os.name == "nt":
+        return exc.errno in (
+            errno.EACCES,
+            errno.EAGAIN,
+            errno.EDEADLK,
+        ) or getattr(exc, "winerror", None) in (32, 33)
+    return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
 
 
 @dataclass(frozen=True)
@@ -134,7 +234,6 @@ class LocalDataLayout:
 
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir)
-        self._write_lock = threading.Lock()
 
     # -- Paths -------------------------------------------------------------
 
@@ -173,21 +272,32 @@ class LocalDataLayout:
     # -- Serializing writers ----------------------------------------------
 
     @contextlib.contextmanager
-    def write_session(self, *, blocking: bool = True):
+    def write_session(self):
         """Hold the one writer slot for this data directory.
 
-        An update builds for minutes and an import copies for seconds; only
-        the publish step has to be serialized, but an import that arrives
-        while a revision is being published must answer 409 rather than
-        overwrite the pointer it never saw.
+        The slot is in-process and cross-process: a second thread, a second
+        ``LocalDataLayout`` or a second Core instance over the same directory
+        is refused with :class:`LocalDataBusyError` rather than waiting or
+        writing over a revision it never saw. An update builds for minutes and
+        an import copies for seconds, so the whole operation holds the slot
+        from its first directory write to the cleanup after activation.
+
+        Both lock keys are resolved here, not when the layout was built: a
+        directory or a symlink may only appear afterwards, and then the
+        in-process key and the file-lock path have to agree. The lock file is
+        created inside the data directory, which is why a session creates that
+        directory. The OS releases the lock on process exit (including a
+        crash); the context manager releases it on normal exit and on any
+        exception.
         """
-        acquired = self._write_lock.acquire(blocking)
-        if not acquired:
+        lock = _process_lock(self.data_dir)
+        if not lock.acquire(blocking=False):
             raise LocalDataBusyError("another local data write is in progress")
         try:
-            yield self
+            with _file_lock(self.data_dir):
+                yield self
         finally:
-            self._write_lock.release()
+            lock.release()
 
     # -- The active pointer ------------------------------------------------
 
@@ -433,6 +543,69 @@ def pinned_source_commit(profile_name: str | None = None) -> str:
     return get_source_profile(profile_name).pinned_commit
 
 
+def _reusable_active_revision(
+    layout: LocalDataLayout, pinned_commit: str, profile_name: str | None
+) -> ActiveRevision | None:
+    """The active revision when its dictionary can seed a rebuild.
+
+    Only a dictionary built from the same pinned source and written by this
+    schema is reused: the knowledge base and the terms database then come
+    from one build. An older schema is rebuilt from source instead of mixing
+    an old dictionary with a new companion. The pointer's ``pinned_commit``
+    is not trusted alone: the dictionary's own metadata has to name the same
+    source commit (and profile, when it records one), or the knowledge build
+    would fail on the mismatch instead of rebuilding.
+    """
+    active = layout.read_active()
+    if active is None or not active.terms or active.pinned_commit != pinned_commit:
+        return None
+    try:
+        metadata = validate_terms_database(layout.terms_db_path(active.revision))
+    except LocalDataError:
+        return None
+    if metadata.get("schema_version") != TERMS_SCHEMA_VERSION:
+        return None
+    if metadata.get("source_commit") != pinned_commit:
+        return None
+    if profile_name is not None and metadata.get("source_profile") not in (
+        None,
+        profile_name,
+    ):
+        return None
+    return active
+
+
+def _publish(
+    layout: LocalDataLayout,
+    pointer: ActiveRevision,
+    *,
+    activate: Callable[[ActiveRevision], None] | None,
+    protected_revisions: Iterable[str] | None,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Make ``pointer`` active and remove what nothing needs any more.
+
+    Without ``activate`` the pointer is written directly. The managed runtime
+    passes an ``activate`` that loads the candidate generation first and
+    swaps it only after the pointer moved; if it raises, the caller keeps the
+    previous revision and cleanup does not run. ``protected_revisions=None``
+    means the caller did not state what must stay readable, so nothing is
+    deleted.
+    """
+    if activate is None:
+        layout.write_active(
+            pointer.revision,
+            terms=pointer.terms,
+            knowledge=pointer.knowledge,
+            source_game_version=pointer.source_game_version,
+            pinned_commit=pointer.pinned_commit,
+            cancel_event=cancel_event,
+        )
+    else:
+        activate(pointer)
+    layout.cleanup(keep=pointer.revision, protected_revisions=protected_revisions)
+
+
 def update_revision(
     layout: LocalDataLayout,
     *,
@@ -441,15 +614,29 @@ def update_revision(
     protected_revisions: Iterable[str] | None = None,
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[str, Mapping[str, Any]], None] | None = None,
+    activate: Callable[[ActiveRevision], None] | None = None,
+    force: bool = False,
 ) -> MaterializedRevision:
     """Download the pinned source, build both databases, and publish them.
 
+    One writer session covers the whole operation, from the first directory
+    it creates to the cleanup after the new revision is active, so a second
+    Core instance on the same data directory reports busy instead of building
+    a revision nobody will publish.
+
     The pointer moves only after both databases are complete, so an
     interrupted or cancelled update never leaves ``active.json`` naming a
-    half-built revision. The caller owns cancellation and progress display.
+    half-built revision. ``activate`` is the managed runtime's hook to load
+    the candidate generation and swap it once the pointer moved; when it
+    raises, the old revision stays active and nothing is cleaned up. The
+    caller owns cancellation and progress display.
+
+    ``force`` is the client's explicit rebuild request: a complete active
+    revision is no longer copied, while a terms-only one is still reused so
+    its missing knowledge base can be built without downloading again.
     """
     from .builder import build_database_atomic
-    from .data_source import fetch_pinned_source_http
+    from .data_source import fetch_pinned_source_http, inspect_data_source
     from .knowledge_builder import build_knowledge_database_atomic
 
     profile = get_source_profile(profile_name)
@@ -463,13 +650,6 @@ def update_revision(
         if on_progress is not None:
             on_progress(stage, dict(fields or {}))
 
-    revision = unique_revision(profile.pinned_commit)
-    revision_dir = layout.revision_dir(revision)
-    source_dir = layout.source_dir(revision)
-    terms_db = layout.terms_db_path(revision)
-    knowledge_db = layout.knowledge_db_path(revision)
-    revision_dir.mkdir(parents=True, exist_ok=True)
-
     def download_progress(completed: int, total: int, downloaded: int) -> None:
         report(
             "downloading",
@@ -480,45 +660,103 @@ def update_revision(
             },
         )
 
-    check_cancelled()
-    fetch_pinned_source_http(
-        source_dir,
-        profile_name=profile.name,
-        base_url_prefix=base_url_prefix,
-        on_progress=download_progress,
-    )
-    check_cancelled()
-    report("building_terms")
-    build_database_atomic(source_dir, terms_db, profile_name=profile.name)
-    check_cancelled()
-    report("building_knowledge")
-    build_knowledge_database_atomic(
-        source_dir,
-        knowledge_db,
-        terms_db_path=terms_db,
-        profile_name=profile.name,
-    )
-    check_cancelled()
-
-    metadata = read_terms_metadata(terms_db)
-    game_version = metadata.get("source_game_version") or None
     with layout.write_session():
-        layout.write_active(
-            revision,
-            terms=True,
-            knowledge=knowledge_db.is_file(),
-            source_game_version=game_version,
-            pinned_commit=profile.pinned_commit,
-            cancel_event=cancel_event,
-        )
-        layout.cleanup(keep=revision, protected_revisions=protected_revisions)
-    return MaterializedRevision(
-        revision=revision,
-        terms_db=terms_db,
-        knowledge_db=knowledge_db if knowledge_db.is_file() else None,
-        source_game_version=game_version,
-        pinned_commit=profile.pinned_commit,
-    )
+        revision = unique_revision(profile.pinned_commit)
+        revision_dir = layout.revision_dir(revision)
+        source_dir = layout.source_dir(revision)
+        terms_db = layout.terms_db_path(revision)
+        knowledge_db = layout.knowledge_db_path(revision)
+        revision_dir.mkdir(parents=True, exist_ok=True)
+        published = False
+        try:
+            reusable = _reusable_active_revision(
+                layout, profile.pinned_commit, profile.name
+            )
+            # A forced rebuild of an already complete revision must not copy
+            # the old dictionary; a terms-only revision keeps the fast path
+            # because only its knowledge base is missing. The validated source
+            # tree is reused either way.
+            reuse_terms = reusable is not None and (
+                not force or not reusable.knowledge
+            )
+            check_cancelled()
+            # A revision from the same pinned source already holds validated
+            # data: reuse its terms database and source tree, and build only
+            # what is missing (normally the knowledge base after an import).
+            source: Path | None = None
+            reused_terms = False
+            if reusable is not None:
+                candidate_source = layout.source_dir(reusable.revision)
+                try:
+                    inspect_data_source(candidate_source, profile.name)
+                except Exception:  # noqa: BLE001 - an unusable source is fetched again
+                    pass
+                else:
+                    source = candidate_source
+                if reuse_terms:
+                    try:
+                        shutil.copyfile(layout.terms_db_path(reusable.revision), terms_db)
+                        validate_terms_database(terms_db)
+                    except (OSError, LocalDataError):
+                        with contextlib.suppress(OSError):
+                            terms_db.unlink()
+                    else:
+                        reused_terms = True
+            if source is None:
+                fetch_pinned_source_http(
+                    source_dir,
+                    profile_name=profile.name,
+                    base_url_prefix=base_url_prefix,
+                    on_progress=download_progress,
+                )
+                source = source_dir
+            check_cancelled()
+            if not reused_terms:
+                report("building_terms")
+                build_database_atomic(source, terms_db, profile_name=profile.name)
+            check_cancelled()
+            report("building_knowledge")
+            build_knowledge_database_atomic(
+                source,
+                knowledge_db,
+                terms_db_path=terms_db,
+                profile_name=profile.name,
+            )
+            check_cancelled()
+
+            metadata = read_terms_metadata(terms_db)
+            pointer = ActiveRevision(
+                revision=revision,
+                terms=True,
+                knowledge=knowledge_db.is_file(),
+                source_game_version=metadata.get("source_game_version") or None,
+                pinned_commit=profile.pinned_commit,
+            )
+            _publish(
+                layout,
+                pointer,
+                activate=activate,
+                protected_revisions=protected_revisions,
+                cancel_event=cancel_event,
+            )
+            published = True
+            return MaterializedRevision(
+                revision=pointer.revision,
+                terms_db=terms_db,
+                knowledge_db=knowledge_db if knowledge_db.is_file() else None,
+                source_game_version=pointer.source_game_version,
+                pinned_commit=pointer.pinned_commit,
+            )
+        finally:
+            # A failed or cancelled build never becomes active; its directory
+            # is this run's own work, so remove it instead of leaving a
+            # revision that looks importable but is not. The active check is
+            # deliberate: if activation succeeded and a later step raised, the
+            # pointer must never name a directory this cleanup removed.
+            if not published:
+                active = layout.read_active()
+                if active is None or active.revision != revision:
+                    shutil.rmtree(revision_dir, ignore_errors=True)
 
 
 def import_terms_database(
@@ -526,6 +764,7 @@ def import_terms_database(
     source: str | Path,
     *,
     protected_revisions: Iterable[str] | None = None,
+    activate: Callable[[ActiveRevision], None] | None = None,
 ) -> MaterializedRevision:
     """Validate an external ``terms.db`` and make it the active revision.
 
@@ -535,6 +774,10 @@ def import_terms_database(
     readable revision with the same identity is reused instead of copied
     again; a different database with the same identity (another schema, say)
     gets the unique ``-r<timestamp>-<rand>`` name so both can coexist.
+
+    Like an update, the import holds the one writer session and publishes
+    through ``activate`` (see :func:`_publish`), so a failed activation leaves
+    the previous revision active.
     """
     path = Path(source)
     if not path.is_absolute():
@@ -559,13 +802,15 @@ def import_terms_database(
         else:
             revision = identity
         target_dir = layout.revision_dir(revision)
+        created_dir = not target_dir.exists()
         target_dir.mkdir(parents=True, exist_ok=True)
         target = layout.terms_db_path(revision)
-        if not target.is_file() or dictionary_revision(target) != identity:
-            descriptor, temporary = tempfile.mkstemp(
-                prefix=f".{TERMS_DB_NAME}.", dir=target_dir
-            )
-            try:
+        published = False
+        try:
+            if not target.is_file() or dictionary_revision(target) != identity:
+                descriptor, temporary = tempfile.mkstemp(
+                    prefix=f".{TERMS_DB_NAME}.", dir=target_dir
+                )
                 # The imported database stays read-only. The temporary copy is
                 # written and flushed through the one writable handle mkstemp
                 # returned: on Windows a handle opened "rb" cannot be
@@ -574,32 +819,48 @@ def import_terms_database(
                 # failed write or flush propagates; it is never a successful
                 # import.
                 try:
-                    target_handle = os.fdopen(descriptor, "wb")
+                    try:
+                        target_handle = os.fdopen(descriptor, "wb")
+                    except BaseException:
+                        os.close(descriptor)
+                        raise
+                    with target_handle:
+                        with open(path, "rb") as source_handle:
+                            shutil.copyfileobj(source_handle, target_handle)
+                        target_handle.flush()
+                        os.fsync(target_handle.fileno())
+                    os.replace(temporary, target)
                 except BaseException:
-                    os.close(descriptor)
+                    with contextlib.suppress(OSError):
+                        os.unlink(temporary)
                     raise
-                with target_handle:
-                    with open(path, "rb") as source_handle:
-                        shutil.copyfileobj(source_handle, target_handle)
-                    target_handle.flush()
-                    os.fsync(target_handle.fileno())
-                os.replace(temporary, target)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(temporary)
-                raise
-        layout.write_active(
-            revision,
-            terms=True,
-            knowledge=False,
-            source_game_version=metadata.get("source_game_version") or None,
-            pinned_commit=metadata.get("source_commit") or None,
-        )
-        layout.cleanup(keep=revision, protected_revisions=protected_revisions)
+            pointer = ActiveRevision(
+                revision=revision,
+                terms=True,
+                knowledge=False,
+                source_game_version=metadata.get("source_game_version") or None,
+                pinned_commit=metadata.get("source_commit") or None,
+            )
+            _publish(
+                layout,
+                pointer,
+                activate=activate,
+                protected_revisions=protected_revisions,
+            )
+            published = True
+        finally:
+            # A failed publish removes only the directory this call created;
+            # an existing revision is history and stays. The active check is
+            # the same guard an update uses: a pointer that already names the
+            # revision must never point at a directory removed here.
+            if created_dir and not published:
+                active = layout.read_active()
+                if active is None or active.revision != revision:
+                    shutil.rmtree(target_dir, ignore_errors=True)
     return MaterializedRevision(
-        revision=revision,
-        terms_db=layout.terms_db_path(revision),
+        revision=pointer.revision,
+        terms_db=layout.terms_db_path(pointer.revision),
         knowledge_db=None,
-        source_game_version=metadata.get("source_game_version") or None,
-        pinned_commit=metadata.get("source_commit") or None,
+        source_game_version=pointer.source_game_version,
+        pinned_commit=pointer.pinned_commit,
     )
