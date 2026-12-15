@@ -67,15 +67,18 @@ Only the local build emits it, so the Sites and Next outputs never carry it.
 Web CI local build step fails when the file is missing
 (`verify-no-client-secret.mjs --local`).
 
-The workbench archive contains regular files only: no directory entries,
-links, duplicates (also not after Windows case folding), absolute,
-drive-qualified or traversing paths, with a leading `./` normalized away.
-`web-release.mjs` packs it with a fixed member order and metadata, then
-re-reads the real tar forward once with Python's `tarfile` (the reader the Core
-release already uses; stdin is not seekable) and requires `index.html`,
-`workbench.json` and `wasm/wuwaterm_text_kernel_wasm.wasm`. The archive is
-bounded to 4096 members and 256 MiB unpacked, and `workbench.json` itself to
-64 KiB. The stamp must match the release:
+The workbench archive contains regular, non-sparse files only: no directory
+entries, links, duplicates (also not after Windows case folding), negative
+sizes, absolute, drive-qualified or traversing paths, and no member that is a
+directory prefix of another in either order. A leading `./` is normalized
+away, and every segment must be writable on Windows (no control or reserved
+characters, device names, or trailing dots or spaces). `web-release.mjs`
+packs it with a fixed member order and metadata, then re-reads the real tar
+forward once with Python's `tarfile` (the reader the Core release already uses;
+stdin is not seekable) and requires `index.html`, `workbench.json` and
+`wasm/wuwaterm_text_kernel_wasm.wasm`. The archive is bounded to 4096 members
+and 256 MiB unpacked, and `workbench.json` itself to 64 KiB. The stamp must
+match the release:
 `format` is `wuwaterm-workbench-v1`, `version` equals the release version, and
 `api_version` / `local_control_version` are the single published Core
 local-control protocol (`v1` / `local-v1`). `web-release-manifest.json`

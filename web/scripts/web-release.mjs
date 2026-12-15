@@ -25,7 +25,7 @@
 //   node web/scripts/web-release.mjs finalize --release-dir DIR --tag web-v0.18.0 \
 //     --repo My-Denia/WuwaTerm
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -53,15 +53,21 @@ const WORKBENCH_LOCAL_CONTROL_VERSION = 'local-v1';
 // reader the Core release already uses, so this file never grows a tar parser
 // of its own. The stream is read forward once (stdin is not seekable): every
 // member is path-checked before it is classified, names must stay unique even
-// after Windows case folding, and the archive holds regular files only, within
-// fixed member-count and unpacked-size bounds. workbench.json is read at its
-// own position, bounded, and only it is printed as JSON.
+// after Windows case folding, a file may not share a name with a directory in
+// either order, every segment must be writable on Windows, and the archive
+// holds regular non-sparse files only, within fixed count and size bounds.
+// workbench.json is read at its own position, bounded, and only it is printed.
 const WORKBENCH_INSPECT = String.raw`
 import json, sys, tarfile, zlib
 from pathlib import PurePosixPath
 
 REQUIRED = ("index.html", "workbench.json", "wasm/wuwaterm_text_kernel_wasm.wasm")
 DRIVE = __import__("re").compile(r"[A-Za-z]:")
+WINDOWS_RESERVED = frozenset('<>:"|?*')
+WINDOWS_DEVICES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)}
+)
 MAX_MEMBERS = 4096
 MAX_UNPACKED = 256 * 1024 * 1024
 MAX_STAMP = 64 * 1024
@@ -69,9 +75,20 @@ MAX_STAMP = 64 * 1024
 def fail(message):
     raise SystemExit(message)
 
+def check_segment(segment):
+    if any(ord(char) < 32 or 0x7F <= ord(char) <= 0x9F for char in segment):
+        fail(f"control character in member path: {segment!r}")
+    if WINDOWS_RESERVED & set(segment):
+        fail(f"reserved character in member path: {segment!r}")
+    if segment != segment.rstrip(" ."):
+        fail(f"trailing dot or space in member path: {segment!r}")
+    if segment.split(".", 1)[0].upper() in WINDOWS_DEVICES:
+        fail(f"device name in member path: {segment!r}")
+
 def inspect():
     seen = set()
     folded = set()
+    prefixes = set()
     count = 0
     unpacked = 0
     stamp = None
@@ -90,14 +107,31 @@ def inspect():
             normalized = "/".join(posix.parts)
             if DRIVE.match(normalized):
                 fail(f"drive-qualified member path: {normalized}")
+            for segment in posix.parts:
+                check_segment(segment)
+            key = normalized.casefold()
             if normalized in seen:
                 fail(f"duplicate member path: {normalized}")
-            seen.add(normalized)
             # Windows compares names case-insensitively, so a pair that folds
             # together would overwrite each other when unpacked there.
-            if normalized.casefold() in folded:
+            if key in folded:
                 fail(f"case-folding duplicate member path: {normalized}")
-            folded.add(normalized.casefold())
+            # A regular file and a directory of the same name cannot both be
+            # unpacked, in either order and also on a case-insensitive system.
+            if key in prefixes:
+                fail(f"member path is a directory prefix of another member: {normalized}")
+            parts = normalized.split("/")
+            for end in range(1, len(parts)):
+                if "/".join(parts[:end]).casefold() in folded:
+                    fail(f"member path has a regular file as a directory prefix: {normalized}")
+            seen.add(normalized)
+            folded.add(key)
+            for end in range(1, len(parts)):
+                prefixes.add("/".join(parts[:end]).casefold())
+            if member.size < 0:
+                fail(f"negative member size: {name}")
+            if member.issparse():
+                fail(f"sparse member: {name}")
             if not member.isfile():
                 fail(f"member is not a regular file: {name}")
             count += 1
@@ -121,7 +155,7 @@ def inspect():
             fail(f"the workbench archive has no {required}")
     if not isinstance(stamp, dict):
         fail("workbench.json is not a JSON object")
-    return {"workbench": stamp}
+    return stamp
 
 try:
     result = inspect()
@@ -162,8 +196,18 @@ function releaseAssets(directory) {
 }
 
 function inspectWorkbench(bytes) {
-  const output = execFileSync('python3', ['-c', WORKBENCH_INSPECT], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
-  return JSON.parse(output.toString('utf8'));
+  // A failed execFileSync puts the whole command line (this Python source) in
+  // error.message, so a test could match source text instead of the archive's
+  // own complaint. spawnSync keeps the spawn error itself, and only stderr or
+  // the exit status is reported; -I isolates the interpreter from the caller's
+  // environment.
+  const result = spawnSync('python3', ['-I', '-c', WORKBENCH_INSPECT], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const stderr = result.stderr?.toString('utf8').trim();
+    throw new Error(stderr || `the workbench archive check exited ${result.status ?? result.signal}`);
+  }
+  return JSON.parse(result.stdout.toString('utf8'));
 }
 
 function checkWorkbench(document, version, label) {
@@ -250,8 +294,8 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
   const workbenchName = `wuwaterm-web-workbench-v${version}.tar.gz`;
   packWorkbench(workbench, join(output, workbenchName));
   const workbenchBytes = read(join(output, workbenchName));
-  const workbenchArchive = inspectWorkbench(workbenchBytes);
-  checkWorkbench(workbenchArchive.workbench, version, 'the Web CI workbench artifact');
+  const stamp = inspectWorkbench(workbenchBytes);
+  checkWorkbench(stamp, version, 'the Web CI workbench artifact');
   for (const asset of [...root.assets, ...prefixed.assets]) writeFileSync(join(output, asset.name), asset.bytes);
 
   const rootManifest = JSON.parse(read(join(output, 'manifest-root.json')));
@@ -271,10 +315,10 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
       archive: workbenchName,
       sha256: digest(workbenchBytes),
       size: workbenchBytes.length,
-      format: workbenchArchive.workbench.format,
-      version: workbenchArchive.workbench.version,
-      api_version: workbenchArchive.workbench.api_version,
-      local_control_version: workbenchArchive.workbench.local_control_version,
+      format: stamp.format,
+      version: stamp.version,
+      api_version: stamp.api_version,
+      local_control_version: stamp.local_control_version,
     },
     selfhost: {
       root: { manifest: 'manifest-root.json', archive: rootManifest.archive.name, sha256: rootManifest.archive.sha256, base_path: '' },
@@ -342,10 +386,10 @@ export function verify({ release, releaseTag, repo }) {
   check(digests.get(document.workbench.archive) === document.workbench.sha256, 'the workbench archive digest differs');
   const workbenchBytes = bytes.get(document.workbench.archive);
   check(workbenchBytes.length === document.workbench.size, 'the workbench archive size differs');
-  const workbenchArchive = inspectWorkbench(workbenchBytes);
-  checkWorkbench(workbenchArchive.workbench, version, 'the workbench archive');
+  const stamp = inspectWorkbench(workbenchBytes);
+  checkWorkbench(stamp, version, 'the workbench archive');
   for (const field of ['format', 'version', 'api_version', 'local_control_version']) {
-    check(document.workbench[field] === workbenchArchive.workbench[field],
+    check(document.workbench[field] === stamp[field],
       `the workbench ${field} differs from workbench.json`);
   }
   return document;

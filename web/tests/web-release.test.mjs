@@ -161,19 +161,80 @@ function replaceWorkbench(space, archive) {
   writeFileSync(join(space.output, 'SHA256SUMS'), `${sums.join('\n')}\n`);
 }
 
-test('verify refuses a workbench archive with a directory, a link, a duplicate or an escape', t => {
-  const cases = [
-    ['directory', ['index.html', 'workbench.json', 'wasm'], /not a regular file: wasm/],
-    ['duplicate', ['./index.html', 'index.html'], /duplicate member path: index.html/],
-    ['escape', ['--transform=s,^,a/../,', 'index.html'], /path traversal in member/],
-    ['link', ['link'], /not a regular file: link/],
-  ];
-  for (const [name, args, expected] of cases) {
+function prefixPair(space, file) {
+  mkdirSync(join(space.root, 'other', 'a'), { recursive: true });
+  writeFileSync(join(space.workbench, file), 'x');
+  writeFileSync(join(space.root, 'other', 'a', 'b'), 'y');
+}
+
+// One tar of the workbench tree with a deliberate member defect. `prepare`
+// creates the source entries the tar arguments name.
+const malformed = [
+  { name: 'directory', args: ['index.html', 'workbench.json', 'wasm'], expected: /not a regular file: wasm/ },
+  { name: 'duplicate', args: ['./index.html', 'index.html'], expected: /duplicate member path: index\.html/ },
+  // The member name is concrete, so neither the Python source nor the command
+  // line can satisfy this assertion: it has to come from the checker's stderr.
+  { name: 'escape', args: ['--transform=s,^,a/../,', 'index.html'], expected: /path traversal in member: a\/\.\.\/index\.html/ },
+  {
+    name: 'link',
+    prepare: space => symlinkSync('index.html', join(space.workbench, 'link')),
+    args: ['link'], expected: /not a regular file: link/,
+  },
+  {
+    name: 'device',
+    prepare: space => writeFileSync(join(space.workbench, 'CON'), 'x'),
+    args: ['CON'], expected: /device name in member path/,
+  },
+  {
+    name: 'control',
+    prepare: space => writeFileSync(join(space.workbench, 'a\tb'), 'x'),
+    args: ['a\tb'], expected: /control character in member path/,
+  },
+  {
+    name: 'reserved',
+    prepare: space => writeFileSync(join(space.workbench, 'a:b'), 'x'),
+    args: ['a:b'], expected: /reserved character in member path/,
+  },
+  {
+    name: 'trailing-dot',
+    prepare: space => writeFileSync(join(space.workbench, 'a.'), 'x'),
+    args: ['a.'], expected: /trailing dot or space in member path/,
+  },
+  // A file and a directory of the same name cannot both be unpacked: each
+  // order, and the Windows case folding, is refused.
+  {
+    name: 'prefix-after-file',
+    prepare: space => prefixPair(space, 'a'),
+    args: space => ['a', '-C', join(space.root, 'other'), 'a/b'],
+    expected: /directory prefix/,
+  },
+  {
+    name: 'prefix-before-file',
+    prepare: space => prefixPair(space, 'a'),
+    args: space => ['-C', join(space.root, 'other'), 'a/b', '-C', space.workbench, 'a'],
+    expected: /directory prefix/,
+  },
+  {
+    name: 'prefix-casefold',
+    prepare: space => prefixPair(space, 'A'),
+    args: space => ['A', '-C', join(space.root, 'other'), 'a/b'],
+    expected: /directory prefix/,
+  },
+  {
+    name: 'sparse',
+    prepare: space => execFileSync('truncate', ['-s', '1M', join(space.workbench, 'sparse.bin')]),
+    args: ['--sparse', 'sparse.bin'], expected: /sparse member/,
+  },
+];
+
+test('verify refuses a workbench archive with unsafe members', t => {
+  for (const { name, args, expected, prepare } of malformed) {
     const space = workspace(t);
     assemble(options(space));
-    if (name === 'link') symlinkSync('index.html', join(space.workbench, 'link'));
+    prepare?.(space);
     const archive = join(space.root, `${name}.tar.gz`);
-    execFileSync('tar', ['-czf', archive, '-C', space.workbench, ...args]);
+    const members = typeof args === 'function' ? args(space) : args;
+    execFileSync('tar', ['-czf', archive, '-C', space.workbench, ...members]);
     replaceWorkbench(space, archive);
     assert.throws(() => verify({ release: space.output, releaseTag: RELEASE, repo: REPO }), expected, name);
   }
