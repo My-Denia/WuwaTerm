@@ -317,7 +317,7 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 | Local state | `logging_utils`, `request_trace` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Storage | `db` | presentation / Telegram SDK; `build_pinyin` only inside write helpers (lazy) |
 | Builder | `builder`, `data_source`, `build_pinyin`, `knowledge_builder`, `cancellation` | presentation / Telegram SDK |
-| Bootstrap | `cli`, `core_cli`, `local_data` | Telegram SDK; may wire both runtime and builder entrypoints |
+| Bootstrap | `cli`, `core_cli`, `local_data`, `web_component` | Telegram SDK; may wire both runtime and builder entrypoints |
 
 Companion entity knowledge base modules keep soft retrieval strictly isolated
 from mandatory placeholder locks: `domain_knowledge` sits in `PURE_MATCHING`

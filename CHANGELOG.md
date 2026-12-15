@@ -5,6 +5,13 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The standalone Core can install, verify and select static Web workbench
+  builds from the repository's `web-v*` release line (`wuwaterm-core web
+  status|check|update|select|restore`). A start stays offline, validates the
+  selected build's protocol and files, falls back to the built-in build, and
+  prints which version and source it serves. Installed versions live beside
+  `core-data`, old versions are kept, and a running workbench is never changed
+  in place.
 - Adds the Web product release line: a read-only candidate run builds the
   Next root/prefix self-host bundles and reuses the static workbench artifact
   of a full Web CI run, and a publish run promotes that verified candidate to

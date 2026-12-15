@@ -138,6 +138,70 @@ page cannot shut the process down, import an arbitrary path, choose a download
 source or pass a cleanup list; those stay operator operations of the managed
 runtime below.
 
+## Web workbench updates
+
+The static Web build is versioned separately from Core. A Core bundle ships
+one build beside its executable, and you can install published builds without
+replacing Core or your dictionary:
+
+```bash
+./wuwaterm-core/wuwaterm-core web status
+./wuwaterm-core/wuwaterm-core web check
+./wuwaterm-core/wuwaterm-core web update
+./wuwaterm-core/wuwaterm-core web select 0.19.0
+./wuwaterm-core/wuwaterm-core web restore
+```
+
+`status` shows the built-in version, the selected version, every installed
+version and which build a start would actually serve. `check` looks for a
+newer release without downloading its archive, `update` installs and selects
+the nearest one, `select` switches to an already installed version, and
+`restore` goes back to the built-in build. `status`, `check` and `update`
+accept `--json` and `--web-dir`; `--web-dir` names the built-in tree (default:
+`web/` beside a frozen executable, or `./web` in a source checkout).
+
+Installed builds and the selection live in the user's data directory, beside
+Core's dictionary state and independent of both it and the executable:
+`%LOCALAPPDATA%\WuwaTerm` on Windows and
+`${XDG_DATA_HOME:-~/.local/share}/wuwaterm` elsewhere, holding
+`web-versions/<version>/`, the atomic `web-selection.json` pointer and a
+writer lock.
+
+A start never uses the network. An explicit `--web-dir` wins and keeps its
+original entry check. Otherwise the selected build is used only when it is
+complete, speaks this Core's protocol, and is not older than the built-in
+one; a missing or incompatible selection prints one note and falls back to
+the built-in build. The workbench prints the version and source it serves
+(`Web: 0.19.0 (installed)`). Nothing changes a running workbench: the
+process serves the files it opened, and a selection takes effect on the next
+start.
+
+`web check` and `web update` read only the stable `web-v*` releases of
+[My-Denia/WuwaTerm](https://github.com/My-Denia/WuwaTerm) and pick the
+nearest version numerically above the built-in or selected one, so an update
+never downgrades. An already installed compatible version is selected rather
+than downloaded again. One command reads at most 3 release pages, probes at
+most 8 releases, and downloads at most 320 MiB in total; one archive is at
+most 128 MiB and may unpack to at most 20,000 files and 512 MiB. A GitHub
+rate limit is reported as such, and every request and redirect must stay on
+HTTPS GitHub or its release asset hosts.
+
+A release is accepted only when its `web-release-manifest.json` `workbench`
+record (fixed `wuwaterm-web-workbench-v<version>.tar.gz` name, `size`,
+`sha256`) agrees with `SHA256SUMS` and with the downloaded bytes, and the
+archive's root `workbench.json` states `format: wuwaterm-workbench-v1`, the
+same `version`, `api_version: v1` and `local_control_version: local-v1` (an
+optional `platform` may only be `selfhost`). The archive must hold
+`index.html` and a WASM kernel, and is refused for links, escaping paths,
+names that collide after case or normalization folding, or content beyond
+the limits above. Old versions are kept: an update never deletes a build that
+may be in use and never unpacks over an existing version directory.
+
+The built-in build's version comes from its own `workbench.json`; a source
+checkout without one reports `unknown`. An unknown built-in version cannot
+refuse a selected build as a downgrade, so a valid selection is used; known
+versions always start the newer one.
+
 ## Managed mode
 
 A desktop client does not run the commands above. It starts Core as a child

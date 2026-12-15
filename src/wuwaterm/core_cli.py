@@ -34,12 +34,13 @@ from importlib.resources import files as resource_files
 from pathlib import Path
 
 from wuwaterm import cli as core_commands
-from wuwaterm.constants import get_source_profile
+from wuwaterm.constants import (
+    API_VERSION,
+    LOCAL_CONTROL_VERSION,
+    get_source_profile,
+)
 from wuwaterm.local_data import MIN_READABLE_TERMS_SCHEMA, TERMS_SCHEMA_VERSION
 from wuwaterm.native_kernel import load_native_module
-
-API_VERSION = "v1"
-LOCAL_CONTROL_VERSION = "local-v1"
 
 # Written beside a frozen Core executable by scripts/build_core_bundle.py; the
 # only in-band record of the commit a standalone bundle was built from.
@@ -648,7 +649,13 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
 
     try:
         settings, host, port = _load_local_settings(args)
-        web_dir = validate_web_dir(args.web_dir or _default_web_dir())
+        # An explicit --web-dir wins and keeps validate_web_dir's original
+        # entry check; otherwise a selected installed build is considered and
+        # the built-in one is the fallback. This never touches the network.
+        from wuwaterm.web_component import resolve_workbench_dir
+
+        web = resolve_workbench_dir(args.web_dir, _default_web_dir())
+        web_dir = validate_web_dir(web.path)
     except (ApiConfigError, WorkbenchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -689,6 +696,14 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
         async def on_started(server) -> None:
             if notice:
                 print(notice, flush=True)
+            if web.note:
+                print(f"note: {web.note}", flush=True)
+            # The version and its source are printed only once the socket
+            # answers, so the line describes what this process really serves.
+            print(
+                f"Web:       {web.version or 'unknown'} ({web.source})",
+                flush=True,
+            )
             # Printed only once the socket answers, so every line is true when
             # it appears, and flushed: the link is useless sitting in a pipe
             # buffer. The launch link spends a single-use code; the root
@@ -722,6 +737,69 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
             runtime.close()
         with contextlib.suppress(OSError):
             sock.close()
+
+
+# --------------------------------------------------------------------------
+# web
+# --------------------------------------------------------------------------
+
+
+def _cmd_web(args: argparse.Namespace) -> int:
+    """Inspect, install and select the static Web workbench."""
+    from wuwaterm import web_component as web
+
+    web_dir = getattr(args, "web_dir", None)
+    try:
+        if args.web_command == "status":
+            document = web.status_document(web_dir=web_dir)
+            print(
+                json.dumps(document, indent=2, sort_keys=True)
+                if args.json
+                else web.render_status(document)
+            )
+            return 0
+        if args.web_command == "check":
+            document = web.check_update(web_dir=web_dir)
+            print(
+                json.dumps(document, indent=2, sort_keys=True)
+                if args.json
+                else web.render_check(document)
+            )
+            return 0
+        if args.web_command == "update":
+            document = web.update_workbench(web_dir=web_dir)
+            print(
+                json.dumps(document, indent=2, sort_keys=True)
+                if args.json
+                else web.render_update(document)
+            )
+            return 0
+        if args.web_command == "select":
+            path = web.select_version(args.version)
+            print(
+                f"Selected Web workbench {args.version}; it starts on the "
+                f"next run ({path})."
+            )
+            return 0
+        if args.web_command == "restore":
+            removed = web.restore_builtin()
+            if removed:
+                print(
+                    "Restored the built-in Web workbench; installed versions "
+                    "are kept."
+                )
+            else:
+                print(
+                    "The built-in Web workbench was already in use; installed "
+                    "versions are kept."
+                )
+            return 0
+    except web.WebComponentError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:  # pragma: no cover - interactive stop
+        return 0
+    return 2
 
 
 # --------------------------------------------------------------------------
@@ -837,6 +915,54 @@ def build_parser() -> argparse.ArgumentParser:
         help="open the launch link in the default browser",
     )
     workbench.set_defaults(func=_cmd_workbench)
+
+    web = sub.add_parser(
+        "web",
+        help="inspect, install and select the static Web workbench",
+        description=(
+            "The Web workbench served by `workbench` comes from the build "
+            "shipped beside Core or from a verified web-v* release installed "
+            "under the user's data directory. These commands never change a "
+            "running workbench: a selection applies to the next start."
+        ),
+    )
+    web_sub = web.add_subparsers(dest="web_command", required=True)
+    web_dir_help = (
+        "the built-in Web build (default: web beside a frozen executable, "
+        "or ./web)"
+    )
+
+    web_status = web_sub.add_parser(
+        "status", help="show the built-in, selected and installed builds"
+    )
+    web_status.add_argument("--web-dir", default=None, help=web_dir_help)
+    web_status.add_argument("--json", action="store_true", help="emit JSON")
+    web_status.set_defaults(func=_cmd_web)
+
+    web_check = web_sub.add_parser(
+        "check", help="look for a newer compatible Web release"
+    )
+    web_check.add_argument("--web-dir", default=None, help=web_dir_help)
+    web_check.add_argument("--json", action="store_true", help="emit JSON")
+    web_check.set_defaults(func=_cmd_web)
+
+    web_update = web_sub.add_parser(
+        "update", help="download, verify and select the nearest Web release"
+    )
+    web_update.add_argument("--web-dir", default=None, help=web_dir_help)
+    web_update.add_argument("--json", action="store_true", help="emit JSON")
+    web_update.set_defaults(func=_cmd_web)
+
+    web_select = web_sub.add_parser(
+        "select", help="use one already installed build on the next start"
+    )
+    web_select.add_argument("version", help="an installed X.Y.Z version")
+    web_select.set_defaults(func=_cmd_web)
+
+    web_restore = web_sub.add_parser(
+        "restore", help="go back to the built-in build, keeping installed versions"
+    )
+    web_restore.set_defaults(func=_cmd_web)
 
     return parser
 
