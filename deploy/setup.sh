@@ -137,9 +137,11 @@ WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
 (default: the tag contracts/products.json of this checkout records, v0.14.0 here;
 the script's own constant when that file is absent).
 WUWATERM_WEB_VERSION picks the WuwaTerm-Web release the Web install downloads:
-v0.17.0, the current published release, or latest (default: the tag
-contracts/products.json records, v0.17.0 here; the script's own constant when
-that file is absent).
+a tag (vX.Y.Z or web-vX.Y.Z) or latest. Releases up to 0.17.x are v* tags in
+My-Denia/WuwaTerm-Web; 0.18.0 and later are web-v* tags in this repository.
+latest resolves the newest stable web-v* release through the GitHub releases
+API at download time (default: the tag contracts/products.json records,
+v0.17.0 here; the script's own constant when that file is absent).
 WUWATERM_WINDOWS_VERSION selects the WuwaTerm-Windows release tag named in
 pairing instructions (default: the tag contracts/products.json records, v0.20.0
 here; the script's own constant when that file is absent).
@@ -988,7 +990,11 @@ ensure_api_device() {
 # verified OCI image, labeled container) instead of rebuilding its wheels and
 # image here, which would drift from its own release pipeline.
 telegram_product_repo=https://github.com/My-Denia/WuwaTerm-Telegram
-web_product_repo=https://github.com/My-Denia/WuwaTerm-Web
+# The Web product moved into this repository at 0.18.0: older releases are
+# vX.Y.Z tags in My-Denia/WuwaTerm-Web, newer ones web-vX.Y.Z tags here.
+web_legacy_repo=https://github.com/My-Denia/WuwaTerm-Web
+web_core_repo=https://github.com/My-Denia/WuwaTerm
+web_core_api=https://api.github.com/repos/My-Denia/WuwaTerm
 windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 
 # The releases these instructions name. contracts/products.json is the recorded
@@ -1015,6 +1021,22 @@ except (OSError, ValueError, AttributeError):
     raise SystemExit(1)
 if not isinstance(products, list):
     raise SystemExit(1)
+
+def product_tag(value):
+    """A release tag without the Web repository's web- prefix."""
+    if isinstance(value, str) and value.startswith("web-"):
+        return value[4:]
+    return value
+
+def recorded_tag(value):
+    """A tag this installer may select: vX.Y.Z, or web-vX.Y.Z for Web."""
+    if not isinstance(value, str):
+        return False
+    if value.startswith("web-") and product_id != "web":
+        return False
+    value = product_tag(value)
+    return value.startswith("v") and all(part.isdigit() for part in value[1:].split("."))
+
 for product in products:
     if not isinstance(product, dict) or product.get("id") != product_id:
         continue
@@ -1023,16 +1045,16 @@ for product in products:
         continue
     if mode == "tag":
         tag = release.get("tag")
-        if isinstance(tag, str) and tag.startswith("v") and all(p.isdigit() for p in tag[1:].split(".")):
+        if recorded_tag(tag):
             print(tag)
             raise SystemExit(0)
-    elif mode == "sha256" and len(extra) == 2 and release.get("tag") == extra[0]:
+    elif mode == "sha256" and len(extra) == 2 and product_tag(release.get("tag")) == product_tag(extra[0]):
         digests = release.get("asset_sha256")
         digest = digests.get(extra[1]) if isinstance(digests, dict) else None
         if isinstance(digest, str) and len(digest) == 64:
             print(digest)
             raise SystemExit(0)
-    elif mode == "windows-zip" and len(extra) == 1 and release.get("tag") == extra[0]:
+    elif mode == "windows-zip" and len(extra) == 1 and product_tag(release.get("tag")) == product_tag(extra[0]):
         for name in release.get("assets") or ():
             if isinstance(name, str) and name.endswith(".zip"):
                 print(name)
@@ -1618,6 +1640,145 @@ drop_web_package_backup() {
     trap - EXIT
 }
 
+# The Web product's release line is split by version (docs/web-release.md).
+# Up to 0.17.x its releases are vX.Y.Z tags in My-Denia/WuwaTerm-Web; 0.18.0
+# and later are web-vX.Y.Z tags in this repository. Both spellings normalize
+# to the same numeric version, and the bundle's own tag stays vX.Y.Z, so
+# selection compares numbers rather than tag text.
+web_version_parts() {
+    wvp_text=$1
+    case "$wvp_text" in
+        web-*) wvp_text=${wvp_text#web-} ;;
+    esac
+    case "$wvp_text" in
+        v*) wvp_text=${wvp_text#v} ;;
+        *) return 1 ;;
+    esac
+    case "$wvp_text" in
+        ''|.*|*.|*..*|*[!0-9.]*) return 1 ;;
+    esac
+    wvp_ifs=$IFS
+    IFS=.
+    set -- $wvp_text
+    IFS=$wvp_ifs
+    [ "$#" -ge 1 ] && [ "$#" -le 3 ] || return 1
+    wvp_major=$1
+    wvp_minor=${2:-0}
+    wvp_patch=${3:-0}
+    for wvp_field in "$wvp_major" "$wvp_minor" "$wvp_patch"; do
+        [ -n "$wvp_field" ] && [ "${#wvp_field}" -le 9 ] || return 1
+    done
+}
+
+# X.Y.Z with any missing minor/patch filled in.
+web_version_number() {
+    web_version_parts "$1" || return 1
+    printf '%s.%s.%s\n' "$wvp_major" "$wvp_minor" "$wvp_patch"
+}
+
+# True when the release belongs to the web-v* line in this repository: the
+# first one was 0.18.0.
+web_version_on_core_repo() {
+    web_version_parts "$1" || return 1
+    [ "$wvp_major" -gt 0 ] || [ "$wvp_minor" -ge 18 ]
+}
+
+# True when both tags name the same release numerically. The installed bundle
+# records vX.Y.Z while a release tag may be web-vX.Y.Z.
+web_version_same() {
+    web_version_parts "$1" || return 1
+    wvs_major=$wvp_major
+    wvs_minor=$wvp_minor
+    wvs_patch=$wvp_patch
+    web_version_parts "$2" || return 1
+    [ "$wvs_major" -eq "$wvp_major" ] && [ "$wvs_minor" -eq "$wvp_minor" ] && [ "$wvs_patch" -eq "$wvp_patch" ]
+}
+
+# Resolve an explicit release request to the repository and tag that publish
+# it, in web_release_repo and web_release_tag. A pre-0.18.0 web-v* is refused:
+# that spelling never existed in the legacy repository.
+web_select_release() {
+    wsr_requested=$1
+    wsr_version=$(web_version_number "$wsr_requested") || return 1
+    if web_version_on_core_repo "$wsr_requested"; then
+        web_release_tag=web-v$wsr_version
+        web_release_repo=$web_core_repo
+    else
+        case "$wsr_requested" in
+            web-*) fail "WuwaTerm-Web $wsr_version was released as v$wsr_version in My-Denia/WuwaTerm-Web, not web-v$wsr_version; pass v$wsr_version or --web-package" ;;
+        esac
+        web_release_tag=v$wsr_version
+        web_release_repo=$web_legacy_repo
+    fi
+}
+
+# Resolve `latest` to the newest stable web-vX.Y.Z release of this repository,
+# in web_product_release. The releases API is paginated newest-first, not
+# version-ordered, so a bounded number of pages is read, drafts and
+# prereleases are dropped, and the highest number wins. This only runs for a
+# real download; an explicit tag, --web-package and a reused installation make
+# no request.
+web_resolve_latest() {
+    wrl_dir=$1
+    wrl_page=1
+    wrl_pages=0
+    wrl_max_pages=5
+    while [ "$wrl_page" -le "$wrl_max_pages" ]; do
+        wrl_json=$wrl_dir/releases-$wrl_page.json
+        wrl_headers=$wrl_dir/releases-$wrl_page.headers
+        if ! curl -fsS --max-time 30 -D "$wrl_headers" \
+            "$web_core_api/releases?per_page=100&page=$wrl_page" -o "$wrl_json"; then
+            if grep -qi -e '^x-ratelimit-remaining:[[:space:]]*0' -e '^retry-after:' "$wrl_headers" 2>/dev/null; then
+                web_latest_error="the GitHub API rate limit is exhausted, so latest cannot be resolved; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"
+            else
+                web_latest_error="could not query $web_core_api/releases for latest; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"
+            fi
+            return 1
+        fi
+        wrl_pages=$wrl_page
+        wrl_count=$(python3 - "$wrl_json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        releases = json.load(stream)
+except (OSError, ValueError):
+    raise SystemExit(1)
+if not isinstance(releases, list):
+    raise SystemExit(1)
+print(len(releases))
+PY
+        ) || { web_latest_error="the releases API returned an unreadable response; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"; return 1; }
+        [ "$wrl_count" -lt 100 ] && break
+        wrl_page=$((wrl_page + 1))
+    done
+    web_product_release=$(python3 - "$wrl_dir" "$wrl_pages" <<'PY'
+import json
+import re
+import sys
+
+directory, pages = sys.argv[1], int(sys.argv[2])
+stable = re.compile(r"web-v([0-9]+)\.([0-9]+)\.([0-9]+)\Z")
+best = None
+for page in range(1, pages + 1):
+    with open(f"{directory}/releases-{page}.json", encoding="utf-8") as stream:
+        releases = json.load(stream)
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+            continue
+        match = stable.match(str(release.get("tag_name", "")))
+        if match:
+            parsed = tuple(int(part) for part in match.groups())
+            if best is None or parsed > best:
+                best = parsed
+if best is None:
+    raise SystemExit(1)
+print("web-v%d.%d.%d" % best)
+PY
+    ) || { web_latest_error="no stable web-vX.Y.Z release was found in $web_core_repo; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"; return 1; }
+}
+
 resolve_web_package() {
     command -v python3 >/dev/null 2>&1 \
         || fail "python3 is required to read the Web package manifest"
@@ -1632,7 +1793,11 @@ resolve_web_package() {
     pending_manifest_target=
     trap 'cleanup_web_exit' EXIT
     case "$web_product_release" in
-        latest|v[0-9]*) ;;
+        latest) ;;
+        v[0-9]*|web-v[0-9]*)
+            web_select_release "$web_product_release" \
+                || fail "WUWATERM_WEB_VERSION must be latest or a tag like $DEFAULT_WEB_VERSION, not: $web_product_release"
+            ;;
         *) fail "WUWATERM_WEB_VERSION must be latest or a tag like $DEFAULT_WEB_VERSION, not: $web_product_release" ;;
     esac
     reuse_installed=0
@@ -1701,7 +1866,7 @@ resolve_web_package() {
                     ;;
                 *)
                     installed_tag=$(installed_web_release_tag "$installed_bundle" || true)
-                    if [ "$installed_tag" != "$web_product_release" ]; then
+                    if ! web_version_same "$installed_tag" "$web_product_release"; then
                         reuse_installed=0
                         printf 'setup: WUWATERM_WEB_VERSION=%s differs from the installed Web package (%s); fetching the requested release.\n' \
                             "$web_product_release" "${installed_tag:-unknown version}"
@@ -1725,15 +1890,19 @@ resolve_web_package() {
             fail "--web-package must be a directory or a .tar.gz/.tgz archive"
         fi
     else
-        # The published Web release this install verifies. `latest` follows the
-        # repository's newest release; a tag pins one, which is what a recorded
-        # products.json tag does.
-        case "$web_product_release" in
-            latest) base="$web_product_repo/releases/latest/download" ;;
-            v[0-9]*) base="$web_product_repo/releases/download/$web_product_release" ;;
-        esac
+        # The release tag is split by version: vX.Y.Z in My-Denia/WuwaTerm-Web
+        # up to 0.17.x, web-vX.Y.Z here from 0.18.0. A tag pins one release,
+        # which is what a recorded products.json tag does; latest is only
+        # resolved here, at download time.
         web_download_dir=$(mktemp -d "$state/.package-download.XXXXXX") \
             || fail "could not create a temporary download directory under $state"
+        if [ "$web_product_release" = latest ]; then
+            web_resolve_latest "$web_download_dir" || fail "$web_latest_error"
+            printf 'setup: latest is %s.\n' "$web_product_release"
+            web_select_release "$web_product_release" \
+                || fail "no usable Web release was found for latest"
+        fi
+        base="$web_release_repo/releases/download/$web_release_tag"
         download_manifest="$web_download_dir/manifest-$variant.json"
         download_sums="$web_download_dir/SHA256SUMS-$variant"
         manifest="$download_manifest"
