@@ -63,7 +63,9 @@ _SCOPED_REASONS = frozenset(
         "local_skill_action",
     }
 )
-_PARAGRAPH_SPLIT_RE = re.compile(r"\n[^\S\n]*\n")
+# Match str.splitlines(), including a CRLF pair as one line ending.
+_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_LINE_BREAK_RE = re.compile(r"\r\n|[" + _LINE_BREAKS + "]")
 _OPAQUE_PLACEHOLDER_RE = re.compile(r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__")
 # One inline markup tag or template field on a single line. A snippet that
 # starts or ends inside one is not context, it is half a token.
@@ -525,9 +527,9 @@ def _local_context_snippet(
     so every scoped reference remains one line.
     """
     if window_bounds is None:
-        line_start = text.rfind("\n", 0, start) + 1
-        nl_after = text.find("\n", end)
-        line_end = len(text) if nl_after == -1 else nl_after
+        line_start = max(text.rfind(ch, 0, start) for ch in _LINE_BREAKS) + 1
+        following = _LINE_BREAK_RE.search(text, end)
+        line_end = following.start() if following else len(text)
     else:
         line_start, line_end = window_bounds
 
@@ -548,8 +550,8 @@ def _local_context_snippet(
     hi = _snap_out_of_markup(
         text, hi, forward=True, lower_bound=left_bound, upper_bound=right_bound
     )
-    left = text[lo:start].replace("\n", " ")
-    right = text[end:hi].replace("\n", " ")
+    left = _LINE_BREAK_RE.sub(" ", text[lo:start])
+    right = _LINE_BREAK_RE.sub(" ", text[end:hi])
     return f"{left}「{text[start:end]}」{right}".strip()
 
 
@@ -724,32 +726,32 @@ def _paragraph_spans(
     *,
     single_newline_paragraphs: bool = False,
 ) -> tuple[tuple[int, int], ...]:
-    """Return ``(start, end)`` ranges of paragraphs separated by blank lines.
+    """Group original line ranges, ignoring blank lines outside the body.
 
-    When blank lines are present they always split paragraphs. Under
-    ``translation-context-v1`` (``single_newline_paragraphs=False``, the
-    default), a single ``\\n`` remains an intra-paragraph line break. Only
-    non-context paths (``context is None``) opt into
-    ``single_newline_paragraphs=True`` to split non-empty lines when no
-    blank line is present.
+    Plain text without context uses line-level admission only when no blank
+    line separates two non-empty lines. Context and protected requests keep
+    single line breaks inside the same paragraph.
     """
-    spans: list[tuple[int, int]] = []
-    if _PARAGRAPH_SPLIT_RE.search(text) is not None:
-        pos = 0
-        for match in _PARAGRAPH_SPLIT_RE.finditer(text):
-            spans.append((pos, match.start()))
-            pos = match.end()
-        spans.append((pos, len(text)))
-        return tuple(spans)
-    if single_newline_paragraphs and "\n" in text:
-        pos = 0
-        for line in text.split("\n"):
-            end = pos + len(line)
-            if line.strip():
-                spans.append((pos, end))
-            pos = end + 1
-        return tuple(spans) if spans else ((0, len(text)),)
-    return ((0, len(text)),)
+    lines: list[tuple[int, int]] = []
+    paragraphs: list[tuple[int, int]] = []
+    offset = 0
+    new_paragraph = True
+    for line in text.splitlines(keepends=True):
+        end = offset + len(line.rstrip(_LINE_BREAKS))
+        if line.isspace():
+            new_paragraph = True
+        else:
+            if single_newline_paragraphs:
+                lines.append((offset, end))
+            if new_paragraph:
+                paragraphs.append((offset, end))
+            else:
+                paragraphs[-1] = (paragraphs[-1][0], end)
+            new_paragraph = False
+        offset += len(line)
+    if single_newline_paragraphs and len(paragraphs) == 1:
+        return tuple(lines)
+    return tuple(paragraphs) or ((0, len(text)),)
 
 
 def _paragraph_index(spans: Sequence[tuple[int, int]], offset: int) -> int:
@@ -1612,10 +1614,10 @@ class _MatchView:
         self.original[0] = self.normalized[0] = 0
         while start < len(source):
             end = start + 1
-            space = source[start].isspace() and source[start] not in "\r\n"
+            space = source[start].isspace() and source[start] not in _LINE_BREAKS
             while end < len(source) and not (cuts and end in cuts):
                 if space:
-                    if not source[end].isspace() or source[end] in "\r\n":
+                    if not source[end].isspace() or source[end] in _LINE_BREAKS:
                         break
                 elif not unicodedata.combining(source[end]):
                     break

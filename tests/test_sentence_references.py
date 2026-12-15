@@ -438,12 +438,17 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
     assert "教学楼 = Academia Hall" in zh_all_prompt
 
     # Same rule for derived_soft_casing in en->zh.
-    for ordinary, admitted in (
-        ("energy  core", "energy core"),
-        ("ｅｎｅｒｇｙ core", "energy  core"),
+    from wuwaterm.application import TranslationContext
+
+    for ordinary, admitted, gap, context in (
+        ("energy  core", "energy core", "\n\n", None),
+        ("ｅｎｅｒｇｙ core", "energy  core", "\r\r", TranslationContext()),
+        ("energy core", "energy core", "\n", None),
+        ("energy core", "energy core", "\r\n", None),
+        ("energy core", "energy core", "\u2028 \t\u2029", TranslationContext()),
     ):
-        en_mixed = f"The {ordinary} of a star.\n\nA Resonator upgrades the {admitted}."
-        _, plan = translator.plan_translation(en_mixed, to_chinese=True)
+        en_mixed = f"\n \nThe {ordinary} of a star.{gap}A Resonator upgrades the {admitted}.\n\n"
+        _, plan = translator.plan_translation(en_mixed, to_chinese=True, context=context)
         assert plan is not None
         en_prompt = _prompt(plan, to_chinese=True)
         assert "Dictionary term references:\n" not in en_prompt
@@ -452,6 +457,27 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
         only, excluded = en_prompt.split("| NOT at:", 1)
         assert f"「{admitted}」" in only
         assert f"「{ordinary}」" in excluded
+
+    # A single CRLF stays inside a paragraph with context, even with outer padding.
+    _, plan = translator.plan_translation(
+        "\n\nThe energy core of a star.\r\nA Resonator upgrades the energy core.\n\n",
+        to_chinese=True,
+        context=TranslationContext(),
+    )
+    assert plan is not None
+    assert "energy core = 能源核心" in _prompt(plan, to_chinese=True)
+    assert "Scoped term references:" not in _prompt(plan, to_chinese=True)
+
+    # The paragraph break can span visible text and a structure's context.
+    protected = ProtectedText(
+        ("The energy core of a star.\r", "A Resonator upgrades the energy core."),
+        (ProtectedStructure("<br>", "\r"),),
+    )
+    locked = translator._lock_protected_terms_with_references(protected, to_chinese=True)
+    scoped, = format_scoped_reference_lines(locked.locked_text, locked.references, to_chinese=True)
+    only, excluded = scoped.split("| NOT at:", 1)
+    assert "ONLY at:" in only and "「energy core」." in only
+    assert "The 「energy core」 of a" in excluded
 
 
 def test_nfkc_middle_dot_scoped_reference_passes_range_validation(tmp_path):
