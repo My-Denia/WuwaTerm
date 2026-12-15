@@ -4,8 +4,9 @@
 Produces ``dist/wuwaterm-core/wuwaterm-core[.exe]``: the CLI plus the HTTP
 service, the managed runtime and the native text kernel. It deliberately
 carries no Qt binding and no dictionary or TextMap: a Core package is a
-program, and the dictionary arrives later through ``/v1/local/data/*`` or a
-deployment data directory.
+program, and the dictionary arrives later through ``/v1/local/data/*``, a
+deployment data directory, or an offline ``build-db`` (which is why the
+``build`` extra's pypinyin is collected here).
 
 Build from the repository root:
 
@@ -18,6 +19,7 @@ loads, which PyInstaller's ``_ssl`` hook normally binds but which a custom
 ``excludes`` list must never filter out.
 """
 
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -59,13 +61,16 @@ hiddenimports = [
     "wuwaterm_api.local",
     "wuwaterm_api.routes.local_control",
 ]
-try:
-    hiddenimports += collect_submodules("pypinyin")
-except Exception:
-    # pypinyin is the optional `build` extra; a Core package that never builds
-    # a dictionary from scratch does not need it, and the spec still has to
-    # load.
-    pass
+# pypinyin is the `build` extra, and a Core must be able to build a
+# dictionary offline: db.insert_records imports wuwaterm.build_pinyin, which
+# imports pypinyin. Refuse a freeze that cannot, rather than shipping a Core
+# whose data path fails only at runtime.
+if importlib.util.find_spec("pypinyin") is None:
+    raise SystemExit(
+        "wuwaterm-core.spec: pypinyin is not installed; install the "
+        "`build` extra so the frozen Core can build a dictionary offline"
+    )
+hiddenimports += collect_submodules("pypinyin")
 
 # No GUI toolkit is ever imported by this program. Naming the common ones as
 # exclusions keeps a stray transitive import (or a developer machine that has
