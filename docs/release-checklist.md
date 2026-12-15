@@ -327,9 +327,9 @@ release. That boundary has not moved.
   `products.telegram` entry on its published release.
   `products.telegram` records the published Telegram `v0.14.0`, because the
   installer takes its default Telegram release from that entry.
-  `products.web` records the published Web `v0.16.0`, because the installer
+  `products.web` records the published Web `v0.17.0`, because the installer
   takes its default Web release from that entry; `products.windows` records the
-  published Windows `v0.19.0`.
+  published Windows `v0.20.0`.
 - The Telegram release a checkout of this tag prints comes from
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
@@ -361,7 +361,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` records and installs Web `v0.16.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` records and installs Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
@@ -373,11 +373,11 @@ release. That boundary has not moved.
   `v0.10.2` tags' frozen snapshots record and install `v0.4.1`,
   so those tag checkouts need no Web override; the `v0.10.0` tag's frozen
   snapshot records `v0.3.1`, so an install from that tag passes
-  `WUWATERM_WEB_VERSION=v0.16.0` or runs from `main`. A clone of `v0.9.0`
+  `WUWATERM_WEB_VERSION=v0.17.0` or runs from `main`. A clone of `v0.9.0`
   records Web `v0.2.0`, which rejects manuscript v3 files, and needs
   `WUWATERM_WEB_VERSION=v0.3.1` to pair the tagged Core with a manuscript-v3
   Web. `docs/self-hosting.md` and `README.md` say the same.
-- Windows product: [v0.19.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.19.0), released independently.
+- Windows product: [v0.20.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.20.0), released independently.
 - Supported source profile: `arikatsu`
 - Supported game data version:
   `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
@@ -561,8 +561,8 @@ The 0.8.0 capability checks still apply to this release:
   Windows `v0.16.0` (`b2cfc636ecbd0395398405750e8c2773c5136539`), the `v0.28.0`
   tag pinned Web `v0.15.0` (`24b82fbaff769d6c11eb529a1344c7b6da97fed6`) and
   Windows `v0.18.0` (`860147fd3459282908045e0cfcf9d066e6dd1c02`), and `main`
-  pins Web `v0.16.0` (`08f96ea10678502fab026dd5f7a94ccfe11553c6`) and Windows
-  `v0.19.0` (`d1d00f24f9fef299a1907af607e31b0c6e000e82`); the `v0.14.0`
+  pins Web `v0.17.0` (`b8761ce9f732f4a29f73972a642c30e845c2847d`) and Windows
+  `v0.20.0` (`da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
   `contracts/products.json` names the same revisions as the pins `main`
