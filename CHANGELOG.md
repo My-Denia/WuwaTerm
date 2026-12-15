@@ -12,9 +12,10 @@ does not distribute generated game data or generated SQLite databases.
   and 0.17.x and earlier still install from the legacy repository. The recorded
   installer default and `contracts/web-ref.txt` now name `web-v0.18.2`; its
   release source carries `web/contracts/backend-ref.txt` at Core `v0.30.0` and
-  `web/contracts/windows-ref.txt` at Windows `v0.22.0`. The public Site remains
-  on version 46 (Web `0.18.0`); no Sites deployment of `web-v0.18.2` is recorded
-  yet.
+  `web/contracts/windows-ref.txt` at Windows `v0.22.0`. The public Site was
+  switched on 2026-12-15 to Sites version 47 (Web `0.18.2`, hosted source
+  `72a1bb24`, whose root tree equals `eb7a9a43:web`); version 46 remains
+  available for rollback, and the D1 binding and migrations are unchanged.
 - Records Windows `v0.22.0`, moves `contracts/windows-ref.txt`, the CI pin and
   the installer default to it, and keeps the earlier Windows releases as
   history.
