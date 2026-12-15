@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ import pytest
 from tests.conftest import build_settings, get, make_terms_db, post
 from wuwaterm.local_data import (
     ActiveRevision,
+    LocalDataBusyError,
     LocalDataLayout,
     UpdateCancelled,
     unique_revision,
@@ -28,6 +30,7 @@ from wuwaterm_api.app import create_app
 from wuwaterm_api.local import (
     LocalDeviceStore,
     LocalRuntime,
+    LocalRuntimeError,
     empty_llm_config,
     read_session_bootstrap,
 )
@@ -583,3 +586,77 @@ def test_core_cli_version_and_self_check(
     assert checked["ok"] is True
     assert checked["checks"]["app_assembly"]["ok"] is True
     assert checked["checks"]["native_kernel"]["ok"] is True
+
+
+def test_one_writer_session_across_processes_and_after_failures(tmp_path: Path):
+    """A second instance reports busy; the slot is released on exit and error."""
+    data = tmp_path / "data"
+    script = (
+        "import sys\n"
+        "from wuwaterm.local_data import LocalDataLayout\n"
+        "with LocalDataLayout(sys.argv[1]).write_session():\n"
+        "    print('locked', flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", script, str(data)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=os.environ.copy(),
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "locked"
+        second = LocalDataLayout(data)
+        with pytest.raises(LocalDataBusyError):
+            with second.write_session():
+                pass
+    finally:
+        if holder.poll() is None and holder.stdin is not None:
+            try:
+                holder.stdin.write("release\n")
+                holder.stdin.flush()
+            except OSError:
+                pass
+        try:
+            holder.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait(timeout=10)
+    assert holder.returncode == 0
+
+    with second.write_session():
+        # The same layout is one writer, not a re-entrant slot.
+        with pytest.raises(LocalDataBusyError):
+            with second.write_session():
+                pass
+    with pytest.raises(RuntimeError):
+        with second.write_session():
+            raise RuntimeError("boom")
+    with second.write_session():
+        pass
+
+
+def test_activation_of_an_unloadable_candidate_keeps_the_live_library(
+    tmp_path: Path, dictionary_db: Path
+):
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    previous = runtime.layout.read_active()
+    assert previous is not None
+    broken = runtime.layout.revision_dir("broken-rev")
+    broken.mkdir(parents=True)
+    (broken / "terms.db").write_bytes(b"not a dictionary")
+
+    with pytest.raises(LocalRuntimeError):
+        runtime._activate_pointer(
+            ActiveRevision(revision="broken-rev", terms=True, knowledge=False)
+        )
+
+    assert runtime.layout.read_active() == previous
+    status = runtime.status()
+    assert status["revision"] == previous.revision
+    assert status["generation"] == 0
+    assert runtime.term_service.term_count() > 0
+    assert status["llm"]["configured"] is False
+    assert "api_key" not in status["llm"]

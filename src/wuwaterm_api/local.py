@@ -376,6 +376,10 @@ class LocalRuntime:
         self._llm_update_lock = threading.Lock()
         self._llm = llm_config or empty_llm_config()
         self._provider_preset = provider_preset
+        # Monotonic process generation: bumped once per successful live swap
+        # (data activation or LLM configuration), so a client can tell a
+        # refreshed page from a stale one without diffing the whole status.
+        self._generation_number = 0
         self._generation = self._build_generation(
             self.layout.read_active(), self._llm, self._provider_preset
         )
@@ -419,16 +423,23 @@ class LocalRuntime:
             pinned_commit = None
         term_service = build_term_service(terms_db)
         knowledge_runtime = build_knowledge_runtime(knowledge_db, logger=self._logger)
-        terms_ready = probe_database(term_service)
-        knowledge_ready = False
-        if terms_ready:
-            try:
-                knowledge_ready = knowledge_runtime.status(term_service).available
-            except Exception:  # noqa: BLE001 - unreadable companion degrades safely
-                knowledge_ready = False
-        translator = self._make_translator(
-            term_service, knowledge_runtime, terms_db, llm_config, provider_preset
-        )
+        try:
+            terms_ready = probe_database(term_service)
+            knowledge_ready = False
+            if terms_ready:
+                try:
+                    knowledge_ready = knowledge_runtime.status(term_service).available
+                except Exception:  # noqa: BLE001 - unreadable companion degrades safely
+                    knowledge_ready = False
+            translator = self._make_translator(
+                term_service, knowledge_runtime, terms_db, llm_config, provider_preset
+            )
+        except BaseException:
+            # A half-built generation is never published; close what was
+            # opened here instead of leaking handles on a failed activation.
+            _close_quietly(term_service)
+            _close_quietly(knowledge_runtime)
+            raise
         return CoreGeneration(
             revision=revision,
             terms_db=terms_db,
@@ -540,6 +551,7 @@ class LocalRuntime:
                 previous = self._generation
                 self._generation = generation
                 self._publish(generation)
+                self._generation_number += 1
             finally:
                 self._swapping = False
                 self._cond.notify_all()
@@ -689,6 +701,9 @@ class LocalRuntime:
 
     def status(self) -> dict[str, Any]:
         generation = self._generation
+        # Outside the status lock: llm_status takes the LLM lock, and a
+        # configuration swap must not wait for a status read.
+        llm = self.llm_status()
         with self._status_lock:
             state = self._state
             error = self._error
@@ -708,6 +723,8 @@ class LocalRuntime:
             "knowledge_ready": generation.knowledge_ready,
             "source_game_version": generation.source_game_version,
             "pinned_commit": generation.pinned_commit,
+            "generation": self._generation_number,
+            "llm": llm,
             "error": error,
             "updating": updating,
             "progress": progress,
@@ -733,14 +750,14 @@ class LocalRuntime:
                     pointer is not None
                     and pointer.pinned_commit == pinned
                     and self._generation.terms_ready
+                    and self._generation.knowledge_ready
                 ):
-                    # Already on the pinned source: report ready instead of
-                    # downloading the same tree again.
-                    self._set_status(
-                        state="ready" if self._generation.knowledge_ready else "ready_terms_only",
-                        error=None,
-                        progress=None,
-                    )
+                    # Already complete on the pinned source: report ready
+                    # instead of downloading the same tree again. A terms-only
+                    # generation falls through: the knowledge base is still
+                    # missing and update_revision reuses the validated
+                    # dictionary instead of rebuilding it.
+                    self._set_status(state="ready", error=None, progress=None)
                     return True
             self._cancel_event = threading.Event()
             thread = threading.Thread(
@@ -773,6 +790,84 @@ class LocalRuntime:
             text = f"{type(exc).__name__}: local data operation failed"
         return text[:300]
 
+    def _discard_generation(self, generation: CoreGeneration) -> None:
+        """Close a candidate generation that never became live."""
+        _close_quietly(generation.term_service)
+        _close_quietly(generation.knowledge_runtime)
+        self._close_translator(generation.translator)
+
+    def _restore_active_pointer(self, previous: ActiveRevision | None) -> None:
+        """Put back the pointer a failed activation had replaced."""
+        try:
+            if previous is None:
+                self.layout.active_path.unlink(missing_ok=True)
+            else:
+                self.layout.write_active(
+                    previous.revision,
+                    terms=previous.terms,
+                    knowledge=previous.knowledge,
+                    source_game_version=previous.source_game_version,
+                    pinned_commit=previous.pinned_commit,
+                )
+        except Exception:  # noqa: BLE001 - rollback must not hide the original failure
+            self._logger.warning("local active pointer rollback failed")
+
+    def _activate_pointer(
+        self,
+        pointer: ActiveRevision,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Load a prepared revision, publish it, and swap the live generation.
+
+        The candidate generation is built and probed BEFORE ``active.json``
+        moves, so a dictionary (or a knowledge base the pointer claims) that
+        cannot be loaded leaves both the pointer and the live generation
+        untouched. Once the pointer is written, a failed drain restores it:
+        activation either fully happens or not at all.
+        """
+        with self._swap_lock:
+            with self._llm_lock:
+                llm = self._llm
+                preset = self._provider_preset
+            candidate = self._build_generation(pointer, llm, preset)
+            try:
+                if not candidate.terms_ready:
+                    raise LocalRuntimeError(
+                        "the prepared dictionary could not be loaded"
+                    )
+                if pointer.knowledge and not candidate.knowledge_ready:
+                    raise LocalRuntimeError(
+                        "the prepared knowledge database could not be loaded"
+                    )
+                if cancel_event is not None and cancel_event.is_set():
+                    raise UpdateCancelled("update cancelled before activation")
+                previous = self.layout.read_active()
+                self.layout.write_active(
+                    pointer.revision,
+                    terms=pointer.terms,
+                    knowledge=pointer.knowledge,
+                    source_game_version=pointer.source_game_version,
+                    pinned_commit=pointer.pinned_commit,
+                )
+                try:
+                    self._swap_generation_locked(
+                        candidate,
+                        close_terms=True,
+                        close_knowledge=True,
+                        close_translator=True,
+                    )
+                except BaseException:
+                    self._restore_active_pointer(previous)
+                    raise
+            except BaseException:
+                self._discard_generation(candidate)
+                raise
+        with self._status_lock:
+            self._state = None
+            self._error = None
+            self._progress = None
+
     def _run_update(
         self,
         *,
@@ -787,6 +882,9 @@ class LocalRuntime:
                 protected_revisions=protected_revisions,
                 cancel_event=cancel_event,
                 on_progress=self._on_update_progress,
+                activate=lambda pointer: self._activate_pointer(
+                    pointer, cancel_event=cancel_event
+                ),
             )
         except UpdateCancelled:
             self._set_status(state="cancelled", error=None, progress=None)
@@ -799,18 +897,6 @@ class LocalRuntime:
                 return
             self._logger.warning(
                 "local data update failed error=%s", type(exc).__name__
-            )
-            self._set_status(
-                state="error", error=self._safe_error(exc), progress=None
-            )
-            return
-        try:
-            if self._closed:
-                return
-            self.reload_from_disk()
-        except Exception as exc:  # noqa: BLE001 - the pointer may already be published
-            self._logger.warning(
-                "local data reload failed error=%s", type(exc).__name__
             )
             self._set_status(
                 state="error", error=self._safe_error(exc), progress=None
@@ -828,11 +914,12 @@ class LocalRuntime:
         """Validate, copy and activate one external terms database."""
         if self.is_updating():
             raise LocalDataBusyError("a local data update is in progress")
-        result = import_terms_database(
-            self.layout, path, protected_revisions=protected_revisions
+        return import_terms_database(
+            self.layout,
+            path,
+            protected_revisions=protected_revisions,
+            activate=self._activate_pointer,
         )
-        self.reload_from_disk()
-        return result
 
     # -- Lifecycle --------------------------------------------------------
 
