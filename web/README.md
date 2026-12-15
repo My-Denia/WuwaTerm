@@ -68,10 +68,12 @@ To reproduce one failing test, run its file, for example
 matches that regular expression. The commands above are the reference for
 reproducing a red CI job.
 
-`npm audit --json` runs in the scheduled, manual, and Dependabot `audit` CI job.
-The `dependency-audit` workflow additionally gates the production tree
-(`npm audit --omit=dev --json`) on pull requests that touch a dependency file and
-once a week. Both commands can also be run locally when updating dependencies.
+The `Web dependency audit` workflow runs `npm audit --json` for Dependabot pull
+requests, the weekly schedule and manual runs (a manual `Web CI` run calls the
+same workflow), where any advisory in the whole tree is red. On ordinary
+dependency pull requests and `main` pushes it gates the production tree
+(`npm audit --omit=dev --json`) on critical and high advisories and prints the
+whole tree. Both commands can also be run locally when updating dependencies.
 `npm run dev` starts local development. Tests use synthetic upstream responses
 and local D1 storage;
 they do not consume production quota. Details and limits of the evidence are in

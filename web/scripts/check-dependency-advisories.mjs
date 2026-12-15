@@ -24,6 +24,12 @@
  *       advisories are not what this gate is for; they stay visible in the log
  *       and in the uploaded report instead of turning every week red.
  *
+ *   node scripts/check-dependency-advisories.mjs report.json \
+ *     --audit-exit 1 --label "full dependency tree" --gate-all
+ *       Fail on any advisory, whatever its severity. This is the verdict the
+ *       Web workspace's Dependabot, scheduled and manual audit has always had:
+ *       npm exits 1 for any advisory, so the whole tree has to be clean.
+ *
  * Exit status: 0 clean (or summary-only), 1 blocking advisories, 2 the report
  * cannot be trusted. 1 and 2 are both failures; 2 says the answer is unknown.
  */
@@ -41,6 +47,7 @@ const USAGE = `usage: node scripts/check-dependency-advisories.mjs <report.json>
   --label <text>         what was audited, printed in the header
   --summary-only         report the findings without failing on their severity;
                          a report that cannot be trusted still fails
+  --gate-all             fail on any advisory, whatever its severity
   --help                 print this message`;
 
 /** A report this gate refuses to draw a conclusion from. */
@@ -51,11 +58,20 @@ function isPlainObject(value) {
 }
 
 export function parseArgs(argv) {
-  const args = { report: null, auditExit: 0, label: 'dependency tree', summaryOnly: false, help: false };
+  const args = {
+    report: null,
+    auditExit: 0,
+    label: 'dependency tree',
+    summaryOnly: false,
+    gateAll: false,
+    help: false,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '--summary-only') {
       args.summaryOnly = true;
+    } else if (argument === '--gate-all') {
+      args.gateAll = true;
     } else if (argument === '--help' || argument === '-h') {
       args.help = true;
     } else if (argument === '--audit-exit' || argument === '--label') {
@@ -79,6 +95,9 @@ export function parseArgs(argv) {
     } else {
       throw new UntrustworthyReport(`unexpected second report path ${argument}`);
     }
+  }
+  if (args.summaryOnly && args.gateAll) {
+    throw new UntrustworthyReport('--summary-only and --gate-all ask for different verdicts');
   }
   return args;
 }
@@ -362,7 +381,9 @@ export function main(argv) {
 
   printHeader(args.label, report.coverage);
   printFindings(report.findings);
-  const blocking = report.findings.filter((finding) => BLOCKING.has(finding.severity));
+  const blocking = args.gateAll
+    ? report.findings
+    : report.findings.filter((finding) => BLOCKING.has(finding.severity));
 
   if (args.summaryOnly) {
     if (blocking.length > 0) {
@@ -382,15 +403,22 @@ export function main(argv) {
           `${[finding.affected ? `affected ${finding.affected}` : '', finding.fix].filter(Boolean).join('; ')}`,
       );
     }
+    const policy = args.gateAll
+      ? 'this run gates every severity'
+      : 'a critical or high advisory is blocking';
     console.error(
       `FAILED: ${blocking.length} blocking ${plural(blocking.length, 'advisory', 'advisories')} in the ` +
-        'production dependency tree. Raise the dependency floor, or record why the advisory does not ' +
+        `${args.label} (${policy}). Raise the dependency floor, or record why the advisory does not ` +
         'apply; do not widen this gate to go green.',
     );
     return 1;
   }
 
-  console.log('PASSED: no critical or high advisories in the production dependency tree');
+  console.log(
+    args.gateAll
+      ? `PASSED: no advisories in the ${args.label}`
+      : `PASSED: no critical or high advisories in the ${args.label}`,
+  );
   return 0;
 }
 

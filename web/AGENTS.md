@@ -51,9 +51,11 @@ artifact: `build:selfhost`, the isolation check,
 `node tests/helpers/private-standalone-smoke.mjs /private`, then the
 root `typecheck` regression gate. `browser` runs `WUWATERM_BROWSER_BUILT=1`
 `npx playwright test --shard=i/3` against the downloaded artifact.
-Registry advisory checks (`npm audit --json`) run in the scheduled, manual, and
-Dependabot `audit` CI job; the `Dependency audit` workflow gates the production
-tree on pull requests that change a dependency file.
+Registry advisory checks (`npm audit --json`) run in the `Web dependency audit`
+workflow: Dependabot pull requests, the weekly schedule and manual runs gate
+every severity in the whole tree, while ordinary dependency pull requests and
+`main` pushes gate the production tree on critical and high advisories and print
+the whole tree. A manual `Web CI` run calls the same workflow.
 The `contract` job also installs the pinned backend and runs real API-to-BFF and
 label checks. Keep strict response filtering and record both repository SHAs.
 

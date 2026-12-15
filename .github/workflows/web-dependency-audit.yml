@@ -1,46 +1,42 @@
 name: Web dependency audit
 
 # Advisory gate for the Web workspace's locked dependency tree: on every pull
-# request that can change it, and every week, whether or not anybody commits.
+# request that can change it, on every push to main that does, and every week,
+# whether or not anybody commits.
 #
-# Why this is a separate workflow, and what it does not replace
-# ------------------------------------------------------------
-# `web.yml` already has an `audit` job. Its trigger is `schedule`,
-# `workflow_dispatch`, and `dependabot/*` pull requests; that is a recorded
-# owner workflow decision, so this change leaves the job, its `if:` and its
-# steps exactly as they are and adds the two cases it does not cover:
+# One audit, two verdicts
+# ----------------------
+# This workflow is the only npm audit in the repository. `web.yml` no longer
+# implements the audit itself: a manual Web CI run calls this workflow through
+# `workflow_call`, so the manual and the weekly audit cannot drift apart and
+# neither installs node_modules to run an audit that does not need it.
 #
-#   * an ordinary pull request. Today a dependency change can land on a tree
-#     with a known advisory and only surface on the next scheduled run.
-#   * a production-tree criterion that fails closed. The old job runs
-#     `npm audit --json` and lets npm's exit status speak. That status is 1 both
-#     when advisories were found and when the audit itself failed: measured with
-#     npm 11.6.2, a missing lockfile answers exit 1 with
-#     `{"error":{"code":"ENOLOCK"}}`, and an unreachable registry answers exit 1
-#     with an endpoint error instead of a report. Here the report is validated
-#     before it is read, and anything unreadable is red.
+# The verdict depends on why the run exists:
 #
-# Neither job is a superset of the other. The old job still answers "what does
-# the registry say about the whole tree, whenever an owner or Dependabot asks";
-# this one answers "does the production tree have a blocking advisory for this
-# change, and did the week that produced no commits produce one".
+#   * an ordinary pull request, or a push to main: the production tree
+#     (`npm audit --omit=dev`) gates. A critical or high advisory there is red.
+#     The full tree is audited and printed too, but it does not gate: build and
+#     test tooling carries moderate advisories that are not what this check is
+#     for, and a run that goes red for them is a run people learn to ignore.
+#     Both raw reports are uploaded on every outcome, so a dev-tree finding is
+#     visible without being a verdict.
+#   * a Dependabot pull request, the weekly schedule, or a manual run
+#     (`workflow_dispatch`; a `workflow_call` run keeps the caller's event, and
+#     web.yml only calls this on manual dispatch): the whole tree gates at
+#     every severity, which is the verdict the old `npm audit --json` job gave.
+#     npm exits 1 for any advisory, so "the status is non-zero" and "there is
+#     an advisory" are the same answer; the report is still validated before
+#     its status is believed, and the production report is still uploaded for
+#     the narrower question.
 #
-# Why not put `paths:` on web.yml: `paths` is a workflow-level filter. Hanging
-# it off web.yml would skip the test matrix, the contract job and the
-# built-artifact checks on every pull request that does not touch a dependency
-# file, which is most of them. The filter is wanted for this check only. The
-# same reasoning keeps the weekly pass out of web.yml: a weekly advisory check
-# should not rebuild and re-test the product.
-#
-# What this gate is, and is not, looking at
-# -----------------------------------------
-# The verdict comes from the production tree (`npm audit --omit=dev`). A
-# critical or high advisory there is red. The full tree is audited too and
-# printed with its severities, but it does not gate: build and test tooling
-# carries moderate advisories that are not what this check is for, and a weekly
-# run that goes red for them is a run people learn to ignore. Both raw reports
-# are uploaded on every outcome, so a dev-tree finding is visible without being
-# a verdict.
+# Why this is a separate workflow rather than a job in web.yml: `paths` is a
+# workflow-level filter. Hanging it off web.yml would skip the test matrix, the
+# contract job and the built-artifact checks on every pull request that does
+# not touch a dependency file, which is most of them. The filter is wanted for
+# this check only. The same reasoning keeps the weekly pass out of web.yml: a
+# weekly advisory check should not rebuild and re-test the product. A
+# Dependabot update of `uv.lock` or of a GitHub Action is not a Web dependency
+# change and runs no npm audit at all.
 #
 # Two resolutions in this tree are outside the advisory databases by
 # construction: `braces` and `minimatch` resolve to `file:vendor/*` local
@@ -58,6 +54,7 @@ on:
     paths:
       - web/package.json
       - web/package-lock.json
+      - web/.npmrc
       - web/scripts/check-dependency-advisories.mjs
       - web/tests/dependency-advisories.test.mjs
       - .github/workflows/web-dependency-audit.yml
@@ -65,21 +62,27 @@ on:
     # Only a dependency change can change this answer. A pull request that
     # touches none of these does not run this workflow at all, and the checks it
     # would otherwise have to repeat are the ones web.yml already runs.
+    # `.npmrc` is a resolution input too: it can change the registry or what
+    # npm installs, and therefore what the audit reads.
     paths:
       - web/package.json
       - web/package-lock.json
+      - web/.npmrc
       - web/scripts/check-dependency-advisories.mjs
       - web/tests/dependency-advisories.test.mjs
       - .github/workflows/web-dependency-audit.yml
   schedule:
     # Advisories are published against versions that never change, so a week
-    # with no commit can still turn this red. Monday 05:23 UTC: a minute web.yml's
-    # 06:00 pass does not use, so the two scheduled runs do not start together.
+    # with no commit can still turn this red. Monday 05:23 UTC.
     - cron: '23 5 * * 1'
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: web-dependency-audit-${{ github.ref }}
+  # `github.ref` alone is refs/heads/main for a push, the schedule and a manual
+  # run, so without the event name a weekly run and a push run would cancel
+  # each other instead of both finishing.
+  group: web-dependency-audit-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -87,28 +90,37 @@ permissions:
 
 jobs:
   dependency-audit:
+    # The check name is unchanged on purpose: it is the identity external
+    # configuration (required checks, the PR check list) matches, while the
+    # verdict it carries now depends on the event as described above.
     name: locked tree (production critical/high)
     runs-on: ubuntu-latest
     # Two registry bulk checks over ~700 locked packages and the report reader
     # finish in well under a minute. Ten is the runaway ceiling, not the
     # expectation.
     timeout-minutes: 10
+    env:
+      # Dependabot pull requests, the weekly schedule and manual runs keep the
+      # whole-tree verdict the old `npm audit --json` job gave. A
+      # `workflow_call` run keeps the caller's github context, and web.yml only
+      # calls this on `workflow_dispatch`, so it is covered here.
+      FULL_TREE_GATES: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'dependabot/')) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
       # The same npm the rest of CI uses, so a report produced here can be
-      # compared with the one the older job prints.
+      # compared with the one web.yml prints.
       - run: npm install --global --no-audit npm@11.6.2
       - name: Audit the locked tree
         id: audit
         working-directory: web
-        # No `npm ci` first: `npm audit` reads package.json and package-lock.json
-        # and needs no node_modules (verified on this lock: the report covers the
-        # same 20 production packages either way). Whether the lock installs is
-        # web.yml's question, and this job should not take long enough to compete
-        # with it.
+        # No `npm ci` first: `npm audit` reads package.json, .npmrc and
+        # package-lock.json and needs no node_modules (verified on this lock:
+        # the report covers the same 20 production packages either way).
+        # Whether the lock installs is web.yml's question, and this job should
+        # not take long enough to compete with it.
         #
         # The statuses are recorded rather than trusted: npm 11.6.2 exits 1 for
         # advisories and for its own failures alike, so the report decides and
@@ -123,20 +135,36 @@ jobs:
           echo "npm audit (full tree) exit status: ${full}"
           echo "production=${production}" >> "$GITHUB_OUTPUT"
           echo "full=${full}" >> "$GITHUB_OUTPUT"
+          echo "full_tree_gates=${FULL_TREE_GATES}" >> "$GITHUB_OUTPUT"
       - name: Production tree gate
-        # The verdict. High or critical in the production tree is red; an
-        # unreadable or self-contradicting report is red; everything else is
-        # reported and allowed.
+        # The verdict for an ordinary pull request or a main push. High or
+        # critical in the production tree is red; an unreadable or
+        # self-contradicting report is red; everything else is reported and
+        # allowed.
+        if: steps.audit.outputs.full_tree_gates != 'true'
         working-directory: web
         run: |
           node scripts/check-dependency-advisories.mjs production-tree-audit.json \
             --audit-exit "${{ steps.audit.outputs.production }}" \
             --label "production dependency tree"
+      - name: Full tree gate
+        # The verdict for Dependabot pull requests, the weekly schedule and
+        # manual runs: every severity in the whole tree is blocking, as it was
+        # in the `npm audit --json` job this replaces. The report is still
+        # validated first, so a failed audit stays distinguishable from an
+        # advisory.
+        if: steps.audit.outputs.full_tree_gates == 'true'
+        working-directory: web
+        run: |
+          node scripts/check-dependency-advisories.mjs full-tree-audit.json \
+            --audit-exit "${{ steps.audit.outputs.full }}" \
+            --label "full dependency tree" \
+            --gate-all
       - name: Full tree findings
-        # Runs after a red gate on purpose: the dev-inclusive findings are the
-        # context for it. This step does not fail on severity, only on a report
-        # nobody can read.
-        if: always()
+        # Runs after a red production gate on purpose: the dev-inclusive
+        # findings are the context for it. This step does not fail on severity,
+        # only on a report nobody can read.
+        if: always() && steps.audit.outputs.full_tree_gates != 'true'
         working-directory: web
         run: |
           node scripts/check-dependency-advisories.mjs full-tree-audit.json \
