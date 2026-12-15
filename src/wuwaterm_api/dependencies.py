@@ -469,12 +469,49 @@ async def probe_device(
     return device
 
 
-def require_scope(scope: str):
+def require_dictionary_ready(request: Request) -> None:
+    """Refuse a dictionary-backed route while the managed generation is unready.
+
+    Only a managed process can be serving without a dictionary: on a first run
+    its generation points the term service at a path that deliberately does not
+    exist (``LocalDataLayout.unready_terms_path``), so a query raises
+    ``FileNotFoundError`` and would surface as a 500. The answer comes from the
+    live generation, read inside the request's in-flight slot, so a concurrent
+    import or update cannot swap it underneath this request and the next one
+    already sees the generation that was published.
+
+    A process with no local runtime is left exactly as it was: a normal
+    deployment has no generation to consult, so a genuinely broken database
+    still reaches its own error handling instead of being relabelled "not
+    ready". That is the line this guard must not cross - it refuses the known
+    first-run state, it never turns an arbitrary failure into a 503.
+    """
+    runtime = getattr(request.app.state, "local_runtime", None)
+    if runtime is None or runtime.generation.terms_ready:
+        return
+    LOGGER.warning(
+        "dictionary not ready route=%s request_id=%s",
+        route_label(request),
+        request_id(request),
+    )
+    raise ApiError(ERROR_INTERNAL, "the dictionary is not ready", status_code=503)
+
+
+def require_scope(scope: str, *, dictionary_backed: bool = True):
     async def dependency(
+        request: Request,
         device: Annotated[Device, Depends(authenticated_device)],
     ) -> Device:
         if not device.has_scope(scope):
             raise ApiError(ERROR_FORBIDDEN)
+        # After authentication and the scope check, so an unauthenticated
+        # caller still gets 401 and never learns the readiness state, and
+        # before the handler touches the term service. A handler that answers
+        # from memory alone (structure checks) is not dictionary-backed: it
+        # keeps its scope, window and authentication, and answers on a first
+        # run instead of inheriting this refusal.
+        if dictionary_backed:
+            require_dictionary_ready(request)
         return device
 
     return dependency
@@ -486,6 +523,16 @@ def require_scope(scope: str):
 
 
 def current_capabilities(app: FastAPI) -> tuple[str, ...]:
+    runtime = getattr(app.state, "local_runtime", None)
+    if runtime is not None and not runtime.generation.terms_ready:
+        # First run: no dictionary exists yet, so only the capabilities that
+        # answer from memory can actually work - whatever model happens to be
+        # configured. After the first import the generation is ready and the
+        # full probe below runs again.
+        return service_capabilities(
+            dictionary_ready=False,
+            llm_config=effective_llm_config(app),
+        )
     kb_status = app.state.knowledge_runtime.status(app.state.term_service)
     probe = getattr(app.state.term_service, "localized_terms_available", None)
     localized_terms = bool(probe()) if callable(probe) else False
