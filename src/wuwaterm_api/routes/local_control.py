@@ -123,8 +123,20 @@ def _json(payload: dict[str, Any], *, status_code: int = 200) -> JSONResponse:
 
 @router.get("/data/status")
 async def data_status(request: Request, device: LocalDevice) -> JSONResponse:
-    """Bootstrap and revision state, including the first-run unready case."""
-    payload = _runtime(request).status()
+    """Bootstrap and revision state, including the first-run unready case.
+
+    In the browser workbench - and only there - the document also carries
+    the resolved Web snapshot Core handed in at startup and the classified
+    ``error_reason`` behind a failed update. The managed surface keeps its
+    exact document: no snapshot, no reason, and the ``error`` text is the
+    same string either way.
+    """
+    workbench = getattr(request.app.state, "workbench", None)
+    payload = _runtime(request).status(include_error_reason=workbench is not None)
+    if workbench is not None:
+        snapshot = getattr(workbench, "snapshot", None)
+        if snapshot is not None:
+            payload["workbench"] = snapshot.public()
     payload["request_id"] = request_id(request)
     return _json(payload)
 

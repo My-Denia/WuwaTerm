@@ -109,7 +109,7 @@ def parse_workbench_stamp(
     if document_format != WORKBENCH_FORMAT:
         _fail(f"the workbench format is not {WORKBENCH_FORMAT}: {document_format!r}")
     version = raw.get("version")
-    if not isinstance(version, str) or not version:
+    if not isinstance(version, str) or not version.strip():
         _fail(f"the workbench version is invalid: {version!r}")
     if expected_version is not None and version != expected_version:
         _fail(f"the workbench version is not {expected_version}: {version!r}")

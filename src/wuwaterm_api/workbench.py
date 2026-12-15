@@ -37,6 +37,7 @@ import hmac
 import mimetypes
 import secrets
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from starlette.requests import Request
@@ -82,6 +83,35 @@ WEB_MIME_TYPES: tuple[tuple[str, str], ...] = (
 
 class WorkbenchError(ValueError):
     """The local workbench cannot start with what it was given."""
+
+
+@dataclass(frozen=True)
+class WorkbenchSnapshot:
+    """The resolved Web build a start serves, captured once at startup.
+
+    ``core_cli`` builds this from the resolution it already made - which
+    build, from which source - and hands it in; nothing later re-reads the
+    selection or the network to refresh it, and a running process keeps
+    serving the build it opened. ``version`` is the stamp's validated
+    version, or ``None`` when the served directory carries no readable,
+    valid stamp (an explicit ``--web-dir`` can be a plain static build):
+    the source still holds, only the version is unknown. Validity lives
+    in the stamp reader, not here - this is only the carrier. The path
+    is deliberately not part of the snapshot: the browser status exposes
+    the version, source and platform, never a local path.
+    """
+
+    version: str | None
+    source: str
+    platform: str
+
+    def public(self) -> dict[str, str | None]:
+        """The browser-facing projection: version, source and platform only."""
+        return {
+            "version": self.version,
+            "source": self.source,
+            "platform": self.platform,
+        }
 
 
 def validate_web_dir(path: str | Path) -> Path:
@@ -163,10 +193,15 @@ class LocalWorkbench:
         port: int,
         *,
         session_token: str | None = None,
+        snapshot: WorkbenchSnapshot | None = None,
     ) -> None:
         self.web_dir = validate_web_dir(web_dir)
         self.host = host
         self.port = port
+        # The already-resolved, read-only snapshot ``core_cli`` passes in.
+        # ``None`` keeps the pre-snapshot behaviour: the browser status says
+        # nothing about the Web build instead of guessing at it.
+        self.snapshot = snapshot
         self.origin = workbench_origin(host, port)
         self._netloc = self.origin.split("://", 1)[1]
         self._session_token = session_token or secrets.token_hex(32)

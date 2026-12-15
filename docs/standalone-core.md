@@ -73,6 +73,8 @@ The terminal prints a one-time launch link, the reusable root address, the port
 and how to stop it:
 
 ```
+Web:       <version> (built-in)
+Web update: run 'wuwaterm-core web update' to install a newer one (next start).
 Workbench: http://127.0.0.1:8788/_workbench/launch/<one-time-code>
 Root:      http://127.0.0.1:8788/
 Port:      8788
@@ -141,6 +143,8 @@ A start is offline. An explicit `--web-dir` wins; otherwise the selected
 build is used only if it is complete, speaks this Core's protocol and is not
 older than the built-in build. Otherwise one note is printed and the built-in
 build starts. The `Web:` line states the version and source actually served.
+The `Web update:` hint is printed only for the built-in build: an explicit
+`--web-dir` always wins, so `web update` would not change what it serves.
 A running workbench is never changed in place: a selection applies to the
 next start.
 

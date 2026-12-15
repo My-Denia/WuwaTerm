@@ -64,6 +64,7 @@ from wuwaterm.local_data import (
     import_terms_database,
     pinned_source_commit,
     provider_profile_for_preset,
+    source_failure_reason,
     update_revision,
 )
 
@@ -399,6 +400,11 @@ class LocalRuntime:
         self._status_lock = threading.Lock()
         self._state: str | None = None
         self._error: str | None = None
+        # The validated SOURCE_FAILURE_REASONS member behind ``_error``, or
+        # None. Kept beside the rendered text - never derived from it - and
+        # only ever together with it: a retry, a cancellation and a success
+        # each clear both.
+        self._error_reason: str | None = None
         self._progress: dict[str, Any] | None = None
 
     # -- Construction and attachment --------------------------------------
@@ -663,10 +669,7 @@ class LocalRuntime:
             except BaseException:
                 self._discard_generation(candidate)
                 raise
-        with self._status_lock:
-            self._state = None
-            self._error = None
-            self._progress = None
+        self._set_status(state=None)
         return generation
 
     # -- LLM configuration ------------------------------------------------
@@ -722,25 +725,31 @@ class LocalRuntime:
         *,
         state: str | None,
         error: str | None = None,
+        error_reason: str | None = None,
         progress: dict[str, Any] | None = None,
     ) -> None:
         with self._status_lock:
             self._state = state
             self._error = error
+            self._error_reason = error_reason
             self._progress = progress
 
     def is_updating(self) -> bool:
         thread = self._update_thread
         return thread is not None and thread.is_alive()
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, include_error_reason: bool = False) -> dict[str, Any]:
         # One immutable snapshot: the generation number, the LLM projection
         # and the revision fields always describe the same swap.
+        # ``include_error_reason`` is the browser workbench's opt-in: the
+        # managed surface keeps its exact document, so the reason rides
+        # along only when the caller asks for the browser projection.
         generation = self._generation
         llm = generation.llm.public()
         with self._status_lock:
             state = self._state
             error = self._error
+            error_reason = self._error_reason
             progress = dict(self._progress) if self._progress is not None else None
         updating = self.is_updating()
         if state is None:
@@ -750,7 +759,7 @@ class LocalRuntime:
                 state = "ready"
             else:
                 state = "ready_terms_only"
-        return {
+        payload: dict[str, Any] = {
             "state": state,
             "revision": generation.revision,
             "terms_ready": generation.terms_ready,
@@ -765,6 +774,9 @@ class LocalRuntime:
             "terms_schema_version": TERMS_SCHEMA_VERSION,
             "min_readable_terms_schema": MIN_READABLE_TERMS_SCHEMA,
         }
+        if include_error_reason:
+            payload["error_reason"] = error_reason
+        return payload
 
     def request_update(
         self,
@@ -934,10 +946,7 @@ class LocalRuntime:
             except BaseException:
                 self._discard_generation(candidate)
                 raise
-        with self._status_lock:
-            self._state = None
-            self._error = None
-            self._progress = None
+        self._set_status(state=None)
 
     def _run_update(
         self,
@@ -988,7 +997,16 @@ class LocalRuntime:
             self._logger.warning(
                 "local data update failed error=%s", safe_error
             )
-            self._set_status(state="error", error=safe_error, progress=None)
+            self._set_status(
+                state="error",
+                error=safe_error,
+                # The structured classification travels beside the rendered
+                # text, computed from the exception's validated fields - the
+                # English rendering is never parsed back into a reason, and
+                # a LocalDataError or an unknown failure simply has none.
+                error_reason=source_failure_reason(exc),
+                progress=None,
+            )
 
     def cancel_update(self) -> bool:
         if not self.is_updating():

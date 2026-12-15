@@ -672,6 +672,19 @@ def describe_source_failure(exc: BaseException) -> str | None:
     return describe(exc)
 
 
+def source_failure_reason(exc: BaseException) -> str | None:
+    """The validated ``SOURCE_FAILURE_REASONS`` member for ``exc``, or ``None``.
+
+    A lazy forward to the one validation in ``data_source`` - the same
+    allowlist reason :func:`describe_source_failure` sits behind. A
+    ``LocalDataError`` or any other non-``DataSourceError`` simply has no
+    reason to expose.
+    """
+    from .data_source import source_failure_reason as reason_for
+
+    return reason_for(exc)
+
+
 def update_revision(
     layout: LocalDataLayout,
     *,

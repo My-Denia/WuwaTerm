@@ -114,6 +114,22 @@ class DataSourceError(RuntimeError):
         )
 
 
+def source_failure_reason(exc: BaseException) -> str | None:
+    """The validated ``SOURCE_FAILURE_REASONS`` member for ``exc``, or ``None``.
+
+    This is the one validation both renderings share: the reason is read
+    only from the classification validated on the exception itself, never
+    from its English message, so an unclassified failure - or one whose
+    fields were tampered with after construction - has no reason.
+    """
+    if not isinstance(exc, DataSourceError):
+        return None
+    reason = exc.reason
+    if isinstance(reason, str) and reason in SOURCE_FAILURE_REASONS:
+        return reason
+    return None
+
+
 def describe_source_failure(exc: BaseException) -> str | None:
     """Fixed, non-sensitive text for a classified source failure, if any.
 
@@ -123,8 +139,8 @@ def describe_source_failure(exc: BaseException) -> str | None:
     """
     if not isinstance(exc, DataSourceError):
         return None
-    reason = exc.reason
-    if not isinstance(reason, str) or reason not in SOURCE_FAILURE_REASONS:
+    reason = source_failure_reason(exc)
+    if reason is None:
         return None
     if reason == SOURCE_FAILURE_HTTP:
         status = _validated_http_status(exc.http_status)

@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import socket
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from tests.conftest import build_settings, make_terms_db
-from wuwaterm.local_data import LocalDataLayout
+from wuwaterm.data_source import DataSourceError
+from wuwaterm.local_data import LocalDataError, LocalDataLayout, UpdateCancelled
 from wuwaterm.models import TermRecord
+from wuwaterm.web_component import WorkbenchResolution
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import LocalDeviceStore, LocalRuntime
-from wuwaterm_api.workbench import LocalWorkbench, workbench_origin
+from wuwaterm_api.workbench import (
+    LocalWorkbench,
+    WorkbenchSnapshot,
+    workbench_origin,
+)
 
 TOKEN = "c" * 64
 AUTH = f"wtd1.local.{TOKEN}"
@@ -39,7 +48,12 @@ def dictionary_db(tmp_path: Path) -> Path:
     return db_path
 
 
-def _workbench_app(tmp_path: Path, *, db_path: Path | None = None):
+def _workbench_app(
+    tmp_path: Path,
+    *,
+    db_path: Path | None = None,
+    snapshot: WorkbenchSnapshot | None = None,
+):
     """A workbench over one active revision, with a minimal Web build."""
     web = tmp_path / "web"
     web.mkdir()
@@ -58,7 +72,9 @@ def _workbench_app(tmp_path: Path, *, db_path: Path | None = None):
         )
     settings = build_settings(tmp_path, db_path or tmp_path / "terms.db")
     runtime = LocalRuntime(data, settings)
-    workbench = LocalWorkbench(web, "127.0.0.1", 8788, session_token=TOKEN)
+    workbench = LocalWorkbench(
+        web, "127.0.0.1", 8788, session_token=TOKEN, snapshot=snapshot
+    )
     app = create_app(
         settings,
         device_store=LocalDeviceStore(TOKEN),
@@ -247,6 +263,253 @@ def test_workbench_launch_session_origin_and_browser_surface(
             assert (await managed.get("/v1/local/data/status")).status_code == 200
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_error", "expected_reason"),
+    [
+        pytest.param(
+            DataSourceError(
+                "HTTP 404 fetching https://mirror.invalid/example/path",
+                reason="http_status",
+                http_status=404,
+                resource="BinData/role/roleinfo.json",
+            ),
+            "DataSourceError: download failed with HTTP 404 "
+            "(BinData/role/roleinfo.json)",
+            "http_status",
+            id="classified",
+        ),
+        pytest.param(
+            DataSourceError("boom at /example/private/path"),
+            "DataSourceError: local data operation failed",
+            None,
+            id="unclassified-data-source",
+        ),
+        # The English words a classified timeout would render: the reason
+        # must never be parsed back out of a LocalDataError's text.
+        pytest.param(
+            LocalDataError("download timed out"),
+            "download timed out",
+            None,
+            id="local-data-error",
+        ),
+        pytest.param(
+            RuntimeError("boom at /example/private/path"),
+            "RuntimeError: local data operation failed",
+            None,
+            id="unknown",
+        ),
+    ],
+)
+def test_browser_status_exposes_snapshot_and_safe_error_reason(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+    expected_error: str,
+    expected_reason: str | None,
+):
+    platform = "windows" if os.name == "nt" else "posix"
+    # An explicit directory with no stamp: the version is unknown, but the
+    # snapshot itself still holds - and it carries no path.
+    snapshot = WorkbenchSnapshot(version=None, source="--web-dir", platform=platform)
+    runtime, app, workbench = _workbench_app(
+        tmp_path, db_path=dictionary_db, snapshot=snapshot
+    )
+
+    def fail_update(layout, **kwargs):
+        raise failure
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", fail_update)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url=ORIGIN
+        ) as client:
+            launched = await client.get(workbench.launch_path, follow_redirects=False)
+            assert launched.status_code == 302
+
+            initial = (await client.get("/v1/local/data/status")).json()
+            assert initial["error"] is None
+            assert initial["error_reason"] is None
+            assert initial["workbench"] == {
+                "version": None,
+                "source": "--web-dir",
+                "platform": platform,
+            }
+
+            accepted = await client.post(
+                "/v1/local/data/update", json={}, headers={"Origin": ORIGIN}
+            )
+            assert accepted.status_code == 202
+            assert runtime._update_thread is not None
+            runtime._update_thread.join(10.0)
+            assert not runtime.is_updating()
+
+            payload = (await client.get("/v1/local/data/status")).json()
+            # The error text keeps its managed behaviour exactly; only the
+            # browser projection adds the reason, and only the validated
+            # classification counts as one.
+            assert payload["state"] == "error"
+            assert payload["error"] == expected_error
+            assert payload["error_reason"] == expected_reason
+            assert payload["workbench"] == {
+                "version": None,
+                "source": "--web-dir",
+                "platform": platform,
+            }
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("expected_version", "expected_source", "expected_hint", "explicit_dir"),
+    [
+        pytest.param("0.18.0", "built-in", True, False, id="built-in"),
+        pytest.param("0.19.0", "installed", False, False, id="installed"),
+        pytest.param(None, "--web-dir", False, True, id="explicit"),
+    ],
+)
+def test_workbench_start_snapshot_and_hint_follow_the_resolved_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    expected_version: str | None,
+    expected_source: str,
+    expected_hint: bool,
+    explicit_dir: bool,
+):
+    # The resolution is stubbed: this case only proves core_cli hands its
+    # snapshot to the workbench and branches the hint on its source.
+    # Which directory resolves to which source is web_component's own
+    # case, whitespace stamp included.
+    from wuwaterm import core_cli
+
+    platform = "windows" if os.name == "nt" else "posix"
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+    (web_dir / "index.html").write_text(
+        "<!doctype html><title>workbench</title>", encoding="utf-8"
+    )
+    argv = [
+        "workbench",
+        "--data-dir",
+        str(tmp_path / "data"),
+        "--port",
+        "0",
+    ]
+    if explicit_dir:
+        argv += ["--web-dir", str(web_dir)]
+
+    captured: dict[str, object] = {}
+
+    def fake_resolve(*args, **kwargs):
+        return WorkbenchResolution(
+            path=web_dir, version=expected_version, source=expected_source
+        )
+
+    async def fake_run(*args, on_started=None, **kwargs) -> int:
+        if on_started is not None:
+            await on_started(object())
+        return 0
+
+    def fake_create_app(settings, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(state=SimpleNamespace())
+
+    monkeypatch.setattr(core_cli, "_run_local_server", fake_run)
+    monkeypatch.setattr(
+        "wuwaterm.web_component.resolve_workbench_dir", fake_resolve
+    )
+    monkeypatch.setattr("wuwaterm_api.app.create_app", fake_create_app)
+    monkeypatch.delenv("WUWATERM_API_PORT", raising=False)
+    monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
+
+    assert core_cli.main(argv) == 0
+    out = capsys.readouterr().out
+    workbench = captured["workbench"]
+    assert workbench.snapshot.public() == {
+        "version": expected_version,
+        "source": expected_source,
+        "platform": platform,
+    }
+    assert (
+        f"Web:       {expected_version or 'unknown'} ({expected_source})" in out
+    )
+    assert ("wuwaterm-core web update" in out) is expected_hint
+    assert str(tmp_path) not in out
+
+
+def test_error_reason_clears_on_reload_and_cancel(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    runtime, _app, _workbench = _workbench_app(tmp_path, db_path=dictionary_db)
+    classified = DataSourceError(
+        "HTTP 404 fetching https://mirror.invalid/example/path",
+        reason="http_status",
+        http_status=404,
+        resource="BinData/role/roleinfo.json",
+    )
+    expected_error = (
+        "DataSourceError: download failed with HTTP 404 "
+        "(BinData/role/roleinfo.json)"
+    )
+
+    def join_update() -> None:
+        assert runtime._update_thread is not None
+        runtime._update_thread.join(10.0)
+        assert not runtime.is_updating()
+
+    def fail(layout, **kwargs):
+        raise classified
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", fail)
+    assert runtime.request_update() is True
+    join_update()
+    failed = runtime.status(include_error_reason=True)
+    assert failed["error"] == expected_error
+    assert failed["error_reason"] == "http_status"
+
+    # A successful reload with no new attempt in between: request_update
+    # clears the status up front, so only a direct reload can catch a
+    # clear that reload itself forgot.
+    runtime.reload_from_disk()
+    reloaded = runtime.status(include_error_reason=True)
+    assert reloaded["state"] == "ready_terms_only"
+    assert reloaded["error"] is None
+    assert reloaded["error_reason"] is None
+
+    # Fail once more so the next attempt starts from a classified state,
+    # not from the empty one reload left behind.
+    assert runtime.request_update() is True
+    join_update()
+    assert runtime.status(include_error_reason=True)["error_reason"] == "http_status"
+
+    # A fresh attempt is already clear while it runs, and cancelling it
+    # leaves both empty - no stale classification survives either path.
+    entered = threading.Event()
+
+    def cancellable(layout, cancel_event=None, **kwargs):
+        entered.set()
+        assert cancel_event is not None
+        cancel_event.wait(10.0)
+        raise UpdateCancelled("update cancelled")
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", cancellable)
+    assert runtime.request_update() is True
+    assert entered.wait(10.0)
+    updating = runtime.status(include_error_reason=True)
+    assert updating["state"] == "downloading"
+    assert updating["error"] is None
+    assert updating["error_reason"] is None
+    assert runtime.cancel_update() is True
+    join_update()
+    cancelled = runtime.status(include_error_reason=True)
+    assert cancelled["state"] == "cancelled"
+    assert cancelled["error"] is None
+    assert cancelled["error_reason"] is None
 
 
 def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
