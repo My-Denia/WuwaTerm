@@ -1697,6 +1697,95 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
     ]
 
 
+def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
+    # Locality (rule L): in the translation prompt only, a single-word
+    # English homograph with no graph anchor is dropped when every
+    # capitalized wordform occurrence (exact, possessive, +s plural) is
+    # horizontally glued to a capitalized content word -- ``Team Level``,
+    # ``Heart Radio Channel``. Any independent mention keeps it: a lowercase
+    # bridge neighbour, a possessive, a plural at sentence start, or a
+    # newline gap. The public query path (no prompt_injection) is unchanged.
+    from wuwaterm.domain_knowledge import (
+        evaluate_knowledge_admission,
+        prepare_prompt_domain_knowledge_candidates,
+    )
+
+    def exact(surface, zh, spans, **kwargs):
+        return _cand(
+            f"term:{surface.casefold()}",
+            surface,
+            zh=zh,
+            en=surface,
+            entity_type="term",
+            retrieval_channel="lexical_alias",
+            score=0.9,
+            matched_source_spans=spans,
+            evidence_tier="exact_surface",
+            **kwargs,
+        )
+
+    def span_of(text, needle, start_at=0):
+        start = text.index(needle, start_at)
+        return (start, start + len(needle))
+
+    locked = ("Resonator",)
+
+    team_text = "The Resonator Team Level rewards are listed in Solaris."
+    team = exact("Team", "战队", (span_of(team_text, "Team"),))
+    assert prepare_prompt_domain_knowledge_candidates(team_text, [team], locked_surfaces=locked) == ()
+    assert evaluate_knowledge_admission(team_text, [team], locked_surfaces=locked).candidates == (team,)
+    # A graph anchor is independent evidence and keeps the candidate.
+    anchored_team = exact(
+        "Team", "战队", (span_of(team_text, "Team"),), graph_anchor_count=1
+    )
+    assert prepare_prompt_domain_knowledge_candidates(
+        team_text, [anchored_team], locked_surfaces=locked
+    ) == (anchored_team,)
+
+    channel_text = "The Heart Radio Channel program aired in Solaris for every Resonator."
+    channel = exact("Channel", "信道", (span_of(channel_text, "Channel"),))
+    assert prepare_prompt_domain_knowledge_candidates(channel_text, [channel], locked_surfaces=locked) == ()
+
+    # Bridge words are the neighbours themselves: ``the``/lowercase verbs do
+    # not glue across to a farther capitalized word.
+    bridge_text = "Fisalias and the Order plotted with the Resonator in Solaris."
+    order = exact("Order", "隐海修会", (span_of(bridge_text, "Order"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        bridge_text, [order], locked_surfaces=locked
+    ) == (order,)
+
+    # The first Order is embedded rightward, but the possessive mention is
+    # independent (lowercase ``the``/``executive`` neighbours), so it keeps.
+    possessive_text = (
+        "Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris."
+    )
+    first = span_of(possessive_text, "Order")
+    possessive_order = exact(
+        "Order", "隐海修会", (first, span_of(possessive_text, "Order", first[0] + 1))
+    )
+    assert prepare_prompt_domain_knowledge_candidates(
+        possessive_text, [possessive_order], locked_surfaces=locked
+    ) == (possessive_order,)
+
+    plural_text = "Orders were issued by the Resonator guild in Solaris."
+    plural_order = exact("Order", "隐海修会", (span_of(plural_text, "Orders"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        plural_text, [plural_order], locked_surfaces=locked
+    ) == (plural_order,)
+
+    newline_text = "Raise the Team\nLevel rewards for the Resonator in Solaris."
+    newline_team = exact("Team", "战队", (span_of(newline_text, "Team"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        newline_text, [newline_team], locked_surfaces=locked
+    ) == (newline_team,)
+
+    blade_text = "The Winter Blade glows beside the Resonator in Solaris."
+    blade = exact("Winter Blade", "寒冬之刃", (span_of(blade_text, "Winter Blade"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        blade_text, [blade], locked_surfaces=locked
+    ) == (blade,)
+
+
 def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(tmp_path: Path):
     kb_path, rev = _create_kb(
         tmp_path,
