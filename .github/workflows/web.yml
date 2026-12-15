@@ -1,0 +1,449 @@
+name: Web CI
+# The Web workspace is web/ in this repository. Paths in this workflow are
+# repository-root relative; the classifier in
+# .github/scripts/web-classify-ci-changes.mjs owns which Web job a change runs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: web-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  changes:
+    # Route by path on pull requests and pushes to main; manual runs always
+    # take the full set. The classifier is fail-wide for the Web workspace:
+    # unknown web/ paths and an empty or unreadable diff enable every job,
+    # docs-only changes enable none, and a path outside web/ is another
+    # component's change and enables none. On pull requests the classifier is
+    # read from the base commit, so a pull request cannot weaken its own
+    # routing.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      public: ${{ steps.classify.outputs.public }}
+      checks: ${{ steps.classify.outputs.checks }}
+      browser: ${{ steps.classify.outputs.browser }}
+      selfhost: ${{ steps.classify.outputs.selfhost }}
+      contract: ${{ steps.classify.outputs.contract }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          classifier=.github/scripts/web-classify-ci-changes.mjs
+          changed="$RUNNER_TEMP/changed-paths.txt"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$changed"
+            if git show "$BASE_SHA:.github/scripts/web-classify-ci-changes.mjs" > "$RUNNER_TEMP/web-classify-ci-changes.mjs" 2>/dev/null; then
+              classifier="$RUNNER_TEMP/web-classify-ci-changes.mjs"
+            fi
+            node "$classifier" --files "$changed" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] \
+            && [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]] \
+            && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            # A force push or a shallow clone can lack the old commit. Fetch it
+            # by SHA; if that fails the diff is unknown and the full set runs.
+            if ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" || true
+            fi
+            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null \
+              && git diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_AFTER" > "$changed"; then
+              node "$classifier" --files "$changed" >> "$GITHUB_OUTPUT"
+            else
+              node "$classifier" --all >> "$GITHUB_OUTPUT"
+            fi
+          else
+            node "$classifier" --all >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+  build-public:
+    # The one public and local build. `checks`, `browser` and the local
+    # workbench smoke download these artifacts instead of rebuilding, and the
+    # self-host build runs in its own job so its output can never reach dist/
+    # here.
+    if: github.event_name != 'schedule' && needs.changes.outputs.public == 'true'
+    needs: [changes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-node-env
+      - run: npm run build
+      - run: npm run verify:no-client-secret
+      - run: node scripts/check-ci-artifact-isolation.mjs public
+      - uses: actions/upload-artifact@v7
+        with:
+          name: public-build-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 7
+      - run: npm run build:local
+      - run: node scripts/verify-no-client-secret.mjs --local
+      - uses: actions/upload-artifact@v7
+        with:
+          name: local-workbench
+          path: web/dist-local
+          if-no-files-found: error
+          retention-days: 7
+  checks:
+    if: github.event_name != 'schedule' && needs.changes.outputs.checks == 'true' && needs.build-public.result == 'success'
+    needs: [changes, build-public]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-node-env
+      - uses: actions/download-artifact@v7
+        with:
+          name: public-build-dist
+          path: web/dist
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:built
+  selfhost:
+    # Physical isolation from the public build: a clean runner that never
+    # downloads the public artifact. The post-selfhost root typecheck is
+    # the regression gate first added with the self-host build: the root
+    # tsconfig must still compile the app sources after `build:selfhost`
+    # has generated its own types. The isolation script additionally
+    # proves the self-host output stayed in .next-selfhost/ (no dist/ or
+    # .next/ appeared) and leaked no server-only environment name into
+    # the client assets.
+    if: github.event_name != 'schedule' && needs.changes.outputs.selfhost == 'true'
+    needs: [changes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-node-env
+      - run: npm run build:selfhost
+        env:
+          NEXT_PUBLIC_WUWATERM_BASE_PATH: /private
+      - run: node scripts/check-ci-artifact-isolation.mjs selfhost
+      - run: node tests/helpers/private-standalone-smoke.mjs /private
+        env:
+          TASK_STATE_ROOT: ${{ runner.temp }}
+      - run: npm run typecheck
+  browser:
+    if: github.event_name != 'schedule' && needs.changes.outputs.browser == 'true' && needs.build-public.result == 'success'
+    needs: [changes, build-public]
+    runs-on: ubuntu-latest
+    # The install step below bounds each of its three attempts at 3 min and its
+    # fallback at another 3, so a dead mirror costs about 10 min there instead of
+    # the 10 min a single attempt already spent on 2026-11-11; with the sharded
+    # browser suite that follows, 20 min covers the worst case that still
+    # reaches the fallback.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-node-env
+      - uses: actions/download-artifact@v7
+        with:
+          name: public-build-dist
+          path: web/dist
+      # 2026-11-11, run 43033222869: all four attempts of this job died in
+      # `npx playwright install --with-deps chromium` while every earlier step
+      # passed, and the same step took 19s on the same commit twenty minutes
+      # earlier. The failure was apt's own line,
+      #   E: Failed to fetch ... Temporary failure resolving 'azure.archive.ubuntu.com'
+      # so the mirror's DNS decided the job. Resolving the mirror is the runner
+      # image's property, not this repository's; a package that is genuinely
+      # missing is this repository's problem. The step separates the two: three
+      # bounded attempts with 5s/15s backoff for anything transient, no retry at
+      # all for a package apt cannot find, and then a browser-only install that
+      # says the system libraries were not installed. If the fallback also
+      # fails, or chromium cannot launch after it, the step is red and names the
+      # cause; a green step here never claims the system dependencies were
+      # installed when they were not.
+      #
+      # The cache holds the browser binary only, never the OS packages, so
+      # `--with-deps` still runs on every attempt, cache hit included: once the
+      # download is skipped that is the cheap part, and skipping it would make
+      # the system-dependency check depend on whatever the image happens to
+      # ship. The key carries the resolved @playwright/test version because that
+      # version pins the chromium build.
+      - name: Read Playwright version for the browser cache key
+        id: playwright-version
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright chromium
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-playwright-chromium.sh"
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 1
+        with:
+          name: local-workbench
+          path: web/dist-local
+      - run: node tests/helpers/local-workbench-smoke.mjs
+        if: matrix.shard == 1
+      - name: Run browser tests (shard ${{ matrix.shard }}/3)
+        run: npx playwright test --shard=${{ matrix.shard }}/3
+        env:
+          WUWATERM_BROWSER_BUILT: '1'
+      # A browser flake that only passes on retry leaves the job green, so the
+      # trace has to be published unconditionally; without it the failed attempt
+      # leaves nothing behind except the reporter text.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-results-shard-${{ matrix.shard }}
+          path: web/.wrangler/browser-results
+          if-no-files-found: ignore
+          retention-days: 7
+  contract:
+    # The compatibility direction: this Web workspace against the released
+    # Core pin and the Windows pin. The same-commit direction runs in Core CI's
+    # "API to Web contract" job, where the repository root is the backend.
+    if: github.event_name != 'schedule' && needs.changes.outputs.contract == 'true'
+    needs: [changes]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read immutable backend revision
+        id: backend
+        run: |
+          set -euo pipefail
+          revision=$(cat web/contracts/backend-ref.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "Web source: $(git rev-parse HEAD)"
+          echo "Backend source: $revision"
+      - uses: actions/checkout@v7
+        with:
+          repository: My-Denia/WuwaTerm
+          ref: ${{ steps.backend.outputs.revision }}
+          path: .contract-sources/core
+      - name: Read immutable Windows revision
+        id: windows
+        run: |
+          set -euo pipefail
+          revision=$(cat web/contracts/windows-ref.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: My-Denia/WuwaTerm-Windows
+          ref: ${{ steps.windows.outputs.revision }}
+          path: .contract-sources/windows
+      - name: Verify Windows source revision
+        run: |
+          set -euo pipefail
+          actual=$(git -C .contract-sources/windows rev-parse HEAD)
+          echo "Windows source: $actual"
+          test "$actual" = '${{ steps.windows.outputs.revision }}'
+      - name: Read Windows pinned Core revision
+        id: windows-core
+        run: |
+          set -euo pipefail
+          core_sha=$(node -e "const fs = require('fs'); const p = '.contract-sources/windows/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
+          if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "${{ steps.backend.outputs.revision }}" ]; then
+            echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
+            echo "separate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "revision=${{ steps.backend.outputs.revision }}" >> "$GITHUB_OUTPUT"
+            echo "separate=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.windows-core.outputs.separate == 'true'
+        with:
+          repository: My-Denia/WuwaTerm
+          ref: ${{ steps.windows-core.outputs.revision }}
+          path: .contract-sources/windows-core
+      - name: Log contract revision bindings
+        run: |
+          set -euo pipefail
+          echo "contract-bindings web_sha=${{ github.event.pull_request.head.sha || github.sha }} backend_sha=${{ steps.backend.outputs.revision }} windows_sha=${{ steps.windows.outputs.revision }} windows_core_sha=${{ steps.windows-core.outputs.revision }}"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      # Core v0.23.0+ has no pure-Python text-kernel fallback: the runtime
+      # requires the _wuwaterm_text_kernel extension. Build it from the
+      # pinned backend checkout (same maturin shape as Core CI's
+      # native-wheel job) before installing the backend; a pin without
+      # the abi3 kernel source skips the build and keeps working.
+      - name: Check for the abi3 native kernel source
+        id: kernel-check
+        run: |
+          set -euo pipefail
+          if [ -f .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+            echo "windows_present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows_present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Rust
+        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_present == 'true'
+        uses: dtolnay/rust-toolchain@1.98.1
+      - name: Install maturin
+        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_present == 'true'
+        run: python -m pip install --upgrade pip "maturin==1.16.0"
+      - name: Build and install the native text kernel wheel
+        if: steps.kernel-check.outputs.present == 'true'
+        env:
+          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ steps.backend.outputs.revision }}
+        run: |
+          set -euo pipefail
+          maturin build --locked --release \
+            --manifest-path .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter python --out dist-native-wheel
+          wheels=(dist-native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m pip install --force-reinstall "${wheels[0]}"
+      - name: Build Windows-pinned native text kernel venv
+        id: windows-python
+        if: steps.kernel-check.outputs.windows_present == 'true'
+        env:
+          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ steps.windows-core.outputs.revision }}
+        run: |
+          set -euo pipefail
+          venv_dir="$RUNNER_TEMP/windows-contract-venv"
+          python -m venv "$venv_dir"
+          maturin build --locked --release \
+            --manifest-path .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter "$venv_dir/bin/python" --out "$RUNNER_TEMP/dist-windows-native-wheel"
+          wheels=("$RUNNER_TEMP"/dist-windows-native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
+          "$venv_dir/bin/python" -m pip install --no-deps -e ./.contract-sources/windows-core
+          "$venv_dir/bin/python" -I -B - <<'PY'
+          import os
+          import _wuwaterm_text_kernel as kernel
+          import wuwaterm.native_kernel as native_kernel
+          assert kernel.SOURCE_COMMIT == os.environ["WUWATERM_KERNEL_SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          assert native_kernel.require_native_module() is kernel
+          PY
+          echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
+      - run: python -m pip install -e './.contract-sources/core[dev]'
+      - name: Verify the native text kernel loads
+        if: steps.kernel-check.outputs.present == 'true'
+        env:
+          SOURCE_COMMIT: ${{ steps.backend.outputs.revision }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import _wuwaterm_text_kernel as kernel
+          import wuwaterm
+          assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          PY
+      - run: npm run test:contract
+        working-directory: web
+        env:
+          WUWATERM_BACKEND_ROOT: ${{ github.workspace }}/.contract-sources/core
+          WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/.contract-sources/windows
+          WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
+      - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
+        working-directory: .contract-sources/core
+        env:
+          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
+  web:
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    needs: [changes, build-public, checks, selfhost, browser, contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every routed job to pass
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          PUBLIC_REQUIRED: ${{ needs.changes.outputs.public }}
+          CHECKS_REQUIRED: ${{ needs.changes.outputs.checks }}
+          BROWSER_REQUIRED: ${{ needs.changes.outputs.browser }}
+          SELFHOST_REQUIRED: ${{ needs.changes.outputs.selfhost }}
+          CONTRACT_REQUIRED: ${{ needs.changes.outputs.contract }}
+          BUILD_PUBLIC_RESULT: ${{ needs.build-public.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+          SELFHOST_RESULT: ${{ needs.selfhost.result }}
+          CONTRACT_RESULT: ${{ needs.contract.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=${CHANGES_RESULT}"
+          test "$CHANGES_RESULT" = "success"
+          require() {
+            name="$1"; required="$2"; result="$3"
+            echo "${name} required=${required} result=${result}"
+            case "$required" in
+              true)
+                if [ "$result" != "success" ]; then
+                  echo "::error::${name} was routed but ended as ${result}"
+                  exit 1
+                fi ;;
+              false)
+                case "$result" in
+                  success|skipped) ;;
+                  *) echo "::error::${name} was not routed but ended as ${result}"; exit 1 ;;
+                esac ;;
+              *)
+                echo "::error::${name} routing output is '${required}', expected true or false"
+                exit 1 ;;
+            esac
+          }
+          require build-public "$PUBLIC_REQUIRED" "$BUILD_PUBLIC_RESULT"
+          require checks "$CHECKS_REQUIRED" "$CHECKS_RESULT"
+          require browser "$BROWSER_REQUIRED" "$BROWSER_RESULT"
+          require selfhost "$SELFHOST_REQUIRED" "$SELFHOST_RESULT"
+          require contract "$CONTRACT_REQUIRED" "$CONTRACT_RESULT"
+  audit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'dependabot/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-node-env
+      - run: npm audit --json

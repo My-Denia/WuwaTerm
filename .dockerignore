@@ -9,6 +9,11 @@ data
 state
 state-api
 goal-runs
+# The Web workspace is not part of any Core image; keeping it out of the
+# build context bounds what the daemon receives without touching the
+# complete Git source archive the delivery bundle records.
+web/
+.contract-sources/
 .deployments
 .deploy_commit
 __pycache__

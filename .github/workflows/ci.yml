@@ -83,28 +83,53 @@ jobs:
           for key in web_revision windows_revision; do
             printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" '.[$key] | tostring' "$RUNNER_TEMP/contract.json")" >> "$GITHUB_OUTPUT"
           done
-      # pull_request only: classify the changed paths into the jobs they need.
-      # push and workflow_dispatch always select the full set, which is what
-      # the release receipt binds. scripts/ci_change_routing.py is the one
-      # table, and its fallback is the full set: an unrecognised path, an
-      # unreadable diff or an empty diff never narrows the run.
+      # pull_request and pure-Web push: classify the changed paths into the
+      # jobs they need. workflow_dispatch and any push that reaches outside
+      # web/ keep the full set, which is what the release receipt binds.
+      # scripts/ci_change_routing.py is the one table, and its fallback is the
+      # full set: an unrecognised path, an unreadable diff or an empty diff
+      # never narrows the run.
       - name: Classify changed paths
         id: route
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
           SOURCE: ${{ steps.resolve.outputs.source_commit }}
         run: |
           set -euo pipefail
           routed=''
-          if [ "$EVENT" != pull_request ]; then
-            routed=$(python3 scripts/ci_change_routing.py --full) || routed=''
-          elif [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
-            if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$BASE" || true
+          changed="$RUNNER_TEMP/changed-paths.txt"
+          diff_ok=0
+          if [ "$EVENT" = pull_request ]; then
+            if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+              if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BASE" || true
+              fi
+              if git diff --no-renames --name-only "$BASE" "$SOURCE" > "$changed"; then
+                diff_ok=1
+              fi
             fi
-            if git diff --no-renames --name-only "$BASE" "$SOURCE" > "$RUNNER_TEMP/changed-paths.txt"; then
-              routed=$(python3 scripts/ci_change_routing.py < "$RUNNER_TEMP/changed-paths.txt") || routed=''
+          elif [ "$EVENT" = push ]; then
+            # A new branch, a force push or a missing object leaves the diff
+            # unknown; the full set is the answer in every one of those cases.
+            if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] \
+              && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+              && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+              if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BEFORE" || true
+              fi
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+                && git diff --no-renames --name-only "$BEFORE" "$SOURCE" > "$changed"; then
+                diff_ok=1
+              fi
+            fi
+          fi
+          if [ "$diff_ok" -eq 1 ]; then
+            if [ "$EVENT" = push ]; then
+              routed=$(python3 scripts/ci_change_routing.py --push < "$changed") || routed=''
+            else
+              routed=$(python3 scripts/ci_change_routing.py < "$changed") || routed=''
             fi
           fi
           if [ -z "$routed" ]; then
@@ -371,6 +396,17 @@ jobs:
           fi
           git checkout --detach "$SOURCE_COMMIT"
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Detect the same-commit Web workspace
+        id: same-web
+        run: |
+          set -euo pipefail
+          # A workflow_dispatch may replay a historical source that predates the
+          # Web workspace; the same-commit steps below must not run there.
+          if [ -f web/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Read immutable Web revision
         id: web
         run: |
@@ -384,14 +420,14 @@ jobs:
         with:
           repository: My-Denia/WuwaTerm-Web
           ref: ${{ steps.web.outputs.revision }}
-          path: web
+          path: .contract-sources/web
       - name: Verify Web source
-        run: test "$(git -C web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"
+        run: test "$(git -C .contract-sources/web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"
       - name: Read Web's immutable Windows revision
         id: web-windows
         run: |
           set -euo pipefail
-          revision=$(cat web/contracts/windows-ref.txt)
+          revision=$(cat .contract-sources/web/contracts/windows-ref.txt)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -482,15 +518,127 @@ jobs:
           assert native_kernel.require_native_module() is kernel
           PY
           echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
+      # The same-commit Web workspace carries its own Windows pin. The released
+      # Web pin above is the compatibility direction; this block adds a second
+      # checkout (and, only when the Windows-pinned Core commit differs, a
+      # second interpreter) when the two pins really differ. Equal pins reuse
+      # the checkout and venv above instead of repeating them.
+      - name: Read the same-commit Web's Windows revision
+        id: same-windows
+        if: steps.same-web.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          revision=$(cat web/contracts/windows-ref.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          if [ "$revision" = "${{ steps.web-windows.outputs.revision }}" ]; then
+            echo "root=$GITHUB_WORKSPACE/windows" >> "$GITHUB_OUTPUT"
+          else
+            echo "root=$GITHUB_WORKSPACE/same-windows" >> "$GITHUB_OUTPUT"
+            echo "checkout=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.same-windows.outputs.checkout == 'true'
+        with:
+          repository: My-Denia/WuwaTerm-Windows
+          ref: ${{ steps.same-windows.outputs.revision }}
+          path: same-windows
+      - name: Verify the same-commit Windows source
+        if: steps.same-windows.outputs.checkout == 'true'
+        run: test "$(git -C same-windows rev-parse HEAD)" = "${{ steps.same-windows.outputs.revision }}"
+      - name: Resolve the same-commit Windows contract interpreter
+        id: same-windows-python
+        if: steps.same-web.outputs.present == 'true'
+        env:
+          SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
+          WINDOWS_ROOT: ${{ steps.same-windows.outputs.root }}
+        run: |
+          set -euo pipefail
+          core_sha=$(node -e "const fs = require('fs'); const p = process.env.WINDOWS_ROOT + '/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
+          released="${{ steps.windows-core.outputs.revision }}"
+          if [ -z "$core_sha" ] || [ "$core_sha" = "$SOURCE_COMMIT" ]; then
+            # The source under test is the Windows-pinned Core: the job's own
+            # interpreter already has it installed, so leave the fallback.
+            echo "python=" >> "$GITHUB_OUTPUT"
+          elif [ -n "$released" ] && [ "$core_sha" = "$released" ]; then
+            echo "python=${{ steps.windows-python.outputs.python }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.same-windows-python.outputs.build == 'true'
+        with:
+          repository: My-Denia/WuwaTerm
+          ref: ${{ steps.same-windows-python.outputs.revision }}
+          path: same-windows-core
+      - name: Check for the same-commit Windows abi3 native kernel source
+        id: same-kernel-check
+        if: steps.same-windows-python.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          if [ -f same-windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' same-windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Rust for the same-commit Windows kernel
+        if: steps.same-kernel-check.outputs.present == 'true' && steps.kernel-check.outputs.windows_present != 'true'
+        uses: dtolnay/rust-toolchain@1.98.1
+      - name: Install maturin for the same-commit Windows kernel
+        if: steps.same-kernel-check.outputs.present == 'true' && steps.kernel-check.outputs.windows_present != 'true'
+        run: python -m pip install --upgrade pip "maturin==1.16.0"
+      - name: Build the same-commit Windows-pinned native text kernel venv
+        id: same-windows-python-build
+        if: steps.same-kernel-check.outputs.present == 'true'
+        env:
+          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ steps.same-windows-python.outputs.revision }}
+        run: |
+          set -euo pipefail
+          venv_dir="$RUNNER_TEMP/same-windows-contract-venv"
+          python -m venv "$venv_dir"
+          maturin build --locked --release \
+            --manifest-path same-windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter "$venv_dir/bin/python" --out "$RUNNER_TEMP/dist-same-windows-native-wheel"
+          wheels=("$RUNNER_TEMP"/dist-same-windows-native-wheel/*.whl)
+          test "${#wheels[@]}" -eq 1
+          "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
+          "$venv_dir/bin/python" -m pip install --no-deps -e ./same-windows-core
+          "$venv_dir/bin/python" -I -B - <<'PY'
+          import os
+          import _wuwaterm_text_kernel as kernel
+          import wuwaterm.native_kernel as native_kernel
+          assert kernel.SOURCE_COMMIT == os.environ["WUWATERM_KERNEL_SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          assert native_kernel.require_native_module() is kernel
+          PY
+          echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
+      # The released Web pin keeps the compatibility direction above. The
+      # same-commit direction below runs the Web workspace carried in this
+      # repository against the Core source under test: the repository root is
+      # the backend and web/ is the Web root. Neither run is allowed to stand
+      # in for the other.
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         env:
-          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
+          WUWATERM_WEB_ROOT: ${{ github.workspace }}/.contract-sources/web
       - run: npm run test:contract
-        working-directory: web
+        working-directory: .contract-sources/web
         env:
           WUWATERM_BACKEND_ROOT: ${{ github.workspace }}
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
           WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
+      - name: Run the same-commit Web metadata contract
+        if: steps.same-web.outputs.present == 'true'
+        env:
+          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
+        run: python -m pytest -m cross_component tests/test_meta_site_contract.py
+      - name: Run the same-commit Web contract
+        if: steps.same-web.outputs.present == 'true'
+        working-directory: web
+        env:
+          WUWATERM_BACKEND_ROOT: ${{ github.workspace }}
+          WUWATERM_WINDOWS_ROOT: ${{ steps.same-windows.outputs.root }}
+          WUWATERM_WINDOWS_PYTHON: ${{ steps.same-windows-python-build.outputs.python || steps.same-windows-python.outputs.python }}
+        run: npm run test:contract
 
   windows-contract:
     if: needs.source.outputs.route_windows == 'true'

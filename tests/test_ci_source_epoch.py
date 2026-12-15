@@ -108,6 +108,13 @@ def test_missing_required_contract_file_is_rejected(config, temporary_git_object
         epoch.resolve(source, config)
 
 
+def test_web_workspace_must_carry_the_same_commit_contract_files(config, temporary_git_objects):
+    commit, change_tree = temporary_git_objects
+    source = commit(change_tree("HEAD", "web/tests/contracts/backend-source.mjs"), "HEAD")
+    with pytest.raises(ValueError, match="web/tests/contracts/backend-source.mjs"):
+        epoch.resolve(source, config)
+
+
 def test_bundled_telegram_metadata_is_rejected(config, temporary_git_objects):
     commit, change_tree = temporary_git_objects
     pyproject = git("show", "HEAD:pyproject.toml")
