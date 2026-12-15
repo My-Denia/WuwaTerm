@@ -28,9 +28,14 @@ does not distribute generated game data or generated SQLite databases.
   `knowledge_ready=false` and 503 for knowledge queries. Cross-source identity
   now compares volume, file index, size and last write time; each source's own
   before/after comparison still uses the full stat key, including `ctime`.
-- The unpacked-bundle smoke imports the dictionary it built through the
-  managed control surface - the first-run path a desktop uses - instead of
-  writing `active.json` by hand, and reads the active revision back.
+- The unpacked-bundle smoke now runs on the Arikatsu layout with one fixture
+  character: it imports the dictionary it built through the managed control
+  surface - the first-run path a desktop uses - reads the active revision
+  back, builds the companion `knowledge.db` from the same fixture against
+  that imported dictionary, publishes it beside it and checks that
+  `/v1/knowledge/query` answers with that character. The Windows release ZIP
+  therefore exercises knowledge loading and a real knowledge query, not only
+  a terms-only runtime.
 
 ### Release Preparation
 
