@@ -1200,9 +1200,10 @@ the installed package and `web.env` stay as they were. If the swap succeeds but
 the new container does not become ready, setup exits non-zero, prints the kept
 backup path, leaves the new package at `state-web/package` and may already
 have updated `state-web/web.env`. Restore the previous package and
-configuration explicitly, using the exact `backup=...` path the failed upgrade
-printed rather than the newest directory (a move keeps the original package
-directory's timestamp, so an older copy can look newer):
+configuration explicitly, using the exact path printed after
+`the previous Web package is kept at` rather than the newest directory (a
+move keeps the original package directory's timestamp, so an older copy can
+look newer):
 
 ```bash
 # List the kept backups with the release and path prefix each one records.
@@ -1213,22 +1214,51 @@ for p in state-web/.package-prev.*/package; do
     echo
 done
 
-# Fill in the exact backup=... path the failed upgrade printed (or the one
-# identified above). Nothing is removed or moved when it is missing or empty.
-backup=state-web/.package-prev.XXXXXX/package
-if [ -d "$backup" ] && [ -n "$(ls -A "$backup")" ]; then
-    docker rm -f wuwaterm-web
-    mv state-web/package "state-web/package.failed.$(date +%s)"
-    mv "$backup" state-web/package
+# Fill in the exact path printed after "the previous Web package is kept at"
+# (or the one identified above). Single quotes keep a path with spaces intact.
+backup='state-web/.package-prev.XXXXXX/package'
+# The path prefix the restored package was built for: empty for root, /private
+# for the prefixed build.
+expected_base_path=''
+
+(
+    set -euo pipefail
+    if [ ! -d "$backup" ] || [ -z "$(ls -A "$backup")" ]; then
+        echo "backup path is missing or empty: $backup" >&2
+        exit 1
+    fi
+    if [ ! -f "$backup/bundle/start.mjs" ] && [ ! -f "$backup/start.mjs" ]; then
+        echo "backup is not a Web package (no start.mjs): $backup" >&2
+        exit 1
+    fi
+    info=$backup/bundle/BUILD-INFO.json
+    [ -f "$info" ] || info=$backup/BUILD-INFO.json
+    if [ -f "$info" ]; then
+        recorded=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_path") or "")' "$info")
+        if [ "$recorded" != "$expected_base_path" ]; then
+            echo "backup was built for base path '${recorded}', expected '${expected_base_path}'" >&2
+            exit 1
+        fi
+    fi
+    docker rm -f wuwaterm-web >/dev/null 2>&1 || true
+    remaining=$(docker ps -aq --filter name=^/wuwaterm-web$)
+    if [ -n "$remaining" ]; then
+        echo "the wuwaterm-web container still exists; not moving packages" >&2
+        exit 1
+    fi
+    failed="state-web/package.failed.$(date +%s)"
+    mv state-web/package "$failed"
+    if ! mv "$backup" state-web/package; then
+        echo "could not move $backup into place; the previous package is kept at $failed" >&2
+        exit 1
+    fi
     # Pass the origin and prefix the previous package was built for. Without
     # WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
     # rewrites state-web/web.env back to these values; use --web-prefix / (or "")
     # for a root build and /private for a prefixed one.
     ./deploy/setup.sh --with-web \
       --web-origin https://wuwaterm.example --web-prefix /
-else
-    echo "backup path is missing or empty: $backup; nothing was removed or moved" >&2
-fi
+)
 ```
 
 Then confirm `./deploy/setup.sh --status` reports web health ready, and remove
@@ -1370,10 +1400,13 @@ paths below are the paths a restore needs — no untangling of a flat archive:
 
 ```bash
 archive=backup/wuwaterm-state-$(date +%Y%m%d).tar.gz
-stage=$(mktemp -d backup/stage.XXXXXX)
-tmp_archive=$(mktemp backup/.wuwaterm-state.XXXXXX)
-if (
-    set -eu
+(
+    set -euo pipefail
+    stage=
+    tmp_archive=
+    trap '[ -z "$stage" ] || rm -rf "$stage"; [ -z "$tmp_archive" ] || rm -f "$tmp_archive"' EXIT
+    stage=$(mktemp -d backup/stage.XXXXXX)
+    tmp_archive=$(mktemp backup/.wuwaterm-state.XXXXXX)
     chmod 700 "$stage"
     mkdir -p "$stage/state-api" "$stage/state-web/data"
     chmod 700 "$stage/state-api" "$stage/state-web" "$stage/state-web/data"
@@ -1381,7 +1414,9 @@ if (
     if [ -e state ]; then cp -a state "$stage/state"; fi
     [ -f backup/devices.db ]
     cp -p backup/devices.db "$stage/state-api/devices.db"
-    if [ -f state-web/web.env ]; then
+    # state-web/ existing means Web was installed: require its whole state set.
+    if [ -d state-web ]; then
+        [ -f state-web/web.env ]
         [ -f state-web/device.token ]
         [ -f state-web/web.port ]
         [ -f backup/pool.sqlite3 ]
@@ -1401,19 +1436,26 @@ if (
     fi
     ( umask 077 && tar -czf "$tmp_archive" -C "$stage" . )
     tar -tzf "$tmp_archive" >/dev/null
-); then
-    mv -f "$tmp_archive" "$archive"
+    if [ -e "$archive" ]; then
+        echo "refusing to replace existing $archive; move it aside first" >&2
+        exit 1
+    fi
+    mv -n "$tmp_archive" "$archive"
+    [ ! -e "$tmp_archive" ]
     echo "wrote $archive"
-else
-    echo "backup failed; $archive was not replaced" >&2
+)
+status=$?
+if [ "$status" -ne 0 ]; then
+    echo "backup failed; existing archives were left untouched" >&2
+    false
 fi
-rm -rf "$stage" "$tmp_archive"
 ```
 
-The archive is written to a unique temporary file and renamed over
-`backup/wuwaterm-state-<date>.tar.gz` only after every copy and the tar
-integrity check succeed, so a failed run leaves an existing good archive
-untouched instead of overwriting it with an incomplete one.
+The archive is written to a unique temporary file and published as
+`backup/wuwaterm-state-<date>.tar.gz` only after every component copy and the
+tar integrity check succeed. It refuses to replace an archive that already
+exists for the day, and a failed run exits non-zero without touching existing
+archives.
 
 The archive holds `.env`, `state/`, `state-api/devices.db`, and, when they are
 installed, `state-web/web.env`, `state-web/device.token`, `state-web/web.port`,
