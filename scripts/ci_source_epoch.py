@@ -4,6 +4,11 @@
 The caller admits the source for its event first. This resolver reads the
 source's Git objects, never the working tree, and binds its consumer pins and
 package metadata to the policy in ``contracts/ci-source-epochs.json``.
+
+The recorded Web consumer also decides where its checkout lives: the legacy
+standalone repository is the checkout root, while the merged Web workspace is
+``web/`` inside this repository. The revision always names the released pin,
+never the source under test.
 """
 
 from __future__ import annotations
@@ -18,6 +23,13 @@ from pathlib import Path
 from typing import Any
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+# The recorded consumer binding chooses the checkout. The Web product moved
+# into this repository at 0.18.0: the legacy repository is the root itself,
+# while this repository carries the workspace under web/.
+WEB_CONSUMER_ROOTS = {
+    "My-Denia/WuwaTerm-Web": "",
+    "My-Denia/WuwaTerm": "web",
+}
 COMMON_JOBS = (
     "Resolve source",
     *(f"pytest (py{version})" for version in ("3.11", "3.12", "3.13", "3.14")),
@@ -83,7 +95,7 @@ def load_config(raw: bytes) -> dict[str, Any]:
              "missing consumers or jobs")
     for key in ("web_revision", "windows_revision"):
         _sha(consumers.get(key), key)
-    _require(consumers.get("web_repository") == "My-Denia/WuwaTerm-Web",
+    _require(consumers.get("web_repository") in WEB_CONSUMER_ROOTS,
              "invalid Web repository")
     _require(consumers.get("windows_repository") == "My-Denia/WuwaTerm-Windows",
              "invalid Windows repository")
@@ -164,6 +176,7 @@ def resolve(source: str, config: dict[str, Any]) -> dict[str, Any]:
     return {
         "web_repository": consumers["web_repository"],
         "web_revision": consumers["web_revision"],
+        "web_root": WEB_CONSUMER_ROOTS[consumers["web_repository"]],
         "windows_repository": consumers["windows_repository"],
         "windows_revision": consumers["windows_revision"],
         "required_jobs": [*jobs["common"], jobs["windows"], jobs["telegram"]],

@@ -26,7 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       source_commit: ${{ steps.resolve.outputs.source_commit }}
+      web_repository: ${{ steps.contract.outputs.web_repository }}
       web_revision: ${{ steps.contract.outputs.web_revision }}
+      web_root: ${{ steps.contract.outputs.web_root }}
       windows_revision: ${{ steps.contract.outputs.windows_revision }}
       route_mode: ${{ steps.route.outputs.mode }}
       route_native: ${{ steps.route.outputs.native }}
@@ -77,10 +79,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CONTROL"
           python scripts/ci_source_epoch.py resolve "$SOURCE" > "$RUNNER_TEMP/contract.json"
           jq -e '
+            (.web_repository | type == "string" and length > 0) and
             (.web_revision | type == "string" and test("^[0-9a-f]{40}$")) and
+            (.web_root | type == "string") and
+            (.windows_repository | type == "string" and length > 0) and
             (.windows_revision | type == "string" and test("^[0-9a-f]{40}$"))
           ' "$RUNNER_TEMP/contract.json" > /dev/null
-          for key in web_revision windows_revision; do
+          for key in web_repository web_revision web_root windows_revision; do
             printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" '.[$key] | tostring' "$RUNNER_TEMP/contract.json")" >> "$GITHUB_OUTPUT"
           done
       # pull_request and pure-Web push: classify the changed paths into the
@@ -407,6 +412,10 @@ jobs:
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
+      # The recorded consumer binding decides the checkout: the legacy Web
+      # repository is its own root, while a main-repository pin carries the
+      # Web workspace under web/. web_dir is the Web root in both cases, and
+      # the revision is always the released pin, never this source under test.
       - name: Read immutable Web revision
         id: web
         run: |
@@ -414,12 +423,26 @@ jobs:
           revision=$(cat contracts/web-ref.txt)
           test "$revision" = "${{ needs.source.outputs.web_revision }}"
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          repository='${{ needs.source.outputs.web_repository }}'
+          root='${{ needs.source.outputs.web_root }}'
+          [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          if [ -n "$root" ]; then
+            web_dir="$GITHUB_WORKSPACE/.contract-sources/web/$root"
+          else
+            web_dir="$GITHUB_WORKSPACE/.contract-sources/web"
+          fi
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "contract binding: producer=My-Denia/WuwaTerm@$(git rev-parse HEAD) consumer=My-Denia/WuwaTerm-Web@$revision"
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "root=$root" >> "$GITHUB_OUTPUT"
+          echo "web_dir=$web_dir" >> "$GITHUB_OUTPUT"
+          echo "contract binding: producer=My-Denia/WuwaTerm@$(git rev-parse HEAD) consumer=$repository@$revision root=${root:-.}"
       - uses: actions/checkout@v7
         with:
-          repository: My-Denia/WuwaTerm-Web
+          repository: ${{ steps.web.outputs.repository }}
           ref: ${{ steps.web.outputs.revision }}
+          # The resolved root is the only tree this direction reads. An empty
+          # root (the legacy Web repository) leaves the checkout unchanged.
+          sparse-checkout: ${{ steps.web.outputs.root }}
           path: .contract-sources/web
       - name: Verify Web source
         run: test "$(git -C .contract-sources/web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"
@@ -427,7 +450,7 @@ jobs:
         id: web-windows
         run: |
           set -euo pipefail
-          revision=$(cat .contract-sources/web/contracts/windows-ref.txt)
+          revision=$(cat "${{ steps.web.outputs.web_dir }}/contracts/windows-ref.txt")
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -619,9 +642,9 @@ jobs:
       # in for the other.
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         env:
-          WUWATERM_WEB_ROOT: ${{ github.workspace }}/.contract-sources/web
+          WUWATERM_WEB_ROOT: ${{ steps.web.outputs.web_dir }}
       - run: npm run test:contract
-        working-directory: .contract-sources/web
+        working-directory: ${{ steps.web.outputs.web_dir }}
         env:
           WUWATERM_BACKEND_ROOT: ${{ github.workspace }}
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows

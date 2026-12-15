@@ -67,7 +67,9 @@ def temporary_git_objects(tmp_path, monkeypatch):
 
 def test_current_main_is_admitted_with_the_committed_pins(config):
     result = epoch.resolve(git("rev-parse", "HEAD"), config)
+    assert result["web_repository"] == "My-Denia/WuwaTerm"
     assert result["web_revision"] == (ROOT / "contracts" / "web-ref.txt").read_text().strip()
+    assert result["web_root"] == "web"
     assert result["windows_revision"] == (ROOT / "contracts" / "windows-ref.txt").read_text().strip()
     assert result["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
     assert set(config["jobs"]["common"]) <= set(result["required_jobs"])
@@ -95,6 +97,26 @@ def test_wrong_consumer_pin_is_rejected(config, temporary_git_objects):
     source = commit(change_tree("HEAD", "contracts/windows-ref.txt", "0" * 40 + "\n"), "HEAD")
     with pytest.raises(ValueError, match="wrong source Windows pin"):
         epoch.resolve(source, config)
+
+
+@pytest.mark.parametrize(("repository", "root"), [
+    ("My-Denia/WuwaTerm-Web", ""),
+    ("My-Denia/WuwaTerm", "web"),
+])
+def test_web_binding_uses_the_recorded_consumer_root(
+    config, temporary_git_objects, repository, root
+):
+    commit, change_tree = temporary_git_objects
+    revision = "f" * 40
+    source = commit(change_tree("HEAD", "contracts/web-ref.txt", revision + "\n"), "HEAD")
+    merged = copy.deepcopy(config)
+    merged["consumers"].update(web_repository=repository, web_revision=revision)
+
+    result = epoch.resolve(source, epoch.load_config(json.dumps(merged).encode()))
+
+    assert result["web_repository"] == repository
+    assert result["web_revision"] == revision
+    assert result["web_root"] == root
 
 
 @pytest.mark.parametrize("path", [
@@ -130,7 +152,7 @@ def test_bundled_telegram_metadata_is_rejected(config, temporary_git_objects):
 
 
 @pytest.mark.parametrize("change", ["schema", "missing_web", "missing_windows", "wrong_repo",
-                                    "common", "windows_job", "telegram_job"])
+                                    "wrong_web_repo", "common", "windows_job", "telegram_job"])
 def test_invalid_control_config_is_rejected(config, change):
     broken = copy.deepcopy(config)
     if change == "schema":
@@ -141,6 +163,8 @@ def test_invalid_control_config_is_rejected(config, change):
         broken["consumers"].pop("windows_revision")
     elif change == "wrong_repo":
         broken["consumers"]["windows_repository"] = "other/repo"
+    elif change == "wrong_web_repo":
+        broken["consumers"]["web_repository"] = "other/repo"
     elif change == "common":
         broken["jobs"]["common"].remove("API to Web contract")
     elif change == "windows_job":
