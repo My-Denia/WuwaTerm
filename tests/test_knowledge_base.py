@@ -3331,6 +3331,32 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
         standalone = reader.query_with_evidence("鸣潮里摩托唤醒怎么用？")
         assert "exploration_tool:9020" in {hit.entity_id for hit in standalone}
 
+        # Boundary checks read the original neighbours through NFKC: a
+        # fullwidth trailing/leading letter still continues the word, and
+        # no line-break kind may stand inside the matched full name, while
+        # a complete fullwidth word still matches at its original span.
+        assert "exploration_tool:9008" not in {
+            hit.entity_id
+            for hit in reader.query_with_evidence("鸣潮 Sensor\uff53 有什么用？")
+        }
+        assert "exploration_tool:9008" not in {
+            hit.entity_id
+            for hit in reader.query_with_evidence("鸣潮 \uff58Sensor 有什么用？")
+        }
+        for gap in ("\u2028", "\n", "\x85"):
+            assert "exploration_tool:9001" not in {
+                hit.entity_id
+                for hit in reader.query_with_evidence(f"鸣潮 Heart{gap}Radio Channel 怎么开启？")
+            }, repr(gap)
+        fullwidth_text = "鸣潮 \uff33\uff45\uff4e\uff53\uff4f\uff52 有什么用？"
+        fullwidth_hits = reader.query(fullwidth_text)
+        fullwidth_start = fullwidth_text.index("\uff33")
+        assert any(
+            c.entity_id == "exploration_tool:9008"
+            and c.matched_source_spans == ((fullwidth_start, fullwidth_start + 6),)
+            for c in fullwidth_hits
+        ), fullwidth_hits
+
         # Direction is chosen at first selection in the reader: mixed text
         # hitting both names yields exactly the source side per direction.
         mixed = "鸣潮先约随心频道 Heart Radio Channel"

@@ -24,7 +24,7 @@ from .cjk_span import (
     span_inside_known_word,
 )
 from .knowledge_probes import iter_latin_token_spans
-from .normalize import SPACE_RE, has_cjk, normalize_text
+from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
 
 
 TrustTier = Literal[
@@ -1490,11 +1490,13 @@ def _exploration_tool_span_is_full_match(
     matches inside a longer word, across a line break, or between words the
     text never separated. Gaps between matched characters must mirror the
     canonical surface exactly (separator present iff the surface has one,
-    never a newline), and both edges must sit on a real word boundary.
+    never a line break), and both edges must sit on a real word boundary
+    in the original coordinates: an adjacent character whose NFKC form is
+    an ASCII letter or digit (a fullwidth letter counts) continues the
+    word the hit sits inside.
     """
     start, end = span
-    piece = text[start:end]
-    if "\n" in piece or "\r" in piece:
+    if LINE_BREAK_RE.search(text[start:end]):
         return False
     orig_spans = text_index.orig_spans[norm_pos : norm_pos + len(surface_index.norm_text)]
     for idx in range(len(orig_spans) - 1):
@@ -1502,8 +1504,6 @@ def _exploration_tool_span_is_full_match(
         surface_gap = surface[
             surface_index.orig_spans[idx][1] : surface_index.orig_spans[idx + 1][0]
         ]
-        if "\n" in text_gap or "\r" in text_gap:
-            return False
         if surface_gap:
             if not text_gap or text_gap.strip():
                 return False
@@ -1511,9 +1511,14 @@ def _exploration_tool_span_is_full_match(
             return False
     first = surface_index.norm_text[0]
     last = surface_index.norm_text[-1]
+
+    def _nfkc_is_ascii_alnum(ch: str) -> bool:
+        normalized = unicodedata.normalize("NFKC", ch)
+        return normalized.isascii() and normalized.isalnum()
+
     if start > 0:
         prev = text[start - 1]
-        if first.isascii() and first.isalnum() and prev.isascii() and prev.isalnum():
+        if first.isascii() and first.isalnum() and _nfkc_is_ascii_alnum(prev):
             return False
         if (
             is_single_cjk_char(first)
@@ -1523,7 +1528,7 @@ def _exploration_tool_span_is_full_match(
             return False
     if end < len(text):
         nxt = text[end]
-        if last.isascii() and last.isalnum() and nxt.isascii() and nxt.isalnum():
+        if last.isascii() and last.isalnum() and _nfkc_is_ascii_alnum(nxt):
             return False
         if (
             is_single_cjk_char(last)
