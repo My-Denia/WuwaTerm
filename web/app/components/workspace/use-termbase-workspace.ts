@@ -6,7 +6,7 @@ import { localizedTermPair } from '../../../lib/localized-terms';
 import type { TermSeed } from '../quick-term-lookup';
 import { fill, msg } from '../../../lib/messages';
 import {
-  inferDirection,
+  inferAutoTranslationDirection,
   promoteTermbaseEntry,
   type PromoteResult,
   type TermbaseDirection,
@@ -38,7 +38,7 @@ export function useTermbaseWorkspace(options: {
     doc.setTermbaseEntries(termbaseEntries);
   }, [doc, termbaseEntries]);
 
-  const effectiveTermbaseDirection: TermbaseDirection = quick && autoDirection ? inferDirection(source) : direction;
+  const effectiveTermbaseDirection: TermbaseDirection = quick && autoDirection ? inferAutoTranslationDirection(source) : direction;
 
   const emitTermbaseFeedback = useCallback((kind: 'notice' | 'error', text: string) => {
     termbaseSeq.current += 1;

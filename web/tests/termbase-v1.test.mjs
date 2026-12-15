@@ -9,7 +9,7 @@ import { buildFiles, buildGenerated } from '../scripts/build-termbase-v1-fixture
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 import {
   MATCH_SPANS_PER_ENTRY, MATCH_TEXT_LIMIT, MAX_TERMBASE_BYTES, MAX_TERMBASE_ENTRIES, TERMBASE_ERROR_CODES, TermbaseError,
-  findMatchingTermbaseEntry, inferDirection, isTermbaseTimestamp, matchTermbase, nextEntryId, parseTermbaseBytes,
+  findMatchingTermbaseEntry, inferAutoTranslationDirection, inferDirection, isTermbaseTimestamp, matchTermbase, nextEntryId, parseTermbaseBytes,
   parseTermbaseText, promoteTermbaseEntry, serializeTermbase, termbaseNow, validateTermbase,
 } from '../lib/termbase.ts';
 import {
@@ -206,8 +206,27 @@ test('matching never changes its inputs and has no dependence on the official di
 
 test('inferDirection reads any Han character as Chinese into English', () => {
   assert.equal(inferDirection('今汐 is here'), 'en');
+  assert.equal(inferDirection('Quickswap轴'), 'en');
   assert.equal(inferDirection('plain English'), 'zh');
   assert.equal(inferDirection(''), 'zh');
+});
+
+test('inferAutoTranslationDirection matches shipped Core 0.30.0 script-ratio detection and compatibility bounds', () => {
+  assert.equal(inferAutoTranslationDirection('今汐 is here'), 'en');
+  assert.equal(inferAutoTranslationDirection('今汐的Echo和Resonator技能很强'), 'en');
+  assert.equal(inferAutoTranslationDirection('The boss 今汐 hits hard.'), 'zh');
+  assert.equal(inferAutoTranslationDirection('Explain 声骸 in this Echo build rotation.'), 'zh');
+  assert.equal(inferAutoTranslationDirection('aaaa声'), 'en');
+  assert.equal(inferAutoTranslationDirection('aaaaa声'), 'zh');
+  assert.equal(inferAutoTranslationDirection('ａａａａａ声'), 'zh');
+  assert.equal(inferAutoTranslationDirection('aaaa\u{20BB7}'), 'en');
+  assert.equal(inferAutoTranslationDirection('aaaaa\u{20BB7}'), 'zh');
+  // Core 0.30.0 CJK_RE compatibility range (`\u8c48-\ufaff`, including Hangul `한` U+D55C, excluding Kana `あ` U+3042).
+  assert.equal(inferAutoTranslationDirection('aaaa한'), 'en');
+  assert.equal(inferAutoTranslationDirection('aaaaa한'), 'zh');
+  assert.equal(inferAutoTranslationDirection('aaaaあ'), 'zh');
+  assert.equal(inferAutoTranslationDirection('plain English'), 'zh');
+  assert.equal(inferAutoTranslationDirection(''), 'zh');
 });
 
 test('promoteTermbaseEntry adds preferred_term entries, detects duplicates, and flags incomplete candidates', () => {

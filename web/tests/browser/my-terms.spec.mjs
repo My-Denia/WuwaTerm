@@ -243,6 +243,7 @@ for (const viewport of [{ width: 1440, height: 900, label: '1440px' }, { width: 
         await expand(page);
         const long = entry('tb-009', 'a-very-long-source-surface-without-any-break-opportunities-'.repeat(2), 'an-equally-long-target-rendering-without-breaks-'.repeat(3), { note: 'n'.repeat(160) });
         await importFile(page, termbaseFile([...STARTER, long]));
+        await page.getByLabel(m.translation.directionAria, { exact: true }).selectOption('en');
         await page.locator('#review-source').fill(`${CANARY_SOURCE} ${long.source}`);
         await expect(hits(page)).toHaveCount(2);
         for (const label of ['quick', 'manuscript']) {
