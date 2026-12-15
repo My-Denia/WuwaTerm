@@ -8,9 +8,10 @@ import {
   errorGuidance,
   parseErrorReason,
   parseWorkbench,
+  workbenchAdvancedCommands,
   workbenchChecklist,
-  workbenchCommands,
   workbenchOverrideNotice,
+  workbenchPrimaryCommands,
   workbenchSummaryText,
   workbenchTerminalGuide,
   workbenchToggleLabel,
@@ -54,6 +55,7 @@ export function LocalWorkspace() {
   const [status, setStatus] = useState<Status>();
   const [workbench, setWorkbench] = useState<WorkbenchInfo | null>(null);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [copyState, setCopyState] = useState<{ id: WorkbenchCommand['id']; status: 'copied' | 'failed' } | null>(null);
   const [expired, setExpired] = useState(false);
   const [failures, setFailures] = useState(0);
@@ -66,6 +68,7 @@ export function LocalWorkspace() {
   const submitting = useRef(false);
   const read = useRef<AbortController | null>(null);
   const copyTimer = useRef<number | null>(null);
+  const actionTimer = useRef<number | null>(null);
 
   const refresh = useCallback(async () => {
     if (ended.current || submitting.current || read.current) return;
@@ -124,6 +127,10 @@ export function LocalWorkspace() {
         window.clearTimeout(copyTimer.current);
         copyTimer.current = null;
       }
+      if (actionTimer.current !== null) {
+        window.clearTimeout(actionTimer.current);
+        actionTimer.current = null;
+      }
       read.current?.abort();
       read.current = null;
       window.removeEventListener('local-session-expired', expire);
@@ -166,8 +173,15 @@ export function LocalWorkspace() {
     read.current = null;
     setBusy(true);
     const cancelling = path === 'data/cancel';
-    if (cancelling) setCancel('sending');
-    else setAction(undefined);
+    if (cancelling) {
+      setCancel('sending');
+    } else {
+      if (actionTimer.current !== null) {
+        window.clearTimeout(actionTimer.current);
+        actionTimer.current = null;
+      }
+      setAction(undefined);
+    }
     try {
       const response = await sessionFetch('/v1/local/' + path, {
         method: 'POST', signal: AbortSignal.timeout(30000),
@@ -184,6 +198,12 @@ export function LocalWorkspace() {
         setCancel(cancelled ? 'accepted' : 'declined');
       } else {
         setAction(result);
+        if (result === 'saved' || result === 'cleared') {
+          actionTimer.current = window.setTimeout(() => {
+            actionTimer.current = null;
+            setAction(prev => (prev === result ? undefined : prev));
+          }, 4000);
+        }
       }
     } catch {
       if (cancelling) setCancel('failed');
@@ -203,9 +223,28 @@ export function LocalWorkspace() {
     : status?.state === 'building_knowledge' ? t('正在构建知识库', 'Building knowledge base')
     : t('正在下载固定版本数据', 'Downloading pinned data');
   const overrideNotice = workbench ? workbenchOverrideNotice(workbench, lang) : null;
-  const commands = workbench ? workbenchCommands(workbench.platform, lang) : [];
+  const primaryCommands = workbench ? workbenchPrimaryCommands(workbench.platform, lang) : [];
+  const advancedCommands = workbench ? workbenchAdvancedCommands(workbench.platform, lang) : null;
   const terminalGuide = workbench ? workbenchTerminalGuide(workbench.platform, lang) : null;
   const checklist = workbench ? workbenchChecklist(lang) : [];
+
+  function renderCommandRow(item: WorkbenchCommand) {
+    const copied = copyState?.id === item.id && copyState.status === 'copied';
+    return <li key={item.id} className="local-command-row">
+      <div className="local-command-body">
+        <span className="local-command-label">{item.label}</span>
+        <code className="local-command-code">{item.command}</code>
+      </div>
+      <button
+        type="button"
+        className={copied ? 'chip-button chip-copied local-copy-button' : 'chip-button local-copy-button'}
+        aria-label={t(`复制${item.label}命令`, `Copy ${item.label} command`)}
+        onClick={() => void copyCommand(item.id, item.command)}
+      >
+        {copied ? t('已复制', 'Copied') : t('复制', 'Copy')}
+      </button>
+    </li>;
+  }
 
   return <SiteChrome workspace={opened}>
     <section className="local-core" aria-label={t('本地服务', 'Local service')}>
@@ -268,14 +307,17 @@ export function LocalWorkspace() {
           <button className="primary-button" disabled={busy}>{t('保存', 'Save')}</button>
           <button className="secondary-button" type="button" disabled={busy} onClick={() => submit('llm-config', { model: '', base_url: '', api_key: '', provider_preset: '' }, 'cleared')}>{t('清空设置', 'Clear settings')}</button>
         </form>
+        {(action === 'saved' || action === 'cleared') && (
+          <p role="status">{action === 'saved' ? t('已保存本次模型设置。', 'Session settings saved.') : t('模型设置已清空。', 'Model settings cleared.')}</p>
+        )}
       </details>}
       {!expired && !failures && status && !status.updating && status.state === 'error' && (
         <p className="local-error-guidance" role="alert">{errorGuidance(status.error_reason, lang)}</p>
       )}
-      {!expired && status && llm && action && <p role="status">{action === 'failed' ? t('操作失败，请检查设置或重试。', 'Request failed. Check settings or retry.') : action === 'saved' ? t('已保存本次模型设置。', 'Session settings saved.') : t('模型设置已清空。', 'Model settings cleared.')}</p>}
+      {!expired && status && llm && action === 'failed' && <p role="status">{t('操作失败，请检查设置或重试。', 'Request failed. Check settings or retry.')}</p>}
       {workbench && workbenchOpen && terminalGuide && <div id="local-workbench-panel" className="local-workbench-panel">
         <div className="local-workbench-head">
-          <strong>{t('界面版本与更新指引', 'Workbench version & update guide')}</strong>
+          <strong>{t('界面版本与更新', 'Workbench version & update')}</strong>
           <span className="local-workbench-meta">{workbenchSummaryText(workbench, lang)}</span>
         </div>
         {overrideNotice && <p className="local-workbench-override">{overrideNotice}</p>}
@@ -289,26 +331,30 @@ export function LocalWorkspace() {
           <div className="local-workbench-col">
             <h3 className="local-workbench-title">{terminalGuide.heading}</h3>
             <p className="local-workbench-note">{terminalGuide.where}</p>
-            <ul className="local-workbench-commands">
-              {commands.map(item => {
-                const copied = copyState?.id === item.id && copyState.status === 'copied';
-                return <li key={item.id} className="local-command-row">
+            {primaryCommands.length > 0 && <ul className="local-workbench-commands">
+              {primaryCommands.map(renderCommandRow)}
+            </ul>}
+            {advancedCommands && <>
+              <button
+                type="button"
+                className="text-button local-more-toggle"
+                aria-expanded={moreOpen}
+                aria-controls={moreOpen ? 'local-workbench-more' : undefined}
+                onClick={() => setMoreOpen(open => !open)}
+              >
+                {moreOpen ? t('收起已装状态与回退命令', 'Hide installed status & rollback commands') : t('查看已装版本 / 切换或恢复内置', 'Installed versions, select, or restore')}
+              </button>
+              {moreOpen && <ul id="local-workbench-more" className="local-workbench-commands">
+                {advancedCommands.copyable.map(renderCommandRow)}
+                <li className="local-command-row local-command-ref">
                   <div className="local-command-body">
-                    <span className="local-command-label">{item.label}</span>
-                    <code className="local-command-code">{item.command}</code>
+                    <span className="local-command-label">{t('切换已装版本（需填入版本号）', 'Select installed version (version required)')}</span>
+                    <code className="local-command-code">{advancedCommands.selectExample}</code>
+                    <span className="local-command-hint">{t('请将 <version> 替换为 web status 列出的已装版本号后手动执行。', 'Replace <version> with an installed version from web status before running.')}</span>
                   </div>
-                  <button
-                    type="button"
-                    className={copied ? 'chip-button chip-copied local-copy-button' : 'chip-button local-copy-button'}
-                    aria-label={t(`复制${item.label}命令`, `Copy ${item.label} command`)}
-                    onClick={() => void copyCommand(item.id, item.command)}
-                  >
-                    {copied ? t('已复制', 'Copied') : t('复制', 'Copy')}
-                  </button>
-                </li>;
-              })}
-            </ul>
-            <p className="local-workbench-note">{terminalGuide.selectHint}</p>
+                </li>
+              </ul>}
+            </>}
             {copyState?.status === 'failed' && <p className="local-workbench-note" role="status">{t('无法访问剪贴板，请直接选中上方命令手动复制。', 'Clipboard unavailable. Select a command above to copy it manually.')}</p>}
           </div>
         </div>

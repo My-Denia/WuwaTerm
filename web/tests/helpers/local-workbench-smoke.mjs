@@ -156,6 +156,13 @@ try {
           workbench: { version: null, source: '--web-dir', platform: 'posix' },
         });
       }
+      if (statusMode === 'unknown-platform') {
+        return reply({
+          generation: 2, terms_ready: false, knowledge_ready: false, updating: false, llm,
+          state: 'unready', progress: null, source_game_version: null,
+          workbench: { version: '0.18.1', source: 'installed', platform: 'unknown-os' },
+        });
+      }
       return reply({
         generation: 0, terms_ready: false, knowledge_ready: false, updating: false, llm,
         state: 'error', progress: null, source_game_version: null,
@@ -171,7 +178,7 @@ try {
   await page2.goto(origin + '/');
   const guidance = page2.locator('.local-error-guidance');
   await expect(guidance).toBeVisible();
-  await expect(guidance).toContainText('GitHub');
+  await expect(guidance).toContainText('无法连接下载源');
   await expect(page2.locator('body')).not.toContainText('RAW_ERROR_MUST_NEVER_RENDER');
 
   const toggle = page2.locator('.local-workbench-toggle');
@@ -185,25 +192,43 @@ try {
   const panel = page2.locator('#local-workbench-panel');
   await expect(panel).toBeVisible();
   await expect(panel).toContainText('.\\wuwaterm-core.exe web update');
+  await expect(panel.locator('.local-copy-button')).toHaveCount(3);
   await panel.getByRole('button', { name: '复制更新界面命令' }).click();
   copied.push(...await page2.evaluate(() => window.__copied.splice(0)));
   assert.deepEqual(copied, ['.\\wuwaterm-core.exe web update']);
+
+  // On-demand installed status/restore are copyable; select <version> stays non-copyable reference only.
+  await panel.locator('.local-more-toggle').click();
+  const more = page2.locator('#local-workbench-more');
+  await expect(more).toBeVisible();
+  await expect(more.locator('.local-copy-button')).toHaveCount(2);
+  await expect(more).toContainText('.\\wuwaterm-core.exe web select <version>');
+  await expect(more.locator('.local-command-ref button')).toHaveCount(0);
 
   statusMode = 'override-posix';
   await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(toggle).toContainText('--web-dir');
   await expect(panel).toContainText('./wuwaterm-core web update');
-  await expect(panel).toContainText('去掉 --web-dir');
-  await expect(guidance).toContainText('本地磁盘空间');
+  await expect(panel.locator('.local-workbench-override')).toBeVisible();
+  await expect(guidance).toContainText('未应用本次更新');
   await expect(page2.locator('body')).not.toContainText('RAW_ERROR_MUST_NEVER_RENDER');
 
   statusMode = 'disconnected';
   await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page2.getByText(/将自动重试/)).toBeVisible();
   await expect(panel).toBeVisible();
-  await panel.getByRole('button', { name: '复制恢复内置命令' }).click();
+  await more.getByRole('button', { name: '复制恢复内置命令' }).click();
   copied.push(...await page2.evaluate(() => window.__copied.splice(0)));
   assert.deepEqual(copied, ['.\\wuwaterm-core.exe web update', './wuwaterm-core web restore']);
+
+  statusMode = 'unknown-platform';
+  await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(toggle).toContainText('已安装');
+  await expect(panel.locator('.local-copy-button')).toHaveCount(0);
+
+  statusMode = 'override-posix';
+  await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(panel.locator('.local-copy-button')).toHaveCount(5);
 
   statusMode = 'expired';
   await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
