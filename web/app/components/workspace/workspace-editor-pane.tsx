@@ -1,0 +1,588 @@
+'use client';
+
+import { useRef, useState, type FormEvent, type RefObject } from 'react';
+import { fill, msg } from '../../../lib/messages';
+import type { PoolView } from '../../../lib/runtime-store';
+import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
+import type { TmActiveSegment } from '../../../lib/tm-segment';
+import type { UiLanguage } from '../../../lib/ui-language';
+import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
+import { translationRequestFlags } from '../../../lib/workbench-store';
+import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
+import { EditorSurfaceAdapter, type EditorEdit, type EditorHighlight, type EditorSurfaceHandle } from '../editor-surface';
+import type { TermbaseExternalFeedback } from '../my-terms';
+import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-references-panel';
+import { RequestId } from '../request-feedback';
+
+type Props = {
+  lang: UiLanguage;
+  doc: WorkbenchController;
+  snapshot: WorkbenchSnapshot;
+  pool: PoolView;
+  quick: boolean;
+  knowledgeOn: boolean;
+  promptRefsOn: boolean;
+  contextOn: boolean;
+  sourceLength: number;
+  targetLength: number;
+  charCountText: string;
+  validInput: boolean;
+  reviewsClosed: boolean;
+  translationClosed: boolean;
+  semanticRunActive: boolean;
+  holdsWork: boolean;
+  basisChanged: boolean;
+  waitedSeconds: number;
+  copied: 'done' | 'failed' | null;
+  saveStateText: string;
+  guard: boolean;
+  noticeText: string;
+  errorTextValue: string;
+  errorDetails: string[];
+  termbaseFeedback: TermbaseExternalFeedback | null;
+  editorLayout: 'split' | 'stacked';
+  onToggleEditorLayout: () => void;
+  syncScroll: boolean;
+  onToggleSyncScroll: () => void;
+  markdownPreview: boolean;
+  onToggleMarkdownPreview: () => void;
+  onLookupSelection: (side: 'source' | 'target') => void;
+  onPromoteSelection: () => void;
+  onConcordanceSelection: () => void;
+  activeTmSegment: TmActiveSegment;
+  sourceHighlights: readonly EditorHighlight[] | null | undefined;
+  targetHighlights: readonly EditorHighlight[] | null | undefined;
+  sourceEditor: RefObject<EditorSurfaceHandle | null>;
+  targetEditor: RefObject<EditorSurfaceHandle | null>;
+  fileBox: RefObject<HTMLInputElement | null>;
+  onSubmit: (event: FormEvent) => void;
+  onTranslateQuick: (event: FormEvent) => void;
+  onCheckFreshBasis: () => void;
+  onTranslateInReview: () => void;
+  onEditorScroll: (origin: 'source' | 'target', ratio: number) => void;
+  onCursorChange: (side: 'source' | 'target', offset: ScalarOffset) => void;
+  onEditSide: (side: 'source' | 'target') => (value: string, edit: EditorEdit) => void;
+  onCopyTranslation: () => void;
+  onAddAlignment: (omit?: boolean, whole?: boolean) => void;
+  onImportFile: (file?: File) => void;
+  onClearDraft: () => void;
+  onSave: () => void;
+  onSaveCompatible: (target?: CompatibleCopyTarget) => void;
+  onResolveConflictsAndSave: () => void;
+  onExportProseTxt: () => void;
+  onExportTxt: () => void;
+  onExportStructured: (bilingual?: boolean) => void;
+  onExportProofsheet: (delimiter?: ProofsheetDelimiter) => void;
+  onChangeStructuredColumns: (sourceColIndex: number, targetColIndex: number) => void;
+  onExportResult: () => void;
+  onExportMarkdown: () => void;
+};
+
+export function WorkspaceEditorPane({
+  lang,
+  doc,
+  snapshot,
+  pool,
+  quick,
+  knowledgeOn,
+  promptRefsOn,
+  contextOn,
+  sourceLength,
+  targetLength,
+  charCountText,
+  validInput,
+  reviewsClosed,
+  translationClosed,
+  semanticRunActive,
+  holdsWork,
+  basisChanged,
+  waitedSeconds,
+  copied,
+  saveStateText,
+  guard,
+  noticeText,
+  errorTextValue,
+  errorDetails,
+  termbaseFeedback,
+  editorLayout,
+  onToggleEditorLayout,
+  syncScroll,
+  onToggleSyncScroll,
+  markdownPreview,
+  onToggleMarkdownPreview,
+  onLookupSelection,
+  onPromoteSelection,
+  onConcordanceSelection,
+  activeTmSegment,
+  sourceHighlights,
+  targetHighlights,
+  sourceEditor,
+  targetEditor,
+  fileBox,
+  onSubmit,
+  onTranslateQuick,
+  onCheckFreshBasis,
+  onTranslateInReview,
+  onEditorScroll,
+  onCursorChange,
+  onEditSide,
+  onCopyTranslation,
+  onAddAlignment,
+  onImportFile,
+  onClearDraft,
+  onSave,
+  onSaveCompatible,
+  onResolveConflictsAndSave,
+  onExportProseTxt,
+  onExportTxt,
+  onExportStructured,
+  onExportProofsheet,
+  onChangeStructuredColumns,
+  onExportResult,
+  onExportMarkdown,
+}: Props) {
+  const m = msg(lang);
+  const w = m.workspace;
+  const { userMemoryContextOn } = translationRequestFlags(snapshot.capabilities, snapshot.includePromptReferences);
+  const {
+    draft, choices, reports, history, documentCheckpoint,
+    phase, translating, sourceDirtyForTranslation, error,
+    autoDirection, lastTranslation, redoCount, structuredFormat, lastAutoPropagate,
+  } = snapshot;
+  const canUndoAutoPropagate = lastAutoPropagate !== null
+    && lastAutoPropagate.undoSerial !== null
+    && doc.canUndoLast(lastAutoPropagate.undoSerial);
+  const autoPropagateSkipped = lastAutoPropagate
+    ? lastAutoPropagate.skippedProtected + lastAutoPropagate.skippedConfirmed
+    : 0;
+  const autoPropagateDiffContext = lastAutoPropagate?.skippedDifferentContext ?? 0;
+  const autoPropagateText = !lastAutoPropagate
+    ? ''
+    : lastAutoPropagate.applied === 0
+      ? fill(m.segmentFilter.propagatedBannerOnlyDiffContext, { diffContext: autoPropagateDiffContext })
+      : autoPropagateSkipped > 0 && autoPropagateDiffContext > 0
+        ? fill(m.segmentFilter.propagatedBannerSkippedAndDiffContext, {
+            n: lastAutoPropagate.applied,
+            skipped: autoPropagateSkipped,
+            diffContext: autoPropagateDiffContext,
+          })
+        : autoPropagateDiffContext > 0
+          ? fill(m.segmentFilter.propagatedBannerDiffContext, {
+              n: lastAutoPropagate.applied,
+              diffContext: autoPropagateDiffContext,
+            })
+          : autoPropagateSkipped > 0
+            ? fill(m.segmentFilter.propagatedBannerSkipped, {
+                n: lastAutoPropagate.applied,
+                skipped: autoPropagateSkipped,
+              })
+            : fill(m.segmentFilter.propagatedBanner, { n: lastAutoPropagate.applied });
+  const structuredPillText = structuredFormat
+    ? fill(
+      structuredFormat.kind === 'srt'
+        ? m.structured.pillSrt
+        : structuredFormat.kind === 'csv'
+          ? m.structured.pillCsv
+          : structuredFormat.kind === 'tsv'
+            ? m.structured.pillTsv
+            : m.structured.pillJson,
+      { n: structuredFormat.segmentCount },
+    )
+    : null;
+  const structuredExportLabel = structuredFormat
+    ? structuredFormat.kind === 'srt'
+      ? m.structured.exportOriginalSrt
+      : structuredFormat.kind === 'csv'
+        ? m.structured.exportOriginalCsv
+        : structuredFormat.kind === 'tsv'
+          ? m.structured.exportOriginalTsv
+          : m.structured.exportOriginalJson
+    : null;
+  const { source, target, direction, alignments } = draft;
+  const latest = reports.at(-1) ?? null;
+  // The last whole-text translation describes the editors only while both texts are still the ones it produced.
+  const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
+  const translatePrimary = !!source.trim() && !target.trim();
+  // Over 2,000 characters the whole-text check and translation are disabled; the segment panel's run buttons are the main action.
+  const longInput = sourceLength > 2000 || targetLength > 2000;
+  const kindLabel = quickResult?.kind
+    ? ({ exact: m.translation.kindExact, fuzzy: m.translation.kindFuzzy, noop: m.translation.kindNoop, llm: m.translation.kindLlm })[quickResult.kind]
+    : null;
+
+  const [legendState, setLegendState] = useState<{ resetSignal: number; visible: boolean }>({
+    resetSignal: snapshot.resetSignal,
+    visible: false,
+  });
+  const highlightsReady = sourceHighlights !== null && targetHighlights !== null;
+  const resolvedLegendVisible = (sourceHighlights?.length ?? 0) > 0 || (targetHighlights?.length ?? 0) > 0;
+  if (quick) {
+    if (legendState.visible || legendState.resetSignal !== snapshot.resetSignal) {
+      setLegendState({ resetSignal: snapshot.resetSignal, visible: false });
+    }
+  } else if (legendState.resetSignal !== snapshot.resetSignal) {
+    setLegendState({ resetSignal: snapshot.resetSignal, visible: highlightsReady ? resolvedLegendVisible : false });
+  } else if (highlightsReady && legendState.visible !== resolvedLegendVisible) {
+    setLegendState({ resetSignal: snapshot.resetSignal, visible: resolvedLegendVisible });
+  }
+  const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : legendState.visible);
+
+  const lastSide = useRef<'source' | 'target'>('source');
+  return <div className="manuscript-editor-pane" onFocusCapture={event => {
+    if (event.target.closest('#review-target, [data-editor-id="review-target"]')) lastSide.current = 'target';
+    if (event.target.closest('#review-source, [data-editor-id="review-source"]')) lastSide.current = 'source';
+  }}>
+    {!quick && !latest && !source.trim() && !target.trim() && choices.length === 0 && (
+      <ol className="guide-steps" aria-label={m.review.guideAria} role="list">
+        {m.review.guide.map((step, i) => <li key={i}><strong>{step.title}</strong><span>{step.body}</span></li>)}
+      </ol>
+    )}
+    <form onSubmit={quick ? onTranslateQuick : onSubmit}>
+      <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
+        {!quick && (
+          <button
+            type="button"
+            className="secondary-button toolbar-toggle layout-toggle"
+            aria-pressed={editorLayout === 'split'}
+            data-editor-layout={editorLayout}
+            onClick={onToggleEditorLayout}
+          >
+            {editorLayout === 'split' ? w.layoutSplit : w.layoutStacked}
+          </button>
+        )}
+        <button
+          type="button"
+          className="secondary-button toolbar-toggle"
+          aria-pressed={syncScroll}
+          data-sync-scroll={syncScroll ? 'on' : 'off'}
+          onClick={onToggleSyncScroll}
+        >
+          {w.syncScroll}
+        </button>
+        <button
+          type="button"
+          className="secondary-button toolbar-toggle"
+          aria-pressed={markdownPreview}
+          data-markdown-preview={markdownPreview ? 'on' : 'off'}
+          onClick={onToggleMarkdownPreview}
+        >
+          {w.markdownPreview}
+        </button>
+        {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
+          onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
+        <button
+          type="button"
+          className="secondary-button toolbar-toggle"
+          onClick={onPromoteSelection}
+        >
+          {m.termbase.promoteSelection}
+        </button>
+        <button
+          type="button"
+          className="secondary-button toolbar-toggle"
+          data-testid="toolbar-concordance-btn"
+          title={m.concordance.toolbarTitle}
+          onClick={onConcordanceSelection}
+        >
+          {m.concordance.toolbarButton}
+        </button>
+        {!quick && structuredPillText && (
+          <span className="toolbar-format-pill" data-testid="structured-format-pill">
+            {structuredPillText}
+          </span>
+        )}
+        {!quick && activeTmSegment.total > 1 && (
+          <span className="toolbar-segment-pill" data-testid="editor-segment-indicator">
+            {fill(w.segmentIndicator, { i: activeTmSegment.index + 1, n: activeTmSegment.total })}
+          </span>
+        )}
+      </div>
+      {showHighlightLegend && (
+        <div className="highlight-legend" role="note" aria-label={w.highlightLegendAria}>
+          <span className="legend-dot legend-term">{w.highlightLegendTerm}</span>
+          <span className="legend-dot legend-conflict">{w.highlightLegendConflict}</span>
+          <span className="legend-dot legend-structure">{w.highlightLegendStructure}</span>
+          <span className="legend-dot legend-semantic">{w.highlightLegendSemantic}</span>
+        </div>
+      )}
+      <div className="editor-panes" data-layout={quick ? 'split' : editorLayout}>
+        <div className="editor-pane">
+          <div className="label-row">
+            <label id="review-source-label" htmlFor="review-source">{m.review.sourceLabel}</label>
+            <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick && autoDirection ? 'auto' : direction} onChange={e => {
+              const value = e.target.value as 'auto' | 'en' | 'zh';
+              if (quick) doc.setQuickDirection(value);
+              else if (value !== 'auto') doc.setDirection(value);
+            }}>
+              {quick && <option value="auto">{m.translation.directionAuto}</option>}
+              <option value="en">{quick ? m.translation.directionToEn : m.review.directionEn}</option>
+              <option value="zh">{quick ? m.translation.directionToZh : m.review.directionZh}</option>
+            </select>
+          </div>
+          <EditorSurfaceAdapter
+            ref={sourceEditor}
+            id="review-source"
+            labelledBy="review-source-label"
+            value={source}
+            valueRevision={snapshot.sourceRevision}
+            rows={6}
+            placeholder={quick ? m.translation.placeholder : m.review.sourcePlaceholder}
+            enhanced={!quick}
+            highlights={sourceHighlights}
+            preview={markdownPreview}
+            previewEmptyText={w.markdownPreviewEmpty}
+            previewAriaLabel={w.markdownSourcePreviewAria}
+            onScrollRatio={ratio => onEditorScroll('source', ratio)}
+            onCursorChange={offset => onCursorChange('source', offset)}
+            onEdit={onEditSide('source')}
+            onUndo={() => doc.undo()}
+            onRedo={() => doc.redo()}
+          />
+        </div>
+        <div className="editor-pane">
+          <div className="label-row">
+            <label id="review-target-label" htmlFor="review-target">{quick ? w.targetLabel : m.review.targetLabel}</label>
+            {quick && !!target && <button type="button" className="text-button" onClick={onCopyTranslation}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>}
+          </div>
+          <EditorSurfaceAdapter
+            ref={targetEditor}
+            id="review-target"
+            labelledBy="review-target-label"
+            value={target}
+            valueRevision={snapshot.targetRevision}
+            rows={6}
+            placeholder={quick ? m.translation.idlePlaceholder : m.review.targetPlaceholder}
+            enhanced={!quick}
+            highlights={targetHighlights}
+            preview={markdownPreview}
+            previewEmptyText={w.markdownPreviewEmpty}
+            previewAriaLabel={w.markdownTargetPreviewAria}
+            onScrollRatio={ratio => onEditorScroll('target', ratio)}
+            onCursorChange={offset => onCursorChange('target', offset)}
+            onEdit={onEditSide('target')}
+            onUndo={() => doc.undo()}
+            onRedo={() => doc.redo()}
+          />
+        </div>
+      </div>
+      <div className="field-hint">
+        <span>{m.review.hintSafety}{!quick && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
+        <span aria-live="polite">{charCountText}</span>
+      </div>
+      {!quick && (sourceLength > 2000 || targetLength > 2000) && <p role="status">{m.review.longManuscript}</p>}
+      {quick && translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>}
+      {!quick && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
+        <p>{m.review.alignmentIntro}</p>
+        <div className="actions">
+          <button type="button" className="secondary-button" onClick={() => onAddAlignment()}>{m.review.alignmentConfirm}</button>
+          <button type="button" className="secondary-button" onClick={() => onAddAlignment(true)}>{m.review.alignmentOmit}</button>
+          <button type="button" className="secondary-button" disabled={!validInput} onClick={() => onAddAlignment(false, true)}>{m.review.alignmentWhole}</button>
+          <button type="button" className="secondary-button" onClick={() => doc.clearAlignments()}>{m.review.alignmentClear}</button>
+          <button type="button" className="secondary-button" onClick={() => doc.resetAlignments()}>{m.review.alignmentReset}</button>
+        </div>
+        {alignments?.map((a, i) => <div className="alignment-row" key={i}><p>{fill(m.review.alignmentRowSource, { start: a.source.start + 1, end: a.source.end, text: a.source.text })}</p><p>{a.target ? fill(m.review.alignmentRowTarget, { start: a.target.start + 1, end: a.target.end, text: a.target.text }) : m.review.alignmentRowOmit}</p><button type="button" className="text-button" onClick={() => doc.removeAlignment(i)}>{m.review.alignmentRemove}</button></div>)}
+      </details>}
+      {!quick && <div className="review-quota">
+        {pool.kind === 'success' ? <>
+          <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>
+          {reviewsClosed && <p>{m.rMsg.reviews_pool_exhausted}</p>}
+        </> : <p>{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</p>}
+      </div>}
+      {(knowledgeOn || promptRefsOn || userMemoryContextOn) && (
+        <div className="translation-knowledge-bar" data-testid="translation-knowledge-bar">
+          <RetrievalModeControl
+            knowledgeOn={knowledgeOn}
+            contextOn={contextOn}
+            mode={snapshot.retrievalMode}
+            onChange={mode => doc.setRetrievalMode(mode)}
+            disabled={phase === 'loading' || translating || semanticRunActive}
+            id="editor-retrieval-mode"
+            localOnlyNote={!quick}
+          />
+          {userMemoryContextOn && (
+            <label className="inline-check prompt-refs-toggle">
+              <input
+                type="checkbox"
+                checked={snapshot.sendUserMemoryReferences}
+                onChange={e => doc.setSendUserMemoryReferences(e.target.checked)}
+              />
+              <span>{m.promptRefs.sendUserMemory} · {m.promptRefs.sendUserMemoryHint}</span>
+            </label>
+          )}
+          {promptRefsOn && (
+            <label className="inline-check prompt-refs-toggle">
+              <input
+                type="checkbox"
+                data-testid="prompt-references-include-toggle"
+                checked={snapshot.includePromptReferences}
+                disabled={phase === 'loading' || translating || semanticRunActive}
+                onChange={e => doc.setIncludePromptReferences(e.target.checked)}
+              />
+              {m.promptRefs.includeToggle}
+            </label>
+          )}
+        </div>
+      )}
+      <div className="actions">
+        {quick ? <>
+          <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
+          {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
+          <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
+          <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
+        </> : <>
+          <button type="submit" className={translatePrimary || longInput ? 'secondary-button' : undefined} disabled={!validInput || phase === 'loading' || translating || reviewsClosed}>{phase === 'loading' ? m.review.checkLoading : m.review.checkIdle}</button>
+          <button className="secondary-button" type="button" disabled={!validInput || phase === 'loading' || translating || reviewsClosed} onClick={onCheckFreshBasis}>{m.review.freshBasis}</button>
+          {((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating) && <button className={translatePrimary && !longInput ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : m.review.translateIdle}</button>}
+          {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
+        </>}
+        <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={!history.length}>{m.review.undo}</button>
+        <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
+      </div>
+    </form>
+    {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
+    <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      onImportFile(file);
+    }} />
+    {quick && translating && <p className="notice-state" role="status">{m.translation.loadingStatus}</p>}
+    {quick && translating && waitedSeconds >= 2 && <p className="notice-state wait-elapsed" data-waited={waitedSeconds}>{fill(m.translation.loadingElapsed, { n: waitedSeconds })}</p>}
+    {quick && quickResult && <div className="translation-result" aria-live="polite">
+      <div className="result-meta">{kindLabel && <span>{kindLabel}</span>}<span>{quickResult.direction === 'en' ? m.translation.directionEn : m.translation.directionZh}</span></div>
+      {quickResult.dictionaryMiss && <p className="field-hint">{m.translation.dictionaryMiss}</p>}
+      {copied === 'failed' && <p role="status">{m.translation.copyFailed}</p>}
+      {quickResult.requestId && <RequestId value={quickResult.requestId} />}
+    </div>}
+    {promptRefsOn && snapshot.documentPromptReference && (() => {
+      const docRef = snapshot.documentPromptReference;
+      const docRefStale = docRef.sourceText !== source
+        || docRef.targetText !== target
+        || docRef.sourceRevision !== snapshot.sourceRevision
+        || docRef.targetRevision !== snapshot.targetRevision;
+      return (
+        <PromptReferencesPanel
+          enabled={promptRefsOn}
+          record={docRef}
+          stale={docRefStale}
+          onClear={() => doc.clearPromptReferences()}
+          idPrefix="doc-prompt-refs"
+        />
+      );
+    })()}
+    {!quick && <>
+      <p className="manuscript-save-state" role="status">{saveStateText}{guard ? ` ${m.review.saveStateLeaveNote}` : ''}</p>
+      <div className="actions draft-actions">
+        <div className="draft-primary-actions">
+          <button type="button" className="secondary-button" onClick={onClearDraft} disabled={!holdsWork}>{m.review.clearDraft}</button>
+          <button type="button" className="secondary-button" onClick={onSave}>{m.review.save}</button>
+          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0) && (
+            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
+          )}
+          {(snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0 || snapshot.entityProfiles.length > 0) && (
+            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
+          )}
+          <button type="button" className="secondary-button" onClick={() => fileBox.current?.click()}>{m.review.import}</button>
+          {documentCheckpoint && <button type="button" className="secondary-button" onClick={() => doc.restoreDocumentCheckpoint()}>{m.review.restoreCheckpoint}</button>}
+        </div>
+        <div className="export-actions">
+          <button type="button" className="secondary-button" onClick={onExportTxt}>{m.review.exportTxt}</button>
+          <button type="button" className="secondary-button" onClick={onExportResult}>{m.review.exportResult}</button>
+          <button type="button" className="secondary-button" onClick={onExportMarkdown}>{m.review.exportMarkdown}</button>
+        </div>
+      </div>
+      {structuredFormat && structuredPillText && structuredExportLabel && (
+        <div className="structured-format-bar" role="region" aria-label={m.structured.barAria} data-testid="structured-format-bar">
+          <div className="structured-format-meta">
+            <span className="structured-format-badge">{structuredPillText}</span>
+            <span className="structured-format-file">{structuredFormat.filename}</span>
+          </div>
+          {(structuredFormat.kind === 'csv' || structuredFormat.kind === 'tsv') && (
+            <div className="structured-column-controls">
+              <label className="structured-column-field">
+                <span>{m.structured.sourceColumnLabel}</span>
+                <select
+                  aria-label={m.structured.sourceColumnLabel}
+                  value={structuredFormat.sourceColIndex}
+                  onChange={e => {
+                    const nextSource = Number(e.target.value);
+                    const nextTarget = structuredFormat.targetColIndex === nextSource ? -1 : structuredFormat.targetColIndex;
+                    onChangeStructuredColumns(nextSource, nextTarget);
+                  }}
+                >
+                  {structuredFormat.headers.map((header, idx) => (
+                    <option key={idx} value={idx}>{header || fill(m.structured.columnUnnamed, { n: idx + 1 })}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="structured-column-field">
+                <span>{m.structured.targetColumnLabel}</span>
+                <select
+                  aria-label={m.structured.targetColumnLabel}
+                  value={structuredFormat.targetColIndex}
+                  onChange={e => onChangeStructuredColumns(structuredFormat.sourceColIndex, Number(e.target.value))}
+                >
+                  <option value={-1}>{fill(m.structured.targetColumnAutoAdd, { header: structuredFormat.appendedTargetHeader })}</option>
+                  {structuredFormat.headers.map((header, idx) => (
+                    idx === structuredFormat.sourceColIndex ? null : (
+                      <option key={idx} value={idx}>{header || fill(m.structured.columnUnnamed, { n: idx + 1 })}</option>
+                    )
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
+          <div className="structured-export-actions">
+            <button type="button" className="secondary-button structured-export-primary" onClick={() => onExportStructured(false)}>{structuredExportLabel}</button>
+            {structuredFormat.kind === 'srt' && (
+              <button type="button" className="secondary-button" onClick={() => onExportStructured(true)}>{m.structured.exportBilingualSrt}</button>
+            )}
+            <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>
+          </div>
+        </div>
+      )}
+    </>}
+    {termbaseFeedback && <p className={termbaseFeedback.kind === 'error' ? 'termbase-promote-status termbase-promote-error' : 'termbase-promote-status'} role={termbaseFeedback.kind === 'error' ? 'alert' : 'status'}>{termbaseFeedback.text}</p>}
+    {lastAutoPropagate && (
+      <div
+        className="auto-propagate-banner"
+        role="status"
+        aria-live="polite"
+        data-testid="auto-propagate-banner"
+        data-applied={lastAutoPropagate.applied}
+        data-skipped-different-context={autoPropagateDiffContext}
+      >
+        <span className="auto-propagate-text">{autoPropagateText}</span>
+        <div className="auto-propagate-actions">
+          {canUndoAutoPropagate && (
+            <button
+              type="button"
+              className="secondary-button auto-propagate-undo-btn"
+              data-testid="auto-propagate-undo-btn"
+              onClick={() => doc.undo()}
+            >
+              {m.segmentFilter.propagatedUndo}
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-button auto-propagate-dismiss-btn"
+            aria-label={m.segmentFilter.propagatedDismiss}
+            onClick={() => doc.dismissAutoPropagateFeedback()}
+          >
+            {m.segmentFilter.propagatedDismiss}
+          </button>
+        </div>
+      </div>
+    )}
+    {noticeText && <p className="notice-state" role="status">{noticeText}</p>}
+    {!quick && alignments !== null && alignments.length === 0 && <div className="alignment-recovery" role="region" aria-label={m.review.alignmentRecoveryAria}>
+      <p>{m.review.alignmentEmptyPrompt}</p>
+      <div className="actions">
+        <button type="button" className="secondary-button" disabled={!validInput || phase === 'loading'} onClick={() => onAddAlignment(false, true)}>{m.review.alignmentReconfirmWhole}</button>
+        <button type="button" className="secondary-button" disabled={phase === 'loading'} onClick={() => doc.resetAlignments()}>{m.review.alignmentFallbackReset}</button>
+      </div>
+    </div>}
+    {error && <div className="error-panel" role="alert"><p>{errorTextValue}</p>{errorDetails.map(line => <p key={line} className="error-detail">{line}</p>)}{error.saveConflict && <div className="actions save-conflict-actions"><button type="button" className="secondary-button" onClick={onResolveConflictsAndSave}>{m.review.resolveConflictsAndSave}</button><button type="button" className="secondary-button" onClick={onExportProseTxt}>{m.review.exportProseTxt}</button></div>}</div>}
+    {!quick && phase === 'loading' && <p role="status">{m.review.loadingStatus}</p>}
+    {!quick && basisChanged && <p className="review-stale">{m.review.staleBasis}</p>}
+  </div>;
+}

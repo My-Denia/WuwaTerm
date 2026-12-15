@@ -1,0 +1,13 @@
+name: Setup Node environment
+description: Install Node 24, npm 11.6.2, and locked workspace dependencies
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+        cache: npm
+    - shell: bash
+      run: npm install --global --no-audit npm@11.6.2
+    - shell: bash
+      run: npm ci --no-audit
