@@ -613,15 +613,17 @@ jobs:
           (cd staging-native && sha256sum -c *.sha256)
           python -m venv .core-build
           .core-build/Scripts/python.exe -m pip install --upgrade pip
-          # The [api] extra is what the spec freezes: the HTTP service, its
-          # uvicorn implementations and the managed runtime. The kernel wheel
-          # is the release's own abi3 build, never rebuilt here.
+          # The spec freezes both extras: [api] is the HTTP service, its
+          # uvicorn implementations and the managed runtime; [build] is
+          # pypinyin, which db.insert_records imports to build a dictionary
+          # offline. The kernel wheel is the release's own abi3 build, never
+          # rebuilt here.
           wheel=(staging-python/*.whl)
           kernel=(staging-native/*.whl)
           test "${#wheel[@]}" -eq 1
           test "${#kernel[@]}" -eq 1
           .core-build/Scripts/python.exe -m pip install --no-cache-dir \
-            "${wheel[0]}[api]" "${kernel[0]}" "pyinstaller>=6.10,<7"
+            "${wheel[0]}[api,build]" "${kernel[0]}" "pyinstaller>=6.10,<7"
       - name: Freeze the standalone Core with PyInstaller
         shell: bash
         run: |
@@ -696,6 +698,28 @@ jobs:
                   manifest["data_contract"]["terms_schema_version"]
               ), document
               print("frozen Core smoke ok:", document["version"], document["api_version"])
+
+              # Version documents do not open the data path. Build a
+              # dictionary offline, look one term up in it and start the
+              # managed runtime over the result, all with the packed bundle.
+              operations = subprocess.run(
+                  [
+                      sys.executable,
+                      str(Path("scripts/core_bundle_smoke.py").resolve()),
+                      "--bundle",
+                      str(bundle),
+                  ],
+                  cwd=tmp,
+                  env=env,
+                  capture_output=True,
+                  text=True,
+              )
+              print(operations.stdout, end="")
+              if operations.returncode != 0:
+                  print(operations.stderr, file=sys.stderr)
+                  raise SystemExit(
+                      f"user-operations smoke exited {operations.returncode}"
+                  )
           PY
       - uses: actions/upload-artifact@v7
         with:
@@ -787,8 +811,10 @@ jobs:
           kernel=(staging-native/*.whl)
           test "${#wheel[@]}" -eq 1
           test "${#kernel[@]}" -eq 1
+          # [build] carries pypinyin: the frozen Core must be able to build a
+          # dictionary offline, not only serve one.
           .core-build/bin/python -m pip install --no-cache-dir \
-            "${wheel[0]}[api]" "${kernel[0]}" "pyinstaller>=6.10,<7"
+            "${wheel[0]}[api,build]" "${kernel[0]}" "pyinstaller>=6.10,<7"
           .core-build/bin/python -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
       - name: Record the manifest and pack the linux-x64 archive
         env:
@@ -854,6 +880,15 @@ jobs:
               ), document
           print("frozen Core smoke ok:", manifest["version"], manifest["api_protocol"]["version"])
           PY
+      - name: Exercise the unpacked linux-x64 bundle as a user
+        run: |
+          set -euo pipefail
+          # The runner is ubuntu-22.04, the glibc floor the docker loop above
+          # measured, so the same extracted archive can run here directly.
+          # This builds a fixture dictionary offline, looks a term up and
+          # starts the managed runtime; see scripts/core_bundle_smoke.py.
+          .core-build/bin/python scripts/core_bundle_smoke.py \
+            --bundle "$RUNNER_TEMP/core-smoke/wuwaterm-core"
       - uses: actions/upload-artifact@v7
         with:
           name: core-bundle-linux-x64
@@ -1600,7 +1635,7 @@ jobs:
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
               "- maturin-built abi3 native wheels for Linux and Windows (cp311-abi3, covering Python 3.11-3.14), each import-checked with its embedded SOURCE_COMMIT",
               "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
-              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check` and `version --json`",
+              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup",
               "- selfhost installer package built by `scripts/package_selfhost.py` and re-verified from the written archive (`--verify`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
