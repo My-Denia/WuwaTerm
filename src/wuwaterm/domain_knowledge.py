@@ -886,94 +886,82 @@ def _capitalized_phrase_tokens(
     return tuple(phrase_tokens)
 
 
-def _only_embedded_capitalized_wordform_evidence(
-    text: str,
-    candidate: DomainKnowledgeCandidate,
-    occupied: list[tuple[int, int]],
-) -> bool:
-    """Rule L (prompt injection only): no independent evidence, no sense.
-
-    Applies solely to an unanchored ordinary ``term`` whose surface is a
-    single Latin homograph word; every other entity type keeps its existing
-    admission, so a sentence-initial verb or name such as ``Ask Encore``
-    (a resonator) is never judged here. The text is tokenized once, only
-    for such a candidate: retrieval probes match whole tokens, so they
-    never return a stem span for ``Order's`` or ``Orders`` -- those
-    wordforms have to be read off the text itself. Straight apostrophes
-    stay inside the ``_LATIN_WORD_RE`` token; a curly apostrophe ends the
-    token at the stem and its ``s`` token is absorbed into the occurrence.
-
-    A capitalized wordform occurrence (exact surface, possessive, or ``+s``
-    plural) is embedded only when the immediately neighbouring token is a
-    capitalized content word (``_is_capitalized_content_word``) across a
-    gap of spaces/tabs alone: no crossing punctuation, newlines, or
-    lowercase bridge words, which are themselves the neighbours.
-    Lowercase occurrences are ordinary uses and carry no evidence, and
-    occurrences covered by locked/reference surfaces do not count. Every
-    counted occurrence embedded abstains; any independent one, or none at
-    all, keeps the candidate.
-    """
+def _embedded_wordform_gate_scope(candidate: DomainKnowledgeCandidate) -> bool:
     surface = candidate.source_surface.strip()
-    if candidate.entity_type != "term" or candidate.graph_anchor_count != 0:
-        return False
-    if _LATIN_WORD_RE.fullmatch(surface) is None:
-        return False
-    if not is_homograph_risk_surface(surface):
-        return False
-    folded = surface.casefold()
-    verified_forms = {folded, f"{folded}'s", f"{folded}'", f"{folded}s"}
+    return (
+        candidate.entity_type == "term"
+        and candidate.graph_anchor_count == 0
+        and _LATIN_WORD_RE.fullmatch(surface) is not None
+        and is_homograph_risk_surface(surface)
+    )
+
+
+def _capitalized_wordform_index(
+    text: str, occupied: list[tuple[int, int]]
+) -> dict[str, tuple[bool, bool]]:
+    """Capitalized wordform evidence by form: ``(has_embedded, has_independent)``.
+
+    One tokenization of ``text``. Straight apostrophes stay inside the
+    token; a curly possessive ends the token at the stem, so its ``s``
+    token is absorbed and the form is recorded with a straight apostrophe,
+    making ``Order's`` and ``Order\u2019s`` the same key. An occurrence is
+    embedded only when the immediately neighbouring token is a capitalized
+    content word across a gap of spaces/tabs alone. Occurrences covered by
+    locked/reference surfaces are skipped.
+    """
     tokens = [
         (match.group(0), match.start(), match.end())
         for match in _LATIN_WORD_RE.finditer(text)
     ]
-
-    def _embedded(index: int, start: int, end: int, last: int) -> bool:
-        neighbours = (
-            (index - 1, tokens[index - 1][2], start) if index > 0 else None,
-            (last + 1, end, tokens[last + 1][1]) if last + 1 < len(tokens) else None,
-        )
-        for neighbour in neighbours:
-            if neighbour is None:
-                continue
-            neighbour_index, gap_start, gap_end = neighbour
-            gap = text[gap_start:gap_end]
+    index: dict[str, tuple[bool, bool]] = {}
+    for pos, (token, start, end) in enumerate(tokens):
+        form, last, occ_end = token, pos, end
+        if end < len(text) and text[end] == "\u2019":
             if (
-                gap
-                and all(ch in " \t" for ch in gap)
-                and _is_capitalized_content_word(tokens[neighbour_index][0])
+                pos + 1 < len(tokens)
+                and tokens[pos + 1][1] == end + 1
+                and tokens[pos + 1][0].casefold() == "s"
             ):
-                return True
-        return False
-
-    capitalized_occurrences = 0
-    for index, (token, start, end) in enumerate(tokens):
-        last = index
-        if token.casefold() in verified_forms:
-            pass
-        elif (
-            token.casefold() == folded
-            and end < len(text)
-            and text[end] == "\u2019"
-        ):
-            if (
-                index + 1 < len(tokens)
-                and tokens[index + 1][1] == end + 1
-                and tokens[index + 1][0].casefold() == "s"
-            ):
-                last = index + 1
-                end = tokens[last][2]
+                form, last, occ_end = f"{token}'s", pos + 1, tokens[pos + 1][2]
             else:
-                end += 1
-        else:
+                form, occ_end = f"{token}'", end + 1
+        if not token[0].isupper() or _is_span_covered((start, occ_end), occupied):
             continue
-        if not token[0].isupper():
-            continue
-        if _is_span_covered((start, end), occupied):
-            continue
-        capitalized_occurrences += 1
-        if not _embedded(index, start, end, last):
-            return False
-    return capitalized_occurrences > 0
+        embedded = False
+        if pos > 0:
+            prev = tokens[pos - 1]
+            gap = text[prev[2] : start]
+            embedded = (
+                bool(gap)
+                and all(ch in " \t" for ch in gap)
+                and _is_capitalized_content_word(prev[0])
+            )
+        if not embedded and last + 1 < len(tokens):
+            nxt = tokens[last + 1]
+            gap = text[occ_end : nxt[1]]
+            embedded = (
+                bool(gap)
+                and all(ch in " \t" for ch in gap)
+                and _is_capitalized_content_word(nxt[0])
+            )
+        key = form.casefold()
+        was_embedded, was_independent = index.get(key, (False, False))
+        index[key] = (was_embedded or embedded, was_independent or not embedded)
+    return index
+
+
+def _embedded_only_wordform_evidence(
+    candidate: DomainKnowledgeCandidate,
+    index: dict[str, tuple[bool, bool]],
+) -> bool:
+    """True when every capitalized occurrence of the surface's wordforms is embedded."""
+    folded = candidate.source_surface.strip().replace("\u2019", "'").casefold()
+    embedded = independent = False
+    for form in (folded, f"{folded}'s", f"{folded}'", f"{folded}s"):
+        has_embedded, has_independent = index.get(form, (False, False))
+        embedded |= has_embedded
+        independent |= has_independent
+    return embedded and not independent
 
 
 def _is_isolated_single_token_partial_mismatch(
@@ -1118,6 +1106,7 @@ def _evaluate_tier_admission(
     corpus_size: int | None,
     prose_translation: bool = False,
     prompt_injection: bool = False,
+    embedded_only_wordform_evidence: bool = False,
 ) -> Literal["admit", "homograph", "evidence"]:
     """Evaluate per-tier cross-query admission thresholds for one candidate.
 
@@ -1140,14 +1129,11 @@ def _evaluate_tier_admission(
             return "admit"
         # Prompt-only locality gate, ordinary ``term`` senses only: a lone
         # homograph whose every capitalized wordform occurrence is glued to
-        # a longer capitalized phrase (``Team Level``, ``Heart Radio
-        # Channel``) has no evidence for its own sense here, even when
-        # unrelated domain words admit it. Other entity types (a resonator
-        # ``Encore`` after a sentence-initial verb) and the public query
-        # path never reach this gate and keep existing admission.
-        if prompt_injection and _only_embedded_capitalized_wordform_evidence(
-            text, candidate, occupied
-        ):
+        # a longer capitalized phrase (``Team Level``) has no evidence for
+        # its own sense here. The caller computes the flag from the shared
+        # wordform index; other entity types and the query path keep
+        # existing admission.
+        if prompt_injection and embedded_only_wordform_evidence:
             return "homograph"
         # Single-character resonator names already vetted by cjk_span's strict
         # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
@@ -1385,6 +1371,7 @@ def evaluate_knowledge_admission(
     used_scalars = 0
     rejected_homograph = False
     rejected_non_homograph_exact = False
+    wordform_index: dict[str, tuple[bool, bool]] | None = None
 
     for candidate in sorted(category_candidates, key=_candidate_sort_key):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
@@ -1415,6 +1402,15 @@ def evaluate_knowledge_admission(
                 rejected_homograph = True
             continue
 
+        embedded_only = False
+        if (
+            prompt_injection
+            and is_exact_tier
+            and _embedded_wordform_gate_scope(candidate)
+        ):
+            if wordform_index is None:
+                wordform_index = _capitalized_wordform_index(text, occupied)
+            embedded_only = _embedded_only_wordform_evidence(candidate, wordform_index)
         tier_verdict = _evaluate_tier_admission(
             text,
             candidate,
@@ -1425,6 +1421,7 @@ def evaluate_knowledge_admission(
             corpus_size=corpus_size,
             prose_translation=prose_translation,
             prompt_injection=prompt_injection,
+            embedded_only_wordform_evidence=embedded_only,
         )
         if tier_verdict != "admit":
             if tier_verdict == "homograph":

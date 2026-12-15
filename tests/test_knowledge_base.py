@@ -1698,7 +1698,7 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
 
 
 def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
-    # Locality (rule L): in the translation prompt only, a single-word
+    # In the translation prompt only, a single-word
     # English homograph with no graph anchor is dropped when every
     # capitalized wordform occurrence (exact, possessive, +s plural) is
     # horizontally glued to a capitalized content word -- ``Team Level``,
@@ -1772,6 +1772,18 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
         assert prepare_prompt_domain_knowledge_candidates(
             possessive_text, [possessive_order], locked_surfaces=locked
         ) == (possessive_order,), possessive_text
+
+    # A possessive glued rightward to a capitalized word is embedded in
+    # both apostrophe spellings: ``Order's Guard`` and ``Order\u2019s Guard``
+    # are the same wordform key, so the candidate abstains either way.
+    for guard_text, guard_span in (
+        ("The Order's Guard met the Resonator in Solaris.", "Order's"),
+        ("The Order\u2019s Guard met the Resonator in Solaris.", "Order"),
+    ):
+        guard_order = exact("Order", "隐海修会", (span_of(guard_text, guard_span),))
+        assert prepare_prompt_domain_knowledge_candidates(
+            guard_text, [guard_order], locked_surfaces=locked
+        ) == (), guard_text
 
     # Same shape with a plural: the embedded exact mention carries the span,
     # the independent ``Orders`` mention must keep the candidate.
