@@ -60,6 +60,7 @@ from wuwaterm.local_data import (
     MaterializedRevision,
     TERMS_SCHEMA_VERSION,
     UpdateCancelled,
+    describe_source_failure,
     import_terms_database,
     pinned_source_commit,
     provider_profile_for_preset,
@@ -849,7 +850,12 @@ class LocalRuntime:
         if isinstance(exc, LocalDataError):
             text = str(exc).strip()
         else:
-            text = f"{type(exc).__name__}: local data operation failed"
+            # A download failure's own message may quote a URL, an upstream
+            # response or a local path. Render only the classification
+            # data_source validated; everything unrecognized stays generic.
+            text = describe_source_failure(exc) or (
+                f"{type(exc).__name__}: local data operation failed"
+            )
         return text[:300]
 
     def _discard_generation(self, generation: CoreGeneration) -> None:

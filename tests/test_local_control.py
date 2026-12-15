@@ -318,6 +318,29 @@ def test_data_update_runs_in_background_and_cancels(
     assert not runtime.is_updating()
 
 
+def test_safe_error_renders_only_classified_source_failure():
+    from wuwaterm.data_source import DataSourceError
+
+    assert LocalRuntime._safe_error(
+        DataSourceError(
+            "HTTP 404 fetching https://mirror.invalid/private/path",
+            reason="http_status",
+            http_status=404,
+            resource="BinData/role/roleinfo.json",
+        )
+    ) == (
+        "DataSourceError: download failed with HTTP 404 "
+        "(BinData/role/roleinfo.json)"
+    )
+    # The exception message never reaches the client, classified or not.
+    assert LocalRuntime._safe_error(
+        DataSourceError("boom at C:\\Users\\owner\\secret")
+    ) == "DataSourceError: local data operation failed"
+    assert LocalRuntime._safe_error(ValueError("secret")) == (
+        "ValueError: local data operation failed"
+    )
+
+
 def test_llm_config_hot_swap_waits_for_in_flight_request_without_self_lock(
     tmp_path: Path,
     dictionary_db: Path,
