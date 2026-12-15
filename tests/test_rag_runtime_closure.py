@@ -2038,6 +2038,55 @@ def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
         runtime.close()
 
 
+def test_knowledge_runtime_ignores_windows_path_handle_ctime_difference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A stable path/handle ctime difference is not a concurrent replacement.
+
+    On Windows a path stat and an fstat of the same file report different
+    ``st_ctime`` values. Comparing that field across the two sources made
+    every open exhaust its retries ("changed repeatedly while opening"), so
+    managed Core reported ``terms_ready=true`` with
+    ``knowledge_ready=false`` and answered 503 for knowledge queries. Each
+    source's own before/after comparison still uses the full key.
+    """
+    import types
+
+    import wuwaterm.knowledge_runtime as kr_mod
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+
+    terms_db = tmp_path / "terms.db"
+    rev = _create_terms_db(terms_db, commit="commit-path-handle", game_version="3.6")
+    kb_path = tmp_path / "knowledge.db"
+    _create_knowledge_db(kb_path, terms_db_revision=rev)
+    service = TermService(terms_db)
+
+    real_fstat = os.fstat
+
+    def windows_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return types.SimpleNamespace(
+            st_mode=st.st_mode,
+            st_dev=st.st_dev,
+            st_ino=st.st_ino,
+            st_size=st.st_size,
+            st_mtime_ns=st.st_mtime_ns,
+            # Stable for one file, as observed on Windows 11: the path stat
+            # and the opened handle disagree on ctime.
+            st_ctime_ns=st.st_ctime_ns + 1_000_000_000,
+        )
+
+    monkeypatch.setattr(kr_mod.os, "fstat", windows_fstat)
+    runtime = KnowledgeRuntime(kb_path)
+    try:
+        status = runtime.status(service)
+        assert status.available is True, status
+        assert status.reason == "ok"
+        assert status.knowledge_revision
+    finally:
+        runtime.close()
+
+
 def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

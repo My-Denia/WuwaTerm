@@ -12,8 +12,13 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.28.0` (changes and
-  upgrade guidance in the `## 0.28.0` section of `CHANGELOG.md`): it records
+  published tag. The latest published Core release is `v0.29.0` (changes and
+  upgrade guidance in the `## 0.29.0` section of `CHANGELOG.md`): it ships the
+  standalone Core bundles and the selfhost package with a manifest v2, adds
+  the offline quality-v2 harness and the managed-only `/v1/local/*` control
+  surface, updates `--with-web` variant selection and `web.env` handling, and
+  keeps `terms.db` at schema 3; upgrading from `v0.28.0` needs only a runtime
+  update. Before it is `v0.28.0`, which records
   the Core/Web/Windows/Telegram snapshot and pins, installs `--web-package`
   archives atomically, adds cached WASM kernel handles, adds
   `GET /v1/terms/localized?match=candidates` with
@@ -320,7 +325,7 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.28.0` and its published asset hashes are recorded
+  target-version file. Core `0.29.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
@@ -410,8 +415,8 @@ use the independent workflows described here.
 | `wuwaterm_text_kernel-<kernel-version>-cp311-abi3-*_x86_64.whl` | maturin via the Dockerfile `kernel-wheel` stage on `ubuntu-latest` | install + import on the runner under Python 3.11 and 3.12, embedded `SOURCE_COMMIT` assertion, sha256 sidecar verified before staging |
 | `wuwaterm_text_kernel-<kernel-version>-cp311-abi3-win_amd64.whl` | maturin on `windows-latest` | the same three, on Windows |
 | `wuwaterm-text-kernel-wasm-<version>.tar.gz` | `cargo build --target wasm32-unknown-unknown --release` on `ubuntu-latest`, packed with `index.mjs`, `index.d.mts` and `manifest.json` | `node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs`, sha256 sidecar verified before staging |
-| `wuwaterm-core-<version>-windows-x64.zip` | PyInstaller (`packaging/wuwaterm-core.spec`, `--onedir`) on `windows-latest` around the release's pure-Python and Windows abi3 wheels with the `api` and `build` extras, no Rust rebuild | the packed ZIP extracted into a clean directory and run from there: `wuwaterm-core.exe self-check` and `version --json` (version, source commit, API version, terms schema) must agree with the bundle's `core-manifest.json`, then `scripts/core_bundle_smoke.py` builds a fixture dictionary offline, looks one term up and starts the managed runtime over it; sha256 sidecar verified before staging |
-| `wuwaterm-core-<version>-linux-x64.tar.gz` | the same spec on `ubuntu-22.04` (glibc 2.35, runner binutils, and setup-python 3.12 with a shared `libpython3.12.so`), around the release's pure-Python and Linux abi3 wheels with the `api` and `build` extras | the packed archive extracted and run from `ubuntu:22.04` (glibc 2.35) and `debian:12-slim` (glibc 2.36) with only the bundle mounted, then `scripts/core_bundle_smoke.py` on the `ubuntu-22.04` runner builds a fixture dictionary offline, looks one term up and starts the managed runtime over it; sha256 sidecar verified before staging |
+| `wuwaterm-core-<version>-windows-x64.zip` | PyInstaller (`packaging/wuwaterm-core.spec`, `--onedir`) on `windows-latest` around the release's pure-Python and Windows abi3 wheels with the `api` and `build` extras, no Rust rebuild | the packed ZIP extracted into a clean directory and run from there: `wuwaterm-core.exe self-check` and `version --json` (version, source commit, API version, terms schema) must agree with the bundle's `core-manifest.json`, then `scripts/core_bundle_smoke.py` builds a one-character Arikatsu fixture dictionary offline, looks that term up, imports it through the managed control surface, reads the active revision back, builds the companion knowledge database from the same fixture and checks that `/v1/knowledge/query` answers with that character; sha256 sidecar verified before staging |
+| `wuwaterm-core-<version>-linux-x64.tar.gz` | the same spec on `ubuntu-22.04` (glibc 2.35, runner binutils, and setup-python 3.12 with a shared `libpython3.12.so`), around the release's pure-Python and Linux abi3 wheels with the `api` and `build` extras | the packed archive extracted and run from `ubuntu:22.04` (glibc 2.35) and `debian:12-slim` (glibc 2.36) with only the bundle mounted, then `scripts/core_bundle_smoke.py` on the `ubuntu-22.04` runner builds a one-character Arikatsu fixture dictionary offline, looks that term up, imports it through the managed control surface, reads the active revision back, builds the companion knowledge database from the same fixture and checks that `/v1/knowledge/query` answers with that character; sha256 sidecar verified before staging |
 | `wuwaterm-selfhost-<version>.tar.gz` | `scripts/package_selfhost.py` on `ubuntu-latest` | re-read with `scripts/package_selfhost.py --verify` (member set, sha256, mode and required commands); sha256 sidecar verified before staging |
 | `SHA256SUMS` | the workflow, over the eight payload files above | verified by re-download while the release is still a draft |
 | `release-manifest.json` | the workflow | checked with `scripts/check_release_manifest.py --manifest` against the workflow contract while the release is still a draft |

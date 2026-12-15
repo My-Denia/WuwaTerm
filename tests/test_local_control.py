@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -445,6 +446,47 @@ def test_unique_revision_coexists_for_the_same_pinned_commit():
     assert first != second
     assert first.startswith("a96f6c6e-r")
     assert second.startswith("a96f6c6e-r")
+
+
+def test_import_terms_database_flushes_the_copy_through_a_writable_handle(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Windows cannot flush a read-only handle; the imported file stays read-only.
+
+    The managed import in v0.29.0 answered HTTP 500 on Windows with Errno 9
+    (Bad file descriptor) because the temporary copy was fsynced through its
+    ``rb`` handle. The writable handle that wrote the copy must be the one
+    flushed, and a flush failure must still fail the import.
+    """
+    layout = LocalDataLayout(tmp_path / "data")
+    source_digest = hashlib.sha256(dictionary_db.read_bytes()).hexdigest()
+    real_fsync = os.fsync
+
+    def windows_fsync(fd: int) -> None:
+        # A zero-length write is a portable probe of the handle's access
+        # mode: EBADF on a read-only descriptor, exactly the Windows
+        # FlushFileBuffers failure, and 0 on a writable one.
+        os.write(fd, b"")
+        real_fsync(fd)
+
+    monkeypatch.setattr("wuwaterm.local_data.os.fsync", windows_fsync)
+    materialized = import_terms_database(layout, dictionary_db)
+
+    assert materialized.terms_db.is_file()
+    active = layout.read_active()
+    assert active is not None and active.revision == materialized.revision
+    assert hashlib.sha256(dictionary_db.read_bytes()).hexdigest() == source_digest
+
+    # A failed flush is an import failure, not a copied-but-unflushed success.
+    def failing_fsync(fd: int) -> None:
+        raise OSError("flush failed")
+
+    monkeypatch.setattr("wuwaterm.local_data.os.fsync", failing_fsync)
+    with pytest.raises(OSError, match="flush failed"):
+        import_terms_database(LocalDataLayout(tmp_path / "failed"), dictionary_db)
+    assert not (tmp_path / "failed" / "active.json").exists()
 
 
 def test_official_collisions_direction_filter_and_input_rules(
