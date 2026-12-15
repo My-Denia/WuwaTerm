@@ -1023,4 +1023,3 @@ def test_managed_core_exits_on_every_lifecycle_ending(
         if parent is not None and parent.poll() is None:
             parent.kill()
             parent.wait(timeout=10)
-
