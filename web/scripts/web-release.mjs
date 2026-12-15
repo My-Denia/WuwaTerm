@@ -31,7 +31,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkCandidate, existingRelease, isPrerelease, request } from './publish-selfhost-release.mjs';
+import { checkCandidate, existingRelease, existingReleaseById, isPrerelease, request } from './publish-selfhost-release.mjs';
 
 const FORMAT = 'wuwaterm-web-release-v1';
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -280,13 +280,22 @@ export async function stage({ releaseDir, tag, source, repo }) {
   const body = releaseDescription(document);
   const assets = releaseAssets(releaseDir);
   let existing = await existingRelease(tag, name, body, assets);
+  let createdId = null;
   if (!existing) {
-    await request(`https://api.github.com/repos/${repo}/releases`, {
+    const created = await request(`https://api.github.com/repos/${repo}/releases`, {
       method: 'POST',
       body: { tag_name: tag, name, body, draft: true, prerelease: isPrerelease(tag) },
     });
-    existing = await existingRelease(tag, name, body, assets);
-    check(existing !== null, 'the draft release was not created');
+    // The release list can lag a just-created draft and return nothing for
+    // the tag, so creation is verified from this response and read back by
+    // its id below. The POST is never retried: a lagging list must not be
+    // read as a failed creation or create a second draft.
+    check(Number.isSafeInteger(created?.id) && created.id > 0
+      && created.tag_name === tag && created.name === name && created.body === body
+      && created.prerelease === isPrerelease(tag) && created.draft === true,
+      'the created draft release did not verify');
+    createdId = created.id;
+    existing = await existingReleaseById(createdId, tag, name, body, assets);
   }
   if (existing.release.draft) {
     for (const asset of existing.missing) {
@@ -296,7 +305,11 @@ export async function stage({ releaseDir, tag, source, repo }) {
       );
       check(uploaded?.name === asset.name, `the upload of ${asset.name} did not verify`);
     }
-    existing = await existingRelease(tag, name, body, assets);
+    // A draft this call created is read back by id again; resuming one that
+    // predates this call keeps the tag-list read-back.
+    existing = createdId === null
+      ? await existingRelease(tag, name, body, assets)
+      : await existingReleaseById(createdId, tag, name, body, assets);
     check(existing !== null && existing.release.draft && existing.missing.length === 0,
       'the draft does not hold every asset after upload');
   } else {
