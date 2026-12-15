@@ -58,6 +58,7 @@ dev = [
 [project.scripts]
 wuwaterm = "wuwaterm.cli:main"
 wuwaterm-api = "wuwaterm_api.cli:main"
+wuwaterm-core = "wuwaterm.core_cli:main"
 
 [tool.uv]
 # certifi is transitive (httpx -> httpcore/certifi) and nobody imports it

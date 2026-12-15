@@ -1,0 +1,495 @@
+"""The standalone Core entry point: ``wuwaterm-core``.
+
+Two audiences share one executable:
+
+* a bare Core on a machine or in a container, which wants the same commands
+  ``wuwaterm`` already offers plus a version document and an offline
+  self-check;
+* a desktop client that launches Core as a child process on a loopback port
+  (``serve --local-managed``), authenticates it with one session token on
+  stdin, and manages its dictionary and model configuration over
+  ``/v1/local/*``.
+
+Everything in this module is orchestration. The revision manager is
+:mod:`wuwaterm.local_data`, the managed runtime is :mod:`wuwaterm_api.local`,
+and the HTTP surface is :mod:`wuwaterm_api.app`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import os
+import ssl
+import sys
+import tempfile
+import threading
+from dataclasses import replace
+from importlib.metadata import PackageNotFoundError, version as package_version
+from importlib.resources import files as resource_files
+from pathlib import Path
+
+from wuwaterm import cli as core_commands
+from wuwaterm.constants import get_source_profile
+from wuwaterm.local_data import MIN_READABLE_TERMS_SCHEMA, TERMS_SCHEMA_VERSION
+from wuwaterm.native_kernel import load_native_module
+
+API_VERSION = "v1"
+LOCAL_CONTROL_VERSION = "local-v1"
+
+# Subcommands that are exactly the existing Core CLI. Forwarding the raw
+# argument list keeps one parser as the authority for their flags and help.
+FORWARDED_COMMANDS = frozenset(
+    {"refresh-data", "build-db", "build-kb", "counts", "lookup", "sentence"}
+)
+
+
+def service_version() -> str:
+    try:
+        return package_version("wuwaterm")
+    except PackageNotFoundError:  # pragma: no cover - only in odd installs
+        return "unknown"
+
+
+def native_kernel_version() -> str | None:
+    try:
+        module = load_native_module()
+    except Exception:  # noqa: BLE001 - the version document must still print
+        return None
+    if module is None:
+        return None
+    value = getattr(module, "KERNEL_VERSION", None)
+    return str(value) if value is not None else None
+
+
+def _version_document() -> dict[str, object]:
+    profile = get_source_profile()
+    return {
+        "version": service_version(),
+        # Set by the packaging pipeline; a source checkout usually has none,
+        # and the identity of the served dictionary is a separate document
+        # (GET /v1/dictionary) read from the database itself.
+        "source_commit": os.environ.get("WUWATERM_SOURCE_COMMIT", "").strip() or None,
+        "api_version": API_VERSION,
+        "local_control_version": LOCAL_CONTROL_VERSION,
+        "native_kernel_version": native_kernel_version(),
+        "terms_schema_version": TERMS_SCHEMA_VERSION,
+        "min_readable_terms_schema": MIN_READABLE_TERMS_SCHEMA,
+        "data_profile": profile.name,
+        "game_version": profile.expected_game_version,
+        "data_commit": profile.pinned_commit,
+    }
+
+
+def _cmd_version(args: argparse.Namespace) -> int:
+    document = _version_document()
+    if args.json:
+        print(json.dumps(document, indent=2, sort_keys=True))
+        return 0
+    for key in sorted(document):
+        value = document[key]
+        print(f"{key}: {'-' if value is None else value}")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Offline self-check
+# --------------------------------------------------------------------------
+
+
+def _check_native_kernel() -> dict[str, object]:
+    module = load_native_module()
+    if module is None:
+        raise RuntimeError("the native text kernel is not installed")
+    version = getattr(module, "KERNEL_VERSION", None)
+    # A loaded extension that cannot segment text is not a working kernel.
+    ranges = module.sentence_ranges("One sentence. Two sentences.")
+    if not ranges:
+        raise RuntimeError("the native text kernel returned no sentence ranges")
+    return {"version": str(version) if version is not None else None}
+
+
+def _check_tls() -> dict[str, object]:
+    context = ssl.create_default_context()
+    if context is None:  # pragma: no cover - create_default_context never returns None
+        raise RuntimeError("no TLS context")
+    return {"openssl": ssl.OPENSSL_VERSION}
+
+
+def _check_data_resources() -> dict[str, object]:
+    package = resource_files("wuwaterm")
+    words = package.joinpath("cjk_words.txt").read_text(encoding="utf-8")
+    if not words.strip():
+        raise RuntimeError("cjk_words.txt is empty")
+    aliases = json.loads(
+        package.joinpath("curated_aliases.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(aliases, (dict, list)):
+        raise RuntimeError("curated_aliases.json has an unexpected shape")
+    return {"cjk_words": len(words.splitlines()), "curated_aliases": len(aliases)}
+
+
+def _check_app_assembly() -> dict[str, object]:
+    from wuwaterm_api.app import create_app
+    from wuwaterm_api.settings import ApiSettings
+
+    with tempfile.TemporaryDirectory(prefix="wuwaterm-self-check-") as tmp:
+        root = Path(tmp)
+        settings = ApiSettings(
+            db_path=root / "terms.db",
+            device_db_path=root / "devices.db",
+            knowledge_db_path=None,
+        )
+        app = create_app(settings)
+        paths = set(app.openapi().get("paths", {}))
+        for expected in ("/healthz", "/readyz", f"/{API_VERSION}/terms"):
+            if expected not in paths:
+                raise RuntimeError(f"the application is missing {expected}")
+        # Assembly must not have touched the filesystem it was pointed at.
+        leftovers = sorted(entry.name for entry in root.iterdir())
+        if leftovers:
+            raise RuntimeError("application assembly created local state")
+    return {"routes": len(paths)}
+
+
+def _cmd_self_check(args: argparse.Namespace) -> int:
+    checks: dict[str, object] = {}
+    ok = True
+    for name, check in (
+        ("native_kernel", _check_native_kernel),
+        ("tls", _check_tls),
+        ("data_resources", _check_data_resources),
+        ("app_assembly", _check_app_assembly),
+    ):
+        try:
+            detail = check()
+        except Exception as exc:  # noqa: BLE001 - reported as a check, never raised
+            checks[name] = {"ok": False, "error": type(exc).__name__}
+            ok = False
+        else:
+            checks[name] = {"ok": True, **detail}
+    document = {"ok": ok, "version": service_version(), "checks": checks}
+    print(json.dumps(document, indent=2, sort_keys=True))
+    return 0 if ok else 1
+
+
+# --------------------------------------------------------------------------
+# serve
+# --------------------------------------------------------------------------
+
+
+def _process_alive(pid: int) -> bool:
+    """Whether ``pid`` still runs, on POSIX and on Windows without extra deps."""
+    if pid <= 0:
+        return True
+    if os.name == "nt":
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:  # pragma: no cover - only a broken Windows build
+            return False
+        kernel32 = windll.kernel32
+        synchronize = 0x00100000
+        handle = kernel32.OpenProcess(synchronize, False, pid)
+        if not handle:
+            return False
+        try:
+            # WAIT_TIMEOUT means the process object exists but has not exited.
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _start_stdin_watcher(eof: threading.Event) -> None:
+    """Watch stdin for EOF on a daemon thread.
+
+    A thread rather than ``loop.add_reader``: the latter does not cover pipes
+    on Windows, and the reader is a daemon so a still-open stdin never delays
+    process exit.
+    """
+
+    def reader() -> None:
+        try:
+            while True:
+                line = sys.stdin.readline()
+                if line == "":
+                    eof.set()
+                    return
+        except Exception:  # noqa: BLE001 - a closed stdin is an exit signal
+            eof.set()
+
+    threading.Thread(target=reader, name="wuwaterm-stdin-watch", daemon=True).start()
+
+
+def _bound_port(server, requested: int) -> int:
+    if requested:
+        return requested
+    for bound in getattr(server, "servers", ()) or ():
+        for sock in getattr(bound, "sockets", ()) or ():
+            try:
+                address = sock.getsockname()
+            except OSError:
+                continue
+            if isinstance(address, tuple) and len(address) >= 2:
+                return int(address[1])
+    return requested
+
+
+async def _wait_for_managed_exit(
+    server,
+    runtime,
+    *,
+    parent_pid: int | None,
+    watch_stdin: bool,
+) -> None:
+    stdin_eof = threading.Event()
+    if watch_stdin:
+        _start_stdin_watcher(stdin_eof)
+    while not server.should_exit:
+        if runtime.shutdown_requested() or stdin_eof.is_set():
+            return
+        if parent_pid is not None and not _process_alive(parent_pid):
+            return
+        await asyncio.sleep(0.1 if parent_pid is None else 0.5)
+
+
+async def _run_managed_server(
+    app,
+    runtime,
+    *,
+    host: str,
+    port: int,
+    parent_pid: int | None,
+    log_level: str,
+) -> int:
+    import uvicorn
+
+    runtime.bind_loop(asyncio.get_running_loop())
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level=log_level,
+            access_log=False,
+        )
+    )
+    serve_task = asyncio.create_task(server.serve())
+    try:
+        while not server.started and not serve_task.done():
+            await asyncio.sleep(0.02)
+        if not server.started:
+            return 1
+        status = runtime.status()
+        handshake = {
+            "ready": True,
+            "host": host,
+            "port": _bound_port(server, port),
+            "pid": os.getpid(),
+            "core_version": service_version(),
+            "api_version": API_VERSION,
+            "local_control_version": LOCAL_CONTROL_VERSION,
+            "terms_ready": bool(status["terms_ready"]),
+            "knowledge_ready": bool(status["knowledge_ready"]),
+        }
+        print(json.dumps(handshake, sort_keys=True), flush=True)
+        await _wait_for_managed_exit(
+            server, runtime, parent_pid=parent_pid, watch_stdin=True
+        )
+    finally:
+        server.should_exit = True
+        with contextlib.suppress(Exception):
+            await serve_task
+    return 0
+
+
+def _serve_local(args: argparse.Namespace) -> int:
+    from wuwaterm_api.app import create_app
+    from wuwaterm_api.cli import configure_logging
+    from wuwaterm_api.local import (
+        LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE,
+        LocalAuthError,
+        LocalDeviceStore,
+        LocalRuntime,
+        read_session_bootstrap,
+    )
+    from wuwaterm_api.settings import (
+        ApiConfigError,
+        ApiSettings,
+        validate_log_level,
+        validate_loopback_bind,
+        validate_managed_port,
+        validate_serve_numeric_settings,
+    )
+
+    if not args.data_dir:
+        print("error: --local-managed requires --data-dir <DIR>", file=sys.stderr)
+        return 2
+    if not args.auth_stdin:
+        print("error: --local-managed requires --auth-stdin", file=sys.stderr)
+        return 2
+    if args.parent_pid is not None and args.parent_pid <= 0:
+        print("error: --parent-pid must be a positive process id", file=sys.stderr)
+        return 2
+    try:
+        settings = ApiSettings.from_env()
+        validate_serve_numeric_settings(settings)
+        configure_logging(validate_log_level(settings.log_level))
+        host = validate_loopback_bind(args.host or settings.bind)
+        port = (
+            validate_managed_port(settings.port)
+            if args.port is None
+            else validate_managed_port(args.port)
+        )
+    except ApiConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not os.environ.get("WUWATERM_API_RATE_LIMIT_PER_MINUTE", "").strip():
+        # A desktop batch translation is one owner on one machine; the
+        # VPS default of 30 a minute would throttle it. An explicit value
+        # in the environment still wins.
+        settings = replace(
+            settings, rate_limit_per_minute=LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE
+        )
+    try:
+        bootstrap = read_session_bootstrap(sys.stdin)
+    except LocalAuthError:
+        # Fixed wording, never the input: a malformed bootstrap is usually
+        # credential material pasted from the wrong place.
+        print(
+            "error: invalid local session bootstrap on stdin "
+            "(expected JSON with a 64-hex session_token, or the token alone)",
+            file=sys.stderr,
+        )
+        return 2
+    runtime = LocalRuntime(
+        args.data_dir,
+        settings,
+        llm_config=bootstrap.llm.config,
+        provider_preset=bootstrap.llm.provider_preset,
+    )
+    try:
+        app = create_app(
+            settings,
+            device_store=LocalDeviceStore(bootstrap.session_token),
+            term_service=runtime.term_service,
+            translator=runtime.translator,
+            knowledge_runtime=runtime.knowledge_runtime,
+            local_managed=True,
+            local_runtime=runtime,
+        )
+        runtime.attach(app)
+        return asyncio.run(
+            _run_managed_server(
+                app,
+                runtime,
+                host=host,
+                port=port,
+                parent_pid=args.parent_pid,
+                log_level=args.log_level,
+            )
+        )
+    except KeyboardInterrupt:  # pragma: no cover - interactive stop
+        return 0
+    except Exception as exc:  # noqa: BLE001 - reported without a traceback on a CLI
+        print(f"error: managed Core failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        runtime.close()
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    if args.local_managed:
+        return _serve_local(args)
+    from wuwaterm_api.cli import serve
+
+    return serve(
+        argparse.Namespace(host=args.host, port=args.port, log_level=args.log_level)
+    )
+
+
+# --------------------------------------------------------------------------
+# Parser
+# --------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wuwaterm-core",
+        description=(
+            "Standalone WuwaTerm Core: dictionary builds, the HTTP service, "
+            "and the desktop-managed runtime."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    version = sub.add_parser("version", help="print the runtime version document")
+    version.add_argument("--json", action="store_true", help="emit JSON")
+    version.set_defaults(func=_cmd_version)
+
+    check = sub.add_parser(
+        "self-check", help="offline checks of the kernel, TLS, resources and app"
+    )
+    check.set_defaults(func=_cmd_self_check)
+
+    serve = sub.add_parser("serve", help="run the HTTP server")
+    serve.add_argument("--host", default=None, help="override WUWATERM_API_BIND")
+    serve.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="override WUWATERM_API_PORT (0 asks the OS for a free port)",
+    )
+    serve.add_argument(
+        "--log-level",
+        default="info",
+        help="uvicorn's own server log level (not the request records)",
+    )
+    serve.add_argument(
+        "--local-managed",
+        action="store_true",
+        help="desktop-managed mode: loopback only, stdin session token, /v1/local",
+    )
+    serve.add_argument(
+        "--data-dir",
+        default=None,
+        help="revision directory (active.json + revisions/) for managed mode",
+    )
+    serve.add_argument(
+        "--auth-stdin",
+        action="store_true",
+        help="read the session bootstrap line from stdin (managed mode)",
+    )
+    serve.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="exit when this process disappears (managed mode)",
+    )
+    serve.set_defaults(func=_cmd_serve)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else list(argv)
+    if raw and raw[0] in FORWARDED_COMMANDS:
+        return core_commands.main(raw)
+    parser = build_parser()
+    args = parser.parse_args(raw)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

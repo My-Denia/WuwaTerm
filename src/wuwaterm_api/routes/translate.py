@@ -48,6 +48,7 @@ from ..dependencies import (
     require_scope,
 )
 from ..errors import ApiError
+from ..local import effective_llm_config
 from ..request_record import request_id
 from ..schemas import (
     ERROR_RESPONSES,
@@ -166,7 +167,9 @@ async def create_translation(
             )
         if outcome.kind == KIND_ERROR:
             raise_if_llm_error(request, outcome, outcome.error_code)
-        if not is_protected and outcome.kind == KIND_LLM and not llm_configured():
+        if not is_protected and outcome.kind == KIND_LLM and not llm_configured(
+            llm_config=effective_llm_config(request.app)
+        ):
             LOGGER.info(
                 "translation refused: no model configured request_id=%s",
                 request_id(request),

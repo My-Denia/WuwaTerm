@@ -263,7 +263,7 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, and the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `review`) |
+| Routes | `/v1/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `review`, `local_control`) |
 | Request guards | Device verification and revocation windows, the three per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
 | Request record | The server-minted correlation id and the one sanitized completion record per request | `src/wuwaterm_api/request_record.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
@@ -273,6 +273,7 @@ translation logic of its own.
 | Identity | Device store, scopes, revocation, credential pool | `src/wuwaterm_api/auth.py` |
 | Error vocabulary | Enumerated codes and their HTTP statuses | `src/wuwaterm_api/errors.py` |
 | Operator entry | `serve`, and `device issue` / `list` / `revoke` | `src/wuwaterm_api/cli.py` |
+| Managed runtime | Desktop-managed mode: the synthetic session device, the live dictionary/LLM generation with drained hot swaps, and the background data update; the `wuwaterm-core` entry point adds the handshake and the parent/stdin watch | `src/wuwaterm_api/local.py`, `src/wuwaterm/local_data.py`, `src/wuwaterm/core_cli.py` |
 
 The contract is published at `docs/api/openapi.json` and drift-gated by
 `scripts/check_api_contract.py`. Answers are plain text: the adapter injects
@@ -312,11 +313,11 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Presentation (chat) | *(retired from Core; standalone `WuwaTerm-Telegram`)* | — |
-| Presentation (HTTP) | `wuwaterm_api.*` (in-process `wuwaterm_api.web` retired; standalone `WuwaTerm-Web`) | everything in `wuwaterm` except the five allowlisted modules below; the Telegram SDK |
+| Presentation (HTTP) | `wuwaterm_api.*` (in-process `wuwaterm_api.web` retired; standalone `WuwaTerm-Web`) | everything in `wuwaterm` except the six allowlisted modules below; the Telegram SDK |
 | Local state | `logging_utils`, `request_trace` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Storage | `db` | presentation / Telegram SDK; `build_pinyin` only inside write helpers (lazy) |
 | Builder | `builder`, `data_source`, `build_pinyin`, `knowledge_builder` | presentation / Telegram SDK |
-| Bootstrap | `cli` | Telegram SDK; may wire both runtime and builder entrypoints |
+| Bootstrap | `cli`, `core_cli`, `local_data` | Telegram SDK; may wire both runtime and builder entrypoints |
 
 Companion entity knowledge base modules keep soft retrieval strictly isolated
 from mandatory placeholder locks: `domain_knowledge` sits in `PURE_MATCHING`
@@ -362,14 +363,15 @@ snapshot to choose locks, contextual references or unchanged text, then merges
 visible segments in order with one placeholder namespace. `sentence` retains
 the database snapshots, model calls and restoration.
 
-**The API import allowlist.** `src/wuwaterm_api` may import exactly five
-modules from `wuwaterm`: `application`, `models`, `translation_policy`,
-`logging_utils`, `request_trace`. Anything else — `bot`, `channel`, `lookup`,
-`sentence`, `db`, the markup helpers, the builder modules, the `wuwaterm`
-package root — fails `scripts/check_architecture_boundaries.py`. That list is
-the machine-checkable form of "the API cannot bypass the shared pipeline": an
-adapter that could reach `lookup` or `sentence` directly could grow a second,
-divergent pipeline without anyone noticing, which is exactly what a second
+**The API import allowlist.** `src/wuwaterm_api` may import exactly six
+modules from `wuwaterm`: `application`, `local_data`, `models`,
+`translation_policy`, `logging_utils`, `request_trace`. Anything else — `bot`,
+`channel`, `lookup`, `sentence`, `db`, the markup helpers, the builder modules,
+the `wuwaterm` package root — fails
+`scripts/check_architecture_boundaries.py`. That list is the machine-checkable
+form of "the API cannot bypass the shared pipeline": an adapter that could
+reach `lookup` or `sentence` directly could grow a second, divergent pipeline
+without anyone noticing, which is exactly what a second
 surface is most likely to do.
 
 The fifth entry is an instrument, not a way in. `request_trace` holds the

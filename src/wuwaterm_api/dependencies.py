@@ -49,6 +49,7 @@ from wuwaterm.logging_utils import redact_id
 from wuwaterm.request_trace import STAGE_POSTPROCESS, deadline_expired, set_stage
 
 from .auth import SCOPE_META, Device, DeviceStore
+from .local import effective_llm_config
 from .errors import (
     RATE_LIMIT_CAUSE_AUTH_CAPACITY,
     RATE_LIMIT_CAUSE_DEVICE_WINDOW,
@@ -491,6 +492,7 @@ def current_capabilities(app: FastAPI) -> tuple[str, ...]:
     return service_capabilities(
         knowledge_retrieval_available=kb_status.available,
         localized_terms_available=localized_terms,
+        llm_config=effective_llm_config(app),
     )
 
 

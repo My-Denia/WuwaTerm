@@ -1241,6 +1241,106 @@
         "title": "NotATermResolutionBody",
         "type": "object"
       },
+      "OfficialCollisionMatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "description": "The lookup side that matched: `en` or `zh`.",
+            "enum": [
+              "en",
+              "zh"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "en": {
+            "description": "Official English surface of the matched term.",
+            "title": "En",
+            "type": "string"
+          },
+          "source": {
+            "description": "The source surface exactly as submitted, stripped.",
+            "title": "Source",
+            "type": "string"
+          },
+          "zh": {
+            "description": "Official Chinese surface of the matched term.",
+            "title": "Zh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "zh",
+          "en",
+          "direction"
+        ],
+        "title": "OfficialCollisionMatchBody",
+        "type": "object"
+      },
+      "OfficialCollisionsRequestBody": {
+        "additionalProperties": false,
+        "description": "One direction and a bounded batch of source surfaces to check.",
+        "properties": {
+          "direction": {
+            "description": "Which side the sources are written in: `en_to_zh` for English sources matched against official Chinese, `zh_to_en` for the reverse.",
+            "enum": [
+              "en_to_zh",
+              "zh_to_en"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "sources": {
+            "description": "Source surfaces to check. Blank entries are ignored, duplicates are checked once, and at most 256 entries are accepted.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "direction",
+          "sources"
+        ],
+        "title": "OfficialCollisionsRequestBody",
+        "type": "object"
+      },
+      "OfficialCollisionsResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "en_to_zh",
+              "zh_to_en"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "matches": {
+            "description": "Exact official terms for the submitted sources, in input order.",
+            "items": {
+              "$ref": "#/components/schemas/OfficialCollisionMatchBody"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "direction",
+          "matches",
+          "request_id"
+        ],
+        "title": "OfficialCollisionsResponseBody",
+        "type": "object"
+      },
       "OfficialPairResolutionBody": {
         "additionalProperties": false,
         "properties": {
@@ -5484,6 +5584,133 @@
           }
         ],
         "summary": "Read Localized Terms",
+        "tags": [
+          "dictionary"
+        ]
+      }
+    },
+    "/v1/terms/official-collisions": {
+      "post": {
+        "description": "Exact official terms for a batch of source surfaces (`official-term-collisions-v1`).\n\nSame scope and per-device window as `GET /v1/terms`. The answer keeps the\ninput order, ignores blank and duplicate sources, and is empty for a source\nwith no exact official term on the requested side.",
+        "operationId": "read_official_collisions_v1_terms_official_collisions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfficialCollisionsRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfficialCollisionsResponseBody"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Input rejected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Read Official Collisions",
         "tags": [
           "dictionary"
         ]
