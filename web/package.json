@@ -48,7 +48,7 @@
     "braces": "file:vendor/braces",
     "drizzle-kit": "0.31.11",
     "drizzle-orm": "0.45.4",
-    "eslint": "9.39.4",
+    "eslint": "10.17.0",
     "eslint-config-next": "16.5.1",
     "miniflare": "5.20261207.1",
     "minimatch": "file:vendor/minimatch-legacy",
