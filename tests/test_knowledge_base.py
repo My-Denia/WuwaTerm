@@ -1698,182 +1698,71 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
 
 
 def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
-    # In the translation prompt only, a single-word
-    # English homograph with no graph anchor is dropped when every
-    # capitalized wordform occurrence (exact, possessive, +s plural) is
-    # horizontally glued to a capitalized content word -- ``Team Level``,
-    # ``Heart Radio Channel``. Any independent mention keeps it: a lowercase
-    # bridge neighbour, a possessive, an independent plural, or a
-    # newline gap. The public query path (no prompt_injection) is unchanged,
-    # and only ordinary ``term`` senses are judged: a resonator ``Encore``
-    # after a sentence-initial verb keeps its existing admission. Spans
-    # below are only the whole-token exact hits real probes return --
-    # probes never emit a stem span for ``Order's``/``Orders``, so those
-    # wordforms must be found by the gate in the text itself.
+    # Prompt-only locality gate for ordinary ``term`` homographs: drop only
+    # when every capitalized wordform (exact, possessive, ``+s``) is glued
+    # to a neighbouring capitalized content word over spaces/tabs alone.
+    # Spans are the whole-token hits real probes return; possessive and
+    # plural wordforms are read by the gate from the text itself.
     from wuwaterm.domain_knowledge import (
         evaluate_knowledge_admission,
         prepare_prompt_domain_knowledge_candidates,
     )
 
-    def exact(surface, zh, spans, entity_type="term", **kwargs):
+    def spans_of(text, needle, first_only=False):
+        spans = []
+        start = text.find(needle)
+        while start >= 0:
+            spans.append((start, start + len(needle)))
+            if first_only:
+                break
+            start = text.find(needle, start + 1)
+        return tuple(spans)
+
+    def candidate(text, surface, zh, needle=None, **kwargs):
         return _cand(
             f"term:{surface.casefold()}",
             surface,
             zh=zh,
             en=surface,
-            entity_type=entity_type,
+            entity_type=kwargs.pop("entity_type", "term"),
             retrieval_channel="lexical_alias",
             score=0.9,
-            matched_source_spans=spans,
+            matched_source_spans=spans_of(text, needle or surface, kwargs.pop("first_only", False)),
             evidence_tier="exact_surface",
             **kwargs,
         )
 
-    def span_of(text, needle, start_at=0):
-        start = text.index(needle, start_at)
-        return (start, start + len(needle))
-
     locked = ("Resonator",)
-
-    team_text = "The Resonator Team Level rewards are listed in Solaris."
-    team = exact("Team", "战队", (span_of(team_text, "Team"),))
-    assert prepare_prompt_domain_knowledge_candidates(team_text, [team], locked_surfaces=locked) == ()
-    assert evaluate_knowledge_admission(team_text, [team], locked_surfaces=locked).candidates == (team,)
-    # A graph anchor is independent evidence and keeps the candidate.
-    anchored_team = exact(
-        "Team", "战队", (span_of(team_text, "Team"),), graph_anchor_count=1
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        team_text, [anchored_team], locked_surfaces=locked
-    ) == (anchored_team,)
-
-    channel_text = "The Heart Radio Channel program aired in Solaris for every Resonator."
-    channel = exact("Channel", "信道", (span_of(channel_text, "Channel"),))
-    assert prepare_prompt_domain_knowledge_candidates(channel_text, [channel], locked_surfaces=locked) == ()
-
-    # Bridge words are the neighbours themselves: ``the``/lowercase verbs do
-    # not glue across to a farther capitalized word.
-    bridge_text = "Fisalias and the Order plotted with the Resonator in Solaris."
-    order = exact("Order", "隐海修会", (span_of(bridge_text, "Order"),))
-    assert prepare_prompt_domain_knowledge_candidates(
-        bridge_text, [order], locked_surfaces=locked
-    ) == (order,)
-
-    # The first Order is embedded rightward, but the possessive mention is
-    # independent (lowercase ``the``/``executive`` neighbours), so it keeps.
-    # Only the exact-token span is supplied, as a real probe returns it.
-    for possessive_text in (
-        "Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris.",
-        "Unlike Order Penitentiary, the Order\u2019s executive met the Resonator in Solaris.",
-    ):
-        possessive_order = exact(
-            "Order", "隐海修会", (span_of(possessive_text, "Order"),)
-        )
-        assert prepare_prompt_domain_knowledge_candidates(
-            possessive_text, [possessive_order], locked_surfaces=locked
-        ) == (possessive_order,), possessive_text
-
-    # A possessive glued rightward to a capitalized word is embedded in
-    # both apostrophe spellings: ``Order's Guard`` and ``Order\u2019s Guard``
-    # are the same wordform key, so the candidate abstains either way.
-    for guard_text, guard_span in (
-        ("The Order's Guard met the Resonator in Solaris.", "Order's"),
-        ("The Order\u2019s Guard met the Resonator in Solaris.", "Order"),
-    ):
-        guard_order = exact("Order", "隐海修会", (span_of(guard_text, guard_span),))
-        assert prepare_prompt_domain_knowledge_candidates(
-            guard_text, [guard_order], locked_surfaces=locked
-        ) == (), guard_text
-
-    # A possessive as the left neighbour embeds the following word in both
-    # apostrophe spellings; only the ``Team`` span is supplied (the whole
-    # token a probe returns), never a stem span for the possessive.
-    for order_team_text in (
-        "The Order's Team met the Resonator in Solaris.",
-        "The Order\u2019s Team met the Resonator in Solaris.",
-    ):
-        order_team = exact("Team", "战队", (span_of(order_team_text, "Team"),))
-        assert prepare_prompt_domain_knowledge_candidates(
-            order_team_text, [order_team], locked_surfaces=locked
-        ) == (), order_team_text
-
-    # Regression: the quoted second ``Team`` is independent -- outer quotes
-    # stay in both gaps -- even though the first ``Team Level`` is embedded.
-    regression_text = "Unlike Team Level, under \u2018Team\u2019 Jinhsi can invite a Resonator in Solaris."
-    first_team = span_of(regression_text, "Team")
-    regression_team = exact(
-        "Team", "战队", (first_team, span_of(regression_text, "Team", first_team[0] + 1))
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        regression_text, [regression_team], locked_surfaces=locked
-    ) == (regression_team,)
-
-    # Double quotes in the gaps block adjacency on both sides, so a quoted
-    # standalone mention keeps the candidate; the same quotes around an
-    # embedded phrase do not rescue it, because ``Level`` still glues.
-    dq_text = 'Solaris "Team" rewarded every Resonator.'
-    dq_team = exact("Team", "战队", (span_of(dq_text, "Team"),))
-    assert prepare_prompt_domain_knowledge_candidates(
-        dq_text, [dq_team], locked_surfaces=locked
-    ) == (dq_team,)
-    dq_phrase_text = 'The "Team Level" rewards are listed by the Resonator in Solaris.'
-    dq_phrase_team = exact("Team", "战队", (span_of(dq_phrase_text, "Team"),))
-    assert prepare_prompt_domain_knowledge_candidates(
-        dq_phrase_text, [dq_phrase_team], locked_surfaces=locked
-    ) == ()
-
-    # A trailing apostrophe on an ``s``-final token is ambiguous (plural
-    # possessive or closing quote), so it conservatively keeps in both
-    # apostrophe spellings.
-    for orders_guard_text in (
-        "The Orders' Guard met the Resonator in Solaris.",
-        "The Orders\u2019 Guard met the Resonator in Solaris.",
-    ):
-        orders_guard = exact("Order", "隐海修会", (span_of(orders_guard_text, "Orders"),))
-        assert prepare_prompt_domain_knowledge_candidates(
-            orders_guard_text, [orders_guard], locked_surfaces=locked
-        ) == (orders_guard,), orders_guard_text
-
-    # An independent mention covered by a locked/reference surface does not
-    # count: only the embedded ``Team Level`` mention remains, so it abstains.
-    covered_text = "The Team Level guide said Team rewarded every Resonator in Solaris."
-    covered_first = span_of(covered_text, "Team")
-    covered_team = exact(
-        "Team", "战队", (covered_first, span_of(covered_text, "Team", covered_first[0] + 1))
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        covered_text, [covered_team], locked_surfaces=("Resonator", "Team rewarded")
-    ) == ()
-
-    # Same shape with a plural: the embedded exact mention carries the span,
-    # the independent ``Orders`` mention must keep the candidate.
-    plural_text = "Unlike Order Penitentiary, sealed Orders reached the Resonator in Solaris."
-    plural_order = exact("Order", "隐海修会", (span_of(plural_text, "Order"),))
-    assert prepare_prompt_domain_knowledge_candidates(
-        plural_text, [plural_order], locked_surfaces=locked
-    ) == (plural_order,)
-
-    # Resonators are out of scope: ``Ask`` glues ``Encore`` rightward in
-    # shape only, and the candidate keeps its existing admission.
-    encore_text = "Ask Encore about the Resonator in Solaris."
-    encore = exact(
-        "Encore", "安可", (span_of(encore_text, "Encore"),), entity_type="resonator"
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        encore_text, [encore], locked_surfaces=locked
-    ) == (encore,)
-
-    newline_text = "Raise the Team\nLevel rewards for the Resonator in Solaris."
-    newline_team = exact("Team", "战队", (span_of(newline_text, "Team"),))
-    assert prepare_prompt_domain_knowledge_candidates(
-        newline_text, [newline_team], locked_surfaces=locked
-    ) == (newline_team,)
-
-    blade_text = "The Winter Blade glows beside the Resonator in Solaris."
-    blade = exact("Winter Blade", "寒冬之刃", (span_of(blade_text, "Winter Blade"),))
-    assert prepare_prompt_domain_knowledge_candidates(
-        blade_text, [blade], locked_surfaces=locked
-    ) == (blade,)
+    # (text, surface, zh, drop?, candidate kwargs, locked_surfaces)
+    cases = [
+        ("The Resonator Team Level rewards are listed in Solaris.", "Team", "战队", True, {}, locked),
+        ("The Heart Radio Channel program aired in Solaris for every Resonator.", "Channel", "信道", True, {}, locked),
+        ("The Order's Guard met the Resonator in Solaris.", "Order", "隐海修会", True, {"needle": "Order's"}, locked),
+        ("The Order\u2019s Guard met the Resonator in Solaris.", "Order", "隐海修会", True, {"needle": "Order"}, locked),
+        ("The Order's Team met the Resonator in Solaris.", "Team", "战队", True, {}, locked),
+        ("The Order\u2019s Team met the Resonator in Solaris.", "Team", "战队", True, {}, locked),
+        ('The "Team Level" rewards are listed by the Resonator in Solaris.', "Team", "战队", True, {}, locked),
+        ("The \u2018Dodge Counters\u2019 charge stunned every Resonator in Solaris.", "Counter", "反伤", True, {"needle": "Counters"}, locked),
+        ("The Team Level guide said Team rewarded every Resonator in Solaris.", "Team", "战队", True, {}, ("Resonator", "Team rewarded")),
+        ("The Resonator Team Level rewards are listed in Solaris.", "Team", "战队", False, {"graph_anchor_count": 1}, locked),
+        ("Unlike Team Level, under \u2018Team\u2019 Jinhsi can invite a Resonator in Solaris.", "Team", "战队", False, {}, locked),
+        ('Solaris "Team" rewarded every Resonator.', "Team", "战队", False, {}, locked),
+        ("Fisalias and the Order plotted with the Resonator in Solaris.", "Order", "隐海修会", False, {}, locked),
+        ("Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
+        ("Unlike Order Penitentiary, the Order\u2019s executive met the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
+        ("Unlike Order Penitentiary, sealed Orders reached the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
+        ("The Orders' Guard met the Resonator in Solaris.", "Order", "隐海修会", False, {"needle": "Orders"}, locked),
+        ("The Orders\u2019 Guard met the Resonator in Solaris.", "Order", "隐海修会", False, {"needle": "Orders"}, locked),
+        ("Ask Encore about the Resonator in Solaris.", "Encore", "安可", False, {"entity_type": "resonator"}, locked),
+        ("Raise the Team\nLevel rewards for the Resonator in Solaris.", "Team", "战队", False, {}, locked),
+        ("The Winter Blade glows beside the Resonator in Solaris.", "Winter Blade", "寒冬之刃", False, {}, locked),
+    ]
+    for index, (text, surface, zh, drop, kwargs, surfaces) in enumerate(cases):
+        cand = candidate(text, surface, zh, **kwargs)
+        if index == 0:
+            # The public query path never applies the prompt gate.
+            assert evaluate_knowledge_admission(text, [cand], locked_surfaces=surfaces).candidates == (cand,)
+        assert prepare_prompt_domain_knowledge_candidates(text, [cand], locked_surfaces=surfaces) == (() if drop else (cand,)), text
 
 
 def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(tmp_path: Path):

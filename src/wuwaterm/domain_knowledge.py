@@ -909,12 +909,10 @@ def _capitalized_wordform_index(
     caller's text (hence model input) is untouched. The shared tokenizer
     trims outer single quotes from token spans, so those quotes stay in
     the surrounding gaps and block adjacency there; only word-internal
-    apostrophes remain in tokens. A trimmed trailing apostrophe after an
-    ``s``-final token is ambiguous (plural possessive or closing quote),
-    so such an occurrence is forced independent. An occurrence is
-    embedded only when the immediately neighbouring token is a
-    capitalized content word across a gap of spaces/tabs alone.
-    Occurrences covered by locked/reference surfaces are skipped.
+    apostrophes remain in tokens. An occurrence is embedded only when the
+    immediately neighbouring token is a capitalized content word across a
+    gap of spaces/tabs alone. Occurrences covered by locked/reference
+    surfaces are skipped.
     """
     normalized = text.replace("\u2019", "'")
     tokens = iter_latin_token_spans(normalized)
@@ -940,14 +938,8 @@ def _capitalized_wordform_index(
                 and _is_capitalized_content_word(nxt[0])
             )
         key = token.casefold()
-        trailing_apostrophe = (
-            key.endswith("s") and end < len(normalized) and normalized[end] == "'"
-        )
         was_embedded, was_independent = index.get(key, (False, False))
-        index[key] = (
-            was_embedded or embedded,
-            was_independent or not embedded or trailing_apostrophe,
-        )
+        index[key] = (was_embedded or embedded, was_independent or not embedded)
     return index
 
 
