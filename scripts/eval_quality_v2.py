@@ -280,7 +280,7 @@ def sample_input_digest(doc: dict[str, Any]) -> str:
     request, so a manifest that pins only the source could be edited into a
     different experiment without detection.
     """
-    payload: dict[str, Any] = {"schema": CORPUS_SCHEMA}
+    payload: dict[str, Any] = {"schema": CORPUS_SCHEMA, "split": doc.get("split")}
     payload.update({name: doc.get(name) for name in _SAMPLE_INPUT_FIELDS})
     return sha256_text(canonical_json(payload))
 
@@ -1020,9 +1020,12 @@ def _memory_samples(
             profiles.append(
                 {
                     "name": official_target,
-                    "rendering": official_target,
-                    "pronoun": "",
-                    "address": "",
+                    # A rendering that is not an official surface, plus a
+                    # pronoun and a form of address: after Core strips a
+                    # colliding rendering the profile still says something.
+                    "rendering": _custom_target(official_target),
+                    "pronoun": "they",
+                    "address": "player",
                     "profile": "Player-facing character; keep the tone short and in-game.",
                 }
             )
@@ -1983,10 +1986,19 @@ def _record_from_result(
         "timeout": result["timeout"],
         "error_code": result["error_code"],
         "error_detail": result.get("error_detail"),
-        "memory_context_used": bool(
+        "memory_context_available": bool(
             doc.get("user_glossary_references")
             or doc.get("memory_references")
             or doc.get("entity_profiles")
+        ),
+        # Direct never receives glossary, memory or entity profiles.
+        "memory_context_used": bool(
+            arm != "direct"
+            and (
+                doc.get("user_glossary_references")
+                or doc.get("memory_references")
+                or doc.get("entity_profiles")
+            )
         ),
         "source_chars": len(str(doc["source"])),
         "source_non_empty_scalars": non_empty_scalars(str(doc["source"])),
@@ -2196,9 +2208,19 @@ def arm_worker_main(args: argparse.Namespace) -> int:
 def _verify_corpus(corpus_path: Path, manifest_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     manifest = read_json(manifest_path)
     docs = read_jsonl(corpus_path)
-    by_id = {str(row["id"]): row for row in manifest.get("samples") or []}
     if not docs:
         raise EvalError("corpus is empty")
+    doc_ids = [str(doc.get("id")) for doc in docs]
+    if len(doc_ids) != len(set(doc_ids)):
+        raise EvalError("corpus contains duplicate sample ids")
+    manifest_ids = [str(row.get("id")) for row in manifest.get("samples") or []]
+    if len(manifest_ids) != len(set(manifest_ids)):
+        raise EvalError("corpus manifest contains duplicate sample ids")
+    if set(doc_ids) != set(manifest_ids):
+        missing = sorted(set(manifest_ids) - set(doc_ids))
+        extra = sorted(set(doc_ids) - set(manifest_ids))
+        raise EvalError(f"corpus and manifest disagree on sample ids (missing={missing[:5]}, extra={extra[:5]})")
+    by_id = {str(row["id"]): row for row in manifest.get("samples") or []}
     for doc in docs:
         entry = by_id.get(str(doc.get("id")))
         if entry is None:
@@ -2295,6 +2317,9 @@ async def _run_all_documents(
 
 
 def run_command(args: argparse.Namespace) -> int:
+    # Before the budget precheck can import the segmentation kernel.
+    _ensure_candidate_src()
+    verify_import_origin("candidate", ROOT / "src")
     docs, manifest = _verify_corpus(args.corpus, args.manifest)
     if args.layers:
         requested = set(args.layers)
@@ -2313,10 +2338,6 @@ def run_command(args: argparse.Namespace) -> int:
             f"worst-case request bound {budget['worst_case_total']} exceeds --max-requests "
             f"{args.max_requests}; no request was sent"
         )
-
-    # The candidate arm must really be this checkout, not an installed copy.
-    _ensure_candidate_src()
-    verify_import_origin("candidate", ROOT / "src")
 
     prod_root: Path | None = None
     if args.dry_run:
@@ -2695,9 +2716,15 @@ def _normalized_letter_verdict(
         return None, None
     if verdict == "tie":
         return arm_pair, 0
-    winner = (entry.get("mapping") or {}).get(verdict)
+    mapping = entry.get("mapping") or {}
+    winner = mapping.get(verdict)
     if winner is None:
-        return arm_pair, None
+        raise EvalError(f"judge verdict {verdict!r} is not 'tie' or one of the mapping {sorted(mapping)}")
+    contenders = {mapping[letter] for letter in str(letter_pair).split(":")}
+    if winner not in contenders:
+        raise EvalError(
+            f"judge verdict {verdict!r} names {winner!r}, which is not in the pair {letter_pair!r}"
+        )
     return arm_pair, 1 if winner == first else -1
 
 

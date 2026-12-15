@@ -36,9 +36,11 @@ against the dictionary and KB surfaces (`none`/`low`/`medium`/`high`):
    (1,500--4,000 scalars) built from consecutive entries.
 3. **`user_memory_closed_loop`** -- ten probes carrying
    `user_glossary_references`, confirmed `memory_references`, or
-   `entity_profiles`, including glossary-versus-official conflicts. They are
-   reported separately from the blank baseline: they answer "does memory
-   change the result as the owner asked", not "is the default good".
+   `entity_profiles` (with a non-official rendering, pronoun and form of
+   address, injected through `TranslationContext.document_anchor`), including
+   glossary-versus-official conflicts. They are reported separately from the
+   blank baseline: they answer "does memory change the result as the owner
+   asked", not "is the default good".
 
 Real corpora and run artifacts stay in a local scratch directory. Nothing in
 this document refers to a private path; pass sources explicitly:
@@ -54,8 +56,8 @@ $PY scripts/eval_quality_v2.py build-corpus \
 
 `corpus_manifest.json` records per-layer counts, directions, text classes,
 overlap bands, the source SHA-256, a SHA-256 of the full normalized sample
-input (direction, layer, glossary, memory and profile fields included), and one
-whole-corpus manifest SHA-256. The build fails closed if a Dev/Holdout shingle
+input (split, direction, layer, glossary, memory and profile fields included),
+and one whole-corpus manifest SHA-256. The build fails closed if a Dev/Holdout shingle
 leak, a family overlap or an old fixture overlap is found. `run` verifies the
 full-input digest, so editing a direction or a memory reference cannot pass as
 the same corpus.
@@ -74,11 +76,12 @@ splitting a family.
 
 ### Local database facts
 
-The harness reads databases only. At the time of writing there is no schema-3
-`terms.db` in the local checkouts: the shared channel-quality pair is
-`terms.db` schema **2** and `knowledge.db` builder **2** / schema **1**. The
-manifest records the actual schema versions, sizes and SHA-256 of whatever
-pair was passed, so a run can never silently use a different build.
+The harness reads databases only. It works with both the current production
+pair (`terms.db` schema **3**, `knowledge.db` builder **2** / schema **1**) and
+older local pairs (for example `terms.db` schema **2**). The manifest records
+the actual schema versions, sizes and SHA-256 of whatever pair was passed, and
+`run` requires those hashes to be pinned, so a run can never silently use a
+different build.
 
 ## Worst-case request budget
 

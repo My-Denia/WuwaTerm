@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -264,6 +263,27 @@ def test_build_corpus_splits_without_leakage_and_is_deterministic(tmp_path: Path
     with pytest.raises(ev.EvalError, match="input SHA-256"):
         ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
 
+    # The split is part of the pinned input too: moving a document from Dev to
+    # Holdout changes what the corpus means.
+    tampered = [dict(doc) for doc in docs]
+    tampered[0]["split"] = "holdout" if tampered[0]["split"] == "dev" else "dev"
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", tampered)
+    with pytest.raises(ev.EvalError, match="input SHA-256"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
+
+    # Duplicate and missing ids are rejected, not silently collapsed.
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", [*docs, docs[0]])
+    with pytest.raises(ev.EvalError, match="duplicate sample ids"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", docs)
+    extra_manifest = dict(manifest)
+    extra_manifest["samples"] = [*manifest["samples"], {**manifest["samples"][0], "id": "not-in-corpus"}]
+    extra_manifest["manifest_sha256"] = ev.sha256_text(ev.canonical_json(extra_manifest["samples"]))
+    extra_path = tmp_path / "out-a" / "extra_manifest.json"
+    ev.write_json(extra_path, extra_manifest)
+    with pytest.raises(ev.EvalError, match="disagree on sample ids"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", extra_path)
+
 
 # ---------------------------------------------------------------------------
 # 3. Blind export: seeded shuffle, reversible key, no arm names in packets.
@@ -345,6 +365,14 @@ def test_aggregate_sign_follows_real_arm_mapping() -> None:
     assert overall["arms"]["candidate"]["mean"] == pytest.approx(0.25)
     assert overall["arms"]["prod"]["mean"] == pytest.approx(0.25)
     assert overall["arms"]["direct"]["mean"] == pytest.approx(-0.5)
+
+    # A verdict for a letter outside the judged pair is invalid, not a loss.
+    with pytest.raises(ev.EvalError, match="not in the pair"):
+        ev.aggregate_judgments(
+            key=key,
+            judge_records=[{"blind_id": "blind-0001", "judge_id": "j1", "verdicts": {"A:B": "C"}}],
+            bootstrap=5,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -448,35 +476,81 @@ def test_api_key_never_reaches_repr_or_written_json(tmp_path: Path) -> None:
         ev.assert_no_secret({"leaked": "prefix sk-abcdefgh1234 suffix"})
 
 
+def test_direct_arm_reports_no_memory_use(tmp_path: Path) -> None:
+    doc = {
+        "id": "doc-1",
+        "layer": "user_memory_closed_loop",
+        "split": "dev",
+        "direction": "zh->en",
+        "source": "今汐",
+        "user_glossary_references": [{"source": "今汐", "target": "Jinxi"}],
+        "entity_profiles": [{"name": "Jinhsi", "rendering": "Jinxi", "pronoun": "they"}],
+    }
+    result = {
+        "final_output": "Jinxi",
+        "first_pass_output": "Jinxi",
+        "failed": False,
+        "timeout": False,
+        "error_code": None,
+        "llm_calls": 1,
+        "prompt_tokens": 1,
+        "completion_tokens": 1,
+        "total_tokens": 2,
+        "e2e_latency_ms": 1.0,
+        "response_models": ["m"],
+    }
+    config = ev.ModelConfig(base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret(""))
+    direct = ev._record_from_result(doc, "direct", config, ev.RequestPolicyConfig(), result, [])
+    candidate = ev._record_from_result(doc, "candidate", config, ev.RequestPolicyConfig(), result, [])
+    assert direct["memory_context_available"] is True
+    assert direct["memory_context_used"] is False
+    assert candidate["memory_context_used"] is True
+
+
 # ---------------------------------------------------------------------------
 # 7. Source isolation and dry-run dispatch.
 # ---------------------------------------------------------------------------
 
 
-def test_import_origin_points_at_the_checkout_src(tmp_path: Path) -> None:
-    fake_checkout = tmp_path / "checkout"
-    fake_src = fake_checkout / "src"
-    package = fake_src / "wuwaterm"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("MARKER = 'fake'\n", encoding="utf-8")
-    code = (
-        "import sys; sys.path.insert(0, %r); import wuwaterm; "
-        "print(wuwaterm.__file__); print(getattr(wuwaterm, 'MARKER', ''))" % str(fake_src)
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    lines = result.stdout.strip().splitlines()
-    assert Path(lines[0]).resolve() == (package / "__init__.py").resolve()
-    assert lines[1] == "fake"
+def test_arm_worker_entry_verifies_its_src_and_runs_dry(tmp_path: Path) -> None:
+    # The real worker entry (argument -> sys.path -> import check -> arm) with a
+    # dry-run job and the fixture databases. No network is touched.
+    terms_db, knowledge_db = ev._dry_run_databases(tmp_path)
+    doc = {"id": "doc-1", "layer": "unseen_real", "direction": "zh->en", "source": "今汐", "split": "dev"}
+    job = {
+        "doc": doc,
+        "terms_db": str(terms_db),
+        "knowledge_db": str(knowledge_db),
+        "model": "dry-model",
+        "base_url": "https://dry.invalid/v1",
+        "policy": ev.RequestPolicyConfig().public(),
+        "timeout_seconds": 5.0,
+        "max_requests": 2,
+        "dry_run": True,
+        "arm": "prod",
+    }
+    job_path, out_path = tmp_path / "job.json", tmp_path / "out.json"
+    ev.write_json(job_path, job)
+    rc = ev.arm_worker_main(SimpleNamespace(prod_src=str(ev.ROOT), job=str(job_path), out=str(out_path)))
+    assert rc == 0
+    record = ev.read_json(out_path)
+    assert record["arm"] == "prod"
+    assert record["failed"] is False
+    assert record["final_output"] == "Jinhsi"
 
-    assert ev.prod_checkout_root(fake_checkout) == fake_checkout.resolve()
-    assert ev.prod_checkout_root(fake_src) == fake_checkout.resolve()
+    # A checkout that is not a source tree fails before any request.
     with pytest.raises(ev.EvalError):
-        ev.prod_checkout_root(tmp_path / "not-a-checkout")
-    # The imported package of this test process is this checkout, not a
-    # different one; a mismatched expected tree fails closed.
+        ev.arm_worker_main(SimpleNamespace(prod_src=str(tmp_path / "nope"), job=str(job_path), out=str(out_path)))
+
+
+def test_import_origin_rejects_a_foreign_tree(tmp_path: Path) -> None:
     assert ev.verify_import_origin("candidate", ev.ROOT / "src") == (ev.ROOT / "src" / "wuwaterm").resolve()
     with pytest.raises(ev.EvalError, match="imported wuwaterm from"):
         ev.verify_import_origin("candidate", tmp_path / "wrong")
+    assert ev.prod_checkout_root(ev.ROOT) == ev.ROOT.resolve()
+    assert ev.prod_checkout_root(ev.ROOT / "src") == ev.ROOT.resolve()
+    with pytest.raises(ev.EvalError):
+        ev.prod_checkout_root(tmp_path / "not-a-checkout")
 
 
 def test_dry_run_dispatch_shuffles_all_arms_and_never_uses_live_transport(
@@ -625,24 +699,35 @@ def test_direct_before_block_is_separate_and_reassembly_keeps_boundaries(
 # ---------------------------------------------------------------------------
 
 
-def test_memory_context_injects_entity_profiles() -> None:
-    doc = {
-        "direction": "zh->en",
-        "user_glossary_references": [{"source": "今汐", "target": "Jinxi", "note": "owner"}],
-        "memory_references": [{"source": "今汐登场", "target": "Jinhsi appears"}],
-        "entity_profiles": [
-            {"name": "Jinhsi", "rendering": "Jinxi", "pronoun": "she", "address": "Magistrate"}
-        ],
-    }
-    context = ev._memory_context(doc)
-    assert context is not None
-    assert context.user_glossary_references[0].target == "Jinxi"
-    assert context.memory_references[0].source == "今汐登场"
-    assert context.document_anchor is not None
-    profile = context.document_anchor.entity_profiles[0]
-    assert (profile.name, profile.rendering, profile.pronoun, profile.address) == (
-        "Jinhsi",
-        "Jinxi",
-        "she",
-        "Magistrate",
+def test_generated_profile_survives_official_filter_and_enters_prompt() -> None:
+    from wuwaterm.translation_plan import non_official_entity_profiles, render_context_instruction
+
+    official_pool = [
+        {
+            "direction": "zh->en",
+            "source": "今汐施放共鸣解放，造成120点伤害。",
+            "reference": "Jinhsi cast Resonance Liberation for 120 damage.",
+            "family": "textmap:Activity:1",
+            "split_group": "textmap:Activity",
+            "source_overlap": {"terms_db": 2, "knowledge_db": 0, "band": "low"},
+            "expected_terms": [{"source": "今汐", "target": "Jinhsi", "category": "resonator"}],
+        }
+    ]
+    probes = ev._memory_samples(official_pool, seed=1)
+    probe = next(item for item in probes if item["entity_profiles"])
+    assert probe["direction"] == "zh->en"  # inherited from the base sample
+
+    context = ev._memory_context(probe)
+    assert context is not None and context.document_anchor is not None
+    official_surfaces = [probe["official_reference"]["target"], probe["official_reference"]["source"]]
+    kept = non_official_entity_profiles(context.document_anchor.entity_profiles, official_surfaces)
+    assert kept, "the generated profile must survive Core's official-surface filter"
+    assert kept[0].pronoun or kept[0].address
+
+    prompt = render_context_instruction(
+        context,
+        to_chinese=False,
+        official_surfaces=official_surfaces,
     )
+    assert kept[0].name in prompt
+    assert (kept[0].pronoun or kept[0].address) in prompt
