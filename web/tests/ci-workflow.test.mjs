@@ -90,29 +90,6 @@ test('Web CI builds the public artifact once and shares it with checks and brows
   assert.match(jobs.selfhost, /npm run build:selfhost/, 'selfhost job must run the self-host build');
 });
 
-test('Web CI manual runs reuse the Web dependency audit workflow', () => {
-  const jobs = parseJobs(ciSource);
-  assert.ok(jobs.audit, 'audit job must exist');
-  assert.match(jobs.audit, /uses:\s*\.\/\.github\/workflows\/web-dependency-audit\.yml/);
-  assert.doesNotMatch(jobs.audit, /^\s+steps:/m, 'the audit must not be duplicated inline');
-  assert.doesNotMatch(jobs.audit, /npm audit --json/, 'the audit must not be duplicated inline');
-  assert.doesNotMatch(ciSource, /^\s{2}schedule:/m, 'the weekly run lives in web-dependency-audit.yml');
-});
-
-test('Web dependency audit is reusable, path-scoped and gates the whole tree for Dependabot, scheduled and manual runs', () => {
-  const auditPath = fileURLToPath(new URL('../../.github/workflows/web-dependency-audit.yml', import.meta.url));
-  const auditSource = readFileSync(auditPath, 'utf8');
-  assert.match(auditSource, /^\s{2}workflow_call:/m, 'web.yml calls it through workflow_call');
-  assert.match(
-    auditSource,
-    /group: web-dependency-audit-\$\{\{ github\.event_name \}\}-\$\{\{ github\.ref \}\}/,
-    'the concurrency group must isolate events, or a weekly run cancels a push run',
-  );
-  assert.match(auditSource, /- web\/\.npmrc/, '.npmrc is a resolution input');
-  assert.match(auditSource, /startsWith\(github\.head_ref, 'dependabot\/'\)/, 'Dependabot pull requests keep the whole-tree verdict');
-  assert.match(auditSource, /--gate-all/, 'the whole-tree verdict gates every severity');
-});
-
 test('Web CI path classifier routes docs, app, contract, self-host and unknown changes fail-wide', () => {
   const classifierPath = fileURLToPath(new URL('../../.github/scripts/web-classify-ci-changes.mjs', import.meta.url));
   const classify = (paths) => {

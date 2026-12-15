@@ -26,8 +26,8 @@ name: Web dependency audit
 #     every severity, which is the verdict the old `npm audit --json` job gave.
 #     npm exits 1 for any advisory, so "the status is non-zero" and "there is
 #     an advisory" are the same answer; the report is still validated before
-#     its status is believed, and the production report is still uploaded for
-#     the narrower question.
+#     its status is believed, and the production report is validated too so a
+#     broken one cannot hide behind the whole-tree answer.
 #
 # Why this is a separate workflow rather than a job in web.yml: `paths` is a
 # workflow-level filter. Hanging it off web.yml would skip the test matrix, the
@@ -137,40 +137,39 @@ jobs:
           echo "full=${full}" >> "$GITHUB_OUTPUT"
           echo "full_tree_gates=${FULL_TREE_GATES}" >> "$GITHUB_OUTPUT"
       - name: Production tree gate
-        # The verdict for an ordinary pull request or a main push. High or
-        # critical in the production tree is red; an unreadable or
-        # self-contradicting report is red; everything else is reported and
-        # allowed.
-        if: steps.audit.outputs.full_tree_gates != 'true'
+        # Always validated, and the verdict for an ordinary pull request or a
+        # main push. High or critical in the production tree is red; an
+        # unreadable or self-contradicting report is red; everything else is
+        # reported and allowed. A whole-tree run still runs this step, so a
+        # broken production report cannot hide behind the full-tree answer.
         working-directory: web
         run: |
           node scripts/check-dependency-advisories.mjs production-tree-audit.json \
             --audit-exit "${{ steps.audit.outputs.production }}" \
             --label "production dependency tree"
-      - name: Full tree gate
-        # The verdict for Dependabot pull requests, the weekly schedule and
-        # manual runs: every severity in the whole tree is blocking, as it was
-        # in the `npm audit --json` job this replaces. The report is still
-        # validated first, so a failed audit stays distinguishable from an
-        # advisory.
-        if: steps.audit.outputs.full_tree_gates == 'true'
+      - name: Full tree
+        # Validated and printed for every run, after a red production gate too.
+        # An ordinary pull request or a main push reads it as a summary: the
+        # production tree is the verdict. Dependabot pull requests, the weekly
+        # schedule and manual runs keep the whole-tree verdict the old
+        # `npm audit --json` job gave, so npm's own exit status is applied
+        # after the report was validated: npm 11.6.2 exits 1 for any advisory.
+        if: always()
         working-directory: web
+        env:
+          FULL_EXIT: ${{ steps.audit.outputs.full }}
         run: |
+          set -euo pipefail
+          label="full dependency tree (report only)"
+          if [ "$FULL_TREE_GATES" = "true" ]; then
+            label="full dependency tree"
+          fi
           node scripts/check-dependency-advisories.mjs full-tree-audit.json \
-            --audit-exit "${{ steps.audit.outputs.full }}" \
-            --label "full dependency tree" \
-            --gate-all
-      - name: Full tree findings
-        # Runs after a red production gate on purpose: the dev-inclusive
-        # findings are the context for it. This step does not fail on severity,
-        # only on a report nobody can read.
-        if: always() && steps.audit.outputs.full_tree_gates != 'true'
-        working-directory: web
-        run: |
-          node scripts/check-dependency-advisories.mjs full-tree-audit.json \
-            --audit-exit "${{ steps.audit.outputs.full }}" \
-            --label "full dependency tree (report only)" \
-            --summary-only
+            --audit-exit "$FULL_EXIT" --label "$label" --summary-only
+          if [ "$FULL_TREE_GATES" = "true" ] && [ "$FULL_EXIT" != "0" ]; then
+            echo "::error title=Full dependency tree::npm audit exited ${FULL_EXIT}; Dependabot, scheduled and manual runs gate every severity"
+            exit 1
+          fi
       - name: Keep the audit reports
         # The reports are the evidence for both outcomes, and a red run nobody
         # can inspect from the log alone is a red run that gets re-run until it

@@ -65,9 +65,8 @@ them:
   prerelease. `web/scripts/web-release.mjs` and
   `web/tests/web-release.test.mjs` are this repository's additions for the
   `web-v*` release assembly; a sync has to keep them.
-- `web/tests/ci-workflow.test.mjs` reads the root Web and audit workflow and
-  classifier paths, and asserts the monorepo routing (a Core-only change runs
-  no Web job) and that the npm audit is not duplicated inline.
+- `web/tests/ci-workflow.test.mjs` reads the root workflow and classifier
+  paths, and asserts the monorepo routing (a Core-only change runs no Web job).
 - Web jobs run with `working-directory: web`; the composite action caches on
   `web/package-lock.json`; artifacts upload and download under `web/`.
 - Core CI's `API to Web contract` runs the same-commit `web/` contract only when

@@ -114,24 +114,6 @@ test('--summary-only reports a high advisory without failing on it', () => {
   assert.match(result.stdout, /above the threshold/);
 });
 
-test('--gate-all makes every severity blocking', () => {
-  const moderate = run(auditReport({ braces: advisoryEntry({ name: 'braces', severity: 'moderate' }) }), [
-    '--audit-exit',
-    '1',
-    '--gate-all',
-  ]);
-  assert.equal(moderate.status, 1);
-  assert.match(moderate.stderr, /gates every severity/);
-
-  const clean = run(auditReport(), ['--audit-exit', '0', '--gate-all']);
-  assert.equal(clean.status, 0, clean.stderr);
-  assert.match(clean.stdout, /PASSED: no advisories/);
-
-  const contradictory = runArguments([writeReport(auditReport()), '--summary-only', '--gate-all']);
-  assert.equal(contradictory.status, 2);
-  assert.match(contradictory.stderr, /different verdicts/);
-});
-
 test('a failed audit is not a clean audit', () => {
   const failures = {
     'missing lockfile': { error: { code: 'ENOLOCK', summary: 'This command requires an existing lockfile.' } },
@@ -222,7 +204,6 @@ test('options are parsed strictly', () => {
     auditExit: 1,
     label: 'dependency tree',
     summaryOnly: true,
-    gateAll: false,
     help: false,
   });
 });

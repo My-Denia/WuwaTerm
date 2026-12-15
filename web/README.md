@@ -70,10 +70,12 @@ reproducing a red CI job.
 
 The `Web dependency audit` workflow runs `npm audit --json` for Dependabot pull
 requests, the weekly schedule and manual runs (a manual `Web CI` run calls the
-same workflow), where any advisory in the whole tree is red. On ordinary
-dependency pull requests and `main` pushes it gates the production tree
-(`npm audit --omit=dev --json`) on critical and high advisories and prints the
-whole tree. Both commands can also be run locally when updating dependencies.
+same workflow), where any advisory in the whole tree is red. Only a Dependabot
+pull request that touches a Web dependency input gets that whole-tree run: the
+workflow is path-filtered to the dependency files. Ordinary dependency pull
+requests and `main` pushes gate the production tree (`npm audit --omit=dev
+--json`) on critical and high advisories and print the whole tree. Both commands
+can also be run locally when updating dependencies.
 `npm run dev` starts local development. Tests use synthetic upstream responses
 and local D1 storage;
 they do not consume production quota. Details and limits of the evidence are in
