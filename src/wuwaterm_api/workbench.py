@@ -352,7 +352,9 @@ async def _send_refusal(
     writes the document those handlers would have written.
     """
     response = JSONResponse(
-        error_body(code, message, request_id(request)), status_code=status
+        error_body(code, message, request_id(request)),
+        status_code=status,
+        headers={"Cache-Control": "no-store"},
     )
     await response(request.scope, request.receive, send)
 

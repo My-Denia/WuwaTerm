@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import queue
 import shutil
 import sqlite3
 import subprocess
@@ -906,3 +907,120 @@ def test_failed_import_removes_only_the_revision_it_created(
         import_terms_database(layout, dictionary_db, activate=refuse)
     assert existing.is_dir()
     assert layout.read_active() is None
+
+
+def _pump_lines(stream):
+    """Drain a text stream in a thread so the test can read with a timeout."""
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        try:
+            for line in stream:
+                lines.put(line)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return lines
+
+
+def _start_managed_core(
+    tmp_path: Path, *, parent_pid: int | None = None
+) -> tuple[subprocess.Popen[str], queue.Queue[str | None]]:
+    """Run the real managed Core in an empty data directory."""
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    for name in ("WUWATERM_API_PORT", "WUWATERM_API_BIND", "WUWATERM_API_AUTH_TOKEN"):
+        env.pop(name, None)
+    env["PYTHONPATH"] = f"{root / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    command = [
+        sys.executable,
+        "-m",
+        "wuwaterm.core_cli",
+        "serve",
+        "--local-managed",
+        "--data-dir",
+        str(tmp_path / "data"),
+        "--auth-stdin",
+        "--port",
+        "0",
+        "--log-level",
+        "warning",
+    ]
+    if parent_pid is not None:
+        command += ["--parent-pid", str(parent_pid)]
+    proc = subprocess.Popen(
+        command,
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None
+    # The token is written to the child's stdin, never to a command line,
+    # an assertion message or the captured output.
+    proc.stdin.write(json.dumps({"session_token": TOKEN}) + "\n")
+    proc.stdin.flush()
+    assert proc.stdout is not None
+    return proc, _pump_lines(proc.stdout)
+
+
+def _stop(proc: subprocess.Popen[str], *, timeout: float = 20.0) -> None:
+    """Wait for a real exit; a hang is the failure this test exists for."""
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+        pytest.fail("the managed Core did not exit after its lifecycle ended")
+    assert code == 0
+
+
+@pytest.mark.parametrize("ending", ["stdin_eof", "shutdown_route", "parent_exit"])
+def test_managed_core_exits_on_every_lifecycle_ending(
+    tmp_path: Path, ending: str
+):
+    """A managed process must actually stop once it is asked to.
+
+    The wait only observes the reason (stdin EOF, the shutdown route, a gone
+    parent); uvicorn keeps serving until should_exit is set. Each case runs a
+    real process, so a missing should_exit is a hang, not a mocked return.
+    """
+    parent = None
+    if ending == "parent_exit":
+        parent = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
+        )
+    proc, stdout_lines = _start_managed_core(
+        tmp_path, parent_pid=parent.pid if parent is not None else None
+    )
+    try:
+        line = stdout_lines.get(timeout=60)
+        assert line is not None, "the managed Core exited before it listened"
+        handshake = json.loads(line)
+        assert handshake["ready"] is True
+        if ending == "stdin_eof":
+            assert proc.stdin is not None
+            proc.stdin.close()
+        elif ending == "shutdown_route":
+            response = httpx.post(
+                f"http://127.0.0.1:{handshake['port']}/v1/local/shutdown",
+                headers={"Authorization": f"Bearer {AUTH}"},
+                timeout=10,
+            )
+            assert response.status_code == 202
+        else:
+            assert parent is not None
+            parent.kill()
+            parent.wait(timeout=10)
+        _stop(proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        if parent is not None and parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=10)
+

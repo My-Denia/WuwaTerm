@@ -116,17 +116,39 @@ def test_workbench_launch_session_origin_and_browser_surface(
             status = await client.get("/v1/local/data/status")
             assert status.status_code == 200
             assert status.json()["state"] == "ready_terms_only"
+            generation = status.json()["generation"]
             assert (
                 await client.post(
                     "/v1/local/data/cancel", headers={"Origin": ORIGIN}
                 )
             ).status_code == 200
+            secret = "sk-browser-test-key"
             configured = await client.post(
                 "/v1/local/llm-config",
-                json={"model": "browser-model"},
+                json={"model": "browser-model", "api_key": secret},
                 headers={"Origin": ORIGIN},
             )
             assert configured.status_code == 200
+            # The answer is the non-secret projection: the key is reported as
+            # configured, never echoed back, and the live generation moved
+            # exactly once for the swap.
+            assert configured.json()["api_key_configured"] is True
+            assert "api_key" not in configured.json()
+            assert secret not in configured.text
+            swapped = await client.get("/v1/local/data/status")
+            assert swapped.status_code == 200
+            assert swapped.json()["generation"] == generation + 1
+            assert swapped.json()["llm"]["model"] == "browser-model"
+            assert set(swapped.json()["llm"]) == {
+                "base_url",
+                "model",
+                "api_key_configured",
+                "provider_preset",
+                "timeout_seconds",
+                "configured",
+            }
+            assert swapped.json()["llm"]["api_key_configured"] is True
+            assert secret not in swapped.text
 
             # Every other local operation stays out of reach: not mounted,
             # so the routing 404 rather than a route that refuses inside.
@@ -163,12 +185,13 @@ def test_workbench_launch_session_origin_and_browser_surface(
             assert (
                 await client.post("/v1/local/data/cancel")
             ).status_code == 403
-            assert (
-                await client.post(
-                    "/v1/local/data/cancel",
-                    headers={"Origin": "https://evil.invalid"},
-                )
-            ).status_code == 403
+            cross_origin = await client.post(
+                "/v1/local/data/cancel",
+                headers={"Origin": "https://evil.invalid"},
+            )
+            assert cross_origin.status_code == 403
+            # A refusal is as uncacheable as the page it guards.
+            assert cross_origin.headers["cache-control"] == "no-store"
             assert (
                 await client.get(
                     "/v1/terms",

@@ -388,6 +388,11 @@ async def _run_local_server(
             await on_started(server)
         if wait_for_exit is not None:
             await wait_for_exit(server)
+            # The wait only observes why the process should stop (shutdown
+            # route, stdin EOF, parent exit); uvicorn's serve() finishes when
+            # it sees should_exit. Setting it here is what turns that reason
+            # into an actual stop instead of waiting forever on serve_task.
+            server.should_exit = True
         await serve_task
         return 0
     finally:
