@@ -1,0 +1,358 @@
+name: Web release
+
+# Two manual runs on main, no tag trigger:
+#   candidate - read-only. Accepts one release set for a main commit without
+#               needing a tag, and reuses the static workbench artifact of a
+#               full Web CI run for that same commit.
+#   publish   - promotes one verified candidate to an existing web-v* tag
+#               without rebuilding. Web releases are never "latest".
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build and accept a candidate, or publish one
+        required: true
+        type: choice
+        options: [candidate, publish]
+      ci_run_id:
+        description: Candidate only - full successful Web CI run (default finds one)
+        required: false
+        type: string
+      prefix_path:
+        description: Candidate only - non-root self-host base path
+        required: false
+        default: /private
+        type: string
+      tag:
+        description: Publish only - existing web-v* tag
+        required: false
+        type: string
+      candidate_run_id:
+        description: Publish only - successful candidate run of this workflow
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-release-${{ inputs.mode }}-${{ inputs.mode == 'publish' && inputs.tag || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  candidate-preflight:
+    name: candidate preflight (source, full Web CI)
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      source_tree: ${{ steps.source.outputs.source_tree }}
+      version: ${{ steps.source.outputs.version }}
+      product_tag: ${{ steps.source.outputs.product_tag }}
+      prefix_path: ${{ steps.source.outputs.prefix_path }}
+      ci_run_id: ${{ steps.ci.outputs.ci_run_id }}
+      workbench_artifact_id: ${{ steps.ci.outputs.workbench_artifact_id }}
+      workbench_artifact_digest: ${{ steps.ci.outputs.workbench_artifact_digest }}
+    steps:
+      # The candidate is this main dispatch's own commit (github.sha), never a
+      # value typed into the form; the default checkout is that commit.
+      - uses: actions/checkout@v7
+      - name: The source is this dispatch commit with a Web version
+        id: source
+        env:
+          PREFIX_PATH: ${{ inputs.prefix_path }}
+        run: |
+          set -euo pipefail
+          source="$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$source"
+          version=$(node -p "require('./web/package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$PREFIX_PATH" =~ ^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]
+          {
+            echo "source_sha=$source"
+            echo "source_tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "version=$version"
+            echo "product_tag=v$version"
+            echo "prefix_path=$PREFIX_PATH"
+          } >> "$GITHUB_OUTPUT"
+      - name: Require a full successful Web CI run and its workbench artifact
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+        run: |
+          set -euo pipefail
+          # A Core-only push can leave every Web job skipped and still be a
+          # successful run. Accept a run only when it is the Web workflow, the
+          # browser shards all ran, the web aggregator accepted the set, and
+          # the required jobs really succeeded.
+          full_run() {
+            local id="$1" jobs
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" | jq -e --arg sha "$SOURCE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                .head_sha == $sha and .head_branch == "main"
+                and (.event == "push" or .event == "workflow_dispatch")
+                and .status == "completed" and .conclusion == "success"
+                and .path == ".github/workflows/web.yml"
+                and .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null || return 1
+            jobs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" -F per_page=100)
+            jq -e '([.jobs[] | select(.name | startswith("browser"))] | length > 0)
+                and all(.jobs[] | select(.name | startswith("browser")); .conclusion == "success")
+                and any(.jobs[]; .name == "web" and .conclusion == "success")' <<<"$jobs" >/dev/null || return 1
+            for name in build-public checks contract selfhost; do
+              jq -e --arg name "$name" 'any(.jobs[]; .name == $name and .conclusion == "success")' <<<"$jobs" >/dev/null || return 1
+            done
+          }
+          if [ -n "$CI_RUN_ID" ]; then
+            full_run "$CI_RUN_ID"
+            run_id=$CI_RUN_ID
+          else
+            run_id=
+            while read -r id; do
+              if full_run "$id"; then run_id=$id; break; fi
+            done < <(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/web.yml/runs" -f "head_sha=$SOURCE_SHA" -f branch=main -F per_page=100 --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id')
+            if [ -z "$run_id" ]; then
+              echo "no full successful Web CI run for $SOURCE_SHA; run Web CI for it first" >&2
+              exit 1
+            fi
+          fi
+          artifacts=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" -F per_page=100)
+          read -r artifact_id artifact_digest < <(jq -r '[.artifacts[] | select(.name == "local-workbench" and .expired == false)]
+              | if length == 1 then "\(.[0].id) \(.[0].digest)" else empty end' <<<"$artifacts") || {
+            echo "the Web CI run has no single unexpired local-workbench artifact" >&2
+            exit 1
+          }
+          [[ "$artifact_id" =~ ^[1-9][0-9]*$ && "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            echo "ci_run_id=$run_id"
+            echo "workbench_artifact_id=$artifact_id"
+            echo "workbench_artifact_digest=$artifact_digest"
+          } >> "$GITHUB_OUTPUT"
+
+  candidate-selfhost:
+    name: self-host bundle (${{ matrix.variant }})
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'candidate'
+    needs: candidate-preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_COMMIT: ${{ needs.candidate-preflight.outputs.source_sha }}
+      SOURCE_TREE: ${{ needs.candidate-preflight.outputs.source_tree }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [root, prefix]
+    steps:
+      # The toolchain is set up before any source is checked out, and the
+      # checkout below is the dispatch commit itself.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: npm install --global --no-audit --no-fund npm@11.6.2
+      - uses: actions/checkout@v7
+      # The release export carries no Sites hosting binding and no environment
+      # file; the packaging script refuses a source that does.
+      - name: Export the Web source without hosting or environment files
+        run: |
+          set -euo pipefail
+          test "$SOURCE_COMMIT" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/home"
+          git archive HEAD:web | tar -x -C "$RUNNER_TEMP/source" --exclude='.openai' --exclude='.openai/*' --exclude='.env' --exclude='.env*' --exclude='*/.env*' --exclude='.dev.vars*' --exclude='*/.dev.vars*'
+          test ! -e "$RUNNER_TEMP/source/.openai"
+      - name: Install the locked dependencies
+        working-directory: ${{ runner.temp }}/source
+        run: npm ci --no-audit --no-fund
+      - name: Build, smoke and package the Next variant
+        working-directory: ${{ runner.temp }}/source
+        env:
+          VARIANT: ${{ matrix.variant }}
+          PRODUCT_TAG: ${{ needs.candidate-preflight.outputs.product_tag }}
+          CI_RUN_ID: ${{ needs.candidate-preflight.outputs.ci_run_id }}
+          PREFIX_PATH: ${{ needs.candidate-preflight.outputs.prefix_path }}
+          RELEASE_OUTPUT: ${{ runner.temp }}/release-${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          if [ "$VARIANT" = root ]; then base=""; else base="$PREFIX_PATH"; fi
+          export NEXT_PUBLIC_WUWATERM_BASE_PATH="$base"
+          npm run build:selfhost
+          node scripts/check-ci-artifact-isolation.mjs selfhost
+          mkdir -p "$RUNNER_TEMP/runtime-$VARIANT"
+          TASK_STATE_ROOT="$RUNNER_TEMP/runtime-$VARIANT" node tests/helpers/private-standalone-smoke.mjs "$base"
+          # The bundle records the product tag (v<version>), not the GitHub
+          # release tag (web-v<version>): the installer compares the former.
+          WUWATERM_RELEASE_SOURCE_SHA="$SOURCE_COMMIT" WUWATERM_RELEASE_SOURCE_TREE="$SOURCE_TREE" WUWATERM_RELEASE_CI_RUN_ID="$CI_RUN_ID" WUWATERM_RELEASE_TAG="$PRODUCT_TAG" WUWATERM_RELEASE_OUTPUT="$RELEASE_OUTPUT" npm run package:selfhost-release
+          cd "$RELEASE_OUTPUT"
+          sha256sum -c SHA256SUMS
+      - name: Start the packaged archive
+        working-directory: ${{ runner.temp }}/source
+        env:
+          VARIANT: ${{ matrix.variant }}
+          PREFIX_PATH: ${{ needs.candidate-preflight.outputs.prefix_path }}
+          RELEASE_OUTPUT: ${{ runner.temp }}/release-${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          if [ "$VARIANT" = root ]; then base=""; else base="$PREFIX_PATH"; fi
+          archive=$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).archive.name' "$RELEASE_OUTPUT/manifest.json")
+          mkdir -p "$RUNNER_TEMP/extracted-$VARIANT" "$RUNNER_TEMP/runtime-extracted-$VARIANT"
+          tar -xzf "$RELEASE_OUTPUT/$archive" -C "$RUNNER_TEMP/extracted-$VARIANT"
+          cd "$RUNNER_TEMP/extracted-$VARIANT/bundle"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/home" TASK_STATE_ROOT="$RUNNER_TEMP/runtime-extracted-$VARIANT" WUWATERM_STANDALONE_LAUNCHER="$PWD/start.mjs" node "$RUNNER_TEMP/source/tests/helpers/private-standalone-smoke.mjs" "$base"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-selfhost-${{ matrix.variant }}
+          # Only the release files, never the extracted bundle/ tree.
+          path: |
+            ${{ runner.temp }}/release-${{ matrix.variant }}/*.tar.gz
+            ${{ runner.temp }}/release-${{ matrix.variant }}/manifest.json
+            ${{ runner.temp }}/release-${{ matrix.variant }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  candidate-assemble:
+    name: accept the candidate
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'candidate'
+    needs: [candidate-preflight, candidate-selfhost]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-selfhost-root
+          path: staging/root
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-selfhost-prefix
+          path: staging/prefix
+      - name: Download the Web CI workbench artifact by id and digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.candidate-preflight.outputs.workbench_artifact_id }}
+          ARTIFACT_DIGEST: ${{ needs.candidate-preflight.outputs.workbench_artifact_digest }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/workbench.zip"
+          echo "${ARTIFACT_DIGEST#sha256:}  $RUNNER_TEMP/workbench.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/workbench"
+          unzip -q "$RUNNER_TEMP/workbench.zip" -d "$RUNNER_TEMP/workbench"
+      - name: Assemble and verify the candidate
+        env:
+          RELEASE_TAG: web-v${{ needs.candidate-preflight.outputs.version }}
+          SOURCE_SHA: ${{ needs.candidate-preflight.outputs.source_sha }}
+          SOURCE_TREE: ${{ needs.candidate-preflight.outputs.source_tree }}
+          VERSION: ${{ needs.candidate-preflight.outputs.version }}
+          CI_RUN_ID: ${{ needs.candidate-preflight.outputs.ci_run_id }}
+          PREFIX_PATH: ${{ needs.candidate-preflight.outputs.prefix_path }}
+        run: |
+          set -euo pipefail
+          node web/scripts/web-release.mjs assemble --staging staging --workbench "$RUNNER_TEMP/workbench" --output dist-web-release --release-tag "$RELEASE_TAG" --prefix "$PREFIX_PATH" --source "$SOURCE_SHA" --tree "$SOURCE_TREE" --version "$VERSION" --ci-run-id "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" --built-utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          (cd dist-web-release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-release-candidate
+          path: dist-web-release
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish a verified candidate
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      # Node 24 is the runtime of the control tools below; set it up before
+      # anything is checked out.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      # Control scripts and validation come from the dispatched main commit;
+      # the tag and the candidate are data resolved against it.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Resolve the tag and the candidate artifact
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CONTROL_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CONTROL_SHA"
+          [[ "$TAG" =~ ^web-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+          tag_commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$tag_commit" origin/main
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .path == ".github/workflows/web-release.yml" and .event == "workflow_dispatch"
+              and .status == "completed" and .conclusion == "success" and .head_branch == "main"
+              and .repository.full_name == $repo and .head_repository.full_name == $repo' >/dev/null
+          artifact=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID/artifacts" -F per_page=100 --jq '[.artifacts[] | select(.name == "web-release-candidate" and .expired == false)] | if length == 1 then .[0] else empty end')
+          test -n "$artifact"
+          artifact_digest=$(jq -r .digest <<<"$artifact")
+          [[ "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            echo "tag_commit=$tag_commit"
+            echo "artifact_id=$(jq -r .id <<<"$artifact")"
+            echo "artifact_digest=$artifact_digest"
+          } >> "$GITHUB_OUTPUT"
+      - name: Download and verify the candidate without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.candidate.outputs.artifact_digest }}
+          TAG_COMMIT: ${{ steps.candidate.outputs.tag_commit }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/candidate.zip"
+          echo "${ARTIFACT_DIGEST#sha256:}  $RUNNER_TEMP/candidate.zip" | sha256sum -c -
+          mkdir candidate
+          unzip -q "$RUNNER_TEMP/candidate.zip" -d candidate
+          node -e '
+            const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (manifest.source_commit !== process.argv[2]) throw new Error("the candidate source is not the tag source");
+            if (manifest.release_tag !== process.argv[3]) throw new Error("the candidate tag differs from the requested tag");
+          ' candidate/web-release-manifest.json "$TAG_COMMIT" "$TAG"
+          node web/scripts/web-release.mjs verify --release candidate --release-tag "$TAG" --repo "$GITHUB_REPOSITORY"
+      - name: Stage the draft from the verified candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_COMMIT: ${{ steps.candidate.outputs.tag_commit }}
+        run: node web/scripts/web-release.mjs stage --release-dir candidate --tag "$TAG" --source "$TAG_COMMIT" --repo "$GITHUB_REPOSITORY"
+      - name: Recheck the tag before publication
+        env:
+          TAG: ${{ inputs.tag }}
+          TAG_COMMIT: ${{ steps.candidate.outputs.tag_commit }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$TAG_COMMIT"
+          git merge-base --is-ancestor "$TAG_COMMIT" origin/main
+      - name: Publish the staged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: node web/scripts/web-release.mjs finalize --release-dir candidate --tag "$TAG" --repo "$GITHUB_REPOSITORY"

@@ -6,8 +6,10 @@ import hashlib
 import io
 import json
 import os
+import queue
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -17,19 +19,34 @@ import asyncio
 import httpx
 import pytest
 
-from tests.conftest import build_settings, get, make_terms_db, post
+from tests.conftest import (
+    build_settings,
+    get,
+    make_knowledge_db,
+    make_terms_db,
+    post,
+    provenance,
+)
+from wuwaterm.constants import get_source_profile
+from wuwaterm.db import create_database
+from wuwaterm.knowledge_builder import EntitySpec
+from wuwaterm.knowledge_db import compute_terms_db_revision
 from wuwaterm.local_data import (
     ActiveRevision,
+    LocalDataBusyError,
     LocalDataLayout,
     UpdateCancelled,
+    dictionary_revision,
     import_terms_database,
     unique_revision,
+    update_revision,
 )
 from wuwaterm.models import TermRecord
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import (
     LocalDeviceStore,
     LocalRuntime,
+    LocalRuntimeError,
     empty_llm_config,
     read_session_bootstrap,
 )
@@ -52,6 +69,16 @@ RECORDS = (
         text_key="WeaponConf_2101_WeaponName",
         zh="纹秋",
         en="Autumntrace",
+    ),
+)
+KNOWLEDGE_ENTITIES = (
+    EntitySpec(
+        entity_id="term:jinhsi",
+        entity_type="term",
+        source_file="RoleInfo.json",
+        source_id="1304",
+        zh="今汐",
+        en="Jinhsi",
     ),
 )
 
@@ -626,3 +653,429 @@ def test_core_cli_version_and_self_check(
     assert checked["ok"] is True
     assert checked["checks"]["app_assembly"]["ok"] is True
     assert checked["checks"]["native_kernel"]["ok"] is True
+
+
+def test_one_writer_session_across_processes_and_after_failures(tmp_path: Path):
+    """A second instance reports busy; the slot is released on exit and error."""
+    data = tmp_path / "data"
+    script = (
+        "import sys\n"
+        "from wuwaterm.local_data import LocalDataLayout\n"
+        "with LocalDataLayout(sys.argv[1]).write_session():\n"
+        "    print('locked', flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", script, str(data)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=os.environ.copy(),
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "locked"
+        second = LocalDataLayout(data)
+        with pytest.raises(LocalDataBusyError):
+            with second.write_session():
+                pass
+    finally:
+        if holder.poll() is None and holder.stdin is not None:
+            try:
+                holder.stdin.write("release\n")
+                holder.stdin.flush()
+            except OSError:
+                pass
+        try:
+            holder.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait(timeout=10)
+    assert holder.returncode == 0
+
+    with second.write_session():
+        # The same layout is one writer, not a re-entrant slot.
+        with pytest.raises(LocalDataBusyError):
+            with second.write_session():
+                pass
+    with pytest.raises(RuntimeError):
+        with second.write_session():
+            raise RuntimeError("boom")
+    with second.write_session():
+        pass
+
+
+def test_activation_of_an_unloadable_candidate_keeps_the_live_library(
+    tmp_path: Path, dictionary_db: Path
+):
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    previous = runtime.layout.read_active()
+    assert previous is not None
+    broken = runtime.layout.revision_dir("broken-rev")
+    broken.mkdir(parents=True)
+    (broken / "terms.db").write_bytes(b"not a dictionary")
+
+    with pytest.raises(LocalRuntimeError):
+        runtime._activate_pointer(
+            ActiveRevision(revision="broken-rev", terms=True, knowledge=False)
+        )
+
+    assert runtime.layout.read_active() == previous
+    status = runtime.status()
+    assert status["revision"] == previous.revision
+    assert status["generation"] == 0
+    assert runtime.term_service.term_count() > 0
+    assert status["llm"]["configured"] is False
+    assert "api_key" not in status["llm"]
+
+
+def test_llm_config_swap_publishes_one_generation_snapshot(
+    tmp_path: Path, dictionary_db: Path
+):
+    runtime, app = _managed_app(tmp_path, db_path=dictionary_db)
+    before = runtime.generation
+    assert before.number == 0
+    assert before.llm.configured is False
+
+    updated = post(
+        app,
+        "/v1/local/llm-config",
+        {
+            "base_url": "https://example.invalid/v1",
+            "model": "snapshot-model",
+            "api_key": "snapshot-key",
+            "provider_preset": "openai_reasoning",
+        },
+        token=AUTH,
+    )
+    assert updated.status_code == 200, updated.text
+
+    after = runtime.generation
+    assert after.number == before.number + 1
+    assert after.llm.config.model == "snapshot-model"
+    assert after.llm.provider_preset == "openai_reasoning"
+    # A model swap replaces the translator, never the dictionary handle.
+    assert after.term_service is before.term_service
+    # status() reads that one value: no field can come from an older swap.
+    status = runtime.status()
+    assert status["generation"] == after.number
+    assert status["llm"] == after.llm.public()
+
+
+def _publish_complete_revision(
+    layout: LocalDataLayout, name: str, dictionary_db: Path
+) -> None:
+    """Write the revision another instance would have published."""
+    layout.revision_dir(name).mkdir(parents=True)
+    terms = layout.terms_db_path(name)
+    shutil.copy2(dictionary_db, terms)
+    make_knowledge_db(
+        layout.knowledge_db_path(name),
+        terms_db_revision=compute_terms_db_revision(terms),
+        entities=KNOWLEDGE_ENTITIES,
+    )
+
+
+@pytest.mark.parametrize("cancel_during", ["terms", "knowledge"])
+def test_update_cancellation_inside_build_keeps_the_active_revision(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch, cancel_during: str
+):
+    layout = LocalDataLayout(tmp_path / "data")
+    revision = "old-revision"
+    _publish_complete_revision(layout, revision, dictionary_db)
+    layout.write_active(
+        revision,
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit="commit-v1",
+    )
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", lambda *args, **kwargs: None
+    )
+    cancel = threading.Event()
+
+    def cancel_inside_build(check_cancelled):
+        cancel.set()
+        check_cancelled()
+        pytest.fail("cancellation must interrupt the active build")
+
+    def fake_terms_build(source, db_path, *, profile_name, check_cancelled=None):
+        if cancel_during == "terms":
+            cancel_inside_build(check_cancelled)
+        return 0
+
+    def fake_knowledge_build(
+        source, db_path, *, terms_db_path, profile_name, check_cancelled=None
+    ):
+        assert cancel_during == "knowledge"
+        cancel_inside_build(check_cancelled)
+
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", fake_terms_build)
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        fake_knowledge_build,
+    )
+
+    with pytest.raises(UpdateCancelled):
+        update_revision(layout, cancel_event=cancel, force=True)
+
+    assert cancel.is_set()
+    active = layout.read_active()
+    assert active is not None and active.revision == revision
+    assert [entry.name for entry in layout.revisions_dir.iterdir()] == [revision]
+
+
+def test_update_adopts_a_complete_revision_another_instance_published(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    layout = runtime.layout
+    _publish_complete_revision(layout, "rev-two", dictionary_db)
+    layout.write_active(
+        "rev-two",
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit="commit-v1",
+    )
+    monkeypatch.setattr(
+        "wuwaterm_api.local.pinned_source_commit", lambda: "commit-v1"
+    )
+
+    def must_not_rebuild(*args, **kwargs):
+        raise AssertionError("a complete published revision must be adopted")
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", must_not_rebuild)
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(10.0)
+    assert not runtime.is_updating()
+    assert runtime.generation.revision == "rev-two"
+    assert runtime.generation.knowledge_ready is True
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] == "rev-two"
+    assert status["generation"] == 1
+
+
+def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    profile = get_source_profile()
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    revision = "terms-only"
+    layout.revision_dir(revision).mkdir(parents=True)
+    terms = layout.terms_db_path(revision)
+    create_database(
+        terms,
+        records=RECORDS,
+        source_profile=profile,
+        source_provenance=provenance(commit=profile.pinned_commit),
+    )
+    layout.source_dir(revision).mkdir()
+    layout.write_active(
+        revision,
+        terms=True,
+        knowledge=False,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
+    assert runtime.status()["state"] == "ready_terms_only"
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("the pinned source tree must be reused")
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
+    )
+
+    def must_not_rebuild_terms(*args, **kwargs):
+        raise AssertionError("the validated dictionary must be reused")
+
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", must_not_rebuild_terms)
+    built: list[Path] = []
+
+    def fake_build_knowledge(
+        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
+    ):
+        built.append(Path(knowledge_db))
+        make_knowledge_db(
+            knowledge_db,
+            terms_db_revision=compute_terms_db_revision(terms_db_path),
+            entities=KNOWLEDGE_ENTITIES,
+            commit=profile.pinned_commit,
+        )
+
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        fake_build_knowledge,
+    )
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(20.0)
+    assert not runtime.is_updating()
+    assert built
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["knowledge_ready"] is True
+    assert status["revision"] != revision
+    active = layout.read_active()
+    assert active is not None
+    assert active.revision == status["revision"]
+    assert dictionary_revision(layout.terms_db_path(active.revision)) == (
+        dictionary_revision(terms)
+    )
+
+
+def test_failed_import_removes_only_the_revision_it_created(
+    tmp_path: Path, dictionary_db: Path
+):
+    layout = LocalDataLayout(tmp_path / "data")
+
+    def refuse(pointer: ActiveRevision) -> None:
+        raise LocalRuntimeError("activation refused")
+
+    with pytest.raises(LocalRuntimeError):
+        import_terms_database(layout, dictionary_db, activate=refuse)
+    # The directory this call created is gone; no pointer was published.
+    assert list(layout.revisions_dir.iterdir()) == []
+    assert layout.read_active() is None
+
+    # An existing revision is history: a failed publish keeps it.
+    revision = dictionary_revision(dictionary_db)
+    existing = layout.revision_dir(revision)
+    existing.mkdir(parents=True)
+    shutil.copy2(dictionary_db, layout.terms_db_path(revision))
+    with pytest.raises(LocalRuntimeError):
+        import_terms_database(layout, dictionary_db, activate=refuse)
+    assert existing.is_dir()
+    assert layout.read_active() is None
+
+
+def _pump_lines(stream):
+    """Drain a text stream in a thread so the test can read with a timeout."""
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        try:
+            for line in stream:
+                lines.put(line)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return lines
+
+
+def _start_managed_core(
+    tmp_path: Path, *, parent_pid: int | None = None
+) -> tuple[subprocess.Popen[str], queue.Queue[str | None]]:
+    """Run the real managed Core in an empty data directory."""
+    root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    for name in ("WUWATERM_API_PORT", "WUWATERM_API_BIND", "WUWATERM_API_AUTH_TOKEN"):
+        env.pop(name, None)
+    env["PYTHONPATH"] = f"{root / 'src'}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    command = [
+        sys.executable,
+        "-m",
+        "wuwaterm.core_cli",
+        "serve",
+        "--local-managed",
+        "--data-dir",
+        str(tmp_path / "data"),
+        "--auth-stdin",
+        "--port",
+        "0",
+        "--log-level",
+        "warning",
+    ]
+    if parent_pid is not None:
+        command += ["--parent-pid", str(parent_pid)]
+    proc = subprocess.Popen(
+        command,
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None
+    # The token is written to the child's stdin, never to a command line,
+    # an assertion message or the captured output.
+    proc.stdin.write(json.dumps({"session_token": TOKEN}) + "\n")
+    proc.stdin.flush()
+    assert proc.stdout is not None
+    return proc, _pump_lines(proc.stdout)
+
+
+def _stop(proc: subprocess.Popen[str], *, timeout: float = 20.0) -> None:
+    """Wait for a real exit; a hang is the failure this test exists for."""
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+        pytest.fail("the managed Core did not exit after its lifecycle ended")
+    assert code == 0
+
+
+@pytest.mark.parametrize("ending", ["stdin_eof", "shutdown_route", "parent_exit"])
+def test_managed_core_exits_on_every_lifecycle_ending(
+    tmp_path: Path, ending: str
+):
+    """A managed process must actually stop once it is asked to.
+
+    The wait only observes the reason (stdin EOF, the shutdown route, a gone
+    parent); uvicorn keeps serving until should_exit is set. Each case runs a
+    real process, so a missing should_exit is a hang, not a mocked return.
+    """
+    parent = None
+    if ending == "parent_exit":
+        parent = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
+        )
+    proc, stdout_lines = _start_managed_core(
+        tmp_path, parent_pid=parent.pid if parent is not None else None
+    )
+    try:
+        line = stdout_lines.get(timeout=60)
+        assert line is not None, "the managed Core exited before it listened"
+        handshake = json.loads(line)
+        assert handshake["ready"] is True
+        if ending == "stdin_eof":
+            assert proc.stdin is not None
+            proc.stdin.close()
+        elif ending == "shutdown_route":
+            response = httpx.post(
+                f"http://127.0.0.1:{handshake['port']}/v1/local/shutdown",
+                headers={"Authorization": f"Bearer {AUTH}"},
+                timeout=10,
+            )
+            assert response.status_code == 202
+        else:
+            assert parent is not None
+            parent.kill()
+            parent.wait(timeout=10)
+        _stop(proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        if parent is not None and parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=10)

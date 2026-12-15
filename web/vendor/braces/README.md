@@ -6,7 +6,7 @@ with npm's direct dependency override. Both locked `fast-glob` versions still
 use their original `micromatch` implementation and resolve this patched copy.
 No third-party fork, postinstall patch, downloaded patch or audit exception is
 used. `npm test` runs behavioral security checks on every CI run, while
-`npm audit --json` runs in the scheduled, manual, and Dependabot `audit` job.
+`npm audit` runs in the `Web dependency audit` workflow.
 
 ## Provenance and maintenance responsibility
 

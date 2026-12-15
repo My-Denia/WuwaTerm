@@ -18,20 +18,42 @@ updates:
       github-actions:
         patterns:
           - "*"
+    ignore:
+      # `dtolnay/rust-toolchain@1.98.1` names the Rust toolchain, not an action
+      # release, so Dependabot reads it as an action version and proposes a
+      # different compiler. The pin is synced by hand with the
+      # `rust:1.98.1-bookworm` image in deploy/Dockerfile and with the other
+      # workflows' `dtolnay/rust-toolchain@1.98.1` lines.
+      - dependency-name: "dtolnay/rust-toolchain"
     commit-message:
       prefix: "ci"
 
-  # The Web workspace's npm tree. Grouped like the Web repository did it
-  # before the merge: one pull request per month is a review a maintainer can
-  # actually do, and CI decides whether the update holds.
+  # The Web workspace's npm tree. Routine minor and patch updates arrive in one
+  # pull request per month, except the Cloudflare toolchain, whose packages are
+  # versioned in lockstep and get their own pull request: wrangler, miniflare and
+  # the @cloudflare plugins have to move together. Groups are matched in order,
+  # so Cloudflare wins before the catch-all. A major update is never grouped -
+  # it is the one that needs its own review and its own CI run - and security
+  # updates stay outside these groups entirely.
   - package-ecosystem: "npm"
     directory: "/web"
     schedule:
       interval: "monthly"
     groups:
+      cloudflare:
+        patterns:
+          - "@cloudflare/*"
+          - "miniflare"
+          - "wrangler"
+        update-types:
+          - "minor"
+          - "patch"
       web-dependencies:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
     commit-message:
       prefix: "deps"
 

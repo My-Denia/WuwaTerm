@@ -32,7 +32,12 @@ from ..errors import (
     ApiError,
     rate_limited,
 )
-from ..local import LocalAuthError, LocalRuntimeBusyError, LocalRuntime
+from ..local import (
+    LocalAuthError,
+    LocalRuntime,
+    LocalRuntimeBusyError,
+    LocalRuntimeError,
+)
 from ..request_record import request_id
 
 LOGGER = logging.getLogger("wuwaterm_api")
@@ -142,6 +147,8 @@ async def llm_config(
             "the local runtime could not switch configuration in time",
             status_code=503,
         ) from None
+    except LocalRuntimeError as exc:
+        raise ApiError("internal", str(exc), status_code=503) from None
     status["request_id"] = request_id(request)
     return _json(status)
 
@@ -151,6 +158,20 @@ async def data_update(
     request: Request, body: DataUpdateRequest, device: LocalDevice
 ) -> JSONResponse:
     """Start a pinned-source refresh and atomic rebuild in the background."""
+    if getattr(request.app.state, "workbench", None) is not None:
+        # The browser session may rebuild, but it chooses neither where the
+        # data comes from nor what cleanup may delete: those are operator
+        # decisions on the managed bearer contract, not page controls.
+        if body.base_url_prefix is not None:
+            raise ApiError(
+                "invalid_request",
+                "the local workbench does not accept a download source",
+            )
+        if body.protected_revisions is not None:
+            raise ApiError(
+                "invalid_request",
+                "the local workbench does not accept a cleanup list",
+            )
     protected = _protected_revisions(body.protected_revisions)
     prefix = body.base_url_prefix
     if prefix is not None:
@@ -205,6 +226,8 @@ async def data_import(
             "the local runtime could not switch data in time",
             status_code=503,
         ) from None
+    except LocalRuntimeError as exc:
+        raise ApiError("internal", str(exc), status_code=503) from None
     except LocalDataError as exc:
         raise ApiError("invalid_request", str(exc)) from None
     return _json(

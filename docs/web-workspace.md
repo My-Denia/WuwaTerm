@@ -11,8 +11,8 @@ and what the integration changed locally.
 | --- | --- |
 | Source repository | https://github.com/My-Denia/WuwaTerm-Web |
 | Source branch | `main` |
-| Imported commit | `bb79ab3658b1a508a0f62e9731f54370661cfa46` |
-| Imported tree | `02ecdf3f2410ec4ac6686a7f99baa0cc0b37dd8e` |
+| Imported commit | `0c7e5a17948cb3da31ff1c4437e718fb7d74b258` |
+| Imported tree | `25efd2b81226f4b575a9e54465d1ade1b0a4bd2a` |
 | First snapshot | `ac4b453ce4e15e51d2c5e3efa03b769ec2aae38c` (tree `8868a2c0833e5bbf61d6dc94b8e4409b674005e1`) |
 | Path mapping | Web repository root -> `web/`; every other path is unchanged |
 | License | MIT (`web/LICENSE`); third-party licenses stay in `web/licenses/` |
@@ -21,8 +21,8 @@ The tree was read from the source repository's Git objects with
 `git archive`, never from its working tree, and the staged subtree was compared
 to the source tree by tree id, which binds every path, mode and blob. Later
 increments were applied as separate snapshot commits from the same object
-store: `ac4b453..11837bf` (one source commit) and `11837bf..bb79ab3` (one
-source commit, two files).
+store: `ac4b453..11837bf` (one source commit), `11837bf..bb79ab3` (one source
+commit, two files) and `bb79ab3..0c7e5a1` (one source commit, two files).
 
 The old repository keeps its full history, pull requests, tags and release
 assets. This import does not make its commits ancestors of this repository, so
@@ -54,8 +54,17 @@ them:
   workflows from the repository root. The CodeQL advanced configuration is not
   among them: the repository's CodeQL default setup already analyzes the
   JavaScript/TypeScript, Actions, Python and Rust trees, and an advanced
-  configuration cannot upload alongside it. The self-host release workflows
-  stay in the old repository until the release slice moves them.
+  configuration cannot upload alongside it. The old repository keeps its
+  self-host release workflows until the release switch; this repository has
+  its own `web-v*` line (see [Web product releases](web-release.md)).
+- `web/scripts/package-selfhost-release.mjs` records the CI URL of
+  `GITHUB_REPOSITORY` (falling back to `My-Denia/WuwaTerm-Web`), and
+  `web/scripts/publish-selfhost-release.mjs` exposes its candidate and release
+  helpers, takes an explicit repository and input manifest name in
+  `checkCandidate`, and treats only a hyphen in the version part as a
+  prerelease. `web/scripts/web-release.mjs` and
+  `web/tests/web-release.test.mjs` are this repository's additions for the
+  `web-v*` release assembly; a sync has to keep them.
 - `web/tests/ci-workflow.test.mjs` reads the root workflow and classifier
   paths, and asserts the monorepo routing (a Core-only change runs no Web job).
 - Web jobs run with `working-directory: web`; the composite action caches on
@@ -96,6 +105,12 @@ receipt still binds only a full Core run.
 
 `contracts/web-ref.txt` remains the released Web pin, and Core releases,
 Docker images and the `validated source` receipt are unchanged. The Web
-release chain (`web-v*` tags, Sites publication, self-host packages) stays in
-the old repository until a later slice moves it; see
-https://github.com/My-Denia/WuwaTerm-Web for the current release assets.
+workspace has its own non-latest release line here: a read-only candidate run
+builds and accepts one release set, and a publish run promotes it to an
+existing `web-v*` tag without rebuilding (`.github/workflows/web-release.yml`;
+see [Web product releases](web-release.md)). It coexists with the old
+repository, which stays the only Web source writer and the release host the
+installer reads until the release switch: no `web-v*` release is "latest",
+and nothing here changes or stops `My-Denia/WuwaTerm-Web` releases.
+https://github.com/My-Denia/WuwaTerm-Web still has the current release assets
+that the installer consumes.

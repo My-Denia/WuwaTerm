@@ -61,6 +61,13 @@ NO_PRINCIPAL = "-"
 _CREDENTIAL_MARKER = f"{TOKEN_SCHEME}."
 CREDENTIAL_SHAPED_TARGET = "credential-shaped"
 
+# The workbench launch link carries a single-use code in its path. A well-formed
+# GET is named by its route template, but a wrong method, Host or trailing slash
+# never matches a route, and the fallback below would record the code verbatim.
+# Lives here, beside the rule that depends on it, and is imported by the
+# workbench so the route and the redaction cannot drift apart.
+LAUNCH_PREFIX = "/_workbench/launch"
+
 
 def log_field(value: object, limit: int) -> str:
     """Render a caller-influenced value as one inert, unsplittable token."""
@@ -114,7 +121,9 @@ def route_label(request: Request) -> str:
        left, rendered so that it cannot carry an escape sequence, forge a
        field, or run past the line. A target that needs none of that is
        recorded as it stands; the guarantee is about the FORM reaching the
-       record, not about hiding what a caller wrote in its own request.
+       record, not about hiding what a caller wrote in its own request. The
+       workbench launch prefix is the one exception: its tail is a
+       single-use secret, so it is redacted before this rendering.
 
     The framework's automatic trailing-slash redirect is case 3, not case 1: it
     is produced without a route ever being matched. So is ``/openapi.json``,
@@ -126,6 +135,8 @@ def route_label(request: Request) -> str:
     if isinstance(template, str) and template:
         return template
     path = str(request.scope.get("path", ""))
+    if path == LAUNCH_PREFIX or path.startswith(f"{LAUNCH_PREFIX}/"):
+        return f"{LAUNCH_PREFIX}/<redacted>"
     # The credential check reads only the prefix that can reach the record, and
     # that is exactly right in both directions. SUFFICIENT: what a reader can
     # recover from the rendered value is this prefix and nothing else, so a
