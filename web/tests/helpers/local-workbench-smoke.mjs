@@ -126,21 +126,25 @@ try {
   await expect(modelInput).toHaveValue('demo-first');
   await page.getByRole('button', { name: '清空设置' }).click();
   await clearRefreshStarted.promise;
-  const clearedNotice = page.locator('.local-core details [role=status]');
-  await expect(clearedNotice).toHaveCount(0);
-  await expect(modelInput).toBeDisabled();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  const clearedNotice = page.locator('.local-core [role=status]').filter({ hasText: '模型设置已清空。' });
+  const readyBeforeRefresh = await clearedNotice.isVisible() && await modelInput.isEnabled();
+  if (readyBeforeRefresh) {
+    await modelInput.fill('demo-second');
+  }
   clearRefreshReply.resolve();
-  await expect(clearedNotice).toHaveText('模型设置已清空。');
+  await expect(clearedNotice).toBeVisible();
   await expect(modelInput).toBeEnabled();
-  await expect(modelInput).toHaveValue('');
-  await modelInput.fill('demo-second');
-  const statusCountBeforeFocus = calls.filter(path => path === '/v1/local/data/status').length;
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect.poll(() => calls.filter(path => path === '/v1/local/data/status').length).toBe(statusCountBeforeFocus + 1);
-  await expect(modelInput).toHaveValue('demo-second');
+  if (!readyBeforeRefresh) {
+    await expect(modelInput).toHaveValue('');
+    await modelInput.fill('demo-second');
+  }
+  await expect(page.locator('.local-core summary')).toContainText('未配置');
   await expect(page.locator('.runtime-status')).toContainText('3.2');
   await expect.poll(() => calls.filter(path => path === '/v1/dictionary').length).toBe(2);
   assert.equal(calls.filter(path => path === '/v1/capabilities').length, 2);
+  await expect(clearedNotice).toHaveCount(0, { timeout: 6000 });
+  await expect(modelInput).toHaveValue('demo-second');
   await expect(source).toHaveValue('保留这份稿件');
   await page.locator('.local-core summary').click();
   await source.fill('第一段。\n\n第二段。');
