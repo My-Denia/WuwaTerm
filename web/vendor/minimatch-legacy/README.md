@@ -20,4 +20,4 @@ Its Satori dependency pins fflate 0.7.3, so fflate remains on the compatible
 
 `site/.npmrc` packs local file dependencies during installation. This avoids
 npm creating broken nested links relative to consumer package directories.
-The lockfile is verified with the project-pinned npm 11.6.2 and `npm ci`.
+The lockfile is verified with the project-pinned npm 11.21.3 and `npm ci`.
