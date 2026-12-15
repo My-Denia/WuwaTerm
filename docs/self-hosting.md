@@ -1203,10 +1203,10 @@ have updated `state-web/web.env`. Restore the previous package and
 configuration explicitly:
 
 ```bash
-backup=$(ls -dt state-web/.package-prev.* | head -n 1)
+backup=$(ls -dt state-web/.package-prev.*/package | head -n 1)
 docker rm -f wuwaterm-web
 mv state-web/package "state-web/package.failed.$(date +%s)"
-mv "$backup/package" state-web/package
+mv "$backup" state-web/package
 # Pass the origin and prefix the previous package was built for. Without
 # WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
 # rewrites state-web/web.env back to these values; use --web-prefix / (or "")
@@ -1216,8 +1216,8 @@ mv "$backup/package" state-web/package
 ```
 
 Then confirm `./deploy/setup.sh --status` reports web health ready, and remove
-the `state-web/package.failed.*` directory (and the consumed
-`state-web/.package-prev.*` copy) once the restored workbench is healthy. If no
+the `state-web/package.failed.*` directory and the now-empty
+`state-web/.package-prev.*` directory once the restored workbench is healthy. If no
 `.package-prev.*` directory exists, the swap did not happen and the previous
 `state-web/package` is still in place: fix the error and retry the upgrade
 instead of swapping by hand.

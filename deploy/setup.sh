@@ -36,6 +36,8 @@ web_prefix=
 web_prefix_set=0
 web_package=
 web_package_backup=
+web_download_dir=
+swa_staging=
 web_origin=
 with_windows=0
 build_local=0
@@ -1496,11 +1498,11 @@ installed_web_base_path() {
 }
 
 installed_web_release_tag() {
-    if recorded=$(manifest_string "$1/BUILD-INFO.json" tag); then
+    if recorded=$(manifest_string "$1/BUILD-INFO.json" tag) && [ -n "$recorded" ]; then
         printf '%s' "$recorded"
         return 0
     fi
-    if recorded=$(manifest_string "$1/BUILD-INFO.json" version); then
+    if recorded=$(manifest_string "$1/BUILD-INFO.json" version) && [ -n "$recorded" ]; then
         case "$recorded" in
             v*) printf '%s' "$recorded" ;;
             *) printf 'v%s' "$recorded" ;;
@@ -1521,12 +1523,32 @@ stage_web_archive() {
     swa_archive=$1
     swa_staging=$(mktemp -d "$state/.package-staging.XXXXXX") \
         || fail "could not create a staging directory under $state"
-    # fail exits the script, so this also cleans up every validation failure.
-    trap 'rm -rf "$swa_staging"' EXIT
+    # resolve_web_package installs one EXIT trap that removes both this staging
+    # directory and the temporary download directory on any validation failure.
     tar -xzf "$swa_archive" -C "$swa_staging" \
         || fail "could not extract $swa_archive"
     package_root="$swa_staging"
     staged_package="$swa_staging"
+}
+
+# Remove temporary working directories created while resolving a Web package.
+cleanup_web_temps() {
+    if [ -n "${web_download_dir:-}" ]; then
+        rm -rf "$web_download_dir"
+        web_download_dir=
+    fi
+    if [ -n "${swa_staging:-}" ]; then
+        rm -rf "$swa_staging"
+        swa_staging=
+    fi
+}
+
+cleanup_web_exit() {
+    cleanup_web_temps
+    if [ -n "${web_package_backup:-}" ]; then
+        printf 'setup: the previous Web package is kept at %s/package\n' "$web_package_backup" >&2
+        web_package_backup=
+    fi
 }
 
 # Move the validated candidate into place. The previous package is moved into
@@ -1534,7 +1556,10 @@ stage_web_archive() {
 # pre-existing recovery copy (for example one left by an earlier failed run) is
 # ever removed before the swap. It is restored if the swap fails; on success it
 # is kept until the Web process answers (drop_web_package_backup), which only
-# removes the backup created by this run.
+# removes the backup created by this run. A downloaded release manifest moves
+# into state-web/ only here, after the new package is in place. A pre-existing
+# recovery copy is preserved; cleanup_web_temps removes only temporary working
+# directories from this run.
 commit_web_package() {
     cwp_target="$state/package"
     cwp_prev=
@@ -1556,25 +1581,40 @@ commit_web_package() {
         fi
         fail "could not install the new Web package"
     fi
-    trap - EXIT
     staged_package=
+    swa_staging=
+    if [ -n "${pending_manifest_source:-}" ]; then
+        if ! mv -f "$pending_manifest_source" "$pending_manifest_target"; then
+            if [ -n "$cwp_prev" ] && { [ -e "$cwp_prev/package" ] || [ -L "$cwp_prev/package" ]; }; then
+                if mv "$cwp_target" "$cwp_prev/package.failed" 2>/dev/null \
+                    && mv "$cwp_prev/package" "$cwp_target"; then
+                    rm -rf "$cwp_prev/package.failed"
+                    rmdir "$cwp_prev" 2>/dev/null || true
+                else
+                    fail "could not install the validated Web manifest; the previous package is at $cwp_prev/package"
+                fi
+            else
+                rm -rf "$cwp_target"
+            fi
+            fail "could not install the validated Web manifest"
+        fi
+        pending_manifest_source=
+        pending_manifest_target=
+    fi
+    cleanup_web_temps
     package_root="$cwp_target"
     web_bundle=$(bundle_root "$package_root")
     if [ -n "$cwp_prev" ]; then
         web_package_backup="$cwp_prev"
-        trap 'keep_web_package_backup' EXIT
     fi
 }
 
-keep_web_package_backup() {
-    [ -n "$web_package_backup" ] || return 0
-    printf 'setup: the previous Web package is kept at %s/package\n' "$web_package_backup" >&2
-}
-
 drop_web_package_backup() {
-    [ -n "$web_package_backup" ] || return 0
-    rm -rf "$web_package_backup"
-    web_package_backup=
+    if [ -n "${web_package_backup:-}" ]; then
+        rm -rf "$web_package_backup"
+        web_package_backup=
+    fi
+    cleanup_web_temps
     trap - EXIT
 }
 
@@ -1588,6 +1628,9 @@ resolve_web_package() {
     package_root="$state/package"
     manifest="$state/manifest-$variant.json"
     staged_package=
+    pending_manifest_source=
+    pending_manifest_target=
+    trap 'cleanup_web_exit' EXIT
     case "$web_product_release" in
         latest|v[0-9]*) ;;
         *) fail "WUWATERM_WEB_VERSION must be latest or a tag like $DEFAULT_WEB_VERSION, not: $web_product_release" ;;
@@ -1596,15 +1639,54 @@ resolve_web_package() {
     if [ -z "$web_package" ] && [ -n "$(bundle_root "$package_root")" ]; then
         reuse_installed=1
         installed_bundle=$(bundle_root "$package_root")
+        installed_build_info="$installed_bundle/BUILD-INFO.json"
         # A package installed by an earlier run stays usable without network
         # only when it matches this install's prefix variant. Switching
         # variants without --web-package fetches the release package that
         # matches instead of refusing to start the wrong bundle.
-        if installed_base=$(installed_web_base_path "$installed_bundle"); then
-            if [ "$installed_base" != "$web_prefix" ]; then
+        if [ -e "$installed_build_info" ] || [ -L "$installed_build_info" ]; then
+            if ! installed_base=$(installed_web_base_path "$installed_bundle"); then
+                reuse_installed=0
+                printf 'setup: the installed Web package has an unreadable BUILD-INFO.json; fetching the %s package for %s instead of reusing %s.\n' \
+                    "$variant" "$web_product_release" "$package_root"
+            elif [ "$installed_base" != "$web_prefix" ]; then
                 reuse_installed=0
                 printf 'setup: the installed Web package was built for base path %s, but this install uses %s; fetching the %s package for %s.\n' \
                     "${installed_base:-<root>}" "${web_prefix:-<root>}" "$variant" "$web_product_release"
+            fi
+        else
+            # Without BUILD-INFO.json the package cannot identify its own build
+            # prefix. Compare the prefix stored in web.env and, when exactly one
+            # downloaded manifest records a variant, that manifest's base_path;
+            # any mismatch refetches the requested variant instead of silently
+            # reusing the wrong package.
+            if installed_base=$(file_value "$state/web.env" WUWATERM_WEB_BASE_PATH); then
+                if [ "$installed_base" != "$web_prefix" ]; then
+                    reuse_installed=0
+                    printf 'setup: state-web/web.env records base path %s, but this install uses %s; fetching the %s package for %s.\n' \
+                        "${installed_base:-<root>}" "${web_prefix:-<root>}" "$variant" "$web_product_release"
+                fi
+            fi
+            installed_manifest_count=0
+            installed_only_manifest=
+            for installed_manifest in "$state/manifest-root.json" "$state/manifest-prefix.json"; do
+                if [ -f "$installed_manifest" ]; then
+                    installed_manifest_count=$((installed_manifest_count + 1))
+                    installed_only_manifest=$installed_manifest
+                fi
+            done
+            if [ "$installed_manifest_count" -eq 1 ] && [ "$reuse_installed" = 1 ]; then
+                if manifest_base=$(manifest_string "$installed_only_manifest" base_path); then
+                    if [ "$manifest_base" != "$web_prefix" ]; then
+                        reuse_installed=0
+                        printf 'setup: %s records base path %s, but this install uses %s; fetching the %s package for %s.\n' \
+                            "${installed_only_manifest#"$state/"}" "${manifest_base:-<root>}" "${web_prefix:-<root>}" "$variant" "$web_product_release"
+                    fi
+                else
+                    reuse_installed=0
+                    printf 'setup: %s has no readable base_path, but this install uses %s; fetching the %s package for %s.\n' \
+                        "${installed_only_manifest#"$state/"}" "${web_prefix:-<root>}" "$variant" "$web_product_release"
+                fi
             fi
         fi
         # Without WUWATERM_WEB_VERSION a re-run keeps the installed package
@@ -1649,18 +1731,22 @@ resolve_web_package() {
         case "$web_product_release" in
             latest) base="$web_product_repo/releases/latest/download" ;;
             v[0-9]*) base="$web_product_repo/releases/download/$web_product_release" ;;
-            *) fail "WUWATERM_WEB_VERSION must be latest or a tag like $DEFAULT_WEB_VERSION, not: $web_product_release" ;;
         esac
+        web_download_dir=$(mktemp -d "$state/.package-download.XXXXXX") \
+            || fail "could not create a temporary download directory under $state"
+        download_manifest="$web_download_dir/manifest-$variant.json"
+        download_sums="$web_download_dir/SHA256SUMS-$variant"
+        manifest="$download_manifest"
         manifest_url="$base/manifest-$variant.json"
         sums_url="$base/SHA256SUMS-$variant"
-        if ! curl -fsSL --max-time 30 "$manifest_url" -o "$manifest"; then
+        if ! curl -fsSL --max-time 30 "$manifest_url" -o "$download_manifest"; then
             fail "no published WuwaTerm-Web package was found ($manifest_url). Download a package from its repository and pass --web-package, or install the Core API and the Web product separately."
         fi
-        curl -fsSL --max-time 30 "$sums_url" -o "$state/SHA256SUMS-$variant" \
+        curl -fsSL --max-time 30 "$sums_url" -o "$download_sums" \
             || fail "the Web release does not publish SHA256SUMS-$variant; refusing an unverified package"
-        expected_manifest=$(sums_lookup "$state/SHA256SUMS-$variant" "manifest-$variant.json")
+        expected_manifest=$(sums_lookup "$download_sums" "manifest-$variant.json")
         if [ -n "$expected_manifest" ]; then
-            [ "$expected_manifest" = "$(sha256_of "$manifest")" ] \
+            [ "$expected_manifest" = "$(sha256_of "$download_manifest")" ] \
                 || fail "the Web manifest checksum does not match SHA256SUMS-$variant"
         fi
         # v0.1.0 records the file under archive.name; artifact is the older
@@ -1675,16 +1761,18 @@ resolve_web_package() {
         case "$artifact" in
             ""|*/*|*..*|.*) fail "the Web manifest names an unsafe artifact file" ;;
         esac
-        curl -fsSL --max-time 600 "$base/$artifact" -o "$state/$artifact" \
+        curl -fsSL --max-time 600 "$base/$artifact" -o "$web_download_dir/$artifact" \
             || fail "could not download the Web package $artifact"
-        verify_sha256_entry "$state/$artifact" "$state/SHA256SUMS-$variant" "$artifact" \
+        verify_sha256_entry "$web_download_dir/$artifact" "$download_sums" "$artifact" \
             "SHA256SUMS-$variant does not list $artifact" \
             "the Web package checksum does not match SHA256SUMS-$variant"
         if recorded=$(manifest_string "$manifest" archive.sha256); then
             [ "$recorded" = "$vse_actual" ] \
                 || fail "the Web manifest archive digest does not match the downloaded package"
         fi
-        stage_web_archive "$state/$artifact"
+        stage_web_archive "$web_download_dir/$artifact"
+        pending_manifest_source="$download_manifest"
+        pending_manifest_target="$state/manifest-$variant.json"
     fi
     web_bundle=$(bundle_root "$package_root")
     [ -n "$web_bundle" ] \

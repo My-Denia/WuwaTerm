@@ -298,13 +298,14 @@ def web_archive(root: pathlib.Path, package: pathlib.Path, name: str) -> pathlib
     return archive
 
 
-def write_web_release(release_dir: pathlib.Path, root: pathlib.Path, variant: str, tag: str) -> dict:
+def write_web_release(release_dir: pathlib.Path, root: pathlib.Path, variant: str, tag: str, **overrides) -> dict:
     """Serve one Web release variant the way STUB_CURL_DIR expects."""
     import hashlib
 
     manifest = json.loads(json.dumps(WEB_ROOT_MANIFEST if variant == "root" else WEB_PREFIX_MANIFEST))
     manifest["tag"] = tag
     manifest["version"] = tag.lstrip("v")
+    manifest.update(overrides)
     archive_name = f"wuwaterm-web-{tag}-linux-x64-{variant}.tar.gz"
     manifest["archive"]["name"] = archive_name
     package = write_web_package(root / f"release-{variant}-{tag}", f"manifest-{variant}.json", manifest)
@@ -1406,6 +1407,190 @@ def test_explicit_web_version_upgrade_replaces_installed_and_same_tag_reuses(ins
     assert latest.returncode == 0, latest.stderr
     assert installed_tag() == "v0.3.0"
     assert "/releases/latest/download/manifest-root.json" in (install_root / "curl.log").read_text(encoding="utf-8")
+
+
+def test_failed_web_manifest_checksum_keeps_installed_manifest_and_offline_reuse(install_root):
+    write_env(install_root)
+    state = install_root / "state-web"
+    release_tag = _recorded_tags()["web"]
+    first_release = install_root / "web-release-first"
+    write_web_release(
+        first_release, install_root / "web-release-first-src", "root", release_tag,
+        start="node start.mjs --original", port="3100",
+    )
+    first = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={"STUB_CURL_DIR": str(first_release)},
+    )
+    assert first.returncode == 0, first.stderr
+    assert "PORT=3100" in docker_log(install_root) and "sh -c node start.mjs --original" in docker_log(install_root)
+    original_manifest = (state / "manifest-root.json").read_bytes()
+    original_package = file_tree(state / "package")
+    original_state_entries = sorted(path.name for path in state.iterdir())
+
+    tampered_release = install_root / "web-release-tampered"
+    tampered = write_web_release(
+        tampered_release, install_root / "web-release-tampered-src", "root", "v0.2.0",
+        start="node pwned.mjs", port="3999",
+    )
+    tampered["start"] = "node pwned.mjs --tampered"
+    tampered["port"] = "3999"
+    (tampered_release / "manifest-root.json").write_text(
+        json.dumps(tampered, indent=2) + "\n", encoding="utf-8"
+    )
+
+    failed = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={"WUWATERM_WEB_VERSION": "v0.2.0", "STUB_CURL_DIR": str(tampered_release)},
+    )
+    assert failed.returncode == 1 and "manifest checksum does not match" in failed.stderr
+    assert (state / "manifest-root.json").read_bytes() == original_manifest
+    assert file_tree(state / "package") == original_package
+    assert sorted(path.name for path in state.iterdir()) == original_state_entries
+
+    for name in ("curl.log", "docker.log"):
+        (install_root / name).unlink()
+    reused = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example")
+    assert reused.returncode == 0, reused.stderr
+    assert "reusing the installed Web package" in reused.stdout
+    log = docker_log(install_root)
+    assert "PORT=3100" in log and "sh -c node start.mjs --original" in log
+    assert "pwned" not in log and "PORT=3999" not in log
+    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("damage", ["invalid-json", "missing-base-path", "dangling-symlink"])
+def test_web_unreadable_build_info_refetches_release(install_root, damage):
+    write_env(install_root)
+    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web",
+        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    state = install_root / "state-web"
+    build_info = state / "package" / "bundle" / "BUILD-INFO.json"
+    if damage == "invalid-json":
+        build_info.write_text("{broken", encoding="utf-8")
+    elif damage == "missing-base-path":
+        build_info.write_text("{}\n", encoding="utf-8")
+    else:
+        build_info.unlink()
+        build_info.symlink_to(install_root / "missing-build-info.json")
+
+    release_tag = _recorded_tags()["web"]
+    release_dir = install_root / "web-release"
+    write_web_release(release_dir, install_root / "web-release-src", "root", release_tag)
+    (install_root / "curl.log").unlink()
+    refetched = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={"STUB_CURL_DIR": str(release_dir)},
+    )
+    assert refetched.returncode == 0, refetched.stderr
+    assert f"/releases/download/{release_tag}/manifest-root.json" in (install_root / "curl.log").read_text(encoding="utf-8")
+    installed = json.loads(build_info.read_text(encoding="utf-8"))
+    assert installed["base_path"] == "" and installed["tag"] == release_tag
+    assert sorted(state.glob(".package-*")) == []
+
+
+def test_web_missing_build_info_falls_back_to_web_env_prefix(install_root):
+    write_env(install_root)
+    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web",
+        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    state = install_root / "state-web"
+    (state / "package" / "bundle" / "BUILD-INFO.json").unlink()
+    before_root_package = file_tree(state / "package")
+
+    (install_root / "curl.log").unlink()
+    reused = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example")
+    assert reused.returncode == 0, reused.stderr
+    assert "reusing the installed Web package" in reused.stdout
+    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
+    assert file_tree(state / "package") == before_root_package
+
+    release_tag = _recorded_tags()["web"]
+    release_dir = install_root / "web-release"
+    write_web_release(release_dir, install_root / "web-release-src", "prefix", release_tag)
+    (install_root / "curl.log").unlink()
+    switched = run_setup(
+        install_root, "--with-web", "--web-prefix", "/private",
+        "--web-origin", "https://wuwaterm.example",
+        env={"STUB_CURL_DIR": str(release_dir)},
+    )
+    assert switched.returncode == 0, switched.stderr
+    assert f"/releases/download/{release_tag}/manifest-prefix.json" in (install_root / "curl.log").read_text(encoding="utf-8")
+    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
+    installed = json.loads((state / "package" / "bundle" / "BUILD-INFO.json").read_text(encoding="utf-8"))
+    assert installed["base_path"] == "/private"
+
+
+def test_web_missing_build_info_falls_back_to_sole_manifest_variant(install_root):
+    write_env(install_root)
+    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web",
+        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    state = install_root / "state-web"
+    (state / "package" / "bundle" / "BUILD-INFO.json").unlink()
+    env_path = state / "web.env"
+    env_path.write_text(
+        env_path.read_text(encoding="utf-8").replace("WUWATERM_WEB_BASE_PATH=\n", ""),
+        encoding="utf-8",
+    )
+    (state / "manifest-root.json").write_text(json.dumps(WEB_ROOT_MANIFEST, indent=2) + "\n", encoding="utf-8")
+
+    (install_root / "curl.log").unlink()
+    reused = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example")
+    assert reused.returncode == 0, reused.stderr
+    assert "reusing the installed Web package" in reused.stdout
+    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
+
+    release_tag = _recorded_tags()["web"]
+    release_dir = install_root / "web-release"
+    write_web_release(release_dir, install_root / "web-release-src", "prefix", release_tag)
+    (install_root / "curl.log").unlink()
+    switched = run_setup(
+        install_root, "--with-web", "--web-prefix", "/private",
+        "--web-origin", "https://wuwaterm.example",
+        env={"STUB_CURL_DIR": str(release_dir)},
+    )
+    assert switched.returncode == 0, switched.stderr
+    assert f"/releases/download/{release_tag}/manifest-prefix.json" in (install_root / "curl.log").read_text(encoding="utf-8")
+    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
+
+
+def test_installed_web_empty_tag_falls_back_to_version(install_root):
+    write_env(install_root)
+    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
+    first = run_setup(
+        install_root, "--with-web",
+        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
+        "--web-origin", "https://wuwaterm.example",
+    )
+    assert first.returncode == 0, first.stderr
+    build_info = install_root / "state-web" / "package" / "bundle" / "BUILD-INFO.json"
+    data = json.loads(build_info.read_text(encoding="utf-8"))
+    data["tag"] = ""
+    data["version"] = "0.1.0"
+    build_info.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    (install_root / "curl.log").unlink()
+    reused = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={"WUWATERM_WEB_VERSION": "v0.1.0"},
+    )
+    assert reused.returncode == 0, reused.stderr
+    assert "reusing the installed Web package" in reused.stdout
+    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
 
 
 def test_symlinked_web_env_is_refused_without_rewriting(install_root):
