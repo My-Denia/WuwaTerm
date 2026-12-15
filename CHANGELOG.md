@@ -3,7 +3,7 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.30.0 - 2026-12-15
 
 - The standalone Core can install, verify and select static Web workbench
   builds from the repository's `web-v*` release line (`wuwaterm-core web
@@ -29,7 +29,10 @@ does not distribute generated game data or generated SQLite databases.
   `contracts/web-ref.txt` stay on released Web.
 - Prepares Web `0.18.0` in `web/package.json` and the package-lock top-level
   and root versions, and retires the workspace's two-workflow release CLI in
-  favor of `web/scripts/web-release.mjs`. No `web-v*` release is published.
+  favor of `web/scripts/web-release.mjs`. Web `0.18.0` is published as
+  `web-v0.18.0`; the installer, the Sites deployment and
+  `contracts/web-ref.txt` stay on the recorded Web `v0.17.0` until the
+  follow-up product snapshot.
 - Records Core `v0.29.1` and its verified release assets in the product
   snapshot. Production remains on `v0.29.0`.
 - Records the published Core `v0.29.0` release with its ten assets (including
@@ -39,6 +42,35 @@ does not distribute generated game data or generated SQLite databases.
   supported-release line in `SECURITY.md` and the release checklist, and keeps
   the recorded Web `v0.17.0`, Windows `v0.20.0` and Telegram `v0.14.0` releases
   and their pins unchanged.
+
+### Release Preparation
+
+- Bump the package to `0.30.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps the snapshot it
+  records now (Core `v0.29.1`, Web `v0.17.0`, Windows `v0.21.0`, Telegram
+  `v0.14.0`) until this release and the products published around it are
+  recorded with their assets, image digests and consumer pins in a follow-up
+  snapshot PR.
+- Upgrading from `v0.29.1` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`): the terms database stays at schema 3, the knowledge
+  builder stays at version 2, the pinned game data is unchanged, and both
+  databases carry over. The API stays `v1` and the local control protocol
+  stays `local-v1`, with no `/v1` contract change, so the recorded consumers
+  Web `v0.17.0`, Windows `v0.21.0` and Telegram `v0.14.0` remain compatible.
+  Production still runs Core `v0.29.0`; this release does not claim that it
+  is deployed.
+- The standalone Core bundles carry the built-in static Web workbench
+  (Web `0.18.0`) under `wuwaterm-core/web/`, served on loopback by
+  `wuwaterm-core workbench` and by a bare `wuwaterm-core` start, and selected
+  with `wuwaterm-core web status|check|update|select|restore`. The bundles and
+  the selfhost package still carry no terms database, TextMap files or game
+  data: for offline lookup, supply an existing terms database or build one
+  with `wuwaterm-core build-db`, and desktop clients can import a prebuilt
+  database through the managed API. To build a database from source with
+  Python, install `wuwaterm[build]` for the required `pypinyin` dependency.
+  The Windows desktop product is released separately: this Core release
+  prepares the Core side it can run and does not claim a Windows GUI update.
 
 ## 0.29.1 - 2026-12-15
 
