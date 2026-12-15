@@ -8,7 +8,10 @@
 // This script builds nothing. `assemble` binds the preflight source to the two
 // candidates and writes the release set, `verify` re-checks a set, and
 // `stage`/`finalize` reuse the publication helpers of publish-selfhost-release.mjs
-// so a draft is only extended and a published release is only read.
+// so a draft is only extended and a published release is only read. The
+// workbench archive is packed deterministically and re-read from the real tar
+// before it is recorded: its members, its workbench.json and the recorded
+// digest and size all have to agree.
 //
 // Usage:
 //   node web/scripts/web-release.mjs assemble --staging DIR --workbench DIR \
@@ -39,6 +42,72 @@ const PREFIX = /^(?:\/[A-Za-z0-9_-]+)+$/u;
 const REPOSITORY = /^[^/]+\/[^/]+$/u;
 const POSITIVE = /^[1-9]\d*$/u;
 
+// The local workbench's build stamp. The values are the single published Core
+// local-control protocol; a second protocol widens them here and in
+// src/wuwaterm/core_cli.py together, never silently in one artifact.
+const WORKBENCH_FORMAT = 'wuwaterm-workbench-v1';
+const WORKBENCH_API_VERSION = 'v1';
+const WORKBENCH_LOCAL_CONTROL_VERSION = 'local-v1';
+
+// Read the workbench archive with Python's tarfile, the standard-library
+// reader the Core release already uses, so this file never grows a tar parser
+// of its own. Every member is path-checked before it is classified, and the
+// accepted archive holds regular files only (no directory, link or duplicate
+// entries). It prints the regular file names and workbench.json as JSON.
+const WORKBENCH_INSPECT = String.raw`
+import json, sys, tarfile
+from pathlib import PurePosixPath
+
+REQUIRED = ("index.html", "workbench.json", "wasm/wuwaterm_text_kernel_wasm.wasm")
+DRIVE = __import__("re").compile(r"[A-Za-z]:")
+
+def fail(message):
+    raise SystemExit(message)
+
+def inspect():
+    files = {}
+    seen = set()
+    with tarfile.open(fileobj=sys.stdin.buffer, mode="r:gz") as archive:
+        for member in archive.getmembers():
+            name = member.name
+            if "\\" in name:
+                fail(f"foreign member path: {name!r}")
+            posix = PurePosixPath(name)
+            if not posix.parts:
+                fail(f"empty member path: {name!r}")
+            if posix.is_absolute():
+                fail(f"absolute member path: {name}")
+            if DRIVE.match(name):
+                fail(f"drive-qualified member path: {name}")
+            if any(part == ".." for part in posix.parts):
+                fail(f"path traversal in member: {name}")
+            normalized = "/".join(posix.parts)
+            if normalized in seen:
+                fail(f"duplicate member path: {normalized}")
+            seen.add(normalized)
+            if not member.isfile():
+                fail(f"member is not a regular file: {name}")
+            files[normalized] = member
+        for required in REQUIRED:
+            if required not in files:
+                fail(f"the workbench archive has no {required}")
+        extracted = archive.extractfile(files["workbench.json"])
+        if extracted is None:
+            fail("workbench.json is not readable")
+        document = json.loads(extracted.read().decode("utf-8"))
+    if not isinstance(document, dict):
+        fail("workbench.json is not a JSON object")
+    return {"files": sorted(files), "workbench": document}
+
+try:
+    result = inspect()
+except (tarfile.TarError, OSError) as error:
+    fail(f"unreadable workbench archive: {error}")
+except (UnicodeDecodeError, json.JSONDecodeError):
+    fail("workbench.json is not valid JSON")
+print(json.dumps(result, sort_keys=True))
+`;
+
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const check = (condition, message) => { if (!condition) throw new Error(message); };
 const read = path => readFileSync(path);
@@ -66,6 +135,43 @@ function fileSet(directory, excluded = []) {
 
 function releaseAssets(directory) {
   return fileSet(directory).map(name => ({ name, bytes: read(join(directory, name)) }));
+}
+
+function inspectWorkbench(bytes) {
+  const output = execFileSync('python3', ['-c', WORKBENCH_INSPECT], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
+  return JSON.parse(output.toString('utf8'));
+}
+
+function checkWorkbench(document, version, label) {
+  check(document?.format === WORKBENCH_FORMAT, `${label}: the workbench format is not ${WORKBENCH_FORMAT}`);
+  check(document?.version === version, `${label}: the workbench version is not the release version`);
+  check(document?.api_version === WORKBENCH_API_VERSION,
+    `${label}: the workbench API version is not ${WORKBENCH_API_VERSION}`);
+  check(document?.local_control_version === WORKBENCH_LOCAL_CONTROL_VERSION,
+    `${label}: the workbench local control version is not ${WORKBENCH_LOCAL_CONTROL_VERSION}`);
+}
+
+// Recursively list the regular files of the Web CI workbench artifact. Any
+// other entry (a directory is recursed, a link is not accepted) never reaches
+// the archive.
+function workbenchMembers(directory, prefix = '') {
+  const members = [];
+  for (const entry of readdirSync(join(directory, prefix), { withFileTypes: true })) {
+    const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) members.push(...workbenchMembers(directory, name));
+    else if (entry.isFile()) members.push(name);
+    else throw new Error(`the Web CI workbench artifact has a non-regular file: ${name}`);
+  }
+  return members.sort();
+}
+
+// Fixed order and metadata keep the archive reproducible; the explicit file
+// list keeps directory entries out, so every member is a regular file.
+function packWorkbench(directory, archive) {
+  const members = workbenchMembers(directory);
+  check(members.length > 0, 'the Web CI workbench artifact is empty');
+  execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
+    '-C', directory, '--null', '--files-from=-', '-czf', archive], { input: `${members.join('\0')}\0` });
 }
 
 function releaseDescription(document) {
@@ -105,7 +211,6 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
   check(POSITIVE.test(String(ciRunId)), 'the CI run id is not numeric');
   check(REPOSITORY.test(repo), 'the repository is not owner/name');
   check(releaseTag === `web-v${version}`, `release tag ${releaseTag} is not web-v${version}`);
-  check(existsSync(join(workbench, 'index.html')), 'the Web CI workbench artifact has no index.html');
   check(!existsSync(output) || readdirSync(output).length === 0, `${output}: output is not empty`);
 
   for (const variant of ['root', 'prefix']) {
@@ -118,10 +223,12 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
   const prefixed = candidate(join(staging, 'prefix'), { prefix, tag: `v${version}`, version, source, tree, repo });
 
   mkdirSync(output, { recursive: true });
-  for (const asset of [...root.assets, ...prefixed.assets]) writeFileSync(join(output, asset.name), asset.bytes);
   const workbenchName = `wuwaterm-web-workbench-v${version}.tar.gz`;
-  execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
-    '-czf', join(output, workbenchName), '-C', workbench, '.']);
+  packWorkbench(workbench, join(output, workbenchName));
+  const workbenchBytes = read(join(output, workbenchName));
+  const workbenchArchive = inspectWorkbench(workbenchBytes);
+  checkWorkbench(workbenchArchive.workbench, version, 'the Web CI workbench artifact');
+  for (const asset of [...root.assets, ...prefixed.assets]) writeFileSync(join(output, asset.name), asset.bytes);
 
   const rootManifest = JSON.parse(read(join(output, 'manifest-root.json')));
   const prefixManifest = JSON.parse(read(join(output, 'manifest-prefix.json')));
@@ -136,7 +243,15 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
     platform: rootManifest.platform,
     build_node: rootManifest.build_node,
     ci: rootManifest.ci,
-    workbench: { archive: workbenchName, sha256: digest(read(join(output, workbenchName))) },
+    workbench: {
+      archive: workbenchName,
+      sha256: digest(workbenchBytes),
+      size: workbenchBytes.length,
+      format: workbenchArchive.workbench.format,
+      version: workbenchArchive.workbench.version,
+      api_version: workbenchArchive.workbench.api_version,
+      local_control_version: workbenchArchive.workbench.local_control_version,
+    },
     selfhost: {
       root: { manifest: 'manifest-root.json', archive: rootManifest.archive.name, sha256: rootManifest.archive.sha256, base_path: '' },
       prefix: { manifest: 'manifest-prefix.json', archive: prefixManifest.archive.name, sha256: prefixManifest.archive.sha256, base_path: prefix },
@@ -165,6 +280,9 @@ export function verify({ release, releaseTag, repo }) {
     'the Web CI receipt does not name this repository and run');
   check(document.workbench?.archive === `wuwaterm-web-workbench-v${version}.tar.gz`,
     'the workbench archive is not the fixed version name');
+  check(SHA256.test(document.workbench?.sha256 || ''), 'the workbench digest is malformed');
+  check(Number.isSafeInteger(document.workbench?.size) && document.workbench.size > 0,
+    'the workbench size is malformed');
 
   const root = document.selfhost?.root || {};
   const prefix = document.selfhost?.prefix || {};
@@ -198,6 +316,14 @@ export function verify({ release, releaseTag, repo }) {
     check(result.ciRun === String(document.ci.run_id), `${variant}: the manifest CI receipt differs from the release`);
   }
   check(digests.get(document.workbench.archive) === document.workbench.sha256, 'the workbench archive digest differs');
+  const workbenchBytes = bytes.get(document.workbench.archive);
+  check(workbenchBytes.length === document.workbench.size, 'the workbench archive size differs');
+  const workbenchArchive = inspectWorkbench(workbenchBytes);
+  checkWorkbench(workbenchArchive.workbench, version, 'the workbench archive');
+  for (const field of ['format', 'version', 'api_version', 'local_control_version']) {
+    check(document.workbench[field] === workbenchArchive.workbench[field],
+      `the workbench ${field} differs from workbench.json`);
+  }
   return document;
 }
 
