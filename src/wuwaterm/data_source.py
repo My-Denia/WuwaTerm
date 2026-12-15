@@ -743,11 +743,9 @@ def fetch_pinned_source_http(
         """Write one response to disk while hashing it and enforcing the ceiling."""
         target_file = staging_dir / rel_path
         if not target_file.resolve(strict=False).is_relative_to(staging_root_resolved):
-            raise DataSourceError(
-                f"source file escapes staging directory: {rel_path!r}",
-                reason=SOURCE_FAILURE_DATA_VALIDATION,
-                resource=rel_path,
-            )
+            # A local containment guard, not a source failure: it keeps the
+            # generic rendering because there is no trustworthy source reason.
+            raise DataSourceError(f"source file escapes staging directory: {rel_path!r}")
         target_file.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{target_file.name}.", suffix=".tmp", dir=target_file.parent
@@ -834,13 +832,19 @@ def fetch_pinned_source_http(
                     reason=SOURCE_FAILURE_TIMEOUT,
                     resource=rel_path,
                 ) from exc
-            except httpx.ConnectError as exc:
+            except (httpx.ConnectError, httpx.ProxyError) as exc:
                 raise DataSourceError(
                     f"HTTP error fetching {rel_path}: {exc}",
                     reason=SOURCE_FAILURE_CONNECTION,
                     resource=rel_path,
                 ) from exc
-            except (httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            except (
+                httpx.ReadError,
+                httpx.WriteError,
+                httpx.CloseError,
+                httpx.RemoteProtocolError,
+                httpx.DecodingError,
+            ) as exc:
                 raise DataSourceError(
                     f"HTTP error fetching {rel_path}: {exc}",
                     reason=SOURCE_FAILURE_TRANSFER,

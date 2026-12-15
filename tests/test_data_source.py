@@ -433,12 +433,27 @@ def test_fetch_pinned_source_http_fails_closed(
     [
         pytest.param(httpx.ConnectTimeout("slow"), "timeout", id="timeout"),
         pytest.param(httpx.ConnectError("refused"), "connection", id="connect"),
+        pytest.param(httpx.ProxyError("proxy refused"), "connection", id="proxy"),
         pytest.param(httpx.ReadError("reset"), "transfer_interrupted", id="read"),
+        pytest.param(
+            httpx.WriteError("broken pipe"), "transfer_interrupted", id="write"
+        ),
+        pytest.param(
+            httpx.CloseError("closed"), "transfer_interrupted", id="close"
+        ),
         pytest.param(
             httpx.RemoteProtocolError("truncated"),
             "transfer_interrupted",
             id="protocol",
         ),
+        pytest.param(
+            httpx.DecodingError("bad encoding"),
+            "transfer_interrupted",
+            id="decoding",
+        ),
+        # Counterexample: an HTTP error outside the classified families keeps
+        # the generic text instead of claiming a reason it does not have.
+        pytest.param(httpx.HTTPError("other"), None, id="unclassified"),
     ],
 )
 def test_fetch_pinned_source_http_classifies_transport_failures(
@@ -458,7 +473,10 @@ def test_fetch_pinned_source_http_classifies_transport_failures(
             ),
         )
     assert caught.value.reason == reason
-    assert caught.value.resource == "BinData/role/roleinfo.json"
+    if reason is None:
+        assert caught.value.resource is None
+    else:
+        assert caught.value.resource == "BinData/role/roleinfo.json"
 
 
 def test_describe_source_failure_renders_only_validated_fields():

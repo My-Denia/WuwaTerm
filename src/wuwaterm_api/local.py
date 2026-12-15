@@ -981,12 +981,14 @@ class LocalRuntime:
                 # callback, so a cancellation can arrive as a DataSourceError.
                 self._set_status(state="cancelled", error=None, progress=None)
                 return
+            # One classification for both sinks: a retry replaces the status,
+            # so the reason must already be in the log, and neither sink ever
+            # receives the exception's own message.
+            safe_error = self._safe_error(exc)
             self._logger.warning(
-                "local data update failed error=%s", type(exc).__name__
+                "local data update failed error=%s", safe_error
             )
-            self._set_status(
-                state="error", error=self._safe_error(exc), progress=None
-            )
+            self._set_status(state="error", error=safe_error, progress=None)
 
     def cancel_update(self) -> bool:
         if not self.is_updating():
