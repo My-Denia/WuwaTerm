@@ -571,12 +571,33 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+      # As in native-wheels: setup installs before the candidate checkout, no
+      # shared cache is enabled, and the release source is reached only through
+      # the shell step that verifies the ancestor relation and detaches to it.
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - uses: actions/download-artifact@v8
         with:
           name: python-package
@@ -596,9 +617,11 @@ jobs:
           # uvicorn implementations and the managed runtime. The kernel wheel
           # is the release's own abi3 build, never rebuilt here.
           wheel=(staging-python/*.whl)
+          kernel=(staging-native/*.whl)
           test "${#wheel[@]}" -eq 1
+          test "${#kernel[@]}" -eq 1
           .core-build/Scripts/python.exe -m pip install --no-cache-dir \
-            "${wheel[0]}[api]" staging-native/*.whl "pyinstaller>=6.10,<7"
+            "${wheel[0]}[api]" "${kernel[0]}" "pyinstaller>=6.10,<7"
       - name: Freeze the standalone Core with PyInstaller
         shell: bash
         run: |
@@ -617,28 +640,32 @@ jobs:
             --platform windows-x64 \
             --version "$VERSION" \
             --source-commit "$SOURCE_COMMIT"
-      - name: Smoke the bundle with no source tree on the path
+      - name: Smoke the packed windows-x64 archive with no source tree on the path
         shell: bash
         run: |
           set -euo pipefail
-          # Copied out of the checkout first: the frozen Core must run from a
-          # directory that has no src/ and no installed wheel beside it.
+          # The real release ZIP is unpacked into a clean directory first: the
+          # smoke must exercise the bytes a user downloads, not the directory
+          # PyInstaller left behind, and it must run with no src/ and no
+          # installed wheel beside it.
           .core-build/Scripts/python.exe - <<'PY'
           import json
           import os
-          import shutil
           import subprocess
           import sys
           import tempfile
+          import zipfile
           from pathlib import Path
 
-          bundle = Path("dist/wuwaterm-core").resolve()
-          manifest = json.loads(
-              (bundle / "core-manifest.json").read_text(encoding="utf-8")
-          )
+          archives = sorted(Path("dist-core").glob("wuwaterm-core-*-windows-x64.zip"))
+          assert len(archives) == 1, archives
           with tempfile.TemporaryDirectory(prefix="wuwaterm-core-smoke-") as tmp:
-              copy = Path(tmp) / "wuwaterm-core"
-              shutil.copytree(bundle, copy)
+              with zipfile.ZipFile(archives[0]) as archive:
+                  archive.extractall(tmp)
+              bundle = Path(tmp) / "wuwaterm-core"
+              manifest = json.loads(
+                  (bundle / "core-manifest.json").read_text(encoding="utf-8")
+              )
               env = {
                   key: value
                   for key, value in os.environ.items()
@@ -647,7 +674,7 @@ jobs:
               # core_cli reads the commit from the environment; the bundle
               # manifest is where this release records it.
               env["WUWATERM_SOURCE_COMMIT"] = manifest["source_commit"]
-              exe = str(copy / manifest["entrypoint"])
+              exe = str(bundle / manifest["entrypoint"])
               checked = subprocess.run(
                   [exe, "self-check"], cwd=tmp, env=env, capture_output=True, text=True
               )
@@ -687,9 +714,31 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Same shape as native-wheels: installs first, trusted control checkout,
+      # then the verified detach to the release source.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - uses: actions/download-artifact@v8
         with:
           name: python-package
@@ -702,10 +751,12 @@ jobs:
         run: |
           set -euo pipefail
           (cd staging-native && sha256sum -c *.sha256)
-      # Built inside Debian 12 so the frozen interpreter and the collected
-      # libraries come from a glibc close to the manylinux_2_34 native wheel's
-      # floor, not from the much newer runner.
-      - name: Build and pack the bundle inside Debian 12
+      # manylinux_2_34 is the glibc floor the Linux native wheel is tagged for,
+      # it ships the binutils (objdump) PyInstaller needs on Linux, and it has a
+      # CPython 3.12 with pip. Building here rather than on the much newer
+      # runner is what lets the smoke below prove Ubuntu 22.04 (glibc 2.35) and
+      # Debian 12 (glibc 2.36) both run the bundle.
+      - name: Build and pack the bundle in manylinux_2_34
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
@@ -720,43 +771,57 @@ jobs:
             -e "PYINSTALLER=pyinstaller>=6.10,<7" \
             -v "$PWD:/src" \
             -w /src \
-            python:3.12-slim-bookworm bash -c '
+            quay.io/pypa/manylinux_2_34_x86_64 bash -c '
               set -euo pipefail
-              python -m venv /tmp/venv
-              /tmp/venv/bin/python -m pip install --no-cache-dir --upgrade pip
+              py=/opt/python/cp312-cp312/bin/python
+              test -x "$py"
               wheel=(staging-python/*.whl)
+              kernel=(staging-native/*.whl)
               test "${#wheel[@]}" -eq 1
-              /tmp/venv/bin/python -m pip install --no-cache-dir \
-                "${wheel[0]}[api]" staging-native/*.whl $PYINSTALLER
-              /tmp/venv/bin/python -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
-              /tmp/venv/bin/python scripts/build_core_bundle.py \
+              test "${#kernel[@]}" -eq 1
+              "$py" -m pip install --no-cache-dir --user \
+                "${wheel[0]}[api]" "${kernel[0]}" "$PYINSTALLER"
+              "$py" -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
+              "$py" scripts/build_core_bundle.py \
                 --bundle-dir dist/wuwaterm-core \
                 --output-dir dist-core \
                 --platform linux-x64 \
                 --version "$VERSION" \
                 --source-commit "$SOURCE_COMMIT"
             '
-      - name: Smoke the bundle with no source tree, on the oldest supported glibc
+      - name: Smoke the packed linux-x64 archive with no source tree
         env:
+          VERSION: ${{ needs.preflight.outputs.version }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
         run: |
           set -euo pipefail
+          archive="dist-core/wuwaterm-core-$VERSION-linux-x64.tar.gz"
+          rm -rf "$RUNNER_TEMP/core-smoke"
+          mkdir -p "$RUNNER_TEMP/core-smoke"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/core-smoke"
+          test -x "$RUNNER_TEMP/core-smoke/wuwaterm-core/wuwaterm-core"
           mkdir -p smoke-out
-          # ubuntu:22.04 is glibc 2.35, the oldest consumer this package
-          # claims. Only the bundle is mounted: no checkout and no system
-          # Python participate in the run.
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp \
-            -e "WUWATERM_SOURCE_COMMIT=$SOURCE_COMMIT" \
-            -v "$PWD/dist/wuwaterm-core:/bundle:ro" \
-            -v "$PWD/smoke-out:/out" \
-            -w /tmp \
-            ubuntu:22.04 bash -c '
-              set -euo pipefail
-              /bundle/wuwaterm-core self-check > /out/self-check.json
-              /bundle/wuwaterm-core version --json > /out/version.json
-            '
+          # The glibc floor is measured, not assumed: Ubuntu 22.04 is glibc
+          # 2.35 and Debian 12 is 2.36, the two oldest consumers this package
+          # claims. Only the extracted archive is mounted; no checkout and no
+          # system Python participate in the run.
+          for image in ubuntu:22.04 debian:12-slim; do
+            echo "== $image"
+            out="smoke-out/${image//[:.]/-}"
+            mkdir -p "$out"
+            docker run --rm \
+              --user "$(id -u):$(id -g)" \
+              -e HOME=/tmp \
+              -e "WUWATERM_SOURCE_COMMIT=$SOURCE_COMMIT" \
+              -v "$RUNNER_TEMP/core-smoke/wuwaterm-core:/bundle:ro" \
+              -v "$PWD/$out:/out" \
+              -w /tmp \
+              "$image" bash -c '
+                set -euo pipefail
+                /bundle/wuwaterm-core self-check > /out/self-check.json
+                /bundle/wuwaterm-core version --json > /out/version.json
+              '
+          done
           python3 - <<'PY'
           import json
           from pathlib import Path
@@ -764,14 +829,17 @@ jobs:
           manifest = json.loads(
               Path("dist-core/core-manifest.json").read_text(encoding="utf-8")
           )
-          document = json.loads(Path("smoke-out/version.json").read_text(encoding="utf-8"))
-          assert document["version"] == manifest["version"], document
-          assert document["source_commit"] == manifest["source_commit"], document
-          assert document["api_version"] == manifest["api_protocol"]["version"], document
-          assert document["terms_schema_version"] == str(
-              manifest["data_contract"]["terms_schema_version"]
-          ), document
-          print("frozen Core smoke ok:", document["version"], document["api_version"])
+          paths = sorted(Path("smoke-out").glob("*/version.json"))
+          assert len(paths) == 2, paths
+          for path in paths:
+              document = json.loads(path.read_text(encoding="utf-8"))
+              assert document["version"] == manifest["version"], document
+              assert document["source_commit"] == manifest["source_commit"], document
+              assert document["api_version"] == manifest["api_protocol"]["version"], document
+              assert document["terms_schema_version"] == str(
+                  manifest["data_contract"]["terms_schema_version"]
+              ), document
+          print("frozen Core smoke ok:", manifest["version"], manifest["api_protocol"]["version"])
           PY
       - uses: actions/upload-artifact@v7
         with:
@@ -790,12 +858,31 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+      # Same shape as native-wheels: the install runs before the candidate
+      # checkout, and the release source is reached only by the verified detach.
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - name: Build, verify and checksum the selfhost package
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -1044,9 +1131,31 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Same shape as native-wheels: installs first, trusted control checkout,
+      # then the verified detach to the release source.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - uses: actions/download-artifact@v8
         with:
           name: python-package
@@ -1193,6 +1302,16 @@ jobs:
               if document.get("platform") != platform:
                   raise SystemExit(
                       f"{platform}: core manifest platform {document.get('platform')!r}"
+                  )
+              if document.get("version") != os.environ["VERSION"]:
+                  raise SystemExit(
+                      f"{platform}: core manifest version {document.get('version')!r} "
+                      f"is not the release version {os.environ['VERSION']!r}"
+                  )
+              if document.get("source_commit") != os.environ["SOURCE_COMMIT"]:
+                  raise SystemExit(
+                      f"{platform}: core manifest source {document.get('source_commit')!r} "
+                      f"is not the release source {os.environ['SOURCE_COMMIT']!r}"
                   )
               protocols[platform] = document["api_protocol"]
               contracts[platform] = document["data_contract"]
@@ -1363,6 +1482,8 @@ jobs:
           name: release-assets
           path: staging
       - name: The manifest must describe a real publication
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           # Fail closed before the release exists rather than after: a manifest
@@ -1377,7 +1498,7 @@ jobs:
           test "$(jq -r '.core_bundles | keys | join(",")' staging/release-manifest.json)" = "linux-x64,windows-x64"
           test "$(jq -r '.core_bundles["windows-x64"].entrypoint' staging/release-manifest.json)" = "wuwaterm-core.exe"
           test "$(jq -r '.core_bundles["linux-x64"].entrypoint' staging/release-manifest.json)" = "wuwaterm-core"
-          test "$(jq -r .selfhost.filename staging/release-manifest.json)" = "wuwaterm-selfhost-${{ needs.preflight.outputs.version }}.tar.gz"
+          test "$(jq -r .selfhost.filename staging/release-manifest.json)" = "wuwaterm-selfhost-$VERSION.tar.gz"
           (cd staging && sha256sum -c SHA256SUMS)
       - name: Generate the release notes
         env:

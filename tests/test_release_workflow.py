@@ -526,8 +526,8 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     assert not (ROOT / "scripts" / "build_native_wheel.py").exists()
 
 
-def test_native_build_jobs_checkout_only_trusted_workflow_sha():
-    """Cache-poisoning shape for the native build jobs.
+def test_build_jobs_checkout_only_trusted_workflow_sha():
+    """Cache-poisoning shape for every job that installs and then runs source.
 
     Toolchain setup installs precede the checkout, the checkout action only
     ever receives the trusted ``github.workflow_sha``, no step enables a
@@ -540,6 +540,10 @@ def test_native_build_jobs_checkout_only_trusted_workflow_sha():
     for job, setup_uses in (
         ("native-wheels", "actions/setup-python@v7"),
         ("wasm-bundle", "actions/setup-node@v7"),
+        ("core-bundle-windows-x64", "actions/setup-python@v7"),
+        ("core-bundle-linux-x64", "actions/setup-python@v7"),
+        ("selfhost-bundle", "actions/setup-python@v7"),
+        ("assemble", "actions/setup-python@v7"),
     ):
         steps = jobs[job]["steps"]
         setup_at = next(i for i, s in enumerate(steps) if s.get("uses") == setup_uses)

@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import re
+import stat
 import sys
 import tarfile
 import zipfile
@@ -133,6 +134,15 @@ def _tar_archive(bundle: Path, archive: Path) -> None:
                     handle.addfile(info, io.BytesIO(data))
 
 
+class BundleError(ValueError):
+    """A Core bundle archive is structurally invalid."""
+
+
+DRIVE_RE = re.compile(r"[A-Za-z]:")
+PERMISSIONS = 0o777
+MODE_MASK = 0o170777
+
+
 def _archive_members(archive: Path) -> list[tuple[str, int]]:
     """Return ``(member name, mode)`` for every regular file member."""
     members: list[tuple[str, int]] = []
@@ -141,18 +151,49 @@ def _archive_members(archive: Path) -> list[tuple[str, int]]:
             for entry in handle.infolist():
                 if entry.is_dir():
                     continue
-                members.append((entry.filename, (entry.external_attr >> 16) & 0o777))
+                mode = (entry.external_attr >> 16) & MODE_MASK
+                # A zip can carry a symlink; extracting it could redirect a
+                # later write outside the extraction root.
+                if stat.S_ISLNK(mode):
+                    raise BundleError(f"unsupported member type: {entry.filename}")
+                members.append((entry.filename, mode & PERMISSIONS))
         return members
     with tarfile.open(archive, mode="r:gz") as handle:
         for info in handle.getmembers():
             if info.isdir():
                 continue
             if not info.isfile():
-                raise SystemExit(
-                    f"build_core_bundle: unsupported member type: {info.name}"
-                )
-            members.append((info.name, info.mode & 0o777))
+                raise BundleError(f"unsupported member type: {info.name}")
+            members.append((info.name, info.mode & PERMISSIONS))
     return members
+
+
+def _member_path_problems(name: str) -> list[str]:
+    """Reject absolute, drive-qualified, traversing or foreign member paths."""
+    normalized = name.replace("\\", "/")
+    posix = PurePosixPath(normalized)
+    if not normalized.strip("/"):
+        return [f"empty member path: {name!r}"]
+    if posix.is_absolute():
+        return [f"absolute member path: {name}"]
+    if DRIVE_RE.match(normalized):
+        return [f"drive-qualified member path: {name}"]
+    if any(part == ".." for part in posix.parts):
+        return [f"path traversal in member: {name}"]
+    if posix.parts[0] != ARCHIVE_ROOT:
+        return [f"member outside {ARCHIVE_ROOT}/: {name}"]
+    return []
+
+
+def _read_member(archive: Path, name: str) -> bytes:
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as handle:
+            return handle.read(name)
+    with tarfile.open(archive, mode="r:gz") as handle:
+        extracted = handle.extractfile(name)
+        if extracted is None:
+            raise BundleError(f"{name} is not a regular file")
+        return extracted.read()
 
 
 def verify_archive(archive: Path) -> list[str]:
@@ -173,6 +214,8 @@ def verify_archive(archive: Path) -> list[str]:
 
     try:
         members = _archive_members(archive)
+    except BundleError as exc:
+        return problems + [str(exc)]
     except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
         return problems + [f"unreadable archive: {type(exc).__name__}"]
 
@@ -180,24 +223,20 @@ def verify_archive(archive: Path) -> list[str]:
     if len(names) != len(set(names)):
         problems.append("archive has duplicate member names")
     for name in names:
-        posix = PurePosixPath(name)
-        if posix.is_absolute() or any(part == ".." for part in posix.parts):
-            problems.append(f"unsafe member path: {name}")
-        elif posix.parts[0] != ARCHIVE_ROOT:
-            problems.append(f"member outside {ARCHIVE_ROOT}/: {name}")
+        problems.extend(_member_path_problems(name))
 
     manifest_name = f"{ARCHIVE_ROOT}/{MANIFEST_NAME}"
     if manifest_name not in names:
         return problems + [f"archive has no {MANIFEST_NAME}"]
-    if archive.name.endswith(".zip"):
-        with zipfile.ZipFile(archive) as handle:
-            raw = handle.read(manifest_name)
-    else:
-        with tarfile.open(archive, mode="r:gz") as handle:
-            member = handle.extractfile(manifest_name)
-            assert member is not None
-            raw = member.read()
-    document = json.loads(raw.decode("utf-8"))
+    try:
+        raw = _read_member(archive, manifest_name)
+        document = json.loads(raw.decode("utf-8"))
+    except BundleError as exc:
+        return problems + [str(exc)]
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return problems + [f"{MANIFEST_NAME} is not valid JSON"]
+    if not isinstance(document, dict):
+        return problems + [f"{MANIFEST_NAME} is not a JSON object"]
     if document.get("format") != FORMAT:
         problems.append(f"manifest format is not {FORMAT}")
     platform = document.get("platform")
