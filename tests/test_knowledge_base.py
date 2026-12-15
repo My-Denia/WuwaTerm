@@ -3296,8 +3296,14 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
 
         # Shared admission rejects the lowercase single-word tool before the
         # first budget spend, so the capitalized tool keeps the only slot.
-        one_slot = reader.query("鸣潮 motorbike Sensor", max_candidates=1)
-        assert [c.entity_id for c in one_slot] == ["exploration_tool:9008"]
+        one_slot = reader.query("鸣潮 sensor Motorbike", max_candidates=1)
+        assert [c.entity_id for c in one_slot] == ["exploration_tool:9020"]
+        # Public query: the lowercase English surface must not crowd out the
+        # admitted Chinese surface of the same tool before admission runs.
+        mixed_case = reader.query_with_evidence("鸣潮『感知』 sensor")
+        mixed_hits = [h for h in mixed_case if h.entity_id == "exploration_tool:9008"]
+        assert len(mixed_hits) == 1
+        assert mixed_hits[0].source_surface == "感知"
         # Category-restricted tool queries still judge context from the
         # pre-category original candidates in the same text.
         tools_only = reader.query(

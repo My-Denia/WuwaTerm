@@ -1567,27 +1567,10 @@ def match_exploration_tool_candidates(
         )
         if kept_spans:
             survivors.append(replace(cand, matched_source_spans=kept_spans))
-    if source_to_chinese is not None:
-        return tuple(survivors)
-
-    # Public query: one candidate per tool entity (longest kept span wins,
-    # Chinese surface breaks ties deterministically).
-    by_entity: dict[str, list[DomainKnowledgeCandidate]] = {}
-    for cand in survivors:
-        by_entity.setdefault(cand.entity_id, []).append(cand)
-    result: list[DomainKnowledgeCandidate] = []
-    for entity_id in sorted(by_entity):
-        result.append(
-            max(
-                by_entity[entity_id],
-                key=lambda cand: (
-                    max(end - start for start, end in cand.matched_source_spans),
-                    cand.source_surface == cand.zh,
-                    cand.source_surface,
-                ),
-            )
-        )
-    return tuple(result)
+    # No per-entity dedup here: a longest-span pick now would discard the
+    # Chinese surface before shared admission can reject a lowercase
+    # English one. Admission dedups by entity only after a candidate passes.
+    return tuple(survivors)
 
 
 def prepare_prompt_domain_knowledge_candidates(
