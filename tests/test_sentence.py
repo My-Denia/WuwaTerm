@@ -1422,6 +1422,56 @@ def test_retrieval_offsets_map_back_to_unmodified_model_text(plural_db):
         assert source[occurrence.model_start:occurrence.model_end] == spelling
 
 
+def test_plain_kb_prompt_uses_retrieval_coordinates_with_plural_lock(monkeypatch, plural_db):
+    # A plural hard lock (en_zh_soft_all off) makes the placeholder-restored
+    # plan text one character shorter than the retrieval text, so a KB span
+    # at the very end falls out of bounds there and the render gate drops the
+    # candidate. The plain path must hand the call the retrieval text itself
+    # (kb_source_text), like the protected path hands its visible text, on
+    # the first call and on the placeholder-repair retry alike.
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, prepare_prompt_domain_knowledge_candidates
+    from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
+
+    enable_llm_env(monkeypatch)
+    text = "Resonators wield the Winter Blade"
+    start = text.index("Winter Blade")
+    candidate = DomainKnowledgeCandidate(
+        entity_id="weapon:911",
+        source_surface="Winter Blade",
+        zh="寒冬之刃",
+        en="Winter Blade",
+        entity_type="weapon",
+        trust_tier="official_authoritative",
+        retrieval_channel="fts5_trigram",
+        score=0.9,
+        matched_source_spans=((start, start + len("Winter Blade")),),
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(text, [candidate]) == (candidate,)
+    posts: list[dict] = []
+
+    def responder(_req, body, idx):
+        posts.append(body)
+        # First answer drops the lock placeholder, so the KB-carrying
+        # placeholder repair makes the second call; it answers with the
+        # locked text unchanged.
+        return "共鸣者挥舞 Winter Blade。" if idx == 0 else body["messages"][-1]["content"]
+
+    llm = ScriptedLlm(responder=responder)
+    translator = SentenceTranslator(plural_db, llm_transport=llm.transport)
+    monkeypatch.setattr(
+        translator,
+        "retrieve_domain_knowledge_with_revision",
+        lambda _text, *, locked, to_chinese, context=None, retrieval_mode=None: DomainKnowledgeCandidatesResult(
+            candidates=(candidate,), knowledge_revision="a" * 64
+        ),
+    )
+    out = _translate_opt(translator, text, None, to_chinese=True)
+    assert out == "共鸣者 wield the Winter Blade"
+    assert llm.calls == 2
+    assert all("寒冬之刃" in post["messages"][0]["content"] for post in posts)
+
+
 def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
     _identity_llm(monkeypatch)
     translator = SentenceTranslator(plural_db)
