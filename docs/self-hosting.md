@@ -1223,6 +1223,9 @@ expected_base_path=''
 
 (
     set -euo pipefail
+    # Do not let a WUWATERM_WEB_VERSION exported by the failed upgrade force a
+    # fresh download over the restored package.
+    unset WUWATERM_WEB_VERSION
     if [ ! -d "$backup" ] || [ -z "$(ls -A "$backup")" ]; then
         echo "backup path is missing or empty: $backup" >&2
         exit 1
@@ -1233,12 +1236,17 @@ expected_base_path=''
     fi
     info=$backup/bundle/BUILD-INFO.json
     [ -f "$info" ] || info=$backup/BUILD-INFO.json
-    if [ -f "$info" ]; then
-        recorded=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base_path") or "")' "$info")
-        if [ "$recorded" != "$expected_base_path" ]; then
-            echo "backup was built for base path '${recorded}', expected '${expected_base_path}'" >&2
-            exit 1
-        fi
+    if [ ! -f "$info" ]; then
+        echo "backup has no BUILD-INFO.json; cannot verify its path prefix: $backup" >&2
+        exit 1
+    fi
+    if ! recorded=$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])).get("base_path"); assert isinstance(b,str); print(b)' "$info"); then
+        echo "cannot read base_path from $info" >&2
+        exit 1
+    fi
+    if [ "$recorded" != "$expected_base_path" ]; then
+        echo "backup was built for base path '${recorded}', expected '${expected_base_path}'" >&2
+        exit 1
     fi
     docker rm -f wuwaterm-web >/dev/null 2>&1 || true
     remaining=$(docker ps -aq --filter name=^/wuwaterm-web$)
@@ -1257,7 +1265,7 @@ expected_base_path=''
     # rewrites state-web/web.env back to these values; use --web-prefix / (or "")
     # for a root build and /private for a prefixed one.
     ./deploy/setup.sh --with-web \
-      --web-origin https://wuwaterm.example --web-prefix /
+      --web-origin https://wuwaterm.example --web-prefix "${expected_base_path:-/}"
 )
 ```
 
@@ -1408,14 +1416,16 @@ archive=backup/wuwaterm-state-$(date +%Y%m%d).tar.gz
     stage=$(mktemp -d backup/stage.XXXXXX)
     tmp_archive=$(mktemp backup/.wuwaterm-state.XXXXXX)
     chmod 700 "$stage"
-    mkdir -p "$stage/state-api" "$stage/state-web/data"
-    chmod 700 "$stage/state-api" "$stage/state-web" "$stage/state-web/data"
+    mkdir -p "$stage/state-api"
+    chmod 700 "$stage/state-api"
     cp -p .env "$stage/.env"
     if [ -e state ]; then cp -a state "$stage/state"; fi
     [ -f backup/devices.db ]
     cp -p backup/devices.db "$stage/state-api/devices.db"
     # state-web/ existing means Web was installed: require its whole state set.
     if [ -d state-web ]; then
+        mkdir -p "$stage/state-web/data"
+        chmod 700 "$stage/state-web" "$stage/state-web/data"
         [ -f state-web/web.env ]
         [ -f state-web/device.token ]
         [ -f state-web/web.port ]
@@ -1470,14 +1480,15 @@ the state back where it was:
    `./state`, `./state-api`, `./state-web` and `./state-telegram` land in the
    paths the services read. Keep `.env` at `600`.
 2. Restore the directory and file modes: `chmod 700 state-api` (and `state`
-   when it exists), `chmod 700 state-web state-web/data`, and
+   when it exists). When the Web state was backed up, also
+   `chmod 700 state-web state-web/data` and
    `chmod 600 state-web/web.env state-web/device.token`. When the Telegram
    state was backed up, also `chmod 700 state-telegram state-telegram/state`
    and `chmod 600 state-telegram/telegram.env state-telegram/device.token`.
-3. Both databases are already in place from step 1: the archive stores each
-   online backup under the path its service reads, so
-   `state-api/devices.db` and `state-web/data/pool.sqlite3` need no renaming.
-   If you copied `backup/pool.sqlite3` by hand instead, move it to
+3. The databases are already in place from step 1: the archive stores each
+   online backup under the path its service reads, so `state-api/devices.db`
+   and, when the Web state was backed up, `state-web/data/pool.sqlite3` need no
+   renaming. If you copied `backup/pool.sqlite3` by hand instead, move it to
    `state-web/data/pool.sqlite3` and `chmod 600` it.
 4. Rebuild `data/terms.db` from the pinned source if it is missing.
 5. Start again. On the Web host, re-run `./deploy/setup.sh --with-web` with the
