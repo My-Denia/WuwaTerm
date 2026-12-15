@@ -764,7 +764,7 @@ jobs:
             --version "$VERSION" \
             --source-commit "$SOURCE_COMMIT" \
             --web-dir staging-web
-      - name: Smoke the packed windows-x64 archives with no source tree on the path
+      - name: Smoke the packed windows-x64 archive with no source tree on the path
         shell: bash
         run: |
           set -euo pipefail

@@ -132,7 +132,7 @@ def _web_members(web_dir: Path) -> list[tuple[str, Path]]:
     )
 
 
-def _archive_members(
+def _pack_members(
     bundle: Path, web_dir: Path | None = None
 ) -> list[tuple[str, Path]]:
     """The frozen program, plus the Web build under ``web/`` when given.
@@ -407,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
     output = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
     archive = output / archive_name(args.version, args.platform)
-    members = _archive_members(bundle, args.web_dir)
+    members = _pack_members(bundle, args.web_dir)
     if archive.name.endswith(".zip"):
         _zip_archive(members, archive)
     else:

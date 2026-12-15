@@ -498,9 +498,7 @@ def _fetch(
         raise SystemExit(f"core bundle smoke: GET {url} failed: {exc.reason}") from None
 
 
-def _stop_workbench(
-    process: subprocess.Popen[bytes], log_path: Path
-) -> str | None:
+def _stop_workbench(process: subprocess.Popen[bytes]) -> str | None:
     """Ask one workbench to stop and return a problem, or ``None``.
 
     POSIX delivers SIGINT. Windows delivers Ctrl+Break to the new process
@@ -525,7 +523,7 @@ def _stop_workbench(
         process.wait(timeout=WORKBENCH_STOP_TIMEOUT)
         return "the workbench did not stop and was killed"
     if returncode != 0:
-        return f"the workbench exited {returncode}\n{_tail(log_path)}"
+        return f"the workbench exited {returncode}"
     return None
 
 
@@ -643,7 +641,7 @@ def smoke_workbench(bundle: Path) -> None:
                         f"unready: {status}"
                     )
             finally:
-                problem = _stop_workbench(process, log_path)
+                problem = _stop_workbench(process)
             if problem is not None:
                 raise SystemExit(f"core bundle smoke: {problem}\n{_tail(log_path)}")
     print(
