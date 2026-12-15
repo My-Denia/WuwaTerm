@@ -901,50 +901,43 @@ def _capitalized_wordform_index(
 ) -> dict[str, tuple[bool, bool]]:
     """Capitalized wordform evidence by form: ``(has_embedded, has_independent)``.
 
-    One tokenization of ``text``. Straight apostrophes stay inside the
-    token; a curly possessive ends the token at the stem, so its ``s``
-    token is absorbed and the form is recorded with a straight apostrophe,
-    making ``Order's`` and ``Order\u2019s`` the same key. An occurrence is
-    embedded only when the immediately neighbouring token is a capitalized
-    content word across a gap of spaces/tabs alone. Occurrences covered by
+    One tokenization of ``text``, after an equal-length normalization
+    local to this index: curly apostrophes become straight ones in a
+    copy, so ``Order's`` and ``Order\u2019s`` tokenize identically and no
+    stray ``s`` token remains to neighbour the following word. Offsets
+    are unchanged by the one-for-one replacement, and the caller's text
+    (hence model input) is untouched. An occurrence is embedded only
+    when the immediately neighbouring token is a capitalized content word
+    across a gap of spaces/tabs alone. Occurrences covered by
     locked/reference surfaces are skipped.
     """
+    normalized = text.replace("\u2019", "'")
     tokens = [
         (match.group(0), match.start(), match.end())
-        for match in _LATIN_WORD_RE.finditer(text)
+        for match in _LATIN_WORD_RE.finditer(normalized)
     ]
     index: dict[str, tuple[bool, bool]] = {}
     for pos, (token, start, end) in enumerate(tokens):
-        form, last, occ_end = token, pos, end
-        if end < len(text) and text[end] == "\u2019":
-            if (
-                pos + 1 < len(tokens)
-                and tokens[pos + 1][1] == end + 1
-                and tokens[pos + 1][0].casefold() == "s"
-            ):
-                form, last, occ_end = f"{token}'s", pos + 1, tokens[pos + 1][2]
-            else:
-                form, occ_end = f"{token}'", end + 1
-        if not token[0].isupper() or _is_span_covered((start, occ_end), occupied):
+        if not token[0].isupper() or _is_span_covered((start, end), occupied):
             continue
         embedded = False
         if pos > 0:
             prev = tokens[pos - 1]
-            gap = text[prev[2] : start]
+            gap = normalized[prev[2] : start]
             embedded = (
                 bool(gap)
                 and all(ch in " \t" for ch in gap)
                 and _is_capitalized_content_word(prev[0])
             )
-        if not embedded and last + 1 < len(tokens):
-            nxt = tokens[last + 1]
-            gap = text[occ_end : nxt[1]]
+        if not embedded and pos + 1 < len(tokens):
+            nxt = tokens[pos + 1]
+            gap = normalized[end : nxt[1]]
             embedded = (
                 bool(gap)
                 and all(ch in " \t" for ch in gap)
                 and _is_capitalized_content_word(nxt[0])
             )
-        key = form.casefold()
+        key = token.casefold()
         was_embedded, was_independent = index.get(key, (False, False))
         index[key] = (was_embedded or embedded, was_independent or not embedded)
     return index

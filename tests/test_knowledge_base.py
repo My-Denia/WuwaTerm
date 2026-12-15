@@ -1785,6 +1785,26 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
             guard_text, [guard_order], locked_surfaces=locked
         ) == (), guard_text
 
+    # A possessive as the left neighbour embeds the following word in both
+    # apostrophe spellings; only the ``Team`` span is supplied (the whole
+    # token a probe returns), never a stem span for the possessive.
+    for order_team_text in (
+        "The Order's Team met the Resonator in Solaris.",
+        "The Order\u2019s Team met the Resonator in Solaris.",
+    ):
+        order_team = exact("Team", "战队", (span_of(order_team_text, "Team"),))
+        assert prepare_prompt_domain_knowledge_candidates(
+            order_team_text, [order_team], locked_surfaces=locked
+        ) == (), order_team_text
+
+    # A quote character in the gap is not horizontal whitespace, so a
+    # quoted standalone mention stays independent and keeps the candidate.
+    quoted_text = "The \u2018Team\u2019 rewarded every Resonator in Solaris."
+    quoted_team = exact("Team", "战队", (span_of(quoted_text, "Team"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        quoted_text, [quoted_team], locked_surfaces=locked
+    ) == (quoted_team,)
+
     # Same shape with a plural: the embedded exact mention carries the span,
     # the independent ``Orders`` mention must keep the candidate.
     plural_text = "Unlike Order Penitentiary, sealed Orders reached the Resonator in Solaris."
