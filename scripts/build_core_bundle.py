@@ -43,6 +43,7 @@ import stat
 import sys
 import tarfile
 import zipfile
+from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -141,93 +142,126 @@ def _web_files(web_dir: Path) -> list[Path]:
         raise SystemExit(f"build_core_bundle: {web_dir} is not a directory")
     files: list[Path] = []
     pending = [web_dir]
-    while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                path = Path(entry.path)
-                if entry.is_symlink():
-                    raise SystemExit(
-                        "build_core_bundle: the Web input contains a symlink: "
-                        f"{path.relative_to(web_dir).as_posix()}"
-                    )
-                if entry.is_dir(follow_symlinks=False):
-                    pending.append(path)
-                elif entry.is_file(follow_symlinks=False):
-                    files.append(path)
-                else:
-                    raise SystemExit(
-                        "build_core_bundle: unsupported Web input: "
-                        f"{path.relative_to(web_dir).as_posix()}"
-                    )
+    try:
+        while pending:
+            directory = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = Path(entry.path)
+                    if entry.is_symlink():
+                        raise SystemExit(
+                            "build_core_bundle: the Web input contains a symlink: "
+                            f"{path.relative_to(web_dir).as_posix()}"
+                        )
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(path)
+                    elif entry.is_file(follow_symlinks=False):
+                        files.append(path)
+                    else:
+                        raise SystemExit(
+                            "build_core_bundle: unsupported Web input: "
+                            f"{path.relative_to(web_dir).as_posix()}"
+                        )
+    except OSError as exc:
+        raise SystemExit(
+            f"build_core_bundle: cannot read the Web input: {exc}"
+        ) from None
     return files
 
 
-def workbench_stamp(raw: bytes, source: str = WORKBENCH_STAMP) -> dict[str, Any]:
+def workbench_stamp(raw: bytes) -> dict[str, Any]:
     """Parse one workbench.json; raises BundleError unless it is an object."""
     try:
         document = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        raise BundleError(f"{source} is not valid JSON") from None
+        raise BundleError(f"{WORKBENCH_STAMP} is not valid JSON") from None
     if not isinstance(document, dict):
-        raise BundleError(f"{source} is not a JSON object")
+        raise BundleError(f"{WORKBENCH_STAMP} is not a JSON object")
     return document
 
 
-def workbench_stamp_problems(
-    stamp: dict[str, Any], protocol: Any, source: str = WORKBENCH_STAMP
-) -> list[str]:
+def workbench_stamp_problems(stamp: dict[str, Any], protocol: Any) -> list[str]:
     """How one Web build stamp disagrees with itself or the Core protocol.
 
     The stamp's ``version`` is the Web product's own and is deliberately not
-    compared with the Core version; only the protocol fields must agree.
+    compared with the Core version; only the protocol fields must agree. A
+    field missing on both sides is not agreement: each side must carry a
+    non-empty string before the exact comparison means anything.
     """
     problems: list[str] = []
     if stamp.get("format") != WORKBENCH_FORMAT:
-        problems.append(f"{source} format is not {WORKBENCH_FORMAT}")
+        problems.append(f"{WORKBENCH_STAMP} format is not {WORKBENCH_FORMAT}")
     version = stamp.get("version")
-    if not isinstance(version, str) or not version:
-        problems.append(f"{source} has no version")
+    if not isinstance(version, str) or not version.strip():
+        problems.append(f"{WORKBENCH_STAMP} has no version")
     if not isinstance(protocol, dict):
-        problems.append(f"{source} cannot be checked without a Core protocol")
+        problems.append(f"{WORKBENCH_STAMP} cannot be checked without a Core protocol")
         return problems
-    if stamp.get("api_version") != protocol.get("version"):
-        problems.append(
-            f"{source} api_version {stamp.get('api_version')!r} != "
-            f"Core {protocol.get('version')!r}"
-        )
-    if stamp.get("local_control_version") != protocol.get("local_control_version"):
-        problems.append(
-            f"{source} local_control_version "
-            f"{stamp.get('local_control_version')!r} != "
-            f"Core {protocol.get('local_control_version')!r}"
-        )
+    for field, core_field in (
+        ("api_version", "version"),
+        ("local_control_version", "local_control_version"),
+    ):
+        web_value = stamp.get(field)
+        core_value = protocol.get(core_field)
+        if not (
+            isinstance(web_value, str)
+            and web_value.strip()
+            and isinstance(core_value, str)
+            and core_value.strip()
+        ):
+            problems.append(
+                f"{WORKBENCH_STAMP} {field} is missing "
+                f"({web_value!r} vs Core {core_value!r})"
+            )
+        elif web_value != core_value:
+            problems.append(
+                f"{WORKBENCH_STAMP} {field} {web_value!r} != Core {core_value!r}"
+            )
+    return problems
+
+
+def workbench_problems(
+    names: Collection[str], read: Callable[[str], bytes], protocol: Any
+) -> list[str]:
+    """The problems of one Web workbench, from a directory or an archive.
+
+    ``names`` are the member paths relative to ``web/`` and ``read`` returns
+    one member's bytes; the two callers differ only in that adapter. The
+    required members, the stamp's JSON shape and its protocol are checked in
+    one place, so a packed archive and an unpacked tree cannot diverge.
+    """
+    problems = [
+        f"the workbench has no {required}"
+        for required in (WEB_ENTRYPOINT, WORKBENCH_STAMP, WORKBENCH_WASM)
+        if required not in names
+    ]
+    if WORKBENCH_STAMP in names:
+        try:
+            stamp = workbench_stamp(read(WORKBENCH_STAMP))
+        except BundleError as exc:
+            problems.append(str(exc))
+        except OSError as exc:
+            problems.append(
+                f"{WORKBENCH_STAMP} is unreadable: {exc.strerror or exc}"
+            )
+        else:
+            problems.extend(workbench_stamp_problems(stamp, protocol))
     return problems
 
 
 def web_workbench_problems(web_dir: Path, protocol: Any) -> list[str]:
-    """The problems of the Web workbench in one unpacked directory."""
-    problems = [
-        f"has no {required}"
-        for required in (WEB_ENTRYPOINT, WORKBENCH_STAMP, WORKBENCH_WASM)
-        if not (web_dir / required).is_file()
-    ]
-    stamp_path = web_dir / WORKBENCH_STAMP
-    if stamp_path.is_file():
-        try:
-            stamp = workbench_stamp(stamp_path.read_bytes())
-        except BundleError as exc:
-            problems.append(str(exc))
-        else:
-            problems.extend(workbench_stamp_problems(stamp, protocol))
-    return problems
+    """The workbench checks for one unpacked directory (the smoke adapter)."""
+    files = _web_files(web_dir)
+    names = {path.relative_to(web_dir).as_posix() for path in files}
+    return workbench_problems(
+        names, lambda name: (web_dir / name).read_bytes(), protocol
+    )
 
 
 def _web_members(
     web_dir: Path, protocol: dict[str, Any]
 ) -> list[tuple[str, Path]]:
     """The Web build's files, placed under ``web/`` inside the archive root."""
-    files = _web_files(web_dir)
     problems = web_workbench_problems(web_dir, protocol)
     if problems:
         raise SystemExit(
@@ -236,14 +270,12 @@ def _web_members(
         )
     return sorted(
         (f"{WEB_ROOT}/{path.relative_to(web_dir).as_posix()}", path)
-        for path in files
+        for path in _web_files(web_dir)
     )
 
 
 def _pack_members(
-    bundle: Path,
-    web_dir: Path | None = None,
-    protocol: dict[str, Any] | None = None,
+    bundle: Path, web_dir: Path | None, protocol: dict[str, Any]
 ) -> list[tuple[str, Path]]:
     """The frozen program, plus the Web build under ``web/`` when given.
 
@@ -264,8 +296,6 @@ def _pack_members(
             f"build_core_bundle: {bundle} already carries {WEB_ROOT}/ "
             f"({clash[0]}); refusing to merge two Web trees"
         )
-    if protocol is None:
-        raise SystemExit("build_core_bundle: --web-dir needs the Core protocol")
     merged = members + _web_members(web_dir, protocol)
     names = [name for name, _ in merged]
     if len(names) != len(set(names)):
@@ -412,11 +442,7 @@ def verify_archive(archive: Path, *, require_web: bool = False) -> list[str]:
     web_names = {
         name[len(web_prefix) :] for name in names if name.startswith(web_prefix)
     }
-    if web_names:
-        for required in (WEB_ENTRYPOINT, WORKBENCH_STAMP, WORKBENCH_WASM):
-            if required not in web_names:
-                problems.append(f"archive carries {WEB_ROOT}/ but no {required}")
-    elif require_web:
+    if not web_names and require_web:
         problems.append(f"archive carries no {WEB_ROOT}/ Web workbench")
 
     manifest_name = f"{ARCHIVE_ROOT}/{MANIFEST_NAME}"
@@ -454,17 +480,14 @@ def verify_archive(archive: Path, *, require_web: bool = False) -> list[str]:
     for key in ("api_protocol", "data_contract"):
         if not isinstance(document.get(key), dict) or not document[key]:
             problems.append(f"manifest has no {key}")
-    if web_names and WORKBENCH_STAMP in web_names:
-        try:
-            stamp = workbench_stamp(
-                _read_member(archive, f"{web_prefix}{WORKBENCH_STAMP}")
+    if web_names:
+        problems.extend(
+            workbench_problems(
+                web_names,
+                lambda name: _read_member(archive, f"{web_prefix}{name}"),
+                document.get("api_protocol"),
             )
-        except BundleError as exc:
-            problems.append(str(exc))
-        else:
-            problems.extend(
-                workbench_stamp_problems(stamp, document.get("api_protocol"))
-            )
+        )
     return problems
 
 
@@ -530,6 +553,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"missing required arguments: {', '.join(missing)}")
     assert args.platform is not None and args.version is not None
     assert args.source_commit is not None
+    # A packed release always has a Web tree; refusing here keeps the
+    # failure before the bundle manifest or any archive is written.
+    if args.require_web and args.web_dir is None:
+        parser.error("--require-web needs --web-dir")
     if not VERSION_RE.fullmatch(args.version):
         parser.error(f"--version {args.version!r} is not X.Y.Z")
     if not SHA40.fullmatch(args.source_commit):

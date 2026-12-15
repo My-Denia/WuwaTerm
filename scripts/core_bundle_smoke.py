@@ -35,7 +35,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 # The Web workbench checks are shared with the bundler that packs this archive.
@@ -79,23 +79,39 @@ EN_TEXT = {
 LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def _smoke_env(root: Path | None = None) -> dict[str, str]:
+def _smoke_env(
+    root: Path | None = None, base: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """The bundle's environment, without any ``PYTHON*`` variable.
 
     With ``root`` the host data directories are replaced by a tree inside it.
     The workbench resolves its default data directory from the host
     (``LOCALAPPDATA`` on Windows, ``XDG_DATA_HOME`` elsewhere), so a real user
-    profile must not influence what the packaged page does.
+    profile must not influence what the packaged page does. ``base`` is for
+    tests: the production callers always start from ``os.environ``.
     """
-    env = {
-        key: value for key, value in os.environ.items() if not key.startswith("PYTHON")
-    }
+    source = os.environ if base is None else base
+    env = {key: value for key, value in source.items() if not key.startswith("PYTHON")}
     if root is not None:
         for name in ("LOCALAPPDATA", "XDG_DATA_HOME"):
             isolated = root / name.lower()
             isolated.mkdir(parents=True, exist_ok=True)
             env[name] = str(isolated)
     return env
+
+
+def _workbench_data_dir(env: Mapping[str, str]) -> Path:
+    """The data directory the Core CLI's default resolves from ``env``.
+
+    Repeated from ``_default_data_dir`` on purpose: this smoke runs against a
+    bundle and must not import the Core source it is checking. The revision
+    selection file, ``active.json``, lives here.
+    """
+    if os.name == "nt":
+        base = env.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "WuwaTerm" / "core-data"
+    base = env.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "wuwaterm" / "core-data"
 
 
 def prepare_source(root: Path) -> Path:
@@ -577,6 +593,19 @@ def smoke_workbench(bundle: Path) -> None:
         # executable must find the web/ directory beside itself, not a path
         # the caller supplies.
         env = _smoke_env(root)
+        # No --data-dir: the workbench has to choose the default itself. That
+        # path comes from LOCALAPPDATA/XDG_DATA_HOME, which _smoke_env moved
+        # into root, so it must differ from the path a real profile gives.
+        # The directory is made empty here; active.json (the revision
+        # selection file) is what a later smoke can plant, and the page must
+        # still report first-run while it is absent.
+        data_dir = _workbench_data_dir(env)
+        if data_dir == _workbench_data_dir(os.environ):
+            raise SystemExit(
+                "core bundle smoke: the workbench data directory is not "
+                f"isolated: {data_dir}"
+            )
+        data_dir.mkdir(parents=True, exist_ok=True)
         run_dir = root / "run"
         run_dir.mkdir()
         log_path = root / "workbench.log"
@@ -587,8 +616,6 @@ def smoke_workbench(bundle: Path) -> None:
             process = subprocess.Popen(
                 [
                     str(exe),
-                    "--data-dir",
-                    str(run_dir / "data"),
                     "--port",
                     "0",
                 ],
