@@ -54,7 +54,8 @@ does not distribute generated game data or generated SQLite databases.
   (de-identified real channel posts with ordinary-word negative controls,
   official bilingual textmaps across announcement/skill/story classes, and
   user-memory closed-loop probes), labels each sample by dictionary/KB overlap
-  and splits Dev/Holdout by near-duplicate family with zero shingle leakage.
+  and keeps near-duplicates in the same split according to the protocol's
+  shingle thresholds.
   `run` executes the `direct`, `prod` and `candidate` arms on the same model,
   the same SHA-checked `terms.db`/`knowledge.db`, the same segmentation and
   independent contexts, precomputing a worst-case request bound and refusing
@@ -66,8 +67,10 @@ does not distribute generated game data or generated SQLite databases.
   result (#545).
 - Adds the standalone `wuwaterm-core` runtime: a `version` document (with the
   API version and terms schema), an offline `self-check`, forwarded
-  build/lookup commands, and a `--local-managed serve` mode with a stdin
-  session token, a loopback readiness handshake and a parent/stdin watch. Only
+  build/lookup commands, and a desktop-managed mode. The desktop launches
+  `wuwaterm-core serve --local-managed --data-dir <DIR> --auth-stdin`,
+  supplies a session token over stdin and waits for a loopback readiness
+  handshake. Core watches the parent process and stdin for shutdown. Only
   that mode mounts a `/v1/local/*` control surface (status, data
   update/cancel/import, LLM configuration and shutdown) with its own rate
   window, so a normal or VPS deployment registers no `/v1/local` path at all;
@@ -106,7 +109,10 @@ does not distribute generated game data or generated SQLite databases.
   `wuwaterm-selfhost-<version>.tar.gz` is the installer's own input set
   (`deploy/setup.sh` plus its Compose, env and pin files), not a replacement
   for a source clone for the build and verification commands. Neither carries
-  a terms database, TextMap files or game data.
+  a terms database, TextMap files or game data. For offline lookup, supply an
+  existing terms database. Desktop clients can import a prebuilt database
+  through the managed API. To build a database from source with Python,
+  install `wuwaterm[build]` for the required `pypinyin` dependency.
 
 ## 0.28.0 - 2026-12-15
 
