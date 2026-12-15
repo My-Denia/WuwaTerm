@@ -190,12 +190,11 @@ class PreparedTerms:
     locks: tuple[Lock, ...]
     references: tuple[TermReference, ...]
     ambiguous: tuple[AmbiguousMention, ...] = ()
-    # Original source slice per lock, positionally aligned with ``locks``.
-    # The en->zh preparation path fills it so soft-reference demotion can put
-    # back what a lock consumed (``Echoes``, not ``Echo``) while its reference
-    # keeps the canonical dictionary pair. A path that cannot demote a lock
-    # leaves it empty.
-    lock_sources: tuple[str, ...] = ()
+    # Sparse (placeholder, original source surface) pairs for locks whose
+    # matched slice differs from the canonical English surface. Soft-reference
+    # demotion restores the slice (``Echoes``, not ``Echo``) while the reference
+    # keeps the canonical dictionary pair.
+    original_surfaces: tuple[tuple[str, str], ...] = ()
 
 
 def new_placeholder_prefix(source_text: str) -> str:
@@ -1746,7 +1745,7 @@ def prepare_term_segment(
 
     parts: list[str] = []
     locks: list[Lock] = []
-    lock_sources: list[str] = []
+    original_surfaces: list[tuple[str, str]] = []
     references: list[TermReference] = []
     index_by_key: dict[tuple[str, str, str, str], int] = {}
     # Source end offsets and length deltas of spans turned into placeholders so
@@ -1771,7 +1770,9 @@ def prepare_term_segment(
             placeholder = f"{placeholder_prefix}{placeholder_offset + len(locks):04d}__"
             parts.append(placeholder)
             locks.append((placeholder, zh, en))
-            lock_sources.append(text[span.start : span.end])
+            surface = text[span.start : span.end]
+            if to_chinese and surface != en:
+                original_surfaces.append((placeholder, surface))
             replacements.append(
                 (span.end, len(placeholder) - (span.end - span.start))
             )
@@ -1933,7 +1934,7 @@ def prepare_term_segment(
         tuple(locks),
         tuple(references),
         ambiguous_mentions,
-        lock_sources=tuple(lock_sources),
+        original_surfaces=tuple(original_surfaces),
     )
 
 
@@ -2100,7 +2101,7 @@ def prepare_protected_terms(
 
     locked_segments: list[str] = []
     locks: list[Lock] = []
-    lock_sources: list[str] = []
+    original_surfaces: list[tuple[str, str]] = []
     references: list[TermReference] = []
     ambiguous: list[AmbiguousMention] = []
     index_by_key: dict[tuple[str, str, str, str], int] = {}
@@ -2138,7 +2139,7 @@ def prepare_protected_terms(
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)
-        lock_sources.extend(prepared.lock_sources)
+        original_surfaces.extend(prepared.original_surfaces)
         ambiguous.extend(
             mention.shifted_model(model_offset) for mention in prepared.ambiguous
         )
@@ -2196,5 +2197,5 @@ def prepare_protected_terms(
         tuple(locks),
         tuple(references),
         tuple(ambiguous),
-        lock_sources=tuple(lock_sources),
+        original_surfaces=tuple(original_surfaces),
     )

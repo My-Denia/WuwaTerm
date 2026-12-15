@@ -1220,12 +1220,6 @@ class SentenceTranslator:
             and (self._en_zh_soft_all or soft_categories)
             and prepared.locks
         ):
-            original_surfaces = {
-                placeholder: source
-                for (placeholder, _zh, _en), source in zip(
-                    prepared.locks, prepared.lock_sources
-                )
-            }
             locked_text, locks, references, _ambiguous = demote_soft_reference_locks(
                 prepared.locked_text,
                 prepared.locks,
@@ -1234,7 +1228,7 @@ class SentenceTranslator:
                 soft_reference_categories=soft_categories,
                 soft_all=self._en_zh_soft_all,
                 ambiguous=prepared.ambiguous,
-                original_surfaces=original_surfaces or None,
+                original_surfaces=dict(prepared.original_surfaces) or None,
             )
             return LockedSentence(locked_text, locks, references)
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
