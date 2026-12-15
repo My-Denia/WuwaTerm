@@ -51,24 +51,32 @@ const WORKBENCH_LOCAL_CONTROL_VERSION = 'local-v1';
 
 // Read the workbench archive with Python's tarfile, the standard-library
 // reader the Core release already uses, so this file never grows a tar parser
-// of its own. Every member is path-checked before it is classified, and the
-// accepted archive holds regular files only (no directory, link or duplicate
-// entries). It prints the regular file names and workbench.json as JSON.
+// of its own. The stream is read forward once (stdin is not seekable): every
+// member is path-checked before it is classified, names must stay unique even
+// after Windows case folding, and the archive holds regular files only, within
+// fixed member-count and unpacked-size bounds. workbench.json is read at its
+// own position, bounded, and only it is printed as JSON.
 const WORKBENCH_INSPECT = String.raw`
-import json, sys, tarfile
+import json, sys, tarfile, zlib
 from pathlib import PurePosixPath
 
 REQUIRED = ("index.html", "workbench.json", "wasm/wuwaterm_text_kernel_wasm.wasm")
 DRIVE = __import__("re").compile(r"[A-Za-z]:")
+MAX_MEMBERS = 4096
+MAX_UNPACKED = 256 * 1024 * 1024
+MAX_STAMP = 64 * 1024
 
 def fail(message):
     raise SystemExit(message)
 
 def inspect():
-    files = {}
     seen = set()
-    with tarfile.open(fileobj=sys.stdin.buffer, mode="r:gz") as archive:
-        for member in archive.getmembers():
+    folded = set()
+    count = 0
+    unpacked = 0
+    stamp = None
+    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
+        for member in archive:
             name = member.name
             if "\\" in name:
                 fail(f"foreign member path: {name!r}")
@@ -77,31 +85,47 @@ def inspect():
                 fail(f"empty member path: {name!r}")
             if posix.is_absolute():
                 fail(f"absolute member path: {name}")
-            if DRIVE.match(name):
-                fail(f"drive-qualified member path: {name}")
             if any(part == ".." for part in posix.parts):
                 fail(f"path traversal in member: {name}")
             normalized = "/".join(posix.parts)
+            if DRIVE.match(normalized):
+                fail(f"drive-qualified member path: {normalized}")
             if normalized in seen:
                 fail(f"duplicate member path: {normalized}")
             seen.add(normalized)
+            # Windows compares names case-insensitively, so a pair that folds
+            # together would overwrite each other when unpacked there.
+            if normalized.casefold() in folded:
+                fail(f"case-folding duplicate member path: {normalized}")
+            folded.add(normalized.casefold())
             if not member.isfile():
                 fail(f"member is not a regular file: {name}")
-            files[normalized] = member
-        for required in REQUIRED:
-            if required not in files:
-                fail(f"the workbench archive has no {required}")
-        extracted = archive.extractfile(files["workbench.json"])
-        if extracted is None:
-            fail("workbench.json is not readable")
-        document = json.loads(extracted.read().decode("utf-8"))
-    if not isinstance(document, dict):
+            count += 1
+            if count > MAX_MEMBERS:
+                fail(f"the workbench archive has more than {MAX_MEMBERS} members")
+            unpacked += member.size
+            if unpacked > MAX_UNPACKED:
+                fail(f"the workbench archive unpacks to more than {MAX_UNPACKED} bytes")
+            if normalized == "workbench.json":
+                if member.size > MAX_STAMP:
+                    fail(f"workbench.json is larger than {MAX_STAMP} bytes")
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    fail("workbench.json is not readable")
+                raw = extracted.read(MAX_STAMP + 1)
+                if len(raw) != member.size:
+                    fail("workbench.json is truncated")
+                stamp = json.loads(raw.decode("utf-8"))
+    for required in REQUIRED:
+        if required not in seen:
+            fail(f"the workbench archive has no {required}")
+    if not isinstance(stamp, dict):
         fail("workbench.json is not a JSON object")
-    return {"files": sorted(files), "workbench": document}
+    return {"workbench": stamp}
 
 try:
     result = inspect()
-except (tarfile.TarError, OSError) as error:
+except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
     fail(f"unreadable workbench archive: {error}")
 except (UnicodeDecodeError, json.JSONDecodeError):
     fail("workbench.json is not valid JSON")
