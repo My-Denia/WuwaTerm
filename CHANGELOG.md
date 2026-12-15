@@ -70,8 +70,9 @@ does not distribute generated game data or generated SQLite databases.
   build/lookup commands, and a desktop-managed mode. The desktop launches
   `wuwaterm-core serve --local-managed --data-dir <DIR> --auth-stdin`,
   supplies a session token over stdin and waits for a loopback readiness
-  handshake. Core watches the parent process and stdin for shutdown. Only
-  that mode mounts a `/v1/local/*` control surface (status, data
+  handshake. Core shuts down on stdin EOF and also watches the parent process
+  when `--parent-pid` is supplied. Only managed mode mounts a `/v1/local/*`
+  control surface (status, data
   update/cancel/import, LLM configuration and shutdown) with its own rate
   window, so a normal or VPS deployment registers no `/v1/local` path at all;
   a Core-side revision manager follows the Windows `active.json` layout with
