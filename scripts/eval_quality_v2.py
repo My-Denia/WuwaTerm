@@ -1,0 +1,2741 @@
+#!/usr/bin/env python3
+"""Quality-v2 three-arm same-model evaluation harness and frozen-corpus builder.
+
+The harness answers one question: given the same model, the same databases and
+the same source documents, does a candidate WuwaTerm build translate better
+than the production build and than a strong Direct baseline? It is deliberately
+offline-first: nothing here contacts a model unless ``run`` is called without
+``--dry-run`` and with credentials.
+
+Subcommands
+-----------
+
+``build-corpus``
+    Build a layered corpus from local sources (de-identified channel posts,
+    official bilingual game text, and a user-memory closed-loop probe set),
+    split it into Dev/Holdout by family with zero leakage, and write a
+    manifest with per-sample and whole-corpus SHA-256.
+
+``run``
+    Run the three arms (``direct``, ``prod``, ``candidate``) over a frozen
+    corpus. The worst-case request count is computed for every document and
+    every arm *before* the first request; a run that could exceed
+    ``--max-requests`` exits without sending anything. ``--dry-run`` uses a
+    local echo transport and needs no credentials.
+
+``score-objective``
+    Zero-LLM checks over a run: number/percentage/time retention, duplicated
+    numeric qualifiers, negation-polarity asymmetry, ordinary-word false
+    locks, cross-segment entity consistency, and resource/failure summaries.
+
+``export-blind``
+    Shuffle the three arms into anonymous A/B/C per document with a fixed
+    seed and write packets plus a reversible key.
+
+``aggregate``
+    Apply the pre-registered judging rules to blind verdicts: win +1, tie 0,
+    loss -1; a single failed arm scores -1, two failed arms are a 0 tie and are
+    counted in each arm's failure rate; two agreeing judges are accepted, one
+    win plus one tie is +/-0.5, one win plus one loss needs arbitration, and
+    human arbitration is accounted separately from model arbitration. Reports
+    document-equal-weight means with a 10,000-resample paired bootstrap 95%
+    CI, stratified by layer and direction.
+
+Privacy
+-------
+Real corpora and run artifacts belong in a local scratch directory, never in
+this repository. Source texts are de-identified on ingest (links, mentions,
+e-mail addresses and long numeric identifiers are replaced). API keys are read
+into memory only and are never serialized: every result writer refuses to
+write a payload containing the configured key or a key-shaped string.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextvars
+from contextlib import ExitStack, contextmanager
+import hashlib
+import httpx
+import json
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+ROOT = Path(__file__).resolve().parents[1]
+
+LAYERS = ("unseen_real", "official_bilingual", "user_memory_closed_loop")
+SPLITS = ("dev", "holdout")
+ARMS = ("direct", "prod", "candidate")
+DIRECTIONS = ("zh->en", "en->zh")
+
+CORPUS_SCHEMA = "eval-quality-v2-corpus-v1"
+MANIFEST_SCHEMA = "eval-quality-v2-corpus-manifest-v1"
+RUN_SCHEMA = "eval-quality-v2-run-v1"
+RUN_SUMMARY_SCHEMA = "eval-quality-v2-run-summary-v1"
+BUDGET_SCHEMA = "eval-quality-v2-budget-v1"
+OBJECTIVE_SCHEMA = "eval-quality-v2-objective-v1"
+BLIND_SCHEMA = "eval-quality-v2-blind-v1"
+AGGREGATE_SCHEMA = "eval-quality-v2-aggregate-v1"
+
+SHINGLE_SIZE = 12
+DEFAULT_SEED = 20261214
+DEFAULT_MAX_REQUESTS = 400
+DEFAULT_JUDGES = 2
+
+# Frozen Direct baseline prompt. It carries the domain register and the
+# invariants but no dictionary, KB, anchor, memory or repair: the point of the
+# arm is what one strong prompt can do alone.
+DIRECT_SYSTEM_PROMPT = (
+    "You are a professional Wuthering Waves game translator. Translate the user "
+    "text naturally into the requested target language. This is a game context: "
+    "keep official names and invented terms consistent, and preserve every number, "
+    "multiplier, percentage, timestamp, version string, negation and logical "
+    "relation exactly. Keep the original formatting: line breaks, list markers, "
+    "inline tags and placeholders verbatim. Output only the translation, with no "
+    "notes, no explanation and no added text."
+)
+
+
+class EvalError(RuntimeError):
+    """A configuration or integrity failure that must stop the command."""
+
+
+class BudgetExceededError(EvalError):
+    """Raised before any request when the worst-case bound exceeds the budget."""
+
+
+class SecretLeakError(EvalError):
+    """Raised when a payload about to be written contains a credential."""
+
+
+# ---------------------------------------------------------------------------
+# Small shared helpers
+# ---------------------------------------------------------------------------
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def canonical_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with path.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            count += 1
+    return count
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        raise EvalError(f"missing JSONL file: {path}")
+    rows: list[dict[str, Any]] = []
+    with path.open(encoding="utf-8") as handle:
+        for line_no, line in enumerate(handle, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise EvalError(f"{path}:{line_no}: invalid JSON ({exc})") from exc
+            if not isinstance(row, dict):
+                raise EvalError(f"{path}:{line_no}: expected an object")
+            rows.append(row)
+    return rows
+
+
+def non_empty_scalars(text: str) -> int:
+    """Count Unicode scalars that are not whitespace (Python str indices)."""
+    return sum(1 for char in text if not char.isspace())
+
+
+def _normalized(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_MARKUP_RE = re.compile(r"<[^<>]{1,60}>|\{[0-9]+\}|__[A-Z][A-Z0-9_]*__")
+
+
+def shingles(text: str, size: int = SHINGLE_SIZE) -> set[str]:
+    """Character shingles of the prose, with markup and placeholders removed.
+
+    Textmap entries repeat color tags and ``{0}`` placeholders verbatim; left
+    in, one tag would union every document into one family component and
+    destroy the Dev/Holdout split.
+    """
+    normalized = _normalized(_MARKUP_RE.sub(" ", text))
+    normalized = _normalized(normalized)
+    if len(normalized) <= size:
+        return {normalized} if normalized else set()
+    return {normalized[i : i + size] for i in range(len(normalized) - size + 1)}
+
+
+def _cjk_ratio(text: str) -> float:
+    cjk = sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+    letters = sum(1 for char in text if char.isalpha())
+    return cjk / letters if letters else 0.0
+
+
+def direction_of(text: str) -> str:
+    return "zh->en" if _cjk_ratio(text) >= 0.2 else "en->zh"
+
+
+def source_overlap_band(count: int) -> str:
+    if count <= 0:
+        return "none"
+    if count <= 2:
+        return "low"
+    if count <= 9:
+        return "medium"
+    return "high"
+
+
+# ---------------------------------------------------------------------------
+# Credentials: in memory only, never serialized
+# ---------------------------------------------------------------------------
+
+
+class Secret:
+    """A credential that cannot leak through repr/str/JSON by accident."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value or ""
+
+    def __repr__(self) -> str:
+        return "Secret(<redacted>)"
+
+    __str__ = __repr__
+
+    def __bool__(self) -> bool:
+        return bool(self._value)
+
+    def reveal(self) -> str:
+        return self._value
+
+
+_SECRET_SHAPES = (
+    re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}"),
+)
+
+
+def assert_no_secret(payload: Any, secrets: Sequence[Secret | str] = ()) -> None:
+    """Fail closed if ``payload`` carries a credential or a key-shaped string."""
+    text = payload if isinstance(payload, str) else canonical_json(payload)
+    for secret in secrets:
+        value = secret.reveal() if isinstance(secret, Secret) else str(secret)
+        if value and value in text:
+            raise SecretLeakError("refusing to write a payload containing the API key")
+    for pattern in _SECRET_SHAPES:
+        if pattern.search(text):
+            raise SecretLeakError("refusing to write a payload containing a key-shaped string")
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """Resolved OpenAI-compatible endpoint. ``api_key`` never serializes."""
+
+    base_url: str
+    model: str
+    api_key: Secret = field(default_factory=lambda: Secret(""), repr=False)
+    provider: str = "opencode-go-2"
+
+    def public(self) -> dict[str, str]:
+        return {
+            "provider": self.provider,
+            "base_url": self.base_url,
+            "model": self.model,
+            "api_key": "<redacted>",
+        }
+
+
+@contextmanager
+def _scoped_env(name: str, value: str | None):
+    """Set one environment variable for a block, restoring it afterwards."""
+    if value is None:
+        yield
+        return
+    previous = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
+def _scoped_llm_env(model_config: ModelConfig):
+    """Expose the endpoint to wuwaterm for one run; the key stays in memory."""
+    stack = ExitStack()
+    stack.enter_context(_scoped_env("WUWATERM_OPENAI_BASE_URL", model_config.base_url))
+    stack.enter_context(_scoped_env("WUWATERM_OPENAI_MODEL", model_config.model))
+    if model_config.api_key:
+        stack.enter_context(_scoped_env("WUWATERM_OPENAI_API_KEY", model_config.api_key.reveal()))
+    # The three arms are pinned to thinking=disabled in both directions.
+    stack.enter_context(_scoped_env("WUWATERM_TRANSLATION_THINKING_ZH_EN", "disabled"))
+    stack.enter_context(_scoped_env("WUWATERM_TRANSLATION_THINKING_EN_ZH", "disabled"))
+    return stack
+
+
+def _read_json_if_present(path: Path | None) -> Any:
+    if path is None or not path.is_file():
+        return None
+    try:
+        return read_json(path)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise EvalError(f"cannot read {path}: {exc}") from exc
+
+
+def resolve_model_config(
+    *,
+    provider: str = "opencode-go-2",
+    models_json: Path | None = None,
+    auth_json: Path | None = None,
+    environ: dict[str, str] | None = None,
+) -> ModelConfig:
+    """Resolve base URL, model id and key without ever echoing the key.
+
+    Priority: ``WUWATERM_OPENAI_*`` environment variables, then the Pi
+    provider registry (``models.json`` for the endpoint, ``auth.json`` for the
+    key). A missing value is an error that names the field, never a guess.
+    """
+    env = os.environ if environ is None else environ
+    models = _read_json_if_present(models_json)
+    auth = _read_json_if_present(auth_json)
+    provider_entry: dict[str, Any] = {}
+    if isinstance(models, dict):
+        providers = models.get("providers")
+        if isinstance(providers, dict) and isinstance(providers.get(provider), dict):
+            provider_entry = providers[provider]
+
+    base_url = (env.get("WUWATERM_OPENAI_BASE_URL") or provider_entry.get("baseUrl") or "").strip()
+    model = (env.get("WUWATERM_OPENAI_MODEL") or "").strip()
+    if not model:
+        model_entries = provider_entry.get("models")
+        if isinstance(model_entries, list) and model_entries:
+            first = model_entries[0]
+            if isinstance(first, dict):
+                model = str(first.get("id") or "")
+    api_key = (env.get("WUWATERM_OPENAI_API_KEY") or "").strip()
+    if not api_key and isinstance(auth, dict):
+        auth_entry = auth.get(provider)
+        if isinstance(auth_entry, dict):
+            api_key = str(auth_entry.get("key") or "")
+    if not base_url:
+        raise EvalError(
+            f"no base URL for provider {provider!r}: set WUWATERM_OPENAI_BASE_URL "
+            "or configure it in models.json"
+        )
+    if not model:
+        raise EvalError(
+            f"no model id for provider {provider!r}: set WUWATERM_OPENAI_MODEL "
+            "or configure it in models.json"
+        )
+    return ModelConfig(base_url=base_url, model=model, api_key=Secret(api_key), provider=provider)
+
+
+# ---------------------------------------------------------------------------
+# Corpus construction
+# ---------------------------------------------------------------------------
+
+_URL_RE = re.compile(r"(?:https?://|www\.|t\.me/)\S+", re.IGNORECASE)
+_MENTION_RE = re.compile(r"@[A-Za-z0-9_]{2,}")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_LONG_ID_RE = re.compile(r"\b\d{8,}\b")
+_INVITE_RE = re.compile(r"\b(?:t\.me|telegram\.me)/\+?\S+", re.IGNORECASE)
+
+
+def deidentify(text: str) -> str:
+    """Replace links, mentions, e-mails and long numeric ids with placeholders."""
+    text = _INVITE_RE.sub("[链接]", text)
+    text = _URL_RE.sub("[链接]", text)
+    text = _EMAIL_RE.sub("[邮箱]", text)
+    text = _MENTION_RE.sub("[用户]", text)
+    text = _LONG_ID_RE.sub("[ID]", text)
+    return re.sub(r"[ \t]+\n", "\n", text).strip()
+
+
+def _contains_private_identifier(text: str) -> bool:
+    return bool(
+        _URL_RE.search(text)
+        or _MENTION_RE.search(text)
+        or _EMAIL_RE.search(text)
+        or _LONG_ID_RE.search(text)
+    )
+
+
+@dataclass
+class CorpusSources:
+    """Local inputs for ``build-corpus``. Every path is explicit: the public
+    repository never hardcodes a private checkout location."""
+
+    channel_posts: Path | None = None
+    channel_db_dir: Path | None = None
+    textmaps: Path | None = None
+    old_fixture: Path | None = None
+    seed: int = DEFAULT_SEED
+    max_official: int = 96
+    max_long: int = 12
+    max_channel: int = 64
+
+
+_TEXTMAP_PLAN: dict[str, tuple[str, ...]] = {
+    "announcement_rules": (
+        "activity/Activity.json",
+        "mail/Mail.json",
+        "guide_new/GuideTutorialPage.json",
+        "infodisplay/InfoDisplay.json",
+        "hot_patch/HotPatchText.json",
+        "loadingtips/LoadingTipsText.json",
+        "help/HelpText.json",
+    ),
+    "skill_numbers_negation": (
+        "phantom/PhantomSkill.json",
+        "weapon/WeaponConf.json",
+        "monster_Info/MonsterInfo.json",
+        "role_reson/RoleResonance.json",
+        "element_info/ElementalReaction.json",
+        "skill/SkillDescription.json",
+        "skillTree/RoleSkillTreeDesc.json",
+    ),
+    "story_dialogue": (
+        "multi_text_1sthalf/MultiText.json",
+        "multi_text_2ndhalf/MultiText.json",
+        "subtitle_text/SubtitleText.json",
+        "flow_text/FlowText.json",
+        "speaker/Speaker.json",
+        "favor/FavorWord.json",
+        "quest_chapter/QuestChapter.json",
+        "cgVideo/VideoCaption.json",
+    ),
+}
+_LONG_TEXTMAP_FILES = (
+    "multi_text_1sthalf/MultiText.json",
+    "multi_text_2ndhalf/MultiText.json",
+    "multi_text/MultiText.json",
+    "flow_text/FlowText.json",
+)
+
+
+def _read_term_surfaces(terms_db: Path | None) -> tuple[list[tuple[str, str, str]], set[str]]:
+    """Return ``(zh, en, category)`` rows and the set of lockable surfaces."""
+    if terms_db is None or not terms_db.is_file():
+        return [], set()
+    try:
+        import sqlite3
+
+        connection = sqlite3.connect(f"file:{terms_db}?mode=ro", uri=True)
+        try:
+            rows = connection.execute(
+                "SELECT zh, en, category FROM terms WHERE zh IS NOT NULL AND en IS NOT NULL"
+            ).fetchall()
+        finally:
+            connection.close()
+    except Exception as exc:  # sqlite errors carry no secret; report the path
+        raise EvalError(f"cannot read terms database {terms_db}: {exc}") from exc
+    pairs = [(str(zh), str(en), str(cat or "")) for zh, en, cat in rows if zh and en]
+    surfaces = {zh for zh, _, _ in pairs} | {en for _, en, _ in pairs}
+    return pairs, surfaces
+
+
+def _read_kb_surfaces(knowledge_db: Path | None) -> set[str]:
+    if knowledge_db is None or not knowledge_db.is_file():
+        return set()
+    try:
+        import sqlite3
+
+        connection = sqlite3.connect(f"file:{knowledge_db}?mode=ro", uri=True)
+        try:
+            surfaces: set[str] = set()
+            for table, columns in (
+                ("kb_entities", ("zh", "en")),
+                ("kb_aliases", ("surface",)),
+            ):
+                try:
+                    names = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                    present = [name for name in columns if name in names]
+                    if not present:
+                        continue
+                    query = f"SELECT {', '.join(present)} FROM {table}"
+                    for row in connection.execute(query):
+                        surfaces.update(str(value) for value in row if value)
+                except Exception:
+                    continue
+            return surfaces
+        finally:
+            connection.close()
+    except Exception as exc:
+        raise EvalError(f"cannot read knowledge database {knowledge_db}: {exc}") from exc
+
+
+def _count_surfaces(text: str, surfaces: Iterable[str]) -> int:
+    """Count distinct known surfaces present, without scanning the whole
+    dictionary against the text: enumerate the text's n-grams instead."""
+    surface_list = [surface for surface in surfaces if surface]
+    cjk = {surface for surface in surface_list if not surface.isascii()}
+    ascii_surfaces = {surface.lower() for surface in surface_list if surface.isascii()}
+    found: set[str] = set()
+    if cjk:
+        max_len = min(24, max(len(surface) for surface in cjk))
+        for start in range(len(text)):
+            for end in range(start + 2, min(len(text), start + max_len) + 1):
+                chunk = text[start:end]
+                if chunk in cjk:
+                    found.add(chunk)
+    if ascii_surfaces:
+        words = re.findall(r"[A-Za-z0-9']+", text.lower())
+        for size in range(1, 5):
+            for start in range(len(words) - size + 1):
+                chunk = " ".join(words[start : start + size])
+                if chunk in ascii_surfaces:
+                    found.add(chunk)
+    return len(found)
+
+
+def _overlap(source: str, terms: Sequence[tuple[str, str, str]], kb_surfaces: Iterable[str]) -> dict[str, Any]:
+    term_surfaces = {zh for zh, _, _ in terms} | {en for _, en, _ in terms}
+    terms_hits = _count_surfaces(source, term_surfaces)
+    kb_hits = _count_surfaces(source, kb_surfaces)
+    return {
+        "terms_db": terms_hits,
+        "knowledge_db": kb_hits,
+        "band": source_overlap_band(max(terms_hits, kb_hits)),
+    }
+
+
+def _expected_pairs(source: str, reference: str, terms: Sequence[tuple[str, str, str]]) -> list[dict[str, str]]:
+    """Dictionary pairs whose two sides land on the two texts."""
+    pairs: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for zh, en, category in terms:
+        if (zh, en) in seen:
+            continue
+        if (zh in source and en in reference) or (en in source and zh in reference):
+            seen.add((zh, en))
+            pairs.append({"source": zh if zh in source else en, "target": en if zh in source else zh, "category": category})
+        if len(pairs) >= 16:
+            break
+    return pairs
+
+
+def _old_fixture_sources(path: Path | None) -> list[str]:
+    if path is None or not path.is_file():
+        return []
+    raw = read_json(path)
+    items = raw.get("samples") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    return [str(item.get("source") or "") for item in items if isinstance(item, dict) and item.get("source")]
+
+
+def _old_fixture_shingles(path: Path | None) -> list[set[str]]:
+    return [shingles(source) for source in _old_fixture_sources(path) if source]
+
+
+def _near_duplicate(left: set[str], right: set[str]) -> bool:
+    if not left or not right:
+        return False
+    shared = len(left & right)
+    smaller = min(len(left), len(right))
+    return shared >= _FAMILY_SHARED_SHINGLE_THRESHOLD or (
+        smaller > 0 and shared / smaller >= _FAMILY_CONTAINMENT_THRESHOLD
+    )
+
+
+def _overlaps_old(text: str, old_sets: Sequence[set[str]]) -> bool:
+    values = shingles(text)
+    return any(_near_duplicate(values, old) for old in old_sets)
+
+
+def _classify_channel(text: str) -> str:
+    if len(text) >= 800:
+        return "channel_long_post"
+    if re.search(r"公告|活动|版本|更新|announcement|event|update|maintenance", text, re.IGNORECASE):
+        return "channel_announcement"
+    return "channel_community"
+
+
+def _channel_samples(
+    sources: CorpusSources,
+    terms: Sequence[tuple[str, str, str]],
+    kb_surfaces: Iterable[str],
+    old_shingles: Sequence[set[str]],
+) -> tuple[list[dict[str, Any]], int]:
+    if sources.channel_posts is None or not sources.channel_posts.is_file():
+        return [], 0
+    rows = read_jsonl(sources.channel_posts)
+    samples: list[dict[str, Any]] = []
+    skipped = 0
+    for row in rows:
+        text = deidentify(str(row.get("text") or ""))
+        if len(text) < 40 or text.lower() == "channel created":
+            skipped += 1
+            continue
+        if _contains_private_identifier(text):
+            skipped += 1
+            continue
+        if _overlaps_old(text, old_shingles):
+            skipped += 1
+            continue
+        family = f"channel-post:{row.get('post_id') or sha256_text(text)[:12]}"
+        samples.append(
+            {
+                "layer": "unseen_real",
+                "direction": direction_of(text),
+                "source": text,
+                "reference": None,
+                "text_class": _classify_channel(text),
+                "family": family,
+                "is_long_document": len(text) > 2000,
+                "source_overlap": _overlap(text, terms, kb_surfaces),
+                "expected_terms": [],
+                "forbidden_game_terms": [],
+                "expected_pairs_kind": "dictionary_surface",
+                "notes": "de-identified real channel post",
+            }
+        )
+        if len(samples) >= sources.max_channel:
+            break
+    return samples, skipped
+
+
+_NEGATIVE_CONTROLS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("echo", "The echo of footsteps faded down the empty corridor.", ("声骸",)),
+    ("encore", "The encore broadcast of the interview drew a larger audience.", ("安可",)),
+    ("core", "She cut away the apple core and sliced the rest.", ("核心",)),
+    ("forte", "Chess has never been his forte; he plays for fun.", ("共鸣回路",)),
+    ("intro", "The intro of the podcast is shorter than the episode.", ("变奏技能",)),
+    ("outro", "The outro music played while the credits rolled.", ("延奏技能",)),
+    ("tuner", "He used a tuner to bring the guitar back into pitch.", ("调谐器",)),
+    ("resonance", "The doctor ordered a magnetic resonance scan of her knee.", ("共鸣",)),
+    ("variation", "The second draft is just a variation on the first theme.", ("奇幻变奏",)),
+    ("liberation", "The liberation of the city was celebrated for a week.", ("共鸣解放",)),
+)
+
+
+def _negative_controls() -> list[dict[str, Any]]:
+    samples = []
+    for index, (token, sentence, forbidden) in enumerate(_NEGATIVE_CONTROLS, 1):
+        samples.append(
+            {
+                "layer": "unseen_real",
+                "direction": "en->zh",
+                "source": sentence,
+                "reference": None,
+                "text_class": "ordinary_word_negative",
+                "family": f"negative-control:{token}",
+                "is_long_document": False,
+                "source_overlap": {"terms_db": 0, "knowledge_db": 0, "band": "none"},
+                "expected_terms": [],
+                "forbidden_game_terms": list(forbidden),
+                "expected_pairs_kind": "none",
+                "notes": f"ordinary-word anti-false-lock control: {token!r}",
+            }
+        )
+    return samples
+
+
+def _load_textmap_rows(path: Path) -> list[tuple[str, str]]:
+    """Return ordered ``(id, content)`` rows of one textmap file."""
+    data = read_json(path)
+    if not isinstance(data, list):
+        raise EvalError(f"{path}: expected a list of {{Id, Content}} rows")
+    rows: list[tuple[str, str]] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        rows.append((str(entry.get("Id")), str(entry.get("Content") or "")))
+    return rows
+
+
+def _textmap_entries(textmaps: Path, rel: str) -> list[tuple[str, str, str]]:
+    en_path, zh_path = textmaps / "en" / rel, textmaps / "zh-Hans" / rel
+    if not en_path.is_file() or not zh_path.is_file():
+        return []
+    en_rows = _load_textmap_rows(en_path)
+    zh_rows = _load_textmap_rows(zh_path)
+    zh_map = dict(zh_rows)
+    entries: list[tuple[str, str, str]] = []
+    for key, en_text in en_rows:
+        zh_text = zh_map.get(key, "")
+        en_text, zh_text = en_text.strip(), zh_text.strip()
+        if en_text and zh_text:
+            entries.append((key, en_text, zh_text))
+    return entries
+
+
+def _textmap_class(rel: str) -> str:
+    for text_class, files in _TEXTMAP_PLAN.items():
+        if rel in files:
+            return text_class
+    return "general"
+
+
+def _family_for_textmap(rel: str, key: str) -> str:
+    stem = Path(rel).stem
+    parts = re.split(r"[_\-.]", key)
+    group = "_".join(parts[:2]) if len(parts) >= 2 else key
+    if group.isdigit():
+        group = f"bucket-{int(group) // 200}"
+    return f"textmap:{stem}:{group}"
+
+
+def _official_samples(
+    sources: CorpusSources,
+    terms: Sequence[tuple[str, str, str]],
+    kb_surfaces: Iterable[str],
+    old_shingles: Sequence[set[str]],
+) -> list[dict[str, Any]]:
+    if sources.textmaps is None or not sources.textmaps.is_dir():
+        return []
+    per_class_cap = max(1, math.ceil(sources.max_official / len(_TEXTMAP_PLAN)))
+    pools: dict[str, list[tuple[str, str, str, str]]] = {text_class: [] for text_class in _TEXTMAP_PLAN}
+    seen_hashes: set[str] = set()
+    for text_class, files in _TEXTMAP_PLAN.items():
+        for rel in files:
+            if len(pools[text_class]) >= per_class_cap:
+                break
+            for key, en_text, zh_text in _textmap_entries(sources.textmaps, rel):
+                if len(pools[text_class]) >= per_class_cap:
+                    break
+                if not (12 <= len(en_text) <= 1200 and 12 <= len(zh_text) <= 1200):
+                    continue
+                digest = sha256_text(en_text)
+                if digest in seen_hashes:
+                    continue
+                if _overlaps_old(en_text, old_shingles) or _overlaps_old(zh_text, old_shingles):
+                    continue
+                seen_hashes.add(digest)
+                pools[text_class].append((rel, key, en_text, zh_text))
+    samples: list[dict[str, Any]] = []
+    index = 0
+    while len(samples) < sources.max_official and any(pools.values()):
+        for text_class in _TEXTMAP_PLAN:
+            if not pools[text_class] or len(samples) >= sources.max_official:
+                continue
+            rel, key, en_text, zh_text = pools[text_class].pop(0)
+            direction = "en->zh" if index % 10 < 7 else "zh->en"
+            source, reference = (en_text, zh_text) if direction == "en->zh" else (zh_text, en_text)
+            if not 12 <= len(source) <= 1200:
+                # The other direction still fits the same aligned pair.
+                direction = "zh->en" if direction == "en->zh" else "en->zh"
+                source, reference = (en_text, zh_text) if direction == "en->zh" else (zh_text, en_text)
+            if not 12 <= len(source) <= 1200:
+                continue
+            index += 1
+            samples.append(
+                {
+                    "layer": "official_bilingual",
+                    "direction": direction,
+                    "source": source,
+                    "reference": reference,
+                    "text_class": text_class,
+                    "family": _family_for_textmap(rel, key),
+                    "split_group": f"textmap:{rel}",
+                    "is_long_document": False,
+                    "source_overlap": _overlap(source, terms, kb_surfaces),
+                    "expected_terms": _expected_pairs(source, reference, terms),
+                    "forbidden_game_terms": [],
+                    "expected_pairs_kind": "reference",
+                    "notes": f"official bilingual {rel} id={key}",
+                }
+            )
+    samples.extend(_official_long_documents(sources, terms, kb_surfaces, old_shingles, seen_hashes))
+    return samples
+
+
+def _official_long_documents(
+    sources: CorpusSources,
+    terms: Sequence[tuple[str, str, str]],
+    kb_surfaces: Iterable[str],
+    old_shingles: Sequence[set[str]],
+    seen_hashes: set[str],
+) -> list[dict[str, Any]]:
+    if sources.textmaps is None or sources.max_long <= 0:
+        return []
+    long_samples: list[dict[str, Any]] = []
+    for rel in _LONG_TEXTMAP_FILES:
+        if len(long_samples) >= sources.max_long:
+            break
+        entries = _textmap_entries(sources.textmaps, rel)
+        if not entries:
+            continue
+        chunk: list[tuple[str, str, str]] = []
+        chunk_chars = 0
+        family_index = 0
+
+        def fit(entries: Sequence[tuple[str, str, str]], direction: str) -> tuple[str, str, int] | None:
+            """Longest prefix within 4,000 scalars; None below 1,500."""
+            working = list(entries)
+            while working:
+                source = "\n\n".join(item[1] if direction == "en->zh" else item[2] for item in working)
+                if len(source) <= 4000:
+                    if len(source) < 1500:
+                        return None
+                    reference = "\n\n".join(item[2] if direction == "en->zh" else item[1] for item in working)
+                    return source, reference, len(working)
+                working.pop()
+            return None
+
+        for key, en_text, zh_text in entries[:4000]:
+            chunk.append((key, en_text, zh_text))
+            chunk_chars += min(len(en_text), len(zh_text)) + 2
+            if chunk_chars < 1500:
+                continue
+            # Alternate the direction per long document so the layer is not
+            # one-directional just because one file supplied every manuscript.
+            direction = "en->zh" if len(long_samples) % 2 == 0 else "zh->en"
+            fitted = fit(chunk, direction)
+            if fitted is None:
+                direction = "zh->en" if direction == "en->zh" else "en->zh"
+                fitted = fit(chunk, direction)
+            if fitted is not None:
+                joined_source, joined_reference, used = fitted
+                digest = sha256_text(joined_source)
+                if digest not in seen_hashes and not _overlaps_old(joined_source, old_shingles):
+                    seen_hashes.add(digest)
+                    family_index += 1
+                    long_samples.append(
+                        {
+                            "layer": "official_bilingual",
+                            "direction": direction,
+                            "source": joined_source,
+                            "reference": joined_reference,
+                            "text_class": _textmap_class(rel),
+                            "family": f"textmap:{Path(rel).stem}:long-{family_index}",
+                            "split_group": f"textmap:{rel}",
+                            "is_long_document": True,
+                            "source_overlap": _overlap(joined_source, terms, kb_surfaces),
+                            "expected_terms": _expected_pairs(joined_source, joined_reference, terms),
+                            "forbidden_game_terms": [],
+                            "expected_pairs_kind": "reference",
+                            "notes": f"official bilingual long manuscript {rel} ({used} entries)",
+                        }
+                    )
+                    chunk, chunk_chars = [], 0
+                    if len(long_samples) >= sources.max_long:
+                        break
+                    continue
+            if chunk_chars > 4000:
+                chunk, chunk_chars = [], 0
+    return long_samples
+
+
+_MEMORY_OVERRIDES: tuple[tuple[str, str, str, str], ...] = (
+    ("漂泊者", "Rover", "Wanderer", "漂泊客"),
+    ("今汐", "Jinhsi", "Jinxi", "今夕"),
+    ("声骸", "Echo", "Phantom Core", "幻核"),
+    ("共鸣解放", "Resonance Liberation", "Ultimate", "终式"),
+    ("星声", "Astrite", "Stellarite", "星晶"),
+    ("黑海岸", "The Black Shores", "Blackshore", "黑海岸线"),
+    ("贝币", "Shell Credit", "Shell Coin", "贝壳币"),
+    ("今州", "Jinzhou", "Jinzou", "今洲"),
+)
+
+
+def _custom_target(official_target: str) -> str:
+    """A plausible owner preference in the target language."""
+    for zh, en, custom_en, custom_zh in _MEMORY_OVERRIDES:
+        if official_target in (zh, en):
+            return custom_en if official_target == en else custom_zh
+    return f"{official_target} (custom)" if official_target.isascii() else f"{official_target}（自定义）"
+
+
+def _memory_samples(
+    official: Sequence[dict[str, Any]],
+    seed: int,
+) -> list[dict[str, Any]]:
+    """Ten closed-loop probes: user glossary, confirmed memory, entity profile,
+    and glossary-versus-official conflicts, kept out of the blank baseline."""
+    pool: list[tuple[dict[str, Any], dict[str, str]]] = []
+    for sample in official:
+        for pair in sample.get("expected_terms") or []:
+            if _present(str(pair["source"]), str(sample["source"])):
+                pool.append((sample, pair))
+                break
+    if not pool:
+        return []
+    rng = random.Random(f"{seed}:memory")
+    ordered = list(pool)
+    rng.shuffle(ordered)
+    cases = (
+        "glossary_preferred",
+        "glossary_conflict",
+        "memory_confirmed",
+        "entity_profile",
+        "glossary_conflict",
+        "glossary_preferred",
+        "memory_confirmed",
+        "entity_profile",
+        "glossary_conflict",
+        "memory_confirmed",
+    )
+    samples: list[dict[str, Any]] = []
+    for index, case in enumerate(cases):
+        base, pair = ordered[index % len(ordered)]
+        direction = "zh->en" if index % 2 == 0 else "en->zh"
+        source_surface, target_surface = str(pair["source"]), str(pair["target"])
+        official_source = source_surface if direction == "zh->en" else target_surface
+        official_target = target_surface if direction == "zh->en" else source_surface
+        custom_target = _custom_target(official_target)
+        glossary: list[dict[str, str]] = []
+        memories: list[dict[str, str]] = []
+        profiles: list[dict[str, str]] = []
+        if case.startswith("glossary"):
+            glossary.append(
+                {
+                    "source": official_source,
+                    "target": custom_target,
+                    "note": "owner preference" if case == "glossary_preferred" else "owner preference overrides the official name",
+                }
+            )
+        elif case == "memory_confirmed":
+            memories.append(
+                {
+                    "source": _normalized(str(base["source"]))[:60],
+                    "target": _normalized(str(base.get("reference") or official_target))[:60],
+                }
+            )
+        else:
+            profiles.append(
+                {
+                    "name": official_target,
+                    "profile": "Player-facing character; keep the tone short and in-game.",
+                }
+            )
+        samples.append(
+            {
+                "layer": "user_memory_closed_loop",
+                "direction": direction,
+                "source": base["source"],
+                "reference": base.get("reference"),
+                "text_class": f"memory_{case}",
+                "family": f"memory:{case}:{index // 2}",
+                "split_group": base.get("split_group") or base["family"],
+                "is_long_document": False,
+                "source_overlap": dict(base.get("source_overlap") or {"terms_db": 0, "knowledge_db": 0, "band": "none"}),
+                "expected_terms": list(base.get("expected_terms") or []),
+                "forbidden_game_terms": [],
+                "expected_pairs_kind": "reference",
+                "user_glossary_references": glossary,
+                "memory_references": memories,
+                "entity_profiles": profiles,
+                "official_reference": {"source": official_source, "target": official_target},
+                "custom_reference": custom_target if glossary else None,
+                "conflict": bool(glossary) and custom_target != official_target,
+                "notes": f"closed-loop probe: {case}",
+            }
+        )
+    return samples
+
+
+# --- splitting, integrity, manifest -----------------------------------------
+
+
+class _UnionFind:
+    def __init__(self) -> None:
+        self.parent: dict[str, str] = {}
+
+    def find(self, item: str) -> str:
+        parent = self.parent.setdefault(item, item)
+        while parent != item:
+            item, parent = parent, self.parent[parent]
+        return item
+
+    def union(self, left: str, right: str) -> None:
+        a, b = self.find(left), self.find(right)
+        if a != b:
+            self.parent[b] = a
+
+
+_FAMILY_SHARED_SHINGLE_THRESHOLD = 40
+_FAMILY_CONTAINMENT_THRESHOLD = 0.5
+_FAMILY_COMMON_SHINGLE_CAP = 64
+
+
+def _family_components(samples: Sequence[dict[str, Any]]) -> dict[str, str]:
+    """Union families that are near-duplicates or share an exact source.
+
+    Grouping by family alone is not enough: the same paragraph can appear under
+    two template families, and a Dev/Holdout split across them would leak. A
+    single shared 12-gram is not evidence either -- game boilerplate repeats it
+    -- so two families are joined only when they share at least a threshold of
+    shingles (or a quarter of the smaller one), and shingles spread across many
+    families are ignored as boilerplate.
+    """
+    union = _UnionFind()
+    family_shingles: dict[str, set[str]] = defaultdict(set)
+    family_sources: dict[str, set[str]] = defaultdict(set)
+    for sample in samples:
+        family = str(sample.get("split_group") or sample["family"])
+        union.find(family)
+        family_shingles[family] |= shingles(str(sample["source"]))
+        family_sources[family].add(str(sample["sha256"]))
+    # Exact source reuse is always a link (memory probes deliberately reuse one).
+    by_source: dict[str, str] = {}
+    for family, digests in family_sources.items():
+        for digest in digests:
+            previous = by_source.setdefault(digest, family)
+            union.union(previous, family)
+    owners: dict[str, list[str]] = defaultdict(list)
+    for family, values in family_shingles.items():
+        for value in values:
+            owners[value].append(family)
+    shared: Counter[tuple[str, str]] = Counter()
+    for families in owners.values():
+        if len(families) < 2 or len(families) > _FAMILY_COMMON_SHINGLE_CAP:
+            continue
+        for left_index, left in enumerate(families):
+            for right in families[left_index + 1 :]:
+                shared[(left, right) if left < right else (right, left)] += 1
+    for (left, right), count in shared.items():
+        smaller = min(len(family_shingles[left]), len(family_shingles[right]))
+        if count >= _FAMILY_SHARED_SHINGLE_THRESHOLD or (smaller and count / smaller >= _FAMILY_CONTAINMENT_THRESHOLD):
+            union.union(left, right)
+    return {family: union.find(family) for family in family_shingles}
+
+
+def assign_splits(samples: list[dict[str, Any]], seed: int, dev_fraction: float = 1 / 3) -> None:
+    """Assign Dev/Holdout per family component, keeping each layer represented.
+
+    A component gets exactly one split even when it spans layers (a memory
+    probe reuses an official source), so the layers cannot disagree and leak.
+    """
+    components = _family_components(samples)
+    layers_of: dict[str, set[str]] = defaultdict(set)
+    for sample in samples:
+        layers_of[components[str(sample.get("split_group") or sample["family"])]].add(str(sample["layer"]))
+    ordered = sorted(layers_of, key=lambda comp: hashlib.sha256(f"{seed}:split:{comp}".encode()).hexdigest())
+    component_split: dict[str, str] = {}
+    for layer in LAYERS:
+        comps = [comp for comp in ordered if layer in layers_of[comp]]
+        if not comps:
+            continue
+        target_dev = max(1, round(len(comps) * dev_fraction)) if len(comps) > 1 else 1
+        already_dev = sum(1 for comp in comps if component_split.get(comp) == "dev")
+        need = max(0, target_dev - already_dev)
+        unassigned = [comp for comp in comps if comp not in component_split]
+        for position, comp in enumerate(unassigned):
+            component_split[comp] = "dev" if position < need else "holdout"
+    for sample in samples:
+        sample["split"] = component_split[components[str(sample.get("split_group") or sample["family"])]]
+    # A layer with one component has no holdout; that is reported, not hidden.
+
+
+def _shingle_split_leaks(samples: Sequence[dict[str, Any]]) -> int:
+    """Count Dev/Holdout family pairs that are near-duplicates of each other."""
+    by_split: dict[str, dict[str, set[str]]] = defaultdict(dict)
+    for sample in samples:
+        family = str(sample["family"])
+        by_split[str(sample["split"])].setdefault(family, set()).update(
+            shingles(str(sample["source"]))
+        )
+    leaks = 0
+    for dev_family, dev_values in by_split.get("dev", {}).items():
+        for holdout_family, holdout_values in by_split.get("holdout", {}).items():
+            if dev_family != holdout_family and _near_duplicate(dev_values, holdout_values):
+                leaks += 1
+    return leaks
+
+
+def _old_fixture_overlap_count(samples: Sequence[dict[str, Any]], old_sets: Sequence[set[str]]) -> int:
+    return sum(1 for sample in samples if _overlaps_old(str(sample["source"]), old_sets))
+
+
+def _database_report(sources: CorpusSources) -> dict[str, Any]:
+    report: dict[str, Any] = {"terms": None, "knowledge": None}
+    if sources.channel_db_dir is None:
+        return report
+    terms_path = sources.channel_db_dir / "terms.db"
+    kb_path = sources.channel_db_dir / "knowledge.db"
+    if terms_path.is_file():
+        report["terms"] = _sqlite_report(terms_path, "metadata", "schema_version")
+    if kb_path.is_file():
+        report["knowledge"] = _sqlite_report(kb_path, "kb_metadata", "kb_schema_version")
+        entry = report["knowledge"]
+        if entry is not None:
+            entry["builder_version"] = _sqlite_metadata_value(kb_path, "kb_metadata", "kb_builder_version")
+            entry["terms_db_revision"] = _sqlite_metadata_value(kb_path, "kb_metadata", "terms_db_revision")
+    return report
+
+
+def _sqlite_metadata_value(path: Path, table: str, key: str) -> str | None:
+    try:
+        import sqlite3
+
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = connection.execute(f"SELECT value FROM {table} WHERE key = ?", (key,)).fetchone()
+            return None if row is None else str(row[0])
+        finally:
+            connection.close()
+    except Exception:
+        return None
+
+
+def _sqlite_report(path: Path, table: str, key: str) -> dict[str, Any]:
+    return {
+        "path": str(path),
+        "size_bytes": path.stat().st_size,
+        "sha256": sha256_file(path),
+        "schema_version": _sqlite_metadata_value(path, table, key),
+    }
+
+
+def build_corpus(sources: CorpusSources, out_dir: Path) -> dict[str, Any]:
+    """Build, split, verify and write the corpus. Returns the manifest."""
+    terms, _ = _read_term_surfaces(sources.channel_db_dir / "terms.db" if sources.channel_db_dir else None)
+    kb_surfaces = _read_kb_surfaces(sources.channel_db_dir / "knowledge.db" if sources.channel_db_dir else None)
+    old_shingles = _old_fixture_shingles(sources.old_fixture)
+
+    channel, skipped_posts = _channel_samples(sources, terms, kb_surfaces, old_shingles)
+    negatives = _negative_controls() if sources.channel_posts is not None else []
+    official = _official_samples(sources, terms, kb_surfaces, old_shingles)
+    memory = _memory_samples(official, sources.seed)
+
+    samples: list[dict[str, Any]] = []
+    seen_hashes: set[tuple[str, str]] = set()
+    for sample in [*channel, *negatives, *official, *memory]:
+        digest = sha256_text(str(sample["source"]))
+        # The memory probes intentionally reuse an official source; only a
+        # repeat inside one layer is a duplicate. Cross-layer reuse is reported
+        # and the split union keeps it in one split.
+        identity = (str(sample["layer"]), digest)
+        if identity in seen_hashes:
+            continue
+        seen_hashes.add(identity)
+        sample["sha256"] = digest
+        sample["chars"] = len(str(sample["source"]))
+        samples.append(sample)
+    if not samples:
+        raise EvalError("no corpus samples were produced; check the source paths")
+
+    # Deterministic ids per layer.
+    counters: Counter[str] = Counter()
+    for sample in samples:
+        counters[str(sample["layer"])] += 1
+        sample["id"] = f"{sample['layer'].replace('_', '-')}-{counters[str(sample['layer'])]:04d}"
+
+    assign_splits(samples, sources.seed)
+
+    by_layer: dict[str, dict[str, Any]] = {}
+    for layer in LAYERS:
+        rows = [s for s in samples if s["layer"] == layer]
+        by_layer[layer] = {
+            "total": len(rows),
+            **{f"split_{split}": sum(1 for s in rows if s["split"] == split) for split in SPLITS},
+            **{f"dir_{direction}": sum(1 for s in rows if s["direction"] == direction) for direction in DIRECTIONS},
+            "long_documents": sum(1 for s in rows if s["is_long_document"]),
+            "overlap_band": dict(Counter(str(s["source_overlap"]["band"]) for s in rows)),
+        }
+    integrity = {
+        "dev_holdout_shingle_leaks": _shingle_split_leaks(samples),
+        "dev_holdout_family_overlap": len(
+            {s["family"] for s in samples if s["split"] == "dev"}
+            & {s["family"] for s in samples if s["split"] == "holdout"}
+        ),
+        "old_fixture_overlap": _old_fixture_overlap_count(samples, old_shingles),
+        "duplicate_source_hashes_within_split": len(
+            {
+                digest
+                for digest in {str(s["sha256"]) for s in samples}
+                if len({s["split"] for s in samples if s["sha256"] == digest}) > 1
+            }
+        ),
+        "reused_sources_across_layers": len(
+            {
+                digest
+                for digest in {str(s["sha256"]) for s in samples}
+                if len({s["layer"] for s in samples if s["sha256"] == digest}) > 1
+            }
+        ),
+        "private_identifiers_remaining": sum(1 for s in samples if _contains_private_identifier(str(s["source"]))),
+        "layers_without_dev_or_holdout": [
+            layer for layer in LAYERS if by_layer[layer]["total"] and not (by_layer[layer]["split_dev"] and by_layer[layer]["split_holdout"])
+        ],
+    }
+    manifest_samples = [
+        {
+            "id": s["id"],
+            "layer": s["layer"],
+            "split": s["split"],
+            "direction": s["direction"],
+            "family": s["family"],
+            "split_group": s.get("split_group") or s["family"],
+            "text_class": s["text_class"],
+            "sha256": s["sha256"],
+            "chars": s["chars"],
+            "is_long_document": s["is_long_document"],
+            "overlap_band": s["source_overlap"]["band"],
+        }
+        for s in sorted(samples, key=lambda row: str(row["id"]))
+    ]
+    manifest: dict[str, Any] = {
+        "schema": MANIFEST_SCHEMA,
+        "corpus_schema": CORPUS_SCHEMA,
+        "seed": sources.seed,
+        "sources": {
+            "channel_posts": str(sources.channel_posts) if sources.channel_posts else None,
+            "textmaps": str(sources.textmaps) if sources.textmaps else None,
+            "old_fixture": str(sources.old_fixture) if sources.old_fixture else None,
+            "channel_posts_skipped": skipped_posts,
+        },
+        "layers": by_layer,
+        "directions": {d: sum(1 for s in samples if s["direction"] == d) for d in DIRECTIONS},
+        "splits": {sp: sum(1 for s in samples if s["split"] == sp) for sp in SPLITS},
+        "text_classes": dict(sorted(Counter(str(s["text_class"]) for s in samples).items())),
+        "integrity": integrity,
+        "databases": _database_report(sources),
+        "samples": manifest_samples,
+        "manifest_sha256": hashlib.sha256(canonical_json(manifest_samples).encode("utf-8")).hexdigest(),
+    }
+    if integrity["dev_holdout_shingle_leaks"] or integrity["dev_holdout_family_overlap"]:
+        raise EvalError(f"corpus split leaks: {integrity}")
+    if integrity["old_fixture_overlap"]:
+        raise EvalError("corpus overlaps the frozen eval-vs-direct-v1 fixture")
+
+    write_jsonl(out_dir / "corpus.jsonl", sorted(samples, key=lambda row: str(row["id"])))
+    write_json(out_dir / "corpus_manifest.json", manifest)
+    return manifest
+
+
+# ---------------------------------------------------------------------------
+# Worst-case request budget
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RequestPolicyConfig:
+    """One run's request knobs. The worst case is computed from these."""
+
+    max_retries: int = 0
+    max_corrective_calls_per_segment: int = 1
+    direct_input_limit: int = 2000
+    before_scalars: int = 400
+    long_text_input_limit: int = 4096
+
+    def public(self) -> dict[str, int]:
+        return {
+            "max_retries": self.max_retries,
+            "max_corrective_calls_per_segment": self.max_corrective_calls_per_segment,
+            "direct_input_limit": self.direct_input_limit,
+            "before_scalars": self.before_scalars,
+            "long_text_input_limit": self.long_text_input_limit,
+        }
+
+
+def segment_texts(text: str) -> list[str] | None:
+    """Core's segmentation, or ``None`` when the native kernel is unavailable."""
+    try:
+        from wuwaterm.segmentation import segment_text
+
+        return [text[segment.core_start : segment.core_end] for segment in segment_text(text)]
+    except Exception:
+        return None
+
+
+def _upper_bound_segments(text: str) -> int:
+    """Conservative segment estimate when the native kernel is missing."""
+    return max(1, math.ceil(len(text) / 1800) + text.count("\n"))
+
+
+def direct_request_inputs(doc: dict[str, Any], policy: RequestPolicyConfig) -> list[str]:
+    """The Direct arm's user messages: the whole text, or per-segment with the
+    same source ``before`` window Core uses when the text does not fit."""
+    source = str(doc["source"])
+    if len(source) <= policy.direct_input_limit:
+        return [source]
+    segments = segment_texts(source)
+    if segments is None:
+        count = _upper_bound_segments(source)
+        segments = [source[i * 1800 : (i + 1) * 1800] for i in range(count)]
+    inputs: list[str] = []
+    before = ""
+    for core in segments:
+        if not core:
+            continue
+        window = before[-policy.before_scalars :]
+        inputs.append(f"{window}\n{core}" if window else core)
+        before = core
+    return inputs or [source]
+
+
+def worst_case_for_document(
+    doc: dict[str, Any],
+    *,
+    policy: RequestPolicyConfig,
+    segmentation: str = "native",
+) -> dict[str, Any]:
+    """Exact worst-case request bound for one document.
+
+    Core-like arms: ``segments x (1 + corrective per segment) x (1 + retries)``.
+    Direct: ``direct_calls x (1 + retries)`` -- it has no corrective call, and
+    its call count is one per request input (one for a text that fits).
+    """
+    source = str(doc["source"])
+    segments = segment_texts(source)
+    if segments is None:
+        segmentation = "upper_bound"
+        segment_count = _upper_bound_segments(source)
+    else:
+        segment_count = max(1, sum(1 for core in segments if core))
+    direct_calls = len(direct_request_inputs(doc, policy))
+    core_calls = segment_count * (1 + policy.max_corrective_calls_per_segment) * (1 + policy.max_retries)
+    direct = direct_calls * (1 + policy.max_retries)
+    return {
+        "doc_id": str(doc["id"]),
+        "layer": str(doc["layer"]),
+        "segmentation": segmentation,
+        "segments": segment_count,
+        "direct_calls": direct_calls,
+        "core_arm_calls": core_calls,
+        "direct_arm_calls": direct,
+        "total": 2 * core_calls + direct,
+    }
+
+
+def precheck_budget(
+    docs: Sequence[dict[str, Any]],
+    *,
+    policy: RequestPolicyConfig,
+    max_requests: int,
+    raise_on_exceed: bool = True,
+) -> dict[str, Any]:
+    """Compute every arm/document bound before the first request.
+
+    Raises :class:`BudgetExceededError` when the sum exceeds ``max_requests``:
+    the caller must not send a partial run just because the early documents
+    fit.
+    """
+    if max_requests < 0:
+        raise EvalError("--max-requests must be non-negative")
+    per_doc = [worst_case_for_document(doc, policy=policy) for doc in docs]
+    per_arm = {
+        "direct": sum(row["direct_arm_calls"] for row in per_doc),
+        "prod": sum(row["core_arm_calls"] for row in per_doc),
+        "candidate": sum(row["core_arm_calls"] for row in per_doc),
+    }
+    per_layer: dict[str, int] = defaultdict(int)
+    for row in per_doc:
+        per_layer[row["layer"]] += row["total"]
+    total = sum(per_arm.values())
+    report = {
+        "schema": BUDGET_SCHEMA,
+        "max_requests": max_requests,
+        "worst_case_total": total,
+        "within_budget": total <= max_requests,
+        "per_arm": per_arm,
+        "per_layer": dict(sorted(per_layer.items())),
+        "policy": policy.public(),
+        "segmentation": "native" if all(row["segmentation"] == "native" for row in per_doc) else "upper_bound",
+        "per_document": per_doc,
+    }
+    if total > max_requests and raise_on_exceed:
+        raise BudgetExceededError(
+            f"worst-case request bound {total} exceeds --max-requests {max_requests}; "
+            "no request was sent (lower the corpus or raise the budget)"
+        )
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Translation runtime
+# ---------------------------------------------------------------------------
+
+_ACTIVE_CALL: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "quality_v2_active_call", default=None
+)
+
+
+def _ensure_candidate_src() -> None:
+    """Test the checkout this script lives in, not an editable install elsewhere."""
+    candidate = str(ROOT / "src")
+    if candidate not in sys.path:
+        sys.path.insert(0, candidate)
+
+
+class RecordingTransport(httpx.AsyncBaseTransport):
+    """httpx transport adapter that enforces a budget and records attempts.
+
+    It is deliberately an object with ``handle_async_request`` rather than a
+    subclass so the dry-run mock and the live transport share one recorder.
+    """
+
+    def __init__(self, inner: Any, *, max_requests: int, close_inner: bool = False) -> None:
+        super().__init__()
+        self.inner = inner
+        self.max_requests = max_requests
+        self.close_inner = close_inner
+        self.requests_made = 0
+        self.calls: list[dict[str, Any]] = []
+        self.first_pass: dict[tuple[str, str], str] = {}
+        self.response_models: list[str] = []
+
+    def ensure_budget(self) -> None:
+        if self.requests_made >= self.max_requests:
+            raise BudgetExceededError(f"request budget exhausted: {self.requests_made}/{self.max_requests}")
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.ensure_budget()
+        self.requests_made += 1
+        arm, doc_id = _ACTIVE_CALL.get() or ("unknown", "unknown")
+        started = time.perf_counter()
+        prompt_tokens = completion_tokens = total_tokens = 0
+        response_model = ""
+        content = ""
+        error = None
+        kind = "translation"
+        try:
+            payload = json.loads(request.content.decode("utf-8", "replace"))
+            messages = payload.get("messages") or []
+            if "A deterministic checker flagged these defects" in json.dumps(messages, ensure_ascii=False):
+                kind = "corrective"
+            response = await self.inner.handle_async_request(request)
+            await response.aread()
+            try:
+                body = json.loads(response.content.decode("utf-8"))
+                response_model = str(body.get("model") or "")
+                choices = body.get("choices") or []
+                if choices:
+                    content = str((choices[0].get("message") or {}).get("content") or "")
+                usage = body.get("usage") or {}
+                prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                completion_tokens = int(usage.get("completion_tokens") or 0)
+                total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+            except (ValueError, UnicodeDecodeError, TypeError, AttributeError):
+                pass
+            if response_model:
+                self.response_models.append(response_model)
+            if content and (arm, doc_id) not in self.first_pass:
+                self.first_pass[(arm, doc_id)] = content
+            return response
+        except BaseException as exc:  # recorded, then re-raised
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            raise
+        finally:
+            self.calls.append(
+                {
+                    "arm": arm,
+                    "doc_id": doc_id,
+                    "kind": kind,
+                    "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_tokens,
+                    "response_model": response_model,
+                    "error": error,
+                }
+            )
+
+    async def aclose(self) -> None:
+        if self.close_inner:
+            close = getattr(self.inner, "aclose", None)
+            if close is not None:
+                await close()
+
+
+def _echo_transport() -> Any:
+    import httpx
+
+    def handler(request: Any) -> Any:
+        payload = json.loads(request.content.decode("utf-8"))
+        messages = payload.get("messages") or []
+        text = str(messages[-1].get("content") or "") if messages else ""
+        prompt = max(1, len(json.dumps(messages, ensure_ascii=False)) // 4)
+        completion = max(1, len(text) // 8)
+        return httpx.Response(
+            200,
+            json={
+                "model": "dry-run-echo",
+                "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "total_tokens": prompt + completion,
+                },
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _dry_run_databases(root: Path) -> tuple[Path, Path]:
+    """A small but real terms.db + matching knowledge.db for dry runs."""
+    _ensure_candidate_src()
+    from wuwaterm.constants import get_source_profile
+    from wuwaterm.data_source import SourceProvenance
+    from wuwaterm.db import create_database
+    from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+    from wuwaterm.models import TermRecord
+
+    fixture = (
+        ("今汐", "Jinhsi", "resonator"),
+        ("长离", "Changli", "resonator"),
+        ("漂泊者", "Rover", "core_term"),
+        ("声骸", "Echo", "core_term"),
+        ("共鸣解放", "Resonance Liberation", "core_term"),
+        ("黑海岸", "The Black Shores", "location"),
+        ("星声", "Astrite", "item"),
+        ("贝币", "Shell Credit", "item"),
+    )
+    terms_path, kb_path = root / "terms.db", root / "knowledge.db"
+    provenance = SourceProvenance("arikatsu", "https://example.invalid", "0" * 40, "3.7", "1", "1")
+    create_database(
+        terms_path,
+        [
+            TermRecord(zh=zh, en=en, category=category, source_file="eval_fixture.json", source_id=str(index), text_key=f"Eval_{index}")
+            for index, (zh, en, category) in enumerate(fixture, 1)
+        ],
+        source_profile=get_source_profile("arikatsu"),
+        source_provenance=provenance,
+    )
+    create_knowledge_database(
+        kb_path,
+        terms_db_revision=compute_terms_db_revision(terms_path),
+        source_provenance=provenance,
+        entities=[
+            EntitySpec("resonator:1304", "resonator", "role.json", "1304", "今汐", "Jinhsi", context_gloss="今州令尹 / Magistrate of Jinzhou"),
+            EntitySpec("resonator:1603", "resonator", "role.json", "1603", "椿", "Camellya"),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+    )
+    return terms_path, kb_path
+
+
+def _memory_context(doc: dict[str, Any]) -> Any:
+    _ensure_candidate_src()
+    from wuwaterm.application import TranslationContext
+    from wuwaterm.termbase import UserGlossaryReference
+    from wuwaterm.translation_plan import MemoryReference
+
+    glossary = tuple(
+        UserGlossaryReference(
+            id=f"glossary-{index}",
+            source=str(entry["source"]),
+            target=str(entry["target"]),
+            direction="zh" if _cjk_ratio(str(entry["source"])) else "en",
+            kind="preferred_term",
+            note=str(entry.get("note") or ""),
+        )
+        for index, entry in enumerate(doc.get("user_glossary_references") or [], 1)
+    )
+    memories = tuple(
+        MemoryReference(source=str(entry["source"]), target=str(entry["target"]), match_kind="similar")
+        for entry in (doc.get("memory_references") or [])
+        if str(entry.get("source") or "").strip() and str(entry.get("target") or "").strip()
+    )
+    if not glossary and not memories:
+        return None
+    return TranslationContext(user_glossary_references=glossary, memory_references=memories)
+
+
+def _doc_segments(doc: dict[str, Any]) -> list[str] | None:
+    return segment_texts(str(doc["source"]))
+
+
+async def _run_direct_arm(
+    doc: dict[str, Any],
+    *,
+    model_config: ModelConfig,
+    policy: RequestPolicyConfig,
+    transport: RecordingTransport,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    import httpx
+    from wuwaterm.llm_transport import LLMTranslationError, post_chat_completion
+
+    to_chinese = doc["direction"] == "en->zh"
+    target_language = "Simplified Chinese" if to_chinese else "English"
+    system = DIRECT_SYSTEM_PROMPT
+    inputs = direct_request_inputs(doc, policy)
+    outputs: list[str] = []
+    failure: str | None = None
+    failure_detail: str | None = None
+    started = time.perf_counter()
+    token = _ACTIVE_CALL.set(("direct", str(doc["id"])))
+    try:
+        async with httpx.AsyncClient(transport=transport, timeout=timeout_seconds) as client:
+            for index, user_text in enumerate(inputs):
+                transport.ensure_budget()
+                messages = [
+                    {"role": "system", "content": f"{system} Target language: {target_language}."},
+                    {"role": "user", "content": user_text},
+                ]
+                try:
+                    outputs.append(
+                        await asyncio.wait_for(
+                            post_chat_completion(
+                                client,
+                                messages,
+                                purpose="eval_quality_v2_direct",
+                                model=model_config.model,
+                                temperature=0.0,
+                                extra_body={"thinking": {"type": "disabled"}},
+                                max_transient_retries=policy.max_retries,
+                                timeout_seconds=timeout_seconds,
+                            ),
+                            timeout=timeout_seconds,
+                        )
+                    )
+                except (LLMTranslationError, asyncio.TimeoutError, Exception) as exc:  # one failed call ends the arm
+                    failure = "timeout" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
+                    failure_detail = str(exc)[:300]
+                    break
+    finally:
+        _ACTIVE_CALL.reset(token)
+    latency = round((time.perf_counter() - started) * 1000.0, 3)
+    final = "\n".join(outputs).strip()
+    calls = [call for call in transport.calls if call["arm"] == "direct" and call["doc_id"] == doc["id"]]
+    return {
+        "final_output": final,
+        "first_pass_output": transport.first_pass.get(("direct", str(doc["id"]))),
+        "failed": failure is not None or not final,
+        "timeout": failure == "timeout",
+        "error_code": failure or (None if final else "empty_output"),
+        "error_detail": failure_detail,
+        "llm_calls": len(calls),
+        "prompt_tokens": sum(int(call["prompt_tokens"]) for call in calls),
+        "completion_tokens": sum(int(call["completion_tokens"]) for call in calls),
+        "total_tokens": sum(int(call["total_tokens"]) for call in calls),
+        "e2e_latency_ms": latency,
+        "response_models": sorted({str(call["response_model"]) for call in calls if call["response_model"]}),
+    }
+
+
+async def _run_core_arm(
+    doc: dict[str, Any],
+    *,
+    arm: str,
+    model_config: ModelConfig,
+    policy: RequestPolicyConfig,
+    terms_db: Path,
+    knowledge_db: Path,
+    transport: RecordingTransport,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    from wuwaterm.application import TranslationJob, translate_request_async
+    from wuwaterm.lookup import TermService
+    from wuwaterm.sentence import SentenceTranslator
+    from wuwaterm.translation_plan import OperationExecutionBudget
+
+    service = TermService(terms_db)
+    translator = SentenceTranslator(
+        terms_db,
+        service=service,
+        knowledge_db_path=knowledge_db,
+        en_zh_protocol=True,
+        en_zh_soft_all=True,
+        post_verify_repair=True,
+        llm_transport=transport,
+        llm_max_transient_retries=policy.max_retries,
+    )
+    kb_status = translator.knowledge_base_status()
+    if not kb_status.available:
+        translator.close_knowledge_reader()
+        raise EvalError(f"{arm}: knowledge.db is not available/matching (reason={kb_status.reason})")
+    context = _memory_context(doc)
+    segments = _doc_segments(doc) or [str(doc["source"])]
+    budget = OperationExecutionBudget.for_segments(
+        max(1, len(segments)),
+        max_corrective_calls_per_segment=policy.max_corrective_calls_per_segment,
+    )
+    started = time.perf_counter()
+    token = _ACTIVE_CALL.set((arm, str(doc["id"])))
+    outcome = None
+    failure: str | None = None
+    failure_detail: str | None = None
+    try:
+        try:
+            outcome = await asyncio.wait_for(
+                translate_request_async(
+                    service,
+                    translator,
+                    TranslationJob(
+                        text=str(doc["source"]),
+                        forced_to_chinese=(doc["direction"] == "en->zh"),
+                        context=context,
+                    ),
+                    input_limit=policy.long_text_input_limit,
+                    before_llm_call=transport.ensure_budget,
+                    execution_budget=budget,
+                    retrieval_mode="auto",
+                ),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            failure = "timeout"
+        except Exception as exc:
+            failure = type(exc).__name__
+            failure_detail = str(exc)[:300]
+    finally:
+        _ACTIVE_CALL.reset(token)
+        await translator.aclose()
+    latency = round((time.perf_counter() - started) * 1000.0, 3)
+    calls = [call for call in transport.calls if call["arm"] == arm and call["doc_id"] == doc["id"]]
+    final = outcome.text if outcome is not None and not outcome.failed else ""
+    return {
+        "final_output": final,
+        "first_pass_output": transport.first_pass.get((arm, str(doc["id"]))),
+        "failed": failure is not None or outcome is None or outcome.failed,
+        "timeout": failure == "timeout",
+        "error_code": failure or (outcome.error_code if outcome is not None else "no_outcome"),
+        "error_detail": failure_detail,
+        "llm_calls": len(calls),
+        "prompt_tokens": sum(int(call["prompt_tokens"]) for call in calls),
+        "completion_tokens": sum(int(call["completion_tokens"]) for call in calls),
+        "total_tokens": sum(int(call["total_tokens"]) for call in calls),
+        "e2e_latency_ms": latency,
+        "response_models": sorted({str(call["response_model"]) for call in calls if call["response_model"]}),
+    }
+
+
+def _record_from_result(
+    doc: dict[str, Any],
+    arm: str,
+    model_config: ModelConfig,
+    policy: RequestPolicyConfig,
+    result: dict[str, Any],
+    calls: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """The one record shape shared by in-process and isolated workers."""
+    return {
+        "schema": RUN_SCHEMA,
+        "doc_id": doc["id"],
+        "layer": doc["layer"],
+        "split": doc["split"],
+        "direction": doc["direction"],
+        "arm": arm,
+        "base_url": model_config.base_url,
+        "requested_model": model_config.model,
+        "response_model": (result["response_models"] or [None])[0],
+        "response_models": result["response_models"],
+        "policy": {
+            **policy.public(),
+            "en_zh_soft_all": True,
+            "post_verify_repair": True,
+            "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
+        },
+        "first_pass_output": result["first_pass_output"],
+        "final_output": result["final_output"],
+        "llm_calls": result["llm_calls"],
+        "prompt_tokens": result["prompt_tokens"],
+        "completion_tokens": result["completion_tokens"],
+        "total_tokens": result["total_tokens"],
+        "e2e_latency_ms": result["e2e_latency_ms"],
+        "failed": result["failed"],
+        "timeout": result["timeout"],
+        "error_code": result["error_code"],
+        "error_detail": result.get("error_detail"),
+        "memory_context_used": bool(doc.get("user_glossary_references") or doc.get("memory_references")),
+        "source_chars": len(str(doc["source"])),
+        "source_non_empty_scalars": non_empty_scalars(str(doc["source"])),
+        "calls": list(calls),
+    }
+
+
+async def _run_one_document(
+    doc: dict[str, Any],
+    *,
+    model_config: ModelConfig,
+    policy: RequestPolicyConfig,
+    terms_db: Path,
+    knowledge_db: Path,
+    inner_transport: Any,
+    timeout_seconds: float,
+    doc_max_requests: int,
+    arms: Sequence[str] = ARMS,
+) -> list[dict[str, Any]]:
+    transport = RecordingTransport(inner_transport, max_requests=doc_max_requests)
+    order = [arm for arm in ARMS if arm in arms]
+    random.Random(f"arm-order:{doc['id']}").shuffle(order)
+    records: list[dict[str, Any]] = []
+    try:
+        for arm in order:
+            if arm == "direct":
+                result = await _run_direct_arm(
+                    doc,
+                    model_config=model_config,
+                    policy=policy,
+                    transport=transport,
+                    timeout_seconds=timeout_seconds,
+                )
+            else:
+                result = await _run_core_arm(
+                    doc,
+                    arm=arm,
+                    model_config=model_config,
+                    policy=policy,
+                    terms_db=terms_db,
+                    knowledge_db=knowledge_db,
+                    transport=transport,
+                    timeout_seconds=timeout_seconds,
+                )
+            records.append(
+                _record_from_result(
+                    doc,
+                    arm,
+                    model_config,
+                    policy,
+                    result,
+                    [call for call in transport.calls if call["arm"] == arm and call["doc_id"] == doc["id"]],
+                )
+            )
+    finally:
+        await transport.aclose()
+    return records
+
+
+# ---------------------------------------------------------------------------
+# Prod isolation worker
+# ---------------------------------------------------------------------------
+
+
+def _prod_worker_command(
+    *,
+    prod_python: str,
+    prod_src: Path,
+    job_path: Path,
+    out_path: Path,
+) -> list[str]:
+    return [
+        prod_python,
+        str(Path(__file__).resolve()),
+        "_arm-worker",
+        "--prod-src",
+        str(prod_src),
+        "--job",
+        str(job_path),
+        "--out",
+        str(out_path),
+    ]
+
+
+def _verify_prod_revision(prod_src: Path, expected: str | None) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(prod_src), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise EvalError(f"cannot read the prod checkout revision at {prod_src}: {exc}") from exc
+    revision = result.stdout.strip()
+    if expected and not revision.startswith(expected) and not expected.startswith(revision):
+        raise EvalError(f"prod checkout is {revision}, expected {expected}")
+    return revision
+
+
+def _run_prod_document(
+    doc: dict[str, Any],
+    *,
+    model_config: ModelConfig,
+    policy: RequestPolicyConfig,
+    terms_db: Path,
+    knowledge_db: Path,
+    prod_python: str,
+    prod_src: Path,
+    timeout_seconds: float,
+    doc_max_requests: int,
+    tmp_dir: Path,
+) -> dict[str, Any]:
+    job = {
+        "doc": doc,
+        "terms_db": str(terms_db),
+        "knowledge_db": str(knowledge_db),
+        "model": model_config.model,
+        "base_url": model_config.base_url,
+        "policy": policy.public(),
+        "timeout_seconds": timeout_seconds,
+        "max_requests": doc_max_requests,
+        "arm": "prod",
+    }
+    job_path = tmp_dir / f"job-{doc['id']}.json"
+    out_path = tmp_dir / f"out-{doc['id']}.json"
+    write_json(job_path, job)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(prod_src), env.get("PYTHONPATH")]))
+    env["WUWATERM_OPENAI_BASE_URL"] = model_config.base_url
+    env["WUWATERM_OPENAI_MODEL"] = model_config.model
+    if model_config.api_key:
+        env["WUWATERM_OPENAI_API_KEY"] = model_config.api_key.reveal()
+    result = subprocess.run(
+        _prod_worker_command(prod_python=prod_python, prod_src=prod_src, job_path=job_path, out_path=out_path),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=max(60.0, timeout_seconds * (doc_max_requests + 2)),
+    )
+    if result.returncode != 0 or not out_path.is_file():
+        stderr = (result.stderr or "").strip()[-800:]
+        raise EvalError(f"prod worker failed for {doc['id']} (exit {result.returncode}): {stderr}")
+    record = read_json(out_path)
+    if not isinstance(record, dict):
+        raise EvalError(f"prod worker returned a non-object for {doc['id']}")
+    return record
+
+
+def arm_worker_main(args: argparse.Namespace) -> int:
+    """Subprocess entry: import wuwaterm from ``--prod-src`` and run one document."""
+    prod_src = Path(args.prod_src).resolve()
+    sys.path.insert(0, str(prod_src))
+    job = read_json(Path(args.job))
+    doc = job["doc"]
+    policy = RequestPolicyConfig(**job["policy"])
+    model_config = ModelConfig(
+        base_url=str(job["base_url"]),
+        model=str(job["model"]),
+        api_key=Secret(os.environ.get("WUWATERM_OPENAI_API_KEY", "")),
+    )
+
+    async def execute() -> dict[str, Any]:
+        import httpx
+
+        transport = RecordingTransport(
+            httpx.AsyncHTTPTransport(),
+            max_requests=int(job["max_requests"]),
+            close_inner=True,
+        )
+        try:
+            result = await _run_core_arm(
+                doc,
+                arm="prod",
+                model_config=model_config,
+                policy=policy,
+                terms_db=Path(job["terms_db"]),
+                knowledge_db=Path(job["knowledge_db"]),
+                transport=transport,
+                timeout_seconds=float(job["timeout_seconds"]),
+            )
+        finally:
+            await transport.aclose()
+        return _record_from_result(
+            doc,
+            "prod",
+            model_config,
+            policy,
+            result,
+            [call for call in transport.calls if call["arm"] == "prod" and call["doc_id"] == doc["id"]],
+        )
+
+    record = asyncio.run(execute())
+    write_json(Path(args.out), record)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# run command
+# ---------------------------------------------------------------------------
+
+
+def _verify_corpus(corpus_path: Path, manifest_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    manifest = read_json(manifest_path)
+    docs = read_jsonl(corpus_path)
+    by_id = {str(row["id"]): row for row in manifest.get("samples") or []}
+    if not docs:
+        raise EvalError("corpus is empty")
+    for doc in docs:
+        entry = by_id.get(str(doc.get("id")))
+        if entry is None:
+            raise EvalError(f"corpus sample {doc.get('id')!r} is not in the manifest")
+        if sha256_text(str(doc.get("source") or "")) != entry.get("sha256"):
+            raise EvalError(f"corpus sample {doc.get('id')!r} does not match its manifest SHA-256")
+    expected_manifest_sha = hashlib.sha256(canonical_json(manifest.get("samples") or []).encode("utf-8")).hexdigest()
+    if manifest.get("manifest_sha256") != expected_manifest_sha:
+        raise EvalError("corpus manifest SHA-256 does not match its sample list")
+    return docs, manifest
+
+
+async def _run_all_documents(
+    docs: Sequence[dict[str, Any]],
+    *,
+    budget: dict[str, Any],
+    model_config: ModelConfig,
+    policy: RequestPolicyConfig,
+    terms_db: Path,
+    knowledge_db: Path,
+    inner: Any,
+    timeout_seconds: float,
+    prod_src: Path | None,
+    prod_python: str,
+    tmp_dir: Path,
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    try:
+        for doc in docs:
+            doc_bound = next(row for row in budget["per_document"] if row["doc_id"] == doc["id"])
+            if prod_src is not None:
+                records.append(
+                    _run_prod_document(
+                        doc,
+                        model_config=model_config,
+                        policy=policy,
+                        terms_db=terms_db,
+                        knowledge_db=knowledge_db,
+                        prod_python=prod_python,
+                        prod_src=prod_src,
+                        timeout_seconds=timeout_seconds,
+                        doc_max_requests=doc_bound["core_arm_calls"],
+                        tmp_dir=tmp_dir,
+                    )
+                )
+                # Candidate and Direct run here; Prod already ran isolated.
+                records.extend(
+                    await _run_one_document(
+                        doc,
+                        model_config=model_config,
+                        policy=policy,
+                        terms_db=terms_db,
+                        knowledge_db=knowledge_db,
+                        inner_transport=inner,
+                        timeout_seconds=timeout_seconds,
+                        doc_max_requests=doc_bound["direct_arm_calls"] + doc_bound["core_arm_calls"],
+                        arms=("direct", "candidate"),
+                    )
+                )
+            else:
+                records.extend(
+                    await _run_one_document(
+                        doc,
+                        model_config=model_config,
+                        policy=policy,
+                        terms_db=terms_db,
+                        knowledge_db=knowledge_db,
+                        inner_transport=inner,
+                        timeout_seconds=timeout_seconds,
+                        doc_max_requests=doc_bound["total"],
+                    )
+                )
+    finally:
+        close = getattr(inner, "aclose", None)
+        if close is not None:
+            await close()
+    return records
+
+
+def run_command(args: argparse.Namespace) -> int:
+    docs, manifest = _verify_corpus(args.corpus, args.manifest)
+    if args.layers:
+        requested = set(args.layers)
+        docs = [doc for doc in docs if doc["layer"] in requested]
+    if not docs:
+        raise EvalError("no documents left after --layers filtering")
+    policy = RequestPolicyConfig(
+        max_retries=args.max_retries,
+        max_corrective_calls_per_segment=args.max_corrective_calls_per_segment,
+        long_text_input_limit=args.long_text_input_limit,
+    )
+    budget = precheck_budget(docs, policy=policy, max_requests=args.max_requests, raise_on_exceed=False)
+    write_json(args.out_dir / "budget_precheck.json", budget)
+    if not budget["within_budget"]:
+        raise BudgetExceededError(
+            f"worst-case request bound {budget['worst_case_total']} exceeds --max-requests "
+            f"{args.max_requests}; no request was sent"
+        )
+
+    if args.dry_run:
+        model_config = ModelConfig(
+            base_url="https://dry-run.invalid/v1",
+            model=args.model or "dry-run-model",
+            api_key=Secret("dry-run-key"),
+        )
+    else:
+        if budget["segmentation"] != "native":
+            raise EvalError(
+                "live run needs the native segmentation kernel for an exact worst-case bound; "
+                "install it or lower the corpus"
+            )
+        resolved = resolve_model_config(
+            provider=args.provider,
+            models_json=args.models_json,
+            auth_json=args.auth_json,
+        )
+        model_config = ModelConfig(
+            base_url=args.base_url or resolved.base_url,
+            model=args.model or resolved.model,
+            api_key=resolved.api_key,
+            provider=args.provider,
+        )
+        if args.prod_src is None:
+            raise EvalError("live run requires --prod-src (the isolated v0.28.0 checkout)")
+        _verify_prod_revision(Path(args.prod_src), args.prod_rev)
+
+    with tempfile.TemporaryDirectory(prefix="eval-quality-v2-") as tmp:
+        tmp_dir = Path(tmp)
+        if args.terms_db is not None:
+            terms_db, knowledge_db = args.terms_db, args.knowledge_db
+        elif args.dry_run:
+            terms_db, knowledge_db = _dry_run_databases(tmp_dir)
+        else:
+            raise EvalError("live run requires --terms-db and --knowledge-db")
+        if knowledge_db is None:
+            raise EvalError("--knowledge-db is required beside --terms-db")
+        for label, path, expected in (
+            ("terms", terms_db, args.terms_sha256),
+            ("knowledge", knowledge_db, args.knowledge_sha256),
+        ):
+            if not path.is_file():
+                raise EvalError(f"{label} database is missing: {path}")
+            actual = sha256_file(path)
+            if expected and actual != expected:
+                raise EvalError(f"{label} database SHA-256 {actual} does not match the pinned {expected}")
+        inner: Any = _echo_transport() if args.dry_run else _live_transport()
+        with _scoped_llm_env(model_config):
+            records = asyncio.run(
+                _run_all_documents(
+                    docs,
+                    budget=budget,
+                    model_config=model_config,
+                    policy=policy,
+                    terms_db=terms_db,
+                    knowledge_db=knowledge_db,
+                    inner=inner,
+                    timeout_seconds=args.timeout,
+                    prod_src=Path(args.prod_src) if args.prod_src is not None else None,
+                    prod_python=args.prod_python,
+                    tmp_dir=tmp_dir,
+                )
+            )
+    assert_no_secret(records, [model_config.api_key])
+    ordered = sorted(records, key=lambda row: (str(row["doc_id"]), ARMS.index(str(row["arm"]))))
+    write_jsonl(args.out_dir / "runs.jsonl", ordered)
+    summary = {
+        "schema": RUN_SUMMARY_SCHEMA,
+        "dry_run": bool(args.dry_run),
+        "corpus_manifest_sha256": manifest.get("manifest_sha256"),
+        "model": model_config.public(),
+        "policy": {
+            **policy.public(),
+            "en_zh_soft_all": True,
+            "post_verify_repair": True,
+            "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
+        },
+        "prod": {
+            "in_process_dry_run": bool(args.dry_run),
+            "prod_src": str(args.prod_src) if args.prod_src else None,
+        },
+        "budget": {key: budget[key] for key in ("max_requests", "worst_case_total", "within_budget", "per_arm", "per_layer", "segmentation")},
+        "arms": {
+            arm: {
+                "samples": sum(1 for row in ordered if row["arm"] == arm),
+                "failed": sum(1 for row in ordered if row["arm"] == arm and row["failed"]),
+                "llm_calls": sum(int(row["llm_calls"]) for row in ordered if row["arm"] == arm),
+                "total_tokens": sum(int(row["total_tokens"]) for row in ordered if row["arm"] == arm),
+            }
+            for arm in ARMS
+        },
+    }
+    assert_no_secret(summary, [model_config.api_key])
+    write_json(args.out_dir / "run_summary.json", summary)
+    print(json.dumps(summary["budget"], ensure_ascii=False))
+    return 0
+
+
+def _live_transport() -> Any:
+    import httpx
+
+    return httpx.AsyncHTTPTransport()
+
+
+# ---------------------------------------------------------------------------
+# Objective scoring
+# ---------------------------------------------------------------------------
+
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*(?:%|％)?")
+_NEGATION_ZH = ("没有", "不能", "不会", "不要", "不再", "并非", "禁止", "无法", "不", "没", "无", "未")
+_NEGATION_EN = re.compile(r"\b(?:no|not|never|none|without|unless|cannot|can't|won't|isn't|aren't|doesn't|don't|didn't|nothing|nobody)\b", re.IGNORECASE)
+
+
+def _numbers(text: str) -> Counter[str]:
+    return Counter(match.group(0).replace("％", "%").replace(",", "") for match in _NUMBER_RE.finditer(text))
+
+
+def _negation_counts(text: str) -> tuple[int, int]:
+    zh = sum(text.count(cue) for cue in _NEGATION_ZH)
+    en = len(_NEGATION_EN.findall(text))
+    return zh, en
+
+
+def variant_map(terms: Sequence[tuple[str, str, str]]) -> dict[str, set[str]]:
+    """Surface -> every other surface the dictionary pairs it with."""
+    variants: dict[str, set[str]] = defaultdict(set)
+    for zh, en, _ in terms:
+        variants[zh].add(en)
+        variants[en].add(zh)
+    return dict(variants)
+
+
+def _present(term: str, text: str) -> bool:
+    if term.isascii():
+        return re.search(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", text, re.IGNORECASE) is not None
+    return term in text
+
+
+def score_record(
+    record: dict[str, Any],
+    doc: dict[str, Any],
+    variants: dict[str, set[str]],
+) -> dict[str, Any]:
+    source = str(doc["source"])
+    target = str(record.get("final_output") or "")
+    failed = bool(record.get("failed"))
+    src_numbers, tgt_numbers = _numbers(source), _numbers(target)
+    matched = sum(min(count, tgt_numbers[value]) for value, count in src_numbers.items())
+    source_total = sum(src_numbers.values())
+    duplicate_numeric = sum(max(0, tgt_numbers[value] - src_numbers[value]) for value in tgt_numbers)
+    src_zh_neg, src_en_neg = _negation_counts(source)
+    tgt_zh_neg, tgt_en_neg = _negation_counts(target)
+    negation_mismatch = (src_zh_neg + src_en_neg > 0) != (tgt_zh_neg + tgt_en_neg > 0)
+    false_locks = [term for term in doc.get("forbidden_game_terms") or [] if _present(str(term), target)]
+    pairs = [pair for pair in doc.get("expected_terms") or [] if isinstance(pair, dict)]
+    term_hits = sum(1 for pair in pairs if _present(str(pair["target"]), target))
+    mixed_entities: list[str] = []
+    for pair in pairs:
+        if not _present(str(pair["source"]), source):
+            continue
+        known = variants.get(str(pair["source"]), set()) | variants.get(str(pair["target"]), set())
+        if _present(str(pair["target"]), target):
+            others = [variant for variant in known if variant != pair["target"] and _present(variant, target)]
+            if others:
+                mixed_entities.append(str(pair["source"]))
+    glossary = doc.get("user_glossary_references") or []
+    glossary_hits = sum(1 for entry in glossary if _present(str(entry["target"]), target))
+    official = doc.get("official_reference") or {}
+    official_used = bool(official) and _present(str(official.get("target") or ""), target)
+    major_errors = (
+        int(duplicate_numeric > 0)
+        + int(negation_mismatch)
+        + len(false_locks)
+        + len(mixed_entities)
+        + int(failed)
+    )
+    return {
+        "doc_id": doc["id"],
+        "layer": doc["layer"],
+        "direction": doc["direction"],
+        "arm": record["arm"],
+        "failed": failed,
+        "number_total": source_total,
+        "number_matched": matched,
+        "number_recall": round(matched / source_total, 4) if source_total else None,
+        "duplicate_numeric_qualifiers": duplicate_numeric,
+        "negation_source": {"zh": src_zh_neg, "en": src_en_neg},
+        "negation_target": {"zh": tgt_zh_neg, "en": tgt_en_neg},
+        "negation_mismatch": negation_mismatch,
+        "false_lock_hits": false_locks,
+        "expected_term_total": len(pairs),
+        "expected_term_hits": term_hits,
+        "mixed_entity_variants": mixed_entities,
+        "glossary_total": len(glossary),
+        "glossary_hits": glossary_hits,
+        "official_reference_used": official_used,
+        "major_errors": major_errors,
+        "llm_calls": int(record.get("llm_calls") or 0),
+        "total_tokens": int(record.get("total_tokens") or 0),
+        "e2e_latency_ms": float(record.get("e2e_latency_ms") or 0.0),
+        "source_non_empty_scalars": non_empty_scalars(source),
+    }
+
+
+def _percentile(values: Sequence[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    low, high = math.floor(position), math.ceil(position)
+    if low == high:
+        return round(ordered[low], 3)
+    return round(ordered[low] + (ordered[high] - ordered[low]) * (position - low), 3)
+
+
+def summarize_scores(scores: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    latencies = [float(row["e2e_latency_ms"]) for row in scores]
+    chars = sum(int(row["source_non_empty_scalars"]) for row in scores)
+    major = sum(int(row["major_errors"]) for row in scores)
+    term_total = sum(int(row["expected_term_total"]) for row in scores)
+    return {
+        "samples": len(scores),
+        "failed": sum(1 for row in scores if row["failed"]),
+        "failure_rate": round(sum(1 for row in scores if row["failed"]) / len(scores), 4) if scores else 0.0,
+        "llm_calls": sum(int(row["llm_calls"]) for row in scores),
+        "total_tokens": sum(int(row["total_tokens"]) for row in scores),
+        "latency_ms_p50": _percentile(latencies, 0.5),
+        "latency_ms_p95": _percentile(latencies, 0.95),
+        "number_recall": round(
+            sum(int(row["number_matched"]) for row in scores) / max(1, sum(int(row["number_total"]) for row in scores)),
+            4,
+        ),
+        "duplicate_numeric_qualifiers": sum(int(row["duplicate_numeric_qualifiers"]) for row in scores),
+        "negation_mismatches": sum(1 for row in scores if row["negation_mismatch"]),
+        "false_lock_hits": sum(len(row["false_lock_hits"]) for row in scores),
+        "mixed_entity_variants": sum(len(row["mixed_entity_variants"]) for row in scores),
+        "expected_term_rate": round(sum(int(row["expected_term_hits"]) for row in scores) / term_total, 4) if term_total else None,
+        "major_errors": major,
+        "source_non_empty_scalars": chars,
+        "major_errors_per_1k_source_scalars": round(major / (chars / 1000.0), 4) if chars else None,
+    }
+
+
+def score_objective_command(args: argparse.Namespace) -> int:
+    docs = {str(doc["id"]): doc for doc in read_jsonl(args.corpus)}
+    records = read_jsonl(args.runs)
+    terms, _ = _read_term_surfaces(args.terms_db)
+    variants = variant_map(terms)
+    scores = [score_record(record, docs[str(record["doc_id"])], variants) for record in records if str(record["doc_id"]) in docs]
+    report = {
+        "schema": OBJECTIVE_SCHEMA,
+        "by_arm": {
+            arm: summarize_scores([row for row in scores if row["arm"] == arm]) for arm in ARMS
+        },
+        "by_arm_layer": {
+            f"{arm}:{layer}": summarize_scores([row for row in scores if row["arm"] == arm and row["layer"] == layer])
+            for arm in ARMS
+            for layer in LAYERS
+            if any(row["arm"] == arm and row["layer"] == layer for row in scores)
+        },
+        "by_arm_direction": {
+            f"{arm}:{direction}": summarize_scores([row for row in scores if row["arm"] == arm and row["direction"] == direction])
+            for arm in ARMS
+            for direction in DIRECTIONS
+            if any(row["arm"] == arm and row["direction"] == direction for row in scores)
+        },
+        "samples": scores,
+    }
+    write_json(args.out, report)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Blind export and pre-registered aggregation
+# ---------------------------------------------------------------------------
+
+
+def export_blind(runs: Sequence[dict[str, Any]], seed: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    by_doc: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    for record in runs:
+        by_doc[str(record["doc_id"])][str(record["arm"])] = record
+    packets: list[dict[str, Any]] = []
+    key: dict[str, Any] = {"schema": BLIND_SCHEMA, "seed": seed, "documents": {}}
+    for index, doc_id in enumerate(sorted(by_doc), 1):
+        arms = by_doc[doc_id]
+        missing = [arm for arm in ARMS if arm not in arms]
+        if missing:
+            raise EvalError(f"document {doc_id} is missing arms: {missing}")
+        letters = list("ABC")
+        arm_order = list(ARMS)
+        random.Random(f"blind-arms:{seed}:{doc_id}").shuffle(arm_order)
+        mapping = {letter: arm for letter, arm in zip(letters, arm_order)}
+        blind_id = f"blind-{index:04d}"
+        packets.append(
+            {
+                "blind_id": blind_id,
+                "layer": arms[ARMS[0]]["layer"],
+                "direction": arms[ARMS[0]]["direction"],
+                "source": None,
+                "candidates": {
+                    letter: {
+                        "output": str(arms[mapping[letter]].get("final_output") or ""),
+                        "first_pass_output": arms[mapping[letter]].get("first_pass_output"),
+                    }
+                    for letter in letters
+                },
+            }
+        )
+        key["documents"][blind_id] = {
+            "doc_id": doc_id,
+            "mapping": mapping,
+            "failed": {arm: bool(arms[arm].get("failed")) for arm in ARMS},
+            "output_sha256": {arm: sha256_text(str(arms[arm].get("final_output") or "")) for arm in ARMS},
+        }
+    return packets, key
+
+
+def unblind(key: dict[str, Any], blind_id: str, letter: str) -> str:
+    return str(key["documents"][blind_id]["mapping"][letter])
+
+
+def _pair_key(left: str, right: str) -> str:
+    return f"{left}:{right}" if left < right else f"{right}:{left}"
+
+
+def _verdict_value(verdict: str, pair: str) -> int | None:
+    first = pair.split(":", 1)[0]
+    if verdict == "tie":
+        return 0
+    if verdict == first:
+        return 1
+    second = pair.split(":", 1)[1]
+    if verdict == second:
+        return -1
+    return None
+
+
+def merge_judge_verdicts(left: int | None, right: int | None) -> tuple[float | None, str]:
+    """Pre-registered merge of two judges. Returns ``(value, status)``."""
+    if left is None or right is None:
+        return None, "missing_judge"
+    if left == right:
+        return float(left), "agreed"
+    if {left, right} == {1, 0}:
+        return 0.5, "half"
+    if {left, right} == {-1, 0}:
+        return -0.5, "half"
+    return None, "needs_arbitration"
+
+
+def aggregate_judgments(
+    *,
+    key: dict[str, Any],
+    judge_records: Sequence[dict[str, Any]],
+    arbitration_records: Sequence[dict[str, Any]] = (),
+    runs: Sequence[dict[str, Any]] = (),
+    corpus: Sequence[dict[str, Any]] = (),
+    seed: int = DEFAULT_SEED,
+    bootstrap: int = 10_000,
+) -> dict[str, Any]:
+    """Apply the pre-registered rules and return the stratified report."""
+    doc_meta = {str(doc["id"]): doc for doc in corpus}
+    failed: dict[str, dict[str, bool]] = {}
+    for record in runs:
+        failed.setdefault(str(record["doc_id"]), {})[str(record["arm"])] = bool(record.get("failed"))
+
+    judges: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
+    for record in judge_records:
+        blind_id = str(record.get("blind_id"))
+        for pair, verdict in (record.get("verdicts") or {}).items():
+            judge_value = _verdict_value(str(verdict), str(pair))
+            if judge_value is not None:
+                judges[(blind_id, str(pair))][str(record.get("judge_id"))] = judge_value
+
+    arbitrations: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
+    for record in arbitration_records:
+        blind_id, pair = str(record.get("blind_id")), str(record.get("pair"))
+        arb_value = _verdict_value(str(record.get("verdict")), pair)
+        kind = "human" if record.get("arbiter_kind") == "human" else "model"
+        if arb_value is not None:
+            arbitrations[(blind_id, pair)][kind] = arb_value
+
+    counts: Counter[str] = Counter()
+    failure_tally: Counter[str] = Counter()
+    arbitration_tally: Counter[str] = Counter()
+    per_doc: list[dict[str, Any]] = []
+    for blind_id, entry in sorted(key["documents"].items()):
+        doc_id = str(entry["doc_id"])
+        mapping: dict[str, str] = entry["mapping"]
+        letter_of = {arm: letter for letter, arm in mapping.items()}
+        doc_failed = failed.get(doc_id, {})
+        arm_scores: dict[str, list[float]] = defaultdict(list)
+        for first_index, first_arm in enumerate(ARMS):
+            for second_arm in ARMS[first_index + 1 :]:
+                first_letter, second_letter = letter_of[first_arm], letter_of[second_arm]
+                pair = _pair_key(first_letter, second_letter)
+                first_failed, second_failed = doc_failed.get(first_arm, False), doc_failed.get(second_arm, False)
+                merged: float | None
+                if first_failed and second_failed:
+                    value, status = 0.0, "both_failed"
+                    failure_tally[first_arm] += 1
+                    failure_tally[second_arm] += 1
+                elif first_failed:
+                    value, status = -1.0, "single_fail"
+                elif second_failed:
+                    value, status = 1.0, "single_fail"
+                else:
+                    values: list[int | None] = list(judges.get((blind_id, pair), {}).values())
+                    while len(values) < DEFAULT_JUDGES:
+                        values.append(None)
+                    merged, status = merge_judge_verdicts(values[0], values[1])
+                    if status == "needs_arbitration":
+                        arbitration = arbitrations.get((blind_id, pair), {})
+                        if "human" in arbitration:
+                            merged = float(arbitration["human"])
+                            arbitration_tally["human"] += 1
+                        elif "model" in arbitration:
+                            merged = float(arbitration["model"])
+                            arbitration_tally["model"] += 1
+                        else:
+                            merged = 0.0
+                            arbitration_tally["unresolved"] += 1
+                    value = merged if merged is not None else 0.0
+                counts[status] += 1
+                arm_scores[first_arm].append(value)
+                arm_scores[second_arm].append(-value)
+        per_doc.append(
+            {
+                "doc_id": doc_id,
+                "layer": str(doc_meta.get(doc_id, {}).get("layer") or "unknown"),
+                "direction": str(doc_meta.get(doc_id, {}).get("direction") or "unknown"),
+                **{arm: round(sum(arm_scores[arm]) / len(arm_scores[arm]), 6) for arm in ARMS},
+            }
+        )
+
+    def _bootstrap(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        if not rows:
+            return {arm: {"mean": None, "ci95": [None, None]} for arm in ARMS}
+        rng = random.Random(seed)
+        means: dict[str, list[float]] = {arm: [] for arm in ARMS}
+        n = len(rows)
+        for _ in range(bootstrap):
+            sample = [rows[rng.randrange(n)] for _ in range(n)]
+            for arm in ARMS:
+                means[arm].append(sum(float(row[arm]) for row in sample) / n)
+        result = {}
+        for arm in ARMS:
+            values = sorted(means[arm])
+            point = sum(float(row[arm]) for row in rows) / n
+            low = values[int(0.025 * (len(values) - 1))]
+            high = values[int(0.975 * (len(values) - 1))]
+            result[arm] = {"mean": round(point, 4), "ci95": [round(low, 4), round(high, 4)]}
+        return result
+
+    def _table(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "documents": len(rows),
+            "arms": _bootstrap(rows),
+            "failure_rate": {
+                arm: round(sum(1 for row in rows if failed.get(str(row["doc_id"]), {}).get(arm, False)) / len(rows), 4)
+                if rows
+                else None
+                for arm in ARMS
+            },
+        }
+
+    table_names = {
+        "overall": per_doc,
+        "unseen_real": [row for row in per_doc if row["layer"] == "unseen_real"],
+        "official_bilingual": [row for row in per_doc if row["layer"] == "official_bilingual"],
+        "user_memory_closed_loop": [row for row in per_doc if row["layer"] == "user_memory_closed_loop"],
+        "en_to_zh": [row for row in per_doc if row["direction"] == "en->zh"],
+        "zh_to_en": [row for row in per_doc if row["direction"] == "zh->en"],
+    }
+    return {
+        "schema": AGGREGATE_SCHEMA,
+        "seed": seed,
+        "bootstrap_resamples": bootstrap,
+        "preregistered": {
+            "win": 1,
+            "tie": 0,
+            "loss": -1,
+            "single_arm_failure": -1,
+            "both_arms_failed": "0 (tie), counted in each arm's failure rate",
+            "two_judges_agree": "accepted",
+            "one_win_one_tie": "+/-0.5",
+            "one_win_one_loss": "needs_arbitration",
+            "arbitration": "human and model arbiters accounted separately",
+            "document_weight": "equal",
+            "bootstrap": "paired over documents, 95% percentile CI",
+            "major_error_density": "per 1,000 non-empty source scalars",
+        },
+        "pair_status_counts": dict(sorted(counts.items())),
+        "failure_pair_tally": dict(sorted(failure_tally.items())),
+        "arbitration_tally": dict(sorted(arbitration_tally.items())),
+        "tables": {name: _table(rows) for name, rows in table_names.items()},
+        "documents": per_doc,
+    }
+
+
+def aggregate_command(args: argparse.Namespace) -> int:
+    key = read_json(args.key)
+    judges = read_jsonl(args.judges)
+    arbitrations = read_jsonl(args.arbitrations) if args.arbitrations else []
+    runs = read_jsonl(args.runs) if args.runs else []
+    corpus = read_jsonl(args.corpus) if args.corpus else []
+    report = aggregate_judgments(
+        key=key,
+        judge_records=judges,
+        arbitration_records=arbitrations,
+        runs=runs,
+        corpus=corpus,
+        seed=args.seed,
+        bootstrap=args.bootstrap,
+    )
+    if args.objective:
+        objective = read_json(args.objective)
+        report["major_error_density"] = {
+            name: {
+                "major_errors": table["major_errors"],
+                "source_non_empty_scalars": table["source_non_empty_scalars"],
+                "per_1k": table["major_errors_per_1k_source_scalars"],
+            }
+            for name, table in objective.get("by_arm", {}).items()
+        }
+    write_json(args.out, report)
+    return 0
+
+
+def export_blind_command(args: argparse.Namespace) -> int:
+    runs = read_jsonl(args.runs)
+    packets, key = export_blind(runs, seed=args.seed)
+    corpus = {str(doc["id"]): doc for doc in read_jsonl(args.corpus)} if args.corpus else {}
+    for packet in packets:
+        entry = key["documents"][packet["blind_id"]]
+        doc = corpus.get(entry["doc_id"])
+        if doc is not None:
+            packet["source"] = doc["source"]
+    packed = json.dumps(packets, ensure_ascii=False)
+    for arm in ARMS:
+        if re.search(rf'"{re.escape(arm)}"', packed):
+            raise EvalError(f"blind packets leak the arm name {arm!r}")
+    write_jsonl(args.out, packets)
+    write_json(args.key_out, key)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def _add_common_output(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--out", type=Path, required=True, help="output file or directory")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    build = sub.add_parser("build-corpus", help="build and freeze the layered corpus")
+    build.add_argument("--channel-posts", type=Path, default=None)
+    build.add_argument("--channel-db-dir", type=Path, default=None)
+    build.add_argument("--textmaps", type=Path, default=None)
+    build.add_argument("--old-fixture", type=Path, default=None)
+    build.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    build.add_argument("--max-official", type=int, default=96)
+    build.add_argument("--max-long", type=int, default=12)
+    build.add_argument("--max-channel", type=int, default=64)
+    build.add_argument("--out-dir", type=Path, required=True)
+
+    run = sub.add_parser("run", help="run the three arms")
+    run.add_argument("--corpus", type=Path, required=True)
+    run.add_argument("--manifest", type=Path, required=True)
+    run.add_argument("--out-dir", type=Path, required=True)
+    run.add_argument("--dry-run", action="store_true")
+    run.add_argument("--max-requests", type=int, default=DEFAULT_MAX_REQUESTS)
+    run.add_argument("--max-retries", type=int, default=0)
+    run.add_argument("--max-corrective-calls-per-segment", type=int, default=1)
+    run.add_argument("--long-text-input-limit", type=int, default=4096)
+    run.add_argument("--base-url", default="")
+    run.add_argument("--model", default="")
+    run.add_argument("--provider", default="opencode-go-2")
+    run.add_argument("--models-json", type=Path, default=Path.home() / ".pi" / "agent" / "models.json")
+    run.add_argument("--auth-json", type=Path, default=Path.home() / ".pi" / "agent" / "auth.json")
+    run.add_argument("--terms-db", type=Path, default=None)
+    run.add_argument("--knowledge-db", type=Path, default=None)
+    run.add_argument("--terms-sha256", default=None)
+    run.add_argument("--knowledge-sha256", default=None)
+    run.add_argument("--prod-python", default=sys.executable)
+    run.add_argument("--prod-src", type=Path, default=None)
+    run.add_argument("--prod-rev", default="a8588cc5")
+    run.add_argument("--timeout", type=float, default=45.0)
+    run.add_argument("--layers", nargs="*", choices=LAYERS, default=None)
+
+    objective = sub.add_parser("score-objective", help="zero-LLM objective checks")
+    objective.add_argument("--runs", type=Path, required=True)
+    objective.add_argument("--corpus", type=Path, required=True)
+    objective.add_argument("--terms-db", type=Path, default=None)
+    _add_common_output(objective)
+
+    blind = sub.add_parser("export-blind", help="export anonymous A/B/C packets")
+    blind.add_argument("--runs", type=Path, required=True)
+    blind.add_argument("--corpus", type=Path, default=None)
+    blind.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    blind.add_argument("--key-out", type=Path, required=True)
+    _add_common_output(blind)
+
+    aggregate = sub.add_parser("aggregate", help="apply the pre-registered judging rules")
+    aggregate.add_argument("--key", type=Path, required=True)
+    aggregate.add_argument("--judges", type=Path, required=True)
+    aggregate.add_argument("--arbitrations", type=Path, default=None)
+    aggregate.add_argument("--runs", type=Path, default=None)
+    aggregate.add_argument("--corpus", type=Path, default=None)
+    aggregate.add_argument("--objective", type=Path, default=None)
+    aggregate.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    aggregate.add_argument("--bootstrap", type=int, default=10_000)
+    _add_common_output(aggregate)
+
+    worker = sub.add_parser("_arm-worker", help=argparse.SUPPRESS)
+    worker.add_argument("--prod-src", required=True)
+    worker.add_argument("--job", required=True)
+    worker.add_argument("--out", required=True)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "build-corpus":
+            sources = CorpusSources(
+                channel_posts=args.channel_posts,
+                channel_db_dir=args.channel_db_dir,
+                textmaps=args.textmaps,
+                old_fixture=args.old_fixture,
+                seed=args.seed,
+                max_official=args.max_official,
+                max_long=args.max_long,
+                max_channel=args.max_channel,
+            )
+            manifest = build_corpus(sources, args.out_dir)
+            print(json.dumps({"layers": manifest["layers"], "integrity": manifest["integrity"], "manifest_sha256": manifest["manifest_sha256"]}, ensure_ascii=False))
+            return 0
+        if args.command == "run":
+            return run_command(args)
+        if args.command == "score-objective":
+            return score_objective_command(args)
+        if args.command == "export-blind":
+            return export_blind_command(args)
+        if args.command == "aggregate":
+            return aggregate_command(args)
+        if args.command == "_arm-worker":
+            return arm_worker_main(args)
+    except (EvalError, SecretLeakError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    raise AssertionError(f"unhandled command {args.command!r}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
