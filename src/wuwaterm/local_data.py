@@ -713,7 +713,12 @@ def update_revision(
             check_cancelled()
             if not reused_terms:
                 report("building_terms")
-                build_database_atomic(source, terms_db, profile_name=profile.name)
+                build_database_atomic(
+                    source,
+                    terms_db,
+                    profile_name=profile.name,
+                    check_cancelled=check_cancelled,
+                )
             check_cancelled()
             report("building_knowledge")
             build_knowledge_database_atomic(
@@ -721,6 +726,7 @@ def update_revision(
                 knowledge_db,
                 terms_db_path=terms_db,
                 profile_name=profile.name,
+                check_cancelled=check_cancelled,
             )
             check_cancelled()
 

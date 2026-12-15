@@ -228,8 +228,14 @@ def _leave_hot_journal(
 def _install_fake_atomic_builder(
     monkeypatch, *, zh: str = "原子新词", en: str = "Atomic Replacement", commit: str = "atomic-replacement-commit"
 ) -> None:
-    def fake_build_database(_data_dir: str | Path, db_path: str | Path, profile_name: str | None = None) -> int:
-        del profile_name
+    def fake_build_database(
+        _data_dir: str | Path,
+        db_path: str | Path,
+        profile_name: str | None = None,
+        *,
+        check_cancelled: object = None,
+    ) -> int:
+        del profile_name, check_cancelled
         make_terms_db(
             Path(db_path),
             [_item("an-1", zh, en, "atomic_new.json")],
