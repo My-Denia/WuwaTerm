@@ -76,6 +76,17 @@ does not distribute generated game data or generated SQLite databases.
 - Records Core `v0.29.1` and `v0.29.0` with their verified release assets,
   container image digests and CI runs in the product snapshot and docs;
   production remains on `v0.29.0`.
+- A source download interrupted on a single file is retried once for that
+  file instead of failing the whole batch and re-downloading every file on
+  the next run; HTTP, connection, proxy and validation failures are not
+  retried.
+- `deploy/setup.sh` routes the Web install by version: releases up to 0.17.x
+  are `v*` tags in `My-Denia/WuwaTerm-Web`, and 0.18.0 or later are `web-v*`
+  tags in this repository, with both spellings selecting the same release. An
+  explicit tag downloads directly; `latest` reads bounded pages of this
+  repository's releases API and picks the highest stable `web-vX.Y.Z` only
+  when a download happens. `--web-package` and a reused installation make no
+  request. The recorded default pin stays Web `v0.17.0`.
 
 ### Release Preparation
 
