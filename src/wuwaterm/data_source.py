@@ -723,16 +723,27 @@ def fetch_pinned_source_http(
     progress_lock = threading.Lock()
     completed_files = 0
     downloaded_bytes = 0
+    # Highest byte count reported for each file. A retried file restarts its
+    # count from zero, so only growth beyond this mark is added to the total.
+    file_bytes: dict[str, int] = {}
 
-    def _report_progress(*, delta_bytes: int = 0, file_done: bool = False) -> None:
+    def _report_progress(
+        *,
+        rel_path: str | None = None,
+        received: int = 0,
+        file_done: bool = False,
+    ) -> None:
         nonlocal completed_files, downloaded_bytes
         if on_progress is None or stop_event.is_set():
             return
         with progress_lock:
             if stop_event.is_set():
                 return
-            if delta_bytes:
-                downloaded_bytes += delta_bytes
+            if rel_path is not None:
+                previous = file_bytes.get(rel_path, 0)
+                if received > previous:
+                    downloaded_bytes += received - previous
+                    file_bytes[rel_path] = received
             if file_done:
                 completed_files += 1
             on_progress(completed_files, total_files, downloaded_bytes)
@@ -770,25 +781,37 @@ def fetch_pinned_source_http(
                     handle.write(chunk)
                     digest.update(chunk)
                     if chunk_len:
-                        _report_progress(delta_bytes=chunk_len)
+                        _report_progress(rel_path=rel_path, received=received)
                 handle.flush()
             if rel_path.endswith(".json"):
                 _validate_json_source_file(tmp_path, rel_path)
             os.replace(tmp_path, target_file)
-            _report_progress(file_done=True)
         except BaseException:
             tmp_path.unlink(missing_ok=True)
             raise
         return rel_path, digest.hexdigest()
 
-    def _fetch_one(active_client: httpx.Client, rel_path: str) -> tuple[str, str]:
+    def _fetch_once(
+        active_client: httpx.Client,
+        rel_path: str,
+        *,
+        headers: dict[str, str] | None,
+    ) -> str:
+        """One full attempt at one file, always from its fixed URL.
+
+        Returns the digest only after the response context exits normally, so
+        a failure while closing is still a failed attempt.
+        """
         current_url = f"{prefix}/{target_commit}/{rel_path}"
         for hop in range(MAX_HTTP_REDIRECTS + 1):
             if stop_event.is_set():
                 raise DataSourceError("fetch aborted due to earlier failure")
             try:
                 with active_client.stream(
-                    "GET", current_url, follow_redirects=False
+                    "GET",
+                    current_url,
+                    headers=headers,
+                    follow_redirects=False,
                 ) as response:
                     if response.status_code in _REDIRECT_STATUS_CODES:
                         if hop >= MAX_HTTP_REDIRECTS:
@@ -825,7 +848,8 @@ def fetch_pinned_source_http(
                                 reason=SOURCE_FAILURE_DATA_VALIDATION,
                                 resource=rel_path,
                             )
-                    return _stream_to_staging(response, rel_path)
+                    _, digest = _stream_to_staging(response, rel_path)
+                    return digest
             except httpx.TimeoutException as exc:
                 raise DataSourceError(
                     f"HTTP error fetching {rel_path}: {exc}",
@@ -853,6 +877,39 @@ def fetch_pinned_source_http(
             except httpx.HTTPError as exc:
                 raise DataSourceError(f"HTTP error fetching {rel_path}: {exc}") from exc
         raise DataSourceError(f"failed to fetch {rel_path}")
+
+    def _fetch_one(active_client: httpx.Client, rel_path: str) -> tuple[str, str]:
+        attempt = 0
+        while True:
+            try:
+                digest = _fetch_once(
+                    active_client,
+                    rel_path,
+                    # The first attempt keeps the client's compression
+                    # defaults; the retry asks for the bytes uncompressed.
+                    headers=(
+                        None
+                        if attempt == 0
+                        else {"Accept-Encoding": "identity"}
+                    ),
+                )
+            except DataSourceError as exc:
+                if attempt > 0 or exc.reason not in (
+                    SOURCE_FAILURE_TIMEOUT,
+                    SOURCE_FAILURE_TRANSFER,
+                ):
+                    raise
+                attempt += 1
+                # A no-increment report delivers cancellation to the managed
+                # callback before another attempt starts.
+                _report_progress()
+                if stop_event.is_set():
+                    raise DataSourceError(
+                        "fetch aborted due to earlier failure"
+                    ) from exc
+                continue
+            _report_progress(file_done=True)
+            return rel_path, digest
 
     try:
         own_client = client is None
