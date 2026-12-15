@@ -809,18 +809,19 @@ _LULLABY_KINSHIP = (
     r"grandma|grandfather|grandpa|sister|brother|son|daughter|child)"
 )
 # "singing a lullaby", "hum mama’s lullaby": one song verb touching the noun,
-# with at most one article, possessive or genitive in between.
+# optionally with a recipient and a determiner.
 _LULLABY_SUNG_LEFT_RE = re.compile(
     rf"\b{_LULLABY_SING_OR_HUM}\s+"
+    r"(?:(?:me|you|him|her|us|them)\s+)?"
     rf"(?:(?:a|an|the|my|your|his|her|its|our|their|this|that|some|any)"
     rf"|[^\W_]+['\u2019]s)?\s*$",
     re.IGNORECASE,
 )
 # "the lullaby her mother used to sing": a kinship subject and its sing/hum
-# predicate, a few words apart at most.
+# predicate. An intervening verb may describe equipment instead.
 _LULLABY_SUNG_RIGHT_RE = re.compile(
     rf"^\s*(?:(?:my|your|his|her|its|our|their|the)\s+)?{_LULLABY_KINSHIP}"
-    rf"(?:\s+[^\W_]+){{0,3}}\s+{_LULLABY_SING_OR_HUM}\b",
+    rf"\s+(?:used\s+to\s+)?{_LULLABY_SING_OR_HUM}\b",
     re.IGNORECASE,
 )
 

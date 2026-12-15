@@ -353,6 +353,7 @@ def _lullaby_pairs(prepared: PreparedTerms) -> set[tuple[str, str]]:
     "text",
     (
         "Jinhsi was singing a lullaby.",
+        "Jinhsi sang her a lullaby.",
         "Jinhsi heard the lullaby her mother used to sing.",
         "Jinhsi hummed mama’s lullaby.",
     ),
@@ -373,6 +374,7 @@ def test_singing_or_humming_lullaby_withholds_only_the_requiem_pair(text: str):
         "Jinhsi said one word: lullaby.",
         "Jinhsi knows this lullaby.",
         "Jinhsi equipped the lullaby.",
+        "Jinhsi equipped the lullaby her mother upgraded while humming.",
         # A song verb in the previous paragraph is not this occurrence's
         # grammar: the lookaround stays inside its own paragraph.
         "Jinhsi sang\n\nlullaby, Jinhsi noted.",
@@ -394,20 +396,13 @@ def test_lullaby_skip_is_per_occurrence_in_one_sentence():
     text = "Jinhsi equipped the lullaby, then sang a lullaby."
     prepared = _prepare(text, LULLABY_TERMS)
 
-    requiem = [
-        reference
-        for reference in prepared.references
-        if (reference.zh, reference.en) == ("安魂", "Lullaby")
-    ]
-    assert len(requiem) == 1
-    assert requiem[0].occurrences[0].start == text.index("lullaby")
-    assert [text[occ.start : occ.end] for occ in requiem[0].occurrences] == [
-        "lullaby"
-    ]
-    assert [
-        prepared.locked_text[occ.model_start : occ.model_end]
-        for occ in requiem[0].occurrences
-    ] == ["lullaby"]
+    partition = partition_references(prepared.locked_text, prepared.references)
+    assert all(ref.en != "Lullaby" for ref in partition.global_refs)
+    (ref,) = [r for r in partition.scoped_refs if (r.zh, r.en) == ("安魂", "Lullaby")]
+    (occ,) = ref.occurrences
+    assert occ.start == text.index("lullaby")
+    assert occ.model_start == prepared.locked_text.index("lullaby")
+    assert prepared.locked_text[occ.model_start : occ.model_end] == "lullaby"
 
 
 def test_a_second_lullaby_meaning_keeps_its_reference():
@@ -438,21 +433,3 @@ def test_singing_context_reads_across_protected_segments():
     )
 
     assert _lullaby_pairs(prepared) == set()
-
-
-def test_requiem_reference_is_scoped_to_the_remaining_occurrence():
-    text = "Jinhsi equipped the lullaby, then sang a lullaby."
-    prepared = _prepare(text, LULLABY_TERMS)
-    partition = partition_references(prepared.locked_text, prepared.references)
-
-    assert all(reference.en != "Lullaby" for reference in partition.global_refs)
-    scoped = [
-        reference
-        for reference in partition.scoped_refs
-        if (reference.zh, reference.en) == ("安魂", "Lullaby")
-    ]
-    assert len(scoped) == 1
-    assert [
-        prepared.locked_text[occ.model_start : occ.model_end]
-        for occ in scoped[0].occurrences
-    ] == ["lullaby"]
