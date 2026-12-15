@@ -1816,6 +1816,14 @@ def _translate_opt(translator, text, context, *, to_chinese=False):
     return asyncio.run(run())
 
 
+@pytest.mark.parametrize("gap", ["\r\r", "\r\n\r\n", "\r\n\u2028", "\u2029\n"])
+def test_regroup_uses_line_boundaries_without_rewriting_model_source(monkeypatch, sample_db, gap):
+    source = f"甲。{gap}乙。"
+    translator, sent = _paragraph_model(monkeypatch, sample_db, lambda _text: "A.\nB.")
+    assert _translate_opt(translator, source, _empty_context()) == "A.\n\nB."
+    assert sent == [source]
+
+
 def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db):
     from wuwaterm.application import TranslationContext
 
@@ -1836,7 +1844,8 @@ def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db)
             "<b>今汐</b>说声骸很强\n第二行文字。\n第三行文字。",
             "<b>Jinhsi</b>说Echo很强\n第二行文字。\n第三行文字。",
         ),
-        # A protected source is not normalized: its consecutive blank lines
+        ("甲。\r\n\r\n乙。\n丙。", "甲。\n\n乙。\n丙。"),
+        # A protected source keeps its consecutive blank lines
         # between paragraphs survive regrouping instead of collapsing to one.
         (
             "第一段\n\n\n　　第二段第一行\n第二段第二行",
@@ -2002,6 +2011,7 @@ def test_a_dropped_paragraph_is_repaired_by_one_retry_that_names_the_count(monke
     ("source", "context", "script", "expected_out", "expected_posts"),
     [
         (SMALL_SOURCE, _empty_context(), [REPAIRED_ANSWER], REPAIRED_ANSWER, 1),
+        ("Ｔitle.\r\rFirst.\r\nSecond.", _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, None, [MERGED_ANSWER], MERGED_ANSWER, 1),
         ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 1),
@@ -2015,6 +2025,7 @@ def test_paragraph_repair_trigger_and_fallback_outcomes(monkeypatch, sample_db, 
     translator, posts = _thinking_llm(monkeypatch, sample_db, script)
     assert _translate_opt(translator, source, context, to_chinese=True) == expected_out
     assert len(posts) == expected_posts
+    assert all(post["user"] == source for post in posts)
 
 
 @pytest.mark.parametrize(

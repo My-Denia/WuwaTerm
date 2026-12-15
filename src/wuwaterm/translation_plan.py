@@ -20,7 +20,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
@@ -63,6 +63,7 @@ from .provider_capabilities import (
     redact_provider_profile_name,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
 )
+from .normalize import layout_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
@@ -1106,11 +1107,12 @@ def extract_reasoning_complexity_signals(
 ) -> ReasoningComplexitySignals:
     """Compute bounded semantic complexity signals for ``auto`` reasoning routing."""
     direction: Direction = "en->zh" if to_chinese else "zh->en"
-    para_counts = paragraph_line_counts(prepared_text)
+    layout = layout_text(prepared_text)
+    para_counts = paragraph_line_counts(layout)
     paragraph_count = len(para_counts)
     paragraphs = [
         chunk.strip()
-        for chunk in _PARAGRAPH_SPLIT_RE.split(prepared_text)
+        for chunk in _PARAGRAPH_SPLIT_RE.split(layout)
         if chunk.strip()
     ]
     max_paragraph_chars = max((len(chunk) for chunk in paragraphs), default=0)

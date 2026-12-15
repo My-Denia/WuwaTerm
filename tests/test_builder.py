@@ -894,7 +894,7 @@ def test_derived_name_rows_reach_the_zh_en_model_as_references(monkeypatch, name
     assert asyncio.run(translator.translate_async(game_text)) == "translated"
 
     system, user = (message["content"] for message in bodies[-1]["messages"])
-    assert user == translator.prepare_text(game_text)
+    assert user == game_text
     for reference in (
         "泊金港 = Gold's Landing",
         "教学楼 = Academia Hall",

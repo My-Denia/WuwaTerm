@@ -63,7 +63,7 @@ from .lookup import (
     preferred_exact_entry,
 )
 from .models import TermEntry
-from .normalize import normalize_prose_text, normalize_text
+from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import ProtectedText, ProtectedTextIntegrityError
 from .review import ReviewRequestError, review_pair as _review_pair
 from .semantic_review_contract import PRECEDENT_WORDING
@@ -1214,9 +1214,13 @@ class SentenceTranslator:
         structure is restored, so lock placeholder length never enters the
         line shares.
         """
-        regrouped = _regroup_lines_into_source_paragraphs(source, answer)
-        if regrouped != answer:
-            request_trace.note_paragraph_regroup()
+        # Compare and slice in one coordinate system. Keep the model's own
+        # line endings if the paragraph layout needs no change.
+        answer_layout = layout_text(answer)
+        regrouped = _regroup_lines_into_source_paragraphs(layout_text(source), answer_layout)
+        if regrouped == answer_layout:
+            return answer
+        request_trace.note_paragraph_regroup()
         return regrouped
 
     @staticmethod
@@ -1576,6 +1580,10 @@ class SentenceTranslator:
         repair prompt needs to act on it; two defects of one rule are two
         entries, so a repair that fixes one of them is a strict decrease.
         """
+        # These checks consume counts and surface text only. Neither their
+        # offsets nor their LF view enter the corrective model request.
+        source = layout_text(source)
+        target = layout_text(target)
         defects = _structure_defects(
             check_segment_structure(source, target).findings
         )
@@ -1971,11 +1979,11 @@ class SentenceTranslator:
         caller reaches it only when the first attempt answered and no timeout
         fallback was spent (see ``translate_async``).
         """
-        source_layout = _paragraph_line_counts(prepared)
+        source_layout = _paragraph_line_counts(layout_text(prepared))
 
         def _paragraph_count_mismatched() -> bool:
             return len(source_layout) >= 2 and len(
-                _paragraph_line_counts(regrouped)
+                _paragraph_line_counts(layout_text(regrouped))
             ) != len(source_layout)
 
         def _paragraph_constraint() -> str:
@@ -2003,7 +2011,7 @@ class SentenceTranslator:
         if restored is None:
             return None
         retry_regrouped = self._regroup_answer(prepared, restored)
-        if len(_paragraph_line_counts(retry_regrouped)) != len(source_layout):
+        if len(_paragraph_line_counts(layout_text(retry_regrouped))) != len(source_layout):
             request_trace.note_paragraph_repair(succeeded=False)
             return None
         request_trace.note_paragraph_repair(succeeded=True)

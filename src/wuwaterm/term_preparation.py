@@ -21,6 +21,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
+from .normalize import LINE_BREAK_RE, LINE_BREAKS
 from .protected_text import ProtectedText
 from .single_char_context import (
     ContextEntity,
@@ -63,9 +64,6 @@ _SCOPED_REASONS = frozenset(
         "local_skill_action",
     }
 )
-# Match str.splitlines(), including a CRLF pair as one line ending.
-_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
-_LINE_BREAK_RE = re.compile(r"\r\n|[" + _LINE_BREAKS + "]")
 _OPAQUE_PLACEHOLDER_RE = re.compile(r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__")
 # One inline markup tag or template field on a single line. A snippet that
 # starts or ends inside one is not context, it is half a token.
@@ -527,8 +525,8 @@ def _local_context_snippet(
     so every scoped reference remains one line.
     """
     if window_bounds is None:
-        line_start = max(text.rfind(ch, 0, start) for ch in _LINE_BREAKS) + 1
-        following = _LINE_BREAK_RE.search(text, end)
+        line_start = max(text.rfind(ch, 0, start) for ch in LINE_BREAKS) + 1
+        following = LINE_BREAK_RE.search(text, end)
         line_end = following.start() if following else len(text)
     else:
         line_start, line_end = window_bounds
@@ -550,8 +548,8 @@ def _local_context_snippet(
     hi = _snap_out_of_markup(
         text, hi, forward=True, lower_bound=left_bound, upper_bound=right_bound
     )
-    left = _LINE_BREAK_RE.sub(" ", text[lo:start])
-    right = _LINE_BREAK_RE.sub(" ", text[end:hi])
+    left = LINE_BREAK_RE.sub(" ", text[lo:start])
+    right = LINE_BREAK_RE.sub(" ", text[end:hi])
     return f"{left}「{text[start:end]}」{right}".strip()
 
 
@@ -737,7 +735,7 @@ def _paragraph_spans(
     offset = 0
     new_paragraph = True
     for line in text.splitlines(keepends=True):
-        end = offset + len(line.rstrip(_LINE_BREAKS))
+        end = offset + len(line.rstrip(LINE_BREAKS))
         if line.isspace():
             new_paragraph = True
         else:
@@ -1614,10 +1612,10 @@ class _MatchView:
         self.original[0] = self.normalized[0] = 0
         while start < len(source):
             end = start + 1
-            space = source[start].isspace() and source[start] not in _LINE_BREAKS
+            space = source[start].isspace() and source[start] not in LINE_BREAKS
             while end < len(source) and not (cuts and end in cuts):
                 if space:
-                    if not source[end].isspace() or source[end] in _LINE_BREAKS:
+                    if not source[end].isspace() or source[end] in LINE_BREAKS:
                         break
                 elif not unicodedata.combining(source[end]):
                     break
