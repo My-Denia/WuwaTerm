@@ -1385,6 +1385,22 @@ def test_plural_suffix_consumed_into_span_en_zh(monkeypatch, plural_db, text, fo
     assert forbidden_fragment not in seen["locked_text"] and result == expected
 
 
+def test_soft_terms_keep_inflected_occurrences_across_markup(plural_db):
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=True)
+    protected = _protected_from_markup("An Echo and <b>Echoes'</b> effects.")
+    locked = translator._lock_protected_terms_with_references(
+        protected, to_chinese=True, allow_plural_inflection=True
+    )
+    assert locked.locked_text == protected.for_model()
+    assert not locked.locks
+    reference, = locked.references
+    assert reference.as_tuple() == ("Echo", "声骸", "Echo", "core_term")
+    assert [occ.matched_text for occ in reference.occurrences] == ["Echo", "Echoes"]
+    for occ in reference.occurrences:
+        assert protected.visible_segments[occ.segment_index][occ.start:occ.end] == occ.matched_text
+        assert locked.locked_text[occ.model_start:occ.model_end] == occ.matched_text
+
+
 def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
     _identity_llm(monkeypatch)
     translator = SentenceTranslator(plural_db)

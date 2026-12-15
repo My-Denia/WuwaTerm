@@ -84,7 +84,6 @@ from .term_matching import (
 )
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
-    PreparedTerms,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
     new_placeholder_prefix,
@@ -146,7 +145,6 @@ from .translation_plan import (
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
     coerce_term_reference as _coerce_term_reference,
-    demote_soft_reference_locks,
     normalize_soft_reference_categories,
     official_source_surfaces,
     redact_effective_effort,
@@ -1118,6 +1116,8 @@ class SentenceTranslator:
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
+            en_zh_soft_all=self._en_zh_soft_all,
+            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1144,9 +1144,7 @@ class SentenceTranslator:
                 bundle.soft_casing_index if to_chinese else None
             ),
         )
-        return self._finalize_locked_sentence(
-            prepared, bundle.source_categories, to_chinese=to_chinese
-        )
+        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     def _lock_protected_terms(
         self,
@@ -1187,6 +1185,8 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
+            en_zh_soft_all=self._en_zh_soft_all,
+            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1203,33 +1203,6 @@ class SentenceTranslator:
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        return self._finalize_locked_sentence(
-            prepared, bundle.source_categories, to_chinese=to_chinese
-        )
-
-    def _finalize_locked_sentence(
-        self,
-        prepared: PreparedTerms,
-        source_categories: Mapping[str, str],
-        *,
-        to_chinese: bool | None,
-    ) -> LockedSentence:
-        soft_categories = self._en_zh_soft_reference_categories
-        if (
-            to_chinese is True
-            and (self._en_zh_soft_all or soft_categories)
-            and prepared.locks
-        ):
-            locked_text, locks, references, _ambiguous = demote_soft_reference_locks(
-                prepared.locked_text,
-                prepared.locks,
-                prepared.references,
-                source_categories=source_categories,
-                soft_reference_categories=soft_categories,
-                soft_all=self._en_zh_soft_all,
-                ambiguous=prepared.ambiguous,
-            )
-            return LockedSentence(locked_text, locks, references)
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     @staticmethod
