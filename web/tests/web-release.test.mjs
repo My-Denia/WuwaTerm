@@ -56,7 +56,7 @@ function workbenchTree(workbench, document = WORKBENCH) {
   mkdirSync(join(workbench, 'wasm'), { recursive: true });
   writeFileSync(join(workbench, 'index.html'), '<html></html>\n');
   writeFileSync(join(workbench, 'workbench.json'), `${JSON.stringify(document, null, 2)}\n`);
-  writeFileSync(join(workbench, 'wasm', 'wuwaterm_text_kernel_wasm.wasm'), 'wasm\n');
+  writeFileSync(join(workbench, 'wasm', 'wuwaterm_text_kernel_wasm.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
 }
 
 function workspace(t, options = {}) {

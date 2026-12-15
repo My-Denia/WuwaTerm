@@ -94,8 +94,8 @@ _PROCESS_LOCKS: dict[str, threading.Lock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 
 
-def _process_lock(data_dir: Path) -> threading.Lock:
-    key = os.path.normcase(os.path.realpath(data_dir))
+def _process_lock(key_path: Path) -> threading.Lock:
+    key = os.path.normcase(os.path.realpath(key_path))
     with _PROCESS_LOCKS_GUARD:
         lock = _PROCESS_LOCKS.get(key)
         if lock is None:
@@ -105,7 +105,7 @@ def _process_lock(data_dir: Path) -> threading.Lock:
 
 
 @contextlib.contextmanager
-def _file_lock(data_dir: Path):
+def _file_lock(data_dir: Path, *, lock_name: str = LOCK_FILE_NAME):
     """Hold the one cross-process writer lock for ``data_dir``, or raise busy.
 
     ``flock`` on POSIX and ``msvcrt.locking`` on Windows bind the lock to an
@@ -120,7 +120,7 @@ def _file_lock(data_dir: Path):
     directory = Path(os.path.realpath(data_dir))
     directory.mkdir(parents=True, exist_ok=True)
     handle = os.fdopen(
-        os.open(directory / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600),
+        os.open(directory / lock_name, os.O_RDWR | os.O_CREAT, 0o600),
         "r+b",
         buffering=0,
     )
@@ -168,6 +168,45 @@ def _file_lock(data_dir: Path):
             pass
         finally:
             handle.close()
+
+
+@contextlib.contextmanager
+def writer_lock(directory: str | Path, *, lock_name: str = LOCK_FILE_NAME):
+    """Hold one in-process and cross-process writer slot in ``directory``.
+
+    This is the same slot :meth:`LocalDataLayout.write_session` takes, exposed
+    for another local state directory (the installed Web workbench store) so
+    two writers of one directory cannot run at once. The directory is created
+    when missing, and both locks are resolved now, not when a caller built its
+    path object. Raises :class:`LocalDataBusyError` when another writer holds
+    it; the OS releases the file lock on process exit, including a crash.
+    """
+    path = Path(directory)
+    lock = _process_lock(path / lock_name)
+    if not lock.acquire(blocking=False):
+        raise LocalDataBusyError("another local data write is in progress")
+    try:
+        with _file_lock(path, lock_name=lock_name):
+            yield
+    finally:
+        lock.release()
+
+
+def user_data_root() -> Path:
+    """The per-user WuwaTerm data root, independent of the working directory.
+
+    Windows keeps machine-local state under ``%LOCALAPPDATA%\\WuwaTerm``;
+    POSIX follows XDG under ``${XDG_DATA_HOME:-~/.local/share}/wuwaterm``.
+    Core's dictionary lives in ``core-data`` below it and installed Web
+    workbench builds live beside that, so both survive a new bundle.
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(
+            Path.home() / "AppData" / "Local"
+        )
+        return Path(base) / "WuwaTerm"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "wuwaterm"
 
 
 def _lock_contention(exc: OSError) -> bool:
@@ -290,14 +329,8 @@ class LocalDataLayout:
         crash); the context manager releases it on normal exit and on any
         exception.
         """
-        lock = _process_lock(self.data_dir)
-        if not lock.acquire(blocking=False):
-            raise LocalDataBusyError("another local data write is in progress")
-        try:
-            with _file_lock(self.data_dir):
-                yield self
-        finally:
-            lock.release()
+        with writer_lock(self.data_dir):
+            yield self
 
     # -- The active pointer ------------------------------------------------
 
@@ -357,7 +390,6 @@ class LocalDataLayout:
         if terms and not self.terms_db_path(revision).is_file():
             raise LocalDataError("the revision has no terms database to publish")
         effective_knowledge = bool(terms and knowledge)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {
             "format": ACTIVE_FORMAT_VERSION,
             "revision": revision,
@@ -367,24 +399,7 @@ class LocalDataLayout:
         }
         if pinned_commit:
             payload["pinned_commit"] = pinned_commit
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=f".{ACTIVE_FILE_NAME}.", dir=self.data_dir
-        )
-        try:
-            try:
-                handle = os.fdopen(descriptor, "w", encoding="utf-8")
-            except BaseException:
-                os.close(descriptor)
-                raise
-            with handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
-                handle.flush()
-                os.fsync(handle.fileno())
-            self._replace_active(temporary, cancel_event)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
-            raise
+        atomic_write_json(self.active_path, payload, cancel_event=cancel_event)
         return ActiveRevision(
             revision=revision,
             terms=bool(terms),
@@ -392,22 +407,6 @@ class LocalDataLayout:
             source_game_version=source_game_version,
             pinned_commit=pinned_commit,
         )
-
-    def _replace_active(
-        self, temporary: str, cancel_event: threading.Event | None
-    ) -> None:
-        delay = _ACTIVE_REPLACE_BACKOFF_SECONDS
-        for attempt in range(_ACTIVE_REPLACE_ATTEMPTS):
-            if cancel_event is not None and cancel_event.is_set():
-                raise UpdateCancelled("update cancelled before publishing")
-            try:
-                os.replace(temporary, self.active_path)
-                return
-            except PermissionError:
-                if attempt == _ACTIVE_REPLACE_ATTEMPTS - 1:
-                    raise
-            time.sleep(delay)
-            delay *= 2
 
     # -- Cleanup -----------------------------------------------------------
 
@@ -472,6 +471,59 @@ class LocalDataLayout:
                 continue
             deleted.append(entry.name)
         return deleted
+
+
+def atomic_write_json(
+    path: str | Path,
+    payload: Mapping[str, Any],
+    *,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Write one JSON document so a reader sees the old file or the new one.
+
+    A same-directory temporary file is written, flushed and fsynced, then
+    replaced onto ``path``. On Windows a reader holding the target open for an
+    instant can make the replace fail with ``PermissionError``; the short
+    bounded retry below is the one the active pointer has always used. Any
+    failure leaves the previous file in place and removes the temporary file.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{target.name}.", dir=target.parent
+    )
+    try:
+        try:
+            handle = os.fdopen(descriptor, "w", encoding="utf-8")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_file(Path(temporary), target, cancel_event)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def _replace_file(
+    temporary: Path, target: Path, cancel_event: threading.Event | None
+) -> None:
+    delay = _ACTIVE_REPLACE_BACKOFF_SECONDS
+    for attempt in range(_ACTIVE_REPLACE_ATTEMPTS):
+        if cancel_event is not None and cancel_event.is_set():
+            raise UpdateCancelled("update cancelled before publishing")
+        try:
+            os.replace(temporary, target)
+            return
+        except PermissionError:
+            if attempt == _ACTIVE_REPLACE_ATTEMPTS - 1:
+                raise
+        time.sleep(delay)
+        delay *= 2
 
 
 def read_terms_metadata(terms_db: str | Path) -> dict[str, str]:
