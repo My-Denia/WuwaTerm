@@ -100,11 +100,10 @@ export async function pages(path) {
   }
 }
 
-export async function existingRelease(tag, name, body, assets) {
-  const releases = (await pages('/releases')).filter(release => release.tag_name === tag);
-  check(releases.length <= 1, 'More than one release uses this tag');
-  if (!releases.length) return null;
-  const release = releases[0];
+// The metadata and asset checks every read-back path shares, whether the
+// release was found by listing the tag or addressed by the id its creation
+// response returned.
+async function releaseWithAssets(release, tag, name, body, assets) {
   check(release.name === name && release.body === body && release.prerelease === isPrerelease(tag),
     'Existing release metadata conflicts with these candidates');
   const remoteAssets = await pages(`/releases/${release.id}/assets`);
@@ -114,4 +113,20 @@ export async function existingRelease(tag, name, body, assets) {
     downloaded.push({ ...asset, bytes: await request(`${apiRoot}/releases/assets/${asset.id}`, { accept: 'application/octet-stream', binary: true }) });
   }
   return { release, missing: missingAssets(assets, downloaded, release.draft) };
+}
+
+export async function existingRelease(tag, name, body, assets) {
+  const releases = (await pages('/releases')).filter(release => release.tag_name === tag);
+  check(releases.length <= 1, 'More than one release uses this tag');
+  if (!releases.length) return null;
+  return releaseWithAssets(releases[0], tag, name, body, assets);
+}
+
+// Read one release by id instead of by tag list. A list read right after a
+// draft is created can lag the creation and return no release for the tag;
+// the id from the creation response does not depend on that list.
+export async function existingReleaseById(id, tag, name, body, assets) {
+  const release = await request(`${apiRoot}/releases/${id}`);
+  check(release?.id === id && release?.tag_name === tag, 'Existing release does not use this tag');
+  return releaseWithAssets(release, tag, name, body, assets);
 }

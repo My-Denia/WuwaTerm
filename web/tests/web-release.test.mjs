@@ -4,14 +4,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 const REPO = 'My-Denia/WuwaTerm';
 process.env.GITHUB_REPOSITORY = REPO;
-const { assemble, verify } = await import('../scripts/web-release.mjs');
+const { assemble, stage, verify } = await import('../scripts/web-release.mjs');
 const { isPrerelease } = await import('../scripts/publish-selfhost-release.mjs');
 
 const SOURCE = 'a'.repeat(40);
@@ -256,5 +256,101 @@ test('verify refuses a workbench size or stamp that differs from the archive', t
     sums.push(`${digest(readFileSync(manifestPath))}  web-release-manifest.json`);
     writeFileSync(join(space.output, 'SHA256SUMS'), `${sums.join('\n')}\n`);
     assert.throws(() => verify({ release: space.output, releaseTag: RELEASE, repo: REPO }), expected, field);
+  }
+});
+
+// A no-network stand-in for the GitHub release endpoints stage uses. The
+// release list can lag behind creation: lagFirstListAfterCreate hides the
+// new draft from the first list read after the POST, as happened in run
+// 49624061826 attempt 1, where the draft existed but the list returned []
+// and stage reported that it was not created.
+const ORIGINAL_FETCH = globalThis.fetch;
+
+function mockGitHub(t, { lagFirstListAfterCreate = false, createdOverrides = {} } = {}) {
+  const state = { posts: 0, uploads: [], release: null, assets: [], listsAfterCreate: 0 };
+  const json = (value, status = 200) => ({
+    ok: status >= 200 && status < 300, status,
+    json: async () => value, arrayBuffer: async () => new ArrayBuffer(0),
+  });
+  const binary = bytes => {
+    const copy = Uint8Array.from(bytes);
+    return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => copy.buffer };
+  };
+  t.after(() => { globalThis.fetch = ORIGINAL_FETCH; });
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input);
+    const path = url.pathname;
+    const method = init.method || 'GET';
+    if (method === 'POST' && path === `/repos/${REPO}/releases`) {
+      state.posts += 1;
+      const body = JSON.parse(init.body);
+      state.release = {
+        id: 4242, tag_name: body.tag_name, name: body.name, body: body.body,
+        draft: body.draft, prerelease: body.prerelease, ...createdOverrides,
+      };
+      return json(state.release, 201);
+    }
+    if (method === 'POST' && /\/releases\/\d+\/assets$/u.test(path)) {
+      const asset = {
+        id: 9000 + state.uploads.length + 1, name: url.searchParams.get('name'),
+        state: 'uploaded', bytes: Buffer.from(init.body),
+      };
+      state.assets.push(asset);
+      state.uploads.push({ url: String(input), name: asset.name });
+      return json({ id: asset.id, name: asset.name, state: asset.state }, 201);
+    }
+    if (method === 'GET' && path === `/repos/${REPO}/releases`) {
+      if (state.release && lagFirstListAfterCreate) {
+        state.listsAfterCreate += 1;
+        if (state.listsAfterCreate === 1) return json([]);
+      }
+      return json(state.release ? [state.release] : []);
+    }
+    const download = path.match(/\/releases\/assets\/(\d+)$/u);
+    if (method === 'GET' && download) {
+      const asset = state.assets.find(stored => stored.id === Number(download[1]));
+      return asset ? binary(asset.bytes) : json({ message: 'Not Found' }, 404);
+    }
+    if (method === 'GET' && /\/releases\/\d+\/assets$/u.test(path)) {
+      return json(state.assets.map(asset => ({ id: asset.id, name: asset.name, state: asset.state })));
+    }
+    const single = path.match(/\/releases\/(\d+)$/u);
+    if (method === 'GET' && single) {
+      return state.release && state.release.id === Number(single[1])
+        ? json(state.release) : json({ message: 'Not Found' }, 404);
+    }
+    throw new Error(`unexpected mock fetch: ${method} ${path}`);
+  };
+  return state;
+}
+
+test('stage uses the created draft id when the release list lags behind creation and refuses a wrong created target', async t => {
+  const space = workspace(t);
+  assemble(options(space));
+
+  // The draft POST succeeds but the first list read after it is still empty.
+  // Stage must verify and fill that draft by the POST response id, with
+  // exactly one create POST, instead of reporting a failed creation.
+  const lagging = mockGitHub(t, { lagFirstListAfterCreate: true });
+  const release = await stage({ releaseDir: space.output, tag: RELEASE, source: SOURCE, repo: REPO });
+  assert.equal(release.id, 4242);
+  assert.equal(release.draft, true);
+  assert.equal(lagging.posts, 1);
+  assert.deepEqual(
+    lagging.assets.map(asset => asset.name).sort(),
+    readdirSync(space.output).sort(),
+  );
+  assert.ok(lagging.uploads.every(upload => upload.url.includes('/releases/4242/assets?name=')));
+
+  // A create response naming a published release, or another tag, is not
+  // the draft stage asked for: nothing may be uploaded to it.
+  for (const createdOverrides of [{ draft: false }, { tag_name: 'web-v0.17.0' }]) {
+    const wrong = mockGitHub(t, { createdOverrides });
+    await assert.rejects(
+      stage({ releaseDir: space.output, tag: RELEASE, source: SOURCE, repo: REPO }),
+      /created draft release did not verify/,
+    );
+    assert.equal(wrong.posts, 1);
+    assert.equal(wrong.uploads.length, 0);
   }
 });
