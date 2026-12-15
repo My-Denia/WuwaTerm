@@ -62,6 +62,7 @@ export function LocalWorkspace() {
   const [busy, setBusy] = useState(false);
   const [cancel, setCancel] = useState<'sending' | 'accepted' | 'declined' | 'failed'>();
   const [action, setAction] = useState<'failed' | 'saved' | 'cleared'>();
+  const [formReset, setFormReset] = useState(0);
   const [opened, setOpened] = useState(false);
   const current = useRef<string>('');
   const ended = useRef(false);
@@ -198,6 +199,7 @@ export function LocalWorkspace() {
         setCancel(cancelled ? 'accepted' : 'declined');
       } else {
         setAction(result);
+        if (result === 'cleared') setFormReset(count => count + 1);
         if (result === 'saved' || result === 'cleared') {
           actionTimer.current = window.setTimeout(() => {
             actionTimer.current = null;
@@ -234,6 +236,7 @@ export function LocalWorkspace() {
       <div className="local-command-body">
         <span className="local-command-label">{item.label}</span>
         <code className="local-command-code">{item.command}</code>
+        {item.hint && <span className="local-command-hint">{item.hint}</span>}
       </div>
       <button
         type="button"
@@ -285,7 +288,7 @@ export function LocalWorkspace() {
       {!expired && status && llm && <details hidden={failures > 0}>
         <summary>{t('本次模型', 'Session model')} · {llm.configured ? llm.model : t('未配置', 'Not configured')}</summary>
         <p>{t('设置仅保留到本地服务退出。使用模型时会将相关文本发送到指定服务，可能产生费用。保存不会试调。', 'Settings last until Core exits. Model requests send text to this provider and may incur charges. Saving makes no test call.')}</p>
-        <form key={JSON.stringify([llm.base_url, llm.model, llm.api_key_configured, action === 'cleared'])}
+        <form key={JSON.stringify([llm.base_url, llm.model, llm.api_key_configured, formReset])}
           onInput={event => (event.currentTarget.elements.namedItem('api_key') as HTMLInputElement).setCustomValidity('')} autoComplete="off" onSubmit={event => {
           event.preventDefault();
           const form = event.currentTarget;

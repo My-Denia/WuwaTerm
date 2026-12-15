@@ -113,6 +113,12 @@ try {
   await expect(page.getByRole('button', { name: '翻译整句', exact: true })).toBeInViewport({ ratio: 1 });
   await page.locator('.local-core summary').click();
   await page.getByRole('button', { name: '清空设置' }).click();
+  const clearedNotice = page.locator('.local-core details [role=status]');
+  await expect(clearedNotice).toHaveText('模型设置已清空。');
+  const modelInput = page.locator('.local-core input[name="model"]');
+  await modelInput.fill('next-model');
+  await expect(clearedNotice).toHaveCount(0, { timeout: 6000 });
+  await expect(modelInput).toHaveValue('next-model');
   await expect(page.locator('.runtime-status')).toContainText('3.2');
   await expect.poll(() => calls.filter(path => path === '/v1/dictionary').length).toBe(2);
   assert.equal(calls.filter(path => path === '/v1/capabilities').length, 2);

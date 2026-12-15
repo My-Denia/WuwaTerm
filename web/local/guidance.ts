@@ -13,6 +13,7 @@ export type WorkbenchCommand = {
   id: 'check' | 'update' | 'start' | 'status' | 'restore';
   label: string;
   command: string;
+  hint?: string;
 };
 
 const FAILURE_GUIDANCE = {
@@ -109,9 +110,9 @@ export function workbenchSummaryText(info: WorkbenchInfo, lang: LocalLang): stri
 export function workbenchOverrideNotice(info: WorkbenchInfo, lang: LocalLang): string | null {
   if (info.source !== '--web-dir') return null;
   if (lang === 'zh') {
-    return `当前以 --web-dir 启动${info.version ? '' : '（无版本号）'}，始终优先于内置与已安装版本；CLI 更新或切换后，重启需去掉 --web-dir。`;
+    return `当前以 --web-dir 启动${info.version ? '' : '（无版本号）'}，始终优先于内置与已安装版本；CLI 更新或切换后，重启时仅去掉 --web-dir，保留其他启动参数（如自定义 --data-dir）。`;
   }
-  return `Started with --web-dir${info.version ? '' : ' (no version)'}, which always overrides built-in and installed builds; restart without --web-dir to use CLI changes.`;
+  return `Started with --web-dir${info.version ? '' : ' (no version)'}, which always overrides built-in and installed builds; after CLI updates or switches, restart removing only --web-dir while keeping other startup flags (such as a custom --data-dir).`;
 }
 
 function executableFor(platform: WorkbenchPlatform): string {
@@ -128,7 +129,14 @@ export function workbenchPrimaryCommands(
   return [
     { id: 'check', label: zh ? '检查更新' : 'Check', command: `${bin} web check` },
     { id: 'update', label: zh ? '更新界面' : 'Update', command: `${bin} web update` },
-    { id: 'start', label: zh ? '重新启动' : 'Restart', command: bin },
+    {
+      id: 'start',
+      label: zh ? '默认启动' : 'Default start',
+      command: bin,
+      hint: zh
+        ? '仅适用于默认启动；如使用了自定义 --data-dir 等启动参数，请保留原参数重启（切换界面时仅去掉 --web-dir）。'
+        : 'Default launch only; if you use custom startup flags such as --data-dir, keep them when restarting (remove only --web-dir).',
+    },
   ];
 }
 
@@ -157,23 +165,23 @@ export function workbenchTerminalGuide(
     return {
       heading: zh ? '终端更新（Windows PowerShell）' : 'Terminal update (Windows PowerShell)',
       where: zh
-        ? '在解压后的 wuwaterm-core 目录打开 PowerShell 执行；完成后在原终端按 Ctrl+C 停止旧服务、重新启动，并打开新打印的 Workbench 地址。'
-        : 'Run in PowerShell inside the unpacked wuwaterm-core folder. Then press Ctrl+C in the original terminal, restart Core, and open the new Workbench URL.',
+        ? '在解压后的 wuwaterm-core 目录打开 PowerShell 执行；完成后在原终端按 Ctrl+C 停止旧服务，沿用原启动参数（含自定义 --data-dir；切换界面仅去掉 --web-dir）重启，并打开新打印的 Workbench 地址。'
+        : 'Run in PowerShell inside the unpacked wuwaterm-core folder. Then press Ctrl+C in the original terminal, restart Core keeping your original startup flags (including any custom --data-dir; remove only --web-dir), and open the new Workbench URL.',
     };
   }
   if (platform === 'posix') {
     return {
       heading: zh ? '终端更新（Linux / macOS 终端）' : 'Terminal update (Linux / macOS terminal)',
       where: zh
-        ? '在解压后的 wuwaterm-core 目录打开终端执行；完成后在原终端按 Ctrl+C 停止旧服务、重新启动，并打开新打印的 Workbench 地址。'
-        : 'Run in a terminal inside the unpacked wuwaterm-core folder. Then press Ctrl+C in the original terminal, restart Core, and open the new Workbench URL.',
+        ? '在解压后的 wuwaterm-core 目录打开终端执行；完成后在原终端按 Ctrl+C 停止旧服务，沿用原启动参数（含自定义 --data-dir；切换界面仅去掉 --web-dir）重启，并打开新打印的 Workbench 地址。'
+        : 'Run in a terminal inside the unpacked wuwaterm-core folder. Then press Ctrl+C in the original terminal, restart Core keeping your original startup flags (including any custom --data-dir; remove only --web-dir), and open the new Workbench URL.',
     };
   }
   return {
     heading: zh ? '终端更新' : 'Terminal update',
     where: zh
-      ? '未识别当前系统平台，不提供预设命令。请在解压后的 wuwaterm-core 目录用对应可执行文件运行 web check、web update、web status、web select <version> 或 web restore；完成后按 Ctrl+C 停止旧服务、重启并打开新打印的 Workbench 地址。'
-      : 'Platform not identified, so no preset commands are shown. Run web check, web update, web status, web select <version>, or web restore with your wuwaterm-core executable in its unpacked folder, then stop Core with Ctrl+C, restart it, and open the new Workbench URL.',
+      ? '未识别当前系统平台，不提供预设命令。请在解压后的 wuwaterm-core 目录用对应可执行文件运行 web check、web update、web status、web select <version> 或 web restore；完成后按 Ctrl+C 停止旧服务，沿用原启动参数（含自定义 --data-dir；切换界面仅去掉 --web-dir）重启并打开新打印的 Workbench 地址。'
+      : 'Platform not identified, so no preset commands are shown. Run web check, web update, web status, web select <version>, or web restore with your wuwaterm-core executable in its unpacked folder, then stop Core with Ctrl+C, restart it keeping your original startup flags (including any custom --data-dir; remove only --web-dir), and open the new Workbench URL.',
   };
 }
 
