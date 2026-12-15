@@ -915,47 +915,69 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Windows",
       "responsibility": "Windows desktop client, local manuscript editing, packaging and independent release.",
       "main": {
-        "commit": "da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c",
-        "tree": "0d63ed98f4f5186e91192ef7f64e1c12ef4e7aae",
+        "commit": "9e35b896354ddd4e905c446aeae2f1b2c4c10b68",
+        "tree": "1fff87de1053c7015083fd3977a4c7bf1b7e1cea",
         "status": "success",
-        "status_note": "The v0.20.0 release source (#120, chore(release): prepare Windows 0.20.0), which is also this repository's main when this snapshot was recorded. CI push run 49441650594, Dependency audit run 49441650472 and Windows release run 49442512934 all passed on this commit."
+        "status_note": "The public main when this snapshot was recorded (#129, fix(desktop): guide direct users through local dictionary setup and retry); it carries unreleased work after v0.21.0 that is not in the v0.21.0 release. CI push run 49564381931 and Dependency audit run 49564381953 passed on this commit. The v0.21.0 release source is 0a48f30f (#128, chore(release): prepare Windows 0.21.0): CI push run 49554421267, Dependency audit run 49554421609 and Windows release run 49555555292 passed on it."
       },
       "release": {
-        "version": "0.20.0",
-        "tag": "v0.20.0",
+        "version": "0.21.0",
+        "tag": "v0.21.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.20.0",
-        "published_at": "2026-12-15T02:02:32Z",
-        "source_commit": "da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c",
-        "source_tree": "0d63ed98f4f5186e91192ef7f64e1c12ef4e7aae",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.21.0",
+        "published_at": "2026-12-15T14:11:06Z",
+        "source_commit": "0a48f30f0bc3123808b3d7596ef588ebf24dbcc3",
+        "source_tree": "088b724a5283b0ce4a19af4b8a7e0a8f22e4d63b",
         "assets": [
-          "WuwaTerm-0.20.0-windows-x64.zip",
+          "WuwaTerm-0.21.0-windows-x64.zip",
           "manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "WuwaTerm-0.20.0-windows-x64.zip": "0d287a5531f2782047e52680157cb41ed136b715c3c7b179f48da1d941616e6a",
-          "manifest.json": "ebaca2828521b07b4fc62fd2007235645eab2b1e7b0f056162ffe757997ec3f2",
-          "SHA256SUMS": "9059d02bf80c506c8cd42af181b5f87295b895d2ca995149a3049ad0582b95d1"
+          "WuwaTerm-0.21.0-windows-x64.zip": "5fdf33f82d675de97410c07b3ac6d6ca84f1febbe213350f9051799f4ba97b8a",
+          "manifest.json": "08925d9f32e5091b60da23a447a615c7e33827d557450c5346d70fd86d95efb4",
+          "SHA256SUMS": "26facde09d8de59836fb53fa98684000599bae3711ae99d97b4c14b8c857b0ff"
         },
-        "zip_sha256": "0d287a5531f2782047e52680157cb41ed136b715c3c7b179f48da1d941616e6a",
+        "zip_sha256": "5fdf33f82d675de97410c07b3ac6d6ca84f1febbe213350f9051799f4ba97b8a",
         "signed": false,
-        "note": "v0.20.0 collects the two changes merged after v0.19.0 (#119-#120): #119 adds the term correction preview, single-step apply and scoped review loop; #120 prepares 0.20.0. contracts/sources.json keeps the Core pin at a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0), the shared Rust text kernel stays at 0.4.0, and terms.db stays at schema 3, so saved .wuwaterm v3-v7 segment review caches are not reviewed again on this hop while the personal translation memory stays valid. Manuscript formats are v1-v7. The release ZIP is 60,257,715 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c; Windows release run 49442512934 succeeded."
+        "note": "v0.21.0 collects the seven changes merged after v0.20.0 (#122-#128): #122 has CI consume verified Core release wheels from core-lock.json; #123 decouples the editor kernel and document anchor from Core; #124 adds the managed Core client, capability negotiation and full-dictionary official-term collisions; #125 runs the verified Core 0.29.1 bundle in direct mode; #126 shares the Windows Core release verification and staging; #127 installs and switches compatible Core versions from settings; #128 prepares 0.21.0. contracts/sources.json moves the Core pin to b348054f329ffce701feda62155319e194fa34ac (v0.29.1) and keeps Web 37a5640371a3c7b7ef706a72bf20801fe84fc718; the shared Rust text kernel stays at 0.4.0, and terms.db stays at schema 3, so saved .wuwaterm v3-v7 segment review caches are not reviewed again on this hop while the personal translation memory stays valid. Direct mode starts the bundled Core child process on a loopback-only temporary port; Settings -> Local dictionary & Core can install, activate, restore or roll back compatible Core versions, and a failed first start returns to the confirmed or built-in Core. Manuscript formats are v1-v7. The release ZIP is 81,226,104 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from 0a48f30f0bc3123808b3d7596ef588ebf24dbcc3; Windows release run 49555555292 succeeded."
       },
       "adoption": "unknown",
       "compatibility": {
         "api": "v1",
         "review": "review-v2",
         "manuscript": "wuwaterm-manuscript-v7",
-        "note": "The client reads wuwaterm-manuscript-v1 through v7 and writes the lowest format that holds the content: v5 only for a recorded review feature or gap-tolerant segment records, v6 for a structured-import skeleton or protected paragraphs, and v7 for entity profiles. Windows 0.6.6 and earlier reject v5 files, and a client that predates v6 or v7 rejects it. 0.20.0 embeds the shared Core v0.28.0 engine (text kernel 0.4.0) for single-machine direct mode (the default, no self-hosted server needed) with four-language official term lookup when the embedded dictionary is schema 3, localized term candidates when the backend advertises localized-terms-candidates-v1 (falling back to the exact request otherwise), a session-scoped review list, a deterministic 0-LLM subtitle QA card and bilingual CSV/TSV proofsheet export, long-doc-ledger-v1 document anchors, cross-mode hot switching and an atomic local terms database, and adds a whole-manuscript consistency patch preview with checked rows and one undoable apply, on-demand scoped re-review of the affected review units, manuscript-origin term lookup that returns to the editor position, explicit adoption of an official candidate's full Chinese/English pair into the personal glossary and a NotoSansCJKsc capture font fix; online features require a configured API and device credential."
+        "note": "The client reads wuwaterm-manuscript-v1 through v7 and writes the lowest format that holds the content: v5 only for a recorded review feature or gap-tolerant segment records, v6 for a structured-import skeleton or protected paragraphs, and v7 for entity profiles. Windows 0.6.6 and earlier reject v5 files, and a client that predates v6 or v7 rejects it. 0.21.0 runs the bundled Core v0.29.1 engine (text kernel 0.4.0) as a verified local child process for single-machine direct mode (the default, no self-hosted server needed) and can check for, install, activate, restore or roll back compatible Core versions from Settings -> Local dictionary & Core, falling back to the confirmed or built-in version when a first start fails. It keeps four-language official term lookup when the embedded dictionary is schema 3, localized term candidates when the backend advertises localized-terms-candidates-v1 (falling back to the exact request otherwise), a session-scoped review list, a deterministic 0-LLM subtitle QA card and bilingual CSV/TSV proofsheet export, long-doc-ledger-v1 document anchors, cross-mode hot switching and an atomic local terms database, and the whole-manuscript consistency patch preview with checked rows and one undoable apply, on-demand scoped re-review of the affected review units, manuscript-origin term lookup that returns to the editor position, explicit adoption of an official candidate's full Chinese/English pair into the personal glossary and a NotoSansCJKsc capture font fix. Official-term collision checks query the full official dictionary through POST /v1/terms/official-collisions when the backend advertises official-term-collisions-v1, and the editor's segmentation, format checks and document anchor run in the GUI process. online features require a configured API and device credential."
       },
-      "validation": "0.20.0: main CI push run 49441650594 and Dependency audit run 49441650472 passed on da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c, and Windows release run 49442512934 passed on the same commit. GitHub Release metadata records WuwaTerm-0.20.0-windows-x64.zip (60,257,715 bytes, sha256 0d287a5531f2782047e52680157cb41ed136b715c3c7b179f48da1d941616e6a), manifest.json (285 bytes, sha256 ebaca2828521b07b4fc62fd2007235645eab2b1e7b0f056162ffe757997ec3f2) and SHA256SUMS (98 bytes, sha256 9059d02bf80c506c8cd42af181b5f87295b895d2ca995149a3049ad0582b95d1), matching the downloaded manifest.json (source_commit da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c, validation_run_id 49441650594, signed false) and SHA256SUMS. No physical Windows desktop run is recorded for 0.20.0 yet.",
+      "validation": "0.21.0: main CI push run 49554421267, Dependency audit run 49554421609 and Windows release run 49555555292 passed on 0a48f30f0bc3123808b3d7596ef588ebf24dbcc3. GitHub Release metadata records WuwaTerm-0.21.0-windows-x64.zip (81,226,104 bytes, sha256 5fdf33f82d675de97410c07b3ac6d6ca84f1febbe213350f9051799f4ba97b8a), manifest.json (285 bytes, sha256 08925d9f32e5091b60da23a447a615c7e33827d557450c5346d70fd86d95efb4) and SHA256SUMS (98 bytes, sha256 26facde09d8de59836fb53fa98684000599bae3711ae99d97b4c14b8c857b0ff), matching the downloaded manifest.json (source_commit 0a48f30f0bc3123808b3d7596ef588ebf24dbcc3, validation_run_id 49554421267, signed false) and SHA256SUMS. The ZIP itself was not downloaded; its GitHub Release digest equals the SHA256SUMS line. No physical Windows desktop run is recorded for 0.21.0 yet. main has since moved to 9e35b896 (#129), which is not released; its CI push run 49564381931 and Dependency audit run 49564381953 passed.",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Windows/blob/da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c/README.md"
+        "https://github.com/My-Denia/WuwaTerm-Windows/blob/0a48f30f0bc3123808b3d7596ef588ebf24dbcc3/README.md"
       ],
-      "source_version": "0.20.0",
-      "adoption_note": "0.20.0 is published. WuwaTerm-0.20.0-windows-x64.zip (60,257,715 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c, validation_run_id 49441650594, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49441650594 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.20.0 yet, so adoption is unknown. Before that, 0.19.0 is published. WuwaTerm-0.19.0-windows-x64.zip (60,214,668 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit d1d00f24f9fef299a1907af607e31b0c6e000e82, validation_run_id 49404704535, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49404704535 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.19.0 yet, so adoption is unknown. Before that, 0.18.0 is published. WuwaTerm-0.18.0-windows-x64.zip (60,118,746 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit 860147fd3459282908045e0cfcf9d066e6dd1c02, validation_run_id 49316332117, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49316332117 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.18.0 yet, so adoption is unknown. Before that, 0.17.0 was published. WuwaTerm-0.17.0-windows-x64.zip (60,074,356 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata; CI run 49270123401 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.17.0 yet, so adoption is unknown. Before that, 0.16.0 is published. WuwaTerm-0.16.0-windows-x64.zip (59,767,519 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit b2cfc636ecbd0395398405750e8c2773c5136539, validation_run_id 49169233648, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49169233648 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.16.0 yet, so adoption is unknown. Before that, 0.15.0 was published. WuwaTerm-0.15.0-windows-x64.zip (59,685,991 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata after downloading the manifest, SHA256SUMS and the ZIP (SHA-256 2f82a7d5...); CI run 49124190635 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.15.0 yet, so adoption is unknown. Before that, 0.14.0 was published the same way (CI run 49078849548, ZIP SHA-256 cd2c507c...); no physical Windows run receipt was recorded for 0.14.0 either.",
+      "source_version": "0.21.0",
+      "adoption_note": "0.21.0 is published. GitHub Release metadata records WuwaTerm-0.21.0-windows-x64.zip (81,226,104 bytes, sha256 5fdf33f82d675de97410c07b3ac6d6ca84f1febbe213350f9051799f4ba97b8a), and the downloaded manifest.json (source_commit 0a48f30f0bc3123808b3d7596ef588ebf24dbcc3, validation_run_id 49554421267, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49554421267 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.21.0 yet, so adoption is unknown. Before that, 0.20.0 is published. WuwaTerm-0.20.0-windows-x64.zip (60,257,715 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c, validation_run_id 49441650594, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49441650594 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.20.0 yet, so adoption is unknown. Before that, 0.19.0 is published. WuwaTerm-0.19.0-windows-x64.zip (60,214,668 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit d1d00f24f9fef299a1907af607e31b0c6e000e82, validation_run_id 49404704535, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49404704535 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.19.0 yet, so adoption is unknown. Before that, 0.18.0 is published. WuwaTerm-0.18.0-windows-x64.zip (60,118,746 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit 860147fd3459282908045e0cfcf9d066e6dd1c02, validation_run_id 49316332117, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49316332117 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.18.0 yet, so adoption is unknown. Before that, 0.17.0 was published. WuwaTerm-0.17.0-windows-x64.zip (60,074,356 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata; CI run 49270123401 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.17.0 yet, so adoption is unknown. Before that, 0.16.0 is published. WuwaTerm-0.16.0-windows-x64.zip (59,767,519 bytes) matches GitHub Release metadata, and the downloaded manifest.json (source_commit b2cfc636ecbd0395398405750e8c2773c5136539, validation_run_id 49169233648, signed false) and SHA256SUMS (98 bytes) match the release metadata; CI run 49169233648 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.16.0 yet, so adoption is unknown. Before that, 0.15.0 was published. WuwaTerm-0.15.0-windows-x64.zip (59,685,991 bytes), manifest.json (285 bytes) and SHA256SUMS (98 bytes) match GitHub Release metadata after downloading the manifest, SHA256SUMS and the ZIP (SHA-256 2f82a7d5...); CI run 49124190635 is the validation run recorded in manifest.json. No physical Windows run receipt is recorded for 0.15.0 yet, so adoption is unknown. Before that, 0.14.0 was published the same way (CI run 49078849548, ZIP SHA-256 cd2c507c...); no physical Windows run receipt was recorded for 0.14.0 either.",
       "archived_releases": [
+        {
+          "version": "0.19.0",
+          "tag": "v0.19.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.19.0",
+          "published_at": "2026-12-14T22:17:10Z",
+          "source_commit": "d1d00f24f9fef299a1907af607e31b0c6e000e82",
+          "source_tree": "4789395f5cd5d9cdb767f9d30db1a35ea85e2a0d",
+          "assets": [
+            "WuwaTerm-0.19.0-windows-x64.zip",
+            "manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "WuwaTerm-0.19.0-windows-x64.zip": "25dea698885c880a88e713192615c8f528dfcf8e5a85d8e9bba7cb79d594e362",
+            "manifest.json": "5fb810fd8686ea67b24929207578db82b8d78658fc3ea017f19d6691a4c69712",
+            "SHA256SUMS": "a224b2887f4e3b63e65234495bcfb15a6cd2ab1c5127950e705276e0a0527bdb"
+          },
+          "zip_sha256": "25dea698885c880a88e713192615c8f528dfcf8e5a85d8e9bba7cb79d594e362",
+          "signed": false,
+          "note": "v0.19.0 collects the three changes merged after v0.18.0 (#116-#118): localized term candidates and the session review list (#116); the subtitle QA card, proofsheet export and Core 0.4.0 kernel (#117); and the 0.19.0 release preparation (#118). contracts/sources.json moves the Core pin to a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and keeps Web 37a5640371a3c7b7ef706a72bf20801fe84fc718; the embedded shared text kernel is 0.4.0, and translation requests negotiate the long-doc-ledger-v1 document anchor when the target backend (embedded Core v0.28.0 in direct mode, or a remote server advertising the capability) supports it. terms.db stays at schema 3 in Core v0.28.0, so saved .wuwaterm v3-v7 segment review caches are not reviewed again when upgrading from 0.18.0, while the personal translation memory stays valid. Manuscript formats are v1-v7. The release ZIP is 60,214,668 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from d1d00f24f9fef299a1907af607e31b0c6e000e82; Windows release run 49405712644 succeeded."
+        },
         {
           "version": "0.18.0",
           "tag": "v0.18.0",
@@ -1222,26 +1244,26 @@
         }
       ],
       "previous_release": {
-        "version": "0.19.0",
-        "tag": "v0.19.0",
+        "version": "0.20.0",
+        "tag": "v0.20.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.19.0",
-        "published_at": "2026-12-14T22:17:10Z",
-        "source_commit": "d1d00f24f9fef299a1907af607e31b0c6e000e82",
-        "source_tree": "4789395f5cd5d9cdb767f9d30db1a35ea85e2a0d",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.20.0",
+        "published_at": "2026-12-15T02:02:32Z",
+        "source_commit": "da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c",
+        "source_tree": "0d63ed98f4f5186e91192ef7f64e1c12ef4e7aae",
         "assets": [
-          "WuwaTerm-0.19.0-windows-x64.zip",
+          "WuwaTerm-0.20.0-windows-x64.zip",
           "manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "WuwaTerm-0.19.0-windows-x64.zip": "25dea698885c880a88e713192615c8f528dfcf8e5a85d8e9bba7cb79d594e362",
-          "manifest.json": "5fb810fd8686ea67b24929207578db82b8d78658fc3ea017f19d6691a4c69712",
-          "SHA256SUMS": "a224b2887f4e3b63e65234495bcfb15a6cd2ab1c5127950e705276e0a0527bdb"
+          "WuwaTerm-0.20.0-windows-x64.zip": "0d287a5531f2782047e52680157cb41ed136b715c3c7b179f48da1d941616e6a",
+          "manifest.json": "ebaca2828521b07b4fc62fd2007235645eab2b1e7b0f056162ffe757997ec3f2",
+          "SHA256SUMS": "9059d02bf80c506c8cd42af181b5f87295b895d2ca995149a3049ad0582b95d1"
         },
-        "zip_sha256": "25dea698885c880a88e713192615c8f528dfcf8e5a85d8e9bba7cb79d594e362",
+        "zip_sha256": "0d287a5531f2782047e52680157cb41ed136b715c3c7b179f48da1d941616e6a",
         "signed": false,
-        "note": "v0.19.0 collects the three changes merged after v0.18.0 (#116-#118): localized term candidates and the session review list (#116); the subtitle QA card, proofsheet export and Core 0.4.0 kernel (#117); and the 0.19.0 release preparation (#118). contracts/sources.json moves the Core pin to a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and keeps Web 37a5640371a3c7b7ef706a72bf20801fe84fc718; the embedded shared text kernel is 0.4.0, and translation requests negotiate the long-doc-ledger-v1 document anchor when the target backend (embedded Core v0.28.0 in direct mode, or a remote server advertising the capability) supports it. terms.db stays at schema 3 in Core v0.28.0, so saved .wuwaterm v3-v7 segment review caches are not reviewed again when upgrading from 0.18.0, while the personal translation memory stays valid. Manuscript formats are v1-v7. The release ZIP is 60,214,668 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from d1d00f24f9fef299a1907af607e31b0c6e000e82; Windows release run 49405712644 succeeded."
+        "note": "v0.20.0 collects the two changes merged after v0.19.0 (#119-#120): #119 adds the term correction preview, single-step apply and scoped review loop; #120 prepares 0.20.0. contracts/sources.json keeps the Core pin at a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0), the shared Rust text kernel stays at 0.4.0, and terms.db stays at schema 3, so saved .wuwaterm v3-v7 segment review caches are not reviewed again on this hop while the personal translation memory stays valid. Manuscript formats are v1-v7. The release ZIP is 60,257,715 bytes (manifest.json 285 bytes, SHA256SUMS 98 bytes) built from da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c; Windows release run 49442512934 succeeded."
       }
     },
     {
@@ -1914,8 +1936,8 @@
   ],
   "ci_pins": {
     "core_tests_web": "b8761ce9f732f4a29f73972a642c30e845c2847d",
-    "core_tests_windows": "da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c",
+    "core_tests_windows": "0a48f30f0bc3123808b3d7596ef588ebf24dbcc3",
     "web_tests_core": "a8588cc54e2b0411b01f44ebfe9f4035765e65f3",
-    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is Web main commit b8761ce9f732f4a29f73972a642c30e845c2847d (the v0.17.0 tag commit, #152 chore(release): prepare Web 0.17.0 and pin Windows v0.20.0), which is Web main when this snapshot was recorded; its contracts/backend-ref.txt names Core a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and its contracts/windows-ref.txt names Windows da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c (v0.20.0). The Windows pin is the Windows v0.20.0 tag commit da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c, whose contracts/sources.json names Core a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and Web 37a5640371a3c7b7ef706a72bf20801fe84fc718. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which is Windows v0.20.0. Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), and the Core v0.21.0 tag (aef81b41) and the Core v0.22.0 tag (ce6c97d2) pin Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528), while the Core v0.23.0 tag (42c113a4) and the Core v0.23.1 tag (8f320d5a) pinned Web v0.11.0 (65ecf3b5) and Windows v0.14.0 (ed14004b), the Core v0.24.0 tag (f48597a0) pinned Web v0.11.0 (65ecf3b5, with contracts/web-ref.txt on Web main 2164dc57) and Windows v0.15.0 (6d92b8cc), the Core v0.25.0 through v0.27.0 tags pin Web main 9c881a35 (v0.13.0) and Windows v0.16.0 (b2cfc636), the Core v0.28.0 tag pins Web v0.15.0 (24b82fba) and Windows v0.18.0 (860147fd), and main pins Web v0.17.0 (b8761ce) and Windows v0.20.0 (da9d3d57) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
+    "note": "These repository pins identify the specified contract-test inputs, not a guarantee for arbitrary version pairs. The Web pin is Web main commit b8761ce9f732f4a29f73972a642c30e845c2847d (the v0.17.0 tag commit, #152 chore(release): prepare Web 0.17.0 and pin Windows v0.20.0), which is Web main when this snapshot was recorded; its contracts/backend-ref.txt names Core a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and its contracts/windows-ref.txt names Windows da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c (v0.20.0). The Windows pin is the Windows v0.21.0 tag commit 0a48f30f0bc3123808b3d7596ef588ebf24dbcc3, whose contracts/sources.json names Core b348054f329ffce701feda62155319e194fa34ac (v0.29.1) and Web 37a5640371a3c7b7ef706a72bf20801fe84fc718. The API to Web contract job also checks out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which is Windows v0.20.0. Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), and the Core v0.21.0 tag (aef81b41) and the Core v0.22.0 tag (ce6c97d2) pin Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528), while the Core v0.23.0 tag (42c113a4) and the Core v0.23.1 tag (8f320d5a) pinned Web v0.11.0 (65ecf3b5) and Windows v0.14.0 (ed14004b), the Core v0.24.0 tag (f48597a0) pinned Web v0.11.0 (65ecf3b5, with contracts/web-ref.txt on Web main 2164dc57) and Windows v0.15.0 (6d92b8cc), the Core v0.25.0 through v0.27.0 tags pin Web main 9c881a35 (v0.13.0) and Windows v0.16.0 (b2cfc636), the Core v0.28.0 tag pins Web v0.15.0 (24b82fba) and Windows v0.18.0 (860147fd), and main pins Web v0.17.0 (b8761ce) and Windows v0.21.0 (0a48f30f) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json."
   }
 }
