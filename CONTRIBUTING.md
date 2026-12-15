@@ -18,13 +18,15 @@ boundaries guide what the project accepts.
 
 WuwaTerm Core holds the protocol-neutral application/domain layer, the versioned
 HTTP API under `/v1`, the offline dictionary/knowledge-base builders, and the
-packaging/deployment tooling under `deploy/`. Three independent products live in
-their own repositories and consume Core:
+packaging/deployment tooling under `deploy/`. Three products consume Core; Web
+now lives in `web/` here and the other two in their own repositories:
 
-- [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web): standalone Web
-  workbench and the anonymous public beta Site calling `/v1` over HTTP (the
-  legacy in-process `/wuwaterm-web` Python layer was retired from Core after
-  `v0.16.0`; see [Public Beta Site](docs/sites.md)),
+- `web/`: standalone Web workbench and the anonymous public beta Site calling
+  `/v1` over HTTP, with Web CI running from the root workflows (the legacy
+  in-process `/wuwaterm-web` Python layer was retired from Core after
+  `v0.16.0`; see [Public Beta Site](docs/sites.md)). The
+  [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) repository keeps the
+  released history, 0.17.0-era links and emergency releases,
 - [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows): Windows
   desktop client calling `/v1` over HTTP,
 - [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram): standalone
@@ -189,7 +191,7 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
 | Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
 
-The full Site suite runs in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
+The full Web suite runs in this repository's `Web CI` workflow.
 CI publishes nothing.
 
 ## Web consumer contract

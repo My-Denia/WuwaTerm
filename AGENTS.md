@@ -104,8 +104,8 @@ Full validation runs on CI.
   `My-Denia/WuwaTerm-Telegram` owns the delivery side: capacity and transient
   failures go to its bounded recovery queue, and unknown deliveries stay
   owner-visible through `/status` instead of being silently dropped.
-- The Web workbench (maintained in `My-Denia/WuwaTerm-Web`) is intentionally
-  simple; do not over-invest in visual redesign.
+- The Web workbench (maintained in `web/`) is intentionally simple; do not
+  over-invest in visual redesign.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
@@ -122,15 +122,19 @@ Full validation runs on CI.
 - GitHub repo `My-Denia/WuwaTerm`. WuwaTerm is a dictionary-first official
   Wuthering Waves term service: the Core repo provides the protocol-neutral
   application layer, versioned `/v1` HTTP API, dictionary/knowledge-base
-  builders, and deployment tooling. Independent consumers—`My-Denia/WuwaTerm-Web`
-  (Web), `My-Denia/WuwaTerm-Windows` (Windows desktop), and
-  `My-Denia/WuwaTerm-Telegram` (Telegram bot)—are maintained separately and
+  builders, and deployment tooling. The Web workbench source is `web/` here;
+  `My-Denia/WuwaTerm-Web` keeps its released history and emergency releases.
+  Independent consumers `My-Denia/WuwaTerm-Windows` (Windows desktop) and
+  `My-Denia/WuwaTerm-Telegram` (Telegram bot) are maintained separately and
   consume Core. The legacy inline Telegram bot and in-process Python Web UI are
   retired (last available in historical `v0.16.0`).
-- Since 2026-11-01 the public Web lives in `My-Denia/WuwaTerm-Web`; this
-  repository no longer tracks `site/`. `contracts/web-ref.txt` pins the
-  external consumer for metadata and label contract CI. Windows packaging lives
-  in WuwaTerm-Windows, independent of backend `release.yml`. This is source
+- Since 2026-11-01 the public Web has been delivered from
+  `My-Denia/WuwaTerm-Web`; this repository no longer tracks `site/`. The Web
+  source is now `web/` here, and the old repository keeps the 0.17.0-era links
+  and emergency releases. `contracts/web-ref.txt` still pins the released
+  external consumer for metadata and label contract CI, and the installer,
+  Sites and the D1 binding are not switched. Windows packaging lives in
+  WuwaTerm-Windows, independent of backend `release.yml`. This is source
   organization, not evidence of a new release or production deployment.
 - The long-running Core service is `wuwaterm-api` (`wuwaterm-bot` is retired and
   replaced by standalone `My-Denia/WuwaTerm-Telegram`); the builder is

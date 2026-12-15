@@ -78,11 +78,11 @@ none there. Everything about the finding waits for the private channel.
 
 A useful report says what an attacker gains, what access they need to start,
 which surface it goes through (Core HTTP API under `/v1`, Core library/CLI, the
-data build, deployment tooling, or — in their own repositories —
-[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web),
-[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram), or
-[WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)), and the
-smallest sequence that shows it.
+data build, deployment tooling, the Web workspace in `web/` (released through
+[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)), or the separate
+[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) and
+[WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) products), and
+the smallest sequence that shows it.
 
 ## What Not To Put In A Report
 
@@ -109,8 +109,10 @@ In scope:
 
 - The code in this repository: the protocol-neutral Core library/CLI, the HTTP
   API under `/v1`, the data-build scripts, and the packaging and deployment
-  material under `deploy/`. [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
-  maintains its own `SECURITY.md` and security reporting guidance; until
+  material under `deploy/`. The Web workspace in `web/` has its own
+  `SECURITY.md`, while
+  [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeps the released
+  history and emergency releases; until
   [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) and
   [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) publish their
   own private vulnerability reporting policies, report security vulnerabilities
@@ -176,7 +178,8 @@ it:
 - The legacy in-process Python Web UI (`/wuwaterm-web`) has been retired from
   Core after `v0.16.0`; setting `WUWATERM_API_WEB_ENABLED` to any truthy or
   unrecognised value fails closed on startup. Standalone Web deployments
-  (self-hosted workbench and the anonymous public beta Site) live in
+  (self-hosted workbench and the anonymous public beta Site) are built from
+  [`web/`](web/) here and released through
   [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web): on the public beta
   Site, application code does not authenticate the visitor and the Worker holds
   a device token that can spend `/v1` quota. See [Public Beta Site](docs/sites.md).

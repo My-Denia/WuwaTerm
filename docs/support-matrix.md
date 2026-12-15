@@ -50,19 +50,20 @@ Windows and Web product CI own full manuscript file interoperability.
 
 The legacy in-process Python Web UI (`/wuwaterm-web`) has been retired from Core
 (roll back to `v0.16.0` if needed); both self-hosted private Web and the
-anonymous public beta are now served by standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
+anonymous public beta are now served by the Web workbench in [`web/`](../web),
+released through [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
 See [Public Beta Site](sites.md).
 
 ## Public beta Site
 
 | | |
 | --- | --- |
-| Tree | [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) — Next.js / vinext on Cloudflare Workers, package `sites-project` 0.17.0 (latest self-host release `v0.17.0`) |
-| Tested in CI | Web repository job `web` on `ubuntu-latest` with Node 24: `npm ci`, the full and production-only npm audits, `npm test`, typecheck, lint, production build, `verify:no-client-secret`, the built-artifact suite (`test:built`), a Playwright Chromium install, and the browser suite against the emitted bundle (`WUWATERM_BROWSER_BUILT=1 npm run test:browser`) |
+| Tree | [`web/`](../web) in this repository (released through [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)) — Next.js / vinext on Cloudflare Workers, package `sites-project` 0.18.0 prepared (latest self-host release `v0.17.0`) |
+| Tested in CI | Web CI job `web` in this repository on `ubuntu-latest` with Node 24: `npm ci`, the full and production-only npm audits, `npm test`, typecheck, lint, production build, `verify:no-client-secret`, the built-artifact suite (`test:built`), a Playwright Chromium install, and the browser suite against the emitted bundle (`WUWATERM_BROWSER_BUILT=1 npm run test:browser`) |
 | Public service status | Best-effort anonymous beta at <https://wuwaterm.denia-official.chatgpt.site>; no account and no SLA, fixed-availability promise or per-visitor fairness guarantee |
 | Not in `scripts/validate.py` | by design; the server matrix does not install Node |
 | Visitor authentication | **none in application code.** Crawler `noindex` is not an ACL |
-| Legacy `/wuwaterm-web` | Retired from Core (available through `v0.16.0`); use standalone `WuwaTerm-Web` |
+| Legacy `/wuwaterm-web` | Retired from Core (available through `v0.16.0`); use the Web workbench in `web/` (released through `WuwaTerm-Web`) |
 
 ## Telegram
 
@@ -147,7 +148,8 @@ source), about 2 GB of disk for the upstream data, and your own Telegram bot
 token and OpenAI-compatible endpoint if you want those features. The Web
 option installs the published
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/releases) package this
-checkout records (v0.17.0 on `main`, v0.15.0 in the v0.28.0 tag, v0.13.0 in the v0.25.0–v0.27.0 tags, v0.11.0 in the v0.24.0, v0.23.1 and v0.23.0 tags, v0.10.0 in the v0.21.0 and v0.22.0 tags, v0.9.2 in the v0.20.0 tag, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
+checkout records; the installer has not switched to the `web-v*` line
+(v0.17.0 on `main`, v0.15.0 in the v0.28.0 tag, v0.13.0 in the v0.25.0–v0.27.0 tags, v0.11.0 in the v0.24.0, v0.23.1 and v0.23.0 tags, v0.10.0 in the v0.21.0 and v0.22.0 tags, v0.9.2 in the v0.20.0 tag, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
 v0.14.1 tag, v0.4.5 in the v0.14.0 tag, v0.4.4 in the v0.13.0 tag, v0.4.3 in the
 v0.10.3, v0.11.0 and v0.12.0 tags, v0.4.1 on the v0.10.1 and v0.10.2 tags, v0.3.1 in the v0.10.0, v0.9.1 and
 v0.9.2 tags, v0.2.0 on the v0.9.0 tag), verifies it against the release checksums,

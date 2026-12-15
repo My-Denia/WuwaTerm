@@ -19,8 +19,10 @@ commits and public logs.
 
 ## Anonymous Public Beta Site
 
-The browser and proxy are maintained in [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
-Its [privacy guide](https://github.com/My-Denia/WuwaTerm-Web/blob/main/docs/privacy-and-llm.md) records Web-specific behavior and limitations.
+The browser and proxy are maintained in [`web/`](../web) in this repository.
+Its [privacy guide](../web/docs/privacy-and-llm.md) records Web-specific behavior and limitations.
+The [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) repository keeps
+the released Web history, 0.17.0-era links and emergency releases.
 
 The no-account public beta is
 <https://wuwaterm.denia-official.chatgpt.site>. Its browser sends terms and

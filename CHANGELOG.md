@@ -9,10 +9,13 @@ does not distribute generated game data or generated SQLite databases.
   Next root/prefix self-host bundles and reuses the static workbench artifact
   of a full Web CI run, and a publish run promotes that verified candidate to
   an existing `web-v*` tag without rebuilding, as an explicitly non-latest
-  GitHub release with per-variant checksums and a release manifest. The
-  `My-Denia/WuwaTerm-Web` repository stays the Web source writer and the
-  installer's release host until the release switch, so its releases and
-  links are unchanged.
+  GitHub release with per-variant checksums and a release manifest. The Web
+  source now lives in `web/`; `My-Denia/WuwaTerm-Web` keeps the 0.17.0-era
+  links and emergency releases, and the installer, the Sites deployment and
+  `contracts/web-ref.txt` stay on released Web.
+- Prepares Web `0.18.0` in `web/package.json` and the package-lock top-level
+  and root versions, and retires the workspace's two-workflow release CLI in
+  favor of `web/scripts/web-release.mjs`. No `web-v*` release is published.
 - Records Core `v0.29.1` and its verified release assets in the product
   snapshot. Production remains on `v0.29.0`.
 - Records the published Core `v0.29.0` release with its ten assets (including
