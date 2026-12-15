@@ -86,6 +86,17 @@ does not distribute generated game data or generated SQLite databases.
   the data contract, both Core bundle digests and the selfhost digest beside the
   unchanged v1 fields. `SHA256SUMS` now covers eight payloads, the draft carries
   ten assets, and the bundle jobs run in dry runs too (#547).
+- On a first managed launch without a dictionary, Core advertises only
+  structural checks. Dictionary requests return HTTP 503 until data is ready.
+  Importing a dictionary restores the available features without a restart.
+  The standalone executable lists the forwarded commands in `--help` and
+  reads its source commit from the adjacent bundle manifest when no override
+  is set (#549).
+- Both standalone bundles include the dependency needed to build a dictionary
+  offline from previously downloaded game data. Release checks now build a
+  sample dictionary, look up a term and start managed Core from each extracted
+  archive (#550). See the [standalone guide](https://github.com/My-Denia/WuwaTerm/blob/v0.29.0/docs/standalone-core.md)
+  for download, verification and setup.
 
 ### Release Preparation
 
@@ -110,7 +121,8 @@ does not distribute generated game data or generated SQLite databases.
   (`deploy/setup.sh` plus its Compose, env and pin files), not a replacement
   for a source clone for the build and verification commands. Neither carries
   a terms database, TextMap files or game data. For offline lookup, supply an
-  existing terms database. Desktop clients can import a prebuilt database
+  existing terms database or build one with `wuwaterm-core build-db`.
+  Desktop clients can import a prebuilt database
   through the managed API. To build a database from source with Python,
   install `wuwaterm[build]` for the required `pypinyin` dependency.
 
