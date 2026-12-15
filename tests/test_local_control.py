@@ -39,6 +39,7 @@ from wuwaterm.local_data import (
     dictionary_revision,
     import_terms_database,
     unique_revision,
+    update_revision,
 )
 from wuwaterm.models import TermRecord
 from wuwaterm_api.app import create_app
@@ -775,6 +776,55 @@ def _publish_complete_revision(
     )
 
 
+def test_update_cancellation_reaches_both_builds_and_keeps_the_active_revision(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    layout = LocalDataLayout(tmp_path / "data")
+    revision = "old-revision"
+    _publish_complete_revision(layout, revision, dictionary_db)
+    layout.write_active(
+        revision,
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit="commit-v1",
+    )
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", lambda *args, **kwargs: None
+    )
+    cancel = threading.Event()
+    checkers: list = []
+
+    def fake_terms_build(source, db_path, *, profile_name, check_cancelled=None):
+        checkers.append(("terms", check_cancelled))
+        return 0
+
+    def fake_knowledge_build(
+        source, db_path, *, terms_db_path, profile_name, check_cancelled=None
+    ):
+        checkers.append(("knowledge", check_cancelled))
+        cancel.set()
+        check_cancelled()
+
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", fake_terms_build)
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        fake_knowledge_build,
+    )
+
+    with pytest.raises(UpdateCancelled):
+        update_revision(layout, cancel_event=cancel, force=True)
+
+    assert [name for name, _check in checkers] == ["terms", "knowledge"]
+    assert all(check is not None for _name, check in checkers)
+    active = layout.read_active()
+    assert active is not None and active.revision == revision
+    assert [entry.name for entry in layout.revisions_dir.iterdir()] == [revision]
+
+
 def test_update_adopts_a_complete_revision_another_instance_published(
     tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -853,7 +903,9 @@ def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
     monkeypatch.setattr("wuwaterm.builder.build_database_atomic", must_not_rebuild_terms)
     built: list[Path] = []
 
-    def fake_build_knowledge(source, knowledge_db, *, terms_db_path, profile_name):
+    def fake_build_knowledge(
+        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
+    ):
         built.append(Path(knowledge_db))
         make_knowledge_db(
             knowledge_db,

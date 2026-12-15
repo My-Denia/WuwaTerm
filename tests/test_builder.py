@@ -220,6 +220,41 @@ def test_measure_free_text_exclusions_counts_exact_selected_spans(tmp_path):
     assert measure_free_text_exclusions(db_path, dict(reversed(en.items())), zh) == value
 
 
+class _CountingMap(dict[str, str]):
+    """A corpus map that counts how many lines the scan actually consumed."""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        super().__init__(values)
+        self.yielded = 0
+
+    def items(self):
+        for item in super().items():
+            self.yielded += 1
+            yield item
+
+
+@pytest.mark.parametrize(
+    "measure", [measure_free_text_exclusions, measure_free_text_zh_exclusions]
+)
+def test_free_text_exclusion_scan_aborts_mid_scan(tmp_path: Path, measure):
+    db_path = _records_only_db(tmp_path)
+    en = _CountingMap({f"line_{index}": "Wren" for index in range(1000)})
+    zh = _CountingMap({f"line_{index}": "雷恩" for index in range(1000)})
+    checks = 0
+
+    def check_cancelled() -> None:
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        measure(db_path, en, zh, check_cancelled=check_cancelled)
+    # The stop landed after some lines were consumed, not at either edge of
+    # the scan; the exact count stays a batch-size detail.
+    assert 0 < en.yielded + zh.yielded < 1000
+
+
 def test_create_database_alone_writes_no_exclusions(tmp_path):
     db_path = _records_only_db(tmp_path)
     with connect(db_path) as conn:

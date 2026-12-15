@@ -22,6 +22,7 @@ if sys.platform != "win32":
 else:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
+from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .constants import (
     AREA_TITLE_KEY_RE,
     ARIKATSU_MULTITEXT_SOURCE_FILE,
@@ -784,7 +785,11 @@ def _is_latin_surface(text: str) -> bool:
 
 
 def measure_free_text_exclusions(
-    db_path: str | Path, en_map: dict[str, str], zh_map: dict[str, str]
+    db_path: str | Path,
+    en_map: dict[str, str],
+    zh_map: dict[str, str],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> str:
     """Return the free-text lock exclusion metadata value for a built DB.
 
@@ -825,7 +830,9 @@ def measure_free_text_exclusions(
             always.append(index)
 
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for text_key, text in en_map.items():
+    for index, (text_key, text) in enumerate(en_map.items(), 1):
+        if index % CANCEL_CHECK_BATCH == 0:
+            observe_cancellation(check_cancelled)
         zh_text = zh_map.get(text_key)
         if zh_text is None:
             continue
@@ -878,7 +885,11 @@ _ZH_ALIGNMENT_QUOTE_CHARS = "\"'“”‘’«»『』「」"
 
 
 def measure_free_text_zh_exclusions(
-    db_path: str | Path, zh_map: dict[str, str], en_map: dict[str, str]
+    db_path: str | Path,
+    zh_map: dict[str, str],
+    en_map: dict[str, str],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> str:
     """Return the Chinese-surface lock exclusion metadata value for a DB.
 
@@ -942,7 +953,9 @@ def measure_free_text_zh_exclusions(
         return cached
 
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for text_key, text in zh_map.items():
+    for index, (text_key, text) in enumerate(zh_map.items(), 1):
+        if index % CANCEL_CHECK_BATCH == 0:
+            observe_cancellation(check_cancelled)
         en_text = en_map.get(text_key)
         if en_text is None:
             continue
@@ -988,7 +1001,9 @@ def build_database(
     profile_name: str | None = None,
     *,
     source_commit: str | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> int:
+    observe_cancellation(check_cancelled)
     profile = source_profile_for_data_dir(data_dir, profile_name)
     inspect_kwargs: dict[str, Any] = (
         {"source_commit": source_commit} if source_commit is not None else {}
@@ -996,6 +1011,7 @@ def build_database(
     provenance = inspect_data_source(data_dir, profile.name, **inspect_kwargs)
     text_maps: list[TextMaps] = []
     records = iter_records(data_dir, profile.name, loaded_text_maps=text_maps)
+    observe_cancellation(check_cancelled)
     if inspect_data_source(data_dir, profile.name, **inspect_kwargs) != provenance:
         raise BuildError("source provenance changed during database extraction")
     create_database(
@@ -1004,14 +1020,20 @@ def build_database(
         source_profile=profile,
         source_provenance=provenance,
     )
+    observe_cancellation(check_cancelled)
     # Exclusions need the official corpus the records were read from;
     # create_database alone, or a records source that read no text maps,
     # writes none, and runtime then keeps every surface lockable.
     if not text_maps:
         return len(records)
     zh_map, en_map = text_maps[0]
-    exclusions = measure_free_text_exclusions(db_path, en_map, zh_map)
-    zh_exclusions = measure_free_text_zh_exclusions(db_path, zh_map, en_map)
+    exclusions = measure_free_text_exclusions(
+        db_path, en_map, zh_map, check_cancelled=check_cancelled
+    )
+    zh_exclusions = measure_free_text_zh_exclusions(
+        db_path, zh_map, en_map, check_cancelled=check_cancelled
+    )
+    observe_cancellation(check_cancelled)
     with closing(connect(db_path)) as conn:
         conn.execute(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
@@ -1213,6 +1235,7 @@ def build_database_atomic(
     profile_name: str | None = None,
     *,
     source_commit: str | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> int:
     """Build a database in the target directory, then atomically replace it."""
     target = Path(db_path)
@@ -1227,7 +1250,11 @@ def build_database_atomic(
             {"source_commit": source_commit} if source_commit is not None else {}
         )
         count = build_database(
-            data_dir, tmp_path, profile_name=profile_name, **build_kwargs
+            data_dir,
+            tmp_path,
+            profile_name=profile_name,
+            check_cancelled=check_cancelled,
+            **build_kwargs,
         )
         _prepare_and_replace_target(tmp_path, target)
         return count
