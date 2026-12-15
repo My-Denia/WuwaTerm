@@ -99,18 +99,24 @@ def test_wrong_consumer_pin_is_rejected(config, temporary_git_objects):
         epoch.resolve(source, config)
 
 
-def test_merged_web_binding_uses_the_web_workspace_root(config, temporary_git_objects):
+@pytest.mark.parametrize(("repository", "root"), [
+    ("My-Denia/WuwaTerm-Web", ""),
+    ("My-Denia/WuwaTerm", "web"),
+])
+def test_web_binding_uses_the_recorded_consumer_root(
+    config, temporary_git_objects, repository, root
+):
     commit, change_tree = temporary_git_objects
     revision = "f" * 40
     source = commit(change_tree("HEAD", "contracts/web-ref.txt", revision + "\n"), "HEAD")
     merged = copy.deepcopy(config)
-    merged["consumers"].update(web_repository="My-Denia/WuwaTerm", web_revision=revision)
+    merged["consumers"].update(web_repository=repository, web_revision=revision)
 
     result = epoch.resolve(source, epoch.load_config(json.dumps(merged).encode()))
 
-    assert result["web_repository"] == "My-Denia/WuwaTerm"
+    assert result["web_repository"] == repository
     assert result["web_revision"] == revision
-    assert result["web_root"] == "web"
+    assert result["web_root"] == root
 
 
 @pytest.mark.parametrize("path", [

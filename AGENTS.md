@@ -131,9 +131,9 @@ Full validation runs on CI.
 - Since 2026-11-01 the public Web has been delivered from
   `My-Denia/WuwaTerm-Web`; this repository no longer tracks `site/`. The Web
   source is now `web/` here, and the old repository keeps the 0.17.0-era links
-  and emergency releases. `contracts/web-ref.txt` still pins the released
-  external consumer for metadata and label contract CI, and the installer,
-  Sites and the D1 binding are not switched. Windows packaging lives in
+  and emergency releases. `contracts/web-ref.txt` now pins
+  released Web in this repository for metadata and label contract CI, and the
+  installer is switched; Sites and the D1 binding are not. Windows packaging lives in
   WuwaTerm-Windows, independent of backend `release.yml`. This is source
   organization, not evidence of a new release or production deployment.
 - The long-running Core service is `wuwaterm-api` (`wuwaterm-bot` is retired and
