@@ -78,8 +78,15 @@ from . import API_VERSION, TERM_QUERY_MAX_LENGTH
 from .auth import DeviceStore
 from .dependencies import ACTIVE_REQUEST_TIMEOUT_SCOPE, new_credential_pool
 from .errors import MESSAGE_BY_CODE, ApiError, error_body
+from .local import (
+    LOCAL_CONTROL_RATE_LIMIT_PER_MINUTE,
+    LocalDeviceStore,
+    LocalRuntime,
+    LocalRuntimeMiddleware,
+)
 from .request_record import log_request_completed, request_id, route_label
 from .routes import dictionary as dictionary_routes
+from .routes import local_control as local_control_routes
 from .routes import review as review_routes
 from .routes import system as system_routes
 from .routes import translate as translate_routes
@@ -126,6 +133,12 @@ def _new_request_id() -> str:
 def _status_response_headers(request: Request) -> dict[str, str]:
     """Keep authentication status responses out of caches, including errors."""
     if request.url.path == AUTH_STATUS_PATH:
+        return {"Cache-Control": "no-store"}
+    if request.url.path == "/v1/local" or request.url.path.startswith(
+        "/v1/local/"
+    ):
+        # The local control surface answers with live process state and may
+        # carry a just-updated configuration; no part of it is cacheable.
         return {"Cache-Control": "no-store"}
     return {}
 
@@ -647,10 +660,12 @@ def _install_openapi_client_limits(app: FastAPI) -> None:
 def create_app(
     settings=None,
     *,
-    device_store: DeviceStore | None = None,
+    device_store: DeviceStore | LocalDeviceStore | None = None,
     term_service=None,
     translator=None,
     knowledge_runtime: KnowledgeRuntime | None = None,
+    local_managed: bool = False,
+    local_runtime: LocalRuntime | None = None,
 ) -> FastAPI:
     from .settings import (
         ApiSettings,
@@ -677,15 +692,19 @@ def create_app(
             stack.push_async_callback(
                 asyncio.to_thread, app.state.auth_pool.shutdown, True, cancel_futures=True
             )
-            if (term_closer := getattr(app.state.term_service, "close", None)) is not None:
-                stack.callback(term_closer)
-            if (
-                app_owns_knowledge_runtime
-                and (kb_closer := getattr(app.state.knowledge_runtime, "close", None)) is not None
-            ):
-                stack.callback(kb_closer)
-            if (closer := getattr(app.state.translator, "aclose", None)) is not None:
-                stack.push_async_callback(closer)
+            # The managed runtime owns the current generation across hot
+            # swaps; closing the handles here would close what it is still
+            # serving (and close a shared knowledge runtime twice).
+            if local_runtime is None:
+                if (term_closer := getattr(app.state.term_service, "close", None)) is not None:
+                    stack.callback(term_closer)
+                if (
+                    app_owns_knowledge_runtime
+                    and (kb_closer := getattr(app.state.knowledge_runtime, "close", None)) is not None
+                ):
+                    stack.callback(kb_closer)
+                if (closer := getattr(app.state.translator, "aclose", None)) is not None:
+                    stack.push_async_callback(closer)
             yield
 
     app = FastAPI(
@@ -699,8 +718,15 @@ def create_app(
     )
 
     app.state.settings = resolved
-    app.state.device_store = device_store or DeviceStore(
-        resolved.device_db_path, guard_legacy_default=resolved.device_db_is_default
+    app.state.local_managed = local_managed
+    app.state.local_runtime = local_runtime
+    app.state.device_store = (
+        device_store
+        if device_store is not None
+        else DeviceStore(
+            resolved.device_db_path,
+            guard_legacy_default=resolved.device_db_is_default,
+        )
     )
     app.state.term_service = term_service or build_term_service(resolved.db_path)
     if knowledge_runtime is not None:
@@ -743,6 +769,16 @@ def create_app(
     app.state.capabilities_rate_limiter = SlidingWindowRateLimiter(
         limit=DEFAULT_AUTH_STATUS_RATE_LIMIT_PER_MINUTE
     )
+    if local_managed:
+        # Independent of the business window: a desktop polling status must
+        # not spend translation allowance, and the control surface is small.
+        app.state.local_control_rate_limiter = SlidingWindowRateLimiter(
+            limit=LOCAL_CONTROL_RATE_LIMIT_PER_MINUTE
+        )
+        if local_runtime is not None:
+            # In-flight tracking is what lets a hot swap wait for requests
+            # already reading the old generation before closing its handles.
+            app.add_middleware(LocalRuntimeMiddleware, runtime=local_runtime)
     app.state.llm_budget = LlmCallBudget(resolved.llm_calls_per_minute)
     app.state.translation_cache = build_translation_cache(
         max_entries=resolved.translation_cache_max_entries,
@@ -863,3 +899,8 @@ def _register_routes(app: FastAPI) -> None:
     # that something is mounted there.
     if app.state.settings.metrics_enabled:
         app.include_router(system_routes.metrics_router)
+    if app.state.local_managed:
+        # Only a desktop-managed process mounts the control surface. A normal
+        # or VPS deployment leaves every /v1/local path unregistered, which is
+        # the routing 404 rather than a route that refuses inside.
+        app.include_router(local_control_routes.router)

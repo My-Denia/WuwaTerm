@@ -150,6 +150,15 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def serve(args: argparse.Namespace) -> int:
+    """Run the HTTP server from an already parsed serve namespace.
+
+    Public so another front end (``wuwaterm-core``) can share this exact
+    validation, logging and bind path instead of restating it.
+    """
+    return _serve(args)
+
+
 def _read_secret(stream) -> str:
     """Read the operator-supplied secret without ever echoing it."""
     if stream.isatty():

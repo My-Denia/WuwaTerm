@@ -36,6 +36,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Sequence
@@ -57,11 +58,13 @@ from .lookup import (
     ReviewSnapshot,
     TermService,
     dictionary_revision as _dictionary_revision,
+    select_preferred_exact_entry as select_preferred_exact_entry,
 )
 from .models import LocalizedMatchKind as LocalizedMatchKind, LookupCandidate
 from .normalize import count_cjk as count_cjk
 from .normalize import count_latin as count_latin
 from .normalize import normalize_ascii, normalize_prose_text
+from .normalize import normalize_text as normalize_text
 from .protected_text import ProtectedStructure as ProtectedStructure
 from .protected_text import ProtectedText as ProtectedText
 from .protected_text import ProtectedTextIntegrityError as ProtectedTextIntegrityError
@@ -227,6 +230,7 @@ ServiceCapability = Literal[
     "localized-terms-v1",
     "long-doc-ledger-v1",
     "long-text-translation-v1",
+    "official-term-collisions-v1",
     "prompt-references-v1",
     "protected-translation-v1",
     "semantic-review-v1",
@@ -1736,6 +1740,83 @@ def lookup_terms(
     return [_term_match(candidate) for candidate in result.candidates]
 
 
+# One request carries at most this many distinct source surfaces. The desktop
+# asks for a batch while walking a manuscript, and the cap keeps one request
+# from turning into an unbounded sequence of database reads.
+OFFICIAL_COLLISION_MAX_SOURCES = 256
+
+OfficialCollisionDirection = Literal["en", "zh"]
+
+
+@dataclass(frozen=True)
+class OfficialTermCollision:
+    """One source surface whose exact official term is already known."""
+
+    source: str
+    zh: str
+    en: str
+    direction: OfficialCollisionDirection
+
+
+def lookup_official_collisions(
+    service: TermService,
+    queries: Sequence[tuple[str, str]],
+) -> list[OfficialTermCollision]:
+    """Batch exact official-term lookups for local UI collision hints.
+
+    ``queries`` carries ``(source, source_lang)`` with ``source_lang`` being the
+    language the source surface is written in (``en`` or ``zh``). The source is
+    normalized, an exact lookup is taken, only candidates whose *same side*
+    equals the normalized source are kept, and the established-over-derived
+    preference picks one. This is the Windows client's collision algorithm with
+    its target-language direction mapped to the source language: its
+    ``direction == "zh"`` (translate EN to ZH) is this function's ``"en"``.
+    Deduplicated by ``(source, source_lang)`` and bounded by
+    :data:`OFFICIAL_COLLISION_MAX_SOURCES`.
+    """
+    hits: list[OfficialTermCollision] = []
+    seen: set[tuple[str, str]] = set()
+    for raw_source, raw_direction in queries:
+        source = str(raw_source or "").strip()
+        direction = str(raw_direction or "")
+        if not source or direction not in ("en", "zh"):
+            continue
+        key = (source, direction)
+        if key in seen:
+            continue
+        if len(seen) >= OFFICIAL_COLLISION_MAX_SOURCES:
+            break
+        seen.add(key)
+        query = normalize_text(source)
+        if not query:
+            continue
+        result = service.lookup_exact(source, limit=sys.maxsize)
+        if not result.exact or not result.candidates:
+            continue
+        directional = tuple(
+            candidate
+            for candidate in result.candidates
+            if (
+                normalize_text(candidate.entry.en)
+                if direction == "en"
+                else normalize_text(candidate.entry.zh)
+            )
+            == query
+        )
+        entry = select_preferred_exact_entry(directional)
+        if entry is None:
+            continue
+        hits.append(
+            OfficialTermCollision(
+                source=source,
+                zh=str(entry.zh or ""),
+                en=str(entry.en or ""),
+                direction=cast(OfficialCollisionDirection, direction),
+            )
+        )
+    return hits
+
+
 @dataclass(frozen=True)
 class LocalizedTermMatch:
     """One exact dictionary row with every official language surface it has.
@@ -2130,6 +2211,9 @@ CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
 CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = "prompt-references-v1"
 CAPABILITY_USER_MEMORY_CONTEXT: Literal["user-memory-context-v1"] = "user-memory-context-v1"
 CAPABILITY_LONG_DOC_LEDGER: Literal["long-doc-ledger-v1"] = "long-doc-ledger-v1"
+CAPABILITY_OFFICIAL_TERM_COLLISIONS: Literal["official-term-collisions-v1"] = (
+    "official-term-collisions-v1"
+)
 
 
 def build_knowledge_runtime(
@@ -2204,6 +2288,7 @@ def service_capabilities(
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
         CAPABILITY_DICTIONARY_FALLBACK,
         CAPABILITY_DICTIONARY_IDENTITY,
+        CAPABILITY_OFFICIAL_TERM_COLLISIONS,
         CAPABILITY_PROMPT_REFERENCES,
         CAPABILITY_STRUCTURE_CHECK,
         CAPABILITY_TARGETED_REPAIR,

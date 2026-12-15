@@ -33,7 +33,7 @@ PACKAGE = ROOT / "src" / "wuwaterm"
 SCRIPTS = ROOT / "scripts"
 API_PACKAGE = ROOT / "src" / "wuwaterm_api"
 API_ALLOWED_WUWATERM_MODULES = frozenset(
-    {"application", "models", "translation_policy", "logging_utils", "request_trace"}
+    {"application", "local_data", "models", "translation_policy", "logging_utils", "request_trace"}
 )
 
 DOMAIN_CORE = frozenset(
@@ -107,7 +107,7 @@ SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
 BUILDER = frozenset({"builder", "data_source", "build_pinyin", "knowledge_builder"})
-BOOTSTRAP = frozenset({"cli"})
+BOOTSTRAP = frozenset({"cli", "core_cli", "local_data"})
 
 NO_BUILDER_IMPORTS = DOMAIN_CORE | DOMAIN_LLM | APPLICATION | SHARED | LOCAL_STATE
 BUILD_PINYIN_ALLOWED_IMPORTERS = frozenset({"db", "builder", "build_pinyin"})

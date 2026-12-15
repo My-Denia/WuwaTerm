@@ -45,6 +45,7 @@ from wuwaterm.application import (
     MAX_TERMBASE_TARGET_SCALARS,
     MAX_USER_GLOSSARY_REFERENCES,
     MEMORY_REFERENCE_MATCH_KINDS,
+    OFFICIAL_COLLISION_MAX_SOURCES,
     PROTECTED_MAX_STRUCTURES,
     PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
     RENDERING_AUTHORITIES,
@@ -485,6 +486,48 @@ class LocalizedTermCandidatesResponseBody(BaseModel):
 class TermsResponseBody(BaseModel):
     query: str
     matches: list[TermMatchBody]
+    request_id: str
+
+
+class OfficialCollisionsRequestBody(BaseModel):
+    """One direction and a bounded batch of source surfaces to check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    direction: Literal["en_to_zh", "zh_to_en"] = Field(
+        description=(
+            "Which side the sources are written in: `en_to_zh` for English "
+            "sources matched against official Chinese, `zh_to_en` for the "
+            "reverse."
+        )
+    )
+    sources: list[str] = Field(
+        min_length=1,
+        max_length=OFFICIAL_COLLISION_MAX_SOURCES,
+        description=(
+            "Source surfaces to check. Blank entries are ignored, duplicates "
+            "are checked once, and at most "
+            f"{OFFICIAL_COLLISION_MAX_SOURCES} entries are accepted."
+        ),
+    )
+
+
+class OfficialCollisionMatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(description="The source surface exactly as submitted, stripped.")
+    zh: str = Field(description="Official Chinese surface of the matched term.")
+    en: str = Field(description="Official English surface of the matched term.")
+    direction: Literal["en", "zh"] = Field(
+        description="The lookup side that matched: `en` or `zh`."
+    )
+
+
+class OfficialCollisionsResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["en_to_zh", "zh_to_en"]
+    matches: list[OfficialCollisionMatchBody] = Field(
+        description="Exact official terms for the submitted sources, in input order."
+    )
     request_id: str
 
 
