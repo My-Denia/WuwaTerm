@@ -1799,7 +1799,7 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
 
     # A quote character in the gap is not horizontal whitespace, so a
     # quoted standalone mention stays independent and keeps the candidate.
-    quoted_text = "The \u2018Team\u2019 rewarded every Resonator in Solaris."
+    quoted_text = "Solaris \u2018Team\u2019 rewarded every Resonator."
     quoted_team = exact("Team", "战队", (span_of(quoted_text, "Team"),))
     assert prepare_prompt_domain_knowledge_candidates(
         quoted_text, [quoted_team], locked_surfaces=locked
