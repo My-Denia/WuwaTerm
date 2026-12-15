@@ -270,7 +270,9 @@ async def create_semantic_review(
 async def create_structure_check(
     request: Request,
     body: StructureCheckRequestBody,
-    device: Annotated[Device, Depends(require_scope(SCOPE_TRANSLATE))],
+    device: Annotated[
+        Device, Depends(require_scope(SCOPE_TRANSLATE, dictionary_backed=False))
+    ],
 ) -> StructureCheckResponseBody:
     """Deterministic structure checks for paired segments (structure-check-v1).
 

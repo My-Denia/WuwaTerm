@@ -2256,11 +2256,20 @@ def query_domain_knowledge(
             runtime.close()
 
 
+# Capabilities that answer from memory alone. Everything else this module can
+# advertise reads the term service, or the knowledge runtime built on it, so a
+# process whose dictionary is not ready yet may advertise only these.
+DICTIONARY_FREE_CAPABILITIES: frozenset[ServiceCapability] = frozenset(
+    {CAPABILITY_STRUCTURE_CHECK}
+)
+
+
 def service_capabilities(
     *,
     knowledge_retrieval_available: bool = False,
     localized_terms_available: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
+    dictionary_ready: bool = True,
 ) -> tuple[ServiceCapability, ...]:
     """Optional capabilities this process can serve right now, sorted by name.
 
@@ -2283,6 +2292,13 @@ def service_capabilities(
     requirement as ``user-memory-context-v1``: the wider document anchor
     (heading breadcrumb, graded renderings, character profiles) only reaches a
     prompt on a request that is going to a model anyway.
+
+    ``dictionary_ready=False`` describes a process that is serving before its
+    first dictionary exists (a managed first run). Only
+    :data:`DICTIONARY_FREE_CAPABILITIES` answer from memory alone; every other
+    capability reads the term service or the knowledge runtime built on it, so
+    a configured model changes nothing until the dictionary is there. The
+    default keeps every existing caller's meaning.
     """
     capabilities: list[ServiceCapability] = [
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
@@ -2316,6 +2332,12 @@ def service_capabilities(
         )
         if review_on:
             capabilities.append(_semantic_contract.CAPABILITY_SEMANTIC_REVIEW)
+    if not dictionary_ready:
+        capabilities = [
+            capability
+            for capability in capabilities
+            if capability in DICTIONARY_FREE_CAPABILITIES
+        ]
     return tuple(sorted(capabilities))
 
 
