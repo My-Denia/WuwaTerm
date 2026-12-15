@@ -45,7 +45,11 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from build_core_bundle import WORKBENCH_WASM, web_workbench_problems  # noqa: E402
+from build_core_bundle import (  # noqa: E402
+    WORKBENCH_STAMP,
+    WORKBENCH_WASM,
+    web_workbench_problems,
+)
 
 # A managed session token is 64 lowercase hex characters. This one is not a
 # credential: it lives only for the smoke process, which talks to a loopback
@@ -699,6 +703,38 @@ def smoke_workbench(bundle: Path) -> None:
                         f"core bundle smoke: an empty data directory must be "
                         f"unready: {status}"
                     )
+                # The browser status names the packaged build it serves:
+                # the stamp beside the page is the ground truth, and no
+                # error has happened yet, so the reason is present and null.
+                stamp = json.loads(
+                    (web_dir / WORKBENCH_STAMP).read_text(encoding="utf-8")
+                )
+                packaged_version = stamp.get("version")
+                expected_workbench = {
+                    "version": packaged_version,
+                    "source": "built-in",
+                    "platform": "windows" if os.name == "nt" else "posix",
+                }
+                if (
+                    not isinstance(packaged_version, str)
+                    or not packaged_version
+                    or status.get("workbench") != expected_workbench
+                    or "error_reason" not in status
+                    or status.get("error_reason") is not None
+                ):
+                    raise SystemExit(
+                        "core bundle smoke: the browser status does not name "
+                        f"the packaged workbench: {status.get('workbench')!r} "
+                        f"(packaged {expected_workbench!r})"
+                    )
+                # The built-in start prints the one discovery line for
+                # ``web update``; an explicit --web-dir start must not.
+                startup_log = log_path.read_text(encoding="utf-8", errors="replace")
+                if "wuwaterm-core web update" not in startup_log:
+                    raise SystemExit(
+                        "core bundle smoke: the built-in start did not print "
+                        f"the web update hint\n{_tail(log_path)}"
+                    )
             finally:
                 problem = _stop_workbench(process)
             if problem is not None:
@@ -708,6 +744,7 @@ def smoke_workbench(bundle: Path) -> None:
         manifest["version"],
         manifest["platform"],
         f"wasm={wasm_entry['sha256'][:12]}",
+        f"web={status['workbench']['version']}",
         f"terms_ready={status['terms_ready']}",
         f"knowledge_ready={status['knowledge_ready']}",
     )

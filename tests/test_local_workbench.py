@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import socket
 from pathlib import Path
@@ -11,11 +12,16 @@ import httpx
 import pytest
 
 from tests.conftest import build_settings, make_terms_db
-from wuwaterm.local_data import LocalDataLayout
+from wuwaterm.data_source import DataSourceError
+from wuwaterm.local_data import LocalDataError, LocalDataLayout
 from wuwaterm.models import TermRecord
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import LocalDeviceStore, LocalRuntime
-from wuwaterm_api.workbench import LocalWorkbench, workbench_origin
+from wuwaterm_api.workbench import (
+    LocalWorkbench,
+    WorkbenchSnapshot,
+    workbench_origin,
+)
 
 TOKEN = "c" * 64
 AUTH = f"wtd1.local.{TOKEN}"
@@ -39,7 +45,12 @@ def dictionary_db(tmp_path: Path) -> Path:
     return db_path
 
 
-def _workbench_app(tmp_path: Path, *, db_path: Path | None = None):
+def _workbench_app(
+    tmp_path: Path,
+    *,
+    db_path: Path | None = None,
+    snapshot: WorkbenchSnapshot | None = None,
+):
     """A workbench over one active revision, with a minimal Web build."""
     web = tmp_path / "web"
     web.mkdir()
@@ -58,7 +69,9 @@ def _workbench_app(tmp_path: Path, *, db_path: Path | None = None):
         )
     settings = build_settings(tmp_path, db_path or tmp_path / "terms.db")
     runtime = LocalRuntime(data, settings)
-    workbench = LocalWorkbench(web, "127.0.0.1", 8788, session_token=TOKEN)
+    workbench = LocalWorkbench(
+        web, "127.0.0.1", 8788, session_token=TOKEN, snapshot=snapshot
+    )
     app = create_app(
         settings,
         device_store=LocalDeviceStore(TOKEN),
@@ -249,6 +262,105 @@ def test_workbench_launch_session_origin_and_browser_surface(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected_error", "expected_reason"),
+    [
+        pytest.param(
+            DataSourceError(
+                "HTTP 404 fetching https://mirror.invalid/example/path",
+                reason="http_status",
+                http_status=404,
+                resource="BinData/role/roleinfo.json",
+            ),
+            "DataSourceError: download failed with HTTP 404 "
+            "(BinData/role/roleinfo.json)",
+            "http_status",
+            id="classified",
+        ),
+        pytest.param(
+            DataSourceError("boom at /example/private/path"),
+            "DataSourceError: local data operation failed",
+            None,
+            id="unclassified-data-source",
+        ),
+        # The English words a classified timeout would render: the reason
+        # must never be parsed back out of a LocalDataError's text.
+        pytest.param(
+            LocalDataError("download timed out"),
+            "download timed out",
+            None,
+            id="local-data-error",
+        ),
+        pytest.param(
+            RuntimeError("boom at /example/private/path"),
+            "RuntimeError: local data operation failed",
+            None,
+            id="unknown",
+        ),
+    ],
+)
+def test_browser_status_exposes_snapshot_and_safe_error_reason(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+    expected_error: str,
+    expected_reason: str | None,
+):
+    platform = "windows" if os.name == "nt" else "posix"
+    # An explicit directory with no stamp: the version is unknown, but the
+    # snapshot itself still holds - and it carries no path.
+    snapshot = WorkbenchSnapshot(version=None, source="--web-dir", platform=platform)
+    runtime, app, workbench = _workbench_app(
+        tmp_path, db_path=dictionary_db, snapshot=snapshot
+    )
+
+    def fail_update(layout, **kwargs):
+        raise failure
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", fail_update)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url=ORIGIN
+        ) as client:
+            launched = await client.get(workbench.launch_path, follow_redirects=False)
+            assert launched.status_code == 302
+
+            initial = (await client.get("/v1/local/data/status")).json()
+            assert initial["error"] is None
+            assert initial["error_reason"] is None
+            assert initial["workbench"] == {
+                "version": None,
+                "source": "--web-dir",
+                "platform": platform,
+            }
+
+            accepted = await client.post(
+                "/v1/local/data/update", json={}, headers={"Origin": ORIGIN}
+            )
+            assert accepted.status_code == 202
+            assert runtime._update_thread is not None
+            runtime._update_thread.join(10.0)
+            assert not runtime.is_updating()
+
+            payload = (await client.get("/v1/local/data/status")).json()
+            # The error text keeps its managed behaviour exactly; only the
+            # browser projection adds the reason, and only the validated
+            # classification counts as one.
+            assert payload["state"] == "error"
+            assert payload["error"] == expected_error
+            assert payload["error_reason"] == expected_reason
+            assert payload["workbench"] == {
+                "version": None,
+                "source": "--web-dir",
+                "platform": platform,
+            }
+
+    asyncio.run(scenario())
+
+
 def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -282,6 +394,15 @@ def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     # A directory without index.html is not a Web build.
     with pytest.raises(WorkbenchError):
         validate_web_dir(tmp_path / "not-a-web-build")
+
+    # The snapshot contract is closed: an unknown source or platform, or an
+    # empty version, never reaches the browser status.
+    with pytest.raises(ValueError):
+        WorkbenchSnapshot(version="0.18.0", source="elsewhere", platform="posix")
+    with pytest.raises(ValueError):
+        WorkbenchSnapshot(version="0.18.0", source="built-in", platform="plan9")
+    with pytest.raises(ValueError):
+        WorkbenchSnapshot(version="", source="built-in", platform="posix")
 
     # HTTP's default port is omitted by browsers in Host and Origin.
     assert workbench_origin("127.0.0.1", 80) == "http://127.0.0.1"
