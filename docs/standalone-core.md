@@ -9,10 +9,9 @@ you need:
 | The whole server on a host: HTTP API, Web workbench, Telegram bridge, Docker Compose, upgrades | `wuwaterm-selfhost-<version>.tar.gz`; start at [Self-Hosting](self-hosting.md) |
 
 The Core bundle is a frozen program (`wuwaterm-core`, or `wuwaterm-core.exe` on
-Windows). It carries no game data and no dictionary: you supply both. From the
-release that ships this page it also carries the official WuwaTerm-Web static
-build under `web/`; in **v0.29.1 and earlier** the bundle is the program only,
-so the browser page there needs `--web-dir` with a WuwaTerm-Web build. The same
+Windows). Initialize the dictionary on first use. The bundle built from this
+source includes the browser workbench under `web/`. **Core v0.29.1 and earlier
+do not support the local workbench command.** The same
 executable is the CLI, the HTTP service, the desktop-managed runtime and the
 local workbench, so one download covers all four. The selfhost package is an
 installer input set for the server, not a dictionary either.

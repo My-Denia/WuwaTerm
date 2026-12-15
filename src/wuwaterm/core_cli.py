@@ -636,18 +636,6 @@ def _open_browser(url: str) -> None:
         )
 
 
-def _workbench_sigbreak(signum: int, frame: object) -> None:
-    """Make Windows Ctrl+Break follow the Ctrl+C path.
-
-    uvicorn treats SIGBREAK like a termination request, then restores the
-    previous handler and re-raises the signal. The console default would end
-    the process before the workbench's ``finally`` blocks ran; raising
-    KeyboardInterrupt instead lets :func:`_cmd_workbench` return 0 after it has
-    closed the runtime and the socket.
-    """
-    raise KeyboardInterrupt
-
-
 def _cmd_workbench(args: argparse.Namespace) -> int:
     """Serve the browser workbench and the managed runtime from one process."""
     from wuwaterm_api.app import create_app
@@ -686,7 +674,7 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
     # of the console default that skips every ``finally`` block.
     sigbreak = getattr(signal, "SIGBREAK", None)
     previous_sigbreak = (
-        signal.signal(sigbreak, _workbench_sigbreak) if sigbreak is not None else None
+        signal.signal(sigbreak, signal.default_int_handler) if sigbreak is not None else None
     )
     runtime = None
     try:
