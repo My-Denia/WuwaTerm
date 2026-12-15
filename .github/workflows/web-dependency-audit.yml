@@ -112,7 +112,7 @@ jobs:
           node-version: '24'
       # The same npm the rest of CI uses, so a report produced here can be
       # compared with the one web.yml prints.
-      - run: npm install --global --no-audit npm@11.6.2
+      - run: npm install --global --no-audit npm@11.21.3
       - name: Audit the locked tree
         id: audit
         working-directory: web

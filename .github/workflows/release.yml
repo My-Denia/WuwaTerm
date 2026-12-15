@@ -577,7 +577,7 @@ jobs:
         with:
           node-version: "24"
       - name: Install the pinned npm
-        run: npm install --global --no-audit npm@11.6.2
+        run: npm install --global --no-audit npm@11.21.3
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -763,7 +763,8 @@ jobs:
             --platform windows-x64 \
             --version "$VERSION" \
             --source-commit "$SOURCE_COMMIT" \
-            --web-dir staging-web
+            --web-dir staging-web \
+            --require-web
       - name: Smoke the packed windows-x64 archive with no source tree on the path
         shell: bash
         run: |
@@ -955,7 +956,8 @@ jobs:
             --platform linux-x64 \
             --version "$VERSION" \
             --source-commit "$SOURCE_COMMIT" \
-            --web-dir staging-web
+            --web-dir staging-web \
+            --require-web
       - name: Smoke the packed linux-x64 archive with no source tree
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -1773,7 +1775,7 @@ jobs:
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
               "- maturin-built abi3 native wheels for Linux and Windows (cp311-abi3, covering Python 3.11-3.14), each import-checked with its embedded SOURCE_COMMIT",
               "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
-              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup; the same package then starts the Web workbench from `web/` beside the executable (no `--web-dir`), checks its page, WASM kernel and local data status, and stops with exit code 0",
+              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup; the same package then starts the Web workbench from `web/` beside the executable (no `--web-dir`), checks its page, WASM kernel, build stamp and local data status, and stops with exit code 0",
               "- selfhost installer package built by `scripts/package_selfhost.py` and re-verified from the written archive (`--verify`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
@@ -1801,7 +1803,8 @@ jobs:
               "(`wuwaterm-core` / `wuwaterm-core.exe`): the CLI and the HTTP service",
               "frozen with PyInstaller, with a `core-manifest.json` recording its",
               "version, source commit, platform, entrypoint and API/data contract.",
-              "They also carry the official Web workbench under `wuwaterm-core/web/`:",
+              "They also carry the official Web workbench under `wuwaterm-core/web/`,",
+              "stamped by `web/workbench.json`:",
               "unpack one and run the executable with no arguments to get the local",
               "browser page. The Windows bundle is a ZIP and the Linux one a tar.gz.",
               "`wuwaterm-selfhost-<version>.tar.gz` is the self-contained installer",
