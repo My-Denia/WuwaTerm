@@ -192,8 +192,8 @@ const malformed = [
   },
   {
     name: 'reserved',
-    prepare: space => writeFileSync(join(space.workbench, 'a:b'), 'x'),
-    args: ['a:b'], expected: /reserved character in member path/,
+    prepare: space => writeFileSync(join(space.workbench, 'ab:c'), 'x'),
+    args: ['ab:c'], expected: /reserved character in member path/,
   },
   {
     name: 'trailing-dot',

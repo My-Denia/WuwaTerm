@@ -97,6 +97,8 @@ def inspect():
             name = member.name
             if "\\" in name:
                 fail(f"foreign member path: {name!r}")
+            if name.endswith("/"):
+                fail(f"trailing slash in member path: {name!r}")
             posix = PurePosixPath(name)
             if not posix.parts:
                 fail(f"empty member path: {name!r}")
@@ -202,11 +204,12 @@ function inspectWorkbench(bytes) {
   // the exit status is reported; -I isolates the interpreter from the caller's
   // environment.
   const result = spawnSync('python3', ['-I', '-c', WORKBENCH_INSPECT], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
-  if (result.error) throw result.error;
+  if (result.error && result.status === null && result.signal === null) throw result.error;
   if (result.status !== 0) {
     const stderr = result.stderr?.toString('utf8').trim();
     throw new Error(stderr || `the workbench archive check exited ${result.status ?? result.signal}`);
   }
+  if (result.error) throw result.error;
   return JSON.parse(result.stdout.toString('utf8'));
 }
 
