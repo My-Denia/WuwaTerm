@@ -771,20 +771,18 @@ def _heading_of(line: str) -> str | None:
 # before the word test because a template token or tag is format, not text;
 # this is structural, never a word list. Mirrored in
 # `web/lib/document-anchor.ts` (`TOPIC_PLACEHOLDER_RE` / `hasTitleWord`).
-# Angle brackets are markup only in a tag's own shapes: a comment, a
-# declaration or processing instruction, or a tag whose name opens with an
-# ASCII letter (`<p>`, `<div class="x">`, `</div>`). Brackets around script
-# text that cannot open a tag -- `<鸣潮攻略>` -- are a title's punctuation,
-# so the words inside them still count as the title's words.
+# Angle brackets are format only in clearly structured shapes: an explicit
+# comment/declaration/PI marker, or a tag that is a bare name, a direct
+# assignment (`<color=#FFD700>`) or spaced assignment attributes. A
+# bracketed phrase whose following words carry no assignment --
+# `<My Title>`, `<鸣潮攻略>` -- is a title's punctuation, so its words count.
 _TOPIC_PLACEHOLDER_RE = re.compile(
     r"\{\{?[^{}\n]{0,64}\}?\}"                   # {name} / {{name}}
     r"|<!--.{0,96}?-->"                           # <!-- ... -->
-    r"|<![^>\n]{0,96}>"                           # <!DOCTYPE ...>
-    r"|<\?[^>\n]{0,96}?\?>"                       # <? ... ?>
-    r"|</[A-Za-z][A-Za-z0-9-]*(?::[A-Za-z][A-Za-z0-9-]*)?[ \t]*>"  # </tag>
-    r"|<[A-Za-z][A-Za-z0-9-]*(?::[A-Za-z][A-Za-z0-9-]*)?"  # <tag ...> / <tag/>
-    r"(?:[ \t]+[^<>\n]{0,96})?/?>"
-    r"|%(?:\d+\$)?[-+#0-9.]*[diouxXeEfFgGcrs]"   # printf slot
+    r"|<[!?][^<>\n]{0,96}>"                       # <!...> / <?...>
+    r"|</?[A-Za-z][A-Za-z0-9_-]{0,31}"            # <tag ...>
+    r"(?:=[^<>\n]{0,96}|[ \t]+[A-Za-z_][A-Za-z0-9_:-]*[ \t]*=[^<>\n]{0,96})?[ \t]*/?>"
+    r"|%(?:\d+\$)?[-+#\d.]*[diouxXeEfFgGcrs]"    # printf slot
 )
 
 

@@ -323,7 +323,7 @@ test('extractDocumentAnchorBase keeps punctuation shells out of the topic and st
   assert.equal(topicOf(['...\n\n「谁？」', '他点头。'], 1), '');
 
   // Rules, empty shells and template fields are formatting, not a title.
-  for (const head of ['---', '***', '[]', '【】', '{{title}}', '{name}', '%s', '%1$s', '<p>', '<!-- note -->']) {
+  for (const head of ['---', '***', '[]', '【】', '{{title}}', '{name}', '%s', '%1$s', '%１$s', '<p>', '<!-- note -->']) {
     assert.equal(topicOf([`${head}\n\n正文。`, '下一段。'], 1), '', head);
   }
 
@@ -333,20 +333,25 @@ test('extractDocumentAnchorBase keeps punctuation shells out of the topic and st
   assert.equal(topicOf(['鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
   assert.equal(topicOf(['# ...\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
 
-  // Angle brackets around script text are a title's punctuation, not a
-  // tag: <鸣潮攻略> is the topic itself and the next heading stays a
-  // section, while a real tag or comment heading is still skipped.
-  assert.equal(topicOf(['# <鸣潮攻略>\n\n正文。', '下一段。'], 1), '<鸣潮攻略>');
+  // Bracketed phrases without assignment structure are titles, not
+  // tags: the bracketed heading itself is the topic, verbatim, even
+  // beside a following heading or a placeholder.
   assert.equal(topicOf(['# <鸣潮攻略>\n# 第二章\n\n正文。', '下一段。'], 1), '<鸣潮攻略>');
-  assert.equal(topicOf(['# <p>\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
-  assert.equal(topicOf(['# <!-- note -->\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+  assert.equal(topicOf(['# <My Title> {name}\n\n正文。', '下一段。'], 1), '<My Title> {name}');
+
+  // Clearly structured format headings are skipped for the next real
+  // heading; a real title inside a tag pair is still the topic.
+  for (const shell of ['<p>', '<!-- note -->', '<color=#FFD700>{0}</color>']) {
+    assert.equal(topicOf([`# ${shell}\n# 鸣潮攻略\n\n正文。`, '下一段。'], 1), '鸣潮攻略', shell);
+  }
   assert.equal(topicOf(['# <div>鸣潮攻略</div>\n\n正文。', '下一段。'], 1), '<div>鸣潮攻略</div>');
 
-  // A lone CR and U+2028 are line boundaries here too (Core splitlines):
+  // Lone CR / U+2028 are line boundaries here too (Core splitlines):
   // the narrative head is rejected on its own line, never glued to the
   // dialogue after it, and headings after them are still found.
-  assert.equal(topicOf(['……\r前情提要。', '「你终于来了。」她轻声说。', '他点了点头。'], 2), '');
-  assert.equal(topicOf(['……\u2028前情提要。', '「你终于来了。」她轻声说。', '他点了点头。'], 2), '');
+  for (const sep of ['\r', '\u2028']) {
+    assert.equal(topicOf([`……${sep}前情提要。`, '「你终于来了。」她轻声说。', '他点了点头。'], 2), '', sep);
+  }
   assert.equal(extractDocumentAnchorBase(['铺垫\r## 第二章\n\n正文。', '下一段。'], 1)?.sectionHeading, '第二章');
   const tracker = new SectionPathTracker();
   tracker.feed('铺垫\u2028## 第二章');
