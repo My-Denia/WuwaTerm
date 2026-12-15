@@ -128,7 +128,7 @@ Full validation runs on CI.
   `My-Denia/WuwaTerm-Telegram` (Telegram bot) are maintained separately and
   consume Core. The legacy inline Telegram bot and in-process Python Web UI are
   retired (last available in historical `v0.16.0`).
-- Since 2026-11-01 the public Web was first delivered from
+- On 2026-11-01, the public Web was first delivered from
   `My-Denia/WuwaTerm-Web`; this repository no longer tracks `site/`. The Web
   source is now `web/` here, and the old repository keeps the 0.17.0-era links
   and emergency releases. `contracts/web-ref.txt` now pins

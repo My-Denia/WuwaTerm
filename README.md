@@ -32,7 +32,7 @@
 
 WuwaTerm is for anyone who reads or writes about Wuthering Waves across Chinese and English: fan translators, guide and wiki writers, and community admins.
 
-A general-purpose translator sees game names as ordinary words, so an official name can come back paraphrased, or rendered differently from one sentence to the next. WuwaTerm checks a dictionary built from the game's own text data first. When the whole query is a term, you get the dictionary's official string back byte for byte, with no model involved. When it is a sentence, the matching official terms are supplied to the model as references with their official renderings: English-to-Chinese uses soft references by default (checked afterwards, with deterministic repair when a term drifts), and only hard-locked names and structural placeholders fail closed if altered.
+A general-purpose translator sees game names as ordinary words, so an official name can come back paraphrased, or rendered differently from one sentence to the next. WuwaTerm checks a dictionary built from the game's own text data first. When the whole query is a term, you get the dictionary's official string back byte for byte, with no model involved. When it is a sentence, the matching official terms are supplied to the model as references with their official renderings: English-to-Chinese uses soft references by default (checked afterwards, with deterministic repair attempted when a term drifts), and only hard-locked names and structural placeholders fail closed if altered.
 
 In a live 48-sample same-model paired evaluation using `deepseek-v4.1-flash` (Core `v0.22.0` with `3.8.0` `terms.db` + `knowledge.db`, matched `temperature=0` and reasoning settings; [full report](docs/eval/same-model-deepseek-v4.1-flash-20261213.md)):
 
@@ -55,7 +55,7 @@ Paired outcomes: `12` wins, `2` losses (both `en->zh` fail-closed `missing_place
 ## What you can do
 
 - **Look up a term in either direction.** Type Chinese or English and get the official pair. Short romanised queries such as `shenghai` can also match by pinyin.
-- **Translate a sentence with the dictionary's terms.** The direction is detected from the script, or you choose it. Official terms are supplied to the model with their translations as references — soft references for English-to-Chinese by default, checked and repaired afterwards, while only hard-locked names and structural placeholders fail closed when altered. A word that is also an ordinary word keeps its sentence meaning, and English output takes the number and article the sentence needs.
+- **Translate a sentence with the dictionary's terms.** The direction is detected from the script, or you choose it. Official terms are supplied to the model with their translations as references — soft references for English-to-Chinese by default, checked afterwards with deterministic repair attempted when a term drifts, while only hard-locked names and structural placeholders fail closed when altered. A surface that is also an ordinary word is not forced to its official sense; its rendering follows the sentence context.
 - **Review a translation you already have.** Paste the source and your translation; WuwaTerm shows which official terms are confirmed and which need a look, and offers the official pair for each. It checks terminology only, not sentence meaning, and never calls a model.
 - **Ask about the world behind the names.** A lightweight companion knowledge database (about 15 MiB, built by default on a self-hosted install) answers entity questions with source provenance, bilingual context and one-hop relations. If the file is missing or stale, the API says so and keeps answering from the dictionary.
 - **Pick up where you left off.** The review workbench downloads your draft as a manuscript file on your own computer, and you import it later to continue. The page cannot confirm the download reached disk. Ordinary leave and refresh ask first when the work cannot be restored from the manuscript imported in this visit. A crash or forced quit can still discard the page. There are no accounts and no cloud copy of your manuscript.
@@ -71,12 +71,12 @@ Paired outcomes: `12` wins, `2` losses (both `en->zh` fail-closed `missing_place
 | Surface | What it does | What you need |
 | --- | --- | --- |
 | Public web beta | Lookup, translation, review, manuscript files | A browser |
-| [Windows portable client](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.22.0) (`v0.22.0`) | Lookup, translation, review, manuscript files; standalone by default | Download the portable package and prepare the dictionary on first run; local lookup then needs no server, device token or model key. Model translation and an optional remote server are settings. |
-| [Standalone Core workbench](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.30.0) (`v0.30.0`) | The same browser workbench and local `/v1` API on your own machine | Download the Core archive for your platform, run the executable, and initialize the dictionary on first use; a model is optional for sentence translation |
+| [Windows portable client](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.22.0) (`v0.22.0`) | Lookup, translation, review, manuscript files; standalone by default | Download the portable package and prepare the dictionary on first run; after that, lookup and terminology review need no server, device token or model key, while free-text translation and optional AI semantic review need a model configured in Settings, and remote server mode is optional. |
+| [Standalone Core workbench](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.30.0) (`v0.30.0`) | The same browser workbench and local `/v1` API on your own machine | Download the Core archive, then follow [Start the local workbench](docs/standalone-core.md#start-the-local-workbench) for first launch and dictionary initialization; after that, lookup and terminology review need no model, while free-text translation and optional AI semantic review need one you configure |
 | Telegram bot ([WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)) | Lookup, translation, auto-translating a linked channel | Separate repo; your own server, bot token, and Core HTTP API (or local `terms.db`) |
 | Self-hosted server | HTTP API, Web workbench, optional Telegram | Your own server; start with `./deploy/setup.sh` (see below) |
 
-<sub>Outside the public beta, sentence translation needs an OpenAI-compatible model configured where it runs — local settings on Windows or the standalone Core workbench, or on your server; dictionary lookup and review work without one.</sub>
+<sub>Outside the public beta, free-text translation and optional AI semantic review need an OpenAI-compatible model configured where they run — local settings on Windows or the standalone Core workbench, or on your server; dictionary lookup and terminology review work without one.</sub>
 
 ## How it works
 
@@ -115,7 +115,7 @@ Which Telegram or Web release a given Core tag records, and how to pass a newer 
 
 ### Windows client
 
-Download the portable package from [WuwaTerm-Windows v0.22.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.22.0). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It runs standalone by default: prepare the dictionary on first run, then look up terms locally with no server, device token or model key, served by the bundled Core on loopback. Add a model in Settings only for sentence translation or review, or switch to remote mode for your own Core server.
+Download the portable package from [WuwaTerm-Windows v0.22.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.22.0). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It runs standalone by default: prepare the dictionary on first run, then dictionary lookup and terminology review run locally with no server, device token or model key, served by the bundled Core on loopback. Add a model in Settings only for free-text translation or optional AI semantic review — terminology review works without one — or switch to remote mode for your own Core server.
 
 ### Telegram bot
 
