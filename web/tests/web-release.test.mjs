@@ -93,7 +93,7 @@ test('assemble refuses a bundle without a Web CI receipt', t => {
 test('verify refuses another repository, an extra file and changed bytes', t => {
   const space = workspace(t);
   const document = assemble(options(space));
-  assert.throws(() => verify({ release: space.output, releaseTag: RELEASE, repo: 'Other/Repository' }), /Candidate metadata/);
+  assert.throws(() => verify({ release: space.output, releaseTag: RELEASE, repo: 'Other/Repository' }), /Web CI receipt does not name this repository and run/);
   writeFileSync(join(space.output, 'extra.txt'), 'extra\n');
   assert.throws(() => verify({ release: space.output, releaseTag: RELEASE, repo: REPO }), /expected nine files/);
   rmSync(join(space.output, 'extra.txt'));

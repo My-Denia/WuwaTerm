@@ -140,6 +140,9 @@ jobs:
     needs: candidate-preflight
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SOURCE_COMMIT: ${{ needs.candidate-preflight.outputs.source_sha }}
+      SOURCE_TREE: ${{ needs.candidate-preflight.outputs.source_tree }}
     strategy:
       fail-fast: false
       matrix:
@@ -157,7 +160,9 @@ jobs:
       - name: Export the Web source without hosting or environment files
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$SOURCE_COMMIT" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
           mkdir -p "$RUNNER_TEMP/source" "$RUNNER_TEMP/home"
           git archive HEAD:web | tar -x -C "$RUNNER_TEMP/source" --exclude='.openai' --exclude='.openai/*' --exclude='.env' --exclude='.env*' --exclude='*/.env*' --exclude='.dev.vars*' --exclude='*/.dev.vars*'
           test ! -e "$RUNNER_TEMP/source/.openai"
@@ -168,16 +173,12 @@ jobs:
         working-directory: ${{ runner.temp }}/source
         env:
           VARIANT: ${{ matrix.variant }}
-          SOURCE_COMMIT: ${{ needs.candidate-preflight.outputs.source_sha }}
-          SOURCE_TREE: ${{ needs.candidate-preflight.outputs.source_tree }}
           PRODUCT_TAG: ${{ needs.candidate-preflight.outputs.product_tag }}
           CI_RUN_ID: ${{ needs.candidate-preflight.outputs.ci_run_id }}
           PREFIX_PATH: ${{ needs.candidate-preflight.outputs.prefix_path }}
           RELEASE_OUTPUT: ${{ runner.temp }}/release-${{ matrix.variant }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
           if [ "$VARIANT" = root ]; then base=""; else base="$PREFIX_PATH"; fi
           export NEXT_PUBLIC_WUWATERM_BASE_PATH="$base"
           npm run build:selfhost
