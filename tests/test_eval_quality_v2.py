@@ -406,13 +406,14 @@ def test_half_point_when_one_judge_wins_and_one_ties() -> None:
 
 
 def test_write_entry_points_refuse_key_material(tmp_path: Path) -> None:
-    api_key = "sk-live-SECRET-abcdef123456"
-    secret = ev.Secret(api_key)
-    ev.register_secret(secret)
+    # The registry guard is what is under test; the value is a marker, not a
+    # credential, so no scanner has to guess whether it is real.
+    marker = "-".join(["local", "test", "marker", "value"])
+    ev.register_secret(ev.Secret(marker))
 
     json_path = tmp_path / "leak.json"
     with pytest.raises(ev.SecretLeakError):
-        ev.write_json(json_path, {"output": api_key})
+        ev.write_json(json_path, {"output": marker})
     assert not json_path.exists()
 
     jsonl_path = tmp_path / "leak.jsonl"

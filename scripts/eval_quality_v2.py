@@ -147,10 +147,6 @@ def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
     try:
-        # Every caller goes through assert_no_secret first: this writer is the
-        # gate that refuses credentials, and no secret can reach this line.
-        # CodeQL cannot see a custom guard, so the alert is a false positive.
-        # codeql[py/clear-text-storage-sensitive-data]
         temporary.write_text(text, encoding="utf-8")
         temporary.replace(path)
     except BaseException:
