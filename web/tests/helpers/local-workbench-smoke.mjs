@@ -14,7 +14,10 @@ try {
   let cancelled = false;
   const cancelReply = Promise.withResolvers();
   let expired = false;
-  const llm = { configured: false, model: '', base_url: '', api_key_configured: false };
+  let holdClearRefresh = false;
+  const clearRefreshStarted = Promise.withResolvers();
+  const clearRefreshReply = Promise.withResolvers();
+  let llm = { configured: true, model: 'demo-first', base_url: 'https://llm.invalid/v1', api_key_configured: true };
   const dictionary = () => ({
     source_game_version: '3.' + generation, schema_version: '1', source_commit: null, term_count: 1,
   });
@@ -35,6 +38,11 @@ try {
       case '/v1/local/data/status':
         assert.equal(request.method(), 'GET');
         if (expired) return reply({}, 401);
+        if (holdClearRefresh) {
+          holdClearRefresh = false;
+          clearRefreshStarted.resolve();
+          await clearRefreshReply.promise;
+        }
         if (updating && statusFailures < 2) {
           statusFailures++;
           return reply({}, 503);
@@ -55,7 +63,9 @@ try {
         return reply({ cancelled: true });
       case '/v1/local/llm-config':
         assert.deepEqual(request.postDataJSON(), { base_url: '', model: '', provider_preset: '', api_key: '' });
+        llm = { configured: false, model: '', base_url: '', api_key_configured: false };
         generation++;
+        holdClearRefresh = true;
         return reply(llm);
       case '/v1/capabilities':
         return reply({ api_version: 'v1', capabilities: [
@@ -112,13 +122,22 @@ try {
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page.getByRole('button', { name: '翻译整句', exact: true })).toBeInViewport({ ratio: 1 });
   await page.locator('.local-core summary').click();
-  await page.getByRole('button', { name: '清空设置' }).click();
-  const clearedNotice = page.locator('.local-core details [role=status]');
-  await expect(clearedNotice).toHaveText('模型设置已清空。');
   const modelInput = page.locator('.local-core input[name="model"]');
-  await modelInput.fill('next-model');
-  await expect(clearedNotice).toHaveCount(0, { timeout: 6000 });
-  await expect(modelInput).toHaveValue('next-model');
+  await expect(modelInput).toHaveValue('demo-first');
+  await page.getByRole('button', { name: '清空设置' }).click();
+  await clearRefreshStarted.promise;
+  const clearedNotice = page.locator('.local-core details [role=status]');
+  await expect(clearedNotice).toHaveCount(0);
+  await expect(modelInput).toBeDisabled();
+  clearRefreshReply.resolve();
+  await expect(clearedNotice).toHaveText('模型设置已清空。');
+  await expect(modelInput).toBeEnabled();
+  await expect(modelInput).toHaveValue('');
+  await modelInput.fill('demo-second');
+  const statusCountBeforeFocus = calls.filter(path => path === '/v1/local/data/status').length;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => calls.filter(path => path === '/v1/local/data/status').length).toBe(statusCountBeforeFocus + 1);
+  await expect(modelInput).toHaveValue('demo-second');
   await expect(page.locator('.runtime-status')).toContainText('3.2');
   await expect.poll(() => calls.filter(path => path === '/v1/dictionary').length).toBe(2);
   assert.equal(calls.filter(path => path === '/v1/capabilities').length, 2);

@@ -40,12 +40,20 @@ type Status = Omit<StatusPayload, 'workbench' | 'error_reason'> & {
   error_reason: SourceFailureReason | null;
 };
 
+function validLlm(llm: unknown): llm is Status['llm'] {
+  if (typeof llm !== 'object' || llm === null || Array.isArray(llm)) return false;
+  const candidate = llm as Record<string, unknown>;
+  return typeof candidate.configured === 'boolean'
+    && typeof candidate.api_key_configured === 'boolean'
+    && typeof candidate.base_url === 'string'
+    && typeof candidate.model === 'string';
+}
+
 function validStatus(s: StatusPayload): boolean {
   return Number.isSafeInteger(s?.generation) && typeof s.terms_ready === 'boolean'
     && typeof s.knowledge_ready === 'boolean' && typeof s.updating === 'boolean'
     && typeof s.state === 'string' && (s.source_game_version === null || typeof s.source_game_version === 'string')
-    && typeof s.llm?.configured === 'boolean' && typeof s.llm.api_key_configured === 'boolean'
-    && typeof s.llm.base_url === 'string' && typeof s.llm.model === 'string';
+    && validLlm(s.llm);
 }
 
 export function LocalWorkspace() {
@@ -71,15 +79,15 @@ export function LocalWorkspace() {
   const copyTimer = useRef<number | null>(null);
   const actionTimer = useRef<number | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (ended.current || submitting.current || read.current) return;
+  const syncStatus = useCallback(async (onSettled?: (ok: boolean) => void) => {
+    if (ended.current || submitting.current || read.current) return false;
     const controller = new AbortController();
     read.current = controller;
     try {
       const response = await sessionFetch('/v1/local/data/status', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
       if (!response.ok) throw new Error();
       const next: StatusPayload = await response.json();
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       if (!validStatus(next)) throw new Error();
       const key = JSON.stringify([next.generation, next.terms_ready, next.knowledge_ready, next.llm.configured]);
       if (current.current !== key) {
@@ -102,12 +110,22 @@ export function LocalWorkspace() {
       if (!next.updating) setCancel(undefined);
       if (next.terms_ready) setOpened(true);
       setFailures(0);
+      onSettled?.(true);
+      return true;
     } catch {
-      if (!controller.signal.aborted) setFailures(count => count + 1);
+      if (!controller.signal.aborted) {
+        setFailures(count => count + 1);
+        onSettled?.(false);
+      }
+      return false;
     } finally {
       if (read.current === controller) read.current = null;
     }
   }, [runtime]);
+
+  const refresh = useCallback(() => {
+    void syncStatus();
+  }, [syncStatus]);
 
   useEffect(() => {
     ended.current = false;
@@ -183,6 +201,8 @@ export function LocalWorkspace() {
       }
       setAction(undefined);
     }
+    let nextAction: 'failed' | 'saved' | 'cleared' | undefined;
+    let nextLlm: Status['llm'] | null = null;
     try {
       const response = await sessionFetch('/v1/local/' + path, {
         method: 'POST', signal: AbortSignal.timeout(30000),
@@ -198,22 +218,49 @@ export function LocalWorkspace() {
         if (typeof cancelled !== 'boolean') throw new Error();
         setCancel(cancelled ? 'accepted' : 'declined');
       } else {
-        setAction(result);
-        if (result === 'cleared') setFormReset(count => count + 1);
-        if (result === 'saved' || result === 'cleared') {
-          actionTimer.current = window.setTimeout(() => {
-            actionTimer.current = null;
-            setAction(prev => (prev === result ? undefined : prev));
-          }, 4000);
+        if (path === 'llm-config') {
+          const payload: unknown = await response.json();
+          if (validLlm(payload)) {
+            nextLlm = {
+              configured: payload.configured,
+              model: payload.model,
+              base_url: payload.base_url,
+              api_key_configured: payload.api_key_configured,
+            };
+          }
         }
+        nextAction = result;
       }
     } catch {
       if (cancelling) setCancel('failed');
-      else setAction('failed');
+      else nextAction = 'failed';
     } finally {
       submitting.current = false;
-      await refresh();
-      setBusy(false);
+      let settled = false;
+      const commitAction = (refreshed: boolean) => {
+        settled = true;
+        if (!refreshed && nextLlm) {
+          const fallbackLlm = nextLlm;
+          setStatus(prev => (prev ? { ...prev, llm: fallbackLlm } : prev));
+        }
+        if (!cancelling) {
+          setAction(nextAction);
+          if (nextAction === 'cleared') setFormReset(count => count + 1);
+          if (nextAction === 'saved' || nextAction === 'cleared') {
+            const shown = nextAction;
+            actionTimer.current = window.setTimeout(() => {
+              actionTimer.current = null;
+              setAction(prev => (prev === shown ? undefined : prev));
+            }, 4000);
+          }
+        }
+        setBusy(false);
+      };
+      await syncStatus(commitAction);
+      if (!settled) {
+        if (ended.current) setBusy(false);
+        else commitAction(false);
+      }
     }
   }
 
@@ -304,9 +351,9 @@ export function LocalWorkspace() {
           keyField.value = '';
           void submit('llm-config', { base_url, model: String(data.get('model')).trim(), ...(api_key ? { api_key } : {}) }, 'saved');
         }}>
-          <label>{t('服务地址', 'Base URL')}<input name="base_url" type="url" required defaultValue={llm.base_url} /></label>
-          <label>{t('模型名称', 'Model')}<input name="model" required pattern=".*\S.*" defaultValue={llm.model} /></label>
-          <label>API key<input name="api_key" type="password" autoComplete="new-password" required={!llm.api_key_configured} placeholder={llm.api_key_configured ? t('原地址留空保留，换地址需重填', 'Re-enter for a new URL') : ''} /></label>
+          <label>{t('服务地址', 'Base URL')}<input name="base_url" type="url" required disabled={busy} defaultValue={llm.base_url} /></label>
+          <label>{t('模型名称', 'Model')}<input name="model" required pattern=".*\S.*" disabled={busy} defaultValue={llm.model} /></label>
+          <label>API key<input name="api_key" type="password" autoComplete="new-password" required={!llm.api_key_configured} disabled={busy} placeholder={llm.api_key_configured ? t('原地址留空保留，换地址需重填', 'Re-enter for a new URL') : ''} /></label>
           <button className="primary-button" disabled={busy}>{t('保存', 'Save')}</button>
           <button className="secondary-button" type="button" disabled={busy} onClick={() => submit('llm-config', { model: '', base_url: '', api_key: '', provider_preset: '' }, 'cleared')}>{t('清空设置', 'Clear settings')}</button>
         </form>
