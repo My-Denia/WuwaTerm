@@ -1596,18 +1596,59 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
 
     add_terms(
         nfkc_surface_db,
-        [TermRecord("term", "Synthetic.json", "36", "S_kou", "甲（乙）", "Alpha Item"), TermRecord("term", "Synthetic.json", "37", "S_kou2", "甲(乙)", "Beta Item")],
+        [
+            TermRecord("term", "Synthetic.json", "36", "S_kou", "甲（乙）", "Alpha Item"),
+            TermRecord("term", "Synthetic.json", "37a", "S_kou3", "甲﹙乙﹚", "Gamma Item"),
+            TermRecord("term", "Synthetic.json", "37b", "S_digit", "１号演员", "First Actor"),
+            TermRecord("term", "Synthetic.json", "37c", "S_digit2", "1号演员", "Actor One"),
+        ],
     )
+    # Neither a missing folded key nor a competing exact owner may displace
+    # an original spelling. A preceding compatibility expansion shifts offsets.
+    for canonical in (False, True):
+        if canonical:
+            add_terms(nfkc_surface_db, [
+                TermRecord("term", "Synthetic.json", "37", "S_kou2", "甲(乙)", "Beta Item")
+            ])
+        translator = SentenceTranslator(nfkc_surface_db)
+        source = "㈱  甲（乙）/甲﹙乙﹚/甲(乙)"
+        _, plan = translator.plan_translation(source, to_chinese=False)
+        assert plan is not None and plan.locked_text == source
+        protected = _protected_from_markup("<b>" + source + "</b>")
+        selected = translator._lock_protected_terms_with_references(protected, to_chinese=False)
+        assert selected.locked_text == protected.for_model()
+        expected = [("Alpha Item", "甲（乙）"), ("Gamma Item", "甲﹙乙﹚")]
+        if canonical:
+            expected.append(("Beta Item", "甲(乙)"))
+        for prepared in (plan, selected):
+            assert [(ref.en, ref.occurrences[0].matched_text) for ref in prepared.references] == expected
+            for ref in prepared.references:
+                occ, = ref.occurrences
+                assert source[occ.start:occ.end] == occ.matched_text
+                assert prepared.locked_text[occ.model_start:occ.model_end] == occ.matched_text
+        hard = translator._lock_protected_terms_with_references(protected, to_chinese=True)
+        assert [(en, zh) for _, zh, en in hard.locks] == expected
+
     t2 = SentenceTranslator(nfkc_surface_db)
     assert [(zh, en) for _, zh, en in t2.lock_terms("前往甲（乙）地点。").locks] == [("甲(乙)", "Beta Item")]
     raw = select_term_spans("甲（乙）/甲（乙）", exact_lockable_sources(t2.service.entries()), "甲（乙）/甲（乙）", 0)
     assert ["甲（乙）" == "甲（乙）/甲（乙）"[s.start : s.end] and s.official == ("甲（乙）", "Alpha Item") for s in raw] == [True, True]
     assert "甲(乙)" not in t2._nfkc_spellings()
-    protected = _protected_from_markup("<b>甲（乙）</b>")
-    selected = t2._lock_protected_terms_with_references(protected, to_chinese=False)
-    assert [(ref.en, ref.occurrences[0].matched_text) for ref in selected.references] == [
-        ("Alpha Item", "甲（乙）")
+    # The projected digit has an ASCII word edge even across a tag.
+    actors = t2._lock_protected_terms_with_references(
+        _protected_from_markup("Ｘ<b>１号演员</b> / １号演员 / 1号演员"), to_chinese=False
+    )
+    assert [(r.en, [o.segment_index for o in r.occurrences]) for r in actors.references] == [
+        ("First Actor", [2]), ("Actor One", [2])
     ]
+    set_metadata_value(nfkc_surface_db, EXCLUSIONS_ZH_KEY, exclusion_metadata_json([("甲（乙）", 12, 0)]))
+    excluded = SentenceTranslator(nfkc_surface_db)
+    _, plan = excluded.plan_translation("前往甲（乙）地点。", to_chinese=False)
+    assert plan is not None and not plan.references
+    selected = excluded._lock_protected_terms_with_references(
+        _protected_from_markup("<b>甲（乙）</b>"), to_chinese=False
+    )
+    assert not selected.references
 
 
 def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db):

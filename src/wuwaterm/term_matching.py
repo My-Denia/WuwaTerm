@@ -291,6 +291,7 @@ class TermSpanMatcher:
 
     __slots__ = (
         "_native",
+        "_projected",
         "lockable",
         "nfkc_spellings",
         "include_plural",
@@ -310,6 +311,7 @@ class TermSpanMatcher:
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
         self._native = native
+        self._projected: TermSpanMatcher | None = None
         self.pattern_count = int(native.pattern_count())
         self.state_count = int(native.state_count())
 
@@ -369,6 +371,28 @@ class TermSpanMatcher:
             include_plural=include_plural,
             native=native,
         )
+
+    def projected_boundaries(
+        self, context: str, pieces: list[tuple[str, int]]
+    ) -> list[bool]:
+        """Gate exact hits after projection, even for a disputed spelling.
+
+        Only the original scan supplies owners. This sparse matcher checks
+        the projected spelling against its actual neighbours with the same
+        native gates. Its rows must never enter the dictionary or prompt.
+        """
+        if self._projected is None:
+            rows = tuple(
+                (folded, (_nfkc_spelling(zh), _nfkc_spelling(en)))
+                for surface, (zh, en) in self.lockable
+                if (folded := _nfkc_spelling(surface)) != surface
+            )
+            self._projected = TermSpanMatcher.build(rows, include_plural=False)
+        matches = self._projected.select_spans_batch(context, pieces)
+        return [
+            len(spans) == 1 and spans[0].start == 0 and spans[0].end == len(piece)
+            for (piece, _), spans in zip(pieces, matches, strict=True)
+        ]
 
     def can_serve(
         self,
@@ -503,7 +527,7 @@ def _get_or_build_matcher(
     return built
 
 
-def _resolve_matcher(
+def resolve_matcher(
     lockable: tuple[tuple[str, tuple[str, str]], ...],
     *,
     allow_plural_inflection: bool,
@@ -560,7 +584,7 @@ def select_term_spans(
     """
     if not text or not lockable:
         return []
-    active = _resolve_matcher(
+    active = resolve_matcher(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
@@ -589,7 +613,7 @@ def select_term_spans_batch(
         return []
     if not lockable or not any(text for text, _offset in segments):
         return [[] for _ in segments]
-    active = _resolve_matcher(
+    active = resolve_matcher(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
