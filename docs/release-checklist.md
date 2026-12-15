@@ -12,8 +12,13 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.29.1` (changes and
-  upgrade guidance in the `## 0.29.1` section of `CHANGELOG.md`): it fixes
+  published tag. The latest published Core release is `v0.30.0` (changes and
+  upgrade guidance in the `## 0.30.0` section of `CHANGELOG.md`): it ships the
+  standalone Core workbench, carries the Web 0.18.0 static workbench in each
+  Core archive, installs and selects Web workbench builds from the `web-v*`
+  line, serializes local data writes across processes, and routes Web installs
+  across the legacy and `web-v*` lines; upgrading from `v0.29.1` needs only a
+  runtime update. Before it is `v0.29.1`, which fixes
   managed dictionary import and `knowledge.db` availability on Windows and
   extends the unpacked-bundle smoke to a real knowledge query, and keeps
   `terms.db` at schema 3; upgrading from `v0.29.0` needs only a runtime
@@ -329,14 +334,14 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.29.1` and its published asset hashes are recorded
+  target-version file. Core `0.30.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
   `products.telegram` records the published Telegram `v0.14.0`, because the
   installer takes its default Telegram release from that entry.
-  `products.web` records the published Web `v0.17.0`, because the installer
+  `products.web` records the published Web `web-v0.18.1`, because the installer
   takes its default Web release from that entry; `products.windows` records the
   published Windows `v0.21.0`.
 - The Telegram release a checkout of this tag prints comes from

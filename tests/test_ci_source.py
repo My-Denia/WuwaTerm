@@ -228,7 +228,9 @@ def test_control_object_policy_resolves_current_source(contract_repo):
     for source in (contract_repo.control, contract_repo.source):
         digest, policy = ci_source.trusted_policy(contract_repo.control, source)
         assert digest == hashlib.sha256(raw).hexdigest()
+        assert policy["web_repository"] == "My-Denia/WuwaTerm"
         assert policy["web_revision"] == (ROOT / "contracts" / "web-ref.txt").read_text().strip()
+        assert policy["web_root"] == "web"
         assert policy["windows_revision"] == (ROOT / "contracts" / "windows-ref.txt").read_text().strip()
         assert policy["required_jobs"][-2:] == ["API to Windows contract", "API to Telegram contract"]
 
@@ -350,14 +352,24 @@ def test_consumer_contract_jobs_checkout_and_pass_their_pins():
     workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
     jobs = workflow["jobs"]
     assert "client" not in jobs
+    outputs = jobs["source"]["outputs"]
+    assert outputs["web_repository"] == "${{ steps.contract.outputs.web_repository }}"
+    assert outputs["web_root"] == "${{ steps.contract.outputs.web_root }}"
     web_steps = jobs["web-contract"]["steps"]
+    web_checkout = next(step for step in web_steps
+                        if step.get("with", {}).get("repository") == "${{ steps.web.outputs.repository }}")
+    assert web_checkout["with"]["ref"] == "${{ steps.web.outputs.revision }}"
+    assert web_checkout["with"]["sparse-checkout"] == "${{ steps.web.outputs.root }}"
     checkout = next(step for step in web_steps if step.get("with", {}).get("repository") == "My-Denia/WuwaTerm-Windows")
     assert checkout["with"]["ref"] == "${{ steps.web-windows.outputs.revision }}"
     read_pin = next(step for step in web_steps if step.get("id") == "web-windows")
-    assert ".contract-sources/web/contracts/windows-ref.txt" in read_pin["run"]
+    assert "steps.web.outputs.web_dir" in read_pin["run"]
     npm = next(step for step in web_steps if step.get("run") == "npm run test:contract"
-               and step.get("working-directory") == ".contract-sources/web")
+               and step.get("working-directory") == "${{ steps.web.outputs.web_dir }}")
     assert npm["env"]["WUWATERM_WINDOWS_ROOT"] == "${{ github.workspace }}/windows"
+    next(step for step in web_steps
+         if step.get("run", "").startswith("python -m pytest -m cross_component")
+         and step.get("env", {}).get("WUWATERM_WEB_ROOT") == "${{ steps.web.outputs.web_dir }}")
     same_commit = next(step for step in web_steps if step.get("run") == "npm run test:contract"
                        and step.get("working-directory") == "web")
     assert same_commit["env"]["WUWATERM_BACKEND_ROOT"] == "${{ github.workspace }}"

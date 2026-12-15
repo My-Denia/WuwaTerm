@@ -11,6 +11,13 @@ Allows ``pyproject.toml`` and ``docs/api/openapi.json`` to advance ahead of
 ``contracts/products.json`` during release preparation (as long as both match
 each other and are >= the recorded Core release version).
 
+The Web product line is checked against its release host: up to 0.17.x the
+GitHub release is ``v<version>`` in ``My-Denia/WuwaTerm-Web``, and from 0.18.0
+it is ``web-v<version>`` in ``My-Denia/WuwaTerm``. The manifest inside a Web
+bundle keeps the ``v<version>`` product tag either way, so a documentation
+link may display that product tag as long as it targets the exact release URL.
+Other products keep their single ``v<version>`` tag.
+
 With ``--manifest PATH``, checks a generated ``release-manifest.json``
 instead. Schema v1 documents (no ``manifest_version``) must carry the
 original fields unchanged. A ``manifest_version`` of 2 additionally has to
@@ -46,6 +53,14 @@ TABLE_ROW_NAMES = {
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+
+# The Web product moved into this repository at 0.18.0. Its GitHub release is
+# then ``web-v<version>`` here while the manifest inside the bundle keeps the
+# ``v<version>`` product tag the installer compares. Up to 0.17.x both are
+# ``v<version>`` in My-Denia/WuwaTerm-Web.
+WEB_MERGED_RELEASE = (0, 18, 0)
+WEB_REPOSITORY = "https://github.com/My-Denia/WuwaTerm-Web"
+MAIN_REPOSITORY = "https://github.com/My-Denia/WuwaTerm"
 
 # The release-manifest.json contract. v1 is the original document and stays
 # valid unchanged; v2 adds fields, never renames or retypes a v1 one.
@@ -107,6 +122,22 @@ def _parse_semver(version: str) -> tuple[int, int, int] | None:
         return None
     major, minor, patch = version.split(".")
     return (int(major), int(minor), int(patch))
+
+
+def _web_release_identity(version: str) -> tuple[str, str, str]:
+    """Return ``(release tag, product tag, repository)`` for a Web version."""
+    semver = _parse_semver(version)
+    if semver is not None and semver >= WEB_MERGED_RELEASE:
+        return f"web-v{version}", f"v{version}", MAIN_REPOSITORY
+    return f"v{version}", f"v{version}", WEB_REPOSITORY
+
+
+def _release_identity(pid: str, version: str) -> tuple[str, tuple[str, ...], str | None]:
+    """Return ``(release tag, accepted display tags, required repository)``."""
+    if pid == "web":
+        tag, product_tag, repository = _web_release_identity(version)
+        return tag, (tag, product_tag), repository
+    return f"v{version}", (f"v{version}",), None
 
 
 def _parse_products_table(text: str) -> dict[str, tuple[str, str, str]]:
@@ -172,15 +203,26 @@ def check_manifest(root: Path) -> list[str]:
         main_commit = main.get("commit")
         if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
             errors.append(f"{pid}: invalid release.version {version!r}")
-        if tag != f"v{version}":
+            expected_tag, expected_repository = f"v{version}", None
+        else:
+            expected_tag, _display_tags, expected_repository = _release_identity(pid, version)
+        if tag != expected_tag:
             errors.append(
-                f"{pid}: release.tag {tag!r} does not match release.version {version!r}"
+                f"{pid}: release.tag {tag!r} does not match release.version {version!r} "
+                f"(expected {expected_tag!r})"
             )
         if not isinstance(source_commit, str) or not SHA40.fullmatch(source_commit):
             errors.append(f"{pid}: invalid release.source_commit {source_commit!r}")
         if not isinstance(main_commit, str) or not SHA40.fullmatch(main_commit):
             errors.append(f"{pid}: invalid main.commit {main_commit!r}")
         url = release.get("url", "")
+        if expected_repository is not None and (
+            not isinstance(url, str)
+            or not url.startswith(f"{expected_repository}/releases/tag/")
+        ):
+            errors.append(
+                f"{pid}: release.url {url!r} is not on {expected_repository}"
+            )
         if not isinstance(url, str) or not url.endswith(f"/releases/tag/{tag}"):
             errors.append(
                 f"{pid}: release.url {url!r} does not end with /releases/tag/{tag}"
@@ -280,8 +322,8 @@ def check_manifest(root: Path) -> list[str]:
     expected_tg_ver = by_id["telegram"]["release"]["version"]
     expected_win_tag = by_id["windows"]["release"]["tag"]
     expected_win_url = by_id["windows"]["release"]["url"]
-    expected_web_tag = by_id["web"]["release"]["tag"]
     expected_web_url = by_id["web"]["release"]["url"]
+    web_display_tags = _release_identity("web", by_id["web"]["release"]["version"])[1]
 
     if f"当前 `{expected_tg_ver}` 已正式发布" not in top_section:
         errors.append(
@@ -291,9 +333,13 @@ def check_manifest(root: Path) -> list[str]:
         errors.append(
             f"docs/products.md top section missing link [Windows {expected_win_tag} 发布页]({expected_win_url})"
         )
-    if f"[Web {expected_web_tag} 发布页]({expected_web_url})" not in top_section:
+    if not any(
+        f"[Web {label} 发布页]({expected_web_url})" in top_section
+        for label in web_display_tags
+    ):
         errors.append(
-            f"docs/products.md top section missing link [Web {expected_web_tag} 发布页]({expected_web_url})"
+            "docs/products.md top section missing link "
+            f"[Web <{'|'.join(web_display_tags)}> 发布页]({expected_web_url})"
         )
 
     table_rows = _parse_products_table(products_doc)
@@ -312,9 +358,11 @@ def check_manifest(root: Path) -> list[str]:
                 f"docs/products.md row {row_name!r} snapshot {snapshot_col!r} missing {ver!r} or {short_sha!r}"
             )
         links = MD_LINK_RE.findall(release_col)
-        if (tag, expected_url) not in links:
+        display_tags = _release_identity(pid, ver)[1]
+        if not any((label, expected_url) in links for label in display_tags):
             errors.append(
-                f"docs/products.md row {row_name!r} release {release_col!r} missing exact link [{tag}]({expected_url})"
+                f"docs/products.md row {row_name!r} release {release_col!r} missing exact link "
+                f"[{'|'.join(display_tags)}]({expected_url})"
             )
 
     return errors

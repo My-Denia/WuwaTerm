@@ -3,6 +3,23 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- Records the published Core `v0.30.0` release and moves the Core product
+  snapshot, documentation and installer instructions to it.
+- Records Web `web-v0.18.1` from this repository. `web-v0.18.0` here and
+  `v0.17.0` in `My-Denia/WuwaTerm-Web` stay as history, and 0.17.x and earlier
+  still install from the legacy repository. The recorded installer default and
+  `contracts/web-ref.txt` now name `web-v0.18.1`, and
+  `web/contracts/backend-ref.txt` moves to Core `v0.30.0` for the next Web
+  release.
+- Records Windows `v0.22.0`, moves `contracts/windows-ref.txt`, the CI pin and
+  the installer default to it, and keeps the earlier Windows releases as
+  history.
+- The Web contract checks the released Web out of its recorded repository at
+  the resolved root. When that consumer is this repository, the checkout uses
+  only that root as sparse-checkout instead of a second full clone.
+
 ## 0.30.0 - 2026-12-15
 
 - `wuwaterm-core workbench`, also what a bare `wuwaterm-core` starts, serves
