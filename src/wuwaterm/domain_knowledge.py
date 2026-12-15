@@ -681,9 +681,10 @@ def has_query_domain_context(
     for cand in candidates:
         if cand.evidence_tier not in ("exact_surface", "exact_alias"):
             continue
-        if cand.requires_domain_context:
-            continue
-        if is_homograph_risk_surface(cand.source_surface):
+        # A candidate that itself needs domain context never supplies it: for
+        # existing types this is the same field-or-homograph check as before,
+        # and exploration-tool generic surfaces join it through the predicate.
+        if candidate_needs_domain_context(cand):
             continue
         if is_rejected_lowercase_single_latin_candidate(
             text, cand, uncovered_spans=cand.matched_source_spans
@@ -957,9 +958,34 @@ def _is_isolated_single_token_partial_mismatch(
     return not (phrase_words & unmatched_content)
 
 
+def exploration_tool_surface_requires_domain_context(surface: str) -> bool:
+    """Return True when an exploration-tool surface is too generic to admit bare.
+
+    Exploration tools are admitted from official same-key ``ExploreTools_<n>_Name``
+    pairs only. Their single-word English names (``Memo``, ``Camera``) and
+    two-character Chinese names (``感知``, ``图鉴``) collide with ordinary words
+    outside the game, so either surface shape needs explicit game context (or a
+    graph anchor) before the soft candidate may surface. Multi-word English
+    phrases and longer Chinese names stay plain exact surfaces.
+    """
+    stripped = surface.strip()
+    if not stripped:
+        return False
+    if is_single_latin_word(stripped):
+        return True
+    return bool(_CJK_ONLY_RE.fullmatch(stripped)) and len(normalize_text(stripped)) <= 2
+
+
 def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
-    return candidate.requires_domain_context or is_homograph_risk_surface(
-        candidate.source_surface
+    return (
+        candidate.requires_domain_context
+        or is_homograph_risk_surface(candidate.source_surface)
+        or (
+            candidate.entity_type == "exploration_tool"
+            and exploration_tool_surface_requires_domain_context(
+                candidate.source_surface
+            )
+        )
     )
 
 

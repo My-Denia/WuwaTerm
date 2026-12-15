@@ -32,6 +32,7 @@ from .domain_knowledge import (
     TRUST_TIERS,
     TrustTier,
     evaluate_knowledge_admission,
+    exploration_tool_surface_requires_domain_context,
     extract_weapon_subtype_cues,
     has_query_domain_context,
     infer_weapon_subtype,
@@ -58,7 +59,10 @@ from .normalize import has_cjk, normalize_text
 
 
 KB_SCHEMA_VERSION = "1"
-KB_BUILDER_VERSION = "2"
+# v3 adds official same-key exploration-tool soft evidence (see
+# knowledge_builder); the fingerprint below hashes this version, so a v2
+# artifact fails identity verification until knowledge.db is rebuilt.
+KB_BUILDER_VERSION = "3"
 RRF_K = 60
 
 
@@ -1685,8 +1689,13 @@ class KnowledgeBaseReader:
                 matched_char_len, surface_coverage = compute_partial_surface_coverage(surface, fts_or_all)
                 matched_probe_count = len({p.strip().casefold() for p in fts_or_all if p.strip()})
 
-            requires_ctx = is_homograph_risk_surface(surface) or any(
-                ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
+            requires_ctx = (
+                is_homograph_risk_surface(surface)
+                or any(ak.endswith("_ctx") for ak in (acc.alias_kinds or ()))
+                or (
+                    entity_type == "exploration_tool"
+                    and exploration_tool_surface_requires_domain_context(surface)
+                )
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(
                 entity_id=entity_id, entity_type=entity_type,

@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from wuwaterm.constants import (  # noqa: E402
+    ARIKATSU_MULTITEXT_SOURCE_FILE,
     get_source_profile,
     source_profile_choices,
 )
@@ -20,6 +21,7 @@ from wuwaterm.domain_knowledge import TRUST_TIERS  # noqa: E402
 from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     derive_cjk_leading_stem_ngrams,
+    read_terms_db_pairs,
     read_terms_db_source_commit,
     read_terms_db_surfaces,
     validate_source_commit,
@@ -372,6 +374,65 @@ def _index_queryability_errors(
     return errors
 
 
+def _exploration_tool_errors(
+    conn: sqlite3.Connection,
+    *,
+    terms_pairs: frozenset[tuple[str, str]] | None = None,
+) -> list[str]:
+    """Check exploration-tool provenance shape and dictionary-pair conflicts.
+
+    These entities are soft KB evidence only: the id must be the numeric
+    exploration-tool id, the source must be the bilingual MultiText file the
+    same-key pair came from, no two rows may carry the same normalized pair,
+    and (when terms pairs are available) no row may repeat a dictionary pair
+    or a single-sided dictionary counterpart.
+    """
+    errors: list[str] = []
+    term_zh_to_en: dict[str, set[str]] = {}
+    term_en_to_zh: dict[str, set[str]] = {}
+    if terms_pairs:
+        for zh_norm, en_norm in terms_pairs:
+            term_zh_to_en.setdefault(zh_norm, set()).add(en_norm)
+            term_en_to_zh.setdefault(en_norm, set()).add(zh_norm)
+    seen_pairs: dict[tuple[str, str], str] = {}
+    for row in conn.execute(
+        "SELECT entity_id, source_file, source_id, zh, en FROM kb_entities "
+        "WHERE entity_type = 'exploration_tool' ORDER BY entity_id"
+    ):
+        entity_id = str(row["entity_id"])
+        source_id = str(row["source_id"])
+        if entity_id != f"exploration_tool:{source_id}" or not source_id.isdigit():
+            errors.append(
+                f"exploration_tool {entity_id!r} source_id is not its numeric id"
+            )
+        if str(row["source_file"]) != ARIKATSU_MULTITEXT_SOURCE_FILE:
+            errors.append(
+                f"exploration_tool {entity_id!r} source_file is not "
+                f"{ARIKATSU_MULTITEXT_SOURCE_FILE!r}"
+            )
+        pair = (normalize_text(str(row["zh"])), normalize_text(str(row["en"])))
+        if pair in seen_pairs:
+            errors.append(
+                f"exploration_tool pair {pair!r} repeats on {seen_pairs[pair]!r} "
+                f"and {entity_id!r}"
+            )
+        else:
+            seen_pairs[pair] = entity_id
+        if terms_pairs:
+            zh_norm, en_norm = pair
+            if pair in terms_pairs:
+                errors.append(
+                    f"exploration_tool {entity_id!r} repeats a terms.db pair"
+                )
+            elif (zh_norm in term_zh_to_en and en_norm not in term_zh_to_en[zh_norm]) or (
+                en_norm in term_en_to_zh and zh_norm not in term_en_to_zh[en_norm]
+            ):
+                errors.append(
+                    f"exploration_tool {entity_id!r} conflicts with a terms.db surface"
+                )
+    return errors
+
+
 def check_terms_source_commit(
     terms_db_path: str | Path,
     *,
@@ -410,6 +471,7 @@ def verify_knowledge_database(
     resolved_expected = expected_terms_db_revision
     resolved_source_commit: str | None = None
     terms_surfaces: frozenset[str] | None = None
+    terms_pairs: frozenset[tuple[str, str]] | None = None
     if expected_source_commit is not None:
         try:
             resolved_source_commit = validate_source_commit(
@@ -430,6 +492,7 @@ def verify_knowledge_database(
         try:
             terms_source_commit = read_terms_db_source_commit(terms_db_path)
             terms_surfaces = read_terms_db_surfaces(terms_db_path)
+            terms_pairs = read_terms_db_pairs(terms_db_path)
         except KnowledgeBuildError as exc:
             raise VerificationError(str(exc)) from exc
         if (
@@ -502,6 +565,8 @@ def verify_knowledge_database(
                 require_leading_stems=not is_legacy_builder,
             )
         )
+        if not is_legacy_builder:
+            errors.extend(_exploration_tool_errors(conn, terms_pairs=terms_pairs))
 
     if errors:
         raise VerificationError("; ".join(errors))

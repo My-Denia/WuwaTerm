@@ -3046,3 +3046,130 @@ def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_t
     assert [
         c.entity_id for c in prepare_prompt_domain_knowledge_candidates("", [exact])
     ] == ["resonator:1311"]
+
+
+def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str]:
+    """Synthetic KB whose TextMaps also carry ExploreTools_<n>_Name keys.
+
+    Kept pairs: one clean multi-word pair (duplicated under a second key), one
+    clean Adaptive Hook pair, and one generic pair (感知/Sensor) that must
+    stay domain-context gated. Skipped by the builder rules: missing-side
+    keys, dirty values, a pair already exact in terms.db, a pair whose English
+    side conflicts with a different terms.db counterpart, a pair repeating an
+    existing KB canonical pair, and a pair whose English side repeats a KB
+    canonical name.
+    """
+    data_dir = _build_synthetic_wutheringdata(tmp_path / "wd-exploration")
+    zh_extra = {
+        "ExploreTools_9001_Name": "先约随心频道",
+        "ExploreTools_9002_Name": "先约随心频道",
+        "ExploreTools_9003_Name": "缺侧工具甲",
+        "ExploreTools_9004_Name": "TBA",
+        "ExploreTools_9005_Name": "溯言",
+        "ExploreTools_9006_Name": "借位信标",
+        "ExploreTools_9007_Name": "万向锚",
+        "ExploreTools_9008_Name": "感知",
+        "ExploreTools_9009_Name": "冲突工具名",
+        "ExploreTools_9010_Name": "椿",
+        "ExploreTools_9011_Name": "敬请期待",
+    }
+    en_extra = {
+        "ExploreTools_9001_Name": "Heart Radio Channel",
+        "ExploreTools_9002_Name": "Heart Radio Channel",
+        "ExploreTools_9004_Name": "Dirty Tool",
+        "ExploreTools_9005_Name": "Memo",
+        "ExploreTools_9006_Name": "Waypoint",
+        "ExploreTools_9007_Name": "Adaptive Hook",
+        "ExploreTools_9008_Name": "Sensor",
+        "ExploreTools_9009_Name": "Camellya",
+        "ExploreTools_9010_Name": "Camellya",
+        "ExploreTools_9011_Name": "Coming Soon Tool",
+        "ExploreTools_9012_Name": "English Only Tool",
+    }
+    for lang, extra in (("zh-Hans", zh_extra), ("en", en_extra)):
+        path = data_dir / "Textmaps" / lang / "multi_text" / "MultiText.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows.extend({"Id": key, "Content": value} for key, value in extra.items())
+        _write_json(path, rows)
+
+    terms_db = tmp_path / "terms-exploration.db"
+    _build_synthetic_terms_db(terms_db)
+    with closing(connect(terms_db)) as conn:
+        conn.executemany(
+            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
+            "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("item", "BinData/item/iteminfo.json", "10802",
+                 "ItemInfo_10802_Name", "借位信标", "Waypoint", "借位信标",
+                 "waypoint", "jie", "j", 10),
+                ("item", "BinData/item/iteminfo.json", "10999",
+                 "ItemInfo_10999_Name", "备忘明细", "Memo", "备忘明细",
+                 "memo", "bei", "b", 10),
+            ],
+        )
+        conn.commit()
+    revision = compute_terms_db_revision(terms_db)
+    kb_path = tmp_path / "knowledge-exploration.db"
+    build_knowledge_database(
+        data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
+    )
+    return kb_path, terms_db, revision
+
+
+def test_exploration_tool_extraction_filters_conflicts_and_dedupes(tmp_path: Path):
+    kb_path, terms_db, revision = _exploration_tool_kb(tmp_path)
+
+    assert KB_BUILDER_VERSION == "3"
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT entity_id, source_file, source_id, zh, en FROM kb_entities "
+            "WHERE entity_type = 'exploration_tool' ORDER BY CAST(source_id AS INTEGER)"
+        ).fetchall()
+        assert [(row["entity_id"], row["zh"], row["en"]) for row in rows] == [
+            ("exploration_tool:9001", "先约随心频道", "Heart Radio Channel"),
+            ("exploration_tool:9007", "万向锚", "Adaptive Hook"),
+            ("exploration_tool:9008", "感知", "Sensor"),
+        ]
+        assert {row["source_file"] for row in rows} == {
+            "Textmaps/multi_text/MultiText.json"
+        }
+        # Soft evidence only: no aliases or relations are derived from the names.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_aliases WHERE entity_id LIKE 'exploration_tool:%'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_relations "
+            "WHERE src_entity_id LIKE 'exploration_tool:%' "
+            "OR dst_entity_id LIKE 'exploration_tool:%'"
+        ).fetchone()[0] == 0
+
+    counts, metadata = verify_knowledge_database(kb_path, terms_db_path=terms_db)
+    assert counts["exploration_tool"] == 3
+    assert metadata["kb_builder_version"] == "3"
+    # Building the KB must not touch the dictionary it is bound to.
+    assert compute_terms_db_revision(terms_db) == revision
+
+
+def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Path):
+    kb_path, _terms_db, revision = _exploration_tool_kb(tmp_path)
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
+        heart = reader.query_with_evidence("鸣潮里先约随心频道 Heart Radio Channel 怎么开启？")
+        heart_ids = {hit.entity_id for hit in heart}
+        assert "exploration_tool:9001" in heart_ids
+        heart_hit = next(h for h in heart if h.entity_id == "exploration_tool:9001")
+        assert heart_hit.lock_eligible is False
+        assert heart_hit.entity_type == "exploration_tool"
+
+        hook = reader.query_with_evidence("鸣潮探索工具 Adaptive Hook 怎么获得？")
+        assert "exploration_tool:9007" in {hit.entity_id for hit in hook}
+
+        # Generic single-word / short-Chinese surfaces admit only with explicit
+        # game background; the candidate never supplies that context itself.
+        bare_en = reader.query_with_evidence("Sensor")
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in bare_en}
+        bare_zh = reader.query_with_evidence("感知")
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in bare_zh}
+        in_game = reader.query_with_evidence("鸣潮里 Sensor 有什么用？")
+        assert "exploration_tool:9008" in {hit.entity_id for hit in in_game}

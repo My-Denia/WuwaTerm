@@ -23,7 +23,7 @@ from typing import Any
 
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
-from .constants import SourceProfile, get_source_profile
+from .constants import ARIKATSU_MULTITEXT_SOURCE_FILE, SourceProfile, get_source_profile
 from .data_source import SourceProvenance, inspect_data_source
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
@@ -52,6 +52,11 @@ _TE_ANCHOR_RE = re.compile(
     r"""<te\b((?:[^"'>]|"[^"]*"|'[^']*')*)>(.*?)</te>""",
     re.IGNORECASE | re.DOTALL,
 )
+# Official exploration-tool names live in the already-loaded bilingual
+# TextMaps under same-key ``ExploreTools_<digits>_Name`` entries. They are
+# imported into the companion KB only (never terms.db / hard locks) after the
+# structural filters in extract_knowledge_records step 16.
+_EXPLORE_TOOLS_KEY_RE = re.compile(r"^ExploreTools_(\d+)_Name$")
 
 
 class _TeStartTagParser(HTMLParser):
@@ -511,6 +516,7 @@ def extract_knowledge_records(
     data_dir: str | Path,
     *,
     curated_aliases: Iterable[CuratedAliasEntry] | None = None,
+    terms_pairs: Iterable[tuple[str, str]] | None = None,
     stats_out: dict[str, int] | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[
@@ -856,6 +862,90 @@ def extract_knowledge_records(
     if stats_out is not None:
         stats_out["curated_aliases"] = added_curated_count
         stats_out["skipped_curated_aliases"] = skipped_curated_count
+
+    # 16. Official exploration-tool names (soft evidence only, never terms.db).
+    # Reuse the bilingual maps loaded above; never re-read the TextMaps. A
+    # pair is admitted only when both sides of the same key are present and
+    # clean, the normalized pair is new, and neither side collides with a
+    # different counterpart among existing KB canonical pairs, the terms.db
+    # pairs, or an already-admitted exploration pair. Generic surfaces
+    # (single-word English, two-character Chinese) stay in the KB but are
+    # domain-context gated at admission time (domain_knowledge), and no
+    # aliases, stems, contexts, or relations are derived from these names.
+    admitted_exploration_tools = 0
+    kb_pairs: set[tuple[str, str]] = set()
+    kb_zh_to_en: dict[str, set[str]] = defaultdict(set)
+    kb_en_to_zh: dict[str, set[str]] = defaultdict(set)
+
+    def _register_pair(zh_norm: str, en_norm: str) -> None:
+        kb_pairs.add((zh_norm, en_norm))
+        kb_zh_to_en[zh_norm].add(en_norm)
+        kb_en_to_zh[en_norm].add(zh_norm)
+
+    for existing in entities.values():
+        zh_norm = normalize_text(existing.zh)
+        en_norm = normalize_text(existing.en)
+        if zh_norm and en_norm:
+            _register_pair(zh_norm, en_norm)
+    term_pairs: set[tuple[str, str]] = set()
+    term_zh_to_en: dict[str, set[str]] = defaultdict(set)
+    term_en_to_zh: dict[str, set[str]] = defaultdict(set)
+    for zh_norm, en_norm in terms_pairs or ():
+        if zh_norm and en_norm:
+            term_pairs.add((zh_norm, en_norm))
+            term_zh_to_en[zh_norm].add(en_norm)
+            term_en_to_zh[en_norm].add(zh_norm)
+
+    def _pair_conflicts(zh_norm: str, en_norm: str) -> bool:
+        if (zh_norm, en_norm) in kb_pairs or (zh_norm, en_norm) in term_pairs:
+            return True
+        return (
+            en_norm not in kb_zh_to_en.get(zh_norm, set())
+            and bool(kb_zh_to_en.get(zh_norm))
+        ) or (
+            zh_norm not in kb_en_to_zh.get(en_norm, set())
+            and bool(kb_en_to_zh.get(en_norm))
+        ) or (
+            en_norm not in term_zh_to_en.get(zh_norm, set())
+            and bool(term_zh_to_en.get(zh_norm))
+        ) or (
+            zh_norm not in term_en_to_zh.get(en_norm, set())
+            and bool(term_en_to_zh.get(en_norm))
+        )
+
+    explore_keys: list[tuple[int, str]] = []
+    for text_key in zh_raw_map:
+        if match := _EXPLORE_TOOLS_KEY_RE.fullmatch(text_key):
+            explore_keys.append((int(match.group(1)), text_key))
+    for tool_id, text_key in sorted(explore_keys):
+        zh_clean, en_clean, _zh_raw, _en_raw = _clean_pair(
+            text_key, zh_raw_map, en_raw_map
+        )
+        if not zh_clean or not en_clean:
+            continue
+        zh_norm = normalize_text(zh_clean)
+        en_norm = normalize_text(en_clean)
+        if not zh_norm or not en_norm or _pair_conflicts(zh_norm, en_norm):
+            continue
+        entity_id = f"exploration_tool:{tool_id}"
+        if entity_id in entities:
+            continue
+        add_entity(
+            EntitySpec(
+                entity_id,
+                "exploration_tool",
+                ARIKATSU_MULTITEXT_SOURCE_FILE,
+                str(tool_id),
+                zh_clean,
+                en_clean,
+                "official_authoritative",
+                "",
+            )
+        )
+        _register_pair(zh_norm, en_norm)
+        admitted_exploration_tools += 1
+    if stats_out is not None:
+        stats_out["exploration_tools"] = admitted_exploration_tools
 
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     valid_ids = set(entities)
@@ -1243,6 +1333,30 @@ def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
         ) from exc
 
 
+def read_terms_db_pairs(terms_db_path: str | Path) -> frozenset[tuple[str, str]]:
+    """Read normalized ``(zh_norm, en_norm)`` term pairs strictly read-only.
+
+    Only pairs with both sides non-empty after normalization are returned;
+    the KB builder uses them to keep exploration-tool soft evidence out of
+    pairs the dictionary already locks and out of single-sided conflicts.
+    """
+    path = Path(terms_db_path)
+    conn = _open_terms_db_read_only(path)
+    try:
+        with closing(conn):
+            pairs: set[tuple[str, str]] = set()
+            for row in conn.execute("SELECT zh, en FROM terms"):
+                zh_norm = normalize_text(str(row["zh"])) if row["zh"] else ""
+                en_norm = normalize_text(str(row["en"])) if row["en"] else ""
+                if zh_norm and en_norm:
+                    pairs.add((zh_norm, en_norm))
+            return frozenset(pairs)
+    except sqlite3.Error as exc:
+        raise KnowledgeBuildError(
+            f"failed reading term pairs from {path}: {exc}"
+        ) from exc
+
+
 def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
     """Read ``metadata.source_commit`` strictly read-only from ``terms.db``."""
     path = Path(terms_db_path)
@@ -1311,8 +1425,14 @@ def build_knowledge_database(
                 f"data_source={data_commit[:12]}"
             )
     extract_stats: dict[str, int] = {}
+    terms_pairs = (
+        read_terms_db_pairs(terms_db_path) if terms_db_path is not None else None
+    )
     entities, aliases, contexts, relations = extract_knowledge_records(
-        root, stats_out=extract_stats, check_cancelled=check_cancelled
+        root,
+        terms_pairs=terms_pairs,
+        stats_out=extract_stats,
+        check_cancelled=check_cancelled,
     )
     return create_knowledge_database(
         db_path,

@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The companion knowledge builder now also imports official same-key
+  `ExploreTools_<n>_Name` bilingual names from the already-loaded TextMaps as
+  soft `exploration_tool` evidence in `knowledge.db` only (never `terms.db`,
+  never hard locks). Pairs are admitted only when both sides are present and
+  clean, the normalized pair is new, and neither side conflicts with a
+  different counterpart in the existing KB or `terms.db`; generic surfaces
+  (single-word English, two-character Chinese) require explicit game context
+  at admission. `KB_BUILDER_VERSION` moves to `3`, so an existing
+  `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
+  is unchanged.
 - Records the published Core `v0.30.0` release and moves the Core product
   snapshot, documentation and installer instructions to it.
 - Records Web `web-v0.18.2` from this repository. `web-v0.18.1` and
