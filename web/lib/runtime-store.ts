@@ -4,7 +4,7 @@
 // request accounting is testable without a browser; lib/runtime-provider.tsx binds it to the page.
 import { isPool, type Pool } from './pool-snapshot.ts';
 import { CAPABILITY_DICTIONARY_IDENTITY } from './semantic-review.js';
-import { workbenchPath } from './ui-runtime.ts';
+import { workbenchFetch } from './ui-runtime.ts';
 
 export type PoolView = { kind: 'off' } | { kind: 'loading' } | { kind: 'success'; data: Pool } | { kind: 'error' };
 
@@ -143,7 +143,7 @@ export class RuntimeStore {
   private dictionaryEpoch = 0;
 
   constructor(options: RuntimeStoreOptions = {}) {
-    this.fetcher = options.fetch ?? ((path, init) => fetch(workbenchPath(path), init));
+    this.fetcher = options.fetch ?? workbenchFetch;
     this.poolEnabled = options.pool ?? true;
     this.now = options.now ?? (() => Date.now());
     this.metaFreshTtlMs = options.metaFreshTtlMs ?? META_FRESH_TTL_MS;
@@ -176,6 +176,21 @@ export class RuntimeStore {
     if (this.started) return;
     this.started = true;
     this.refreshPool();
+  }
+
+  /** Drop reads from the previous Core generation without replacing the document controller. */
+  resetCore(ready: boolean): void {
+    ++this.capabilitiesEpoch;
+    ++this.dictionaryEpoch;
+    ++this.metaEpoch;
+    this.capabilitiesLoaded = false;
+    this.capabilitiesFailedAt = null;
+    this.capabilitiesInFlight = this.dictionaryInFlight = this.metaInFlight = null;
+    this.set({ capabilities: [], dictionary: { kind: 'idle' }, meta: { kind: 'idle' } });
+    if (ready) {
+      void this.loadDictionary(); // Negotiates capabilities first.
+      void this.loadMeta();
+    }
   }
 
   /** Read the pool again; a newer read replaces one still in flight. The last good snapshot stays visible meanwhile. */
@@ -259,7 +274,7 @@ export class RuntimeStore {
         if (this.capabilitiesEpoch === epoch) this.capabilitiesInFlight = null;
       }
       if (this.capabilitiesEpoch !== epoch) {
-        return this.state.capabilities ?? list;
+        return this.state.capabilities ?? [];
       }
       if (succeeded) {
         this.capabilitiesLoaded = true;

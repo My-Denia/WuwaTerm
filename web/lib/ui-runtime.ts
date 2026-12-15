@@ -12,3 +12,19 @@ export function workbenchBasePath(): string {
 export function workbenchPath(path: string): string {
   return `${workbenchBasePath()}${path}`;
 }
+
+type Transport = (path: string, init: RequestInit) => Promise<Response>;
+let localTransport: Transport | undefined;
+
+// Only the static entry installs this adapter, before creating the React tree.
+export function installLocalCore(transport: Transport) {
+  localTransport = transport;
+}
+
+export function isLocalCore() {
+  return localTransport !== undefined;
+}
+
+export function workbenchFetch(path: string, init: RequestInit) {
+  return localTransport ? localTransport(path, init) : fetch(workbenchPath(path), init);
+}

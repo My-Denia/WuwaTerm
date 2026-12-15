@@ -439,3 +439,36 @@ test('deferred-view live identity guards reject stale drafts, shifted absolute o
   assert.equal(historyEntryMatchesLive([entryB, entryC], 0, { ...entryB, source_span: { ...entryB.source_span } }), true);
   assert.equal(historyEntryMatchesLive([entryB, entryC], 5, entryB), false);
 });
+
+test('Core generation change rejects stale capabilities, dictionary and metadata without a page reload', async () => {
+  const pending = [];
+  const store = new RuntimeStore({
+    pool: false,
+    fetch: path => new Promise(resolve => pending.push({ path, resolve })),
+  });
+  const caps = { capabilities: [CAPABILITY_DICTIONARY_IDENTITY] };
+  const previous = store.capabilities();
+  store.resetCore(true);
+  const first = store.loadDictionary();
+  const firstMeta = store.loadMeta();
+  pending[1].resolve(json(caps));
+  await store.capabilities();
+  assert.deepEqual(pending.map(read => read.path), ['/api/capabilities', '/api/capabilities', '/api/meta', '/api/dictionary']);
+
+  store.resetCore(true);
+  const newest = store.loadDictionary();
+  const newestMeta = store.loadMeta();
+  pending[4].resolve(json(caps));
+  await store.capabilities();
+  const identity = { source_commit: null, game_version: 'new', schema_version: null, term_count: 2, request_id: 'new' };
+  pending[5].resolve(json({ ...identity, resource_version: null, changelist: null }));
+  pending[6].resolve(json({ ...identity, revision: 'b'.repeat(64) }));
+  await Promise.all([newest, newestMeta]);
+  pending[0].resolve(json({ capabilities: [] }));
+  pending[2].resolve(json({}, 503));
+  pending[3].resolve(json({}, 503));
+  await Promise.all([previous, first, firstMeta]);
+  assert.deepEqual(store.getSnapshot().capabilities, caps.capabilities);
+  assert.equal(store.getSnapshot().dictionary.data.game_version, 'new');
+  assert.equal(store.getSnapshot().meta.data.game_version, 'new');
+});

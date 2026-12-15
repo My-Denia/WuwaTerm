@@ -14,7 +14,7 @@ export function DictionaryProvenance() {
   const { lang } = useUiLanguage();
   const m = msg(lang);
   const runtime = useRuntimeStore();
-  const { meta } = useRuntime();
+  const { meta, pool } = useRuntime();
   const [open, setOpen] = useState(false);
 
   function reported(value: string | null): string {
@@ -40,7 +40,7 @@ export function DictionaryProvenance() {
       </div>
       {open && (
         <>
-          <p>{m.provenance.quotaNote}</p>
+          {pool.kind !== 'off' && <p>{m.provenance.quotaNote}</p>}
           {meta.kind === 'loading' && <p role="status">{m.provenance.loading}</p>}
           {meta.kind === 'error' && <p role="status">{m.provenance.error}</p>}
           {meta.kind === 'success' && (

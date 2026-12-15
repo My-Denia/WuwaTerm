@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vinext dev",
     "build": "vinext build",
+    "build:local": "vite build --config vite.local.config.ts",
     "build:selfhost": "WUWATERM_BUILD_TARGET=selfhost next build --webpack && node scripts/package-selfhost.mjs",
     "start:selfhost": "node scripts/start-selfhost.mjs",
     "package:selfhost-release": "node scripts/package-selfhost-release.mjs",

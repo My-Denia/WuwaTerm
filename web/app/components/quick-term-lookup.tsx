@@ -12,7 +12,7 @@ import {
 } from '../../lib/localized-terms.js';
 import { fill, msg } from '../../lib/messages';
 import { useRuntimeStore } from '../../lib/runtime-provider';
-import { workbenchPath } from '../../lib/ui-runtime';
+import { isLocalCore, workbenchFetch } from '../../lib/ui-runtime';
 import { setBrowserQuery, useTermQuery } from '../query-state';
 import { FailureView, RequestId, type Failure } from './request-feedback';
 import { useUiLanguage } from './ui-language-context';
@@ -273,7 +273,7 @@ export function QuickTermLookup({
         : undefined;
     updatePersisted({ terms: previous ? { kind: 'loading', previous } : { kind: 'loading' } });
     try {
-      const r = await fetch(workbenchPath('/api/terms') + '?q=' + encodeURIComponent(trimmed), { cache: 'no-store', signal: controller.signal });
+      const r = await workbenchFetch('/api/terms' + '?q=' + encodeURIComponent(trimmed), { cache: 'no-store', signal: controller.signal });
       const v = await payload(r);
       if (controller.signal.aborted || !isCurrentController(controller)) return;
       updatePersisted({ terms: r.ok && isTerms(v) ? { kind: 'success', data: v } : { kind: 'error', error: failure(v) ? v : FALLBACK } });
@@ -312,8 +312,8 @@ export function QuickTermLookup({
       localizedTerms: previous ? { kind: 'loading', previous, previousMode } : { kind: 'loading' },
     });
     try {
-      const url = `${workbenchPath('/api/terms/localized')}?q=${encodeURIComponent(trimmed)}&source_lang=${encodeURIComponent(langCode)}${wantCandidates ? '&match=candidates' : ''}`;
-      const r = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      const url = `/api/terms/localized?q=${encodeURIComponent(trimmed)}&source_lang=${encodeURIComponent(langCode)}${wantCandidates ? '&match=candidates' : ''}`;
+      const r = await workbenchFetch(url, { cache: 'no-store', signal: controller.signal });
       const v = await payload(r);
       if (controller.signal.aborted || !isCurrentController(controller)) return;
       const expected = { query: trimmed, sourceLang: langCode };
@@ -499,7 +499,7 @@ export function QuickTermLookup({
         <p className="field-hint">
           {mode === 'localized'
             ? (candidatesActive ? m.terms.localizedCandidatesHint : m.terms.localizedHint)
-            : m.terms.hint}
+            : isLocalCore() ? (lang === 'zh' ? '最多 200 字符' : 'Up to 200 characters') : m.terms.hint}
         </p>
       </form>
       {mode === 'localized'

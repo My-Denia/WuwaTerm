@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { SiteChrome } from '../app/components/site-chrome';
+import { DocumentWorkspace } from '../app/components/document-workspace';
+import { useUiLanguage } from '../app/components/ui-language-context';
+import { useRuntimeStore } from '../lib/runtime-provider';
+import { changeGeneration } from './core.js';
+import { sessionFetch } from './transport.js';
+
+type Status = {
+  generation: number;
+  terms_ready: boolean;
+  knowledge_ready: boolean;
+  state: string;
+  updating: boolean;
+  progress: { completed_files?: number; total_files?: number } | null;
+  source_game_version: string | null;
+  llm: { configured: boolean; model: string; base_url: string; api_key_configured: boolean };
+};
+
+function validStatus(s: Status): boolean {
+  return Number.isSafeInteger(s?.generation) && typeof s.terms_ready === 'boolean'
+    && typeof s.knowledge_ready === 'boolean' && typeof s.updating === 'boolean'
+    && typeof s.state === 'string' && (s.source_game_version === null || typeof s.source_game_version === 'string')
+    && typeof s.llm?.configured === 'boolean' && typeof s.llm.api_key_configured === 'boolean'
+    && typeof s.llm.base_url === 'string' && typeof s.llm.model === 'string';
+}
+
+export function LocalWorkspace() {
+  const { lang } = useUiLanguage();
+  const t = (zh: string, en: string) => lang === 'zh' ? zh : en;
+  const runtime = useRuntimeStore();
+  const [status, setStatus] = useState<Status>();
+  const [expired, setExpired] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<'failed' | 'saved' | 'cleared'>();
+  const [opened, setOpened] = useState(false);
+  const current = useRef<string>('');
+  const ended = useRef(false);
+  const read = useRef<AbortController | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (ended.current) return;
+    read.current?.abort();
+    const controller = new AbortController();
+    read.current = controller;
+    try {
+      const response = await sessionFetch('/v1/local/data/status', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
+      if (!response.ok) throw new Error();
+      const next: Status = await response.json();
+      if (controller.signal.aborted) return;
+      if (!validStatus(next)) throw new Error();
+      const key = JSON.stringify([next.generation, next.terms_ready, next.knowledge_ready, next.llm.configured]);
+      if (current.current !== key) {
+        current.current = key;
+        changeGeneration(next.terms_ready);
+        runtime.resetCore(next.terms_ready);
+      }
+      setStatus(next);
+      if (next.terms_ready) setOpened(true);
+      setOffline(false);
+    } catch {
+      if (!controller.signal.aborted) setOffline(true);
+    }
+  }, [runtime]);
+
+  useEffect(() => {
+    function expire() {
+      ended.current = true;
+      read.current?.abort();
+      changeGeneration(false);
+      runtime.resetCore(false);
+      setExpired(true);
+    }
+    window.addEventListener('local-session-expired', expire);
+    window.addEventListener('focus', refresh);
+    const initialRead = window.setTimeout(refresh, 0);
+    return () => {
+      window.clearTimeout(initialRead);
+      read.current?.abort();
+      window.removeEventListener('local-session-expired', expire);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [refresh, runtime]);
+
+  useEffect(() => {
+    if (expired || offline || busy || !status) return;
+    const timer = setTimeout(refresh, status.updating ? 1500 : 30000);
+    return () => clearTimeout(timer);
+  }, [status, expired, offline, busy, refresh]);
+
+  async function submit(path: 'data/update' | 'data/cancel' | 'llm-config', body?: object, result?: 'saved' | 'cleared') {
+    setBusy(true);
+    setAction(undefined);
+    try {
+      const response = await sessionFetch('/v1/local/' + path, {
+        method: 'POST', signal: AbortSignal.timeout(30000),
+        ...(body && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      });
+      if (!response.ok) throw new Error();
+      setAction(result);
+    } catch {
+      setAction('failed');
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  }
+
+  const llm = status?.llm;
+  const progress = status?.progress;
+  const retry = status?.state === 'error' || status?.state === 'cancelled';
+  const stage = status?.state === 'building_terms' ? t('正在构建词库', 'Building dictionary')
+    : status?.state === 'building_knowledge' ? t('正在构建知识库', 'Building knowledge base')
+    : t('正在下载固定版本数据', 'Downloading pinned data');
+  return <SiteChrome workspace={opened}>
+    <section className="local-core" aria-label={t('本地服务', 'Local service')}>
+      {expired ? <p role="alert">{t('本地会话已失效。请先保存稿件，再回到终端打开新的启动链接。', 'Session expired. Save your work, then open a new launch link from the terminal.')}</p>
+        : offline ? <p role="alert">{t('无法读取本地服务状态，请检查终端。', 'Cannot read local status. Check the terminal.')} <button className="secondary-button" onClick={refresh}>{t('重试', 'Retry')}</button></p>
+        : !status || !llm ? <p role="status">{t('正在连接本地服务…', 'Connecting to local service…')}</p>
+        : <>
+          <div className="local-row">
+            <strong>{t('本地工作台', 'Local workbench')}</strong>
+            <span role="status">{status.updating ? <>
+              {stage} {Number.isInteger(progress?.completed_files) && Number.isInteger(progress?.total_files) && `${progress?.completed_files} / ${progress?.total_files}`}
+            </> : <>
+              {status.terms_ready ? t('词库已就绪', 'Dictionary ready') : t('首次使用需从固定来源下载并构建词库', 'Download and build the pinned dictionary to get started')}
+              {status.source_game_version && ' · ' + status.source_game_version}
+              {status.terms_ready && !status.knowledge_ready && t(' · 知识库未就绪', ' · Knowledge base unavailable')}
+              {retry && (status.state === 'error' ? t(' · 更新失败', ' · Update failed') : t(' · 已取消', ' · Cancelled'))}
+            </>}</span>
+            {status.updating
+              ? <button className="secondary-button" disabled={busy} onClick={() => submit('data/cancel')}>{t('取消更新', 'Cancel update')}</button>
+              : <button className={status.terms_ready ? 'secondary-button' : 'primary-button'} disabled={busy} onClick={() => submit('data/update', status.terms_ready && !status.knowledge_ready ? { force: true } : {})}>
+                {retry ? t('重试', 'Retry') : status.terms_ready ? t('更新数据', 'Update data') : t('初始化词库', 'Initialize dictionary')}
+              </button>}
+          </div>
+          <details>
+            <summary>{t('本次模型', 'Session model')} · {llm.configured ? llm.model : t('未配置', 'Not configured')}</summary>
+            <p>{t('设置仅保留到本地服务退出。使用模型时会将相关文本发送到指定服务，可能产生费用。保存不会试调。', 'Settings last until Core exits. Model requests send text to this provider and may incur charges. Saving makes no test call.')}</p>
+            <form key={JSON.stringify([llm.base_url, llm.model, llm.api_key_configured, action === 'cleared'])}
+              onInput={event => (event.currentTarget.elements.namedItem('api_key') as HTMLInputElement).setCustomValidity('')} autoComplete="off" onSubmit={event => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const data = new FormData(form);
+              const base_url = String(data.get('base_url')).trim();
+              const api_key = String(data.get('api_key'));
+              const keyField = form.elements.namedItem('api_key') as HTMLInputElement;
+              if (!api_key && base_url !== llm.base_url) {
+                keyField.setCustomValidity(t('更换地址需要重新输入密钥', 'Enter the key for the new URL'));
+                keyField.reportValidity();
+                return;
+              }
+              keyField.value = '';
+              void submit('llm-config', { base_url, model: String(data.get('model')).trim(), ...(api_key ? { api_key } : {}) }, 'saved');
+            }}>
+              <label>{t('服务地址', 'Base URL')}<input name="base_url" type="url" required defaultValue={llm.base_url} /></label>
+              <label>{t('模型名称', 'Model')}<input name="model" required pattern=".*\S.*" defaultValue={llm.model} /></label>
+              <label>API key<input name="api_key" type="password" autoComplete="new-password" required={!llm.api_key_configured} placeholder={llm.api_key_configured ? t('原地址留空保留，换地址需重填', 'Re-enter for a new URL') : ''} /></label>
+              <button className="primary-button" disabled={busy}>{t('保存', 'Save')}</button>
+              <button className="secondary-button" type="button" disabled={busy} onClick={() => submit('llm-config', { model: '', base_url: '', api_key: '', provider_preset: '' }, 'cleared')}>{t('清空设置', 'Clear settings')}</button>
+            </form>
+          </details>
+          {action && <p role="status">{action === 'failed' ? t('操作失败，请检查设置或重试。', 'Request failed. Check settings or retry.') : action === 'saved' ? t('已保存本次模型设置。', 'Session settings saved.') : t('模型设置已清空。', 'Model settings cleared.')}</p>}
+        </>}
+    </section>
+    {opened && <DocumentWorkspace />}
+  </SiteChrome>;
+}

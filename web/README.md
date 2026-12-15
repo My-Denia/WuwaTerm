@@ -12,6 +12,14 @@ The same workbench can also run privately on your own host with a configured
 Core API and an authenticated HTTPS reverse proxy. See the
 [self-hosting guide](docs/self-hosting.md) for the standalone and Docker paths.
 
+For local use, `npm run build:local` emits a standalone static tree in
+`dist-local/`. Serve it at the root of a compatible local Core and open the
+one-time launch link printed by Core. Core sets an HttpOnly session and redirects
+to `/`. The workbench uses same-origin `/v1` routes without a Web proxy or shared
+pool. Initialize the pinned dictionary on first use. Model settings last until
+Core exits. Save manuscripts as `.wuwaterm` files and export confirmed translation
+memory separately before closing the tab. The static build does not package Core.
+
 The workbench cannot confirm the download reached disk. Link departures ask first
 when work cannot be restored from the imported manuscript. Cross-page links load
 a full document, so Back, Forward and reload use the browser's own warning.

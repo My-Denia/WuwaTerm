@@ -38,11 +38,12 @@ function* walk(directory) {
 }
 
 function main() {
-  for (const artifact of requiredBuildArtifacts) {
+  const local = process.argv.includes('--local');
+  for (const artifact of local ? ['dist-local/index.html', 'dist-local/wasm/wuwaterm_text_kernel_wasm.wasm'] : requiredBuildArtifacts) {
     assert.equal(existsSync(join(root, artifact)), true, `missing ${artifact}; run the production build first`);
   }
 
-  const emittedRoots = ['dist/client', 'dist/assets'].filter((path) => existsSync(join(root, path)));
+  const emittedRoots = local ? ['dist-local'] : ['dist/client', 'dist/assets'].filter((path) => existsSync(join(root, path)));
   let scannedFiles = 0;
   for (const emittedRoot of emittedRoots) {
     const absolute = join(root, emittedRoot);
@@ -57,7 +58,7 @@ function main() {
   }
   assert.ok(scannedFiles > 0, 'production build emitted no scannable client artifacts');
 
-  const rootHtml = join(root, 'dist/index.html');
+  const rootHtml = join(root, local ? 'dist-local/index.html' : 'dist/index.html');
   if (existsSync(rootHtml)) {
     const text = readFileSync(rootHtml, 'utf8');
     for (const needle of [...serverEnvNames, ...canaries]) assert.equal(text.includes(needle), false);

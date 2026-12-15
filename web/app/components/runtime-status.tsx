@@ -44,7 +44,7 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
 
   return <>
     <div className="runtime-status" role="group" aria-label={w.statusAria}>
-      <div className="pool-strip status-item" aria-live="polite" aria-label={m.pool.stripAria}>
+      {pool.kind !== 'off' && <div className="pool-strip status-item" aria-live="polite" aria-label={m.pool.stripAria}>
         <span className="status-label">{w.statusPool}</span>
         {data ? <span className="status-value">
           {w.poolTerms} <strong>{data.terms.remaining}</strong><small>/{data.terms.limit}</small>
@@ -53,7 +53,7 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
           {' · '}{w.poolReviews} <strong>{data.reviews.remaining}</strong><small>/{data.reviews.limit}</small>
         </span> : <span className="status-value">{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</span>}
         <button className="text-button" type="button" onClick={() => runtime.refreshPool()}>{m.pool.refresh}</button>
-      </div>
+      </div>}
       <div className="status-item"><span className="status-label">{w.statusDictionary}</span><span className="status-value">{dictionary}</span></div>
       <div className="status-item"><span className="status-label">{w.statusCapabilities}</span><span className="status-value">{capabilityText}</span></div>
       <div className="status-item" data-save={saveView}><span className="status-label">{w.statusSave}</span><span className="status-value">{w.saveShort[saveView]}</span></div>
@@ -64,7 +64,7 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
         <h2 id="runtime-drawer-title">{w.drawerTitle}</h2>
         <button type="button" className="secondary-button" onClick={() => setDrawerOpen(false)}>{w.drawerClose}</button>
       </div>
-      <section className="drawer-section" aria-label={m.pool.noticeAria}>
+      {pool.kind !== 'off' && <section className="drawer-section" aria-label={m.pool.noticeAria}>
         <h3>{m.pool.noticeTitle}</h3>
         <p>{m.pool.noticeBody} <a href={withQuery('/limits', termQuery)}>{m.pool.noticeLink}</a></p>
         {data ? <dl className="drawer-pool">
@@ -74,7 +74,7 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
           <div><dt>{m.pool.reviewsLabel}</dt><dd>{fill('{n} / {limit}', { n: data.reviews.remaining, limit: data.reviews.limit })}{m.pool.termsUnit}</dd></div>
         </dl> : <p>{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</p>}
         <p className="drawer-note">{m.pool.resetNote}</p>
-      </section>
+      </section>}
       <section className="drawer-section">
         <h3>{m.provenance.aria}</h3>
         <DictionaryProvenance />

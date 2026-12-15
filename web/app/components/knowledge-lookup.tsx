@@ -9,7 +9,7 @@ import {
 } from '../../lib/knowledge-query.js';
 import { fill, msg } from '../../lib/messages';
 import { useRuntimeStore } from '../../lib/runtime-provider';
-import { workbenchPath } from '../../lib/ui-runtime';
+import { workbenchFetch } from '../../lib/ui-runtime';
 import { RequestId, type Failure } from './request-feedback';
 import { useUiLanguage } from './ui-language-context';
 
@@ -227,7 +227,7 @@ export function KnowledgeLookup({
     updatePersisted({ submittedQuery: clean, state: { kind: 'loading', submittedQuery: clean } });
 
     try {
-      const response = await fetch(workbenchPath('/api/knowledge/query'), {
+      const response = await workbenchFetch('/api/knowledge/query', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         cache: 'no-store',

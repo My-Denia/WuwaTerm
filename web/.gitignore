@@ -44,3 +44,4 @@ next-env.d.ts
 # Pinned Windows checkout used only by contract CI
 /windows/
 /goal-runs/
+/dist-local/

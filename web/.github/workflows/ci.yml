@@ -73,6 +73,14 @@ jobs:
           path: dist
           if-no-files-found: error
           retention-days: 7
+      - run: npm run build:local
+      - run: node scripts/verify-no-client-secret.mjs --local
+      - uses: actions/upload-artifact@v7
+        with:
+          name: local-workbench
+          path: dist-local
+          if-no-files-found: error
+          retention-days: 7
   checks:
     if: github.event_name != 'schedule' && needs.changes.outputs.checks == 'true' && needs.build-public.result == 'success'
     needs: [changes, build-public]
@@ -172,6 +180,13 @@ jobs:
         env:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: bash .github/scripts/install-playwright-chromium.sh
+      - uses: actions/download-artifact@v7
+        if: matrix.shard == 1
+        with:
+          name: local-workbench
+          path: dist-local
+      - run: node tests/helpers/local-workbench-smoke.mjs
+        if: matrix.shard == 1
       - name: Run browser tests (shard ${{ matrix.shard }}/3)
         run: npx playwright test --shard=${{ matrix.shard }}/3
         env:

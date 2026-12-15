@@ -22,7 +22,7 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { useRuntimeStore } from '../../lib/runtime-provider';
 import type { TmDirection, TmEntry } from '../../lib/translation-memory';
-import { workbenchPath } from '../../lib/ui-runtime';
+import { workbenchFetch } from '../../lib/ui-runtime';
 import { useUiLanguage } from './ui-language-context';
 
 export type OfficialConcordanceState =
@@ -223,7 +223,7 @@ export function ConcordancePanel({
     }));
 
     try {
-      const response = await fetch(workbenchPath('/api/knowledge/query'), {
+      const response = await workbenchFetch('/api/knowledge/query', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         cache: 'no-store',

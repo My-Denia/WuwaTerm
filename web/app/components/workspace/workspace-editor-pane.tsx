@@ -381,7 +381,7 @@ export function WorkspaceEditorPane({
         </div>
         {alignments?.map((a, i) => <div className="alignment-row" key={i}><p>{fill(m.review.alignmentRowSource, { start: a.source.start + 1, end: a.source.end, text: a.source.text })}</p><p>{a.target ? fill(m.review.alignmentRowTarget, { start: a.target.start + 1, end: a.target.end, text: a.target.text }) : m.review.alignmentRowOmit}</p><button type="button" className="text-button" onClick={() => doc.removeAlignment(i)}>{m.review.alignmentRemove}</button></div>)}
       </details>}
-      {!quick && <div className="review-quota">
+      {!quick && pool.kind !== 'off' && <div className="review-quota">
         {pool.kind === 'success' ? <>
           <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>
           {reviewsClosed && <p>{m.rMsg.reviews_pool_exhausted}</p>}

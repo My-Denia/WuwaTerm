@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 // wire modules cannot be missed in Miniflare test harnesses.
 export const WORKER_LIB_MODULES = Object.freeze([
   'lib/wuwaterm-proxy.js',
+  'lib/hosted-core.js',
+  'lib/wire-text.js',
   'lib/shared-pool.js',
   'lib/manuscript.js',
   'lib/review-report.js',

@@ -1,5 +1,5 @@
 import { classifyFailure } from './semantic-run.js';
-import { workbenchPath } from './ui-runtime.ts';
+import { workbenchFetch } from './ui-runtime.ts';
 
 export const REVIEW_FEATURES = 'dense-128,reason-v1';
 export const REVIEW_REQUEST_LIMIT = 65_536;
@@ -17,7 +17,7 @@ export function reviewFeatureHeader(features: boolean | readonly string[]): stri
 export async function postWorkbench(path: string, body: object, options: { signal?: AbortSignal; reviewFeatures?: boolean | readonly string[]; allowInvalidJson?: boolean } = {}) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (options.reviewFeatures) headers['X-WuwaTerm-Review-Features'] = reviewFeatureHeader(options.reviewFeatures);
-  const response = await fetch(workbenchPath(path), {
+  const response = await workbenchFetch(path, {
     method: 'POST', headers, cache: 'no-store', body: JSON.stringify(body), signal: options.signal,
   });
   let value: unknown;
