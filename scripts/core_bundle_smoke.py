@@ -1,26 +1,9 @@
 #!/usr/bin/env python3
 """Exercise one unpacked Core bundle the way a user runs it.
 
-The release smokes already prove that the packed archive unpacks and that
-``self-check``/``version --json`` agree with ``core-manifest.json``. Those
-checks never open the data path, so a bundle missing a build-time dependency
-(``pypinyin`` behind ``db.insert_records``) or a managed-runtime resource still
-looked healthy. This runs the operations a user actually asks for, against the
-extracted release archive:
-
-* an offline ``build-db`` from a tiny source tree;
-* an exact ``lookup`` in the database it just built;
-* ``serve --local-managed`` over a data directory holding that revision, and
-  the loopback readiness handshake it prints.
-
-The source fixture is the smallest tree the legacy profile accepts: seven
-ConfigDB tables and two TextMaps, plus the ``.wuwaterm-source.json`` that an
-HTTP-fetched source directory carries, so the build goes through the same
-provenance inspection as a real one and needs no network and no ``git``. The
-Arikatsu profile would need its 35 pinned files and a version file; nothing
-this smoke measures is profile-specific.
-
-Usage:
+Build a dictionary from an offline fixture, look up its one term, then
+start a managed runtime with that revision. Only the fixture generator
+imports the installed wheel. Run with the release build environment:
     python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core
 """
 
@@ -46,33 +29,18 @@ SESSION_TOKEN = "0" * 64
 PINNED_TERM = "测试角色"
 PINNED_RENDERING = "Smoke Character"
 
+# The legacy profile needs all seven tables, but only one record.
 CONFIG_TABLES: dict[str, list[dict[str, object]]] = {
     "RoleInfo.json": [{"Id": 1, "Name": "RoleInfo_1_Name"}],
-    "WeaponConf.json": [{"ItemId": 1, "WeaponName": "WeaponConf_1_WeaponName"}],
-    "PhantomItem.json": [{"ItemId": 1, "MonsterName": "MonsterInfo_1_Name"}],
-    "ItemInfo.json": [{"Id": 1, "Name": "ItemInfo_1_Name"}],
-    "Skill.json": [{"Id": 1, "SkillName": "Skill_1_SkillName"}],
-    "PhantomFetterGroup.json": [{"Id": 1, "FetterGroupName": "PhantomFetter_1_Name"}],
-    "Area.json": [{"AreaId": 1, "Title": "Area_1_Title"}],
+    "WeaponConf.json": [],
+    "PhantomItem.json": [],
+    "ItemInfo.json": [],
+    "Skill.json": [],
+    "PhantomFetterGroup.json": [],
+    "Area.json": [],
 }
-ZH_TEXT: dict[str, str] = {
-    "RoleInfo_1_Name": PINNED_TERM,
-    "WeaponConf_1_WeaponName": "测试武器",
-    "MonsterInfo_1_Name": "测试声骸",
-    "ItemInfo_1_Name": "测试道具",
-    "Skill_1_SkillName": "测试技能",
-    "PhantomFetter_1_Name": "测试合鸣",
-    "Area_1_Title": "测试区域",
-}
-EN_TEXT: dict[str, str] = {
-    "RoleInfo_1_Name": PINNED_RENDERING,
-    "WeaponConf_1_WeaponName": "Smoke Weapon",
-    "MonsterInfo_1_Name": "Smoke Echo",
-    "ItemInfo_1_Name": "Smoke Item",
-    "Skill_1_SkillName": "Smoke Skill",
-    "PhantomFetter_1_Name": "Smoke Sonata",
-    "Area_1_Title": "Smoke Area",
-}
+ZH_TEXT = {"RoleInfo_1_Name": PINNED_TERM}
+EN_TEXT = {"RoleInfo_1_Name": PINNED_RENDERING}
 
 
 def prepare_source(root: Path) -> Path:
@@ -140,7 +108,8 @@ def run(
         env=env,
         input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
         check=False,
     )

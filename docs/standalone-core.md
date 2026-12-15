@@ -15,7 +15,9 @@ either.
 
 ## Download and verify
 
-Take the archive for your platform and `SHA256SUMS` from the release page.
+Download the archive for your platform and `SHA256SUMS` from
+[Releases](https://github.com/My-Denia/WuwaTerm/releases). Replace
+`<version>` with the release number without the leading `v`.
 
 Linux:
 
@@ -34,6 +36,10 @@ Get-FileHash .\wuwaterm-core-<version>-windows-x64.zip -Algorithm SHA256
 Expand-Archive .\wuwaterm-core-<version>-windows-x64.zip -DestinationPath .
 .\wuwaterm-core\wuwaterm-core.exe version
 ```
+
+In the remaining examples, PowerShell users can run
+`.\wuwaterm-core\wuwaterm-core.exe` in place of `./wuwaterm-core/wuwaterm-core`.
+Enter multiline Bash commands on one line without the trailing backslashes.
 
 The archive's `core-manifest.json` records the version, source commit,
 platform, entrypoint and the API/data contract of that build. `self-check`
@@ -66,8 +72,17 @@ An exact dictionary hit returns the official string without a model. Free-text
 translation (`sentence`) calls an OpenAI-compatible endpoint when one is
 configured; see [Privacy and LLM](privacy-and-llm.md).
 
-To run the HTTP service (loopback `127.0.0.1:8788`, reading `data/terms.db` by
-default):
+## HTTP service
+
+For a new multi-device installation, follow [Self-Hosting](self-hosting.md)
+to issue a device token with `wuwaterm-api device issue`. The standalone
+executable has no `device` command. Starting it with an empty device store
+allows health probes, but requests for dictionary and translation services
+return HTTP 401 until a registered device supplies its token.
+
+If you already have a provisioned device store, run the following from the
+directory containing `state-api/devices.db` and `data/terms.db`. The default
+address is `127.0.0.1:8788`.
 
 ```bash
 ./wuwaterm-core/wuwaterm-core serve

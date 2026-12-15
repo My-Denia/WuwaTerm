@@ -702,24 +702,10 @@ jobs:
               # Version documents do not open the data path. Build a
               # dictionary offline, look one term up in it and start the
               # managed runtime over the result, all with the packed bundle.
-              operations = subprocess.run(
-                  [
-                      sys.executable,
-                      str(Path("scripts/core_bundle_smoke.py").resolve()),
-                      "--bundle",
-                      str(bundle),
-                  ],
-                  cwd=tmp,
-                  env=env,
-                  capture_output=True,
-                  text=True,
+              subprocess.run(
+                  [sys.executable, "scripts/core_bundle_smoke.py", "--bundle", str(bundle)],
+                  env=env, check=True,
               )
-              print(operations.stdout, end="")
-              if operations.returncode != 0:
-                  print(operations.stderr, file=sys.stderr)
-                  raise SystemExit(
-                      f"user-operations smoke exited {operations.returncode}"
-                  )
           PY
       - uses: actions/upload-artifact@v7
         with:
