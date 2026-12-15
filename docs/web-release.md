@@ -1,0 +1,80 @@
+# Web product releases (`web-v*`)
+
+The Web workspace lives in `web/`. Its product releases use the tag namespace
+`web-v<version>` in this repository; the bundles keep the product tag
+`v<version>` that the installer compares. The two are different on purpose.
+
+## Candidate, then publication
+
+Both runs are manual, from `.github/workflows/web-release.yml`, and must be
+dispatched on `main`. There is no tag trigger. The workflow reads its control
+scripts from the dispatched main commit (`github.workflow_sha`) and the
+release source as data, never the other way round.
+
+1. **Candidate** (`mode=candidate`, `source_sha=<main sha>`, optional
+   `ci_run_id`, `prefix_path` default `/private`) is read-only and needs no
+   tag. It:
+   - requires a successful Web CI run for that exact commit that really ran
+     `build-public`, `checks`, `browser`, `contract` and `selfhost` (a Core-only
+     push can succeed with every Web job skipped; a manual full Web CI run is
+     accepted);
+   - reuses that run's `local-workbench` artifact instead of rebuilding it;
+   - builds the Next self-host root and prefix bundles with the existing
+     `web/scripts/package-selfhost-release.mjs`;
+   - assembles and verifies `web-release-candidate`, one artifact holding the
+     final release set.
+2. **Publish** (`mode=publish`, `tag=<existing web-v*>`,
+   `candidate_run_id=<candidate run>`) downloads that candidate artifact by
+   id and digest, verifies it, and publishes the same bytes. It never
+   rebuilds: the Next output and the recorded `built_utc` are not
+   reproducible, so a rerun must promote, not rebuild. The tag is resolved
+   exactly (`refs/tags/<tag>^{commit}`), must equal the candidate's source and
+   be on `main`, and is resolved again after staging and before the single
+   publication PATCH.
+
+The candidate artifact and the Web CI artifact both expire (14 and 7 days), so
+publish while they exist.
+
+## Assets
+
+| Asset | Source |
+| --- | --- |
+| `wuwaterm-web-workbench-v<version>.tar.gz` | The Web CI `local-workbench` static build. |
+| `wuwaterm-web-v<version>-linux-x64-root.tar.gz`, `manifest-root.json`, `SHA256SUMS-root` | Self-host bundle for the origin root. |
+| `wuwaterm-web-v<version>-linux-x64-prefix-<hash>.tar.gz`, `manifest-prefix.json`, `SHA256SUMS-prefix` | Self-host bundle for the prefix. |
+| `web-release-manifest.json` | Source, CI receipt, variants, base paths and checksums in one document. |
+| `SHA256SUMS` | Checksums for every other asset. |
+
+The Sites build is not published: the existing Sites delivery and its D1
+binding are unchanged.
+
+## Installer compatibility
+
+`deploy/setup.sh` reads `archive.name`, `archive.sha256`, `base_path`, `tag`
+and `version` from `manifest-{root,prefix}.json` / `BUILD-INFO.json` and checks
+the archive against `SHA256SUMS-{variant}`. It does not read `ci`; that field is
+provenance for the release record. The published manifests are the candidate
+bytes with only the file name changed, so those fields stay as they were.
+
+## Never latest, and published assets are protected
+
+A Web release is published with one PATCH that sets `draft: false`,
+`make_latest: false` and the tag's prerelease state, and the workflow fails if
+`releases/latest` names the Web tag. Core releases keep that marker.
+
+A published release is only read back and verified. The workflow never
+overwrites or deletes an asset (there is no `--clobber`), and it refuses to add
+assets to an already published release. After publication it reads back the
+complete asset set, including the total `SHA256SUMS`, and compares every byte.
+To roll back this release line, revert this workflow and its Web scripts and
+stop publishing: the release, tag and assets already published stay as
+history and are not deleted.
+
+## Before the switch
+
+`My-Denia/WuwaTerm-Web` remains the Web source writer and the release host
+that `deploy/setup.sh` reads (`latest` plus product tags such as `v0.17.0`).
+`contracts/web-ref.txt` still pins the released Web commit. The installer
+cannot see a `web-v*` release through `latest`, so switching it to this
+repository is a separate change; this release line does not stop, replace or
+edit the old repository's releases.

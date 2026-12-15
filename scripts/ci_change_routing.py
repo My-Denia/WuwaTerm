@@ -72,6 +72,7 @@ WEB_ROOT_FILES = frozenset((
     ".github/scripts/web-classify-ci-changes.mjs",
     ".github/workflows/web.yml",
     ".github/workflows/web-dependency-audit.yml",
+    ".github/workflows/web-release.yml",
 ))
 # Web files that are documentation: the Web workflow runs no job for them and
 # Core keeps only its cheap docs gate instead of the Web contract.
