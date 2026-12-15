@@ -1401,6 +1401,20 @@ def test_soft_terms_keep_inflected_occurrences_across_markup(plural_db):
         assert locked.locked_text[occ.model_start:occ.model_end] == occ.matched_text
 
 
+def test_retrieval_offsets_map_back_to_unmodified_model_text(plural_db):
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=True)
+    source = "㈱  Ｅｃｈｏｅｓ’ effects and Type-S\t  Restoratives."
+    _, plan = translator.plan_translation(source, to_chinese=True)
+    assert plan is not None and plan.locked_text == source
+    assert [(ref.en, ref.zh) for ref in plan.references] == [
+        ("Echo", "声骸"), ("Type-S Restorative", "S型还原素")
+    ]
+    for reference, spelling in zip(plan.references, ("Ｅｃｈｏｅｓ", "Type-S\t  Restoratives"), strict=True):
+        occurrence, = reference.occurrences
+        assert occurrence.matched_text == spelling
+        assert source[occurrence.model_start:occurrence.model_end] == spelling
+
+
 def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
     _identity_llm(monkeypatch)
     translator = SentenceTranslator(plural_db)
@@ -1546,7 +1560,7 @@ def test_prepared_fullwidth_title_and_nfkc_expansion(nfkc_surface_db, monkeypatc
     assert locked.restore(locked.locked_text) == f"本次更新加入了{NFKC_TITLE_EN}相关说明。"
 
     result, payload = _reference_payload(monkeypatch, nfkc_surface_db, source, "notes", to_chinese=False)
-    assert result == "notes" and payload["messages"][1]["content"] == translator.prepare_text(source)
+    assert result == "notes" and payload["messages"][1]["content"] == source
     assert f"{NFKC_TITLE_ZH} = {NFKC_TITLE_EN}" in payload["messages"][0]["content"]
     assert payload["messages"][0]["content"].count(NFKC_TITLE_ZH) == 1
 

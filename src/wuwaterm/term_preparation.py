@@ -10,9 +10,10 @@ from __future__ import annotations
 import bisect
 import re
 import secrets
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, replace
+from typing import Literal, TypeVar
 
 from .cjk_span import (
     SINGLE_CHAR_AMBIGUOUS_MENTION,
@@ -452,7 +453,11 @@ def validated_reference_ranges(
                     text[start:end] == ref.source
                     or (
                         text[start:end] == occ.matched_text
-                        and text[start:end] in spelling_candidates(ref.source)
+                        and (
+                            occ.matched_text in spelling_candidates(ref.source)
+                            or _MatchView(occ.matched_text).text
+                            in (ref.source, *spelling_candidates(ref.source))
+                        )
                     )
                 )
             ):
@@ -883,7 +888,7 @@ def _collect_soft_casing_references(
         occurrence = TermOccurrence(
             start=match.start,
             end=match.end,
-            matched_text=match.spelling,
+            matched_text=context_text[context_offset + match.start:context_offset + match.end],
             segment_index=segment_index,
             model_start=model_start,
             model_end=model_start + (match.end - match.start),
@@ -1577,6 +1582,67 @@ def _resolve_extended_lockable(
     )
 
 
+_Match = TypeVar("_Match", TermSpan, SoftCasingMatch)
+
+
+class _MatchView:
+    """Case-sensitive retrieval text with boundaries in the visible source.
+
+    A compatibility expansion may contain several apparent words. Only its
+    outer boundaries can delimit a real source span. Never fold spaces or
+    combine marks across a protected segment boundary.
+    """
+
+    def __init__(self, source: str, *, cuts: set[int] | None = None) -> None:
+        self.text = source
+        self.original: dict[int, int] = {}
+        self.normalized: dict[int, int] = {}
+        if unicodedata.is_normalized("NFKC", source) and not re.search(
+            r"[^\S\r\n ]|  ", source
+        ):
+            return
+        pieces: list[str] = []
+        start = offset = 0
+        self.original[0] = self.normalized[0] = 0
+        while start < len(source):
+            end = start + 1
+            space = source[start].isspace() and source[start] not in "\r\n"
+            while end < len(source) and not (cuts and end in cuts):
+                if space:
+                    if not source[end].isspace() or source[end] in "\r\n":
+                        break
+                elif not unicodedata.combining(source[end]):
+                    break
+                end += 1
+            piece = " " if space else unicodedata.normalize("NFKC", source[start:end])
+            pieces.append(piece)
+            offset += len(piece)
+            self.original[offset] = end
+            self.normalized[end] = offset
+            start = end
+        self.text = "".join(pieces)
+
+    def segment(self, source: str, start: int) -> tuple[str, int]:
+        if not self.normalized:
+            return source, start
+        offset = self.normalized[start]
+        return self.text[offset:self.normalized[start + len(source)]], offset
+
+    def spans(self, matches: Sequence[_Match], start: int) -> list[_Match]:
+        if not self.original:
+            return list(matches)
+        offset = self.normalized[start]
+        return [
+            replace(
+                match,
+                start=self.original[offset + match.start] - start,
+                end=self.original[offset + match.end] - start,
+            )
+            for match in matches
+            if offset + match.start in self.original and offset + match.end in self.original
+        ]
+
+
 def prepare_term_segment(
     text: str,
     *,
@@ -1606,6 +1672,7 @@ def prepare_term_segment(
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
+    match_view: _MatchView | None = None,
     preselected_spans: Sequence[TermSpan] | None = None,
     preselected_extended_spans: Sequence[TermSpan] | None = None,
 ) -> PreparedTerms:
@@ -1625,19 +1692,28 @@ def prepare_term_segment(
         else:
             soft_sources = frozenset()
 
-    selected = (
-        list(preselected_spans)
-        if preselected_spans is not None
-        else select_term_spans(
-            text,
+    if match_view is None and to_chinese is not None:
+        match_view = _MatchView(
+            context_text, cuts={context_offset, context_offset + len(text)}
+        )
+    query, query_offset = (
+        match_view.segment(text, context_offset) if match_view else (text, context_offset)
+    )
+    query_context = match_view.text if match_view else context_text
+    if preselected_spans is None:
+        selected = select_term_spans(
+            query,
             lockable,
-            context_text,
-            context_offset,
+            query_context,
+            query_offset,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             matcher=matcher,
         )
-    )
+        if match_view:
+            selected = match_view.spans(selected, context_offset)
+    else:
+        selected = list(preselected_spans)
     if to_chinese is not None:
         selected = [
             span
@@ -1653,11 +1729,11 @@ def prepare_term_segment(
     # ``waveplates``, a lowercase ``tacet field``) are located against this
     # segment's own words, and every one of them is a reference: none can
     # become a placeholder.
-    soft_matches: tuple[SoftCasingMatch, ...] = (
-        soft_casing_index.matches(text, context_text, context_offset)
-        if to_chinese is True and soft_casing_index
-        else ()
-    )
+    soft_matches: Sequence[SoftCasingMatch] = ()
+    if to_chinese is True and soft_casing_index and match_view:
+        soft_matches = match_view.spans(
+            soft_casing_index.matches(query, query_context, query_offset), context_offset
+        )
 
     # Paragraph-level non-derived official term context gates both derived
     # common-noun references (context_gated_reference_only) and derived
@@ -1666,7 +1742,7 @@ def prepare_term_segment(
     # game hints even inside a multi-paragraph request containing game terms
     # in other paragraphs. Case-relaxed spellings obey the same gate.
     needs_para_gate = to_chinese is not None and (
-        (bool(soft_sources) and any(source in text for source in soft_sources))
+        (bool(soft_sources) and any(source in query for source in soft_sources))
         or (
             bool(context_gated_reference_only)
             and any(span.source in context_gated_reference_only for span in selected)
@@ -1707,7 +1783,7 @@ def prepare_term_segment(
         to_chinese is not None
         and soft_sources
         and official_paragraphs
-        and any(source in text for source in soft_sources)
+        and any(source in query for source in soft_sources)
     ):
         if preselected_extended_spans is not None:
             raw_extended: Sequence[TermSpan] = preselected_extended_spans
@@ -1721,14 +1797,16 @@ def prepare_term_segment(
                 else None
             )
             raw_extended = select_term_spans(
-                text,
+                query,
                 active_extended_lockable,
-                context_text,
-                context_offset,
+                query_context,
+                query_offset,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
                 matcher=active_extended_matcher,
             )
+            if match_view:
+                raw_extended = match_view.spans(raw_extended, context_offset)
         selected = [
             span
             for span in raw_extended
@@ -1974,6 +2052,17 @@ def prepare_protected_terms(
             offset += len(context)
     context_text = "".join(context_parts)
 
+    segment_pairs = list(zip(segments, offsets, strict=True))
+    view = (
+        _MatchView(
+            context_text,
+            cuts={pos for part, start in segment_pairs for pos in (start, start + len(part))},
+        )
+        if to_chinese is not None else None
+    )
+    query_context = view.text if view else context_text
+    queries = [view.segment(*pair) for pair in segment_pairs] if view else segment_pairs
+
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
         _single_char_sources(lockable) if to_chinese is not None else ()
@@ -1987,7 +2076,7 @@ def prepare_protected_terms(
     soft_casing_hits = bool(
         to_chinese is True
         and soft_casing_index
-        and soft_casing_index.matches(context_text)
+        and soft_casing_index.matches(query_context)
     )
     need_official_paragraphs = False
     if (
@@ -1999,10 +2088,10 @@ def prepare_protected_terms(
             primary_sources = {source for source, _official in lockable}
             resolved_soft_sources = frozenset(candidates.keys() - primary_sources)
         if (
-            (resolved_soft_sources and any(source in context_text for source in resolved_soft_sources))
+            (resolved_soft_sources and any(source in query_context for source in resolved_soft_sources))
             or (
                 context_gated_reference_only
-                and any(source in context_text for source in context_gated_reference_only)
+                and any(source in query_context for source in context_gated_reference_only)
             )
             or soft_casing_hits
         ):
@@ -2015,19 +2104,24 @@ def prepare_protected_terms(
         )
     )
 
-    segment_pairs = list(zip(segments, offsets, strict=True))
     need_context_spans = need_official_paragraphs or need_ambiguous_index
     batch_inputs = (
-        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs
+        [(query_context, 0), *queries] if need_context_spans else queries
     )
     batch_results = select_term_spans_batch(
-        context_text,
+        query_context,
         batch_inputs,
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
         matcher=matcher,
     )
+    if view:
+        starts = [0, *offsets] if need_context_spans else offsets
+        batch_results = [
+            view.spans(matches, start)
+            for matches, start in zip(batch_results, starts, strict=True)
+        ]
     context_primary: list[TermSpan] | None = None
     if need_context_spans:
         context_primary = [
@@ -2078,7 +2172,7 @@ def prepare_protected_terms(
     ):
         soft_indices = [
             idx
-            for idx, segment in enumerate(segments)
+            for idx, (segment, _) in enumerate(queries)
             if any(source in segment for source in resolved_soft_sources)
         ]
         if soft_indices:
@@ -2091,15 +2185,15 @@ def prepare_protected_terms(
                 else None
             )
             extended_batch = select_term_spans_batch(
-                context_text,
-                [(segments[idx], offsets[idx]) for idx in soft_indices],
+                query_context,
+                [queries[idx] for idx in soft_indices],
                 active_extended_lockable,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
                 matcher=active_extended_matcher,
             )
             for idx, spans in zip(soft_indices, extended_batch, strict=True):
-                segment_extended_spans[idx] = spans
+                segment_extended_spans[idx] = view.spans(spans, offsets[idx]) if view else spans
 
     locked_segments: list[str] = []
     locks: list[Lock] = []
@@ -2109,7 +2203,6 @@ def prepare_protected_terms(
     model_offset = 0
     placeholder_lengths = protected.placeholder_lengths
     for segment_index, (segment, offset) in enumerate(segment_pairs):
-        # Protected segments are not normalized like prepared plain text.
         prepared = prepare_term_segment(
             segment,
             lockable=lockable,
@@ -2137,6 +2230,7 @@ def prepare_protected_terms(
             extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
             soft_casing_index=soft_casing_index,
+            match_view=view,
             preselected_spans=segment_primary_spans[segment_index],
             preselected_extended_spans=segment_extended_spans[segment_index],
         )

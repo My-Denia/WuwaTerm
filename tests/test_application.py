@@ -137,6 +137,17 @@ def test_direction_script_ratio_handles_mixed_script_inputs(monkeypatch, sample_
     assert speaker.kind == KIND_LLM and speaker.to_chinese is False
 
 
+def test_model_receives_original_dialogue_and_counts_raw_spacing(monkeypatch, sample_db):
+    service, translator = build_pair(sample_db)
+    calls = []
+    enable_mock_llm(monkeypatch, calls, lambda _text, _locks: "Translated.")
+    source = "今汐：  「好！」\r\n\r\n再见。"
+    assert _run_job(service, translator, source).kind == KIND_LLM
+    assert calls == [(source, ())]
+    assert _run_job(service, translator, source, input_limit=len(source) - 1).error_code == ERROR_INPUT_TOO_LONG
+    assert len(calls) == 1
+
+
 def test_fuzzy_pinyin_answer_and_length_gate(monkeypatch, sample_db):
     service, translator = build_pair(sample_db)
     calls: list[tuple[str, object]] = []
@@ -254,7 +265,7 @@ def test_long_text_keeps_every_separator_and_sends_the_previous_segment(monkeypa
     text = "甲" * 1000 + "\n\n" + "乙" * 1000 + "\n \n\n" + "丙" * 300
     outcome = _run_job(service, translator, text, input_limit=LLM_INPUT_CHAR_LIMIT * 4)
     assert outcome.text == "T1\n\nT2a\n\nT2b" and len(seen) == 2
-    assert [locked for locked, _ in seen] == ["甲" * 1000, "乙" * 1000 + "\n\n" + "丙" * 300]
+    assert [locked for locked, _ in seen] == ["甲" * 1000, "乙" * 1000 + "\n \n\n" + "丙" * 300]
     assert seen[0][1].before is None and seen[1][1].before.source == "甲" * 400 and seen[1][1].before.target == "T1"
 
 
@@ -1032,6 +1043,12 @@ def test_translate_protected_request_async_handles_success_and_fallback(monkeypa
 
         too_long = asyncio.run(translate_protected_request_async(service, translator, ProtectedTranslationJob(visible_segments=("中" * (LLM_INPUT_CHAR_LIMIT + 1),), structures=())))
         assert too_long.kind == KIND_ERROR and too_long.error_code == ERROR_INPUT_TOO_LONG
+        expanded = ProtectedTranslationJob(
+            visible_segments=("中" * LLM_INPUT_CHAR_LIMIT, ""),
+            structures=(ProtectedStructure("<br>"),),
+        )
+        refused = asyncio.run(translate_protected_request_async(service, translator, expanded))
+        assert refused.error_code == ERROR_INPUT_TOO_LONG
     finally:
         asyncio.run(translator.aclose())
 

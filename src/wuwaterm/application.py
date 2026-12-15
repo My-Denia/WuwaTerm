@@ -172,6 +172,7 @@ from .sentence import (
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE as TRANSLATION_UNAVAILABLE_NOTICE,
     ConfirmedOfficialTerms,
+    input_too_long_message as input_too_long_message,
     llm_configured as _llm_configured,
     log_llm_failure,
     resolve_provider_profile_from_env,
@@ -284,10 +285,6 @@ DIRECTION_TO_ENGLISH: Literal["en"] = "en"
 # Protocol-neutral pipeline messages. Adapters may replace them; the Telegram
 # adapter keeps them verbatim because they are already its published wording.
 EMPTY_INPUT_MESSAGE = "Nothing to translate after removing metadata."
-
-
-def input_too_long_message(limit: int) -> str:
-    return f"Input is too long for translation ({limit} character limit)."
 
 
 # LLM failure reasons raised by :mod:`wuwaterm.sentence`. Only quota
@@ -639,6 +636,7 @@ def _dictionary_stage(
     translator: SentenceTranslator,
     request: TranslationJob,
     input_limit: int,
+    model_configured: bool,
 ) -> _DictionaryStage:
     """Everything before the LLM: prepare, direction, dictionary, size gate."""
     normalized_input = normalize_prose_text(request.text)
@@ -669,7 +667,7 @@ def _dictionary_stage(
             to_chinese,
             TranslationOutcome(kind=KIND_FUZZY, text=fuzzy_answer, to_chinese=to_chinese),
         )
-    if len(prepared) > input_limit:
+    if len(request.text if model_configured else prepared) > input_limit:
         return _DictionaryStage(
             prepared,
             to_chinese,
@@ -691,6 +689,13 @@ def _llm_failure_outcome(
     except Exception:
         raw_reason = None
     business_reason = _safe_business_reason(raw_reason)
+    if business_reason == ERROR_INPUT_TOO_LONG:
+        return TranslationOutcome(
+            kind=KIND_ERROR,
+            text=input_too_long_message(LLM_INPUT_CHAR_LIMIT),
+            to_chinese=to_chinese,
+            error_code=ERROR_INPUT_TOO_LONG,
+        )
     diagnostic = safe_llm_failure_diagnostic(exc)
     # The pipeline swallows the exception by contract (callers get an outcome).
     # Keep the safe diagnostic on the outcome so an HTTP adapter can correlate
@@ -1259,7 +1264,7 @@ async def _translate_plain_async(
     to_chinese: bool,
     before_llm_call: LlmCallGuard | None = None,
     context: TranslationContext | None = None,
-    source_text: str | None = None,
+    source_text: str,
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
@@ -1270,14 +1275,11 @@ async def _translate_plain_async(
         extra_kwargs["retrieval_mode"] = effective_mode
     if llm_config is not None:
         extra_kwargs["llm_config"] = llm_config
-    input_text = prepared
     if context is not None:
         extra_kwargs["context"] = context
-        if source_text is not None:
-            input_text = source_text
     try:
         translated = await translator.translate_async(
-            input_text,
+            source_text,
             to_chinese=to_chinese,
             propagate_errors=True,
             before_llm_call=before_llm_call,
@@ -1326,19 +1328,20 @@ async def translate_request_async(
             to_chinese=bool(request.forced_to_chinese),
             error_code=ERROR_INVALID_REQUEST,
         )
+    model_configured = _is_llm_configured(effective_llm_config)
     stage: _DictionaryStage = await _offloaded(
-        offload, _dictionary_stage, service, translator, request, input_limit
+        offload, _dictionary_stage, service, translator, request, input_limit, model_configured
     )
     if stage.outcome is not None:
         return stage.outcome
     prepared, to_chinese = stage.prepared, stage.to_chinese
 
-    is_long_plain = len(prepared) > LLM_INPUT_CHAR_LIMIT
+    is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
-        enabled=markup_translator is None and _is_llm_configured(effective_llm_config),
+        enabled=markup_translator is None and model_configured,
         request_kind="long_plain" if is_long_plain else "plain",
         to_chinese=to_chinese,
         retrieval_mode=effective_mode,
@@ -1424,7 +1427,7 @@ async def translate_request_async(
             to_chinese=to_chinese,
             before_llm_call=before_llm_call,
             context=request.context,
-            source_text=request.text if request.context is not None else None,
+            source_text=request.text,
             execution_budget=op_budget,
             retrieval_mode=effective_mode,
             **cfg_kwargs,

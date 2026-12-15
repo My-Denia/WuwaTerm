@@ -26,6 +26,7 @@ from . import llm_transport
 from . import prompt_references
 from . import request_trace
 from .constants import (
+    LLM_INPUT_CHAR_LIMIT,
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
@@ -163,6 +164,10 @@ SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<bo
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
 LlmCallGuard = Callable[[], object]
+
+
+def input_too_long_message(limit: int) -> str:
+    return f"Input is too long for translation ({limit} character limit)."
 
 
 def _resolve_operation_budget(
@@ -853,14 +858,14 @@ class SentenceTranslator:
             if official:
                 return official, None
         locked = self._lock_terms_with_references(
-            prepared,
+            text,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
         kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared,
+            text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -868,7 +873,7 @@ class SentenceTranslator:
         )
         plan = TranslationPlan(
             source_text=text,
-            prepared_text=prepared,
+            prepared_text=text,
             locked_text=locked.locked_text,
             locks=locked.locks,
             references=locked.references,
@@ -948,7 +953,7 @@ class SentenceTranslator:
 
         Locks and references are recomputed with the same preparation and
         locking options as the model path, then kept only when the source
-        surface occurs in the prepared source and the target surface occurs
+        surface occurs in the original source and the target surface occurs
         in the finished translation. Only context-sensitive official pairs
         are returned -- single-character sources and single-character name
         mentions -- because routine multi-character terms are re-locked or
@@ -976,11 +981,10 @@ class SentenceTranslator:
         spending its slots on terms the dictionary re-locks anyway. First
         surface or pair per source wins in both channels.
         """
-        prepared = self.prepare_text(text)
-        if not prepared or not translated:
+        if not text.strip() or not translated:
             return ConfirmedOfficialTerms()
         locked = self._lock_terms_with_references(
-            prepared,
+            text,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
@@ -1002,7 +1006,7 @@ class SentenceTranslator:
                     seen_routine.add(key)
                     routine_surfaces.append(source)
                 return
-            if source in prepared and target in translated and key not in seen:
+            if source in text and target in translated and key not in seen:
                 seen.add(key)
                 sensitive_pairs.append((source, target))
 
@@ -1298,14 +1302,14 @@ class SentenceTranslator:
         effective_timeout = self.effective_timeout_seconds(llm_config)
         op_budget = _resolve_operation_budget(execution_budget)
         locked = self._lock_terms_with_references(
-            prepared,
+            text,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
         kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared,
+            text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -1423,14 +1427,14 @@ class SentenceTranslator:
                 if repaired is None:
                     raise
                 restored = repaired
-            regrouped = self._regroup_answer(prepared, restored)
+            regrouped = self._regroup_answer(text, restored)
             # Paragraph repair runs first: it has the exact source layout and
             # would otherwise lose the segment's only corrective call to a
             # retry that cannot see the paragraph count.
             if context is not None:
                 repaired = await self._repaired_paragraph_translation(
                     locked,
-                    prepared,
+                    text,
                     regrouped,
                     to_chinese=to_chinese,
                     context=context,
@@ -1446,7 +1450,7 @@ class SentenceTranslator:
                 if repaired is not None:
                     regrouped = repaired
             verified = await self._post_verified_translation(
-                prepared,
+                text,
                 regrouped,
                 to_chinese=to_chinese,
                 before_llm_call=before_llm_call,
@@ -2246,6 +2250,11 @@ class SentenceTranslator:
         call. ``prompt_suffix`` appends one extra instruction to the system
         prompt; empty keeps the prompt byte-for-byte what it was.
         """
+        if len(locked_text) > LLM_INPUT_CHAR_LIMIT:
+            raise LLMTranslationError(
+                input_too_long_message(LLM_INPUT_CHAR_LIMIT),
+                reason="input_too_long",
+            )
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
             op_budget.check_can_continue()
