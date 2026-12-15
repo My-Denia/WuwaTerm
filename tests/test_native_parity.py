@@ -463,6 +463,26 @@ def test_native_gate_batch_select_spans_and_snapshot_wiring() -> None:
                 assert got_spans == single_spans
 
 
+def test_projected_candidates_require_complete_source_boundaries() -> None:
+    _require_native_module()
+    matcher = TermSpanMatcher.build((("株)店", ("株)店", "Partial")), ("店铺", ("店铺", "Shop"))))
+    # The longer match starts inside the expansion of ㈱. Reject it before
+    # selecting overlaps, so it cannot suppress the valid shorter term.
+    def scan(boundaries, segments):
+        return matcher.select_projected_spans_batch(
+            "(株)店铺", "㈱店铺", boundaries, segments, frozenset(),
+            allow_plural_inflection=False, nfkc_spellings=frozenset(),
+        )
+
+    mapping = {0: 0, 3: 1, 4: 2, 5: 3}
+    spans, = scan(mapping, [(0, 5)])
+    assert [(s.start, s.end, s.source) for s in spans] == [(3, 5, "店铺")]
+    with pytest.raises(ValueError, match="boundary map"):
+        scan({0: 0, 3: 4, 5: 3}, [(0, 5)])
+    with pytest.raises(ValueError, match="unaligned query segment"):
+        scan(mapping, [(1, 5)])
+
+
 def test_review_scanner_contract_and_error_handling() -> None:
     _require_native_module()
     gate = cjk_span.native_lexicon_gate()

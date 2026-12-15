@@ -1657,7 +1657,7 @@ class _MatchView:
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
     ) -> list[list[TermSpan]]:
-        """Keep exact owners, then search the gaps in retrieval coordinates."""
+        """Select all channels together, using the original fast path when unchanged."""
         if not lockable:
             return [[] for _ in parts]
         active = resolve_matcher(
@@ -1666,68 +1666,22 @@ class _MatchView:
             nfkc_spellings=nfkc_spellings,
             allow_plural_inflection=allow_plural_inflection,
         )
-
-        def scan(queries: list[tuple[str, int]]) -> list[list[TermSpan]]:
+        if self.text == self.source:
             return active.select_spans_batch(
                 self.text,
-                queries,
+                parts,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
             )
-
-        if self.text == self.source:
-            return scan(parts)
-        queries = [self.segment(*part) for part in parts]
-
-        # A disputed NFKC alias is deliberately absent from the search index.
-        # Find its literal owner independently, without aliases or plurals.
-        exact: list[list[TermSpan]] = [[] for _ in parts]
-        probes: list[tuple[str, int]] = []
-        owners: list[tuple[int, TermSpan]] = []
-        changed = [
-            idx for idx, (part, _) in enumerate(parts)
-            if not unicodedata.is_normalized("NFKC", part)
-        ]
-        if changed:
-            batches = active.select_spans_batch(self.source, [parts[i] for i in changed])
-            for idx, hits in zip(changed, batches, strict=True):
-                base = parts[idx][1]
-                offset = queries[idx][1]
-                for hit in hits:
-                    lo = self.normalized.get(base + hit.start)
-                    hi = self.normalized.get(base + hit.end)
-                    if lo is None or hi is None or self.text[lo:hi] == hit.source:
-                        continue
-                    probes.append((self.text[lo:hi], lo))
-                    owners.append((idx, replace(hit, start=lo - offset, end=hi - offset)))
-        if not probes:
-            return scan(queries)
-        admitted = active.projected_boundaries(self.text, probes)
-        for (idx, hit), keep in zip(owners, admitted, strict=True):
-            if keep:
-                exact[idx].append(hit)
-
-        gaps: list[tuple[str, int]] = []
-        destinations: list[tuple[int, int]] = []
-        for idx, (query, offset) in enumerate(queries):
-            cursor = 0
-            for span in exact[idx]:
-                if cursor < span.start:
-                    gaps.append((query[cursor:span.start], offset + cursor))
-                    destinations.append((idx, cursor))
-                cursor = span.end
-            if cursor < len(query):
-                gaps.append((query[cursor:], offset + cursor))
-                destinations.append((idx, cursor))
-        for (idx, shift), spans in zip(destinations, scan(gaps), strict=True):
-            exact[idx].extend(
-                replace(span, start=shift + span.start, end=shift + span.end)
-                if shift else span
-                for span in spans
-            )
-        for spans in exact:
-            spans.sort(key=lambda item: item.start)
-        return exact
+        return active.select_projected_spans_batch(
+            self.text,
+            self.source,
+            self.original,
+            [(self.normalized[start], self.normalized[start + len(part)]) for part, start in parts],
+            self.excluded,
+            allow_plural_inflection=allow_plural_inflection,
+            nfkc_spellings=nfkc_spellings,
+        )
 
     def source_evaluation(self, evaluation: ContextEvaluation) -> ContextEvaluation:
         if not self.original:
@@ -1818,8 +1772,7 @@ def prepare_term_segment(
         selected = [
             span
             for span in selected
-            if view.allowed(context_offset + span.start, context_offset + span.end)
-            and reference_span_admitted(span, context_text, context_offset)
+            if reference_span_admitted(span, context_text, context_offset)
         ]
     primary_selected = selected
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
@@ -1906,8 +1859,7 @@ def prepare_term_segment(
         selected = [
             span
             for span in raw_extended
-            if view.allowed(context_offset + span.start, context_offset + span.end)
-            and reference_span_admitted(span, context_text, context_offset)
+            if reference_span_admitted(span, context_text, context_offset)
             and (
                 span.source not in soft_sources
                 or _paragraph_index(para_spans, context_offset + span.start)
@@ -2222,8 +2174,7 @@ def prepare_protected_terms(
         context_primary = [
             span
             for span in batch_results[0]
-            if view.allowed(span.start, span.end)
-            and reference_span_admitted(span, query_context, 0)
+            if reference_span_admitted(span, query_context, 0)
         ]
         segment_primary_spans = batch_results[1:]
     else:

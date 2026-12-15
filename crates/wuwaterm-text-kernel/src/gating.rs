@@ -17,6 +17,8 @@ use crate::text_spans::{count_utf8_scalars, scalar_span_to_utf8, scalar_to_utf8}
 pub const KIND_EXACT: u8 = 0;
 pub const KIND_NFKC: u8 = 1;
 pub const KIND_PLURAL: u8 = 2;
+/// A folded pattern that is eligible only for its own literal source spelling.
+pub const KIND_PROJECTED: u8 = 3;
 
 /// Review-side AC pattern kind IDs matching `wuwaterm.review` (`_REVIEW_AC_*`).
 /// Note that plural (1) and NFKC (2) are swapped relative to `term_matching`'s
@@ -623,6 +625,21 @@ impl<'a> Gates<'a> {
     }
 }
 
+/// Query scalar boundaries mapped to original UTF-8 bytes. Interior points
+/// of an expansion have no source boundary and cannot delimit a candidate.
+struct Projection<'a> {
+    source: &'a str,
+    bytes: Vec<Option<usize>>,
+    excluded: &'a HashSet<String>,
+}
+
+impl Projection<'_> {
+    fn literal(&self, start: usize, end: usize) -> Option<&str> {
+        let spelling = &self.source[self.bytes[start]?..self.bytes[end]?];
+        (!self.excluded.contains(spelling)).then_some(spelling)
+    }
+}
+
 struct CompactGatePattern {
     order: usize,
     kind: u8,
@@ -653,6 +670,11 @@ impl GatedMatcher {
                         pat.span_source.as_str(),
                         pat.span_source.as_str(),
                         pat.span_source.as_str(),
+                    ),
+                    KIND_PROJECTED => (
+                        pat.gate_text.as_str(),
+                        pat.span_source.as_str(),
+                        pat.gate_text.as_str(),
                     ),
                     KIND_NFKC => (
                         pat.gate_text.as_str(),
@@ -706,6 +728,7 @@ impl GatedMatcher {
         context_text: &str,
         context_offset: usize,
         ctx_base_byte: usize,
+        projection: Option<&Projection<'_>>,
         allow_plural_inflection: bool,
         want_nfkc: bool,
         nfkc_filter: Option<&HashSet<String>>,
@@ -730,120 +753,137 @@ impl GatedMatcher {
             }
         };
 
-        let mut exact_hits: Vec<(usize, usize, usize, usize, &CompactGatePattern)> = Vec::new();
-        let mut nfkc_hits: Vec<(usize, usize, usize, usize, &CompactGatePattern)> = Vec::new();
-        let mut plural_hits: Vec<(usize, usize, usize, usize, &CompactGatePattern)> = Vec::new();
-
+        // Priority breaks ties only at identical intervals. All other
+        // candidates compete in the same longest-first selection below.
+        let mut hits = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         self.ac.for_each_match(text, |m| {
             let pat = &self.patterns[m.pattern_idx];
-            match pat.kind {
-                KIND_EXACT => {
-                    exact_hits.push((m.start_byte, m.end_byte, m.start_scalar, m.end_scalar, pat));
-                }
-                KIND_NFKC => {
-                    if want_nfkc {
-                        let allowed = match (nfkc_filter, pat.nfkc_gate_text.as_deref()) {
-                            (Some(filter), Some(gt)) => filter.contains(gt),
-                            (Some(_), None) => false,
-                            (None, _) => true,
-                        };
-                        if allowed {
-                            nfkc_hits.push((
-                                m.start_byte,
-                                m.end_byte,
-                                m.start_scalar,
-                                m.end_scalar,
-                                pat,
-                            ));
+            let literal = if let Some(view) = projection {
+                let Some(raw) = view.literal(
+                    context_offset + m.start_scalar,
+                    context_offset + m.end_scalar,
+                ) else {
+                    return;
+                };
+                Some(raw)
+            } else {
+                None
+            };
+            let tier = match pat.kind {
+                KIND_PROJECTED if literal == Some(pat.span_source.as_str()) => 0,
+                KIND_EXACT => 1,
+                KIND_NFKC if want_nfkc => {
+                    if let (Some(filter), Some(gt)) = (nfkc_filter, pat.nfkc_gate_text.as_deref()) {
+                        if !filter.contains(gt) {
+                            return;
                         }
                     }
+                    2
                 }
-                KIND_PLURAL => {
-                    if allow_plural_inflection {
-                        plural_hits.push((
-                            m.start_byte,
-                            m.end_byte,
-                            m.start_scalar,
-                            m.end_scalar,
-                            pat,
-                        ));
-                    }
-                }
-                _ => {}
-            }
+                KIND_PLURAL if allow_plural_inflection => 3,
+                _ => return,
+            };
+            hits[tier].push((m, pat));
         });
 
-        let check_pattern_gate =
-            |ctx_sb: usize, ctx_eb: usize, pat: &CompactGatePattern| -> bool {
-                ascii_boundaries_ok_edges(
-                    context_text,
-                    ctx_sb,
-                    ctx_eb,
-                    pat.first_is_ascii_alnum,
-                    pat.last_is_ascii_alnum,
-                ) && (pat.is_official
-                    || gates.has_latin_word_boundaries_bytes(context_text, ctx_sb, ctx_eb))
-                    && (!pat.gate_is_single_char
-                        || gates.single_character_name_context_ok_bytes(
-                            context_text,
-                            ctx_sb,
-                            ctx_eb,
-                        ))
-                    && !gates.crosses_cjk_word_boundary_bytes(context_text, ctx_sb, ctx_eb)
-            };
+        let check_pattern_gate = |ctx_sb: usize, ctx_eb: usize, pat: &CompactGatePattern| -> bool {
+            ascii_boundaries_ok_edges(
+                context_text,
+                ctx_sb,
+                ctx_eb,
+                pat.first_is_ascii_alnum,
+                pat.last_is_ascii_alnum,
+            ) && (pat.is_official
+                || gates.has_latin_word_boundaries_bytes(context_text, ctx_sb, ctx_eb))
+                && (!pat.gate_is_single_char
+                    || gates.single_character_name_context_ok_bytes(context_text, ctx_sb, ctx_eb))
+                && !gates.crosses_cjk_word_boundary_bytes(context_text, ctx_sb, ctx_eb)
+        };
 
-        let mut spans: Vec<SelectedSpan> = Vec::with_capacity(exact_hits.len());
-        for (sb, eb, ss, es, pat) in exact_hits {
-            let (ctx_sb, ctx_eb) = resolve_ctx_bytes(sb, eb, ss, es);
-            if check_pattern_gate(ctx_sb, ctx_eb, pat) {
-                spans.push(SelectedSpan {
-                    start: ss,
-                    end: es,
-                    order: pat.order,
-                    source: pat.span_source.clone(),
-                });
+        let mut spans: Vec<SelectedSpan> = Vec::new();
+        for tier in hits {
+            if tier.is_empty() {
+                continue;
             }
-        }
-
-        if !nfkc_hits.is_empty() {
-            let exact_bounds: HashSet<(usize, usize)> =
-                spans.iter().map(|span| (span.start, span.end)).collect();
-            for (sb, eb, ss, es, pat) in nfkc_hits {
-                if exact_bounds.contains(&(ss, es)) {
+            let occupied: HashSet<_> = spans.iter().map(|s| (s.start, s.end)).collect();
+            for (m, pat) in tier {
+                let (start, end) = (m.start_scalar, m.end_scalar);
+                if occupied.contains(&(start, end)) {
                     continue;
                 }
-                let (ctx_sb, ctx_eb) = resolve_ctx_bytes(sb, eb, ss, es);
-                if check_pattern_gate(ctx_sb, ctx_eb, pat) {
+                let (sb, eb) = resolve_ctx_bytes(m.start_byte, m.end_byte, start, end);
+                if check_pattern_gate(sb, eb, pat) {
                     spans.push(SelectedSpan {
-                        start: ss,
-                        end: es,
+                        start,
+                        end,
                         order: pat.order,
                         source: pat.span_source.clone(),
                     });
                 }
             }
         }
-
-        if !plural_hits.is_empty() {
-            let exact_bounds: HashSet<(usize, usize)> =
-                spans.iter().map(|span| (span.start, span.end)).collect();
-            for (sb, eb, ss, es, pat) in plural_hits {
-                if exact_bounds.contains(&(ss, es)) {
-                    continue;
-                }
-                let (ctx_sb, ctx_eb) = resolve_ctx_bytes(sb, eb, ss, es);
-                if check_pattern_gate(ctx_sb, ctx_eb, pat) {
-                    spans.push(SelectedSpan {
-                        start: ss,
-                        end: es,
-                        order: pat.order,
-                        source: pat.span_source.clone(),
-                    });
-                }
-            }
-        }
-
         select_selected_spans(spans)
+    }
+
+    /// Scan each query segment once. The map is ordered (query, source)
+    /// scalar pairs supplied by the normalizer that produced the query.
+    pub fn select_projected_spans_batch(
+        &self,
+        context: &str,
+        source: &str,
+        boundaries: &[(usize, usize)],
+        segments: &[(usize, usize)],
+        excluded: &HashSet<String>,
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<&HashSet<String>>,
+    ) -> Result<Vec<Vec<SelectedSpan>>, &'static str> {
+        let byte_offsets = |text: &str| {
+            text.char_indices()
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect::<Vec<_>>()
+        };
+        let query_bytes = byte_offsets(context);
+        let source_bytes = byte_offsets(source);
+        if boundaries.first() != Some(&(0, 0))
+            || boundaries.last() != Some(&(query_bytes.len() - 1, source_bytes.len() - 1))
+            || boundaries
+                .windows(2)
+                .any(|w| w[0].0 >= w[1].0 || w[0].1 >= w[1].1)
+        {
+            return Err("invalid query-to-source boundary map");
+        }
+        let mut bytes = vec![None; query_bytes.len()];
+        for &(query, raw) in boundaries {
+            bytes[query] = Some(source_bytes[raw]);
+        }
+        let view = Projection {
+            source,
+            bytes,
+            excluded,
+        };
+        let mut results = Vec::with_capacity(segments.len());
+        for &(start, end) in segments {
+            if start > end
+                || end >= query_bytes.len()
+                || view.bytes[start].is_none()
+                || view.bytes[end].is_none()
+            {
+                return Err("unaligned query segment");
+            }
+            results.push(self.select_spans_with_ctx_base(
+                &context[query_bytes[start]..query_bytes[end]],
+                context,
+                start,
+                query_bytes[start],
+                Some(&view),
+                allow_plural_inflection,
+                want_nfkc,
+                nfkc_filter,
+            ));
+        }
+        Ok(results)
     }
 
     pub fn select_spans(
@@ -868,6 +908,7 @@ impl GatedMatcher {
             context_text,
             context_offset,
             ctx_base_byte,
+            None,
             allow_plural_inflection,
             want_nfkc,
             nfkc_filter,
@@ -924,6 +965,7 @@ impl GatedMatcher {
                 context_text,
                 context_offset,
                 ctx_base_byte,
+                None,
                 allow_plural_inflection,
                 want_nfkc,
                 nfkc_filter,

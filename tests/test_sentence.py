@@ -1651,6 +1651,38 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
     assert not selected.references
 
 
+def test_projected_literal_competes_with_all_overlapping_spellings(nfkc_surface_db):
+    add_terms(nfkc_surface_db, [
+        TermRecord("term", "Synthetic.json", "a", "a", "甲（乙）", "Short"),
+        TermRecord("term", "Synthetic.json", "b", "b", "甲（乙）·丙", "Long"),
+        TermRecord("term", "Synthetic.json", "c", "c", "甲（乙）·丙丁", "Literal"),
+        TermRecord("term", "Synthetic.json", "d", "d", "甲﹙乙﹚·丙丁", "Other"),
+        TermRecord("term", "Synthetic.json", "e", "e", "乙)·丙丁戊", "Middle"),
+        TermRecord("term", "Synthetic.json", "f", "f", "戊己", "Tail"),
+    ])
+    translator = SentenceTranslator(nfkc_surface_db)
+    for source, expected in (
+        # The longer dot variant beats an exact prefix.
+        ("甲（乙）・丙", [("Long", "甲（乙）・丙")]),
+        # Both literal owners are absent from the folded index. The longer
+        # literal beats Middle, leaving Tail available in the same decision.
+        ("甲（乙）·丙丁戊己", [("Literal", "甲（乙）·丙丁"), ("Tail", "戊己")]),
+        ("甲﹙乙﹚·丙丁戊己", [("Other", "甲﹙乙﹚·丙丁"), ("Tail", "戊己")]),
+    ):
+        text = "㈱  " + source
+        plain = translator._lock_terms_with_references(
+            text, to_chinese=False, allow_nfkc_spelling=True
+        )
+        protected = translator._lock_protected_terms_with_references(
+            _protected_from_markup(f"<b>{text}</b>"), to_chinese=False
+        )
+        for result in (plain, protected):
+            assert [(r.en, r.occurrences[0].matched_text) for r in result.references] == expected
+            for ref in result.references:
+                occ, = ref.occurrences
+                assert result.locked_text[occ.model_start:occ.model_end] == occ.matched_text
+
+
 def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db):
     set_metadata_value(nfkc_surface_db, EXCLUSIONS_ZH_KEY, exclusion_metadata_json(sorted([("微光(稀有)", 12, 0), ("星光（稀有）", 12, 0)])))
     set_metadata_value(nfkc_surface_db, EXCLUSIONS_KEY, exclusion_metadata_json([("Glimmer(Rare)", 12, 0)]))

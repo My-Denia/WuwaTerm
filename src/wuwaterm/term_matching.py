@@ -271,11 +271,13 @@ def has_latin_word_boundaries(text: str, start: int, end: int) -> bool:
 _KIND_EXACT = 0
 _KIND_NFKC = 1
 _KIND_PLURAL = 2
+_KIND_PROJECTED = 3
 
 # (kind, order, match_len, span_source, official, gate_text)
 # - EXACT:  span_source == surface, gate_text == surface
 # - NFKC:   span_source == raw surface, gate_text == candidate spelling
 # - PLURAL: span_source == inflected surface, gate_text == base surface
+# - PROJECTED: raw owner, gated on the folded spelling and verified against source
 _ACPattern = tuple[int, int, int, str, tuple[str, str], str]
 
 
@@ -291,7 +293,6 @@ class TermSpanMatcher:
 
     __slots__ = (
         "_native",
-        "_projected",
         "lockable",
         "nfkc_spellings",
         "include_plural",
@@ -311,7 +312,6 @@ class TermSpanMatcher:
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
         self._native = native
-        self._projected: TermSpanMatcher | None = None
         self.pattern_count = int(native.pattern_count())
         self.state_count = int(native.state_count())
 
@@ -333,6 +333,14 @@ class TermSpanMatcher:
                         (_KIND_EXACT, order, len(source), source, official, source),
                     )
                 )
+
+                # Unlike a compatibility alias, a literal owner can compete
+                # even when several dictionary surfaces fold to this spelling.
+                folded = _nfkc_spelling(source)
+                if folded != source:
+                    patterns.append(
+                        (folded, (_KIND_PROJECTED, order, len(folded), source, official, folded))
+                    )
 
         if nfkc_spellings:
             for order, (source, official) in enumerate(lockable):
@@ -371,28 +379,6 @@ class TermSpanMatcher:
             include_plural=include_plural,
             native=native,
         )
-
-    def projected_boundaries(
-        self, context: str, pieces: list[tuple[str, int]]
-    ) -> list[bool]:
-        """Gate exact hits after projection, even for a disputed spelling.
-
-        Only the original scan supplies owners. This sparse matcher checks
-        the projected spelling against its actual neighbours with the same
-        native gates. Its rows must never enter the dictionary or prompt.
-        """
-        if self._projected is None:
-            rows = tuple(
-                (folded, (_nfkc_spelling(zh), _nfkc_spelling(en)))
-                for surface, (zh, en) in self.lockable
-                if (folded := _nfkc_spelling(surface)) != surface
-            )
-            self._projected = TermSpanMatcher.build(rows, include_plural=False)
-        matches = self._projected.select_spans_batch(context, pieces)
-        return [
-            len(spans) == 1 and spans[0].start == 0 and spans[0].end == len(piece)
-            for (piece, _), spans in zip(pieces, matches, strict=True)
-        ]
 
     def can_serve(
         self,
@@ -478,6 +464,29 @@ class TermSpanMatcher:
         )
         return [self._rows_to_spans(rows) for rows in batch_rows]
 
+    def select_projected_spans_batch(
+        self,
+        context_text: str,
+        source: str,
+        boundaries: Mapping[int, int],
+        segments: Sequence[tuple[int, int]],
+        excluded: frozenset[str],
+        *,
+        allow_plural_inflection: bool,
+        nfkc_spellings: frozenset[str],
+    ) -> list[list[TermSpan]]:
+        """Admit literal and normalized hits before the native overlap decision."""
+        rows = self._native.select_projected_spans_batch(
+            context_text,
+            source,
+            list(boundaries.items()),
+            list(segments),
+            set(excluded),
+            allow_plural_inflection,
+            bool(nfkc_spellings),
+            self._native_nfkc_filter(nfkc_spellings),
+        )
+        return [self._rows_to_spans(batch) for batch in rows]
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()
