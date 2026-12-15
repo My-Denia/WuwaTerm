@@ -28,6 +28,7 @@ from tests.conftest import (
     provenance,
 )
 from wuwaterm.constants import get_source_profile
+from wuwaterm.data_source import DataSourceError
 from wuwaterm.db import create_database
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_db import compute_terms_db_revision
@@ -316,6 +317,61 @@ def test_data_update_runs_in_background_and_cancels(
     assert runtime._update_thread is not None
     runtime._update_thread.join(5.0)
     assert not runtime.is_updating()
+    status = get(app, "/v1/local/data/status", token=AUTH).json()
+    assert status["state"] == "cancelled"
+    assert status["error"] is None
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_error"),
+    [
+        pytest.param(
+            DataSourceError(
+                "HTTP 404 fetching https://mirror.invalid/example/path",
+                reason="http_status",
+                http_status=404,
+                resource="BinData/role/roleinfo.json",
+            ),
+            "DataSourceError: download failed with HTTP 404 "
+            "(BinData/role/roleinfo.json)",
+            id="classified",
+        ),
+        pytest.param(
+            DataSourceError("boom at /example/private/path"),
+            "DataSourceError: local data operation failed",
+            id="unclassified",
+        ),
+    ],
+)
+def test_update_failure_reports_safe_error_and_keeps_live_revision(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: DataSourceError,
+    expected_error: str,
+):
+    runtime, app = _managed_app(tmp_path, db_path=dictionary_db)
+    active = runtime.layout.read_active()
+    revision = runtime.generation.revision
+    assert active is not None
+
+    def fail_update(layout, **kwargs):
+        raise failure
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", fail_update)
+    assert post(app, "/v1/local/data/update", {}, token=AUTH).status_code == 202
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(10.0)
+    assert not runtime.is_updating()
+
+    status = get(app, "/v1/local/data/status", token=AUTH).json()
+    assert status["state"] == "error"
+    assert status["error"] == expected_error
+    # A failed attempt never publishes: the old dictionary stays live and the
+    # pointer still names the same revision.
+    assert status["revision"] == revision
+    assert status["terms_ready"] is True
+    assert runtime.layout.read_active() == active
 
 
 def test_llm_config_hot_swap_waits_for_in_flight_request_without_self_lock(
