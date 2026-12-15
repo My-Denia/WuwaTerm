@@ -26,7 +26,6 @@ from . import llm_transport
 from . import prompt_references
 from . import request_trace
 from .constants import (
-    LLM_INPUT_CHAR_LIMIT,
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
@@ -164,10 +163,6 @@ SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<bo
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
 LlmCallGuard = Callable[[], object]
-
-
-def input_too_long_message(limit: int) -> str:
-    return f"Input is too long for translation ({limit} character limit)."
 
 
 def _resolve_operation_budget(
@@ -2250,11 +2245,6 @@ class SentenceTranslator:
         call. ``prompt_suffix`` appends one extra instruction to the system
         prompt; empty keeps the prompt byte-for-byte what it was.
         """
-        if len(locked_text) > LLM_INPUT_CHAR_LIMIT:
-            raise LLMTranslationError(
-                input_too_long_message(LLM_INPUT_CHAR_LIMIT),
-                reason="input_too_long",
-            )
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
             op_budget.check_can_continue()

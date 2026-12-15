@@ -172,7 +172,6 @@ from .sentence import (
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE as TRANSLATION_UNAVAILABLE_NOTICE,
     ConfirmedOfficialTerms,
-    input_too_long_message as input_too_long_message,
     llm_configured as _llm_configured,
     log_llm_failure,
     resolve_provider_profile_from_env,
@@ -285,6 +284,10 @@ DIRECTION_TO_ENGLISH: Literal["en"] = "en"
 # Protocol-neutral pipeline messages. Adapters may replace them; the Telegram
 # adapter keeps them verbatim because they are already its published wording.
 EMPTY_INPUT_MESSAGE = "Nothing to translate after removing metadata."
+
+
+def input_too_long_message(limit: int) -> str:
+    return f"Input is too long for translation ({limit} character limit)."
 
 
 # LLM failure reasons raised by :mod:`wuwaterm.sentence`. Only quota
@@ -689,13 +692,6 @@ def _llm_failure_outcome(
     except Exception:
         raw_reason = None
     business_reason = _safe_business_reason(raw_reason)
-    if business_reason == ERROR_INPUT_TOO_LONG:
-        return TranslationOutcome(
-            kind=KIND_ERROR,
-            text=input_too_long_message(LLM_INPUT_CHAR_LIMIT),
-            to_chinese=to_chinese,
-            error_code=ERROR_INPUT_TOO_LONG,
-        )
     diagnostic = safe_llm_failure_diagnostic(exc)
     # The pipeline swallows the exception by contract (callers get an outcome).
     # Keep the safe diagnostic on the outcome so an HTTP adapter can correlate

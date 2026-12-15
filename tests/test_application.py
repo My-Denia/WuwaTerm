@@ -1047,8 +1047,8 @@ def test_translate_protected_request_async_handles_success_and_fallback(monkeypa
             visible_segments=("中" * LLM_INPUT_CHAR_LIMIT, ""),
             structures=(ProtectedStructure("<br>"),),
         )
-        refused = asyncio.run(translate_protected_request_async(service, translator, expanded))
-        assert refused.error_code == ERROR_INPUT_TOO_LONG
+        boundary = asyncio.run(translate_protected_request_async(service, translator, expanded))
+        assert boundary.kind == KIND_LLM and boundary.translated_segments == expanded.visible_segments
     finally:
         asyncio.run(translator.aclose())
 

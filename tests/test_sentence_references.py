@@ -438,13 +438,20 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
     assert "教学楼 = Academia Hall" in zh_all_prompt
 
     # Same rule for derived_soft_casing in en->zh.
-    en_mixed = "The energy core of a star.\n\nA Resonator upgrades the energy core."
-    en_locked = _lock_paragraphs(translator, en_mixed, to_chinese=True)
-    en_prompt = _prompt(en_locked, to_chinese=True)
-    assert "Dictionary term references:\n" not in en_prompt
-    assert "Scoped term references:\n" in en_prompt
-    assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
-    assert "| NOT at:" in en_prompt
+    for ordinary, admitted in (
+        ("energy  core", "energy core"),
+        ("ｅｎｅｒｇｙ core", "energy  core"),
+    ):
+        en_mixed = f"The {ordinary} of a star.\n\nA Resonator upgrades the {admitted}."
+        _, plan = translator.plan_translation(en_mixed, to_chinese=True)
+        assert plan is not None
+        en_prompt = _prompt(plan, to_chinese=True)
+        assert "Dictionary term references:\n" not in en_prompt
+        assert "Scoped term references:\n" in en_prompt
+        assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
+        only, excluded = en_prompt.split("| NOT at:", 1)
+        assert f"「{admitted}」" in only
+        assert f"「{ordinary}」" in excluded
 
 
 def test_nfkc_middle_dot_scoped_reference_passes_range_validation(tmp_path):

@@ -333,11 +333,15 @@ def partition_references(
         if is_occurrence_scoped_reference(ref)
     }
     raw_spans: dict[str, tuple[tuple[int, int], ...]] = {}
+    view: _MatchView | None = None
 
     def raw(surface: str) -> tuple[tuple[int, int], ...]:
+        nonlocal view
         spans = raw_spans.get(surface)
         if spans is None:
-            spans = tuple(_raw_surface_spans(locked_text, surface))
+            if view is None:
+                view = _MatchView(locked_text)
+            spans = view.surface_spans(surface)
             raw_spans[surface] = spans
         return spans
 
@@ -375,6 +379,10 @@ def partition_references(
                 scoped_indices.add(idx)
                 changed = True
 
+    # The snippet renderer and mixed-name lock must see the same unadmitted
+    # occurrences as the scope decision, in final model coordinates.
+    for idx in scoped_indices:
+        raw(references[idx].source)
     return ReferencePartition(
         global_refs=tuple(
             ref for idx, ref in enumerate(references) if idx not in scoped_indices
@@ -682,10 +690,7 @@ def format_scoped_reference_lines(
         admitted_set = set(admitted_spans)
         raw_other_count = 0
         not_at_spans: list[tuple[int, int]] = []
-        raw_spans = partition.raw_spans.get(ref.source)
-        if raw_spans is None:
-            raw_spans = tuple(_raw_surface_spans(locked_text, ref.source))
-        for span in raw_spans:
+        for span in partition.raw_spans[ref.source]:
             if span in admitted_set:
                 continue
             raw_other_count += 1
@@ -1470,7 +1475,8 @@ def _lock_mixed_single_char_names_with_deltas(
     # paragraph-gated derived name, a bounded skill stem) is shown as a local
     # snippet keyed to its own admitted occurrences, so it does not make the
     # character behind it unambiguous and must not suppress this lock.
-    global_refs = partition_references(locked_text, references).global_refs
+    partition = partition_references(locked_text, references)
+    global_refs = partition.global_refs
     longer_reference_spans: list[tuple[int, int]] = [
         (occ.model_start, occ.model_end)
         for other in global_refs
@@ -1502,7 +1508,7 @@ def _lock_mixed_single_char_names_with_deltas(
         admitted_set = set(admitted_spans)
         raw_other_count = sum(
             1
-            for span in _raw_surface_spans(locked_text, ref.source)
+            for span in partition.raw_spans[ref.source]
             if span not in admitted_set
             and not _is_strictly_enclosed(span, longer_reference_spans)
         )
@@ -1621,6 +1627,18 @@ class _MatchView:
             self.normalized[end] = offset
             start = end
         self.text = "".join(pieces)
+
+    def surface_spans(self, surface: str) -> tuple[tuple[int, int], ...]:
+        """Project every spelling back to the text used for local snippets."""
+        found: set[tuple[int, int]] = set()
+        spellings = (surface, *spelling_candidates(surface))
+        for spelling in {_MatchView(item).text for item in spellings}:
+            for start, end in _raw_surface_spans(self.text, spelling):
+                if not self.original:
+                    found.add((start, end))
+                elif start in self.original and end in self.original:
+                    found.add((self.original[start], self.original[end]))
+        return tuple(sorted(found))
 
     def segment(self, source: str, start: int) -> tuple[str, int]:
         if not self.normalized:
@@ -1850,7 +1868,10 @@ def prepare_term_segment(
         )
         if soft_reference:
             decision = "reference"
-            category = category or "core_term"
+            # A single pair may occur in multiple tables. Preserve the exact
+            # dictionary owner's category, not the candidate table's rank.
+            owner = categories.get(en) or categories.get(zh) or category or "core_term"
+            choices = ((zh, en, owner),)
         if decision == "lock":
             placeholder = f"{placeholder_prefix}{placeholder_offset + len(locks):04d}__"
             parts.append(placeholder)
@@ -2061,7 +2082,6 @@ def prepare_protected_terms(
         if to_chinese is not None else None
     )
     query_context = view.text if view else context_text
-    queries = [view.segment(*pair) for pair in segment_pairs] if view else segment_pairs
 
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
@@ -2104,24 +2124,47 @@ def prepare_protected_terms(
         )
     )
 
+    def select_batch(
+        parts: list[tuple[str, int]],
+        active_lockable: Lockable,
+        active_matcher: TermSpanMatcher | None,
+    ) -> list[list[TermSpan]]:
+        def scan(context: str, inputs: list[tuple[str, int]]) -> list[list[TermSpan]]:
+            return select_term_spans_batch(
+                context,
+                inputs,
+                active_lockable,
+                allow_plural_inflection=allow_plural_inflection,
+                nfkc_spellings=nfkc_spellings,
+                matcher=active_matcher,
+            )
+
+        # Protected text has always matched the original spelling first.
+        # A compatibility fold can belong to a different dictionary row.
+        exact = scan(context_text, parts)
+        if view is None or query_context == context_text:
+            return exact
+        folded = scan(query_context, [view.segment(*part) for part in parts])
+        for (_, start), raw, matches in zip(parts, exact, folded, strict=True):
+            # Both streams are disjoint and ordered. Only fill untouched gaps.
+            cursor = 0
+            extra = []
+            for span in view.spans(matches, start):
+                while cursor < len(raw) and raw[cursor].end <= span.start:
+                    cursor += 1
+                if cursor == len(raw) or span.end <= raw[cursor].start:
+                    extra.append(span)
+            if extra:
+                raw.extend(extra)
+                raw.sort(key=lambda match: match.start)
+        return exact
+
     need_context_spans = need_official_paragraphs or need_ambiguous_index
-    batch_inputs = (
-        [(query_context, 0), *queries] if need_context_spans else queries
-    )
-    batch_results = select_term_spans_batch(
-        query_context,
-        batch_inputs,
+    batch_results = select_batch(
+        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs,
         lockable,
-        allow_plural_inflection=allow_plural_inflection,
-        nfkc_spellings=nfkc_spellings,
-        matcher=matcher,
+        matcher,
     )
-    if view:
-        starts = [0, *offsets] if need_context_spans else offsets
-        batch_results = [
-            view.spans(matches, start)
-            for matches, start in zip(batch_results, starts, strict=True)
-        ]
     context_primary: list[TermSpan] | None = None
     if need_context_spans:
         context_primary = [
@@ -2170,11 +2213,11 @@ def prepare_protected_terms(
         and resolved_soft_sources
         and official_paragraphs
     ):
-        soft_indices = [
-            idx
-            for idx, (segment, _) in enumerate(queries)
-            if any(source in segment for source in resolved_soft_sources)
-        ]
+        soft_indices = []
+        for idx, (segment, start) in enumerate(segment_pairs):
+            query = view.segment(segment, start)[0] if view else segment
+            if any(source in query for source in resolved_soft_sources):
+                soft_indices.append(idx)
         if soft_indices:
             active_extended_lockable = _resolve_extended_lockable(
                 lockable, candidates, resolved_soft_sources, extended_lockable
@@ -2184,16 +2227,13 @@ def prepare_protected_terms(
                 if extended_matcher_factory is not None
                 else None
             )
-            extended_batch = select_term_spans_batch(
-                query_context,
-                [queries[idx] for idx in soft_indices],
+            extended_batch = select_batch(
+                [segment_pairs[idx] for idx in soft_indices],
                 active_extended_lockable,
-                allow_plural_inflection=allow_plural_inflection,
-                nfkc_spellings=nfkc_spellings,
-                matcher=active_extended_matcher,
+                active_extended_matcher,
             )
             for idx, spans in zip(soft_indices, extended_batch, strict=True):
-                segment_extended_spans[idx] = view.spans(spans, offsets[idx]) if view else spans
+                segment_extended_spans[idx] = spans
 
     locked_segments: list[str] = []
     locks: list[Lock] = []

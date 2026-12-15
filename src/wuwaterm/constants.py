@@ -6,8 +6,6 @@ import os
 import re
 from dataclasses import dataclass
 
-LLM_INPUT_CHAR_LIMIT = 2000
-
 # The HTTP API and local-control protocol this Core speaks. One copy because
 # the API adapter, the standalone entry point and the Web workbench metadata
 # all compare against it.

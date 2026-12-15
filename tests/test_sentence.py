@@ -1385,6 +1385,13 @@ def test_plural_suffix_consumed_into_span_en_zh(monkeypatch, plural_db, text, fo
     assert forbidden_fragment not in seen["locked_text"] and result == expected
 
 
+def test_internal_lock_expansion_does_not_consume_source_limit(monkeypatch, plural_db):
+    _identity_llm(monkeypatch)
+    source = "Echo " * 60
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=False)
+    assert asyncio.run(translator.translate_async(source, to_chinese=True)).strip() == "声骸" * 60
+
+
 def test_soft_terms_keep_inflected_occurrences_across_markup(plural_db):
     translator = SentenceTranslator(plural_db, en_zh_soft_all=True)
     protected = _protected_from_markup("An Echo and <b>Echoes'</b> effects.")
@@ -1596,6 +1603,11 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
     raw = select_term_spans("甲（乙）/甲（乙）", exact_lockable_sources(t2.service.entries()), "甲（乙）/甲（乙）", 0)
     assert ["甲（乙）" == "甲（乙）/甲（乙）"[s.start : s.end] and s.official == ("甲（乙）", "Alpha Item") for s in raw] == [True, True]
     assert "甲(乙)" not in t2._nfkc_spellings()
+    protected = _protected_from_markup("<b>甲（乙）</b>")
+    selected = t2._lock_protected_terms_with_references(protected, to_chinese=False)
+    assert [(ref.en, ref.occurrences[0].matched_text) for ref in selected.references] == [
+        ("Alpha Item", "甲（乙）")
+    ]
 
 
 def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db):
