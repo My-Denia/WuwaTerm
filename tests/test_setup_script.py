@@ -144,17 +144,25 @@ for arg in "$@"; do
 done
 case "$url" in
   *api.github.com/repos/My-Denia/WuwaTerm/releases*)
+    page=${url##*page=}
     if [ "${STUB_CURL_API_RATE_LIMIT:-0}" = 1 ]; then
       [ -n "$headers" ] && printf 'x-ratelimit-remaining: 0\\n' > "$headers"
       exit 22
     fi
+    if [ "${STUB_CURL_API_STATUS:-}" = 429 ]; then
+      [ -n "$headers" ] && printf 'HTTP/2 429\\n' > "$headers"
+      exit 22
+    fi
     if [ -n "$out" ]; then
-      page=${url##*page=}
       if [ -n "${STUB_CURL_DIR:-}" ] && [ -f "$STUB_CURL_DIR/releases-$page.json" ]; then
         cp "$STUB_CURL_DIR/releases-$page.json" "$out"
       else
         printf '[]\\n' > "$out"
       fi
+    fi
+    if [ -n "${STUB_CURL_API_LINK_NEXT_PAGES:-}" ] && [ -n "$headers" ]; then
+      if [ "$page" -lt "$STUB_CURL_API_LINK_NEXT_PAGES" ]; then link_rel=next; else link_rel=last; fi
+      printf 'Link: <https://api.github.com/repos/My-Denia/WuwaTerm/releases?per_page=100&page=2>; rel="%s"\\n' "$link_rel" > "$headers"
     fi
     exit 0 ;;
   *"/releases/download/"*|*"/releases/latest/download/"*)
@@ -1873,7 +1881,7 @@ def test_telegram_release_tag_from_snapshot_or_constant(install_root, with_snaps
 
 
 @pytest.mark.parametrize(("version", "expected"), [
-    ("v0.1.0", "/releases/download/v0.1.0/manifest-root.json"),
+    ("v0.1.0", "https://github.com/My-Denia/WuwaTerm-Web/releases/download/v0.1.0/manifest-root.json"),
     ("latest", "api.github.com/repos/My-Denia/WuwaTerm/releases?per_page=100&page=1"),
     (None, None),
 ])
@@ -1882,7 +1890,10 @@ def test_the_web_release_is_an_addressable_version_or_latest(install_root, versi
     env = {"WUWATERM_WEB_VERSION": version} if version is not None else None
     result = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example", env=env)
     assert result.returncode == 1
-    expected_path = expected or f"/releases/download/{_recorded_tags()['web']}/manifest-root.json"
+    expected_path = expected or (
+        "https://github.com/My-Denia/WuwaTerm-Web/releases/download/"
+        f"{_constants()['DEFAULT_WEB_VERSION']}/manifest-root.json"
+    )
     assert expected_path in (install_root / "curl.log").read_text(encoding="utf-8")
     assert not (install_root / "data" / "terms.db").exists()
 
@@ -1920,6 +1931,8 @@ def test_latest_picks_the_highest_stable_web_v_release(install_root):
     write_releases_api(
         release_dir,
         [
+            release_entry("web-v0.18.2"),
+            release_entry("web-v0.18.10"),
             release_entry("web-v0.18.0"),
             release_entry("web-v0.19.0-rc.1", prerelease=True),
             release_entry("web-v9.9.9", draft=True),
@@ -1931,7 +1944,7 @@ def test_latest_picks_the_highest_stable_web_v_release(install_root):
         env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(release_dir)},
     )
     assert result.returncode == 0, result.stderr
-    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" \
+    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.10/manifest-root.json" \
         in (install_root / "curl.log").read_text(encoding="utf-8")
 
 
@@ -1952,6 +1965,81 @@ def test_latest_reads_a_bounded_second_api_page(install_root):
     curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
     assert "page=1" in curl_log and "page=2" in curl_log
     assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" in curl_log
+
+
+def test_latest_stops_at_the_fifth_api_page(install_root):
+    write_env(install_root)
+    release_dir = install_root / "web-release"
+    write_releases_api(
+        release_dir,
+        *[[release_entry(f"v0.16.{number}") for number in range(100)] for _ in range(5)],
+        [release_entry("web-v0.18.0")],
+    )
+    result = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(release_dir)},
+    )
+    assert result.returncode == 1
+    assert "no stable web-vX.Y.Z release" in result.stderr
+    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert "page=5" in curl_log and "page=6" not in curl_log
+
+
+def test_latest_follows_link_next_past_a_short_page(install_root):
+    write_env(install_root)
+    release_dir = install_root / "web-release"
+    write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
+    write_releases_api(
+        release_dir,
+        [release_entry("web-v0.18.0")],
+        [release_entry("web-v0.19.0")],
+    )
+    result = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={
+            "WUWATERM_WEB_VERSION": "latest",
+            "STUB_CURL_DIR": str(release_dir),
+            "STUB_CURL_API_LINK_NEXT_PAGES": "2",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert "page=2" in curl_log
+    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.19.0/manifest-root.json" in curl_log
+
+
+def test_latest_stops_when_the_link_header_has_no_next(install_root):
+    write_env(install_root)
+    release_dir = install_root / "web-release"
+    write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
+    write_releases_api(
+        release_dir,
+        [release_entry("web-v0.18.0")] + [release_entry(f"v0.16.{number}") for number in range(99)],
+        [release_entry("web-v0.19.0")],
+    )
+    result = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={
+            "WUWATERM_WEB_VERSION": "latest",
+            "STUB_CURL_DIR": str(release_dir),
+            "STUB_CURL_API_LINK_NEXT_PAGES": "1",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert "page=1" in curl_log and "page=2" not in curl_log
+    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" in curl_log
+
+
+def test_latest_http_429_suggests_an_explicit_version(install_root):
+    write_env(install_root)
+    result = run_setup(
+        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
+        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_API_STATUS": "429"},
+    )
+    assert result.returncode == 1
+    assert "rate limit" in result.stderr
+    assert "WUWATERM_WEB_VERSION=vX.Y.Z" in result.stderr and "--web-package" in result.stderr
 
 
 def test_latest_rate_limit_suggests_an_explicit_version(install_root):
@@ -2019,7 +2107,7 @@ def test_a_recorded_web_v_tag_defaults_to_this_repository(install_root):
     assert "api.github.com" not in curl_log
 
 
-@pytest.mark.parametrize("version", ["0.1.1", "v", "vX.Y", "main"])
+@pytest.mark.parametrize("version", ["0.1.1", "v", "vX.Y", "main", "v0.18", "v0.018.0", "v0.18.0.1"])
 def test_an_unusable_web_version_is_refused(install_root, version):
     write_env(install_root)
     result = run_setup(

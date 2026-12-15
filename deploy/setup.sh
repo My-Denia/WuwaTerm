@@ -1035,7 +1035,12 @@ def recorded_tag(value):
     if value.startswith("web-") and product_id != "web":
         return False
     value = product_tag(value)
-    return value.startswith("v") and all(part.isdigit() for part in value[1:].split("."))
+    if not value.startswith("v"):
+        return False
+    parts = value[1:].split(".")
+    return len(parts) == 3 and all(
+        part.isdigit() and (part == "0" or not part.startswith("0")) for part in parts
+    )
 
 for product in products:
     if not isinstance(product, dict) or product.get("id") != product_id:
@@ -1048,13 +1053,13 @@ for product in products:
         if recorded_tag(tag):
             print(tag)
             raise SystemExit(0)
-    elif mode == "sha256" and len(extra) == 2 and product_tag(release.get("tag")) == product_tag(extra[0]):
+    elif mode == "sha256" and len(extra) == 2 and release.get("tag") == extra[0]:
         digests = release.get("asset_sha256")
         digest = digests.get(extra[1]) if isinstance(digests, dict) else None
         if isinstance(digest, str) and len(digest) == 64:
             print(digest)
             raise SystemExit(0)
-    elif mode == "windows-zip" and len(extra) == 1 and product_tag(release.get("tag")) == product_tag(extra[0]):
+    elif mode == "windows-zip" and len(extra) == 1 and release.get("tag") == extra[0]:
         for name in release.get("assets") or ():
             if isinstance(name, str) and name.endswith(".zip"):
                 print(name)
@@ -1661,16 +1666,21 @@ web_version_parts() {
     IFS=.
     set -- $wvp_text
     IFS=$wvp_ifs
-    [ "$#" -ge 1 ] && [ "$#" -le 3 ] || return 1
+    [ "$#" -eq 3 ] || return 1
     wvp_major=$1
-    wvp_minor=${2:-0}
-    wvp_patch=${3:-0}
+    wvp_minor=$2
+    wvp_patch=$3
     for wvp_field in "$wvp_major" "$wvp_minor" "$wvp_patch"; do
-        [ -n "$wvp_field" ] && [ "${#wvp_field}" -le 9 ] || return 1
+        case "$wvp_field" in
+            ''|*[!0-9]*) return 1 ;;
+            0) ;;
+            0*) return 1 ;;
+        esac
+        [ "${#wvp_field}" -le 9 ] || return 1
     done
 }
 
-# X.Y.Z with any missing minor/patch filled in.
+# The normalized X.Y.Z release number.
 web_version_number() {
     web_version_parts "$1" || return 1
     printf '%s.%s.%s\n' "$wvp_major" "$wvp_minor" "$wvp_patch"
@@ -1727,8 +1737,10 @@ web_resolve_latest() {
         wrl_json=$wrl_dir/releases-$wrl_page.json
         wrl_headers=$wrl_dir/releases-$wrl_page.headers
         if ! curl -fsS --max-time 30 -D "$wrl_headers" \
+            -H 'Accept: application/vnd.github+json' \
             "$web_core_api/releases?per_page=100&page=$wrl_page" -o "$wrl_json"; then
-            if grep -qi -e '^x-ratelimit-remaining:[[:space:]]*0' -e '^retry-after:' "$wrl_headers" 2>/dev/null; then
+            if grep -qi -e '^x-ratelimit-remaining:[[:space:]]*0' -e '^retry-after:' \
+                -e '^HTTP/[0-9.]*[[:space:]]*429' "$wrl_headers" 2>/dev/null; then
                 web_latest_error="the GitHub API rate limit is exhausted, so latest cannot be resolved; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"
             else
                 web_latest_error="could not query $web_core_api/releases for latest; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"
@@ -1750,7 +1762,14 @@ if not isinstance(releases, list):
 print(len(releases))
 PY
         ) || { web_latest_error="the releases API returned an unreadable response; pass an explicit version (WUWATERM_WEB_VERSION=vX.Y.Z) or --web-package"; return 1; }
-        [ "$wrl_count" -lt 100 ] && break
+        # The Link header is authoritative when present: rel="next" means
+        # another page, anything else the last one. Without it, a short page
+        # ends the walk (the API pages newest-first, not by version).
+        if grep -qi '^link:' "$wrl_headers" 2>/dev/null; then
+            grep -qi '^link:.*rel="next"' "$wrl_headers" || break
+        else
+            [ "$wrl_count" -lt 100 ] && break
+        fi
         wrl_page=$((wrl_page + 1))
     done
     web_product_release=$(python3 - "$wrl_dir" "$wrl_pages" <<'PY'
@@ -1759,7 +1778,7 @@ import re
 import sys
 
 directory, pages = sys.argv[1], int(sys.argv[2])
-stable = re.compile(r"web-v([0-9]+)\.([0-9]+)\.([0-9]+)\Z")
+stable = re.compile(r"web-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 best = None
 for page in range(1, pages + 1):
     with open(f"{directory}/releases-{page}.json", encoding="utf-8") as stream:
@@ -1770,7 +1789,7 @@ for page in range(1, pages + 1):
         match = stable.match(str(release.get("tag_name", "")))
         if match:
             parsed = tuple(int(part) for part in match.groups())
-            if best is None or parsed > best:
+            if parsed >= (0, 18, 0) and (best is None or parsed > best):
                 best = parsed
 if best is None:
     raise SystemExit(1)
