@@ -282,3 +282,194 @@ def test_products_json_preserves_full_previous_and_archived_release_digests() ->
                             assert filename in assets, (
                                 f"{pid} {tag} {build_name}.{field} missing from assets"
                             )
+
+
+# --------------------------------------------------------------------------
+# release-manifest.json documents
+# --------------------------------------------------------------------------
+
+RELEASE_VERSION = "0.29.0"
+DATA_COMMIT = "a96f6c6e87717d528a340de37374d9fc5a5ba563"
+
+API_PROTOCOL = {
+    "version": "v1",
+    "min_client_protocol": "v1",
+    "max_client_protocol": "v1",
+    "local_control_version": "local-v1",
+}
+SELFHOST_REQUIRES = {
+    "docker": True,
+    "docker_compose_v2": True,
+    "curl": True,
+    "python3_for_web": True,
+}
+
+
+def _release_workflow() -> str:
+    return (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+
+def _release_manifest(
+    *, version: str = RELEASE_VERSION, manifest_version: int = 2
+) -> dict:
+    payload = {
+        f"wuwaterm-{version}-py3-none-any.whl": "1" * 64,
+        f"wuwaterm-{version}.tar.gz": "2" * 64,
+        "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl": "3" * 64,
+        "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "4" * 64,
+        f"wuwaterm-text-kernel-wasm-{version}.tar.gz": "5" * 64,
+    }
+    document = {
+        "tag": f"v{version}",
+        "version": version,
+        "source_commit": "a" * 40,
+        "built_utc": "2026-12-16T00:00:00Z",
+        "dry_run": False,
+        "images": {
+            "runtime": {
+                "name": "ghcr.io/my-denia/wuwaterm",
+                "tags": ["sha-abcdef0"],
+                "digest": "sha256:" + "b" * 64,
+            },
+            "builder": {
+                "name": "ghcr.io/my-denia/wuwaterm-builder",
+                "tags": ["sha-abcdef0"],
+                "digest": "sha256:" + "c" * 64,
+            },
+        },
+        "assets": [{"name": name, "sha256": digest} for name, digest in payload.items()],
+        "native_wheels": sorted(n for n in payload if n.startswith("wuwaterm_text_kernel-")),
+        "wasm_bundle": f"wuwaterm-text-kernel-wasm-{version}.tar.gz",
+        "data": {
+            "profile": "arikatsu",
+            "repo": "https://github.com/Arikatsu/WutheringWaves_Data",
+            "commit": DATA_COMMIT,
+            "game_version": "3.8.0",
+            "resource_version": "3.8.9",
+            "changelist": "9436312",
+        },
+    }
+    if manifest_version == 1:
+        return document
+    additions = {
+        f"wuwaterm-core-{version}-windows-x64.zip": "6" * 64,
+        f"wuwaterm-core-{version}-linux-x64.tar.gz": "7" * 64,
+        f"wuwaterm-selfhost-{version}.tar.gz": "8" * 64,
+    }
+    payload.update(additions)
+    document["assets"].extend(
+        {"name": name, "sha256": digest} for name, digest in additions.items()
+    )
+    document.update(
+        {
+            "manifest_version": 2,
+            "api_protocol": dict(API_PROTOCOL),
+            "data_contract": {
+                "terms_schema_version": 3,
+                "min_readable_terms_schema": 2,
+                "kb_builder_version": "2",
+                "data_profile": "arikatsu",
+                "game_version": "3.8.0",
+                "data_commit": DATA_COMMIT,
+            },
+            "core_bundles": {
+                "windows-x64": {
+                    "filename": f"wuwaterm-core-{version}-windows-x64.zip",
+                    "sha256": additions[f"wuwaterm-core-{version}-windows-x64.zip"],
+                    "size": 1234,
+                    "entrypoint": "wuwaterm-core.exe",
+                },
+                "linux-x64": {
+                    "filename": f"wuwaterm-core-{version}-linux-x64.tar.gz",
+                    "sha256": additions[f"wuwaterm-core-{version}-linux-x64.tar.gz"],
+                    "size": 2345,
+                    "entrypoint": "wuwaterm-core",
+                },
+            },
+            "selfhost": {
+                "format": "wuwaterm-selfhost-v1",
+                "filename": f"wuwaterm-selfhost-{version}.tar.gz",
+                "sha256": additions[f"wuwaterm-selfhost-{version}.tar.gz"],
+                "size": 3456,
+                "manifest": "selfhost-manifest.json",
+                "entrypoint": "deploy/setup.sh",
+                "requires": dict(SELFHOST_REQUIRES),
+            },
+        }
+    )
+    return document
+
+
+def test_release_manifest_document_v1_is_still_accepted() -> None:
+    assert gate.check_release_manifest_document(_release_manifest(manifest_version=1)) == []
+
+
+def test_release_manifest_document_v2_matches_the_workflow() -> None:
+    assert gate.check_release_manifest_document(_release_manifest(), _release_workflow()) == []
+
+
+def test_release_manifest_document_v2_rejects_a_dry_run_with_published_digests() -> None:
+    document = _release_manifest()
+    document["dry_run"] = True
+    errors = gate.check_release_manifest_document(document)
+    assert any("not null in a dry run" in err for err in errors), errors
+
+
+def test_release_manifest_document_v2_requires_the_core_bundles() -> None:
+    document = _release_manifest()
+    del document["core_bundles"]
+    errors = gate.check_release_manifest_document(document, _release_workflow())
+    assert any("core_bundles" in err for err in errors), errors
+
+
+def test_release_manifest_document_v2_rejects_a_tampered_core_bundle_digest() -> None:
+    document = _release_manifest()
+    document["core_bundles"]["windows-x64"]["sha256"] = "0" * 64
+    errors = gate.check_release_manifest_document(document)
+    assert any("core_bundles.windows-x64.sha256" in err for err in errors), errors
+
+
+def test_release_manifest_document_v2_rejects_a_tampered_selfhost_digest() -> None:
+    document = _release_manifest()
+    document["selfhost"]["sha256"] = "0" * 64
+    errors = gate.check_release_manifest_document(document)
+    assert any("selfhost.sha256" in err for err in errors), errors
+
+
+def test_release_manifest_document_v2_rejects_a_missing_selfhost() -> None:
+    document = _release_manifest()
+    del document["selfhost"]
+    errors = gate.check_release_manifest_document(document)
+    assert any("selfhost" in err for err in errors), errors
+
+
+def test_release_manifest_document_v2_rejects_asset_count_drift_with_the_workflow() -> None:
+    workflow = _release_workflow()
+    assert '-ne 10 ]' in workflow
+    errors = gate.check_release_manifest_document(
+        _release_manifest(), workflow.replace('-ne 10 ]', '-ne 7 ]')
+    )
+    assert any("draft asset count" in err for err in errors), errors
+
+
+def test_release_manifest_document_v2_rejects_checksum_glob_drift_with_the_workflow() -> None:
+    workflow = _release_workflow()
+    assert "sha256sum *.whl *.tar.gz *.zip > SHA256SUMS" in workflow
+    errors = gate.check_release_manifest_document(
+        _release_manifest(),
+        workflow.replace(
+            "sha256sum *.whl *.tar.gz *.zip > SHA256SUMS",
+            "sha256sum *.whl *.tar.gz > SHA256SUMS",
+        ),
+    )
+    assert any("SHA256SUMS globs" in err for err in errors), errors
+
+
+def test_release_manifest_document_cli_fails_closed(tmp_path: Path) -> None:
+    path = tmp_path / "release-manifest.json"
+    path.write_text(json.dumps(_release_manifest()), encoding="utf-8")
+    assert gate.main(["--manifest", str(path)]) == 0
+    document = _release_manifest()
+    document["selfhost"]["sha256"] = "0" * 64
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert gate.main(["--manifest", str(path)]) == 1
