@@ -34,6 +34,7 @@ from wuwaterm.application import (
     llm_configured,
     lookup_localized_term_candidates,
     lookup_localized_terms,
+    lookup_official_collisions,
     lookup_terms,
     query_domain_knowledge,
     service_metadata,
@@ -55,6 +56,7 @@ from ..dependencies import (
     require_scope,
 )
 from ..errors import ApiError
+from ..local import effective_llm_config
 from ..request_record import request_id
 from ..schemas import (
     ERROR_RESPONSES,
@@ -69,6 +71,9 @@ from ..schemas import (
     LocalizedTermMatchBody,
     LocalizedTermsResponseBody,
     MetaResponseBody,
+    OfficialCollisionMatchBody,
+    OfficialCollisionsRequestBody,
+    OfficialCollisionsResponseBody,
     TermMatchBody,
     TermsResponseBody,
     _build_bounded_knowledge_query_response,
@@ -247,6 +252,41 @@ async def read_localized_terms(
     )
 
 
+@router.post(
+    "/terms/official-collisions",
+    response_model=OfficialCollisionsResponseBody,
+    tags=["dictionary"],
+    responses=ERROR_RESPONSES,
+)
+async def read_official_collisions(
+    request: Request,
+    body: OfficialCollisionsRequestBody,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+) -> OfficialCollisionsResponseBody:
+    """Exact official terms for a batch of source surfaces (`official-term-collisions-v1`).
+
+    Same scope and per-device window as `GET /v1/terms`. The answer keeps the
+    input order, ignores blank and duplicate sources, and is empty for a source
+    with no exact official term on the requested side.
+    """
+    direction = "en" if body.direction == "en_to_zh" else "zh"
+    hits = await asyncio.to_thread(
+        lookup_official_collisions,
+        request.app.state.term_service,
+        [(source, direction) for source in body.sources],
+    )
+    return OfficialCollisionsResponseBody(
+        direction=body.direction,
+        matches=[
+            OfficialCollisionMatchBody(
+                source=hit.source, zh=hit.zh, en=hit.en, direction=hit.direction
+            )
+            for hit in hits
+        ],
+        request_id=request_id(request),
+    )
+
+
 @router.get(
     "/meta",
     response_model=MetaResponseBody,
@@ -270,7 +310,9 @@ async def read_meta(
         "source_resource_version": meta.source_resource_version,
         "source_changelist": meta.source_changelist,
         "term_count": meta.term_count,
-        "llm_configured": llm_configured(),
+        "llm_configured": llm_configured(
+            llm_config=effective_llm_config(request.app)
+        ),
         "request_id": request_id(request),
     }
     headers: dict[str, str] = {PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION}

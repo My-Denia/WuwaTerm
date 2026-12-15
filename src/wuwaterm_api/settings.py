@@ -99,6 +99,18 @@ MIN_PORT = 1
 MAX_PORT = 65535
 
 
+def validate_managed_port(value: int) -> int:
+    """Return ``value`` for a managed bind, which may ask for port 0.
+
+    A desktop parent launches Core on an ephemeral loopback port and reads the
+    actual number from the readiness handshake, so 0 is meaningful here where
+    the ordinary ``serve`` path deliberately refuses it.
+    """
+    if not 0 <= value <= MAX_PORT:
+        raise ApiConfigError(f"the API port must be between 0 and {MAX_PORT}")
+    return value
+
+
 def validate_port(value: int) -> int:
     """Return ``value`` if it is a usable TCP port, else raise ApiConfigError.
 
