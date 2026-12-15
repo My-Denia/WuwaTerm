@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "observed_on": "2026-12-14",
+  "observed_on": "2026-12-15",
   "scope": "A dated discovery and compatibility snapshot, not a live version authority. Check each repository and release for newer evidence. The releases recorded here were read from their GitHub Release pages, including each asset's published SHA-256. Here each product's release is also the one its release page marks latest, and for Telegram and Web the tag this checkout's installer names.",
   "coordination": {
     "github_project": "https://github.com/users/My-Denia/projects/1",
@@ -537,23 +537,23 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Telegram",
       "responsibility": "Standalone Telegram bot and its installation, operation and state.",
       "main": {
-        "commit": "631acf05a5917776666c56a9fa7a1543385541ca",
-        "tree": "c8c510547965d154838396d0b60eb7660a1d9621",
+        "commit": "22a56080ca89a9f5a31949e3cded6c0c4b532458",
+        "tree": "04c8dde11c40a786395a36e2dc269c7cda3e89c5",
         "status": "success",
-        "status_note": "The commit after the v0.13.0 release (#83, fix(channel): persist observed-without-reply sentinels across restarts), which is this repository's main when this snapshot was recorded. Telegram CI run 49212163192 and Dependency audit run 49212162986 passed on this commit. The v0.13.0 release source remains 798208bbc6e3b1b2e20910f9f3b9da21bef62e19."
+        "status_note": "The v0.14.0 release source (#85, chore(release): prepare Telegram 0.14.0 pinned to Core 0.28.0), which is also this repository's main when this snapshot was recorded. Telegram CI run 49421889212, Dependency audit run 49421889093 and Telegram release workflow run 49422359342 all passed on this commit."
       },
-      "source_version": "0.13.0",
+      "source_version": "0.14.0",
       "release": {
-        "version": "0.13.0",
-        "tag": "v0.13.0",
+        "version": "0.14.0",
+        "tag": "v0.14.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.13.0",
-        "published_at": "2026-12-13T20:54:19Z",
-        "source_commit": "798208bbc6e3b1b2e20910f9f3b9da21bef62e19",
-        "source_tree": "4c68e2f2090cae0cdcd5e14e06e32b19d45dc7f2",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.14.0",
+        "published_at": "2026-12-14T23:47:22Z",
+        "source_commit": "22a56080ca89a9f5a31949e3cded6c0c4b532458",
+        "source_tree": "04c8dde11c40a786395a36e2dc269c7cda3e89c5",
         "assets": [
-          "wuwaterm_telegram-0.13.0-py3-none-any.whl",
-          "wuwaterm_telegram-0.13.0.tar.gz",
+          "wuwaterm_telegram-0.14.0-py3-none-any.whl",
+          "wuwaterm_telegram-0.14.0.tar.gz",
           "bundle.json",
           "image.oci.tar",
           "install-probe.json",
@@ -561,31 +561,59 @@
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm_telegram-0.13.0-py3-none-any.whl": "454a5ff4e0b7f71b4bbdcf83eef6a51c7ee84c9dffb2ebc449f57666af46d02c",
-          "wuwaterm_telegram-0.13.0.tar.gz": "4b58d43656280c65c7c9ecc56e32c020c99410ea8313a14670705d3798cf7624",
-          "bundle.json": "f2aa934770d4a111d8ded6d3a8c75e2c0aac3f32e5cd7a91257feb7cfcf32095",
-          "image.oci.tar": "634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618",
-          "install-probe.json": "905fbb6da255e0b542561575bfdf345fead8990a89f5dddaf00da61e1a556aac",
-          "source.tar": "77e8d7cb2eb77ae8017b4f5510a07aa29059eb7b161ebc36e98089e8d336d2b4",
-          "SHA256SUMS": "9c565dcf802fca253ae12ce991c42747b226a2c4fcf3c8290b20f1d6a16cb7f2"
+          "wuwaterm_telegram-0.14.0-py3-none-any.whl": "ddbc7a08b69e2e9643515c92cfa2bce4db09766fae44d3be9639e7be9fff0251",
+          "wuwaterm_telegram-0.14.0.tar.gz": "44df629a0b77b193d0e71ef0355147e90f0e8ef47fe9f985f3798aca9a684319",
+          "bundle.json": "05ecf896102a58684477109bf32a1d5d368e785f14fb8173dd31a5a9f39551a9",
+          "image.oci.tar": "15bacbde2840b163ca556c99e7969f0248e5a65a2e9604e673697c61dfa0ff87",
+          "install-probe.json": "95b44f70b205efefcfd241fffa38de975894a265a3acfbedb4ac1f8652e4f767",
+          "source.tar": "2fe59503105a57ccc1e3602d5c4ec6906f27936c73e30228a15527cafff06abc",
+          "SHA256SUMS": "b0327a659ba315d5443af50151a29210000f520cc15f6d3f3cf5685ad56795e1"
         },
-        "note": "v0.13.0 (annotated tag 8c44596755c7b2ba1f3219c4eb42781005a495fd) consolidates duplicate test behavior and shared fixtures (#81) and moves core-lock.json to published Core 0.24.0 (wheel SHA-256 5184586363b6ebf0906020284b5150fbc172726d5e6c925955f1f84e4744a6d8, core_source_commit f48597a0a96a96c578f169b853d1f7806d42bc6a, declared compatibility exact; the Linux cp311-abi3 native kernel wheel 0c88a5c6e564a8852eb8f7d6710b17f4147a1566057cc3493815350475f51db9 comes from the same release), raises the Core floor to >=0.24.0, and syncs deploy/env.example to both translation directions defaulting to disabled (the G4 policy since Core 0.24.0) with the one-step rollback switches commented (#82). bundle.json records the core binding as exact, OCI index digest sha256:f3356a77c431543108636856edb8bf6e6f96978b41723e4553a8542791e5ea7c and config sha256:71c4f005f3053d3c7f9b155ece6e38107b06fd34ece07675ae2c80a4f269dd70, built by Telegram release run 49162211674. Changes since v0.12.0 (#81, #82). Asset sizes: wuwaterm_telegram-0.13.0-py3-none-any.whl 176,758 bytes, wuwaterm_telegram-0.13.0.tar.gz 429,689 bytes, bundle.json 21,791 bytes, image.oci.tar 54,374,912 bytes, install-probe.json 15,992 bytes, source.tar 2,027,520 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.13.0 on 2026-12-13 (see adoption_note)."
+        "note": "v0.14.0 (annotated tag 077f5ddf8147968e62599c43bcde6c72ca5f6888) persists observed-without-reply channel sentinels across restarts (#83), resumes only unfinished channel-quality judge rounds (#84), and prepares 0.14.0 pinned to Core 0.28.0 (#85): core-lock.json moves to published Core 0.28.0 (wheel SHA-256 7e9224b73518926b1772c1f9f9158f1cfdf2c953092b166953233dfeaab21e24, core_source_commit a8588cc54e2b0411b01f44ebfe9f4035765e65f3, declared compatibility exact; the Linux cp311-abi3 native kernel wheel 0.4.0 with SHA-256 6f044b802ebfaceb327b416184406f0923172cb1289fc7c83308025a11e7c98d comes from the same release), pyproject raises the Core floor to >=0.28.0,<1.0, local/in-process mode accepts the schema 3 terms database Core 0.27+ writes in addition to the legacy schema 2 Core still serves for Chinese/English lookups, the contract doc records the verified Core 0.28.0 pair and syncs the CJK matcher contract to v15 (from Core 0.22.0) while keeping the G4 defaults and one-step rollback switches, and README notes the local schema 3 / legacy schema 2 support. bundle.json records the core binding as exact, db_schema 3, OCI index digest sha256:fb37f6e011797257901981a920d3f0ff03eb83bcf8f4850d25c472e6f6bf2271, manifest/iid digest sha256:8846e1449412433954fd9c3e9fc4ae013a53dea375ffb98b13be0e829ae93fd1 and config sha256:6604c5b1ab807805a5544c6340d19b9f6fee028fb4cbc6582fa03e55b4400b00, built by Telegram release run 49422359342 (CI run 49421889212, Dependency audit 49421889093). Changes since v0.13.0 (#83, #84, #85). Asset sizes: wuwaterm_telegram-0.14.0-py3-none-any.whl 177,900 bytes, wuwaterm_telegram-0.14.0.tar.gz 436,529 bytes, bundle.json 21,795 bytes, image.oci.tar 54,925,312 bytes, install-probe.json 15,996 bytes, source.tar 2,058,240 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.14.0 on 2026-12-15 (see adoption_note)."
       },
       "adoption": "deployed",
       "compatibility": {
-        "core_package_version": "0.24.0",
-        "core_wheel_sha256": "5184586363b6ebf0906020284b5150fbc172726d5e6c925955f1f84e4744a6d8",
-        "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/798208bbc6e3b1b2e20910f9f3b9da21bef62e19/core-lock.json",
-        "terms_database_schema_version": "2",
+        "core_package_version": "0.28.0",
+        "core_wheel_sha256": "7e9224b73518926b1772c1f9f9158f1cfdf2c953092b166953233dfeaab21e24",
+        "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/22a56080ca89a9f5a31949e3cded6c0c4b532458/core-lock.json",
+        "terms_database_schema_version": "3",
         "http_api_required": false,
-        "note": "core-lock.json pins the published Core v0.24.0 wheel and the Linux cp311-abi3 native kernel wheel from the same release; release-to-release dependency, not a CI artifact. v0.13.0 supports both local/in-process mode with schema-2 terms.db and pure HTTP Core mode (WUWATERM_CORE_MODE=http) orchestrated by deploy/setup.sh --with-telegram. The accepted Core version range (>=0.24.0,<1.0) is defined only in Telegram's pyproject.toml (#82); the image defaults WUWATERM_STATE_DIR=/app/state (#68). Its deploy/env.example defaults both translation directions to disabled (the G4 policy since Core 0.24.0) with the one-step rollback switches still commented."
+        "note": "core-lock.json pins the published Core v0.28.0 wheel (7e9224b73518926b1772c1f9f9158f1cfdf2c953092b166953233dfeaab21e24, core_source_commit a8588cc54e2b0411b01f44ebfe9f4035765e65f3) and the Linux cp311-abi3 native kernel wheel 0.4.0 (6f044b802ebfaceb327b416184406f0923172cb1289fc7c83308025a11e7c98d) from the same release; release-to-release dependency, not a CI artifact. v0.14.0 supports local/in-process mode with the schema 3 terms.db Core 0.27+ writes (the legacy schema 2 database Core still serves for Chinese/English lookups is also accepted) and pure HTTP Core mode (WUWATERM_CORE_MODE=http) orchestrated by deploy/setup.sh --with-telegram. The accepted Core version range (>=0.28.0,<1.0) is defined only in Telegram's pyproject.toml (#85); the image defaults WUWATERM_STATE_DIR=/app/state (#68). Its deploy/env.example defaults both translation directions to disabled (the G4 policy) with the one-step rollback switches still commented."
       },
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/631acf05a5917776666c56a9fa7a1543385541ca/README.md",
-        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/631acf05a5917776666c56a9fa7a1543385541ca/docs/artifact-verification.md"
+        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/22a56080ca89a9f5a31949e3cded6c0c4b532458/README.md",
+        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/22a56080ca89a9f5a31949e3cded6c0c4b532458/docs/artifact-verification.md"
       ],
-      "adoption_note": "On 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.12.0 image to the official v0.13.0 sealed image (image.oci.tar SHA-256 634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618): operations identity reports wuwaterm_telegram 0.13.0 and wuwaterm 0.24.0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.11.0 image to the official v0.12.0 sealed image (image.oci.tar SHA-256 98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.1 with term_count=13083, and RestartCount=0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.10.0 image to the official v0.11.0 sealed image (image.oci.tar SHA-256 7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.0, and RestartCount=0. Before that, on 2026-12-11 14:47:34 UTC, the container ran the official v0.10.0 image.oci.tar (image.oci.tar SHA-256 6d5ed92136b462f94f0b8e18477ccaeb54d24a81f766044140fc8cbf89b308be; after docker load the image ID is sha256:58099583f07b55f9d3b8d5bc836f8819a739682e9a9a2b6bc87e7a0c0705e9d5, matching bundle.json iid, with revision label 8a6432c85b5bb7dab23268a55040ae962d7eb594): operations identity reported telegram_version=0.10.0, operations health reported status=ready and core_mode=http, RestartCount=0, the startup log showed allowed=2, and the post-deploy ERROR count was 0.",
+      "adoption_note": "On 2026-12-15, production VPS container wuwaterm-telegram was upgraded from the official v0.13.0 image to the official v0.14.0 sealed image (image.oci.tar SHA-256 15bacbde2840b163ca556c99e7969f0248e5a65a2e9604e673697c61dfa0ff87), which pins Core 0.28.0 (wheel 7e9224b73518926b1772c1f9f9158f1cfdf2c953092b166953233dfeaab21e24). Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.12.0 image to the official v0.13.0 sealed image (image.oci.tar SHA-256 634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618): operations identity reports wuwaterm_telegram 0.13.0 and wuwaterm 0.24.0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.11.0 image to the official v0.12.0 sealed image (image.oci.tar SHA-256 98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.1 with term_count=13083, and RestartCount=0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.10.0 image to the official v0.11.0 sealed image (image.oci.tar SHA-256 7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.0, and RestartCount=0. Before that, on 2026-12-11 14:47:34 UTC, the container ran the official v0.10.0 image.oci.tar (image.oci.tar SHA-256 6d5ed92136b462f94f0b8e18477ccaeb54d24a81f766044140fc8cbf89b308be; after docker load the image ID is sha256:58099583f07b55f9d3b8d5bc836f8819a739682e9a9a2b6bc87e7a0c0705e9d5, matching bundle.json iid, with revision label 8a6432c85b5bb7dab23268a55040ae962d7eb594): operations identity reported telegram_version=0.10.0, operations health reported status=ready and core_mode=http, RestartCount=0, the startup log showed allowed=2, and the post-deploy ERROR count was 0.",
       "archived_releases": [
+        {
+          "version": "0.12.0",
+          "tag": "v0.12.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.12.0",
+          "published_at": "2026-12-13T14:48:39Z",
+          "source_commit": "71557a9cf8d822710e86f2ffc8c58388465ec01b",
+          "source_tree": "84a603a34d08230cae795daa5413b39d5863bd12",
+          "assets": [
+            "wuwaterm_telegram-0.12.0-py3-none-any.whl",
+            "wuwaterm_telegram-0.12.0.tar.gz",
+            "bundle.json",
+            "image.oci.tar",
+            "install-probe.json",
+            "source.tar",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm_telegram-0.12.0-py3-none-any.whl": "f9d312480d8bfb1e2724943b7f23929b2762750c3b79d089edafea6f48de4dd4",
+            "wuwaterm_telegram-0.12.0.tar.gz": "8e17e2e6a9f761c96391072446a34d36f8cda7a1a048b20fb309b1e6831e0c64",
+            "bundle.json": "317f36c6f3748ec296e243b74a68b170cf740160f13b1f62a798cf4377b39c6c",
+            "image.oci.tar": "98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf",
+            "install-probe.json": "5e4c18ffec18aff5583e88a758d598c82726a26721932074106541aec161bd62",
+            "source.tar": "b553b67dde4116c640252b02d07a28f6e75919117eafbb7592c7ce3ecf811bbd",
+            "SHA256SUMS": "4cb8f1c7a7439d3102be173bf469516ff8d3a8a615344b2777818ae791649f22"
+          },
+          "note": "v0.12.0 (annotated tag c4af8f9f7ba1eab4063f469def22dd4886b17b24) moves core-lock.json to published Core 0.23.1 (wheel SHA-256 19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa, core_source_commit 8f320d5a9dc5102175bb268a2b454a4431e54d02, declared compatibility exact; the Linux cp311-abi3 native kernel wheel ba4d0bea6fc1b5a5af04957916c52f1d7221f446bd0d033144cdc9cf7bc2f267 comes from the same release) and raises the Core floor to >=0.23.1 (#80); takes the auto-translation direction from Core's _resolve_to_chinese instead of deciding it in the Telegram adapter (#79); and routes pull requests by layer and binds the Core pin once (#78). bundle.json records the core binding as exact, OCI index digest sha256:876d3966b71a5e7156192aadd334d2164b893553079b2c69db8b587e03c0976f and config sha256:8892917569869e0a85c76d09c207cd5fde253417956a7a9021462b5497914251, built by Telegram release run 49123386113. Changes since v0.11.0 (#78, #79, #80). Asset sizes: wuwaterm_telegram-0.12.0-py3-none-any.whl 176,756 bytes, wuwaterm_telegram-0.12.0.tar.gz 429,920 bytes, bundle.json 21,792 bytes, image.oci.tar 54,306,816 bytes, install-probe.json 15,993 bytes, source.tar 2,037,760 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.12.0 on 2026-12-13 (see adoption_note). Kept as history after v0.13.0; v0.12.0 and earlier remain published."
+        },
         {
           "version": "0.11.0",
           "tag": "v0.11.0",
@@ -784,16 +812,16 @@
         }
       ],
       "previous_release": {
-        "version": "0.12.0",
-        "tag": "v0.12.0",
+        "version": "0.13.0",
+        "tag": "v0.13.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.12.0",
-        "published_at": "2026-12-13T14:48:39Z",
-        "source_commit": "71557a9cf8d822710e86f2ffc8c58388465ec01b",
-        "source_tree": "84a603a34d08230cae795daa5413b39d5863bd12",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.13.0",
+        "published_at": "2026-12-13T20:54:19Z",
+        "source_commit": "798208bbc6e3b1b2e20910f9f3b9da21bef62e19",
+        "source_tree": "4c68e2f2090cae0cdcd5e14e06e32b19d45dc7f2",
         "assets": [
-          "wuwaterm_telegram-0.12.0-py3-none-any.whl",
-          "wuwaterm_telegram-0.12.0.tar.gz",
+          "wuwaterm_telegram-0.13.0-py3-none-any.whl",
+          "wuwaterm_telegram-0.13.0.tar.gz",
           "bundle.json",
           "image.oci.tar",
           "install-probe.json",
@@ -801,15 +829,15 @@
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm_telegram-0.12.0-py3-none-any.whl": "f9d312480d8bfb1e2724943b7f23929b2762750c3b79d089edafea6f48de4dd4",
-          "wuwaterm_telegram-0.12.0.tar.gz": "8e17e2e6a9f761c96391072446a34d36f8cda7a1a048b20fb309b1e6831e0c64",
-          "bundle.json": "317f36c6f3748ec296e243b74a68b170cf740160f13b1f62a798cf4377b39c6c",
-          "image.oci.tar": "98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf",
-          "install-probe.json": "5e4c18ffec18aff5583e88a758d598c82726a26721932074106541aec161bd62",
-          "source.tar": "b553b67dde4116c640252b02d07a28f6e75919117eafbb7592c7ce3ecf811bbd",
-          "SHA256SUMS": "4cb8f1c7a7439d3102be173bf469516ff8d3a8a615344b2777818ae791649f22"
+          "wuwaterm_telegram-0.13.0-py3-none-any.whl": "454a5ff4e0b7f71b4bbdcf83eef6a51c7ee84c9dffb2ebc449f57666af46d02c",
+          "wuwaterm_telegram-0.13.0.tar.gz": "4b58d43656280c65c7c9ecc56e32c020c99410ea8313a14670705d3798cf7624",
+          "bundle.json": "f2aa934770d4a111d8ded6d3a8c75e2c0aac3f32e5cd7a91257feb7cfcf32095",
+          "image.oci.tar": "634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618",
+          "install-probe.json": "905fbb6da255e0b542561575bfdf345fead8990a89f5dddaf00da61e1a556aac",
+          "source.tar": "77e8d7cb2eb77ae8017b4f5510a07aa29059eb7b161ebc36e98089e8d336d2b4",
+          "SHA256SUMS": "9c565dcf802fca253ae12ce991c42747b226a2c4fcf3c8290b20f1d6a16cb7f2"
         },
-        "note": "v0.12.0 (annotated tag c4af8f9f7ba1eab4063f469def22dd4886b17b24) moves core-lock.json to published Core 0.23.1 (wheel SHA-256 19d8665d6c512ee51191f3600e3fed47a9c5c20ea292d5f8a3f1979cfafd63fa, core_source_commit 8f320d5a9dc5102175bb268a2b454a4431e54d02, declared compatibility exact; the Linux cp311-abi3 native kernel wheel ba4d0bea6fc1b5a5af04957916c52f1d7221f446bd0d033144cdc9cf7bc2f267 comes from the same release) and raises the Core floor to >=0.23.1 (#80); takes the auto-translation direction from Core's _resolve_to_chinese instead of deciding it in the Telegram adapter (#79); and routes pull requests by layer and binds the Core pin once (#78). bundle.json records the core binding as exact, OCI index digest sha256:876d3966b71a5e7156192aadd334d2164b893553079b2c69db8b587e03c0976f and config sha256:8892917569869e0a85c76d09c207cd5fde253417956a7a9021462b5497914251, built by Telegram release run 49123386113. Changes since v0.11.0 (#78, #79, #80). Asset sizes: wuwaterm_telegram-0.12.0-py3-none-any.whl 176,756 bytes, wuwaterm_telegram-0.12.0.tar.gz 429,920 bytes, bundle.json 21,792 bytes, image.oci.tar 54,306,816 bytes, install-probe.json 15,993 bytes, source.tar 2,037,760 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.12.0 on 2026-12-13 (see adoption_note)."
+        "note": "v0.13.0 (annotated tag 8c44596755c7b2ba1f3219c4eb42781005a495fd) consolidates duplicate test behavior and shared fixtures (#81) and moves core-lock.json to published Core 0.24.0 (wheel SHA-256 5184586363b6ebf0906020284b5150fbc172726d5e6c925955f1f84e4744a6d8, core_source_commit f48597a0a96a96c578f169b853d1f7806d42bc6a, declared compatibility exact; the Linux cp311-abi3 native kernel wheel 0c88a5c6e564a8852eb8f7d6710b17f4147a1566057cc3493815350475f51db9 comes from the same release), raises the Core floor to >=0.24.0, and syncs deploy/env.example to both translation directions defaulting to disabled (the G4 policy since Core 0.24.0) with the one-step rollback switches commented (#82). bundle.json records the core binding as exact, OCI index digest sha256:f3356a77c431543108636856edb8bf6e6f96978b41723e4553a8542791e5ea7c and config sha256:71c4f005f3053d3c7f9b155ece6e38107b06fd34ece07675ae2c80a4f269dd70, built by Telegram release run 49162211674. Changes since v0.12.0 (#81, #82). Asset sizes: wuwaterm_telegram-0.13.0-py3-none-any.whl 176,758 bytes, wuwaterm_telegram-0.13.0.tar.gz 429,689 bytes, bundle.json 21,791 bytes, image.oci.tar 54,374,912 bytes, install-probe.json 15,992 bytes, source.tar 2,027,520 bytes, SHA256SUMS 526 bytes. The production VPS switched to v0.13.0 on 2026-12-13 (see adoption_note). Kept as history after v0.14.0; v0.13.0 and earlier remain published."
       }
     },
     {
