@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import sys
+import tarfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -37,6 +39,19 @@ def _installed(state: Path, version: str, **changes) -> Path:
     return _workbench(state / "web-versions" / version, version, **changes)
 
 
+def _tar(root: Path) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for entry in sorted(root.rglob("*")):
+            if entry.is_file():
+                archive.add(
+                    entry,
+                    arcname=entry.relative_to(root).as_posix(),
+                    recursive=False,
+                )
+    return buffer.getvalue()
+
+
 def _manifest(release_version: str = "0.19.0", **changes) -> bytes:
     workbench = {
         "archive": f"wuwaterm-web-workbench-v{release_version}.tar.gz",
@@ -59,14 +74,21 @@ def _manifest(release_version: str = "0.19.0", **changes) -> bytes:
     ).encode()
 
 
-def _release(version: str, **changes):
+def _release(version: str, *, archive: bytes | None = None, **changes) -> dict:
     tag = f"web-v{version}"
     base = f"https://github.com/My-Denia/WuwaTerm/releases/download/{tag}"
+    name = f"wuwaterm-web-workbench-v{version}.tar.gz"
+    if archive is not None:
+        changes = {
+            "size": len(archive),
+            "sha256": hashlib.sha256(archive).hexdigest(),
+            **changes,
+        }
     manifest = _manifest(version, **changes)
-    archive = f"wuwaterm-web-workbench-v{version}.tar.gz"
+    archive_sha = json.loads(manifest)["workbench"]["sha256"]
     sums = (
         f"{hashlib.sha256(manifest).hexdigest()}  web-release-manifest.json\n"
-        f"{'a' * 64}  {archive}\n"
+        f"{archive_sha}  {name}\n"
     ).encode()
     assets = [
         {
@@ -80,29 +102,39 @@ def _release(version: str, **changes):
             "browser_download_url": f"{base}/SHA256SUMS",
         },
         {
-            "name": archive,
-            "size": 100,
-            "browser_download_url": f"{base}/{archive}",
+            "name": name,
+            "size": json.loads(manifest)["workbench"]["size"],
+            "browser_download_url": f"{base}/{name}",
         },
     ]
-    documents = {
-        f"{base}/web-release-manifest.json": manifest,
-        f"{base}/SHA256SUMS": sums,
+    return {
+        "document": {
+            "tag_name": tag,
+            "draft": False,
+            "prerelease": False,
+            "assets": assets,
+        },
+        "documents": {
+            f"{base}/web-release-manifest.json": manifest,
+            f"{base}/SHA256SUMS": sums,
+        },
+        "archive_url": f"{base}/{name}",
+        "archive": archive,
     }
-    return (
-        {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets},
-        documents,
-        archive,
-    )
 
 
-def _fake_github(monkeypatch: pytest.MonkeyPatch, releases) -> None:
-    records = [release for release, _documents, _archive in releases]
+def _fake_github(
+    monkeypatch: pytest.MonkeyPatch,
+    releases: list[dict],
+    *,
+    redirect: str = "https://objects.githubusercontent.com/{name}",
+) -> None:
+    records = [release["document"] for release in releases]
     documents: dict[str, bytes] = {}
-    archives: set[str] = set()
-    for _release_document, docs, archive in releases:
-        documents.update(docs)
-        archives.add(archive)
+    archives: dict[str, bytes | None] = {}
+    for release in releases:
+        documents.update(release["documents"])
+        archives[release["archive_url"]] = release["archive"]
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -111,8 +143,16 @@ def _fake_github(monkeypatch: pytest.MonkeyPatch, releases) -> None:
             return httpx.Response(200, json=records if page == 1 else [])
         if url in documents:
             return httpx.Response(200, content=documents[url])
-        if any(url.endswith(f"/{archive}") for archive in archives):
-            return httpx.Response(500)  # a download in this test is a failure
+        if url in archives:
+            data = archives[url]
+            if data is None:
+                return httpx.Response(500)
+            name = url.rsplit("/", 1)[-1]
+            return httpx.Response(302, headers={"location": redirect.format(name=name)})
+        for archive_url, data in archives.items():
+            name = archive_url.rsplit("/", 1)[-1]
+            if data is not None and url == redirect.format(name=name):
+                return httpx.Response(200, content=data)
         return httpx.Response(404)
 
     def client() -> httpx.Client:
@@ -124,23 +164,20 @@ def _fake_github(monkeypatch: pytest.MonkeyPatch, releases) -> None:
 def test_manifest_carries_the_workbench_protocol() -> None:
     manifest = web.parse_release_manifest(_manifest(), expected_version="0.19.0")
     assert manifest.workbench.archive == "wuwaterm-web-workbench-v0.19.0.tar.gz"
-    assert manifest.workbench.format == "wuwaterm-workbench-v1"
-    web.check_workbench_protocol(manifest)
+    assert manifest.workbench.stamp.format == "wuwaterm-workbench-v1"
 
     for field, value in (
         ("format", "wuwaterm-workbench-v2"),
         ("api_version", "v2"),
         ("local_control_version", "local-v2"),
+        ("version", "0.18.0"),
     ):
         with pytest.raises(web.WorkbenchIncompatible):
-            web.check_workbench_protocol(
-                web.parse_release_manifest(_manifest(**{field: value}))
-            )
+            web.parse_release_manifest(_manifest(**{field: value}))
     for change in (
         {"archive": "other.tar.gz"},
         {"size": 0},
         {"sha256": "A" * 64},
-        {"version": "0.18.0"},
     ):
         with pytest.raises(web.WebComponentError):
             web.parse_release_manifest(_manifest(**change))
@@ -234,6 +271,49 @@ def test_check_picks_the_newest_compatible_release(
     assert result["current"] == "0.18.0"
 
 
+def test_update_follows_the_asset_redirect_and_selects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    builtin = _workbench(tmp_path / "builtin", "0.18.0")
+    candidate = _workbench(tmp_path / "candidate", "0.19.0")
+    _fake_github(monkeypatch, [_release("0.19.0", archive=_tar(candidate))])
+
+    result = web.update_workbench(web_dir=builtin, state_dir=state)
+    assert result["action"] == "installed"
+    assert web.read_selection_version(state) == "0.19.0"
+    assert (state / "web-versions" / "0.19.0" / "index.html").is_file()
+    # The next start serves the installed build.
+    assert (
+        web.resolve_workbench_dir(None, builtin, state_dir=state).source
+        == "installed"
+    )
+
+
+@pytest.mark.parametrize(
+    ("redirect", "message"),
+    [
+        ("https://evil.example/{name}", "only GitHub"),
+        ("http://github.com/{name}", "GitHub redirect"),
+    ],
+)
+def test_update_refuses_an_unsafe_redirect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    redirect: str,
+    message: str,
+) -> None:
+    builtin = _workbench(tmp_path / "builtin", "0.18.0")
+    archive = _tar(_workbench(tmp_path / "candidate", "0.19.0"))
+    _fake_github(
+        monkeypatch, [_release("0.19.0", archive=archive)], redirect=redirect
+    )
+    # Both a foreign host and a redirect the shared transport refuses reach
+    # the CLI as WebComponentError, never as a traceback from another type.
+    with pytest.raises(web.WebComponentError, match=message):
+        web.update_workbench(web_dir=builtin, state_dir=tmp_path / "state")
+
+
 def test_update_reuses_an_installed_version_without_downloading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,6 +330,21 @@ def test_update_reuses_an_installed_version_without_downloading(
     result = web.update_workbench(web_dir=builtin, state_dir=state)
     assert result["action"] == "selected"
     assert web.read_selection_version(state) == "0.20.0"
+
+
+def test_update_refuses_a_broken_install_before_downloading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    builtin = _workbench(tmp_path / "builtin", "0.18.0")
+    broken = state / "web-versions" / "0.20.0"
+    broken.mkdir(parents=True)
+    (broken / "leftover").write_text("x", encoding="utf-8")
+    # No archive is published: reaching the download would fail differently.
+    _fake_github(monkeypatch, [_release("0.20.0")])
+
+    with pytest.raises(web.WebComponentError, match="remove .* to reinstall"):
+        web.update_workbench(web_dir=builtin, state_dir=state)
 
 
 def test_rate_limit_is_an_explicit_failure(
@@ -279,7 +374,8 @@ def test_core_cli_parses_the_web_commands() -> None:
     status = parser.parse_args(["web", "status"])
     assert status.web_command == "status"
     assert status.func is core_cli._cmd_web
-    selected = parser.parse_args(["web", "select", "0.19.0"])
+    selected = parser.parse_args(["web", "select", "0.19.0", "--web-dir", "~/web"])
     assert selected.version == "0.19.0"
+    assert selected.web_dir == "~/web"
     updated = parser.parse_args(["web", "update", "--json"])
     assert updated.json is True

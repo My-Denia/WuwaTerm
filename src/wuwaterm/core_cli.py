@@ -957,14 +957,14 @@ def build_parser() -> argparse.ArgumentParser:
     web_status.set_defaults(func=_cmd_web)
 
     web_check = web_sub.add_parser(
-        "check", help="look for a newer compatible Web release"
+        "check", help="look for the newest compatible Web release"
     )
     web_check.add_argument("--web-dir", default=None, help=web_dir_help)
     web_check.add_argument("--json", action="store_true", help="emit JSON")
     web_check.set_defaults(func=_cmd_web)
 
     web_update = web_sub.add_parser(
-        "update", help="download, verify and select the nearest Web release"
+        "update", help="download, verify and select the newest compatible Web release"
     )
     web_update.add_argument("--web-dir", default=None, help=web_dir_help)
     web_update.add_argument("--json", action="store_true", help="emit JSON")
@@ -973,6 +973,7 @@ def build_parser() -> argparse.ArgumentParser:
     web_select = web_sub.add_parser(
         "select", help="use one already installed build on the next start"
     )
+    web_select.add_argument("--web-dir", default=None, help=web_dir_help)
     web_select.add_argument("version", help="an installed X.Y.Z version")
     web_select.set_defaults(func=_cmd_web)
 

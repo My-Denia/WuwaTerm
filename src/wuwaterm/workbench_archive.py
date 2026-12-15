@@ -5,13 +5,18 @@ it with ``python3 -I`` before it records a workbench archive, and the
 standalone Core imports it before it installs one. Keeping one implementation
 means the producer and the consumer accept exactly the same bytes.
 
+It is deliberately stdlib-only: as a script it has no parent package, so it
+must never import project code or adjust ``sys.path``. The protocol versions
+it validates are passed in by the caller (the Web release CLI as arguments,
+Core from its own constants).
+
 The archive is read forward once (``r|gz``), so it works on stdin as well as
 on a path. Every member is checked before it is classified: names must stay
 relative, unique after Windows case folding, and free of file/directory
 prefix conflicts; only regular, non-sparse files are accepted, within fixed
 count and size bounds. ``workbench.json`` is read at its own position,
-bounded, and must state the protocol this Core speaks. Optionally the same
-pass writes the files into a destination directory.
+bounded, and must state the expected protocol. Optionally the same pass
+writes the files into a destination directory.
 """
 
 from __future__ import annotations
@@ -19,18 +24,20 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import sys
 import tarfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, NoReturn
+from typing import IO, Any, BinaryIO, NoReturn
 
 WORKBENCH_FORMAT = "wuwaterm-workbench-v1"
 METADATA_NAME = "workbench.json"
 ENTRY_NAME = "index.html"
 WASM_NAME = "wasm/wuwaterm_text_kernel_wasm.wasm"
 REQUIRED_MEMBERS = (ENTRY_NAME, METADATA_NAME, WASM_NAME)
+STAMP_FIELDS = ("format", "version", "api_version", "local_control_version")
 
 MAX_MEMBERS = 4096
 MAX_UNPACKED_BYTES = 256 * 1024 * 1024
@@ -38,7 +45,7 @@ MAX_METADATA_BYTES = 64 * 1024
 CHUNK_BYTES = 64 * 1024
 WASM_MAGIC = b"\x00asm"
 
-_DRIVE = __import__("re").compile(r"[A-Za-z]:")
+_DRIVE = re.compile(r"[A-Za-z]:")
 _WINDOWS_RESERVED = frozenset('<>:"|?*')
 _WINDOWS_DEVICES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -83,29 +90,19 @@ def _check_segment(segment: str) -> None:
         _fail(f"device name in member path: {segment!r}")
 
 
-def _protocol_versions() -> tuple[str, str]:
-    """This Core's API and local-control versions.
-
-    Imported from the package when this file is a module. The Web release
-    script also runs it as a plain file with ``python3 -I``, where there is no
-    parent package, so the source directory is added explicitly and the same
-    constants module is read - one authority either way.
-    """
-    if __package__:
-        from .constants import API_VERSION, LOCAL_CONTROL_VERSION
-
-        return API_VERSION, LOCAL_CONTROL_VERSION
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from wuwaterm.constants import API_VERSION, LOCAL_CONTROL_VERSION
-
-    return API_VERSION, LOCAL_CONTROL_VERSION
-
-
 def parse_workbench_stamp(
-    raw: object, *, expected_version: str | None = None
+    raw: object,
+    *,
+    api_version: str,
+    local_control_version: str,
+    expected_version: str | None = None,
 ) -> WorkbenchStamp:
-    """Validate one decoded workbench.json document."""
-    api_version_expected, local_control_expected = _protocol_versions()
+    """Validate one workbench stamp document.
+
+    The same function validates the archive's ``workbench.json`` and the
+    ``workbench`` record of a release manifest, so the two can never drift.
+    The expected API and local-control versions are the caller's protocol.
+    """
     if not isinstance(raw, dict):
         _fail("workbench.json is not a JSON object")
     document_format = raw.get("format")
@@ -116,27 +113,29 @@ def parse_workbench_stamp(
         _fail(f"the workbench version is invalid: {version!r}")
     if expected_version is not None and version != expected_version:
         _fail(f"the workbench version is not {expected_version}: {version!r}")
-    api_version = raw.get("api_version")
-    if api_version != api_version_expected:
-        _fail(
-            f"the workbench API version is not {api_version_expected}: {api_version!r}"
-        )
-    local_control_version = raw.get("local_control_version")
-    if local_control_version != local_control_expected:
+    actual_api = raw.get("api_version")
+    if actual_api != api_version:
+        _fail(f"the workbench API version is not {api_version}: {actual_api!r}")
+    actual_local = raw.get("local_control_version")
+    if actual_local != local_control_version:
         _fail(
             "the workbench local control version is not "
-            f"{local_control_expected}: {local_control_version!r}"
+            f"{local_control_version}: {actual_local!r}"
         )
     return WorkbenchStamp(
         format=WORKBENCH_FORMAT,
         version=version,
-        api_version=api_version_expected,
-        local_control_version=local_control_expected,
+        api_version=api_version,
+        local_control_version=local_control_version,
     )
 
 
 def read_workbench_stamp(
-    root: str | Path, *, expected_version: str | None = None
+    root: str | Path,
+    *,
+    api_version: str,
+    local_control_version: str,
+    expected_version: str | None = None,
 ) -> WorkbenchStamp:
     """Read and validate ``<root>/workbench.json`` from an unpacked build."""
     path = Path(root) / METADATA_NAME
@@ -150,12 +149,15 @@ def read_workbench_stamp(
         raw = json.loads(data)
     except ValueError as exc:
         raise WorkbenchArchiveError(f"{METADATA_NAME} is not valid JSON") from exc
-    return parse_workbench_stamp(raw, expected_version=expected_version)
+    return parse_workbench_stamp(
+        raw,
+        api_version=api_version,
+        local_control_version=local_control_version,
+        expected_version=expected_version,
+    )
 
 
-def _write_member(
-    source: BinaryIO, target: Path, size: int, *, wasm: bool
-) -> None:
+def _write_member(source: IO[bytes], target: Path, size: int, *, wasm: bool) -> None:
     """Copy one member to ``target`` without ever overwriting a file."""
     target.parent.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -181,8 +183,10 @@ def _write_member(
 def inspect_workbench_archive(
     source: str | Path | BinaryIO,
     *,
-    extract_to: str | Path | None = None,
+    api_version: str,
+    local_control_version: str,
     expected_version: str | None = None,
+    extract_to: str | Path | None = None,
 ) -> WorkbenchStamp:
     """Validate one workbench tar.gz in a single forward pass.
 
@@ -190,9 +194,9 @@ def inspect_workbench_archive(
     every member under that directory (refusing to overwrite anything); the
     caller is responsible for discarding a partial directory when this raises.
     """
-    destination = Path(extract_to) if extract_to is not None else None
     destination_root: Path | None = None
-    if destination is not None:
+    if extract_to is not None:
+        destination = Path(extract_to)
         destination.mkdir(parents=True, exist_ok=True)
         destination_root = destination.resolve()
     close = False
@@ -287,6 +291,8 @@ def inspect_workbench_archive(
                     try:
                         stamp = parse_workbench_stamp(
                             json.loads(raw.decode("utf-8")),
+                            api_version=api_version,
+                            local_control_version=local_control_version,
                             expected_version=expected_version,
                         )
                     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -294,9 +300,7 @@ def inspect_workbench_archive(
                             f"{METADATA_NAME} is not valid JSON"
                         ) from exc
                     if target is not None:
-                        _write_member(
-                            io.BytesIO(raw), target, len(raw), wasm=False
-                        )
+                        _write_member(io.BytesIO(raw), target, len(raw), wasm=False)
                 elif target is not None:
                     _write_member(extracted, target, member.size, wasm=wasm)
                 elif wasm:
@@ -329,20 +333,24 @@ def main(argv: list[str] | None = None) -> int:
         description="Validate a Web workbench tar.gz from stdin.",
     )
     parser.add_argument(
+        "--api-version", required=True, help="the Core API version to require"
+    )
+    parser.add_argument(
+        "--local-control-version",
+        required=True,
+        help="the Core local-control version to require",
+    )
+    parser.add_argument(
         "--expected-version",
         default=None,
         help="the release version workbench.json must name",
-    )
-    parser.add_argument(
-        "--extract-to",
-        default=None,
-        help="also unpack the archive under this directory",
     )
     args = parser.parse_args(argv)
     try:
         stamp = inspect_workbench_archive(
             sys.stdin.buffer,
-            extract_to=args.extract_to,
+            api_version=args.api_version,
+            local_control_version=args.local_control_version,
             expected_version=args.expected_version,
         )
     except WorkbenchArchiveError as exc:

@@ -16,6 +16,7 @@ STAMP = {
     "api_version": "v1",
     "local_control_version": "local-v1",
 }
+PROTOCOL = {"api_version": "v1", "local_control_version": "local-v1"}
 
 
 def _archive_bytes(entries: list[tuple[str, bytes]]) -> bytes:
@@ -40,13 +41,13 @@ def _valid_entries() -> list[tuple[str, bytes]]:
 def test_inspects_and_unpacks_in_one_pass(tmp_path) -> None:
     data = _archive_bytes(_valid_entries())
     stamp = archive.inspect_workbench_archive(
-        io.BytesIO(data), expected_version="0.19.0"
+        io.BytesIO(data), expected_version="0.19.0", **PROTOCOL
     )
     assert stamp.version == "0.19.0"
 
     target = tmp_path / "out"
     archive.inspect_workbench_archive(
-        io.BytesIO(data), extract_to=target, expected_version="0.19.0"
+        io.BytesIO(data), extract_to=target, expected_version="0.19.0", **PROTOCOL
     )
     assert (target / "index.html").read_bytes() == b"<html></html>"
     assert (target / "wasm" / "wuwaterm_text_kernel_wasm.wasm").read_bytes().startswith(
@@ -54,7 +55,9 @@ def test_inspects_and_unpacks_in_one_pass(tmp_path) -> None:
     )
     # The same pass never overwrites an existing file.
     with pytest.raises(archive.WorkbenchArchiveError):
-        archive.inspect_workbench_archive(io.BytesIO(data), extract_to=target)
+        archive.inspect_workbench_archive(
+            io.BytesIO(data), extract_to=target, **PROTOCOL
+        )
 
 
 @pytest.mark.parametrize(
@@ -119,4 +122,6 @@ def test_inspects_and_unpacks_in_one_pass(tmp_path) -> None:
 )
 def test_refuses_unsafe_or_incomplete_archives(entries, message) -> None:
     with pytest.raises(archive.WorkbenchArchiveError, match=message):
-        archive.inspect_workbench_archive(io.BytesIO(_archive_bytes(entries)))
+        archive.inspect_workbench_archive(
+            io.BytesIO(_archive_bytes(entries)), **PROTOCOL
+        )

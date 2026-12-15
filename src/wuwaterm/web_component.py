@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -35,7 +36,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
 from .constants import API_VERSION, LOCAL_CONTROL_VERSION
@@ -48,9 +49,10 @@ from .local_data import (
 from .workbench_archive import (
     ENTRY_NAME,
     WASM_NAME,
-    WORKBENCH_FORMAT,
     WorkbenchArchiveError,
+    WorkbenchStamp,
     inspect_workbench_archive,
+    parse_workbench_stamp,
     read_workbench_stamp,
 )
 
@@ -93,7 +95,7 @@ WEB_TAG_RE = re.compile(
 # the total: a command reads at most MAX_RELEASE_PAGES listing pages, probes
 # at most MAX_RELEASE_PROBES releases, and downloads at most one archive per
 # probed release, each below MAX_ARCHIVE_BYTES.
-RELEASES_PER_PAGE = 30
+RELEASES_PER_PAGE = 100
 MAX_RELEASE_PAGES = 3
 MAX_RELEASE_PROBES = 8
 MAX_API_BYTES = 8 * 1024 * 1024
@@ -198,6 +200,18 @@ def clear_selection(state_dir: str | Path) -> bool:
     return existed
 
 
+def _read_stamp(
+    root: str | Path, *, expected_version: str | None = None
+) -> WorkbenchStamp:
+    """Read one build's stamp against this Core's protocol."""
+    return read_workbench_stamp(
+        root,
+        api_version=API_VERSION,
+        local_control_version=LOCAL_CONTROL_VERSION,
+        expected_version=expected_version,
+    )
+
+
 def installed_problem(
     root: str | Path, *, expected_version: str | None = None
 ) -> str | None:
@@ -213,7 +227,7 @@ def installed_problem(
     if not entry.is_file() or entry.is_symlink():
         return f"{ENTRY_NAME} is missing"
     try:
-        read_workbench_stamp(path, expected_version=expected_version)
+        _read_stamp(path, expected_version=expected_version)
     except WorkbenchArchiveError as exc:
         return str(exc)
     if not (path / WASM_NAME).is_file():
@@ -246,7 +260,7 @@ def installed_versions(state_dir: str | Path | None = None) -> list[dict[str, An
 
 def _builtin_version(builtin: str | Path) -> str | None:
     try:
-        return read_workbench_stamp(Path(builtin)).version
+        return _read_stamp(Path(builtin).expanduser()).version
     except WorkbenchArchiveError:
         return None
 
@@ -277,9 +291,9 @@ def resolve_workbench_dir(
     """
     builtin_path = Path(builtin)
     if explicit is not None:
-        path = Path(explicit)
+        path = Path(explicit).expanduser()
         try:
-            version = read_workbench_stamp(path).version
+            version = _read_stamp(path).version
         except WorkbenchArchiveError:
             version = None
         return WorkbenchResolution(path=path, version=version, source="--web-dir")
@@ -333,10 +347,7 @@ class WorkbenchRelease:
     archive: str
     size: int
     sha256: str
-    format: str
-    version: str
-    api_version: str
-    local_control_version: str
+    stamp: WorkbenchStamp
 
 
 @dataclass(frozen=True)
@@ -398,16 +409,17 @@ def parse_release_manifest(
     sha256 = workbench.get("sha256")
     if not isinstance(sha256, str) or SHA256_RE.fullmatch(sha256) is None:
         raise WebComponentError("the workbench archive digest is not a SHA-256")
-    fields: dict[str, str] = {}
-    for field in ("format", "version", "api_version", "local_control_version"):
-        value = workbench.get(field)
-        if not isinstance(value, str) or not value:
-            raise WebComponentError(f"the workbench {field} is missing")
-        fields[field] = value
-    if fields["version"] != version:
-        raise WebComponentError(
-            f"the workbench version is {fields['version']}, expected {version}"
+    try:
+        stamp = parse_workbench_stamp(
+            workbench,
+            api_version=API_VERSION,
+            local_control_version=LOCAL_CONTROL_VERSION,
+            expected_version=version,
         )
+    except WorkbenchArchiveError as exc:
+        # The manifest's workbench record is the cheap compatibility probe:
+        # a release for another protocol is skipped before its archive is read.
+        raise WorkbenchIncompatible(str(exc)) from exc
     assert isinstance(archive, str)
     return WebReleaseManifest(
         version=version,
@@ -416,37 +428,9 @@ def parse_release_manifest(
             archive=archive,
             size=size,
             sha256=sha256,
-            format=fields["format"],
-            version=fields["version"],
-            api_version=fields["api_version"],
-            local_control_version=fields["local_control_version"],
+            stamp=stamp,
         ),
     )
-
-
-def check_workbench_protocol(manifest: WebReleaseManifest) -> None:
-    """Refuse a release this Core cannot serve, before its archive is read.
-
-    The release manifest already carries the workbench stamp, so this is the
-    cheap probe: an incompatible release is skipped and the next one tried,
-    without downloading a whole archive.
-    """
-    workbench = manifest.workbench
-    if workbench.format != WORKBENCH_FORMAT:
-        raise WorkbenchIncompatible(
-            f"the Web workbench {manifest.version} has format "
-            f"{workbench.format!r}, not {WORKBENCH_FORMAT!r}"
-        )
-    if workbench.api_version != API_VERSION:
-        raise WorkbenchIncompatible(
-            f"the Web workbench {manifest.version} speaks API "
-            f"{workbench.api_version!r}, not {API_VERSION!r}"
-        )
-    if workbench.local_control_version != LOCAL_CONTROL_VERSION:
-        raise WorkbenchIncompatible(
-            f"the Web workbench {manifest.version} speaks local control "
-            f"{workbench.local_control_version!r}, not {LOCAL_CONTROL_VERSION!r}"
-        )
 
 
 def parse_sums(data: bytes) -> dict[str, str]:
@@ -483,6 +467,26 @@ def sha256_bytes(data: bytes) -> str:
 # --------------------------------------------------------------------------
 
 
+def _installed_target(state: Path, version: str) -> tuple[Path, str | None]:
+    """The version directory and why an existing one is unusable.
+
+    ``(target, None)`` means the target is absent or usable; the caller tells
+    those apart with ``target.exists()``. An existing but unusable directory
+    is never deleted or overwritten.
+    """
+    target = versions_dir(state) / version
+    if not (target.exists() or target.is_symlink()):
+        return target, None
+    return target, installed_problem(target, expected_version=version)
+
+
+def _unusable_install(version: str, target: Path, problem: str) -> WebComponentError:
+    return WebComponentError(
+        f"the installed Web workbench {version} is unusable ({problem}); "
+        f"remove {target} to reinstall it"
+    )
+
+
 def install_workbench(
     archive_path: str | Path,
     *,
@@ -492,10 +496,10 @@ def install_workbench(
     """Unpack one verified archive into its version directory, never in place.
 
     The archive is validated and unpacked in one forward pass into a sibling
-    staging directory, checked again, and only then renamed onto
-    ``web-versions/<version>``. An existing version directory is reused when
-    it is complete and refused - not deleted or overwritten - when it is not;
-    old versions are never removed.
+    staging directory, and only then renamed onto ``web-versions/<version>``.
+    An existing version directory is reused when it is complete and refused -
+    not deleted or overwritten - when it is not; old versions are never
+    removed.
     """
     parsed = parse_version(version)
     if parsed is None:
@@ -504,36 +508,24 @@ def install_workbench(
     state = _state_dir(state_dir)
     root = versions_dir(state)
     root.mkdir(parents=True, exist_ok=True)
-    target = root / normalized
+    target, problem = _installed_target(state, normalized)
     if target.exists() or target.is_symlink():
-        problem = installed_problem(target, expected_version=normalized)
         if problem is None:
             return target
-        raise WebComponentError(
-            f"the installed Web workbench {normalized} is unusable ({problem}); "
-            f"remove {target} to reinstall it"
-        )
+        raise _unusable_install(normalized, target, problem)
 
     staging = Path(tempfile.mkdtemp(prefix=f".{normalized}.", dir=root))
     try:
         try:
-            stamp = inspect_workbench_archive(
+            inspect_workbench_archive(
                 archive_path,
                 extract_to=staging,
                 expected_version=normalized,
+                api_version=API_VERSION,
+                local_control_version=LOCAL_CONTROL_VERSION,
             )
         except WorkbenchArchiveError as exc:
             raise WebComponentError(str(exc)) from exc
-        if stamp.version != normalized:
-            raise WebComponentError(
-                f"the Web archive names version {stamp.version}, "
-                f"expected {normalized}"
-            )
-        problem = installed_problem(staging, expected_version=normalized)
-        if problem is not None:
-            raise WebComponentError(
-                f"the unpacked Web workbench is incomplete: {problem}"
-            )
         try:
             os.replace(staging, target)
         except OSError as exc:
@@ -620,7 +612,11 @@ def _raise_for_github(response: Any) -> None:
 
 def _open_github(client: Any, url: str, *, headers: Mapping[str, str] | None = None) -> Any:
     """GET one GitHub URL, following only allowlisted HTTPS redirects."""
-    from .data_source import MAX_HTTP_REDIRECTS, validate_redirect_url
+    from .data_source import (
+        MAX_HTTP_REDIRECTS,
+        DataSourceError,
+        validate_redirect_url,
+    )
 
     current = _validate_github_url(url)
     for hop in range(MAX_HTTP_REDIRECTS + 1):
@@ -637,13 +633,51 @@ def _open_github(client: Any, url: str, *, headers: Mapping[str, str] | None = N
                 raise WebComponentError("a GitHub redirect has no Location header")
             if hop == MAX_HTTP_REDIRECTS:
                 raise WebComponentError("too many GitHub redirects")
-            current = _validate_github_url(
-                validate_redirect_url(current, location.strip())
-            )
+            try:
+                resolved = validate_redirect_url(current, location.strip())
+            except DataSourceError as exc:
+                # One error type reaches the CLI: a redirect refused by the
+                # shared transport is this command's failure, not a traceback.
+                raise WebComponentError(f"refusing a GitHub redirect: {exc}") from exc
+            current = _validate_github_url(resolved)
             continue
         _raise_for_github(response)
         return response
     raise WebComponentError("too many GitHub redirects")
+
+
+def _download(
+    client: Any,
+    url: str,
+    sink: BinaryIO,
+    *,
+    limit: int,
+    headers: Mapping[str, str] | None = None,
+) -> tuple[str, int]:
+    """Stream one GitHub response into ``sink`` under one size ceiling."""
+    response = _open_github(client, url, headers=headers)
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        declared = response.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            raise WebComponentError(f"the GitHub response is larger than {limit} bytes")
+        try:
+            for chunk in response.iter_bytes():
+                size += len(chunk)
+                if size > limit:
+                    raise WebComponentError(
+                        f"the GitHub response is larger than {limit} bytes"
+                    )
+                digest.update(chunk)
+                sink.write(chunk)
+        except WebComponentError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - transport errors vary
+            raise WebComponentError(f"the GitHub download failed: {exc}") from exc
+    finally:
+        response.close()
+    return digest.hexdigest(), size
 
 
 def _download_bytes(
@@ -653,57 +687,19 @@ def _download_bytes(
     limit: int,
     headers: Mapping[str, str] | None = None,
 ) -> bytes:
-    response = _open_github(client, url, headers=headers)
-    try:
-        declared = response.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > limit:
-            raise WebComponentError(f"the GitHub response is larger than {limit} bytes")
-        chunks = bytearray()
-        try:
-            for chunk in response.iter_bytes():
-                if len(chunks) + len(chunk) > limit:
-                    raise WebComponentError(
-                        f"the GitHub response is larger than {limit} bytes"
-                    )
-                chunks.extend(chunk)
-        except WebComponentError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - transport errors vary
-            raise WebComponentError(f"the GitHub download failed: {exc}") from exc
-        return bytes(chunks)
-    finally:
-        response.close()
+    buffer = io.BytesIO()
+    _download(client, url, buffer, limit=limit, headers=headers)
+    return buffer.getvalue()
 
 
-def _download_to_file(client: Any, url: str, target: Path, *, limit: int) -> tuple[str, int]:
-    response = _open_github(client, url)
-    digest = hashlib.sha256()
-    size = 0
-    try:
-        declared = response.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > limit:
-            raise WebComponentError(f"the GitHub asset is larger than {limit} bytes")
-        with open(target, "wb") as sink:
-            try:
-                for chunk in response.iter_bytes():
-                    size += len(chunk)
-                    if size > limit:
-                        raise WebComponentError(
-                            f"the GitHub asset is larger than {limit} bytes"
-                        )
-                    digest.update(chunk)
-                    sink.write(chunk)
-            except WebComponentError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - transport errors vary
-                raise WebComponentError(
-                    f"the GitHub download failed: {exc}"
-                ) from exc
-            sink.flush()
-            os.fsync(sink.fileno())
-    finally:
-        response.close()
-    return digest.hexdigest(), size
+def _download_to_file(
+    client: Any, url: str, target: Path, *, limit: int
+) -> tuple[str, int]:
+    with open(target, "wb") as sink:
+        result = _download(client, url, sink, limit=limit)
+        sink.flush()
+        os.fsync(sink.fileno())
+    return result
 
 
 def _api_json(client: Any, url: str) -> object:
@@ -804,10 +800,10 @@ def _probe_release(
     manifest_bytes = _download_bytes(
         client, urls[WEB_MANIFEST_NAME], limit=MAX_MANIFEST_BYTES
     )
-    sums_bytes = _download_bytes(client, urls[WEB_SUMS_NAME], limit=MAX_SUMS_BYTES)
+    # The manifest's own workbench record is the protocol probe: an
+    # incompatible release is skipped here, before SHA256SUMS or an archive.
     manifest = parse_release_manifest(manifest_bytes, expected_version=version)
-    # Protocol first: an incompatible release is skipped before its archive.
-    check_workbench_protocol(manifest)
+    sums_bytes = _download_bytes(client, urls[WEB_SUMS_NAME], limit=MAX_SUMS_BYTES)
     sums = parse_sums(sums_bytes)
     for name, payload in (
         (WEB_MANIFEST_NAME, manifest_bytes),
@@ -1004,15 +1000,19 @@ def update_workbench(
                 if probed is None:
                     incompatible.append(version)
                     continue
-                installed = versions_dir(state) / version
-                if installed_problem(installed, expected_version=version) is None:
-                    write_selection_version(state, version)
-                    return {
-                        "current": floor,
-                        "version": version,
-                        "action": "selected",
-                        "path": str(installed),
-                    }
+                target, problem = _installed_target(state, version)
+                if target.exists() or target.is_symlink():
+                    if problem is None:
+                        write_selection_version(state, version)
+                        return {
+                            "current": floor,
+                            "version": version,
+                            "action": "selected",
+                            "path": str(target),
+                        }
+                    # A broken install is refused before any download: the
+                    # archive would only be refused again at install time.
+                    raise _unusable_install(version, target, problem)
                 archive = _fetch_archive(client, probed, state=state)
                 try:
                     target = install_workbench(

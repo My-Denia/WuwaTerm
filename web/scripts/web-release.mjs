@@ -45,7 +45,6 @@ const POSITIVE = /^[1-9]\d*$/u;
 // The local workbench's build stamp. The values are the single published Core
 // local-control protocol; a second protocol widens them here and in
 // src/wuwaterm/core_cli.py together, never silently in one artifact.
-const WORKBENCH_FORMAT = 'wuwaterm-workbench-v1';
 const WORKBENCH_API_VERSION = 'v1';
 const WORKBENCH_LOCAL_CONTROL_VERSION = 'local-v1';
 // The archive reader is shared with Core: the same file validates a workbench
@@ -86,7 +85,10 @@ function inspectWorkbench(bytes, version) {
   // is reported; -I isolates the interpreter from the caller's environment.
   // The reader is a file in this repository, not inline source, so a failure
   // message can never be mistaken for the archive's own complaint.
-  const result = spawnSync('python3', ['-I', WORKBENCH_ARCHIVE, '--expected-version', version], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
+  const result = spawnSync('python3', ['-I', WORKBENCH_ARCHIVE,
+    '--api-version', WORKBENCH_API_VERSION,
+    '--local-control-version', WORKBENCH_LOCAL_CONTROL_VERSION,
+    '--expected-version', version], { input: bytes, maxBuffer: 8 * 1024 * 1024 });
   if (result.error && result.status === null && result.signal === null) throw result.error;
   if (result.status !== 0) {
     const stderr = result.stderr?.toString('utf8').trim();
@@ -94,15 +96,6 @@ function inspectWorkbench(bytes, version) {
   }
   if (result.error) throw result.error;
   return JSON.parse(result.stdout.toString('utf8'));
-}
-
-function checkWorkbench(document, version, label) {
-  check(document?.format === WORKBENCH_FORMAT, `${label}: the workbench format is not ${WORKBENCH_FORMAT}`);
-  check(document?.version === version, `${label}: the workbench version is not the release version`);
-  check(document?.api_version === WORKBENCH_API_VERSION,
-    `${label}: the workbench API version is not ${WORKBENCH_API_VERSION}`);
-  check(document?.local_control_version === WORKBENCH_LOCAL_CONTROL_VERSION,
-    `${label}: the workbench local control version is not ${WORKBENCH_LOCAL_CONTROL_VERSION}`);
 }
 
 // Recursively list the regular files of the Web CI workbench artifact. Any
@@ -181,7 +174,6 @@ export function assemble({ staging, workbench, output, releaseTag, prefix, sourc
   packWorkbench(workbench, join(output, workbenchName));
   const workbenchBytes = read(join(output, workbenchName));
   const stamp = inspectWorkbench(workbenchBytes, version);
-  checkWorkbench(stamp, version, 'the Web CI workbench artifact');
   for (const asset of [...root.assets, ...prefixed.assets]) writeFileSync(join(output, asset.name), asset.bytes);
 
   const rootManifest = JSON.parse(read(join(output, 'manifest-root.json')));
@@ -273,7 +265,6 @@ export function verify({ release, releaseTag, repo }) {
   const workbenchBytes = bytes.get(document.workbench.archive);
   check(workbenchBytes.length === document.workbench.size, 'the workbench archive size differs');
   const stamp = inspectWorkbench(workbenchBytes, version);
-  checkWorkbench(stamp, version, 'the workbench archive');
   for (const field of ['format', 'version', 'api_version', 'local_control_version']) {
     check(document.workbench[field] === stamp[field],
       `the workbench ${field} differs from workbench.json`);
