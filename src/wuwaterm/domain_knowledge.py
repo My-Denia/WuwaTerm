@@ -958,34 +958,15 @@ def _is_isolated_single_token_partial_mismatch(
     return not (phrase_words & unmatched_content)
 
 
-def exploration_tool_surface_requires_domain_context(surface: str) -> bool:
-    """Return True when an exploration-tool surface is too generic to admit bare.
-
-    Exploration tools are admitted from official same-key ``ExploreTools_<n>_Name``
-    pairs only. Their single-word English names (``Memo``, ``Camera``) and
-    two-character Chinese names (``感知``, ``图鉴``) collide with ordinary words
-    outside the game, so either surface shape needs explicit game context (or a
-    graph anchor) before the soft candidate may surface. Multi-word English
-    phrases and longer Chinese names stay plain exact surfaces.
-    """
-    stripped = surface.strip()
-    if not stripped:
-        return False
-    if is_single_latin_word(stripped):
-        return True
-    return bool(_CJK_ONLY_RE.fullmatch(stripped)) and len(normalize_text(stripped)) <= 2
-
-
 def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
+    # Exploration-tool evidence is a late, soft supplement: in either language
+    # it needs independent game evidence (a domain marker, a locked/reference
+    # surface, or a non-tool exact hit) and never supplies that evidence for
+    # itself or for other candidates.
     return (
         candidate.requires_domain_context
         or is_homograph_risk_surface(candidate.source_surface)
-        or (
-            candidate.entity_type == "exploration_tool"
-            and exploration_tool_surface_requires_domain_context(
-                candidate.source_surface
-            )
-        )
+        or candidate.entity_type == "exploration_tool"
     )
 
 
@@ -1305,21 +1286,42 @@ def evaluate_knowledge_admission(
 
     selected: list[DomainKnowledgeCandidate] = []
     seen_entities: set[str] = set()
-    seen_pairs: set[tuple[str, str]] = set()
+    seen_tool_surfaces: dict[str, set[str]] = {}
+    seen_pairs: set[tuple[str, ...]] = set()
     dominated_exact_spans: list[tuple[int, int]] = []
+    selected_spans: list[tuple[int, int]] = []
     used_scalars = 0
     rejected_homograph = False
     rejected_non_homograph_exact = False
 
-    for candidate in sorted(category_candidates, key=_candidate_sort_key):
+    # Non-tool candidates keep their existing relative order and budget
+    # priority; exploration tools are evaluated only with what remains, so
+    # they can never displace or re-order established evidence. Among tools
+    # the longer matched surface goes first, so a name nested inside a
+    # longer tool name is covered by it before it is considered.
+    ordered_candidates = sorted(
+        category_candidates,
+        key=lambda item: (
+            item.entity_type == "exploration_tool",
+            -len(normalize_text(item.source_surface))
+            if item.entity_type == "exploration_tool"
+            else 0,
+            _candidate_sort_key(item),
+        ),
+    )
+    for candidate in ordered_candidates:
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
-        if candidate.entity_id in seen_entities:
+        is_tool = candidate.entity_type == "exploration_tool"
+        surface_norm = normalize_text(candidate.source_surface)
+        if candidate.entity_id in seen_entities and not (
+            is_tool
+            and surface_norm not in seen_tool_surfaces.get(candidate.entity_id, set())
+        ):
             continue
 
         is_exact_tier = candidate.evidence_tier in ("exact_surface", "exact_alias")
         is_plain_exact = is_exact_tier and not candidate_needs_domain_context(candidate)
-        surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
         en_norm = normalize_text(candidate.en)
         if any(n and n in blocked_norm for n in (surface_norm, zh_norm, en_norm)):
@@ -1368,7 +1370,21 @@ def evaluate_knowledge_admission(
         ):
             continue
 
-        pair_key = (zh_norm, en_norm)
+        # A short tool name appearing only inside a longer selected name
+        # (Camera inside Freeze Frame Camera) is nested coverage, not a
+        # mention; an additional uncovered mention is required to admit it.
+        if (
+            is_tool
+            and uncovered_spans
+            and selected_spans
+            and all(_is_span_covered(span, selected_spans) for span in uncovered_spans)
+        ):
+            continue
+
+        # The public query path keeps both directions of one tool; the
+        # translation prompt path pre-selects the source side (see
+        # prepare_prompt_domain_knowledge_candidates) before admission.
+        pair_key = (zh_norm, en_norm, surface_norm) if is_tool else (zh_norm, en_norm)
         if pair_key in seen_pairs:
             continue
 
@@ -1380,7 +1396,10 @@ def evaluate_knowledge_admission(
         candidate, full_cost = fitted
         selected.append(candidate)
         seen_entities.add(candidate.entity_id)
+        if is_tool:
+            seen_tool_surfaces.setdefault(candidate.entity_id, set()).add(surface_norm)
         seen_pairs.add(pair_key)
+        selected_spans.extend(uncovered_spans)
         if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
             dominated_exact_spans.extend(uncovered_spans)
         used_scalars += full_cost
@@ -1397,6 +1416,28 @@ def evaluate_knowledge_admission(
     return KnowledgeAdmissionResult(candidates=(), abstained=True, decision_reason=reason)
 
 
+def _tool_candidate_is_opposite_source_side(
+    candidate: DomainKnowledgeCandidate, *, source_to_chinese: bool
+) -> bool:
+    """Return True when a tool candidate was matched on the non-source side.
+
+    Mixed text can hit both canonical names of one exploration tool. The
+    translation prompt keeps only the source side: English when translating
+    into Chinese, Chinese when translating into English. Surfaces matching
+    both or neither canonical name (aliases, hand-built candidates) are kept.
+    """
+    if candidate.entity_type != "exploration_tool":
+        return False
+    surface_norm = normalize_text(candidate.source_surface)
+    zh_norm = normalize_text(candidate.zh)
+    en_norm = normalize_text(candidate.en)
+    is_zh_surface = bool(surface_norm) and surface_norm == zh_norm
+    is_en_surface = bool(surface_norm) and surface_norm == en_norm
+    if is_zh_surface == is_en_surface:
+        return False
+    return is_zh_surface if source_to_chinese else is_en_surface
+
+
 def prepare_prompt_domain_knowledge_candidates(
     text: str,
     candidates: Iterable[object],
@@ -1405,6 +1446,7 @@ def prepare_prompt_domain_knowledge_candidates(
     reference_surfaces: Collection[str] = (),
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
+    source_to_chinese: bool | None = None,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Secondary render-time gate enforcing ``lock_eligible is False``, lock isolation, and caps.
 
@@ -1418,6 +1460,14 @@ def prepare_prompt_domain_knowledge_candidates(
         for item in candidates
         if isinstance(item, DomainKnowledgeCandidate) and item.lock_eligible is False
     ]
+    if source_to_chinese is not None:
+        valid = [
+            item
+            for item in valid
+            if not _tool_candidate_is_opposite_source_side(
+                item, source_to_chinese=source_to_chinese
+            )
+        ]
     if not valid or max_candidates <= 0 or max_scalars <= 0:
         return ()
 
@@ -1444,7 +1494,16 @@ def prepare_prompt_domain_knowledge_candidates(
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
     used_scalars = 0
-    for candidate in sorted(valid, key=_candidate_sort_key):
+    for candidate in sorted(
+        valid,
+        key=lambda item: (
+            item.entity_type == "exploration_tool",
+            -len(normalize_text(item.source_surface))
+            if item.entity_type == "exploration_tool"
+            else 0,
+            _candidate_sort_key(item),
+        ),
+    ):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:

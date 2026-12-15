@@ -2178,6 +2178,7 @@ def _render_domain_knowledge_block(
         candidates,
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
+        source_to_chinese=to_chinese,
     )
     return _format_selected_domain_knowledge_block(
         selected,
@@ -2802,6 +2803,7 @@ def build_translation_prompt(
             merged_kb,
             locked_surfaces=locked_source_surfaces,
             reference_surfaces=official_surfaces,
+            source_to_chinese=plan.to_chinese,
         )
         if merged_kb
         else ()

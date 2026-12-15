@@ -8,11 +8,16 @@ does not distribute generated game data or generated SQLite databases.
 - The companion knowledge builder now also imports official same-key
   `ExploreTools_<n>_Name` bilingual names from the already-loaded TextMaps as
   soft `exploration_tool` evidence in `knowledge.db` only (never `terms.db`,
-  never hard locks). Pairs are admitted only when both sides are present and
-  clean, the normalized pair is new, and neither side conflicts with a
-  different counterpart in the existing KB or `terms.db`; generic surfaces
-  (single-word English, two-character Chinese) require explicit game context
-  at admission. `KB_BUILDER_VERSION` moves to `3`, so an existing
+  never hard locks). Tool pairs are a late supplement: original entities,
+  aliases, and derived stems are fixed first, and a pair is admitted only
+  into surfaces none of them (or the terms.db Chinese surfaces) occupy,
+  only from the real Arikatsu source with a terms.db supplied, and only as
+  a complete clean pair with no tool-internal bidirectional mismatch.
+  Tools reuse only the canonical exact index (no short-ngram/FTS rows, no
+  graph edges), require independent game evidence in either language
+  without supplying it themselves, yield leftover candidate/scalar budget
+  to established evidence, and on the translation prompt path keep only the
+  source-side surface. `KB_BUILDER_VERSION` moves to `3`, so an existing
   `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
   is unchanged.
 - Records the published Core `v0.30.0` release and moves the Core product

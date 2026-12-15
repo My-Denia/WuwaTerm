@@ -754,6 +754,7 @@ class SentenceTranslator:
             reference_surfaces=reference_surfaces,
             anchor_surfaces=anchor_surfaces,
             use_graph=True,
+            source_to_chinese=to_chinese,
         )
         if not retrieved.candidates:
             return DomainKnowledgeCandidatesResult()
@@ -762,6 +763,7 @@ class SentenceTranslator:
             retrieved.candidates,
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
+            source_to_chinese=to_chinese,
         )
         if not selected:
             return DomainKnowledgeCandidatesResult()

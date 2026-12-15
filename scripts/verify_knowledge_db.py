@@ -21,7 +21,6 @@ from wuwaterm.domain_knowledge import TRUST_TIERS  # noqa: E402
 from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     derive_cjk_leading_stem_ngrams,
-    read_terms_db_pairs,
     read_terms_db_source_commit,
     read_terms_db_surfaces,
     validate_source_commit,
@@ -212,6 +211,10 @@ def _expected_index_entries(
 
     for row in conn.execute("SELECT entity_id, entity_type, zh, en FROM kb_entities"):
         eid = str(row["entity_id"])
+        if str(row["entity_type"]) == "exploration_tool":
+            # Tools reuse only the canonical exact index: no short-ngram or
+            # FTS rows, no stem triples, and their surfaces never block a stem.
+            continue
         zh = str(row["zh"])
         en = str(row["en"])
         entity_triples.append((eid, str(row["entity_type"]), zh))
@@ -377,33 +380,58 @@ def _index_queryability_errors(
 def _exploration_tool_errors(
     conn: sqlite3.Connection,
     *,
-    terms_pairs: frozenset[tuple[str, str]] | None = None,
+    terms_surfaces: frozenset[str] | None = None,
 ) -> list[str]:
-    """Check exploration-tool provenance shape and dictionary-pair conflicts.
+    """Check exploration-tool provenance and conflicts with existing evidence.
 
-    These entities are soft KB evidence only: the id must be the numeric
-    exploration-tool id, the source must be the bilingual MultiText file the
-    same-key pair came from, no two rows may carry the same normalized pair,
-    and (when terms pairs are available) no row may repeat a dictionary pair
-    or a single-sided dictionary counterpart.
+    Tools are a late supplement over surfaces already occupied by original
+    entities, aliases, derived stems, and (when supplied) the terms.db
+    Chinese surfaces. The id must be the canonical numeric tool id and be
+    reconstructable from it, the source must be the bilingual MultiText file
+    the same-key pair came from, the build profile must be the real Arikatsu
+    source, tool pairs must not repeat or mismatch bidirectionally, and no
+    tool surface may occupy a surface existing evidence already owns.
     """
     errors: list[str] = []
-    term_zh_to_en: dict[str, set[str]] = {}
-    term_en_to_zh: dict[str, set[str]] = {}
-    if terms_pairs:
-        for zh_norm, en_norm in terms_pairs:
-            term_zh_to_en.setdefault(zh_norm, set()).add(en_norm)
-            term_en_to_zh.setdefault(en_norm, set()).add(zh_norm)
-    seen_pairs: dict[tuple[str, str], str] = {}
-    for row in conn.execute(
+    rows = conn.execute(
         "SELECT entity_id, source_file, source_id, zh, en FROM kb_entities "
         "WHERE entity_type = 'exploration_tool' ORDER BY entity_id"
+    ).fetchall()
+    if not rows:
+        return errors
+    profile_row = conn.execute(
+        "SELECT value FROM kb_metadata WHERE key = 'source_profile'"
+    ).fetchone()
+    if profile_row is None or str(profile_row["value"]) != "arikatsu":
+        errors.append("exploration_tool rows require source_profile 'arikatsu'")
+
+    occupied: set[str] = set(terms_surfaces or frozenset())
+    for row in conn.execute(
+        "SELECT zh, en FROM kb_entities WHERE entity_type != 'exploration_tool'"
     ):
+        for value in (row["zh"], row["en"]):
+            if norm := normalize_text(str(value)):
+                occupied.add(norm)
+    for row in conn.execute("SELECT alias_norm FROM kb_aliases"):
+        if norm := normalize_text(str(row["alias_norm"])):
+            occupied.add(norm)
+    for row in conn.execute("SELECT ngram FROM kb_short_ngrams"):
+        if norm := normalize_text(str(row["ngram"])):
+            occupied.add(norm)
+
+    pairs: dict[tuple[str, str], str] = {}
+    zh_to_en: dict[str, set[str]] = {}
+    en_to_zh: dict[str, set[str]] = {}
+    for row in rows:
         entity_id = str(row["entity_id"])
         source_id = str(row["source_id"])
-        if entity_id != f"exploration_tool:{source_id}" or not source_id.isdigit():
+        if (
+            entity_id != f"exploration_tool:{source_id}"
+            or not source_id.isdigit()
+            or str(int(source_id)) != source_id
+        ):
             errors.append(
-                f"exploration_tool {entity_id!r} source_id is not its numeric id"
+                f"exploration_tool {entity_id!r} source_id is not its canonical numeric id"
             )
         if str(row["source_file"]) != ARIKATSU_MULTITEXT_SOURCE_FILE:
             errors.append(
@@ -411,25 +439,24 @@ def _exploration_tool_errors(
                 f"{ARIKATSU_MULTITEXT_SOURCE_FILE!r}"
             )
         pair = (normalize_text(str(row["zh"])), normalize_text(str(row["en"])))
-        if pair in seen_pairs:
+        if pair in pairs:
             errors.append(
-                f"exploration_tool pair {pair!r} repeats on {seen_pairs[pair]!r} "
+                f"exploration_tool pair {pair!r} repeats on {pairs[pair]!r} "
                 f"and {entity_id!r}"
             )
         else:
-            seen_pairs[pair] = entity_id
-        if terms_pairs:
-            zh_norm, en_norm = pair
-            if pair in terms_pairs:
-                errors.append(
-                    f"exploration_tool {entity_id!r} repeats a terms.db pair"
-                )
-            elif (zh_norm in term_zh_to_en and en_norm not in term_zh_to_en[zh_norm]) or (
-                en_norm in term_en_to_zh and zh_norm not in term_en_to_zh[en_norm]
-            ):
-                errors.append(
-                    f"exploration_tool {entity_id!r} conflicts with a terms.db surface"
-                )
+            pairs[pair] = entity_id
+        zh_to_en.setdefault(pair[0], set()).add(pair[1])
+        en_to_zh.setdefault(pair[1], set()).add(pair[0])
+        if pair[0] in occupied or pair[1] in occupied:
+            errors.append(
+                f"exploration_tool {entity_id!r} occupies a surface existing evidence owns"
+            )
+    for (zh_norm, en_norm), entity_id in sorted(pairs.items()):
+        if len(zh_to_en[zh_norm]) > 1 or len(en_to_zh[en_norm]) > 1:
+            errors.append(
+                f"exploration_tool {entity_id!r} pair mismatches another tool pair"
+            )
     return errors
 
 
@@ -471,7 +498,6 @@ def verify_knowledge_database(
     resolved_expected = expected_terms_db_revision
     resolved_source_commit: str | None = None
     terms_surfaces: frozenset[str] | None = None
-    terms_pairs: frozenset[tuple[str, str]] | None = None
     if expected_source_commit is not None:
         try:
             resolved_source_commit = validate_source_commit(
@@ -492,7 +518,6 @@ def verify_knowledge_database(
         try:
             terms_source_commit = read_terms_db_source_commit(terms_db_path)
             terms_surfaces = read_terms_db_surfaces(terms_db_path)
-            terms_pairs = read_terms_db_pairs(terms_db_path)
         except KnowledgeBuildError as exc:
             raise VerificationError(str(exc)) from exc
         if (
@@ -566,7 +591,7 @@ def verify_knowledge_database(
             )
         )
         if not is_legacy_builder:
-            errors.extend(_exploration_tool_errors(conn, terms_pairs=terms_pairs))
+            errors.extend(_exploration_tool_errors(conn, terms_surfaces=terms_surfaces))
 
     if errors:
         raise VerificationError("; ".join(errors))
