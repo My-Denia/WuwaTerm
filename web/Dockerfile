@@ -1,6 +1,6 @@
 FROM node:24.22.1-bookworm-slim AS build
 WORKDIR /app
-RUN npm install --global --no-audit --no-fund npm@11.6.2
+RUN npm install --global --no-audit --no-fund npm@11.21.3
 COPY package.json package-lock.json .npmrc ./
 COPY vendor ./vendor
 RUN npm ci --no-audit --no-fund
