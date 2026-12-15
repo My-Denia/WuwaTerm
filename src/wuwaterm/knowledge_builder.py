@@ -14,13 +14,14 @@ import re
 import sqlite3
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
 from .constants import SourceProfile, get_source_profile
 from .data_source import SourceProvenance, inspect_data_source
@@ -511,6 +512,7 @@ def extract_knowledge_records(
     *,
     curated_aliases: Iterable[CuratedAliasEntry] | None = None,
     stats_out: dict[str, int] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[
     list[EntitySpec],
     list[AliasSpec],
@@ -524,6 +526,7 @@ def extract_knowledge_records(
         raise KnowledgeBuildError(f"missing BinData directory: {bin_root}")
 
     zh_raw_map, en_raw_map = _load_raw_textmaps(root)
+    observe_cancellation(check_cancelled)
 
     entities: dict[str, EntitySpec] = {}
     aliases: list[AliasSpec] = []
@@ -588,7 +591,11 @@ def extract_knowledge_records(
         trust_tier_for: Any = None,
     ) -> Iterator[tuple[str, str, dict[str, Any], tuple[str, str]]]:
         source_file = f"BinData/{spec.rel_path}"
-        for sid, row in _iter_valid_rows(bin_root / spec.rel_path, spec.id_field):
+        for row_index, (sid, row) in enumerate(
+            _iter_valid_rows(bin_root / spec.rel_path, spec.id_field), 1
+        ):
+            if row_index % CANCEL_CHECK_BATCH == 0:
+                observe_cancellation(check_cancelled)
             entity_id = f"{spec.entity_type}:{sid}"
             name_key = (row.get(spec.name_field) if spec.name_field else None) or (
                 spec.name_fallback_fmt.format(sid=sid) if spec.name_fallback_fmt else None
@@ -781,6 +788,7 @@ def extract_knowledge_records(
                     )
                 )
 
+    observe_cancellation(check_cancelled)
     seen_context_keys: set[str] = set()
     for src_entity_id, source_file, text_key, zh_raw, en_raw in anchor_sources:
         seen_context_keys.add(text_key)
@@ -929,6 +937,7 @@ def create_knowledge_database(
     source_provenance: SourceProvenance,
     skipped_curated_aliases: int = 0,
     terms_db_path: str | Path | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
 
@@ -938,6 +947,7 @@ def create_knowledge_database(
     """
     if not terms_db_revision or not terms_db_revision.strip():
         raise KnowledgeBuildError("terms_db_revision is required")
+    observe_cancellation(check_cancelled)
 
     entity_by_id: dict[str, EntitySpec] = {}
     for spec in sorted(entities, key=lambda item: item.entity_id):
@@ -1006,6 +1016,7 @@ def create_knowledge_database(
                 """,
                 entity_rows,
             )
+            observe_cancellation(check_cancelled)
 
             alias_rows: list[tuple[str, str, str, str, str, str, int]] = []
             seen_aliases: set[tuple[str, str, str, str]] = set()
@@ -1129,7 +1140,9 @@ def create_knowledge_database(
                 raise KnowledgeBuildError(f"integrity check failed: {integrity!r}")
 
             conn.commit()
+            observe_cancellation(check_cancelled)
             conn.execute("VACUUM")
+            observe_cancellation(check_cancelled)
             curated_alias_rows = sum(
                 1 for row in alias_rows if row[5] == "community_curated"
             )
@@ -1259,8 +1272,10 @@ def build_knowledge_database(
     profile_name: str | None = None,
     source_provenance: SourceProvenance | None = None,
     source_commit: str | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Build ``knowledge.db`` atomically from a WutheringData directory."""
+    observe_cancellation(check_cancelled)
     _assert_distinct_terms_and_kb_paths(db_path, terms_db_path)
     root = Path(data_dir)
     terms_source_commit: str | None = None
@@ -1297,7 +1312,7 @@ def build_knowledge_database(
             )
     extract_stats: dict[str, int] = {}
     entities, aliases, contexts, relations = extract_knowledge_records(
-        root, stats_out=extract_stats
+        root, stats_out=extract_stats, check_cancelled=check_cancelled
     )
     return create_knowledge_database(
         db_path,
@@ -1309,6 +1324,7 @@ def build_knowledge_database(
         source_provenance=provenance,
         skipped_curated_aliases=extract_stats.get("skipped_curated_aliases", 0),
         terms_db_path=terms_db_path,
+        check_cancelled=check_cancelled,
     )
 
 
@@ -1321,6 +1337,7 @@ def build_knowledge_database_atomic(
     profile_name: str | None = None,
     source_provenance: SourceProvenance | None = None,
     source_commit: str | None = None,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Atomic compatibility alias for :func:`build_knowledge_database`."""
     return build_knowledge_database(
@@ -1331,4 +1348,5 @@ def build_knowledge_database_atomic(
         profile_name=profile_name,
         source_provenance=source_provenance,
         source_commit=source_commit,
+        check_cancelled=check_cancelled,
     )
