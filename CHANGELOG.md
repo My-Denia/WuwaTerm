@@ -5,13 +5,33 @@ does not distribute generated game data or generated SQLite databases.
 
 ## 0.30.0 - 2026-12-15
 
+- `wuwaterm-core workbench`, also what a bare `wuwaterm-core` starts, serves
+  the static Web workbench at `/` and the `/v1` API from one loopback managed
+  runtime. A single-use launch link sets a same-origin HttpOnly session
+  cookie; that browser session may read the data status and update, cancel or
+  configure the model, while shutdown, path import, cleanup lists and
+  download sources stay on the managed bearer contract. The default port
+  falls back to a free one when taken and an explicit port fails instead,
+  the data directory defaults to the user's data directory, and a missing
+  browser does not stop the server.
+- The standalone `wuwaterm-core` archives carry the static Web workbench
+  (Web `0.18.0`) under `wuwaterm-core/web/`, built once from the release
+  source and consumed by both platform jobs. The archive packer and verifier
+  refuse a Web tree without the page, the WASM kernel or a `workbench.json`
+  stamp that disagrees with `core-manifest.json`, and the unpacked-bundle
+  smoke starts the default workbench with no `--web-dir` and checks the page,
+  the WASM kernel and `/v1/local/data/status`.
 - The standalone Core can install, verify and select static Web workbench
-  builds from the repository's `web-v*` release line (`wuwaterm-core web
-  status|check|update|select|restore`). A start stays offline, validates the
-  selected build's protocol and files, falls back to the built-in build, and
-  prints which version and source it serves. Installed versions live beside
-  `core-data`, old versions are kept, and a running workbench is never changed
-  in place.
+  builds from the repository's `web-v*` release line. `wuwaterm-core web
+  update` is the entry point for the first update from the built-in build:
+  it downloads, verifies and selects the newest compatible release under the
+  user's data directory beside `core-data`. `wuwaterm-core web check` only
+  reports the candidate, `web status` lists the built-in, selected and
+  installed builds, `web select <version>` switches to an installed one and
+  `web restore` returns to the built-in build. A start stays offline,
+  validates the selected build's protocol and files, falls back to the
+  built-in build, and prints which version and source it serves. Old
+  versions are kept, and a running workbench is never changed in place.
 - Managed data updates report a locatable download failure instead of only
   `DataSourceError: local data operation failed`: the local control surface
   renders a fixed reason (timeout, connection failure, interrupted transfer,
@@ -25,52 +45,53 @@ does not distribute generated game data or generated SQLite databases.
   an existing `web-v*` tag without rebuilding, as an explicitly non-latest
   GitHub release with per-variant checksums and a release manifest. The Web
   source now lives in `web/`; `My-Denia/WuwaTerm-Web` keeps the 0.17.0-era
-  links and emergency releases, and the installer, the Sites deployment and
-  `contracts/web-ref.txt` stay on released Web.
+  links and emergency releases.
 - Prepares Web `0.18.0` in `web/package.json` and the package-lock top-level
   and root versions, and retires the workspace's two-workflow release CLI in
   favor of `web/scripts/web-release.mjs`. Web `0.18.0` is published as
-  `web-v0.18.0`; the installer, the Sites deployment and
-  `contracts/web-ref.txt` stay on the recorded Web `v0.17.0` until the
-  follow-up product snapshot.
-- Records Core `v0.29.1` and its verified release assets in the product
-  snapshot. Production remains on `v0.29.0`.
-- Records the published Core `v0.29.0` release with its ten assets (including
-  the standalone Core bundles and the selfhost package), SHA-256 values,
-  container image digests and CI runs in `contracts/products.json` and the
-  product docs, archives the displaced `v0.28.0` record, advances the
-  supported-release line in `SECURITY.md` and the release checklist, and keeps
-  the recorded Web `v0.17.0`, Windows `v0.20.0` and Telegram `v0.14.0` releases
-  and their pins unchanged.
+  `web-v0.18.0` and is what the public Sites serves (Sites `version 46`,
+  built from `web/` at `ec166b8b`); the installer default and the Web
+  compatibility pin remain on Web `v0.17.0`.
+- Local data writes are serialized across processes: one writer session
+  covers a whole update or import (flock on POSIX, msvcrt.locking on
+  Windows), and a second instance reports busy instead of stealing the
+  write. The candidate generation is built and probed before `active.json`
+  moves, the pointer is restored if the live swap fails, a failed build
+  removes only its own revision, and a same-pin `ready_terms_only` update
+  can build the missing knowledge base. `/v1/local/data/status` reports a
+  monotonic generation counter and the sanitized LLM status.
+- Stopping a local dictionary or knowledge build now interrupts the work:
+  the update checker is consulted between batches of corpus rows, between
+  extraction phases and around the knowledge database write, instead of only
+  between update stages, so a first build no longer keeps scanning the
+  official corpus for over a minute after the request. Atomic temp-file
+  cleanup, existing databases and pointer publication are unchanged.
+- A case-relaxed lowercase "lullaby" in a singing or humming sentence no
+  longer attaches the official 安魂/Lullaby pair: the soft-casing channel
+  skips that one pair for that exact spelling when the occurrence's own
+  paragraph shows a song verb beside the noun, or a kinship subject with a
+  sing/hum predicate after it. The lookaround is a fixed window clamped to
+  the paragraph and uses the full visible context, so rich-text segment
+  boundaries do not hide the grammar.
+- Records Core `v0.29.1` and `v0.29.0` with their verified release assets,
+  container image digests and CI runs in the product snapshot and docs;
+  production remains on `v0.29.0`.
 
 ### Release Preparation
 
 - Bump the package to `0.30.0` in `pyproject.toml`, `uv.lock` and
-  `docs/api/openapi.json`. `contracts/products.json` keeps the snapshot it
+  `docs/api/openapi.json`; `contracts/products.json` keeps the snapshot it
   records now (Core `v0.29.1`, Web `v0.17.0`, Windows `v0.21.0`, Telegram
-  `v0.14.0`) until this release and the products published around it are
-  recorded with their assets, image digests and consumer pins in a follow-up
-  snapshot PR.
+  `v0.14.0`).
 - Upgrading from `v0.29.1` needs only a runtime update
   (`deploy/vps-update.sh --runtime-only`, with or without
-  `--prebuilt-image`): the terms database stays at schema 3, the knowledge
-  builder stays at version 2, the pinned game data is unchanged, and both
-  databases carry over. The API stays `v1` and the local control protocol
-  stays `local-v1`, with no `/v1` contract change, so the recorded consumers
-  Web `v0.17.0`, Windows `v0.21.0` and Telegram `v0.14.0` remain compatible.
-  Production still runs Core `v0.29.0`; this release does not claim that it
-  is deployed.
-- The standalone Core bundles carry the built-in static Web workbench
-  (Web `0.18.0`) under `wuwaterm-core/web/`, served on loopback by
-  `wuwaterm-core workbench` and by a bare `wuwaterm-core` start, and selected
-  with `wuwaterm-core web status|check|update|select|restore`. The bundles and
-  the selfhost package still carry no terms database, TextMap files or game
-  data: for offline lookup, supply an existing terms database or build one
-  with `wuwaterm-core build-db`, and desktop clients can import a prebuilt
-  database through the managed API. To build a database from source with
-  Python, install `wuwaterm[build]` for the required `pypinyin` dependency.
-  The Windows desktop product is released separately: this Core release
-  prepares the Core side it can run and does not claim a Windows GUI update.
+  `--prebuilt-image`): `terms.db` stays at schema 3, the knowledge builder
+  stays at version 2, the pinned game data is unchanged and both databases
+  carry over. The API stays `v1`, the local control protocol stays
+  `local-v1`, and no `/v1` contract changes.
+- The Core bundles and the selfhost package carry no terms database, TextMap
+  files or game data; `wuwaterm-core build-db` builds one, and a Python
+  source build needs `wuwaterm[build]` for `pypinyin`.
 
 ## 0.29.1 - 2026-12-15
 
