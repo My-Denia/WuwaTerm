@@ -764,15 +764,50 @@ def _heading_of(line: str) -> str | None:
     return text or None
 
 
+# A topic is background for every later segment, so a line that carries no
+# word is not a title: a narrative paragraph that opens with a standalone
+# ellipsis, a rule, a bare marker or a template field would otherwise become
+# "the topic of the whole document" and stay there. Placeholders are removed
+# before the word test because a template token or tag is format, not text;
+# this is structural, never a word list. Mirrored in
+# `web/lib/document-anchor.ts` (`TOPIC_PLACEHOLDER_RE` / `hasTitleWord`).
+# Angle brackets are format only in clearly structured shapes: an explicit
+# comment/declaration/PI marker, or a tag that is a bare name, a direct
+# assignment (`<color=#FFD700>`) or spaced assignment attributes. A
+# bracketed phrase whose following words carry no assignment --
+# `<My Title>`, `<鸣潮攻略>` -- is a title's punctuation, so its words count.
+_TOPIC_PLACEHOLDER_RE = re.compile(
+    r"\{\{?[^{}\n]{0,64}\}?\}"                   # {name} / {{name}}
+    r"|<!--.{0,96}?-->"                           # <!-- ... -->
+    r"|<[!?][^<>\n]{0,96}>"                       # <!...> / <?...>
+    r"|</?[A-Za-z][A-Za-z0-9_-]{0,31}"            # <tag ...>
+    r"(?:=[^<>\n]{0,96}|[ \t]+[A-Za-z_][A-Za-z0-9_:-]*[ \t]*=[^<>\n]{0,96})?[ \t]*/?>"
+    r"|%(?:\d+\$)?[-+#\d.]*[diouxXeEfFgGcrs]"    # printf slot
+)
+
+
+def _has_title_word(text: str) -> bool:
+    """True when a line carries a word rather than punctuation or markup."""
+    return any(char.isalnum() for char in _TOPIC_PLACEHOLDER_RE.sub("", text))
+
+
 def _first_line_title(segment: str) -> str | None:
+    """The head line of ``segment`` when it reads as a title.
+
+    Only the first non-blank line is considered. A narrative that opens with
+    an ellipsis has no title line, and the dialogue after it is not one
+    either, so a rejected head ends the search instead of promoting the next
+    line.
+    """
     for line in segment.splitlines():
+        if not line.strip():
+            continue
         candidate = _LIST_MARKER_RE.sub("", line.strip())
         heading = _heading_of(candidate)
         if heading is not None:
             candidate = heading
         candidate = candidate.strip()
-        if candidate:
-            return candidate
+        return candidate if candidate and _has_title_word(candidate) else None
     return None
 
 
@@ -916,8 +951,11 @@ def extract_document_anchor(
     entities, and the same number of segments at the start of the document for
     the title, so no call touches more than ``2 * ANCHOR_SEGMENT_WINDOW``
     segments however long the document is. ``topic`` is the first level-1
-    heading in the document head (or, failing that, the first non-blank line of
-    the first non-empty segment there); ``section_heading`` is the nearest
+    heading in the document head that reads as a title, or failing that the
+    first non-blank line of the first non-empty segment there. A line that
+    carries no word -- a standalone ellipsis, a rule, a bare marker, a template
+    field -- is not a title, and the search stops at it: the next line of a
+    narrative is dialogue, not a document name. ``section_heading`` is the nearest
     Markdown heading in the window of preceding segments; ``active_entities``
     are quoted spans and Latin names that occur at least twice in that same
     window, most frequent and most recent first.
@@ -945,16 +983,21 @@ def extract_document_anchor(
         for line in segment.splitlines():
             match = _HEADING_RE.match(line)
             if match is not None and match.group(1) == "#":
-                topic = match.group(2).strip()
+                candidate = match.group(2).strip()
+                if not _has_title_word(candidate):
+                    continue
+                topic = candidate
                 break
         if topic:
             break
     if not topic and preceding:
+        # The head's first real line decides. When it is not a title there is
+        # none: a later line of a narrative is dialogue, not a document name.
         for segment in topic_scan:
-            candidate = _first_line_title(segment)
-            if candidate:
-                topic = candidate
-                break
+            if not segment.strip():
+                continue
+            topic = _first_line_title(segment) or ""
+            break
     path = _bounded_path(section_path)
     heading = ""
     if not path:

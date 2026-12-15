@@ -258,6 +258,51 @@ def test_document_anchor_clamping_rendering_and_extraction():
     assert prose_anchor.active_entities == ("Jinhsi",)
 
 
+def test_document_anchor_topic_is_a_title_not_the_first_shell():
+    # A narrative paragraph that opens with a standalone ellipsis is not a
+    # title, and the dialogue after it must not become one either -- not in
+    # the same segment and not from a later segment of the head.
+    narrative = [
+        "……\n\n前情提要。",
+        "「你终于来了。」她轻声说。",
+        "他点了点头。",
+    ]
+    assert extract_document_anchor(narrative, 2).topic == ""
+    assert extract_document_anchor(["...\n\n「谁？」", "他点头。"], 1).topic == ""
+
+    # Rules, empty shells and template fields are formatting, not a title.
+    for head in ("---", "***", "[]", "【】", "{{title}}", "{name}", "%s", "%1$s", "%１$s", "<p>", "<!-- note -->"):
+        assert extract_document_anchor([f"{head}\n\n正文。", "下一段。"], 1).topic == "", head
+
+    # A real heading or a real first line is still the topic, and a
+    # decorative shell heading does not hide the heading after it.
+    assert extract_document_anchor(["# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+    assert extract_document_anchor(["鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+    assert extract_document_anchor(["# ...\n# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+
+    # Bracketed phrases without assignment structure are titles, not
+    # tags: the bracketed heading itself is the topic, verbatim, even
+    # beside a following heading or a placeholder.
+    assert extract_document_anchor(["# <鸣潮攻略>\n# 第二章\n\n正文。", "下一段。"], 1).topic == "<鸣潮攻略>"
+    assert extract_document_anchor(["# <My Title> {name}\n\n正文。", "下一段。"], 1).topic == "<My Title> {name}"
+
+    # Clearly structured format headings are skipped for the next real
+    # heading; a real title inside a tag pair is still the topic.
+    for shell in ("<p>", "<!-- note -->", "<color=#FFD700>{0}</color>"):
+        assert extract_document_anchor([f"# {shell}\n# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略", shell
+    assert extract_document_anchor(["# <div>鸣潮攻略</div>\n\n正文。", "下一段。"], 1).topic == "<div>鸣潮攻略</div>"
+
+    # Lone CR / U+2028 are line boundaries here too (splitlines): the
+    # narrative head is rejected on its own line, never glued to the
+    # dialogue after it, and headings after them are still found.
+    for sep in ("\r", "\u2028"):
+        assert extract_document_anchor([f"……{sep}前情提要。", "「你终于来了。」她轻声说。", "他点了点头。"], 2).topic == "", repr(sep)
+    assert extract_document_anchor(["铺垫\r## 第二章\n\n正文。", "下一段。"], 1).section_heading == "第二章"
+    tracker = SectionPathTracker()
+    tracker.feed("铺垫\u2028## 第二章")
+    assert tracker.path == ("第二章",)
+
+
 def test_established_renderings_official_first_and_never_cross_line():
     # Official pair verified on both sides; first rendering per source wins.
     got = extract_established_renderings(
