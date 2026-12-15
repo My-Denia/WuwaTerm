@@ -222,8 +222,26 @@ def project_knowledge_query_result(
     }
 
 
-def _stat_key_from_result(st: os.stat_result) -> tuple[int, int, int, int, int]:
+StatKey = tuple[int, int, int, int, int]
+
+
+def _stat_key_from_result(st: os.stat_result) -> StatKey:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _object_identity(key: StatKey) -> tuple[int, int, int, int]:
+    """The fields a path stat and an opened handle both report identically.
+
+    ``st_ctime_ns`` is deliberately absent. On Windows it is a creation/change
+    time that a path stat and an fstat of the same file can report differently
+    - a stable difference, not a concurrent replacement - so including it made
+    every open look like the file changed underneath the reader. The identity
+    of the object is volume, file index, size and last write time; each source
+    is still compared with its own full key (path before/after, handle
+    before/after), which keeps both the change and the replacement checks.
+    """
+    dev, ino, size, mtime_ns, _ctime_ns = key
+    return (dev, ino, size, mtime_ns)
 
 
 def _failure_cooldown_seconds(streak: int) -> float:
@@ -236,7 +254,7 @@ def _failure_cooldown_seconds(streak: int) -> float:
 
 def _file_sha256_and_stat(
     path: Path,
-) -> tuple[str, tuple[int, int, int, int, int]] | None:
+) -> tuple[str, StatKey] | None:
     """Compute SHA-256 and stat identity from one opened file descriptor.
 
     Returns ``None`` if the underlying file stat changed while hashing so the
@@ -293,14 +311,14 @@ class KnowledgeRuntime:
         self._lock = threading.RLock()
         self._reader: KnowledgeBaseReader | None = None
         self._reader_revision: str | None = None
-        self._reader_stat: tuple[int, int, int, int, int] | None = None
+        self._reader_stat: StatKey | None = None
         self._knowledge_revision: str | None = None
         self._stale_warned_key: tuple[object, ...] | None = None
         # The artifact this runtime last failed to QUERY, and the monotonic
         # instant before which resolving it again would only repeat the same
         # failure. Kept across a successful re-open so a fifth consecutive
         # failure still backs the cooldown off instead of restarting it.
-        self._failed_key: tuple[str, tuple[int, int, int, int, int]] | None = None
+        self._failed_key: tuple[str, StatKey] | None = None
         self._failed_until: float = 0.0
         self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
@@ -462,7 +480,7 @@ class KnowledgeRuntime:
                     reader = None
                     continue
                 kb_revision, hash_stat_key = hash_result
-                if hash_stat_key != before_key:
+                if _object_identity(hash_stat_key) != _object_identity(before_key):
                     reader.close()
                     reader = None
                     continue
