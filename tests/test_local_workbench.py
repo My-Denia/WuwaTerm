@@ -15,7 +15,7 @@ from wuwaterm.local_data import LocalDataLayout
 from wuwaterm.models import TermRecord
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import LocalDeviceStore, LocalRuntime
-from wuwaterm_api.workbench import LocalWorkbench
+from wuwaterm_api.workbench import LocalWorkbench, workbench_origin
 
 TOKEN = "c" * 64
 AUTH = f"wtd1.local.{TOKEN}"
@@ -90,6 +90,7 @@ def test_workbench_launch_session_origin_and_browser_surface(
             launched = await client.get(launch_path, follow_redirects=False)
             assert launched.status_code == 302
             assert launched.headers["location"] == "/"
+            assert launched.headers["cache-control"] == "no-store"
             cookie = launched.headers["set-cookie"].lower()
             assert "httponly" in cookie
             assert "samesite=strict" in cookie
@@ -103,11 +104,13 @@ def test_workbench_launch_session_origin_and_browser_surface(
             assert asset.status_code == 200
             assert "console.log" in asset.text
 
-            # The printed link is spent by the first use.
-            again = await client.get(
-                launch_path, follow_redirects=False
-            )
-            assert again.status_code == 404
+            # The printed link is spent by the first use, but the browser
+            # that already holds the session goes back to the page instead
+            # of being shown an error.
+            again = await client.get(launch_path, follow_redirects=False)
+            assert again.status_code == 302
+            assert again.headers["location"] == "/"
+            assert again.headers["cache-control"] == "no-store"
 
             # The four operations a page may drive.
             status = await client.get("/v1/local/data/status")
@@ -125,19 +128,20 @@ def test_workbench_launch_session_origin_and_browser_surface(
             )
             assert configured.status_code == 200
 
-            # Every other local operation stays out of reach.
+            # Every other local operation stays out of reach: not mounted,
+            # so the routing 404 rather than a route that refuses inside.
             assert (
                 await client.post(
                     "/v1/local/shutdown", headers={"Origin": ORIGIN}
                 )
-            ).status_code == 403
+            ).status_code == 404
             assert (
                 await client.post(
                     "/v1/local/data/import",
                     json={"path": str(dictionary_db)},
                     headers={"Origin": ORIGIN},
                 )
-            ).status_code == 403
+            ).status_code == 404
 
             # The page chooses neither the download source nor cleanup.
             assert (
@@ -178,10 +182,17 @@ def test_workbench_launch_session_origin_and_browser_surface(
             assert terms.status_code == 200
 
             # An unmatched API path still answers the API envelope, not the
-            # static tree's plain 404.
+            # static tree's plain 404, and a known path with the wrong method
+            # still answers 405 - the static mount does not swallow either.
             unknown = await client.get("/v1/does-not-exist")
             assert unknown.status_code == 404
             assert unknown.json()["error"]["code"] == "invalid_request"
+            assert (
+                await client.post(
+                    "/v1/does-not-exist", headers={"Origin": ORIGIN}
+                )
+            ).status_code == 404
+            assert (await client.get("/v1/translations")).status_code == 405
 
             # A rebinding name is refused even with the session.
             rebinding = await client.get(
@@ -189,14 +200,28 @@ def test_workbench_launch_session_origin_and_browser_surface(
             )
             assert rebinding.status_code == 403
 
-        # A bearer request keeps the managed contract: the browser door does
-        # not narrow what a managed client can do.
+        # A browser without the session gets the reason and the next step,
+        # not a link that can never work again.
+        async with httpx.AsyncClient(
+            transport=transport, base_url=ORIGIN
+        ) as fresh:
+            spent = await fresh.get(launch_path, follow_redirects=False)
+            assert spent.status_code == 404
+            assert spent.headers["cache-control"] == "no-store"
+            assert "Restart the workbench" in spent.text
+            root = await fresh.get("/")
+            assert root.status_code == 401
+            assert "already been used" in root.text
+
+        # A bearer request keeps the managed contract for what is mounted;
+        # the workbench's own surface stays exactly the browser's four.
         async with httpx.AsyncClient(
             transport=transport,
             base_url=ORIGIN,
             headers={"Authorization": f"Bearer {AUTH}"},
         ) as managed:
-            assert (await managed.post("/v1/local/shutdown")).status_code == 202
+            assert (await managed.post("/v1/local/shutdown")).status_code == 404
+            assert (await managed.get("/v1/local/data/status")).status_code == 200
 
     asyncio.run(scenario())
 
@@ -216,9 +241,16 @@ def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     monkeypatch.setattr(core_cli, "_cmd_workbench", fake_workbench)
     assert core_cli.main([]) == 0
     assert seen["command"] == "workbench"
-    assert seen["data_dir"] == core_cli.DEFAULT_WORKBENCH_DATA_DIR
+    assert seen["data_dir"] == core_cli._default_data_dir()
     assert seen["web_dir"] is None
     assert seen["open_browser"] is False
+
+    # The default data directory is the user's, so moving the working
+    # directory never moves the dictionary.
+    default_data_dir = core_cli._default_data_dir()
+    assert Path(default_data_dir).is_absolute()
+    monkeypatch.chdir(tmp_path)
+    assert core_cli._default_data_dir() == default_data_dir
 
     # A leading option belongs to the default command too.
     assert core_cli.main(["--port", "0"]) == 0
@@ -227,6 +259,10 @@ def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
     # A directory without index.html is not a Web build.
     with pytest.raises(WorkbenchError):
         validate_web_dir(tmp_path / "not-a-web-build")
+
+    # HTTP's default port is omitted by browsers in Host and Origin.
+    assert workbench_origin("127.0.0.1", 80) == "http://127.0.0.1"
+    assert workbench_origin("::1", 8788) == "http://[::1]:8788"
 
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     holder.bind(("127.0.0.1", 0))
@@ -245,3 +281,20 @@ def test_workbench_cli_dispatches_bare_invocation_and_handles_port_conflict(
             core_cli._bind_workbench_socket("127.0.0.1", port, explicit=True)
     finally:
         holder.close()
+
+
+def test_launch_path_is_redacted_before_it_reaches_the_record():
+    from starlette.requests import Request
+
+    from wuwaterm_api.request_record import route_label
+
+    code = "a" * 43
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/_workbench/launch/{code}",
+            "headers": [],
+        }
+    )
+    assert route_label(request) == "/_workbench/launch/<redacted>"

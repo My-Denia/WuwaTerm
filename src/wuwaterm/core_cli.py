@@ -51,11 +51,6 @@ FORWARDED_COMMANDS = frozenset(
     {"refresh-data", "build-db", "build-kb", "counts", "lookup", "sentence"}
 )
 
-# Where the local workbench keeps its revisions when nothing is passed. A
-# relative default matches the rest of the CLI (data/terms.db, state-api/) and
-# keeps an unpacked bundle self-contained.
-DEFAULT_WORKBENCH_DATA_DIR = "core-data"
-
 
 def service_version() -> str:
     try:
@@ -311,15 +306,55 @@ async def _wait_for_managed_exit(
         await asyncio.sleep(0.1 if parent_pid is None else 0.5)
 
 
-async def _run_managed_server(
+def _load_local_settings(args: argparse.Namespace):
+    """Environment and overrides, validated the same way in both local modes."""
+    from wuwaterm_api.cli import configure_logging
+    from wuwaterm_api.local import LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE
+    from wuwaterm_api.settings import (
+        ApiSettings,
+        validate_log_level,
+        validate_loopback_bind,
+        validate_managed_port,
+        validate_serve_numeric_settings,
+    )
+
+    settings = ApiSettings.from_env()
+    validate_serve_numeric_settings(settings)
+    configure_logging(validate_log_level(settings.log_level))
+    # Loopback only, by the same guard (and the same refusal of a hostname) as
+    # the ordinary serve path.
+    host = validate_loopback_bind(args.host or settings.bind)
+    port = validate_managed_port(settings.port if args.port is None else args.port)
+    if not os.environ.get("WUWATERM_API_RATE_LIMIT_PER_MINUTE", "").strip():
+        # One owner on one machine: the shared-service default would throttle
+        # a batch translation. An explicit value in the environment still
+        # wins.
+        settings = replace(
+            settings, rate_limit_per_minute=LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE
+        )
+    return settings, host, port
+
+
+async def _run_local_server(
     app,
     runtime,
     *,
     host: str,
     port: int,
-    parent_pid: int | None,
     log_level: str,
+    sockets: list[socket.socket] | None = None,
+    on_started=None,
+    wait_for_exit=None,
 ) -> int:
+    """Run one uvicorn server and own its whole lifecycle.
+
+    Both local modes start, wait and stop the same way; only what is printed
+    once it listens and what ends it differ. ``on_started`` runs after the
+    socket answers, so every line it prints is true when it appears.
+    ``wait_for_exit`` is for a mode that can be asked to stop from inside
+    (managed shutdown, parent exit); without it the server serves until it is
+    interrupted.
+    """
     import uvicorn
 
     runtime.bind_loop(asyncio.get_running_loop())
@@ -332,53 +367,45 @@ async def _run_managed_server(
             access_log=False,
         )
     )
-    serve_task = asyncio.create_task(server.serve())
+    serve_task = asyncio.create_task(server.serve(sockets=sockets))
     try:
         while not server.started and not serve_task.done():
             await asyncio.sleep(0.02)
         if not server.started:
+            # A startup failure must not disappear into the shutdown below:
+            # await the finished task so its reason reaches stderr.
+            try:
+                await serve_task
+            except SystemExit as exc:  # uvicorn exits this way on a bind failure
+                return int(exc.code or 1)
+            except Exception as exc:  # noqa: BLE001 - one line, no traceback on a CLI
+                print(
+                    f"error: the local server stopped before it started: {exc}",
+                    file=sys.stderr,
+                )
             return 1
-        status = runtime.status()
-        handshake = {
-            "ready": True,
-            "host": host,
-            "port": _bound_port(server, port),
-            "pid": os.getpid(),
-            "core_version": service_version(),
-            "api_version": API_VERSION,
-            "local_control_version": LOCAL_CONTROL_VERSION,
-            "terms_ready": bool(status["terms_ready"]),
-            "knowledge_ready": bool(status["knowledge_ready"]),
-        }
-        print(json.dumps(handshake, sort_keys=True), flush=True)
-        await _wait_for_managed_exit(
-            server, runtime, parent_pid=parent_pid, watch_stdin=True
-        )
+        if on_started is not None:
+            await on_started(server)
+        if wait_for_exit is not None:
+            await wait_for_exit(server)
+        await serve_task
+        return 0
     finally:
         server.should_exit = True
-        with contextlib.suppress(Exception):
-            await serve_task
-    return 0
+        if not serve_task.done():
+            with contextlib.suppress(Exception):
+                await serve_task
 
 
 def _serve_local(args: argparse.Namespace) -> int:
     from wuwaterm_api.app import create_app
-    from wuwaterm_api.cli import configure_logging
     from wuwaterm_api.local import (
-        LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE,
         LocalAuthError,
         LocalDeviceStore,
         LocalRuntime,
         read_session_bootstrap,
     )
-    from wuwaterm_api.settings import (
-        ApiConfigError,
-        ApiSettings,
-        validate_log_level,
-        validate_loopback_bind,
-        validate_managed_port,
-        validate_serve_numeric_settings,
-    )
+    from wuwaterm_api.settings import ApiConfigError
 
     if not args.data_dir:
         print("error: --local-managed requires --data-dir <DIR>", file=sys.stderr)
@@ -390,25 +417,10 @@ def _serve_local(args: argparse.Namespace) -> int:
         print("error: --parent-pid must be a positive process id", file=sys.stderr)
         return 2
     try:
-        settings = ApiSettings.from_env()
-        validate_serve_numeric_settings(settings)
-        configure_logging(validate_log_level(settings.log_level))
-        host = validate_loopback_bind(args.host or settings.bind)
-        port = (
-            validate_managed_port(settings.port)
-            if args.port is None
-            else validate_managed_port(args.port)
-        )
+        settings, host, port = _load_local_settings(args)
     except ApiConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    if not os.environ.get("WUWATERM_API_RATE_LIMIT_PER_MINUTE", "").strip():
-        # A desktop batch translation is one owner on one machine; the
-        # VPS default of 30 a minute would throttle it. An explicit value
-        # in the environment still wins.
-        settings = replace(
-            settings, rate_limit_per_minute=LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE
-        )
     try:
         bootstrap = read_session_bootstrap(sys.stdin)
     except LocalAuthError:
@@ -420,13 +432,14 @@ def _serve_local(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    runtime = LocalRuntime(
-        args.data_dir,
-        settings,
-        llm_config=bootstrap.llm.config,
-        provider_preset=bootstrap.llm.provider_preset,
-    )
+    runtime = None
     try:
+        runtime = LocalRuntime(
+            args.data_dir,
+            settings,
+            llm_config=bootstrap.llm.config,
+            provider_preset=bootstrap.llm.provider_preset,
+        )
         app = create_app(
             settings,
             device_store=LocalDeviceStore(bootstrap.session_token),
@@ -437,14 +450,36 @@ def _serve_local(args: argparse.Namespace) -> int:
             local_runtime=runtime,
         )
         runtime.attach(app)
+
+        async def on_started(server) -> None:
+            status = runtime.status()
+            handshake = {
+                "ready": True,
+                "host": host,
+                "port": _bound_port(server, port),
+                "pid": os.getpid(),
+                "core_version": service_version(),
+                "api_version": API_VERSION,
+                "local_control_version": LOCAL_CONTROL_VERSION,
+                "terms_ready": bool(status["terms_ready"]),
+                "knowledge_ready": bool(status["knowledge_ready"]),
+            }
+            print(json.dumps(handshake, sort_keys=True), flush=True)
+
+        async def wait_for_exit(server) -> None:
+            await _wait_for_managed_exit(
+                server, runtime, parent_pid=args.parent_pid, watch_stdin=True
+            )
+
         return asyncio.run(
-            _run_managed_server(
+            _run_local_server(
                 app,
                 runtime,
                 host=host,
                 port=port,
-                parent_pid=args.parent_pid,
                 log_level=args.log_level,
+                on_started=on_started,
+                wait_for_exit=wait_for_exit,
             )
         )
     except KeyboardInterrupt:  # pragma: no cover - interactive stop
@@ -453,7 +488,8 @@ def _serve_local(args: argparse.Namespace) -> int:
         print(f"error: managed Core failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
-        runtime.close()
+        if runtime is not None:
+            runtime.close()
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
@@ -493,6 +529,24 @@ def _default_web_dir() -> Path:
     return Path("web")
 
 
+def _default_data_dir() -> str:
+    """Where the workbench keeps its revisions when nothing was passed.
+
+    Anchored to the user's data directory, never to the working directory:
+    the bundle is started from wherever it was unpacked - a shortcut, another
+    folder, a read-only directory - and every start must find the same
+    dictionary. Windows uses the local (non-roaming) profile because the
+    dictionary is large and machine-local; POSIX follows the XDG layout.
+    """
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(
+            Path.home() / "AppData" / "Local"
+        )
+        return str(Path(base) / "WuwaTerm" / "core-data")
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return str(Path(base) / "wuwaterm" / "core-data")
+
+
 def _bind_workbench_socket(
     host: str, port: int, *, explicit: bool
 ) -> tuple[socket.socket, int, str | None]:
@@ -514,9 +568,18 @@ def _bind_workbench_socket(
 
     def attempt(value: int) -> socket.socket:
         candidate = socket.socket(family, socket.SOCK_STREAM)
-        # The same option uvicorn's own bind uses: a just-closed listener in
-        # TIME_WAIT must not look like a conflict.
-        candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if os.name == "nt":
+            # Windows: SO_REUSEADDR lets a second process bind a port that is
+            # already listening, so a conflict would go unnoticed and two
+            # processes would share it. Exclusive use is what makes the bind
+            # fail, which the fallback and the explicit-port error rely on.
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if exclusive is not None:
+                candidate.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        else:
+            # POSIX: a just-closed listener in TIME_WAIT must not look like a
+            # conflict.
+            candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             candidate.bind((host, value))
         except OSError:
@@ -545,73 +608,33 @@ def _bind_workbench_socket(
     return bound, int(bound.getsockname()[1]), None
 
 
-async def _run_workbench_server(
-    app,
-    runtime,
-    sock: socket.socket,
-    workbench,
-    *,
-    host: str,
-    port: int,
-    log_level: str,
-    notice: str | None,
-    open_browser: bool,
-) -> int:
-    import uvicorn
+def _open_browser(url: str) -> None:
+    """Open the launch link when a browser exists; never fail the server.
 
-    runtime.bind_loop(asyncio.get_running_loop())
-    server = uvicorn.Server(
-        uvicorn.Config(
-            app,
-            host=host,
-            port=port,
-            log_level=log_level,
-            access_log=False,
-        )
-    )
-    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+    A headless machine, a missing default browser or a browser that cannot be
+    started are all ordinary: the printed link is the real interface, and the
+    workbench must keep serving while the user opens it by hand.
+    """
     try:
-        while not server.started and not serve_task.done():
-            await asyncio.sleep(0.02)
-        if not server.started:
-            return 1
-        if notice:
-            print(notice, flush=True)
-        # Printed only once the socket answers, so every line is true when it
-        # appears, and flushed: the link is useless sitting in a pipe buffer.
-        # The launch link carries the one-time code; the API address is the
-        # ordinary /v1 surface the page uses through the session.
-        print(f"Workbench: {workbench.launch_url}", flush=True)
-        print(f"API:       {workbench.api_url}", flush=True)
-        print(f"Port:      {port}", flush=True)
-        print("Press Ctrl+C to stop the workbench.", flush=True)
-        if open_browser:
-            await asyncio.to_thread(webbrowser.open, workbench.launch_url)
-        await serve_task
-    finally:
-        server.should_exit = True
-        with contextlib.suppress(Exception):
-            await serve_task
-    return 0
+        opened = webbrowser.open(url)
+    except (webbrowser.Error, OSError) as exc:
+        print(
+            f"note: could not open a browser ({exc}); open the link above yourself.",
+            file=sys.stderr,
+        )
+        return
+    if not opened:
+        print(
+            "note: no browser was opened; open the link above yourself.",
+            file=sys.stderr,
+        )
 
 
 def _cmd_workbench(args: argparse.Namespace) -> int:
     """Serve the browser workbench and the managed runtime from one process."""
     from wuwaterm_api.app import create_app
-    from wuwaterm_api.cli import configure_logging
-    from wuwaterm_api.local import (
-        LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE,
-        LocalDeviceStore,
-        LocalRuntime,
-    )
-    from wuwaterm_api.settings import (
-        ApiConfigError,
-        ApiSettings,
-        validate_log_level,
-        validate_loopback_bind,
-        validate_managed_port,
-        validate_serve_numeric_settings,
-    )
+    from wuwaterm_api.local import LocalDeviceStore, LocalRuntime
+    from wuwaterm_api.settings import ApiConfigError
     from wuwaterm_api.workbench import (
         LocalWorkbench,
         WorkbenchError,
@@ -619,25 +642,11 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
     )
 
     try:
-        settings = ApiSettings.from_env()
-        validate_serve_numeric_settings(settings)
-        configure_logging(validate_log_level(settings.log_level))
-        # Loopback only, by the same guard (and the same refusal of a hostname)
-        # as the managed and ordinary serve paths.
-        host = validate_loopback_bind(args.host or settings.bind)
-        port = validate_managed_port(
-            settings.port if args.port is None else args.port
-        )
+        settings, host, port = _load_local_settings(args)
         web_dir = validate_web_dir(args.web_dir or _default_web_dir())
     except (ApiConfigError, WorkbenchError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    if not os.environ.get("WUWATERM_API_RATE_LIMIT_PER_MINUTE", "").strip():
-        # The browser is one owner on one machine; the shared-service default
-        # would throttle a batch translation. An explicit value still wins.
-        settings = replace(
-            settings, rate_limit_per_minute=LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE
-        )
     # A port from --port or the environment was asked for; the built-in
     # default may move out of the way instead of failing.
     explicit_port = args.port is not None or bool(
@@ -651,47 +660,61 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     # The origin is known only after binding, and both the session guard and
-    # the printed link are built from it.
+    # the printed links are built from it.
     workbench = LocalWorkbench(web_dir, host, bound_port)
-    runtime = LocalRuntime(args.data_dir, settings)
+    runtime = None
     try:
+        runtime = LocalRuntime(args.data_dir, settings)
         app = create_app(
             settings,
             device_store=LocalDeviceStore(workbench.session_token),
             term_service=runtime.term_service,
             translator=runtime.translator,
             knowledge_runtime=runtime.knowledge_runtime,
-            # The browser drives the managed surface, so it is assembled
+            # The browser drives the managed runtime, so it is assembled
             # exactly as a desktop-managed process: same runtime, same /v1,
-            # same /v1/local routes, with the workbench door in front.
+            # and the browser subset of /v1/local, with the workbench door in
+            # front of all of it.
             local_managed=True,
             local_runtime=runtime,
             workbench=workbench,
         )
         runtime.attach(app)
+
+        async def on_started(server) -> None:
+            if notice:
+                print(notice, flush=True)
+            # Printed only once the socket answers, so every line is true when
+            # it appears, and flushed: the link is useless sitting in a pipe
+            # buffer. The launch link spends a single-use code; the root
+            # address is the one the browser can reuse once it holds the
+            # session cookie.
+            print(f"Workbench: {workbench.launch_url}", flush=True)
+            print(f"Root:      {workbench.root_url}", flush=True)
+            print(f"Port:      {bound_port}", flush=True)
+            print("Press Ctrl+C to stop the workbench.", flush=True)
+            if args.open_browser:
+                await asyncio.to_thread(_open_browser, workbench.launch_url)
+
         return asyncio.run(
-            _run_workbench_server(
+            _run_local_server(
                 app,
                 runtime,
-                sock,
-                workbench,
                 host=host,
                 port=bound_port,
                 log_level=args.log_level,
-                notice=notice,
-                open_browser=args.open_browser,
+                sockets=[sock],
+                on_started=on_started,
             )
         )
     except KeyboardInterrupt:  # pragma: no cover - interactive stop
         return 0
-    except ApiConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
     except Exception as exc:  # noqa: BLE001 - reported without a traceback on a CLI
         print(f"error: the workbench failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
-        runtime.close()
+        if runtime is not None:
+            runtime.close()
         with contextlib.suppress(OSError):
             sock.close()
 
@@ -792,8 +815,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     workbench.add_argument(
         "--data-dir",
-        default=DEFAULT_WORKBENCH_DATA_DIR,
-        help="revision directory (active.json + revisions/) for the local runtime",
+        default=_default_data_dir(),
+        help=(
+            "revision directory (active.json + revisions/) for the local "
+            "runtime [default: %(default)s]"
+        ),
     )
     workbench.add_argument(
         "--log-level",

@@ -85,7 +85,12 @@ from .local import (
     LocalRuntime,
     LocalRuntimeMiddleware,
 )
-from .request_record import log_request_completed, request_id, route_label
+from .request_record import (
+    LAUNCH_PREFIX,
+    log_request_completed,
+    request_id,
+    route_label,
+)
 from .routes import dictionary as dictionary_routes
 from .routes import local_control as local_control_routes
 from .routes import review as review_routes
@@ -97,7 +102,7 @@ from .settings import DEFAULT_LONG_TEXT_INPUT_LIMIT
 from .workbench import (
     LocalWorkbench,
     WorkbenchMiddleware,
-    WorkbenchStaticFiles,
+    WorkbenchMount,
     register_web_mime_types,
 )
 
@@ -141,6 +146,12 @@ def _new_request_id() -> str:
 def _status_response_headers(request: Request) -> dict[str, str]:
     """Keep authentication status responses out of caches, including errors."""
     if request.url.path == AUTH_STATUS_PATH:
+        return {"Cache-Control": "no-store"}
+    if request.url.path == LAUNCH_PREFIX or request.url.path.startswith(
+        f"{LAUNCH_PREFIX}/"
+    ):
+        # The launch link carries a one-time code; the redirect that spends it
+        # and the refusal that does not are both worth keeping out of caches.
         return {"Cache-Control": "no-store"}
     if request.url.path == "/v1/local" or request.url.path.startswith(
         "/v1/local/"
@@ -925,18 +936,26 @@ def _register_routes(app: FastAPI) -> None:
     if app.state.local_managed:
         # Only a desktop-managed process mounts the control surface. A normal
         # or VPS deployment leaves every /v1/local path unregistered, which is
-        # the routing 404 rather than a route that refuses inside.
-        app.include_router(local_control_routes.router)
+        # the routing 404 rather than a route that refuses inside. The browser
+        # workbench gets the four operations it is allowed to drive, built from
+        # those same endpoints.
+        if app.state.workbench is not None:
+            app.include_router(workbench_routes.browser_local_router)
+        else:
+            app.include_router(local_control_routes.router)
     if app.state.workbench is not None:
         # The launch link is the only browser entry point; the page and its
         # assets are mounted below it, after every API route so /v1 is never
         # shadowed by the static tree.
         app.include_router(workbench_routes.router)
         register_web_mime_types()
-        app.mount(
-            "/",
-            WorkbenchStaticFiles(
-                StaticFiles(directory=app.state.workbench.web_dir, html=True)
-            ),
-            name="workbench",
+        # Appended rather than app.mount(): the Mount subclass declines the
+        # paths the API owns, and mount() would wrap it in a plain Mount that
+        # matches everything first.
+        app.router.routes.append(
+            WorkbenchMount(
+                "/",
+                app=StaticFiles(directory=app.state.workbench.web_dir, html=True),
+                name="workbench",
+            )
         )

@@ -2,7 +2,7 @@
 
 ``wuwaterm-core workbench`` (also what a bare ``wuwaterm-core`` starts) runs one
 loopback process that serves the static WuwaTerm-Web workbench at ``/`` and the
-ordinary ``/v1`` API beside it, so the page and the API share an origin and the
+ordinary ``/v1`` API beside it, so the page and the API share one origin and the
 browser can reach the API without a proxy. The dictionary, the LLM
 configuration and the revision manager are the managed runtime's
 (:mod:`wuwaterm_api.local`); this module adds a browser door to that runtime and
@@ -23,9 +23,10 @@ What is specific to the browser door, and why each piece exists:
   the same browser cannot make the workbench act on its behalf, and a DNS
   rebinding name cannot reach the API by resolving to loopback.
 * **A narrower control surface.** A cookie session may read the data status and
-  may update, cancel or reconfigure the model. It may not shut the process
-  down, import an arbitrary path, hand cleanup a revision list, or redirect the
-  download source; those stay on the managed bearer contract.
+  may update, cancel or reconfigure the model. The workbench mounts those four
+  operations and no others; shutting the process down, importing an arbitrary
+  path, handing cleanup a revision list or redirecting the download source are
+  not reachable from the page at all (the managed mode keeps them).
 
 Never logged from here: the session token, the launch code, or the LLM API key.
 """
@@ -33,43 +34,39 @@ Never logged from here: the session token, the launch code, or the LLM API key.
 from __future__ import annotations
 
 import hmac
-import json
 import mimetypes
 import secrets
 import threading
 from pathlib import Path
 
 from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.routing import Match, Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from wuwaterm.application import ERROR_FORBIDDEN, ERROR_INVALID_REQUEST
+from wuwaterm.application import ERROR_FORBIDDEN
 
-from .errors import MESSAGE_BY_CODE, error_body
-from .request_record import request_id
+from .errors import error_body
+from .local import local_bearer_token
+from .request_record import LAUNCH_PREFIX, request_id
 
 COOKIE_NAME = "wuwaterm_workbench"
-LAUNCH_PREFIX = "/_workbench/launch"
 
 # Paths that answer without a browser session, exactly as they do in every
 # other mode: a supervisor probes them and neither reads state nor spends a
 # budget.
 PUBLIC_PATHS = frozenset({"/healthz", "/readyz"})
 
-# The complete set of local-control operations a browser session may drive.
-# Deliberately an allowlist: a route added to the managed surface later is
-# refused here until someone decides it belongs in a browser.
-BROWSER_LOCAL_REQUESTS = frozenset(
-    {
-        ("GET", "/v1/local/data/status"),
-        ("POST", "/v1/local/data/update"),
-        ("POST", "/v1/local/data/cancel"),
-        ("POST", "/v1/local/llm-config"),
-    }
-)
-
-LOCAL_CONTROL_PREFIX = "/v1/local"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 SAME_ORIGIN_FETCH_SITES = frozenset({"same-origin", "none"})
+
+# Path families the API owns. A request below one of them that reached the
+# static mount matched no route, so it must get the routing answer (404, or 405
+# for a known path with the wrong method) rather than the static tree's.
+API_OWNED_PATHS = frozenset(
+    {"/v1", "/healthz", "/readyz", "/metrics", "/openapi.json"}
+)
+API_OWNED_PREFIXES = ("/v1/", "/_workbench/")
 
 # Python's mimetypes table is conservative about the few types a modern Web
 # build actually ships. Registering them is process-global and additive, and it
@@ -118,47 +115,42 @@ def register_web_mime_types() -> None:
         mimetypes.add_type(content_type, suffix)
 
 
-class WorkbenchStaticFiles:
-    """Serve the Web build, but keep the API's own answer for ``/v1``.
+class WorkbenchMount(Mount):
+    """The Web build at ``/``, except where the API owns the answer.
 
-    Mounted at ``/`` behind every API route, this is the last thing a request
-    can reach. A path under ``/v1`` that got this far matched no route, so the
-    API's stable envelope (rather than the static tree's plain text) is what a
-    client sees, with the same 405-for-a-write distinction the routing layer
-    would have made: a non-read method may simply be the wrong method on a
-    route that exists, while a read that reached here is unknown.
+    Starlette tries routes in order and a ``Mount`` matches every path, so
+    mounted last it would still swallow a later route's partial match: a known
+    path with the wrong method would become a static 404 instead of 405, an
+    unknown API path would lose its envelope, and the request record would name
+    the static fallback instead of the route template. Declining the API's own
+    path families here restores the framework's own answer without a second
+    copy of the route table.
     """
 
-    def __init__(self, static: ASGIApp) -> None:
-        self.static = static
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = str(scope.get("path", ""))
-        if scope["type"] == "http" and (path == "/v1" or path.startswith("/v1/")):
-            method = str(scope.get("method", "GET")).upper()
-            await _send_refusal(
-                send,
-                Request(scope, receive),
-                status=405 if method not in ("GET", "HEAD") else 404,
-                code=ERROR_INVALID_REQUEST,
-                message=MESSAGE_BY_CODE[ERROR_INVALID_REQUEST],
-            )
-            return
-        await self.static(scope, receive, send)
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] == "http":
+            path = str(scope.get("path", ""))
+            if path in API_OWNED_PATHS or path.startswith(API_OWNED_PREFIXES):
+                return Match.NONE, {}
+        return super().matches(scope)
 
 
 def workbench_origin(host: str, port: int) -> str:
     """The one origin this process answers, in URL and ``Host`` form."""
-    if ":" in host:
-        return f"http://[{host}]:{port}"
-    return f"http://{host}:{port}"
+    authority = f"[{host}]" if ":" in host else host
+    if port == 80:
+        # Browsers leave the HTTP default port out of Host and Origin, so
+        # keeping it would make --port 80 refuse its own page.
+        return f"http://{authority}"
+    return f"http://{authority}:{port}"
 
 
 class LocalWorkbench:
     """One browser session's worth of state, held only in this process.
 
-    The launch code is single-use and the sessions are an in-memory set: ending
-    the process is what makes a cookie stop working, which is exactly the
+    The launch code is single-use and there is at most one session: opening
+    the link again reuses the cookie that already exists, and ending the
+    process is what makes the cookie stop working, which is exactly the
     lifetime the workbench promises. Both are guarded by one lock because the
     launch route runs on the event loop while the server may serve several
     requests at once.
@@ -179,7 +171,7 @@ class LocalWorkbench:
         self._netloc = self.origin.split("://", 1)[1]
         self._session_token = session_token or secrets.token_hex(32)
         self._launch_code: str | None = secrets.token_urlsafe(32)
-        self._sessions: set[str] = set()
+        self._session: str | None = None
         self._lock = threading.Lock()
 
     @property
@@ -189,7 +181,7 @@ class LocalWorkbench:
 
     @property
     def bearer_token(self) -> str:
-        return f"wtd1.local.{self._session_token}"
+        return local_bearer_token(self._session_token)
 
     @property
     def launch_path(self) -> str:
@@ -202,11 +194,16 @@ class LocalWorkbench:
         return f"{self.origin}{self.launch_path}"
 
     @property
-    def api_url(self) -> str:
-        return f"{self.origin}/v1"
+    def launch_pending(self) -> bool:
+        with self._lock:
+            return self._launch_code is not None
+
+    @property
+    def root_url(self) -> str:
+        return f"{self.origin}/"
 
     def consume_launch_code(self, code: object) -> str | None:
-        """Spend the launch code and return a new session id, or ``None``.
+        """Spend the launch code and return the session id, or ``None``.
 
         Constant-time comparison, because the code is the only thing between a
         local page and this API. A second use never succeeds: the code is
@@ -219,17 +216,15 @@ class LocalWorkbench:
             if pending is None or not hmac.compare_digest(code, pending):
                 return None
             self._launch_code = None
-            session = secrets.token_hex(32)
-            self._sessions.add(session)
-            return session
+            self._session = secrets.token_hex(32)
+            return self._session
 
     def session_valid(self, value: object) -> bool:
         if not isinstance(value, str) or not value:
             return False
         with self._lock:
-            return any(
-                hmac.compare_digest(value, known) for known in self._sessions
-            )
+            session = self._session
+        return session is not None and hmac.compare_digest(value, session)
 
     def host_allowed(self, value: object) -> bool:
         """Whether ``Host`` names this process's own loopback authority.
@@ -267,10 +262,11 @@ class LocalWorkbench:
 class WorkbenchMiddleware:
     """The browser door in front of the managed application.
 
-    A bearer request keeps the managed contract untouched. A cookie request is
-    translated into that same bearer inside this process, then bounded to the
-    operations the browser may drive. Static files need the session too, so the
-    page is only readable through the launch link.
+    A request without the browser cookie is left to the ordinary bearer
+    authentication, exactly as outside the workbench. A request carrying the
+    cookie is this page's: its origin is checked and it is given the same
+    in-process bearer the managed routes expect. What the browser may reach is
+    decided by which routes are mounted, not by a second path list here.
     """
 
     def __init__(self, app: ASGIApp, workbench: LocalWorkbench) -> None:
@@ -285,15 +281,15 @@ class WorkbenchMiddleware:
         request = Request(scope, receive)
         if not self.workbench.host_allowed(request.headers.get("host")):
             await _send_refusal(
-                send,
                 request,
+                send,
                 status=403,
                 code=ERROR_FORBIDDEN,
                 message="the workbench accepts only its own loopback origin",
             )
             return
 
-        path = scope.get("path", "")
+        path = str(scope.get("path", ""))
         if path.startswith(f"{LAUNCH_PREFIX}/") or path in PUBLIC_PATHS:
             await self.app(scope, receive, send)
             return
@@ -303,51 +299,34 @@ class WorkbenchMiddleware:
         )
         is_api = path == "/v1" or path.startswith("/v1/")
         if is_api:
-            if not request.headers.get("authorization"):
-                if not session_ok:
-                    # No browser session and no bearer: the normal auth
-                    # dependency answers the canonical 401, exactly as outside
-                    # the workbench.
-                    await self.app(scope, receive, send)
-                    return
+            if session_ok:
                 if not self.workbench.origin_allowed(request):
                     await _send_refusal(
-                        send,
                         request,
+                        send,
                         status=403,
                         code=ERROR_FORBIDDEN,
                         message="the workbench accepts requests only from its own page",
                     )
                     return
-                if path == LOCAL_CONTROL_PREFIX or (
-                    path.startswith(f"{LOCAL_CONTROL_PREFIX}/")
-                    and (request.method, path) not in BROWSER_LOCAL_REQUESTS
-                ):
-                    await _send_refusal(
-                        send,
-                        request,
-                        status=403,
-                        code=ERROR_FORBIDDEN,
-                        message="the workbench does not expose this local operation",
-                    )
-                    return
                 _inject_bearer(scope, self.workbench.bearer_token)
-            # A bearer request keeps the managed contract untouched; a cookie
-            # request now carries the same header the managed path expects.
+            # Without the cookie the ordinary auth dependency answers, with
+            # the same 401 a managed client outside the workbench would get.
             await self.app(scope, receive, send)
             return
 
         if not session_ok:
-            await _send_session_required(send)
+            await _send_session_required(request, send, self.workbench)
             return
         await self.app(scope, receive, send)
 
 
 def _inject_bearer(scope: Scope, token: str) -> None:
-    """Add the in-process bearer to a cookie-authenticated request.
+    """Give a cookie-authenticated request the in-process bearer.
 
-    Appended rather than merged into an existing value: the caller already had
-    no ``Authorization`` (the middleware checked), and the dependency reads the
+    Replaces any ``Authorization`` the caller sent rather than keeping it: the
+    cookie session is the credential for this request, and a page-supplied
+    header must not widen what it can do. The managed dependency reads the
     header exactly as it would from a managed client.
     """
     headers = [
@@ -360,8 +339,8 @@ def _inject_bearer(scope: Scope, token: str) -> None:
 
 
 async def _send_refusal(
-    send: Send,
     request: Request,
+    send: Send,
     *,
     status: int,
     code: str,
@@ -372,36 +351,30 @@ async def _send_refusal(
     This middleware sits outside the routing app's exception handlers, so it
     writes the document those handlers would have written.
     """
-    body = json.dumps(
-        error_body(code, message, request_id(request)), separators=(",", ":")
-    ).encode("utf-8")
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"cache-control", b"no-store"),
-            ],
-        }
+    response = JSONResponse(
+        error_body(code, message, request_id(request)), status_code=status
     )
-    await send({"type": "http.response.body", "body": body})
+    await response(request.scope, request.receive, send)
 
 
-async def _send_session_required(send: Send) -> None:
+async def _send_session_required(
+    request: Request, send: Send, workbench: LocalWorkbench
+) -> None:
     """Explain the one way into the workbench, without naming any secret."""
-    body = (
-        "This is the local WuwaTerm workbench.\n"
-        "Open the launch link printed in the terminal that started it.\n"
-    ).encode("utf-8")
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 401,
-            "headers": [
-                (b"content-type", b"text/plain; charset=utf-8"),
-                (b"cache-control", b"no-store"),
-            ],
-        }
+    if workbench.launch_pending:
+        lines: tuple[str, ...] = (
+            "This is the local WuwaTerm workbench.",
+            "Open the launch link printed in the terminal that started it.",
+        )
+    else:
+        lines = (
+            "This is the local WuwaTerm workbench.",
+            "The launch link has already been used. Restart the workbench to",
+            "print a new one, then open it in this browser.",
+        )
+    response = PlainTextResponse(
+        "\n".join(lines) + "\n",
+        status_code=401,
+        headers={"Cache-Control": "no-store"},
     )
-    await send({"type": "http.response.body", "body": body})
+    await response(request.scope, request.receive, send)
