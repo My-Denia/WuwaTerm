@@ -5,18 +5,25 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-const repo = 'My-Denia/WuwaTerm-Web';
+const LEGACY_REPO = 'My-Denia/WuwaTerm-Web';
+const repo = process.env.GITHUB_REPOSITORY || LEGACY_REPO;
 const apiRoot = `https://api.github.com/repos/${repo}`;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const check = (condition, message) => { if (!condition) throw new Error(message); };
 const positive = value => /^[1-9][0-9]*$/u.test(value || '');
 
-export function checkRun(run, { id, attempt, source, workflow, event }) {
+// `web-v0.18.0` carries a hyphen in its prefix, so only the version part
+// decides whether a tag is a prerelease. Works for `v*` and `web-v*`.
+export function isPrerelease(tag) {
+  return tag.replace(/^(?:web-)?v/u, '').includes('-');
+}
+
+export function checkRun(run, { id, attempt, source, workflow, event, repo: expectedRepo = LEGACY_REPO }) {
   check(String(run.id) === id && (!attempt || String(run.run_attempt) === attempt)
     && run.path === `.github/workflows/${workflow}` && run.head_sha === source
     && run.head_branch === 'main' && run.event === event
     && run.status === 'completed' && run.conclusion === 'success'
-    && run.repository?.full_name === repo && run.head_repository?.full_name === repo,
+    && run.repository?.full_name === expectedRepo && run.head_repository?.full_name === expectedRepo,
   `Unexpected or unsuccessful ${workflow} run`);
 }
 
@@ -35,6 +42,10 @@ export function checkCandidate({ manifestBytes, sumsBytes, archiveBytes, buildIn
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
   const buildInfo = JSON.parse(buildInfoBytes.toString('utf8'));
   const { archive, ...info } = manifest;
+  const expectedRepo = expected.repo || LEGACY_REPO;
+  // The input sums name the candidate's own file (manifest.json); the output
+  // assets always rename it for publication (manifest-{variant}.json).
+  const inputManifestName = expected.manifestName || 'manifest.json';
   const suffix = expected.prefix ? `prefix-${digest(expected.prefix).slice(0, 12)}` : 'root';
   const archiveName = `wuwaterm-web-${expected.tag}-linux-x64-${suffix}.tar.gz`;
   check(isDeepStrictEqual(info, buildInfo), 'Manifest and BUILD-INFO differ');
@@ -44,20 +55,20 @@ export function checkCandidate({ manifestBytes, sumsBytes, archiveBytes, buildIn
     && info.source_tree === expected.tree && info.platform === 'linux-x64'
     && /^v24\./u.test(info.build_node || '') && info.base_path === expected.prefix
     && info.ci?.workflow === 'Web CI' && positive(info.ci.run_id)
-    && info.ci.url === `https://github.com/${repo}/actions/runs/${info.ci.run_id}`,
+    && info.ci.url === `https://github.com/${expectedRepo}/actions/runs/${info.ci.run_id}`,
   'Candidate metadata does not match the requested source, tag or prefix');
   check(archive?.name === archiveName && archive.sha256 === digest(archiveBytes),
     'Candidate archive name or digest does not match its manifest');
-  const sums = `${archive.sha256}  ${archiveName}\n${digest(manifestBytes)}  manifest.json\n`;
+  const sums = `${archive.sha256}  ${archiveName}\n${digest(manifestBytes)}  ${inputManifestName}\n`;
   check(sumsBytes.toString('utf8') === sums, 'Candidate SHA256SUMS does not match the archive and manifest');
   const variant = expected.prefix ? 'prefix' : 'root';
-  const manifestName = `manifest-${variant}.json`;
-  const releaseSums = `${archive.sha256}  ${archiveName}\n${digest(manifestBytes)}  ${manifestName}\n`;
+  const outputManifestName = `manifest-${variant}.json`;
+  const releaseSums = `${archive.sha256}  ${archiveName}\n${digest(manifestBytes)}  ${outputManifestName}\n`;
   return {
     ciRun: info.ci.run_id,
     assets: [
       { name: archiveName, bytes: archiveBytes },
-      { name: manifestName, bytes: manifestBytes },
+      { name: outputManifestName, bytes: manifestBytes },
       { name: `SHA256SUMS-${variant}`, bytes: Buffer.from(releaseSums) },
     ],
   };
@@ -105,7 +116,7 @@ function git(...args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-async function request(url, { method = 'GET', body, accept = 'application/vnd.github+json', binary = false, optional = false } = {}) {
+export async function request(url, { method = 'GET', body, accept = 'application/vnd.github+json', binary = false, optional = false } = {}) {
   const response = await fetch(url, {
     method,
     headers: {
@@ -122,7 +133,7 @@ async function request(url, { method = 'GET', body, accept = 'application/vnd.gi
   return response.json();
 }
 
-async function pages(path) {
+export async function pages(path) {
   const result = [];
   for (let page = 1; ; page += 1) {
     const entries = await request(`${apiRoot}${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
@@ -185,12 +196,12 @@ function releaseDescription(config, tree) {
   return `Linux x64 self-host candidates promoted without rebuilding.\n\nSource: ${config.source}\nTree: ${tree}\nRoot candidate: https://github.com/${repo}/actions/runs/${config.candidates[0].run}/attempts/${config.candidates[0].attempt} (artifact ${config.candidates[0].artifact})\nPrefix candidate: https://github.com/${repo}/actions/runs/${config.candidates[1].run}/attempts/${config.candidates[1].attempt} (artifact ${config.candidates[1].artifact}, base path ${config.prefix})\n\nThe original manifests and BUILD-INFO call the tag proposed; this release separately verifies that the existing tag resolves to the source above.\n`;
 }
 
-async function existingRelease(tag, name, body, assets) {
+export async function existingRelease(tag, name, body, assets) {
   const releases = (await pages('/releases')).filter(release => release.tag_name === tag);
   check(releases.length <= 1, 'More than one release uses this tag');
   if (!releases.length) return null;
   const release = releases[0];
-  check(release.name === name && release.body === body && release.prerelease === tag.includes('-'),
+  check(release.name === name && release.body === body && release.prerelease === isPrerelease(tag),
     'Existing release metadata conflicts with these candidates');
   const remoteAssets = await pages(`/releases/${release.id}/assets`);
   const downloaded = [];
@@ -230,7 +241,7 @@ async function main() {
   check(await checkedTag(config.tag, config.source), 'Tag disappeared before release creation');
   if (!existing) {
     const release = await request(`${apiRoot}/releases`, { method: 'POST', body: {
-      tag_name: config.tag, name, body, draft: true, prerelease: config.tag.includes('-'),
+      tag_name: config.tag, name, body, draft: true, prerelease: isPrerelease(config.tag),
     } });
     existing = { release, missing: assets };
   }

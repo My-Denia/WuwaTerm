@@ -54,8 +54,17 @@ them:
   workflows from the repository root. The CodeQL advanced configuration is not
   among them: the repository's CodeQL default setup already analyzes the
   JavaScript/TypeScript, Actions, Python and Rust trees, and an advanced
-  configuration cannot upload alongside it. The self-host release workflows
-  stay in the old repository until the release slice moves them.
+  configuration cannot upload alongside it. The old repository keeps its
+  self-host release workflows until the release switch; this repository has
+  its own `web-v*` line (see [Web product releases](web-release.md)).
+- `web/scripts/package-selfhost-release.mjs` records the CI URL of
+  `GITHUB_REPOSITORY` (falling back to `My-Denia/WuwaTerm-Web`), and
+  `web/scripts/publish-selfhost-release.mjs` exposes its candidate and release
+  helpers, takes an explicit repository and input manifest name in
+  `checkCandidate`, and treats only a hyphen in the version part as a
+  prerelease. `web/scripts/web-release.mjs` and
+  `web/tests/web-release.test.mjs` are this repository's additions for the
+  `web-v*` release assembly; a sync has to keep them.
 - `web/tests/ci-workflow.test.mjs` reads the root workflow and classifier
   paths, and asserts the monorepo routing (a Core-only change runs no Web job).
 - Web jobs run with `working-directory: web`; the composite action caches on
@@ -96,6 +105,12 @@ receipt still binds only a full Core run.
 
 `contracts/web-ref.txt` remains the released Web pin, and Core releases,
 Docker images and the `validated source` receipt are unchanged. The Web
-release chain (`web-v*` tags, Sites publication, self-host packages) stays in
-the old repository until a later slice moves it; see
-https://github.com/My-Denia/WuwaTerm-Web for the current release assets.
+workspace has its own non-latest release line here: a read-only candidate run
+builds and accepts one release set, and a publish run promotes it to an
+existing `web-v*` tag without rebuilding (`.github/workflows/web-release.yml`;
+see [Web product releases](web-release.md)). It coexists with the old
+repository, which stays the only Web source writer and the release host the
+installer reads until the release switch: no `web-v*` release is "latest",
+and nothing here changes or stops `My-Denia/WuwaTerm-Web` releases.
+https://github.com/My-Denia/WuwaTerm-Web still has the current release assets
+that the installer consumes.

@@ -5,6 +5,14 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Adds the Web product release line: a read-only candidate run builds the
+  Next root/prefix self-host bundles and reuses the static workbench artifact
+  of a full Web CI run, and a publish run promotes that verified candidate to
+  an existing `web-v*` tag without rebuilding, as an explicitly non-latest
+  GitHub release with per-variant checksums and a release manifest. The
+  `My-Denia/WuwaTerm-Web` repository stays the Web source writer and the
+  installer's release host until the release switch, so its releases and
+  links are unchanged.
 - Records Core `v0.29.1` and its verified release assets in the product
   snapshot. Production remains on `v0.29.0`.
 - Records the published Core `v0.29.0` release with its ten assets (including

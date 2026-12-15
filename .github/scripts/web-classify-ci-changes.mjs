@@ -99,6 +99,7 @@ const WEB_CI_FILES = new Set([
   '.github/scripts/web-classify-ci-changes.mjs',
   '.github/workflows/web.yml',
   '.github/workflows/web-dependency-audit.yml',
+  '.github/workflows/web-release.yml',
 ]);
 
 function classifyRepositoryPath(path) {

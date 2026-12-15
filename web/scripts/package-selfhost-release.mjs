@@ -112,7 +112,7 @@ const info = {
   source_sha: sourceSha, source_base_sha: baseSha, source_tree: sourceTree,
   source_export_excludes: ['.openai', '.env*', '**/.env*', '.dev.vars*', '**/.dev.vars*'],
   build_node: process.version, platform: 'linux-x64', base_path: prefix,
-  ci: ciRun ? { workflow: 'Web CI', run_id: ciRun, url: `https://github.com/My-Denia/WuwaTerm-Web/actions/runs/${ciRun}` } : null,
+  ci: ciRun ? { workflow: 'Web CI', run_id: ciRun, url: `https://github.com/${env.GITHUB_REPOSITORY || 'My-Denia/WuwaTerm-Web'}/actions/runs/${ciRun}` } : null,
 };
 writeFileSync(join(bundle, 'BUILD-INFO.json'), `${JSON.stringify(info, null, 2)}\n`);
 const suffix = prefix ? `prefix-${createHash('sha256').update(prefix).digest('hex').slice(0, 12)}` : 'root';
