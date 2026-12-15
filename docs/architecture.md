@@ -58,7 +58,7 @@ application layer, and three external presentation products:
 | HTTP API | Presentation adapter: versioned routes, device authentication, one error envelope, plain text | `src/wuwaterm_api/` |
 | Telegram bot (standalone) | Independent presentation product consuming Core's protocol-neutral pipeline and `ProtectedText` (legacy inline `bot.py`/`channel.py` retired from Core after `v0.16.0`) | [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) |
 | Desktop client | **Not** an adapter — a consumer of the API's published contract, holding no translation logic | [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) |
-| Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [`web/`](../web) (released through [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)) |
+| Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [`web/`](../web) (0.18.0 and later released through this repository's `web-v*` line; [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) for 0.17.x and earlier) |
 
 Desktop source moved to the independent Windows product after its v0.3.0
 release. The original desktop design made dictionary versus model cost and

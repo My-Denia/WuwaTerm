@@ -126,7 +126,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ## 技术实现
 
-公共与自托管 Web 源码现位于本仓 `web/`，Web CI 也从本仓根工作流运行；[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) 保留已发布 Web 历史、0.17.0 时期链接与应急发行；0.18.0 起由本仓 `web-v*` 线发布，安装器默认和 `contracts/web-ref.txt` 现指向 `web-v0.18.1`。本仓维护 Python 核心、HTTP API、词库构建与部署工具；Telegram Bot 由 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 独立维护（Core 旧内置 Bot 与旧内置 Python Web 已退役，回退请使用 `v0.16.0`）；Windows 客户端由 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) 独立维护；跨仓任务仍统一在现有 Linear WuwaTerm Project。
+公共与自托管 Web 源码现位于本仓 `web/`，Web CI 也从本仓根工作流运行；[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) 保留已发布 Web 历史、0.17.0 时期链接与应急发行；0.18.0 起由本仓 `web-v*` 线发布，安装器默认和 `contracts/web-ref.txt` 现指向 `web-v0.18.2`。本仓维护 Python 核心、HTTP API、词库构建与部署工具；Telegram Bot 由 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 独立维护（Core 旧内置 Bot 与旧内置 Python Web 已退役，回退请使用 `v0.16.0`）；Windows 客户端由 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) 独立维护；跨仓任务仍统一在现有 Linear WuwaTerm Project。
 
 - **Python 3.11+**，使用 FastAPI，服务容器以只读方式挂载 SQLite 词典。
 - **由 CI 强制的架构约束**：应用层不导入任何表示层代码；CI 会比对 API 契约与仓库中的 OpenAPI 快照，检查是否漂移（[ADR 0009](docs/adr/0009-http-api-adapter.md)）。

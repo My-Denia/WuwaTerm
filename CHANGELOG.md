@@ -7,12 +7,14 @@ does not distribute generated game data or generated SQLite databases.
 
 - Records the published Core `v0.30.0` release and moves the Core product
   snapshot, documentation and installer instructions to it.
-- Records Web `web-v0.18.1` from this repository. `web-v0.18.0` here and
-  `v0.17.0` in `My-Denia/WuwaTerm-Web` stay as history, and 0.17.x and earlier
-  still install from the legacy repository. The recorded installer default and
-  `contracts/web-ref.txt` now name `web-v0.18.1`, and
-  `web/contracts/backend-ref.txt` moves to Core `v0.30.0` for the next Web
-  release.
+- Records Web `web-v0.18.2` from this repository. `web-v0.18.1` and
+  `web-v0.18.0` here and `v0.17.0` in `My-Denia/WuwaTerm-Web` stay as history,
+  and 0.17.x and earlier still install from the legacy repository. The recorded
+  installer default and `contracts/web-ref.txt` now name `web-v0.18.2`; its
+  release source carries `web/contracts/backend-ref.txt` at Core `v0.30.0` and
+  `web/contracts/windows-ref.txt` at Windows `v0.22.0`. The public Site remains
+  on version 46 (Web `0.18.0`); no Sites deployment of `web-v0.18.2` is recorded
+  yet.
 - Records Windows `v0.22.0`, moves `contracts/windows-ref.txt`, the CI pin and
   the installer default to it, and keeps the earlier Windows releases as
   history.

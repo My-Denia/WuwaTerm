@@ -70,16 +70,20 @@ A good share of what gets asked is already documented:
   Hosted/VPS trust boundary, privacy limits and current service caveats.
 - [docs/data-refresh.md](docs/data-refresh.md) — refreshing the dictionary from
   upstream game data.
-- [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web),
-  [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram), and
+- The Web workbench in this repository (`web/`) — the current Web guide and
+  issue tracker for Web 0.18.0 and later.
+- [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) and
   [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) — standalone
-  Web, Telegram, and Windows product guides and issue trackers.
+  Telegram and Windows product guides and issue trackers. The legacy
+  [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) repository keeps the
+  Web 0.17.x-and-earlier history, release links and emergency releases.
 
 Product-specific bugs and feature requests belong in their own repositories
-([WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/issues),
-[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram/issues),
-[WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/issues)); API
-and Core defects belong here.
+([WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram/issues) and
+[WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/issues)); current
+Web workbench (0.18.0 and later) bugs belong here with the Core/API defects, and
+Web 0.17.x-and-earlier issues belong in
+[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/issues).
 
 ## What To Include In A Report
 
